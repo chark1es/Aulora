@@ -26,7 +26,7 @@ use aulora_api::{
 };
 use aulora_operator::release;
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::{
     net::SocketAddr,
     sync::{
@@ -118,7 +118,10 @@ impl Installation {
             format!("DROP DATABASE db_{suffix} WITH (FORCE)"),
             format!("DROP ROLE owner_{suffix}, server_{suffix}, backup_{suffix}"),
         ] {
-            sqlx::raw_sql(&sql).execute(&self.admin).await.unwrap();
+            sqlx::raw_sql(AssertSqlSafe(sql))
+                .execute(&self.admin)
+                .await
+                .unwrap();
         }
     }
 
@@ -273,7 +276,12 @@ async fn a_replaced_database_keeps_every_object() {
     assert!(may_delete_objects(&state).await.unwrap());
     assert_eq!(replaced_since(state.pool()).await.unwrap(), None);
     let old = format!("db_{}_before_20261228t030000z", place.suffix);
-    let admin = async |sql: String| sqlx::raw_sql(&sql).execute(&place.admin).await.unwrap();
+    let admin = async |sql: String| {
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&place.admin)
+            .await
+            .unwrap()
+    };
     admin(format!("CREATE DATABASE {old}")).await;
     assert!(!may_delete_objects(&state).await.unwrap());
     // Every cleanup asks here, so none of them has to know.
@@ -313,7 +321,12 @@ async fn two_databases_change_places_together_or_not_at_all() {
     let live = format!("db_{}", place.suffix);
     let kept = format!("{live}_before_20261228t030000z");
     let copy = format!("aulora_restore_{}", place.suffix);
-    let admin = async |sql: String| sqlx::raw_sql(&sql).execute(&place.admin).await.unwrap();
+    let admin = async |sql: String| {
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&place.admin)
+            .await
+            .unwrap()
+    };
     let there = async |name: &str| {
         let there = database::database_exists(&place.admin, name).await;
         there.unwrap()
@@ -411,7 +424,7 @@ async fn a_restored_server_is_quiet_and_says_what_came_back() {
     assert_eq!((updates.phase, updates.step), (UpdatePhase::Idle, None));
     assert!(updates.error.unwrap().contains("Check again"));
     let count = |table: &str| format!("SELECT count(*) FROM {table}");
-    let tokens = sqlx::query_scalar::<_, i64>(&count("mcp_tokens"))
+    let tokens = sqlx::query_scalar::<_, i64>(AssertSqlSafe(count("mcp_tokens")))
         .fetch_one(pool)
         .await
         .unwrap();
@@ -543,7 +556,10 @@ async fn an_older_key_in_a_sealed_vault_comes_back_without_a_restart() {
 }
 
 async fn refused(pool: &PgPool, sql: &str) {
-    let error = sqlx::raw_sql(sql).execute(pool).await.expect_err(sql);
+    let error = sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .expect_err(sql);
     let sqlx::Error::Database(error) = error else {
         panic!("{sql}: {error}");
     };
@@ -631,7 +647,7 @@ async fn a_server_without_the_owner_serves_only_its_own_version() {
     assert_eq!(refusal().await, None, "the setup prepared everything");
     let owner = database::Connection::from_env(&place.env, "AULORA_MIGRATION_DATABASE_URL");
     let owner = owner.unwrap().pool().await.unwrap();
-    let change = async |sql: &str| {
+    let change = async |sql: &'static str| {
         sqlx::raw_sql(sql).execute(&owner).await.unwrap();
         refusal().await
     };

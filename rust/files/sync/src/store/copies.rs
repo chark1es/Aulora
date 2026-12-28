@@ -168,12 +168,13 @@ pub(crate) async fn record_look(
 }
 
 /// The copies whose access is due for a look, and when. A disconnected grant can
-/// change nothing.
+/// change nothing, and an ended link leaves its copy as it is.
 pub(crate) async fn to_share(db: &mut PgConnection) -> Result<Vec<(String, i64)>, Error> {
     Ok(sqlx::query_as(
         "SELECT c.copy_link, c.look_at FROM drive_copies c JOIN drive_links l ON l.id=c.copy_link
            JOIN drive_grants g ON g.id=l.grant_id
-         WHERE NOT g.revoked AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=c.copy_link
+         WHERE NOT g.revoked AND l.ended_at IS NULL
+         AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=c.copy_link
            AND j.kind='share' AND j.state='queued') ORDER BY 1",
     )
     .fetch_all(db)

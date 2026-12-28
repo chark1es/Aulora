@@ -1,9 +1,9 @@
 name: Rust devices
 
-# How long a change of everybody's access holds up many devices, each of which follows as
-# much as a desktop does in a large workspace, and how many transactions that takes. By hand
-# only, or with the label rust-devices on a pull request: the numbers belong into the
-# benchmark of M5. Each state runs on a machine of its own.
+# How long many devices take to open all that they follow, as after an update of the server,
+# how long a change of everybody's access holds them up, and how somebody else is answered
+# meanwhile. Each follows as much as a desktop does in a large workspace. By hand only, or with
+# the label rust-devices on a pull request: the numbers belong into the benchmark of M5.
 on:
   pull_request:
     types: [labeled]
@@ -13,8 +13,8 @@ on:
         description: How many devices, from the fewest to the most
         default: "50,200,1000"
       before:
-        description: Another commit to compare with. This one is the last that checked each stream by itself
-        default: 0a54f22cc10a1f704ec06d5cb95f731da065c042
+        description: Another commit to compare with. This one is the last that opened each stream by itself
+        default: eebe740064b3971b52c86e31ba80fcdb35bd7ca1
 
 concurrency:
   # Another label on the pull request must not end it.
@@ -28,11 +28,7 @@ jobs:
   devices:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'rust-devices'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        state: [before, now]
+    timeout-minutes: 90
     services:
       postgres:
         image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
@@ -40,21 +36,29 @@ jobs:
           POSTGRES_PASSWORD: fixture
         ports: ["127.0.0.1:55432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
-    defaults:
-      run:
-        working-directory: rust
+    env:
+      BEFORE: ${{ inputs.before || 'eebe740064b3971b52c86e31ba80fcdb35bd7ca1' }}
+      # Both states share what they have in common.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
+      # Both on one machine and one after the other: two machines differ more than two states.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ matrix.state == 'before' && (inputs.before || '0a54f22cc10a1f704ec06d5cb95f731da065c042') || github.event.pull_request.head.sha || github.sha }}
-      - run: rustup toolchain install 1.100.0 --profile minimal
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          ref: ${{ env.BEFORE }}
+          path: before
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          workspaces: rust
-          key: devices
-      # Optimized and with as many connections as the real one.
-      - run: cargo test --release --locked -p aulora-backend --test devices --no-run
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: now
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      # Optimized and with as many connections as the real one. The same test measures both.
+      - run: |
+          cp now/rust/backend/tests/devices.rs before/rust/backend/tests/devices.rs
+          for state in before now; do
+            (cd "$state/rust" && cargo test --release --locked -p aulora-backend --test devices --no-run)
+          done
       - name: Measure one size after the other
         env:
           AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
@@ -62,13 +66,22 @@ jobs:
           SIZES: ${{ inputs.devices || '50,200,1000' }}
         run: |
           ulimit -n 65536
+          failed=0
           for size in ${SIZES//,/ }; do
-            AULORA_SCALE_DEVICES=$size cargo test --release --locked -p aulora-backend --test devices \
-              -- --ignored --nocapture 2>&1 | tee -a "$RUNNER_TEMP/devices.txt"
-            test "${PIPESTATUS[0]}" = 0
+            for state in before now; do
+              echo "devices: == $state" | tee -a "$RUNNER_TEMP/devices.txt"
+              (cd "$state/rust" && AULORA_SCALE_DEVICES=$size cargo test --release --locked \
+                -p aulora-backend --test devices -- --ignored --nocapture) 2>&1 | tee -a "$RUNNER_TEMP/devices.txt"
+              # What was before may fail. That is why it was changed.
+              if [ "${PIPESTATUS[0]}" != 0 ]; then
+                echo "devices: $state failed with $size" | tee -a "$RUNNER_TEMP/devices.txt"
+                [ "$state" = before ] || failed=1
+              fi
+            done
           done
+          exit "$failed"
       - name: Report
         if: always()
         run: |
-          { echo "**${{ matrix.state }}**"; echo; echo '```'; grep -o 'devices: .*' "$RUNNER_TEMP/devices.txt" || echo 'devices: nothing was measured'
+          { echo '```'; grep -o 'devices: .*' "$RUNNER_TEMP/devices.txt" || echo 'devices: nothing was measured'
             nproc | sed 's/$/ processors/'; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"

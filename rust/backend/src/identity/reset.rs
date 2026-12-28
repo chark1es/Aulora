@@ -1,6 +1,6 @@
 //! Self-service password reset by mail.
 use super::{
-    Client, MINUTE_MS, accounts, digest, limited, password,
+    Client, MINUTE_MS, accounts, digest, limited_from, password,
     proof::limit_mail,
     secret,
     sessions::{self, Which},
@@ -74,7 +74,7 @@ pub(super) async fn forgot(
         }
         mail::configured(&state, &mut db).await?;
     }
-    limited(&state, &format!("reset:{}", address.as_str()), 10, 2).await?;
+    limited_from(&state, "reset", &address, 10, 2).await?;
     {
         let mut db = state.pool().acquire().await?;
         limit_mail(&state, &mut db, &email).await?;
@@ -94,7 +94,7 @@ pub(super) async fn finish(
     Shared(state): Shared<State>,
     Body(wire): Body<Reset>,
 ) -> Result<Json<Option<Removed>>> {
-    limited(&state, &format!("reset:{}", address.as_str()), 10, 2).await?;
+    limited_from(&state, "reset", &address, 10, 2).await?;
     let gone = || Error::invalid("This link was already used or has expired. Ask for a new one.");
     let token = digest(&wire.token);
     {
@@ -145,8 +145,7 @@ pub(super) async fn finish(
         .bind(hash)
         .execute(ctx.db())
         .await?;
-    sessions::end(&mut ctx, &user, Which::All).await?;
-    password::end_unfinished(&mut ctx, &user).await?;
+    sessions::end_replaced(&mut ctx, &user, Which::All).await?;
     let mut letter = password::changed_letter(&email);
     if let Some(removed) = &removed {
         letter.text.push_str("\n\n");

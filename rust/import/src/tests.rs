@@ -1,4 +1,5 @@
 use super::*;
+use sqlx::AssertSqlSafe;
 
 fn export() -> V {
     let mut data = json!({
@@ -129,7 +130,7 @@ async fn empty_restore_commits_policy_and_resumes() -> Result<()> {
     };
     let admin = PgPool::connect(&url).await?;
     let schema = format!("restore_test_{}", std::process::id());
-    query(&format!("CREATE SCHEMA {schema}"))
+    query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(&admin)
         .await?;
     let options = url
@@ -155,7 +156,7 @@ async fn empty_restore_commits_policy_and_resumes() -> Result<()> {
         assert!(initialized);
     }
     db.close().await;
-    query(&format!("DROP SCHEMA {schema} CASCADE"))
+    query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
         .await?;
     Ok(())

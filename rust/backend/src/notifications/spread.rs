@@ -4,7 +4,8 @@
 //! workspace doesn't hold up anybody else's message.
 use super::{
     for_you, hush,
-    push::{self, Kind, Outcome, Push, Wake},
+    push::{self, Kind, Outcome, Push, Sent, Wake},
+    room::Place,
     wakes::{self, Candidate, Reached, Reason},
 };
 use crate::{Ctx, Job, Result, Run, State, stored_id};
@@ -17,19 +18,25 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::task::JoinSet;
+use tokio::{task::JoinSet, time::timeout};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long a call rings in 1.x and 2.0.
 const RING_MS: i64 = 60_000;
 /// People whose devices are written down in one transaction.
 const PAGE: i64 = 100;
-/// Requests at the same time, and the most that a crash can lose.
-const AT_ONCE: i64 = 25;
+/// Requests that begin together.
+const AT_ONCE: usize = 25;
+/// So long a job waits for the answers. Most have arrived by then, and the others are written
+/// down whenever they come.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// When someone with too many wakes under way gets the next one.
+const NO_ROOM_MS: i64 = 2_000;
 /// Batches of requests before other jobs get their turn.
 const ROUNDS: usize = 4;
 const MAX_ATTEMPTS: i32 = 12;
-/// After so many wakes in a row without an answer, a browser's address gets none for a while.
+/// After so many wakes in a row without an answer, or with a late one, an address gets none for
+/// a while.
 const UNANSWERED: i32 = 3;
 const LEFT_ALONE_MS: i64 = 15 * 60 * 1000;
 const FIRST_PAUSE_MS: i64 = 2_000;
@@ -99,7 +106,7 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
 
 /// Wakes the devices of these people soon after the transaction commits, and
 /// never if it doesn't. It takes no lock and works out nobody yet, so it is
-/// cheap. Without any push settings it does nothing.
+/// cheap. If this server can wake nothing, it does nothing.
 pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
     let state = ctx.state.clone();
     if Push::load(&state, ctx.db()).await?.is_off() {
@@ -124,8 +131,16 @@ pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
     .bind(now + lasts)
     .execute(ctx.db())
     .await?;
-    let job = Deliver { notice: id.clone() };
-    ctx.enqueue(&job, Some(id.as_str()), now).await
+    come_back(ctx, &id, notice.kind, now).await
+}
+
+/// Queues the job of this notice. Rings have one of their own, so that they wait for nothing else.
+async fn come_back(ctx: &mut Ctx, id: &Id, kind: NoticeKind, at: i64) -> Result<()> {
+    let (notice, key) = (id.clone(), Some(id.as_str()));
+    match kind {
+        NoticeKind::Ring => ctx.enqueue(&Ring { notice }, key, at).await,
+        _ => ctx.enqueue(&Deliver { notice }, key, at).await,
+    }
 }
 
 /// The followers whom a notice about this subject named since then. Leave them
@@ -238,16 +253,36 @@ impl Job for Deliver {
     const LANE: crate::Lane = crate::Lane::Push;
 
     async fn run(self, run: &Run) -> Result<()> {
-        write_page(run, &self.notice).await?;
-        for _ in 0..ROUNDS {
-            let batch = claim(run, &self.notice).await?;
-            if batch.found == 0 {
-                break;
-            }
-            send(run, batch).await?;
-        }
-        self.go_on(run).await
+        deliver(run, &self.notice, false).await
     }
+}
+
+/// The same for a call.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Ring {
+    notice: Id,
+}
+
+impl Job for Ring {
+    const KIND: &'static str = "notifications.ring";
+    const LANE: crate::Lane = crate::Lane::Rings;
+
+    async fn run(self, run: &Run) -> Result<()> {
+        deliver(run, &self.notice, true).await
+    }
+}
+
+async fn deliver(run: &Run, id: &Id, is_ring: bool) -> Result<()> {
+    write_page(run, id).await?;
+    for _ in 0..ROUNDS {
+        let places = run.state.room().wait(is_ring).await;
+        let batch = claim(run, id, is_ring, places.min(AT_ONCE)).await?;
+        if batch.found == 0 {
+            break;
+        }
+        send(run, batch).await;
+    }
+    go_on(run, id).await
 }
 
 /// Writes down the next devices. The page and its end are committed together,
@@ -308,6 +343,7 @@ struct Claimed {
     /// How often in a row the address didn't answer before this.
     unanswered: i32,
     wake: Wake,
+    _place: Place,
 }
 
 struct Batch {
@@ -333,7 +369,7 @@ type Due = (
 
 /// Takes the wakes that are due, and decides for each person at this moment
 /// whether they may see it and want to hear of it.
-async fn claim(run: &Run, id: &Id) -> Result<Batch> {
+async fn claim(run: &Run, id: &Id, is_ring: bool, most: usize) -> Result<Batch> {
     let mut ctx = run.begin().await?;
     let now = ctx.now;
     let push = Arc::new(Push::load(&run.state, ctx.db()).await?);
@@ -354,7 +390,7 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     )
     .bind(id.as_str())
     .bind(now)
-    .bind(AT_ONCE)
+    .bind(most as i64)
     .fetch_all(ctx.db())
     .await?;
     if due.is_empty() {
@@ -373,6 +409,7 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     let wanted = wakes::wanted(ctx.db(), &notice, &reached, now).await?;
     let found = due.len();
     let (mut sent, mut dropped, mut wakes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut later = Vec::new();
     for (device, user, kind, sealed, _, _, attempts, unanswered, silent_until) in due {
         let kind = Kind::parse(&kind).filter(|kind| push.reaches(*kind));
         let address = kind
@@ -380,6 +417,10 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
             .and_then(|kind| Some((kind, address(&run.state, &device, &sealed)?)));
         let Some((kind, address)) = address else {
             dropped.push(device);
+            continue;
+        };
+        let Some(place) = run.state.room().take(is_ring, &user) else {
+            later.push(device);
             continue;
         };
         sent.push(device.clone());
@@ -394,6 +435,7 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
                 address,
                 expires_at: notice.expires_at,
             },
+            _place: place,
         });
     }
     sqlx::query(
@@ -406,6 +448,14 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     .bind(dropped)
     .execute(ctx.db())
     .await?;
+    if !later.is_empty() {
+        sqlx::query("UPDATE wakes SET next_at = $3 WHERE notice_id = $1 AND device_id = ANY($2)")
+            .bind(id.as_str())
+            .bind(later)
+            .bind(now + NO_ROOM_MS)
+            .execute(ctx.db())
+            .await?;
+    }
     ctx.commit().await?;
     Ok(Batch { found, wakes, push })
 }
@@ -421,32 +471,38 @@ pub(super) fn address(state: &State, device: &str, sealed: &str) -> Option<Strin
     }
 }
 
+/// What has ended soon. The others go on by themselves.
+pub(super) async fn soon<T: Send + 'static>(mut sending: JoinSet<T>) -> Vec<T> {
+    let mut ended = Vec::new();
+    let all = async {
+        while let Some(one) = sending.join_next().await {
+            ended.extend(one);
+        }
+    };
+    if timeout(PATIENCE, all).await.is_err() {
+        sending.detach_all();
+    }
+    ended
+}
+
 /// Holds no transaction, because the other side may take its time.
-async fn send(run: &Run, batch: Batch) -> Result<()> {
+async fn send(run: &Run, batch: Batch) {
     let mut sending = JoinSet::new();
     for claimed in batch.wakes {
         let (state, push) = (run.state.clone(), batch.push.clone());
         sending.spawn(async move {
-            let outcome = push.send(&state, &claimed.wake).await;
-            (claimed, outcome)
+            let sent = push.send(&state, &claimed.wake).await;
+            if let Err(e) = record(&state, &claimed, &sent).await {
+                drop(e.into_failure());
+            }
+            sent.outcome
         });
     }
-    let mut refused = 0;
-    let mut problem = None;
-    while let Some(done) = sending.join_next().await {
-        let Ok((claimed, outcome)) = done else {
-            continue;
-        };
-        refused += usize::from(outcome == Outcome::GivenUp);
-        // The others have been sent too, so their results still count.
-        if let Err(e) = record(&run.state, &claimed, outcome).await {
-            problem = Some(e);
-        }
-    }
+    let ended = soon(sending).await;
+    let refused = ended.iter().filter(|one| **one == Outcome::GivenUp).count();
     if refused > 0 {
         eprintln!("{refused} wakes were refused. Check the push settings");
     }
-    problem.map_or(Ok(()), Err)
 }
 
 fn pause(attempts: i32) -> i64 {
@@ -454,42 +510,59 @@ fn pause(attempts: i32) -> i64 {
     base + rand::random_range(0..=base / 2)
 }
 
-async fn record(state: &State, claimed: &Claimed, outcome: Outcome) -> Result<()> {
+/// The job may have ended meanwhile, so this brings it back if there is more to do.
+async fn try_again(state: &State, claimed: &Claimed) -> Result<()> {
+    let mut ctx = Ctx::begin(state, None).await?;
+    let id = &claimed.wake.notice;
+    let at = ctx.now + pause(claimed.attempts);
+    // In the order of the job: its own row, the notice, the wake.
+    come_back(&mut ctx, id, claimed.wake.about, at).await?;
+    sqlx::query("UPDATE notices SET done = false WHERE id = $1 AND done")
+        .bind(id.as_str())
+        .execute(ctx.db())
+        .await?;
+    let waits = sqlx::query(
+        "UPDATE wakes SET state = 'waiting', over = false, next_at = $4
+         WHERE notice_id = $1 AND device_id = $2 AND state = 'sent' AND attempts = $3",
+    )
+    .bind(id.as_str())
+    .bind(&claimed.device)
+    .bind(claimed.attempts)
+    .bind(at)
+    .execute(ctx.db())
+    .await?;
+    if waits.rows_affected() == 0 {
+        return Ok(());
+    }
+    ctx.commit().await
+}
+
+async fn record(state: &State, claimed: &Claimed, sent: &Sent) -> Result<()> {
     let (notice, device) = (claimed.wake.notice.as_str(), claimed.device.as_str());
-    match outcome {
-        Outcome::Done if claimed.unanswered > 0 => {
-            sqlx::query("UPDATE devices SET unanswered = 0, silent_until = 0 WHERE id = $1")
-                .bind(device)
-                .execute(state.pool())
-                .await?;
-        }
-        Outcome::Done => {}
-        // Each try costs everybody else's wakes some seconds, so such an address is left
-        // alone for a while. It isn't forgotten, because its service can have trouble.
-        Outcome::Unsure => {
-            sqlx::query(
-                "UPDATE devices SET unanswered = unanswered + 1,
-                    silent_until = CASE WHEN unanswered + 1 >= $2 THEN $3 ELSE silent_until END
-                 WHERE id = $1",
-            )
+    if sent.is_late {
+        // Such an address takes places from everybody else, so it is left alone for a while. It
+        // isn't forgotten, because its service can have trouble. Wakes that were under way
+        // together count once, so that one bad moment isn't three.
+        sqlx::query(
+            "UPDATE devices SET unanswered = unanswered + 1,
+                silent_until = CASE WHEN unanswered + 1 >= $2 THEN $3 ELSE silent_until END
+             WHERE id = $1 AND unanswered = $4",
+        )
+        .bind(device)
+        .bind(UNANSWERED)
+        .bind(state.now() + LEFT_ALONE_MS)
+        .bind(claimed.unanswered)
+        .execute(state.pool())
+        .await?;
+    } else if sent.outcome == Outcome::Done && claimed.unanswered > 0 {
+        sqlx::query("UPDATE devices SET unanswered = 0, silent_until = 0 WHERE id = $1")
             .bind(device)
-            .bind(UNANSWERED)
-            .bind(state.now() + LEFT_ALONE_MS)
             .execute(state.pool())
             .await?;
-        }
-        Outcome::Later if claimed.attempts < MAX_ATTEMPTS => {
-            sqlx::query(
-                "UPDATE wakes SET state = 'waiting', over = false, next_at = $4
-                 WHERE notice_id = $1 AND device_id = $2 AND state = 'sent' AND attempts = $3",
-            )
-            .bind(notice)
-            .bind(device)
-            .bind(claimed.attempts)
-            .bind(state.now() + pause(claimed.attempts))
-            .execute(state.pool())
-            .await?;
-        }
+    }
+    match sent.outcome {
+        Outcome::Done | Outcome::Unsure => {}
+        Outcome::Later if claimed.attempts < MAX_ATTEMPTS => try_again(state, claimed).await?,
         Outcome::Later | Outcome::GivenUp => {
             sqlx::query(
                 "UPDATE wakes SET state = 'dropped' WHERE notice_id = $1 AND device_id = $2",
@@ -523,51 +596,42 @@ async fn record(state: &State, claimed: &Claimed, outcome: Outcome) -> Result<()
     Ok(())
 }
 
-impl Deliver {
-    /// Comes back for the next page or the next try, or ends the notice.
-    async fn go_on(self, run: &Run) -> Result<()> {
-        let mut ctx = run.begin().await?;
-        let now = ctx.now;
-        // Nothing is left to wake for a device that signed out meanwhile.
-        sqlx::query(
-            "DELETE FROM wakes w WHERE w.notice_id = $1 AND w.state = 'waiting'
-             AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = w.device_id)",
+/// Comes back for the next page or the next try, or ends the notice.
+async fn go_on(run: &Run, id: &Id) -> Result<()> {
+    let mut ctx = run.begin().await?;
+    let now = ctx.now;
+    // Nothing is left to wake for a device that signed out meanwhile.
+    sqlx::query(
+        "DELETE FROM wakes w WHERE w.notice_id = $1 AND w.state = 'waiting'
+         AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = w.device_id)",
+    )
+    .bind(id.as_str())
+    .execute(ctx.db())
+    .await?;
+    let next = match open(ctx.db(), id, now).await? {
+        None => None,
+        Some(notice) if !notice.spread => Some((notice.kind, now)),
+        Some(notice) => sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT min(next_at) FROM wakes WHERE notice_id = $1 AND state = 'waiting'",
         )
-        .bind(self.notice.as_str())
-        .execute(ctx.db())
-        .await?;
-        let next = match open(ctx.db(), &self.notice, now).await? {
-            None => None,
-            Some(notice) if !notice.spread => Some(now),
-            Some(_) => {
-                sqlx::query_scalar::<_, Option<i64>>(
-                    "SELECT min(next_at) FROM wakes WHERE notice_id = $1 AND state = 'waiting'",
-                )
-                .bind(self.notice.as_str())
-                .fetch_one(ctx.db())
-                .await?
-            }
-        };
-        match next {
-            Some(at) => {
-                ctx.enqueue(&self, Some(self.notice.as_str()), at.max(now))
-                    .await?;
-            }
-            None => {
-                // What was sent stays, for the client that asks about it.
-                for sql in [
-                    "UPDATE notices SET done = true WHERE id = $1",
-                    "DELETE FROM wakes WHERE notice_id = $1 AND state <> 'sent'",
-                ] {
-                    sqlx::query(sql)
-                        .bind(self.notice.as_str())
-                        .execute(ctx.db())
-                        .await?;
-                }
+        .bind(id.as_str())
+        .fetch_one(ctx.db())
+        .await?
+        .map(|at| (notice.kind, at)),
+    };
+    match next {
+        Some((kind, at)) => come_back(&mut ctx, id, kind, at.max(now)).await?,
+        None => {
+            // What was sent stays, for the client that asks about it.
+            for sql in [
+                "UPDATE notices SET done = true WHERE id = $1",
+                "DELETE FROM wakes WHERE notice_id = $1 AND state <> 'sent'",
+            ] {
+                sqlx::query(sql).bind(id.as_str()).execute(ctx.db()).await?;
             }
         }
-        ctx.commit().await
     }
+    ctx.commit().await
 }
 
 /// Finds notices whose job gave up, and forgets what is over.
@@ -590,23 +654,20 @@ impl Job for Sweep {
         let env = push::environment(&run.state, ctx.db()).await?;
         push::complain(&env);
         let now = ctx.now;
-        let stuck: Vec<String> = sqlx::query_scalar(
-            "SELECT n.id FROM notices n WHERE NOT n.done AND n.expires_at > $1
+        let stuck: Vec<(String, String)> = sqlx::query_as(
+            "SELECT n.id, n.kind FROM notices n WHERE NOT n.done AND n.expires_at > $1
              AND n.created_at <= $2 AND NOT EXISTS (SELECT 1 FROM jobs j
-                WHERE j.kind = $3 AND j.key = n.id AND j.state <> 'dead')
+                WHERE j.kind IN ($3, $4) AND j.key = n.id AND j.state <> 'dead')
              ORDER BY n.created_at LIMIT 500",
         )
         .bind(now)
         .bind(now - SWEEP.as_millis() as i64)
         .bind(Deliver::KIND)
+        .bind(Ring::KIND)
         .fetch_all(ctx.db())
         .await?;
-        for id in stuck {
-            let notice = stored_id(id)?;
-            let job = Deliver {
-                notice: notice.clone(),
-            };
-            ctx.enqueue(&job, Some(notice.as_str()), now).await?;
+        for (id, kind) in stuck {
+            come_back(&mut ctx, &stored_id(id)?, parse_kind(&kind)?, now).await?;
         }
         ctx.commit().await?;
         // A device can get the wake as late as this, and then asks about it.

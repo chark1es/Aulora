@@ -11,6 +11,14 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Whether Google's services are there, and which apps could wake this one without them. -->
+    <queries>
+        <package android:name="com.google.android.gms" />
+        <intent>
+            <action android:name="org.unifiedpush.android.distributor.REGISTER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
@@ -83,6 +91,28 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <!-- Without Google's services another app wakes this one, such as ntfy. UnifiedPush is how
+             they talk. Every app can reach the receiver, and it listens only to whoever has the
+             token that this one gave away. -->
+        <receiver
+            android:name=".UnifiedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+                <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
+                <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+                <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+            </intent-filter>
+        </receiver>
+        <!-- It does nothing. The other app holds on to it for a few seconds, and while it does,
+             Android lets this one use the network of a phone that sleeps. -->
+        <service
+            android:name=".WakeService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.RAISE_TO_FOREGROUND" />
+            </intent-filter>
+        </service>
         <!-- The camera app writes one photo here, into a folder that nobody else can open. -->
         <provider
             android:name="androidx.core.content.FileProvider"

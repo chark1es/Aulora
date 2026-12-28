@@ -10,8 +10,8 @@ use crate::{
 };
 use aulora_api::access::{Addon, SetAddon};
 use aulora_api::files::{
-    Decide, DriveLink, FilePlace, GetLink, GetNotices, GetTerms, Link, LinkState, LinkStep,
-    PreviewDisconnect, Share,
+    Decide, DriveLink, Ending, FilePlace, GetLink, GetNotices, GetPicked, GetTerms, Link,
+    LinkState, LinkStep, PreviewDisconnect, Share,
 };
 use aulora_api::notifications::{Deed, GetForYou, NoticeKind};
 use google::{Does, Google};
@@ -683,5 +683,176 @@ async fn turned_off_drive_rests_and_goes_on_where_it_was() {
     settle(&world).await;
     assert_eq!(google.head("drive-file"), pdf("two"));
     assert_eq!(status(&world, &link).await.state, LinkState::Active);
+    world.server.close().await;
+}
+
+/// Whoever linked the file ends the link, and so does whoever manages it. Everybody else goes on
+/// with a file that is only here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_ends_for_good_after_a_look_at_what_is_open() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    world
+        .sql("UPDATE members SET owner = true WHERE user_id = 'mira'")
+        .await;
+    let into = Move {
+        file: file(1),
+        place: open_channel(),
+    };
+    world.run("mira", into).await.unwrap();
+    let seen_by = async |user: &str| {
+        let ask = GetLink { link: link.clone() };
+        world.act(user, &ask).await.unwrap().ending
+    };
+    let ends = |seen| Decide {
+        link: link.clone(),
+        step: LinkStep::End { seen },
+    };
+    assert_eq!(seen_by("mira").await, Some(Ending::default()));
+    // Theo reads and changes the file like everybody in the channel.
+    assert_eq!(seen_by("theo").await, None);
+    let refused = world.act("theo", &ends(Ending::default())).await;
+    assert!(refused.is_err());
+    // Now Theo manages what is in it.
+    world
+        .sql("UPDATE members SET owner = true WHERE user_id = 'theo'")
+        .await;
+    let head = world.open("mira", 1).await.unwrap().file.revision;
+    let two = pdf("two");
+    world.save_as("mira", 1, "a", head, &two).await.unwrap();
+    let open = seen_by("theo").await.unwrap();
+    assert!(open.unsent);
+    let early = world.act("theo", &ends(Ending::default())).await;
+    assert_eq!(early.unwrap_err().code, Code::Invalid);
+    let links = world.open("theo", 1).await.unwrap().links;
+    assert_eq!(links, std::slice::from_ref(&link));
+    let news = format!(
+        "SELECT count(*) FROM stream_events WHERE stream = 'file:{}' AND kind = 'details'",
+        file(1)
+    );
+    assert_eq!(world.count(&news).await, 0);
+    for _ in 0..2 {
+        world.act("theo", &ends(open)).await.unwrap();
+    }
+    assert!(world.count(&news).await > 0, "open windows hear of it");
+
+    google.write("drive-file", &pdf("theirs"), "account-theo");
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, two);
+    assert_eq!(google.head("drive-file"), pdf("theirs"));
+    for user in ["mira", "theo"] {
+        let opened = world.open(user, 1).await.unwrap();
+        assert!(opened.links.is_empty(), "it isn't linked any more");
+    }
+    // Mira didn't do it, and hears of it. Theo knows.
+    let told = async |user: &str| {
+        let all = world.question(user, GetNotices {}).await.unwrap();
+        let mut lines = all.into_iter().flat_map(|notice| notice.lines);
+        lines.any(|line| line.contains("ended the link"))
+    };
+    assert!(told("mira").await && !told("theo").await);
+    let resume = Decide {
+        link: link.clone(),
+        step: LinkStep::Resume,
+    };
+    let back = world.act("mira", &resume).await.unwrap_err();
+    assert_eq!(back.code, Code::Invalid);
+    // It stops with no connection any more, and can be linked again, to a file of its own.
+    let stops = world.question("mira", PreviewDisconnect {}).await.unwrap();
+    assert!(stops.is_empty());
+    picks(&world, &["drive-file"]).await;
+    let picked = world.act("mira", &GetPicked {}).await.unwrap();
+    assert_eq!((picked.len(), &picked[0].linked), (1, &None));
+    let terms = world.question("mira", GetTerms {}).await.unwrap();
+    let again = Link {
+        connection: id("connection"),
+        drive_file: "drive-file".into(),
+        file: file(2),
+        place: FilePlace::Private,
+        people: vec![],
+        agreed: terms.id,
+    };
+    let made = world.act("mira", &again).await.unwrap();
+    assert_ne!(made, link);
+    assert_eq!(world.open("mira", 2).await.unwrap().links, [made]);
+    assert_eq!(world.read("mira", 2).await, pdf("theirs"));
+    assert_eq!(world.read("mira", 1).await, two);
+    world.server.close().await;
+}
+
+/// Mira owns the file and the Google account, and manages nothing. She has read who is in the
+/// channel. Then she moves the file out, agrees, and moves it back in at the same moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_agrees_for_a_channel_by_moving_the_file_meanwhile() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    let into = async |place| {
+        let file = file(1);
+        world.run("mira", Move { file, place }).await.unwrap();
+    };
+    settle(&world).await;
+    into(open_channel()).await;
+    google.write("drive-file", &pdf("two"), "account-mira");
+    settle(&world).await;
+    let waiting = status(&world, &link).await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    let approve = Decide {
+        link: link.clone(),
+        step: LinkStep::Approve {
+            audience: waiting.audience.unwrap(),
+        },
+    };
+    let stands = async || {
+        let state = status(&world, &link).await.state;
+        assert_eq!(state, LinkState::Stopped);
+        assert_eq!(world.read("mira", 1).await, pdf("one"));
+    };
+
+    // One after the other, in both orders.
+    let refused = world.act("mira", &approve).await.unwrap_err();
+    assert_eq!(refused.code, Code::Denied, "it is in the channel");
+    into(FilePlace::Private).await;
+    let refused = world.act("mira", &approve).await.unwrap_err();
+    assert_eq!(refused.code, Code::Invalid, "others read a private file");
+    into(open_channel()).await;
+    stands().await;
+
+    // Both at once. The answer has read the file's place, and then has to wait for the link.
+    into(FilePlace::Private).await;
+    let mut held = world.server.state.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM drive_links WHERE id = $1 FOR UPDATE")
+        .bind(link.as_str())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let moment = Duration::from_millis(500);
+    // Both are dropped before the server closes, which takes the world apart.
+    let mut agreeing = Box::pin(world.act("mira", &approve));
+    let early = tokio::time::timeout(moment, &mut agreeing).await;
+    assert!(early.is_err(), "it waits: {early:?}");
+    let mut moving = Box::pin(into(open_channel()));
+    let moved = tokio::time::timeout(moment, &mut moving).await.is_ok();
+    held.rollback().await.unwrap();
+    let agreed = agreeing.as_mut().await;
+    drop(agreeing);
+    assert!(agreed.is_err(), "{agreed:?}");
+    if !moved {
+        moving.as_mut().await;
+    }
+    drop(moving);
+    settle(&world).await;
+    stands().await;
+
+    // Somebody who manages the workspace can.
+    world
+        .sql("UPDATE members SET owner = true WHERE user_id = 'mira'")
+        .await;
+    world.act("mira", &approve).await.unwrap();
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, pdf("two"));
     world.server.close().await;
 }

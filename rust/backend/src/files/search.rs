@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{Answer, Error, Result, View};
 use aulora_api::files::{Page, Search};
+use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
 
 /// How many names one request opens.
@@ -72,7 +73,7 @@ async fn page(
 ) -> Result<Page> {
     let user = view.caller.user.clone();
     let sql = format!("{FILE} AND d.deleted_at IS NULL AND f.id = ANY($2)");
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(user.as_str())
         .bind(&found)
         .fetch_all(view.db())

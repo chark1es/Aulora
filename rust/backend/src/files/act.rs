@@ -15,6 +15,7 @@ use crate::{
     attachments::{link, serve, take},
     command::in_epoch,
     http, limit,
+    seats::tap,
 };
 use aulora_api::{
     Code, Id,
@@ -24,16 +25,11 @@ use aulora_api::{
 use aulora_files::{Actor, Choice, Fork, Receipt};
 use axum::{
     Json, Router,
-    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, State as Shared},
     http::HeaderMap,
     response::Response,
     routing::{get, post},
 };
-use futures_util::stream;
-use serde_json::Value;
-use std::time::Duration;
-use tokio::{sync::mpsc, time::timeout};
 
 /// A long list of edits fits. Content comes as an upload.
 const MOST_JSON: usize = 4 * 1024 * 1024;
@@ -49,12 +45,11 @@ pub(super) trait Act: Action {
 async fn run<A: Act>(
     Shared(state): Shared<State>,
     caller: Caller,
-    http::Body(args): http::Body<Value>,
+    sent: http::Kept<A>,
 ) -> Result<Json<A::Output>> {
-    // Serde's message can quote the input, which may be private.
-    let action: A = serde_json::from_value(args)
-        .map_err(|_| Error::invalid("The request has missing or malformed fields."))?;
-    action.act(&state, &caller).await.map(Json)
+    // A long list of edits can wait for others with all of it in memory.
+    let _place = sent.place;
+    sent.value.act(&state, &caller).await.map(Json)
 }
 
 fn route<A: Act>(router: Router<State>) -> Router<State> {
@@ -518,11 +513,6 @@ impl Act for api::Resolve {
     }
 }
 
-/// A download goes out in pieces of this size.
-const PIECE: usize = 64 * 1024;
-/// Whoever takes no piece for so long is gone, or keeps others waiting.
-const STALLED: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
-
 /// What a content token opens.
 pub(super) fn token(state: &State, caller: &Caller, file: &Id, revision: i64) -> Result<String> {
     let what = format!("version:{file}:{revision}");
@@ -571,31 +561,19 @@ async fn download(
         None => bytes,
     };
     // The place is given back when the last byte is out, or as soon as nobody takes them.
-    let (give, take) = mpsc::channel(1);
+    let (tap, body) = tap();
     tokio::spawn(async move {
         let (_room, mut bytes) = (room, bytes);
         loop {
-            let mut part = match bytes.next().await {
-                Ok(Some(part)) => Bytes::from(part),
+            let part = match bytes.next().await {
+                Ok(Some(part)) => part,
                 Ok(None) => return,
-                Err(e) => {
-                    let failure = from_log(e).into_failure();
-                    let _ = give.try_send(Err(std::io::Error::other(failure.message)));
-                    return;
-                }
+                Err(e) => return tap.fail(from_log(e).into_failure().message),
             };
-            while !part.is_empty() {
-                let piece = part.split_to(part.len().min(PIECE));
-                // Dropping `give` ends the answer before its length, so nobody takes it for whole.
-                if !matches!(timeout(STALLED, give.send(Ok(piece))).await, Ok(Ok(()))) {
-                    return;
-                }
+            if !tap.pour(&part).await {
+                return;
             }
         }
     });
-    let body = stream::unfold(take, |mut take| async move {
-        let piece: Option<std::io::Result<Bytes>> = take.recv().await;
-        piece.map(|piece| (piece, take))
-    });
-    sending.response(Body::from_stream(body))
+    sending.response(body)
 }

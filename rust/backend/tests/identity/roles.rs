@@ -1,7 +1,7 @@
 //! The guard on second factors, as the server's own database role meets it.
 use crate::support::{KEY, NOW, ORIGIN};
 use aulora_backend::{Clock, Env, Settings, modules, start};
-use sqlx::{Executor, PgPool, postgres::PgConnectOptions};
+use sqlx::{AssertSqlSafe, Executor, PgPool, postgres::PgConnectOptions};
 use std::sync::{Arc, atomic::AtomicI64};
 
 struct Database {
@@ -22,7 +22,7 @@ impl Database {
             format!("CREATE DATABASE {name}"),
             format!("CREATE ROLE {name} LOGIN PASSWORD 'fixture'"),
         ] {
-            admin.execute(sql.as_str()).await.unwrap();
+            admin.execute(AssertSqlSafe(sql)).await.unwrap();
         }
         let options: PgConnectOptions = url.parse().unwrap();
         let options = options.database(&name);
@@ -54,7 +54,7 @@ impl Database {
             format!("DROP DATABASE {} WITH (FORCE)", self.name),
             format!("DROP ROLE {}", self.name),
         ] {
-            self.admin.execute(sql.as_str()).await.unwrap();
+            self.admin.execute(AssertSqlSafe(sql)).await.unwrap();
         }
     }
 }
@@ -134,7 +134,7 @@ async fn the_server_does_not_start_as_the_owner_of_its_tables() {
         .await
         .unwrap();
     let member = format!("GRANT \"{owner}\" TO {}", database.name);
-    database.admin.execute(member.as_str()).await.unwrap();
+    database.admin.execute(AssertSqlSafe(member)).await.unwrap();
     let settings = database.settings(true);
     assert!(
         start(database.serving.clone(), settings, modules())

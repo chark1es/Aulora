@@ -1,13 +1,16 @@
 //! The devices that can be woken. Each belongs to one session and goes with it.
-use super::push::{Kind, Push};
+use super::push::{self, Kind, Push};
 use crate::{
     Answer, Caller, Ctx, Error, Handle, Result, State, View, http::Body, limit, stored_id,
 };
 use aulora_api::{
     Id,
-    notifications::{Devices, PushDevice, PushTarget, RegisterDevice, Registered, RevokeDevice},
+    notifications::{
+        Devices, PushDevice, PushKeys, PushTarget, RegisterDevice, Registered, RevokeDevice,
+    },
 };
 use aulora_crypto::Context;
+use aulora_web_push::Recipient;
 use axum::{Json, extract::State as Shared};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use sha2::{Digest, Sha256};
@@ -35,7 +38,9 @@ fn token(token: String, kind: Kind) -> Result<(Kind, String)> {
 }
 
 fn endpoint(push: &Push, url: String, kind: Kind, max: usize) -> Result<(Kind, String)> {
-    if url.len() <= max && push.takes(kind, &url) {
+    // Something else could follow in what is stored.
+    let is_plain = url.bytes().all(|byte| byte.is_ascii_graphic());
+    if url.len() <= max && is_plain && push.takes(kind, &url) {
         Ok((kind, url))
     } else {
         Err(Error::invalid(
@@ -49,17 +54,26 @@ pub(super) fn digest(kind: Kind, address: &str) -> Vec<u8> {
     Sha256::digest(format!("{}:{address}", kind.name())).to_vec()
 }
 
-/// How to wake it, and where. A browser's keys aren't kept, because nothing is
-/// ever sent that would have to be encrypted with them.
-fn target(push: &Push, target: PushTarget) -> Result<(Kind, String)> {
-    match target {
+/// How to wake it, and where, and what seals a push for it. A browser's keys aren't kept,
+/// because it gets only empty ones.
+fn target(push: &Push, target: PushTarget) -> Result<(Kind, String, Option<Recipient>)> {
+    let (kind, address) = match target {
         PushTarget::Web { endpoint: url, .. } => endpoint(push, url, Kind::Web, MAX_ENDPOINT),
         PushTarget::Ios { token: text } => token(text, Kind::Ios),
         PushTarget::Android { token: text } => token(text, Kind::Android),
-        PushTarget::UnifiedPush { endpoint: url } => {
-            endpoint(push, url, Kind::UnifiedPush, MAX_TOKEN)
+        PushTarget::UnifiedPush {
+            endpoint: url,
+            keys,
+        } => {
+            let (kind, url) = endpoint(push, url, Kind::UnifiedPush, MAX_TOKEN)?;
+            let parse = |keys: PushKeys| {
+                let keys = Recipient::parse(&keys.p256dh, &keys.auth);
+                keys.ok_or_else(|| Error::invalid("Those aren't the keys for a push."))
+            };
+            return Ok((kind, url, keys.map(parse).transpose()?));
         }
-    }
+    }?;
+    Ok((kind, address, None))
 }
 
 pub(super) async fn register(
@@ -80,13 +94,15 @@ pub(super) async fn register(
     {
         return Err(Error::invalid("That isn't a platform."));
     }
-    let (kind, address) = target(&push, wire.target)?;
+    let (kind, address, keys) = target(&push, wire.target)?;
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
     // Holds the session, so that signing out can't miss a device that is just
     // being added.
     caller.again(ctx.db(), now, true).await?;
+    // The same address with other keys is still the same phone.
     let hash = digest(kind, &address);
+    let address = push::stored(address, keys.as_ref());
     let device = save(&mut ctx, &caller, &platform, kind, &address, hash).await?;
     ctx.commit().await?;
     Ok(Json(Registered { device }))
@@ -224,6 +240,7 @@ mod tests {
         };
         let unified = |endpoint: &str| PushTarget::UnifiedPush {
             endpoint: endpoint.into(),
+            keys: None,
         };
         assert!(target(web("https://push.example.com/a")).is_ok());
         assert!(target(unified("https://push.example.com/a")).is_ok());
@@ -233,6 +250,8 @@ mod tests {
             "https://169.254.169.254/latest",
             "https://[fd00::1]/a",
             "https://postgres/a",
+            // Nobody writes their own second line into what is stored.
+            "https://push.example.com/a\nb c",
         ] {
             assert!(target(web(bad)).is_err(), "{bad}");
             assert!(target(unified(bad)).is_err(), "{bad}");
@@ -254,5 +273,22 @@ mod tests {
             token: "abc:DEF-1_2".into(),
         };
         assert!(target(android).is_ok());
+    }
+
+    #[test]
+    fn keys_that_seal_nothing_are_refused() {
+        let push = Push::of(&Env::default(), "https://team.example");
+        let recipient = aulora_web_push::Receiver::new().unwrap().recipient();
+        let with = |p256dh: String, auth: String| {
+            let phone = PushTarget::UnifiedPush {
+                endpoint: "https://push.example.com/a".into(),
+                keys: Some(PushKeys { p256dh, auth }),
+            };
+            super::target(&push, phone).map(|(_, _, keys)| keys.is_some())
+        };
+        let (p256dh, auth) = (recipient.p256dh(), recipient.auth());
+        assert!(matches!(with(p256dh.clone(), auth.clone()), Ok(true)));
+        assert!(with("synthetic".into(), auth).is_err());
+        assert!(with(p256dh, "synthetic".into()).is_err());
     }
 }

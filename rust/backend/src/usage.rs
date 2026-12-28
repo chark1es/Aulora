@@ -10,18 +10,22 @@
 //! | Sockets | One for each device and each tab: ten devices, or a browser with 30 tabs | 64 |
 //! | Subscriptions | A desktop in a large workspace has up to 180 for activity and some dozens for what is open | 5,000, which is 20 such devices. They cost 170 reads a second |
 //! | Changes | Somebody who writes fast makes 1 a second, and sorting a board or marking everything as read some dozens at once | 1,000 at once, and 10 more each second |
+//!
+//! **Guests** have no account, and anybody can come as many. So all of them share what one
+//! account may use of the database, and one of them gets a third of it at most. A page waits
+//! for news with one request, so three leave room for a reload and a second tab.
 
 use crate::{Error, Result};
 use aulora_api::Id;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore},
     time::{Duration, Instant, timeout},
 };
 
@@ -30,6 +34,8 @@ const SOCKETS: usize = 64;
 const SUBSCRIPTIONS: usize = 5_000;
 const BURST: f64 = 1_000.0;
 const PER_SECOND: f64 = 10.0;
+const GUEST_AT_ONCE: usize = 2;
+const WATCHES: usize = 3;
 /// As long as for a connection from the pool.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -168,6 +174,111 @@ impl Drop for Place {
     }
 }
 
+/// What one guest is doing now. It is there for as long as they are doing something.
+struct Visit {
+    at_once: Arc<Semaphore>,
+    /// The oldest first.
+    watches: Mutex<VecDeque<Arc<Notify>>>,
+}
+
+/// Everyone who comes without an account.
+pub(crate) struct Guests {
+    at_once: Arc<Semaphore>,
+    /// By the digest of their token.
+    visits: Mutex<HashMap<Vec<u8>, Weak<Visit>>>,
+}
+
+impl Default for Guests {
+    fn default() -> Self {
+        Self {
+            at_once: Arc::new(Semaphore::new(AT_ONCE)),
+            visits: Mutex::default(),
+        }
+    }
+}
+
+/// A guest's place at the database. Dropping it gives it back.
+pub(crate) struct Turn {
+    _all: OwnedSemaphorePermit,
+    _own: Option<OwnedSemaphorePermit>,
+    /// Without it, the next request would begin to count anew.
+    _visit: Option<Arc<Visit>>,
+}
+
+impl Guests {
+    fn visit(&self, token: &[u8]) -> Arc<Visit> {
+        let mut all = lock(&self.visits);
+        if let Some(visit) = all.get(token).and_then(Weak::upgrade) {
+            return visit;
+        }
+        if all.len() >= 1_024 && all.len().is_multiple_of(256) {
+            all.retain(|_, visit| visit.strong_count() > 0);
+        }
+        let visit = Arc::new(Visit {
+            at_once: Arc::new(Semaphore::new(GUEST_AT_ONCE)),
+            watches: Mutex::default(),
+        });
+        all.insert(token.to_vec(), Arc::downgrade(&visit));
+        visit
+    }
+
+    /// Take it before a connection, and never a second one while you hold it. `token` is the
+    /// digest of the guest's, if this is one already.
+    pub async fn turn(&self, token: Option<&[u8]>) -> Result<Turn> {
+        let visit = token.map(|token| self.visit(token));
+        let turns = async {
+            // One's own first, so that nobody waits in the place of others.
+            let own = match &visit {
+                Some(visit) => Some(visit.at_once.clone().acquire_owned().await?),
+                None => None,
+            };
+            Ok::<_, AcquireError>((own, self.at_once.clone().acquire_owned().await?))
+        };
+        let turns = timeout(PATIENCE, turns).await;
+        let Ok(Ok((own, all))) = turns else {
+            return Err(Error::busy());
+        };
+        Ok(Turn {
+            _all: all,
+            _own: own,
+            _visit: visit,
+        })
+    }
+
+    /// Begins to wait for news. If this guest waits too often already, the oldest has to end.
+    pub fn watch(&self, token: &[u8]) -> Watching {
+        let (visit, end) = (self.visit(token), Arc::new(Notify::new()));
+        let mut watches = lock(&visit.watches);
+        if watches.len() >= WATCHES
+            && let Some(oldest) = watches.pop_front()
+        {
+            oldest.notify_one();
+        }
+        watches.push_back(end.clone());
+        drop(watches);
+        Watching { visit, end }
+    }
+}
+
+pub(crate) struct Watching {
+    visit: Arc<Visit>,
+    end: Arc<Notify>,
+}
+
+impl Watching {
+    /// Returns once a newer one has taken this place.
+    pub async fn is_over(&self) {
+        self.end.notified().await;
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        let mut watches = lock(&self.visit.watches);
+        watches.retain(|end| !Arc::ptr_eq(end, &self.end));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +333,52 @@ mod tests {
         turns.pop();
         let _again = usage.turn(&mira).await.unwrap();
         assert!(next().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn guests_share_their_places_and_one_of_them_never_gets_all() {
+        let guests = Guests::default();
+        let waits =
+            |token: &'static [u8]| timeout(Duration::from_millis(50), guests.turn(Some(token)));
+        let mut turns = Vec::new();
+        for _ in 0..GUEST_AT_ONCE {
+            turns.push(guests.turn(Some(b"sam")).await.unwrap());
+        }
+        assert!(waits(b"sam").await.is_err());
+        for token in [b"kim", b"kim", b"lee", b"lee"] {
+            turns.push(guests.turn(Some(token)).await.unwrap());
+        }
+        // All of them together have no more than one account.
+        assert_eq!(turns.len(), AT_ONCE);
+        assert!(waits(b"new").await.is_err());
+        turns.remove(0);
+        turns.push(guests.turn(None).await.unwrap());
+        turns.clear();
+        let _again = waits(b"sam").await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_watch_ends_the_oldest_of_the_same_guest() {
+        let guests = Guests::default();
+        let is_over = async |watching: &Watching| {
+            let over = timeout(Duration::from_millis(50), watching.is_over());
+            over.await.is_ok()
+        };
+        let other = guests.watch(b"kim");
+        let mut own: Vec<Watching> = (0..WATCHES).map(|_| guests.watch(b"sam")).collect();
+        for watching in &own {
+            assert!(!is_over(watching).await);
+        }
+        own.push(guests.watch(b"sam"));
+        assert!(is_over(&own[0]).await && !is_over(&own[1]).await);
+        // One that is done leaves its place to the next.
+        own.truncate(2);
+        own.push(guests.watch(b"sam"));
+        own.push(guests.watch(b"sam"));
+        assert!(!is_over(&own[1]).await && !is_over(&other).await);
+        drop((own, other));
+        let kept = lock(&guests.visits);
+        assert!(kept.values().all(|visit| visit.strong_count() == 0));
     }
 
     #[test]

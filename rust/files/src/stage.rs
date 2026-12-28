@@ -158,8 +158,34 @@ fn job_id(text: &str, prefix: &str) -> Result<(), Error> {
     }
 }
 
+/// In bytes.
+const LONGEST_NAME: usize = 255;
+
+/// A name from elsewhere, such as Google Drive, as the log takes it: without control
+/// characters, and no longer than it may be.
+pub fn fitting_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name = name.trim();
+    if name.is_empty() {
+        return "File".into();
+    }
+    if name.len() <= LONGEST_NAME {
+        return name.to_owned();
+    }
+    // The end says what it is, unless it is no ending at all.
+    let (stem, end) = match name.rfind('.') {
+        Some(at) if name.len() - at <= 16 => name.split_at(at),
+        _ => (name, ""),
+    };
+    let mut most = LONGEST_NAME - end.len();
+    while !stem.is_char_boundary(most) {
+        most -= 1;
+    }
+    format!("{}{end}", stem[..most].trim_end())
+}
+
 fn name(text: &str) -> Result<(), Error> {
-    if text.trim().is_empty() || text.len() > 255 || text.chars().any(char::is_control) {
+    if text.trim().is_empty() || text.len() > LONGEST_NAME || text.chars().any(char::is_control) {
         Err(Error::Invalid("file name"))
     } else {
         Ok(())
@@ -324,4 +350,20 @@ async fn check(format: Format, bytes: &[u8]) -> Result<(), Error> {
         .await
         .map_err(|_| Error::Invalid("content could not be checked"))?
         .map_err(Error::Invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_from_drive_fits_the_log_and_keeps_its_end() {
+        assert_eq!(fitting_name(" Plan\u{7}\n.pdf "), "Plan.pdf");
+        assert_eq!(fitting_name("\n \t"), "File");
+        let long = fitting_name(&format!("{}.docx", "é".repeat(300)));
+        assert!(long.len() <= LONGEST_NAME && long.len() > LONGEST_NAME - 3);
+        assert!(long.ends_with("é.docx"));
+        let odd = fitting_name(&format!("a.{}", "b".repeat(300)));
+        assert_eq!(odd.len(), LONGEST_NAME);
+    }
 }

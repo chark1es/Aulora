@@ -16,7 +16,7 @@ use anyhow::{Context, anyhow, bail, ensure};
 use aulora_crypto::{FileHead, KeyState, Keyring};
 use aulora_files::Loss;
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -98,6 +98,7 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
     .await?;
     let mut versions = BTreeSet::new();
     for (table, column, json) in columns {
+        // Postgres quoted both names.
         let sql = if json {
             format!(
                 r#"SELECT DISTINCT m[1] FROM {table},
@@ -109,7 +110,9 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
                  WHERE {column} LIKE 'aulora-sse-v1.%'"
             )
         };
-        let found: Vec<String> = sqlx::query_scalar(&sql).fetch_all(pool).await?;
+        let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+            .fetch_all(pool)
+            .await?;
         versions.extend(found);
     }
     Ok(versions)

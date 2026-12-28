@@ -4,9 +4,13 @@ mod support;
 use aulora_legacy::{Limits, router};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 use support::config;
-use tokio::{net::TcpListener, sync::watch, time::timeout};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+    time::timeout,
+};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 /// The recordings replace timestamps, which differ on every run.
@@ -37,7 +41,7 @@ async fn recorded_clients_get_the_same_answers() {
         let (sender, receiver) = watch::channel(config("Harbor"));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let app = router(&receiver, Limits::default());
+        let app = router(&receiver, Arc::new(Semaphore::new(16)), Limits::default());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let calls = recording["http"].as_array().unwrap();

@@ -2,6 +2,7 @@ mod common;
 
 use aulora_files::{Choice, Command, Error, Files, Hold, ObjectStore, Policy};
 use common::*;
+use sqlx::AssertSqlSafe;
 use std::time::Duration;
 
 async fn key(env: &Env, revision: i64) -> String {
@@ -277,7 +278,7 @@ async fn a_sweep_rechecks_before_each_deletion() {
 
 /// A second handle whose connections default to `REPEATABLE READ`.
 async fn repeatable(env: &Env) -> Files<Faults> {
-    let settings = [("default_transaction_isolation", "repeatable\\ read")];
+    let settings = [("default_transaction_isolation", "repeatable read")];
     let pool = sqlx::PgPool::connect_with(options(&env.database).options(settings))
         .await
         .unwrap();
@@ -344,12 +345,12 @@ async fn a_repeatable_read_pool_still_sees_the_backup_before_claiming() {
 
 /// Make expiring `file` fail with `code`, every time.
 async fn refuse_expiry(env: &Env, file: &str, code: &str) {
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
          $$ BEGIN RAISE EXCEPTION USING ERRCODE='{code}', MESSAGE='injected'; END $$;
          CREATE OR REPLACE TRIGGER refuse BEFORE DELETE ON file_object_refs FOR EACH ROW
          WHEN (OLD.file_id='{file}') EXECUTE FUNCTION refuse()"
-    ))
+    )))
     .execute(&env.pool)
     .await
     .unwrap();

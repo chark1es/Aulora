@@ -1,4 +1,4 @@
-use super::faults::Fault;
+use super::faults::{Fault, Kind};
 use aulora_drive_sync::{Account, CompletedFile, Head, Permission};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -298,6 +298,9 @@ pub struct State {
     pub removals: Vec<(String, i64)>,
     /// The original of each file the app made.
     pub originals: BTreeMap<String, String>,
+    /// Every page of this list names another one.
+    #[serde(default)]
+    pub endless: Option<Kind>,
 }
 
 impl State {
@@ -384,6 +387,7 @@ impl Default for State {
             foreign: BTreeSet::new(),
             removals: Vec::new(),
             originals: BTreeMap::new(),
+            endless: None,
         }
     }
 }
