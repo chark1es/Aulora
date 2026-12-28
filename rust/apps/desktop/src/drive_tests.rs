@@ -932,6 +932,63 @@ fn a_shape_is_moved_resized_and_painted_with_the_keyboard_alone(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_change_is_taken_back_and_nothing_of_others_with_it(cx: &mut TestAppContext) {
+    let first = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
+    let second = placed(2_090_000, 2_000_000, 3_000_000, 1_500_000);
+    let mac = cfg!(target_os = "macos");
+    let undo = if mac { "cmd-z" } else { "ctrl-z" };
+    let mut stage = open_boats(&first, cx);
+    press_on(&stage, "Shape: Boat", cx);
+    stage.press("right", cx);
+    takes(&mut stage, &boats(2, &second, &Value::Null), cx);
+    says(&mut stage, "5.8 cm from the left", cx);
+
+    // The keys work from the slide, and the version from before becomes a new one.
+    tab_until(&stage, "Slide 1 with 2 shapes", cx);
+    stage.press(undo, cx);
+    let brought = |stage: &mut Stage, cx: &mut TestAppContext| {
+        stage.wait("a version", cx, |this, _| {
+            this.question("files/restore").is_some()
+        });
+        let own = stage.question("files/restore").unwrap();
+        (own["revision"].clone(), own["base"].clone())
+    };
+    assert_eq!(brought(&mut stage, cx), (json!(1), json!(2)));
+    let saved = json!({"revision": 3, "head": 3, "conflict": null, "fork": null});
+    stage.answer("files/restore", &saved, cx);
+    let opened = |revision: i64| {
+        let mut file = file(revision);
+        (file["name"], file["format"]) = (json!("boats.pptx"), json!("pptx"));
+        json!({"file": file, "way": "edit_original", "reason": null,
+            "url": "/v2/files/content/a", "links": []})
+    };
+    stage.answer("files.open", &opened(3), cx);
+    stage.answer("files/view", &boats(3, &first, &Value::Null), cx);
+    says(&mut stage, "5.6 cm from the left", cx);
+
+    // Another change, and then somebody else saves too.
+    press_on(&stage, "Shape: Boat", cx);
+    stage.press("right", cx);
+    takes(&mut stage, &boats(4, &second, &Value::Null), cx);
+    stage.wait("the file's stream", cx, |this, _| {
+        let own = |frame: &Value| frame["stream"] == "file:lake";
+        this.frames.iter().any(own)
+    });
+    let now = json!({"file": opened(5)["file"], "conflicts": []});
+    stage.snapshot("file:lake", 5, now, cx);
+    std::thread::sleep(Duration::from_millis(1_100));
+    cx.executor().advance_clock(Duration::from_millis(1_100));
+    stage.answer("files.open", &opened(5), cx);
+    stage.answer("files/view", &boats(5, &second, &Value::Null), cx);
+    press_on(&stage, "Undo", cx);
+    says(&mut stage, "Going back would take away what they did", cx);
+    assert!(stage.question("files/restore").is_none());
+    press_on(&stage, "Put it beside the current one", cx);
+    // Over the version that was one's own, so it can't become the current one.
+    assert_eq!(brought(&mut stage, cx), (json!(1), json!(4)));
+}
+
+#[gpui::test]
 fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
     let first = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
     let mut stage = open_boats(&first, cx);

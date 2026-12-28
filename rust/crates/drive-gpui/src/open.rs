@@ -47,6 +47,7 @@ use crate::{
 mod frame;
 mod link;
 mod marks;
+mod undo;
 
 /// Longer texts are shown, and changed elsewhere.
 const MOST_TYPED: usize = 200_000;
@@ -155,6 +156,8 @@ pub struct FileView {
     options: bool,
     /// A new version was chosen here, so what is told next is about that.
     replacing: bool,
+    /// Somebody wants to take a change back, and others have written since.
+    asks_back: bool,
     /// Where the question is.
     asks: FocusHandle,
     /// What gets the keyboard once it is drawn.
@@ -214,6 +217,7 @@ impl FileView {
             managing: Managing::new(cx),
             options: false,
             replacing: false,
+            asks_back: false,
             asks: cx.focus_handle(),
             next: None,
             said: None,
@@ -583,8 +587,9 @@ impl FileView {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
-        if self.manage_key(event, w, cx) || self.find_key(event, w, cx) {
-            // It was for a form, or for the search.
+        if self.manage_key(event, w, cx) || self.find_key(event, w, cx) || self.undo_key(event, cx)
+        {
+            // It was for a form, for the search, or for the last change.
         } else if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
             self.answer(None, w, cx);
         } else if plain && self.marks_key(event, w, cx) {
@@ -790,6 +795,7 @@ impl FileView {
                     .children(turns)
                     .children(comments)
                     .children(conflicts)
+                    .children(self.undo_buttons(cx))
                     .children(file.map(|_| {
                         self.button("options", "Options", true, cx, |this, cx| {
                             this.options = !this.options;
@@ -1427,6 +1433,7 @@ impl Render for FileView {
             .children(self.drawn_question(cx))
             .children(self.drawn_form(account, w, cx))
             .children(stop)
+            .children(self.undo_question(cx))
             .children(self.drawn_find(w, cx))
             .child(
                 div()

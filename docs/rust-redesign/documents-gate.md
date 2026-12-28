@@ -70,7 +70,7 @@ Where the tests are:
 | Lists on other sheets, small charts and newer rules follow a renamed or shifted sheet | Proved: `what_stands_beside_the_cells_of_another_sheet_goes_along` ◦ |
 | An unsafe edit is refused with a reason | Proved: signed, protected, tracked, locked, merged, and markup that reads two ways |
 | What the app offers less than the engine can | **Missing in the app:** bold and the like for a part of a line, sizes, colours, fonts and number formats, widths and heights, and merging cells |
-| Undo | **Missing** for Word, Excel, PowerPoint and CSV. The engine can take steps back, but the app has no button. A version before can be made current again |
+| Undo, and making it again | Proved for Word, Excel, PowerPoint and CSV files: `rules`, `several_steps_go_back_and_forth_again` ◦, `nothing_of_somebody_else_is_taken_away` ◦; `window`, `a_change_is_taken_back_and_nothing_of_others_with_it` ◦. A step is what was saved at once. Not for Google documents, which have their own history |
 | **Opened in Word, Excel and PowerPoint without a repair** | **Nothing.** Owner evidence. LibreOffice is the only program that has opened an edited file |
 
 ## The fidelity corpus
@@ -111,7 +111,7 @@ Where the tests are:
 | What the plan asks | State |
 | --- | --- |
 | UTF-8 with its line ends | Proved: `engines`, `an_opened_file_is_saved_as_it_was`, `a_new_line_takes_the_form_of_those_around_it`. In the app: `a_text_from_windows_is_typed_into_and_keeps_its_line_ends` ◦. Until 28 December letters behind a new line got into the wrong place there |
-| Undo | By code for text: the field has it. Missing for the cells of a CSV file |
+| Undo | By code for text: the field has it. For the cells of a CSV file as for Office files |
 | Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over` ◦, `words_are_found_in_the_cells_of_a_table` ◦ |
 | A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text` |
 | Nothing in a file is ever run | By code: no engine has anything that could |
@@ -273,7 +273,6 @@ and the steps in [the checks with real accounts](google-account-checks.md).
 | --- | --- |
 | **Missing in the app** | |
 | Zoom for pictures | Small |
-| Undo in Word, Excel, PowerPoint and CSV files | Needs a decision. The engine can take steps back within a session, and the server's worker keeps none. A button that brings back the version before is the small way |
 | Formats for a part of a line, sizes, colours, number formats, widths and merging cells | Medium. The server can do all of them |
 | A PDF with its marks drawn into the pages | Small: the engine has it, and the server doesn't ask it |
 | Pins, headroom and unpinned versions of a linked file, and the numbers before linking | A small change on the server, and a line on the desktop |

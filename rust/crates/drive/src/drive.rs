@@ -18,6 +18,7 @@ use aulora_client_files::{
     conflict::Compared,
     save::Work,
     shelf::{Entry, entries},
+    steps::Go,
     viewer::Can,
 };
 use serde::{Deserialize, Serialize};
@@ -518,6 +519,30 @@ impl Drive {
             (_, Err(why)) => Err(why),
         };
         self.save(work, now)
+    }
+
+    /// Goes one of one's own changes back, or forth again: [`Sheet::way`] says whether that is
+    /// possible, and whether somebody has to be asked first. Without `beside` nothing is done if
+    /// others have changed the file meanwhile.
+    pub fn step(&mut self, file: &Id, go: Go, beside: bool, now: Now) -> Option<(u64, Out)> {
+        let way = self.sheets.get(file)?.way(go)?;
+        if way.beside && !beside {
+            return None;
+        }
+        let work = google::once(&self.hub).map(|once| {
+            Work::Restore(Restore {
+                file: file.clone(),
+                once,
+                base: way.base,
+                revision: way.revision,
+            })
+        });
+        let begun = work.is_ok();
+        let (act, out) = self.save(work, now);
+        if let Some(sheet) = self.sheets.get_mut(file).filter(|_| begun) {
+            sheet.goes(act, go, way.beside);
+        }
+        Some((act, out))
     }
 
     /// Ends a conflict. `compared` is what the person has seen, from [`Sheet::compare`].
@@ -1310,6 +1335,9 @@ impl Drive {
                 {
                     Saves::refused(&mut self.hub, save.number, why);
                 }
+                if let Some(sheet) = self.sheets.get_mut(&save.file) {
+                    sheet.went(save.number, None);
+                }
                 // Mostly somebody was faster, and the views show that then.
                 self.sheets.event(&mut self.hub, &save.file, now);
                 return;
@@ -1317,6 +1345,10 @@ impl Drive {
             Came::Saved(save, saved) => (save, saved),
         };
         let (act, file) = (save.number, save.file);
+        if let Some(sheet) = self.sheets.get_mut(&file) {
+            let current = saved.conflict.is_none().then_some(saved.revision);
+            sheet.went(act, Some(current.ok_or(())));
+        }
         self.uploads.saved(&mut self.hub, act, Ok(file.clone()));
         self.sheets.event(&mut self.hub, &file, now);
         self.look(&file);

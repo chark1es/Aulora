@@ -22,6 +22,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`canvas`](src/canvas.rs) | A presentation, one slide at a time: choosing, moving, resizing, turning and painting its shapes |
 | [`album`](src/album.rs) | The pictures of an open presentation: loading those of the slide on screen, and letting go of others |
 | [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
+| [`open/undo`](src/open/undo.rs) | Taking back one's own last change of an Office file or a table, and making it again |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
 | Route | Screen |
