@@ -472,7 +472,6 @@ fn signed_in(phone: &Phone) -> Outcome {
     lists(phone)
 }
 
-/// Nothing of the account is left, also in the next process.
 /// Someone makes a note and writes in it: the first screen with fields that others can change
 /// too. What they typed stays through a rotation, and gets a mark for Markdown where the cursor
 /// is.
@@ -551,6 +550,7 @@ pub fn explains_calls(phone: &Phone) -> Outcome {
     phone.set_text(MESSAGE, "")
 }
 
+/// Nothing of the account is left, also in the next process.
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     press_button(phone, "Account")?;
