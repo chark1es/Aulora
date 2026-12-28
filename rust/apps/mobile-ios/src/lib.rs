@@ -2,7 +2,7 @@
 //! UIKit. `app` runs it on the main thread and carries out what it wants, and `form`, `list`,
 //! `paper`, `talk` and `look` draw what it describes on the stacks of `aulora-ui-uikit`. `face`
 //! is a person or a workspace in a row. `files`, `pick`, `image`, `going` and `tile` are for
-//! files in messages. `wall` draws a board, and `day` a calendar. `vault`, `keychain` and
+//! files in messages. `touches` finds the row that a finger meant. `wall` draws a board, and `day` a calendar. `vault`, `keychain` and
 //! `trust` are what iOS adds to the network's thread of `aulora-account`. `notices` shows what there
 //! is to say while nobody looks at the app, and `push` is a process of its own for that.
 
@@ -70,6 +70,8 @@ mod sound;
 mod talk;
 #[cfg(target_os = "ios")]
 mod tile;
+#[cfg(target_os = "ios")]
+mod touches;
 #[cfg(target_os = "ios")]
 pub mod trust;
 pub mod vault;

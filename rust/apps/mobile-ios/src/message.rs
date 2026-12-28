@@ -32,6 +32,7 @@ use objc2_ui_kit::{
 use crate::app;
 use crate::talk::names;
 use crate::tile::{Tile, pin};
+use crate::touches;
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -386,7 +387,11 @@ impl Message {
             // Without anywhere to go, a tap does what it does on the message.
             frame.setUserInteractionEnabled(quote.tap.is_some());
             if let Some(go) = quote.tap.clone() {
-                let tap = move || app::act(&go, &Typed::default());
+                let tap = move || {
+                    if let Some(go) = touches::tap(Some(go.clone())) {
+                        app::act(&go, &Typed::default());
+                    }
+                };
                 let tap = action("", None, tap, mtm);
                 frame.addAction_forControlEvents(&tap, UIControlEvents::TouchUpInside);
             }
@@ -427,8 +432,8 @@ impl Message {
         letter(look);
         let own = does.cloned();
         let run = move || {
-            if let Some(own) = &own {
-                app::act(own, &Typed::default());
+            if let Some(own) = touches::tap(own.clone()) {
+                app::act(&own, &Typed::default());
             }
         };
         let run = action(title, None, run, self.mtm());
