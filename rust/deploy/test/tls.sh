@@ -520,7 +520,7 @@ push_relay() {
   [ "$facts" = '268435456 true [ALL] node' ] || fail "it isn't locked down: $facts"
   [ -z "$(docker port "$relay")" ] || fail 'it is open to the outside'
   if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$relay" | has UNIFIEDPUSH; then
-    fail 'this version must not serve UnifiedPush'
+    fail 'the relay must not serve UnifiedPush, the server does'
   fi
   if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(compose ps -q server)" | has APNS_; then
     fail 'the server has the key of Apple'

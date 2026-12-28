@@ -13,8 +13,8 @@ on:
         description: How many devices, from the fewest to the most
         default: "50,200,1000"
       before:
-        description: Another commit to compare with. This one is the last that opened each stream by itself
-        default: eebe740064b3971b52c86e31ba80fcdb35bd7ca1
+        description: Another commit to compare with. The last that opened each stream by itself is eebe740064b3971b52c86e31ba80fcdb35bd7ca1
+        default: ""
 
 concurrency:
   # Another label on the pull request must not end it.
@@ -37,12 +37,15 @@ jobs:
         ports: ["127.0.0.1:55432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
     env:
-      BEFORE: ${{ inputs.before || 'eebe740064b3971b52c86e31ba80fcdb35bd7ca1' }}
-      # Both states share what they have in common.
+      # Only this state is measured, unless somebody names another.
+      BEFORE: ${{ inputs.before }}
+      STATES: ${{ inputs.before && 'before now' || 'now' }}
+      # Two states share what they have in common.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
-      # Both on one machine and one after the other: two machines differ more than two states.
+      # Two on one machine and one after the other: two machines differ more than two states.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: env.BEFORE != ''
         with:
           persist-credentials: false
           ref: ${{ env.BEFORE }}
@@ -53,10 +56,13 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: now
       - run: rustup toolchain install 1.100.0 --profile minimal
-      # Optimized and with as many connections as the real one. The same test measures both.
+      # Optimized and with as many connections as the real one. The same test measures both, so
+      # it has to compile with the other state too.
       - run: |
-          cp now/rust/backend/tests/devices.rs before/rust/backend/tests/devices.rs
-          for state in before now; do
+          if [ -n "$BEFORE" ]; then
+            cp now/rust/backend/tests/devices.rs before/rust/backend/tests/devices.rs
+          fi
+          for state in $STATES; do
             (cd "$state/rust" && cargo test --release --locked -p aulora-backend --test devices --no-run)
           done
       - name: Measure one size after the other
@@ -68,7 +74,7 @@ jobs:
           ulimit -n 65536
           failed=0
           for size in ${SIZES//,/ }; do
-            for state in before now; do
+            for state in $STATES; do
               echo "devices: == $state" | tee -a "$RUNNER_TEMP/devices.txt"
               (cd "$state/rust" && AULORA_SCALE_DEVICES=$size cargo test --release --locked \
                 -p aulora-backend --test devices -- --ignored --nocapture) 2>&1 | tee -a "$RUNNER_TEMP/devices.txt"

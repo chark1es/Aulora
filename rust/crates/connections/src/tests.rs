@@ -12,7 +12,7 @@ use aulora_account::{
 };
 use aulora_api::{
     Code, Failure, Id, Server,
-    calendar::{Draft, When},
+    calendar::{Answer, Draft, Reach, When},
     connections::{Access, Service},
     github::Kind,
     identity::{Device, Return},
@@ -940,6 +940,55 @@ fn an_event_that_google_refuses_is_kept_and_can_be_copied() {
         (lines[0], lines[2], lines[3]),
         ("Lunch", "Hut", "Bring maps")
     );
+}
+
+#[test]
+fn an_answer_and_a_change_of_a_series_go_out_with_the_time_that_was_meant() {
+    let mut app = App::connected();
+    let start = When::Time {
+        at: START + HOUR,
+        zone: "Etc/UTC".into(),
+    };
+    let wish = Wish::Respond {
+        calendar: id("work"),
+        event: "dinner".into(),
+        version: "v1".into(),
+        title: "Dinner".into(),
+        reach: Reach::One,
+        at: Some(start.clone()),
+        answer: Answer::Tentative,
+        note: "Maybe late".into(),
+        notify: false,
+    };
+    app.call(|services, accounts, now| services.change_event(accounts, wish, "", now));
+    let sent = &app.outbox[0];
+    assert_eq!(sent.name, "calendar.respond");
+    assert_eq!(sent.args["answer"], "tentative");
+    assert_eq!(
+        sent.args["at"],
+        json!({"at": START + HOUR, "zone": "Etc/UTC"})
+    );
+    // Whatever is refused can be copied, also after a restart.
+    app.deliver(json!({"id": "w1", "event": "dinner"}));
+    app.answer(
+        "calendar.write",
+        json!({"state": "failed", "message": "It has moved."}),
+    );
+    app.restart();
+    let letter = &app.services.letters()[0];
+    assert_eq!(letter.wish.words(), "Answering “Dinner”");
+    let text = letter.wish.text(local(START, &|_| 0).0, &|_| 0);
+    assert_eq!(text.as_deref(), Some("Maybe late"));
+
+    // What an older version kept has no reach yet.
+    let old = json!({"Delete": {"calendar": "work", "event": "e1", "version": "v1",
+        "title": "Lunch", "notify": false}});
+    let old: Wish = serde_json::from_value(old).unwrap();
+    assert_eq!(old.words(), "Deleting “Lunch”");
+    let Wish::Delete { reach, at, .. } = old else {
+        panic!("another wish");
+    };
+    assert_eq!((reach, at), (Reach::One, None));
 }
 
 #[test]

@@ -2,7 +2,10 @@
 //! a new event has an ID that Aulora chose, and a change or removal names the
 //! version that the person saw.
 use super::{
-    own, sync,
+    own,
+    respond::{self, Reply},
+    series::{self, Ask, Plan, Planned},
+    sync,
     view::editable,
     wire::{Entry, Stored, body, entry},
 };
@@ -18,7 +21,7 @@ use aulora_api::{
 };
 use axum::http::Method;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub(super) const DRAFT: &str = "calendar.draft";
@@ -67,13 +70,15 @@ pub(super) fn check(draft: &Draft) -> Result<()> {
     }
 }
 
-struct Wish<'a> {
-    calendar: &'a Id,
-    event: String,
-    kind: &'static str,
-    version: Option<&'a str>,
-    draft: Option<&'a Draft>,
-    notify: bool,
+pub(super) struct Wish<'a> {
+    pub calendar: &'a Id,
+    pub event: String,
+    pub kind: &'static str,
+    /// The event at Google has to have it still.
+    pub version: Option<String>,
+    /// What there is to do, in the form of its kind. It is stored sealed.
+    pub content: Option<Value>,
+    pub notify: bool,
 }
 
 /// Checks what every change needs, and gives the calendar's role.
@@ -88,11 +93,11 @@ async fn may_write(ctx: &mut Ctx, calendar: &Id) -> Result<super::Own> {
     Ok(own)
 }
 
-async fn queue(ctx: &mut Ctx, wish: Wish<'_>) -> Result<Write> {
+pub(super) async fn queue(ctx: &mut Ctx, wish: Wish<'_>) -> Result<Write> {
     let (state, user, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
     let id = ctx.new_id();
-    let draft = match wish.draft {
-        Some(draft) => Some(seal(&state, DRAFT, id.as_str(), draft)?),
+    let content = match &wish.content {
+        Some(content) => Some(seal(&state, DRAFT, id.as_str(), content)?),
         None => None,
     };
     sqlx::query(
@@ -105,7 +110,7 @@ async fn queue(ctx: &mut Ctx, wish: Wish<'_>) -> Result<Write> {
     .bind(&wish.event)
     .bind(wish.kind)
     .bind(wish.version)
-    .bind(draft)
+    .bind(content)
     .bind(wish.notify)
     .bind(now)
     .execute(ctx.db())
@@ -151,28 +156,47 @@ impl Handle for Create {
             event,
             kind: "create",
             version: None,
-            draft: Some(&self.draft),
+            content: Some(serde_json::to_value(&self.draft)?),
             notify: false,
         };
         queue(ctx, wish).await
     }
 }
 
-/// The event has to be one that this person may change, as they saw it.
-async fn current(ctx: &mut Ctx, calendar: &Id, event: &str, version: &str) -> Result<()> {
+/// An event as the person saw it.
+pub(super) struct Found {
+    pub stored: Stored,
+    /// The series that it belongs to as one that was changed, and when it would have been.
+    pub series: Option<String>,
+    pub original_at: Option<i64>,
+    /// Of the calendar.
+    pub zone: String,
+}
+
+type FoundRow = (Option<String>, Option<i64>, String, String, String);
+
+/// The event has to be one that this person `may` change, as they saw it.
+pub(super) async fn current(
+    ctx: &mut Ctx,
+    calendar: &Id,
+    event: &str,
+    version: &str,
+    may: fn(Role, &Stored) -> bool,
+) -> Result<Found> {
     let own = may_write(ctx, calendar).await?;
     let state = ctx.state.clone();
-    let row = sqlx::query_as::<_, (Option<String>, String, String)>(
-        "SELECT series_id, version, details FROM calendar_events
-         WHERE calendar_id = $1 AND external_id = $2 AND NOT cancelled",
+    let row = sqlx::query_as::<_, FoundRow>(
+        "SELECT e.series_id, e.original_at, e.version, e.details, c.time_zone
+         FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
+         WHERE e.calendar_id = $1 AND e.external_id = $2 AND NOT e.cancelled",
     )
     .bind(calendar.as_str())
     .bind(event)
     .fetch_optional(ctx.db())
     .await?;
-    let (series, now, details) = row.ok_or_else(Error::not_found)?;
+    let (series, original_at, now, details, zone) = row.ok_or_else(Error::not_found)?;
     let stored = sync::opened(&state, calendar.as_str(), event, &details)?;
-    if !editable(own.role, &stored, series.as_deref()) {
+    if !may(own.role, &stored) {
         return Err(Error::denied());
     }
     if stored.meeting.is_some() {
@@ -185,38 +209,77 @@ async fn current(ctx: &mut Ctx, calendar: &Id, event: &str, version: &str) -> Re
             "The event has changed meanwhile. Look at it again.",
         ));
     }
-    Ok(())
+    Ok(Found {
+        stored,
+        series,
+        original_at,
+        zone,
+    })
 }
 
 impl Handle for Update {
     async fn run(self, ctx: &mut Ctx) -> Result<Write> {
         check(&self.draft)?;
-        current(ctx, &self.calendar, &self.event, &self.version).await?;
-        let wish = Wish {
+        let ask = Ask {
             calendar: &self.calendar,
-            event: self.event.clone(),
-            kind: "update",
-            version: Some(&self.version),
+            event: &self.event,
+            version: &self.version,
+            reach: self.reach,
+            at: self.at.as_ref(),
             draft: Some(&self.draft),
-            notify: self.notify,
         };
-        queue(ctx, wish).await
+        change_one(ctx, ask, self.notify).await
     }
 }
 
 impl Handle for Delete {
     async fn run(self, ctx: &mut Ctx) -> Result<Write> {
-        current(ctx, &self.calendar, &self.event, &self.version).await?;
-        let wish = Wish {
+        let ask = Ask {
             calendar: &self.calendar,
-            event: self.event.clone(),
-            kind: "delete",
-            version: Some(&self.version),
+            event: &self.event,
+            version: &self.version,
+            reach: self.reach,
+            at: self.at.as_ref(),
             draft: None,
-            notify: self.notify,
         };
-        queue(ctx, wish).await
+        change_one(ctx, ask, self.notify).await
     }
+}
+
+/// Changes or deletes an event, one time of a series, or more of them.
+async fn change_one(ctx: &mut Ctx, ask: Ask<'_>, notify: bool) -> Result<Write> {
+    let found = current(ctx, ask.calendar, ask.event, ask.version, editable).await?;
+    let planned = series::plan(ctx, &ask, &found).await?;
+    let (event, kind, version, content) = match planned {
+        Planned::Single => {
+            let kind = if ask.draft.is_some() {
+                "update"
+            } else {
+                "delete"
+            };
+            let content = ask.draft.map(serde_json::to_value).transpose()?;
+            (ask.event.to_owned(), kind, ask.version.to_owned(), content)
+        }
+        // All of it is one event at Google.
+        Planned::Gone { series, version } => (series, "delete", version, None),
+        Planned::Series {
+            series,
+            version,
+            plan,
+        } => {
+            let content = serde_json::to_value(plan)?;
+            (series, "series", version, Some(content))
+        }
+    };
+    let wish = Wish {
+        calendar: ask.calendar,
+        event,
+        kind,
+        version: Some(version),
+        content,
+        notify,
+    };
+    queue(ctx, wish).await
 }
 
 impl Answer for GetWrite {
@@ -262,12 +325,25 @@ impl Target<'_> {
         format!("{url}?sendUpdates={tell}")
     }
 
+    /// The same calendar and wish for another event.
+    pub fn other<'a>(&'a self, event: &'a str) -> Target<'a> {
+        Target { event, ..*self }
+    }
+
     /// Creates it, or finds that it is there already. `None` if it was deleted
     /// since, which nothing brings back.
     pub async fn insert(&self, state: &State, value: &Value) -> Result<Option<Value>, Trouble> {
         let mut value = value.clone();
         value["id"] = self.event.into();
-        let (url, value) = (self.url(false), value.to_string());
+        let mut url = self.url(false);
+        // Otherwise Google leaves them out without a word.
+        if !value["conferenceData"].is_null() {
+            url += "&conferenceDataVersion=1";
+        }
+        if !value["attachments"].is_null() {
+            url += "&supportsAttachments=true";
+        }
+        let value = value.to_string();
         let sent = sync::google(state, self.connection, Access::Write, || {
             Request::post(&url, "application/json", value.clone())
         });
@@ -352,58 +428,94 @@ type Row = (
 );
 
 /// How a change ended.
-enum Done {
-    /// With the event as Google has it now, unless it is gone.
-    Made(Option<Value>),
+pub(super) enum Done {
+    /// With each event that is another one now, as Google has it, or nothing if it is gone.
+    Made(Vec<(String, Option<Value>)>),
     Failed(String),
 }
 
-fn failed(message: &str) -> Result<Done, Trouble> {
+impl Done {
+    pub fn with(event: Value) -> Self {
+        let id = event["id"].as_str().unwrap_or_default().to_owned();
+        Self::Made(vec![(id, Some(event))])
+    }
+}
+
+pub(super) fn failed(message: &str) -> Result<Done, Trouble> {
     Ok(Done::Failed(message.into()))
 }
 
-const CHANGED: &str = "The event has changed in Google Calendar meanwhile. Look at it again.";
-const GONE: &str = "The event doesn't exist any more.";
+pub(super) const CHANGED: &str =
+    "The event has changed in Google Calendar meanwhile. Look at it again.";
+pub(super) const GONE: &str = "The event doesn't exist any more.";
+
+/// What a stored change wants, as its kind says.
+enum Content {
+    Create(Draft),
+    Update(Draft),
+    Delete,
+    Series(Plan),
+    Respond(Reply),
+}
+
+fn content(state: &State, id: &Id, kind: &str, sealed: Option<&str>) -> Result<Option<Content>> {
+    fn of<T: DeserializeOwned>(state: &State, id: &Id, sealed: Option<&str>) -> Result<Option<T>> {
+        let content = sealed.map(|sealed| open(state, DRAFT, id.as_str(), sealed));
+        content.transpose()
+    }
+    Ok(match kind {
+        "create" => of(state, id, sealed)?.map(Content::Create),
+        "update" => of(state, id, sealed)?.map(Content::Update),
+        "series" => of(state, id, sealed)?.map(Content::Series),
+        "respond" => of(state, id, sealed)?.map(Content::Respond),
+        "delete" => Some(Content::Delete),
+        _ => None,
+    })
+}
 
 async fn change(
     state: &State,
     target: &Target<'_>,
-    kind: &str,
     version: Option<&str>,
-    draft: Option<&Draft>,
+    content: Option<Content>,
     zone: &str,
 ) -> Result<Done, Trouble> {
-    match (kind, draft) {
-        ("create", Some(draft)) => match target.insert(state, &body(draft, false)?).await? {
-            Some(event) => Ok(Done::Made(Some(event))),
+    match content {
+        Some(Content::Series(plan)) => series::deliver(state, target, version, zone, &plan).await,
+        Some(Content::Respond(reply)) => respond::deliver(state, target, zone, &reply).await,
+        Some(Content::Create(draft)) => match target.insert(state, &body(&draft, false)?).await? {
+            Some(event) => Ok(Done::with(event)),
             None => failed(GONE),
         },
-        ("update", Some(draft)) => {
-            match target.patch(state, &body(draft, true)?, version).await {
-                Ok(event) => Ok(Done::Made(Some(event))),
+        Some(Content::Update(draft)) => {
+            match target.patch(state, &body(&draft, true)?, version).await {
+                Ok(event) => Ok(Done::with(event)),
                 Err(Trouble::Refused(404 | 410)) => failed(GONE),
                 // Someone else changed it, or we did and the answer got lost.
                 Err(Trouble::Refused(412)) => match target.get(state).await? {
-                    Some(event) if holds(&event, zone, draft) => Ok(Done::Made(Some(event))),
+                    Some(event) if holds(&event, zone, &draft) => Ok(Done::with(event)),
                     Some(_) => failed(CHANGED),
                     None => failed(GONE),
                 },
                 Err(trouble) => Err(trouble),
             }
         }
-        ("delete", _) => match target.delete(state, version).await {
-            Ok(()) => Ok(Done::Made(None)),
-            Err(Trouble::Refused(412)) => match target.get(state).await? {
-                Some(event) if event["status"] != "cancelled" => failed(CHANGED),
-                _ => Ok(Done::Made(None)),
-            },
-            Err(trouble) => Err(trouble),
-        },
-        _ => failed("The change was incomplete."),
+        Some(Content::Delete) => {
+            let gone = || Ok(Done::Made(vec![(target.event.to_owned(), None)]));
+            match target.delete(state, version).await {
+                Ok(()) => gone(),
+                Err(Trouble::Refused(412)) => match target.get(state).await? {
+                    Some(event) if event["status"] != "cancelled" => failed(CHANGED),
+                    _ => gone(),
+                },
+                Err(trouble) => Err(trouble),
+            }
+        }
+        None => failed("The change was incomplete."),
     }
 }
 
-fn holds(event: &Value, zone: &str, draft: &Draft) -> bool {
+pub(super) fn holds(event: &Value, zone: &str, draft: &Draft) -> bool {
     let is = |stored: &Stored| stored.is(draft);
     matches!(entry(event, zone), Some(Entry::Event(found)) if is(&found.stored))
 }
@@ -430,24 +542,14 @@ impl Job for Deliver {
             return Ok(());
         };
         let connection = stored_id(connection)?;
-        let draft: Option<Draft> = match draft {
-            Some(sealed) => Some(open(state, DRAFT, self.id.as_str(), &sealed)?),
-            None => None,
-        };
+        let content = content(state, &self.id, &kind, draft.as_deref())?;
         let target = Target {
             connection: &connection,
             calendar: &external,
             event: &event,
             notify,
         };
-        let changed = change(
-            state,
-            &target,
-            &kind,
-            version.as_deref(),
-            draft.as_ref(),
-            &zone,
-        );
+        let changed = change(state, &target, version.as_deref(), content, &zone);
         let last = run.attempt >= Self::ATTEMPTS;
         let done = match changed.await {
             Ok(done) => done,
@@ -467,13 +569,15 @@ impl Job for Deliver {
         let mut ctx = run.begin().await?;
         let now = ctx.now;
         let (standing, message) = match done {
-            Done::Made(value) => {
-                let change = match value {
-                    Some(value) => entry(&value, &zone),
-                    None => Some(Entry::Gone(event)),
-                };
-                if let Some(change) = change {
-                    sync::apply(&mut ctx, &calendar, change).await?;
+            Done::Made(events) => {
+                for (id, value) in events {
+                    let change = match value {
+                        Some(value) => entry(&value, &zone),
+                        None => Some(Entry::Gone(id)),
+                    };
+                    if let Some(change) = change {
+                        sync::apply(&mut ctx, &calendar, change).await?;
+                    }
                 }
                 ("done", None)
             }

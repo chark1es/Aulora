@@ -8,7 +8,10 @@ use aulora_api::{
     access::{Addon, Permission},
     calendar::Refresh,
 };
-use aulora_client_connections::{calendar::View, day::local, words::as_of};
+use aulora_client_connections::{
+    calendar::{View, missing},
+    words::as_of,
+};
 use aulora_web_client::Section;
 use aulora_web_connections::{links, offset};
 use aulora_web_identity::run;
@@ -131,19 +134,11 @@ fn standing(face: Face) -> AnyView {
         }
         as_of(face.read_at(), face.now.get(), &offset)
     };
-    let missing = move || {
+    let lacks = move || {
         let range = face.range.get();
         let today = face.today.get();
-        face.list(|list| {
-            if list.more {
-                let words = "There is more than fits here. Look at fewer days to see all of it.";
-                return Some(words.to_owned());
-            }
-            let since = list.since.filter(|since| *since > range.0)?;
-            let day = local(since, &offset).0.short(today);
-            Some(format!("Events before {day} aren’t read from Google."))
-        })
-        .flatten()
+        face.list(|list| missing(list, range, today, &offset))
+            .flatten()
     };
     let odd = move || {
         let odd = face.list(|list| list.events.iter().any(|event| event.incomplete));
@@ -167,8 +162,8 @@ fn standing(face: Face) -> AnyView {
         <p class="problem" role="alert">
             {move || face.problem.get()}
         </p>
-        <Show when=move || missing().is_some()>
-            <p class="hint">{missing}</p>
+        <Show when=move || lacks().is_some()>
+            <p class="hint">{lacks}</p>
         </Show>
         <Show when=odd>
             <p class="hint">

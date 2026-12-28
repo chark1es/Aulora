@@ -141,7 +141,8 @@ impl One {
         let (title, body) = said.within(settings.content, saying.kind, name);
         let cue = match (saying.kind, saying.reason) {
             (Kind::Ring, _) => Cue::Ring,
-            (_, Some(Reason::Message | Reason::Follow)) | (Kind::Message, None) => Cue::Message,
+            (_, Some(Reason::Message | Reason::Direct | Reason::Follow))
+            | (Kind::Message, None) => Cue::Message,
             _ => Cue::Mention,
         };
         let cue = settings.sounds.has(cue).then_some(cue);

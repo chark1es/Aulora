@@ -504,6 +504,7 @@ impl Client {
                     choices: self.notice_choices(account.number),
                     allowed: self.notices_allowed(),
                     quiet_until: self.quiet_until(),
+                    waking: self.waking(account.number),
                 },
                 loss: self.loss(account, settings),
                 authority: self.authority,

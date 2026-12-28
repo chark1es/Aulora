@@ -1,13 +1,21 @@
 //! Everything about one entry, and what someone can do with it.
-use crate::{face::Face, form::Desk, page::accounts};
-use aulora_api::{calendar::Event, meetings::Meeting};
+use crate::{
+    face::Face,
+    form::{Desk, reaches},
+    page::accounts,
+};
+use aulora_api::{
+    calendar::{Answer, Event, MAIL_NOTICE, Reach},
+    meetings::Meeting,
+};
 use aulora_client_connections::{
-    calendar::{Change, Entry, Key, Span, answer},
+    calendar::{Change, Entry, Key, Span},
+    invite::{self, Invite},
     words::length,
 };
 use aulora_web_connections::offset;
 use aulora_web_shell::Route;
-use aulora_web_ui::{Dialog, Show, once_drawn};
+use aulora_web_ui::{Dialog, Show, TextField, Toggle, once_drawn};
 use leptos::{html, prelude::*};
 
 /// Which entry they are about, and whether they are open.
@@ -17,17 +25,42 @@ pub struct About {
     pub open: RwSignal<bool>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Doing {
+    Look,
+    Delete,
+    Reply(Answer),
+}
+
+/// What someone does with the entry. It outlives a change of the entry, so that a note isn't
+/// lost while someone writes it.
+#[derive(Clone, Copy)]
+struct Own {
+    doing: RwSignal<Doing>,
+    reach: RwSignal<Reach>,
+    note: RwSignal<String>,
+    notify: RwSignal<bool>,
+    /// The note is too long.
+    problem: RwSignal<bool>,
+}
+
 pub fn details(face: Face, desk: Desk, about: About) -> AnyView {
     let found = Memo::new(move |_| {
         let key = about.chosen.get()?;
         face.entries
             .with(|all| all.iter().find(|entry| entry.key == key).cloned())
     });
-    let asks = RwSignal::new(false);
+    let own = Own {
+        doing: RwSignal::new(Doing::Look),
+        reach: RwSignal::new(Reach::One),
+        note: RwSignal::new(String::new()),
+        notify: RwSignal::new(false),
+        problem: RwSignal::new(false),
+    };
     Effect::new(move |_| {
-        about.chosen.track();
+        about.chosen.with(|_| ());
         if about.open.get() {
-            asks.set(false);
+            own.doing.set(Doing::Look);
         }
     });
     let title = Signal::derive(move || {
@@ -39,7 +72,7 @@ pub fn details(face: Face, desk: Desk, about: About) -> AnyView {
     view! {
         <Dialog open=about.open title>
             {move || match found.get() {
-                Some(entry) => entry_of(face, desk, &entry, asks, about.open),
+                Some(entry) => entry_of(face, desk, &entry, own, about.open),
                 None => {
                     view! { <p>"This isn’t in the calendar on these days any more."</p> }.into_any()
                 }
@@ -49,13 +82,7 @@ pub fn details(face: Face, desk: Desk, about: About) -> AnyView {
     .into_any()
 }
 
-fn entry_of(
-    face: Face,
-    desk: Desk,
-    entry: &Entry,
-    asks: RwSignal<bool>,
-    open: RwSignal<bool>,
-) -> AnyView {
+fn entry_of(face: Face, desk: Desk, entry: &Entry, own: Own, open: RwSignal<bool>) -> AnyView {
     let event = entry.event.clone().filter(|_| entry.meeting.is_none());
     let mut about = vec![entry.span.words(face.today.get(), &offset)];
     if let Span::Time(from, to) = entry.span {
@@ -78,9 +105,7 @@ fn entry_of(
     let text = text.filter(|text| !text.trim().is_empty());
     let guests = event.as_ref().map(|event| {
         let guests = event.guests.iter().map(|guest| {
-            let name = guest.name.as_ref().unwrap_or(&guest.email);
-            let organizer = if guest.organizer { ", organizer" } else { "" };
-            let words = format!("{name}{organizer}: {}", answer(guest.answer));
+            let words = invite::guest(guest);
             view! { <li>{words}</li> }
         });
         guests.collect::<Vec<_>>()
@@ -97,7 +122,7 @@ fn entry_of(
     });
     let actions = match (&entry.meeting, event) {
         (Some(meeting), _) => of_meeting(face, meeting, open),
-        (None, Some(event)) => of_event(face, desk, event, asks, open),
+        (None, Some(event)) => of_event(face, desk, event, own, open),
         (None, None) => ().into_any(),
     };
     view! {
@@ -130,16 +155,12 @@ fn of_meeting(face: Face, meeting: &Meeting, open: RwSignal<bool>) -> AnyView {
     .into_any()
 }
 
-fn of_event(
-    face: Face,
-    desk: Desk,
-    event: Event,
-    asks: RwSignal<bool>,
-    open: RwSignal<bool>,
-) -> AnyView {
+fn of_event(face: Face, desk: Desk, event: Event, own: Own, open: RwSignal<bool>) -> AnyView {
     let change = Change::of(&event, face.access());
+    let asked = Invite::of(&event, face.access());
+    let said = invite::own(&event).map(|own| own.answer);
     let there = event.url.clone().filter(|url| url.starts_with("https://"));
-    let others = event.guests.iter().any(|guest| !guest.own);
+    let others = invite::has_guests(&event);
     let event = StoredValue::new(event);
     let edit = move |_| {
         open.set(false);
@@ -147,21 +168,133 @@ fn of_event(
     };
     let delete = move |notify: bool| {
         open.set(false);
-        event.with_value(|event| desk.delete(event, notify));
+        event.with_value(|event| desk.delete(event, own.reach.get_untracked(), notify));
     };
     // The button that was pressed goes, so the focus needs another place.
     let frame = NodeRef::<html::Div>::new();
-    let turn = move |on: bool| {
-        asks.set(on);
+    let turn = move |doing: Doing| {
+        own.doing.set(doing);
+        own.problem.set(false);
         once_drawn(move || {
             if let Some(frame) = frame.try_get_untracked().flatten() {
                 let _ = frame.focus();
             }
         });
     };
-    let question = move || {
+    let answer = move |answer: Answer| {
+        if !matches!(own.doing.get_untracked(), Doing::Reply(_)) {
+            own.note.set(event.with_value(|event| desk.note(event)));
+            own.reach.set(Reach::One);
+            own.notify.set(false);
+            return turn(Doing::Reply(answer));
+        }
+        own.doing.set(Doing::Reply(answer));
+    };
+    let send = move |submit: leptos::ev::SubmitEvent| {
+        submit.prevent_default();
+        let Doing::Reply(answer) = own.doing.get_untracked() else {
+            return;
+        };
+        let (reach, notify) = (own.reach.get_untracked(), own.notify.get_untracked());
+        let sent = event.with_value(|event| {
+            own.note
+                .with_untracked(|note| desk.respond(event, answer, reach, note, notify))
+        });
+        own.problem.set(!sent);
+        if sent {
+            open.set(false);
+        }
+    };
+    // The answers stay where they are, whatever else is done.
+    let chosen = Memo::new(move |_| match own.doing.get() {
+        Doing::Reply(answer) => Some(answer),
+        _ => said,
+    });
+    let answers = move || {
+        let buttons = invite::ANSWERS.map(|(one, words)| {
+            view! {
+                <button
+                    class="button"
+                    type="button"
+                    aria-pressed=move || (chosen.get() == Some(one)).to_string()
+                    on:click=move |_| answer(one)
+                >
+                    {words}
+                </button>
+            }
+        });
         view! {
-            <p role="alert">"Delete this event from Google Calendar?"</p>
+            <section class="stack">
+                <h3>"Do you come?"</h3>
+                {if asked == Invite::Yes {
+                    view! { <div class="actions">{buttons}</div> }.into_any()
+                } else {
+                    view! {
+                        <p class="hint">"Allow changes first to answer here."</p>
+                        {(change != Change::Allow)
+                            .then(|| {
+                                view! {
+                                    <span on:click=move |_| open.set(false)>
+                                        {accounts("Allow changes")}
+                                    </span>
+                                }
+                            })}
+                    }
+                        .into_any()
+                }}
+            </section>
+        }
+    };
+    let choice = move |all: Vec<Reach>| {
+        reaches(
+            &all,
+            move || own.reach.get(),
+            move |reach| own.reach.set(reach),
+        )
+    };
+    let replying = move || {
+        let all = event.with_value(|event| invite::answerable(event).to_vec());
+        view! {
+            <form class="stack" on:submit=send>
+                {choice(all)}
+                <TextField label="Note for everyone, optional" value=own.note required=false />
+                <Toggle
+                    label=invite::TELL_ORGANIZER
+                    checked=own.notify
+                    on_change=Callback::new(move |on: bool| own.notify.set(on))
+                />
+                <Show when=move || !own.notify.get()>
+                    <p class="hint">{MAIL_NOTICE}</p>
+                </Show>
+                <p class="problem" role="alert">
+                    {move || own.problem.get().then_some(invite::NOTE_TOO_LONG)}
+                </p>
+                <div class="actions">
+                    <button class="button primary" type="submit">
+                        "Send the answer"
+                    </button>
+                    <button class="button" type="button" on:click=move |_| turn(Doing::Look)>
+                        "Cancel"
+                    </button>
+                </div>
+            </form>
+        }
+        .into_any()
+    };
+    let question = move || {
+        let all = event.with_value(|event| event.reaches.clone());
+        let is_series = !all.is_empty();
+        view! {
+            {choice(all)}
+            <p role="alert">
+                {move || {
+                    let reach = own.reach.get();
+                    invite::delete(is_series.then_some(reach))
+                }}
+            </p>
+            <Show when=move || others>
+                <p class="hint">{MAIL_NOTICE}</p>
+            </Show>
             <div class="actions">
                 <Show when=move || others>
                     <button class="button danger" type="button" on:click=move |_| delete(true)>
@@ -171,7 +304,7 @@ fn of_event(
                 <button class="button danger" type="button" on:click=move |_| delete(false)>
                     {if others { "Delete without a mail" } else { "Delete it" }}
                 </button>
-                <button class="button" type="button" on:click=move |_| turn(false)>
+                <button class="button" type="button" on:click=move |_| turn(Doing::Look)>
                     "Keep it"
                 </button>
             </div>
@@ -192,7 +325,14 @@ fn of_event(
                     <button class="button primary" type="button" on:click=edit>
                         "Change"
                     </button>
-                    <button class="button" type="button" on:click=move |_| turn(true)>
+                    <button
+                        class="button"
+                        type="button"
+                        on:click=move |_| {
+                            own.reach.set(Reach::One);
+                            turn(Doing::Delete);
+                        }
+                    >
                         "Delete"
                     </button>
                 </Show>
@@ -209,10 +349,21 @@ fn of_event(
         }
         .into_any()
     };
+    // Another answer must not draw the note again.
+    let shown = Memo::new(move |_| match own.doing.get() {
+        Doing::Look => 0,
+        Doing::Delete => 1,
+        Doing::Reply(_) => 2,
+    });
     view! {
+        {(asked != Invite::No).then(answers)}
         {change.why_not().map(|why| view! { <p class="hint">{why}</p> })}
         <div class="stack" tabindex="-1" node_ref=frame>
-            {move || if asks.get() { question() } else { usual() }}
+            {move || match shown.get() {
+                0 => usual(),
+                1 => question(),
+                _ => replying(),
+            }}
         </div>
     }
     .into_any()

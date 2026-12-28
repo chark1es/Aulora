@@ -178,10 +178,17 @@ bundle (24,898 of 80,000, and 33,699 of 52,000), because more of it is now in th
 
 - **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
   (`GoogleChange::AddTab` and the two after it).
-- **Two versions side by side.** Someone who decides between two versions looks at one after the other.
-- **Merging two versions by hand.** Someone can keep one of the two, or both as two files, and nothing gets lost by that.
-  The server also takes a third version that somebody made of both (`Decision::Merged`), and no client offers it. That
-  needs both versions side by side first.
+- **Two versions side by side, beyond the desktop.** The desktop compares both and makes one of them. The browser and the
+  phones keep one, or both as two files. What to compare and which steps that takes is in `aulora-client-edit`
+  (`compare`), so they only need to draw it.
+- **What the comparison doesn't take over:** formats, pictures and widths, which stay as in the version that the new one
+  begins with, and paragraphs more or less in a table, lines more or less on a slide and whole sheets. For those somebody
+  has to begin with the version that has them, or keep one as a whole.
+- **Google documents beyond the desktop.** If somebody else was faster there, the desktop shows what was typed beside how
+  it reads now, and takes single changes. The browser and the phones show it without marks. What to compare is in
+  `aulora-client-edit` (`meanwhile`).
+- **What that doesn't take over:** formats, and whole paragraphs, rows, slides and tabs that were added, moved or deleted.
+  It says what was done, and somebody does it again.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 
@@ -339,16 +346,17 @@ After 2.0. A signed-in account can hold 64 MiB with half-sent messages on 64 soc
 up to 1 MiB. Taking large commands only over HTTP would close it, where a request needs a place before it is taken in,
 but that changes the protocol.
 
-## The bundled push relay serves no UnifiedPush
+## What UnifiedPush leaves open
 
-`push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
-that a member's app names, also into the deployment's network, and follows redirects. So the service doesn't
-get `UNIFIEDPUSH_ENABLED`, and phones without Apple or Google aren't woken. The source has checked addresses
-since d7bc9fa5. With an image that has that check, or with a relay in Rust:
+A phone without Google's services is woken by another app on it: see [the Android app](apps/mobile-android/README.md)
+and [what the server sends](backend/src/notifications/README.md#what-leaves-the-server).
 
-- change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
-- let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
-- change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
+- **A distributor that wants to know the server** takes pushes from that one only, and the app has one registration for
+  all workspaces. So the others can't wake the phone through it, and the settings say so. It would take a registration
+  for each server
+- **No real phone and no real distributor have tried it.** On the emulator a stand-in does what the protocol says
+- **A phone that sleeps deeply** lets the app use the network only while the distributor holds on to `WakeService`. The
+  stand-in doesn't, because the emulator doesn't sleep.
 
 ## Colors of a call that aren't BT.601
 

@@ -12,8 +12,20 @@
 //! - `events.list` without `singleEvents` has series and their exceptions.
 //! - An ID can be chosen, and a second insert is 409. `If-Match` fails with 412.
 //! - `watch` has a unique channel ID, echoes its token and expires.
+//! - A guest changes nothing but their own answer, unless the organizer lets them. Without
+//!   `attendeesOmitted`, a list of guests replaces the one that is there.
+//! - Nobody answers for others: a new event asks its guests.
+//! - `sendUpdates` says who gets a mail. Guests without a Google account are external.
+//! - `instances` has the times of a series, also those that were changed on their own. These
+//!   stay when only the rule ends earlier, and go when the series begins at another time.
+//! - `sequence` goes up when the organizer changes when an event is, and never down.
+//! - A calendar that only shares when somebody is busy has no events. `freeBusy` needs a scope
+//!   of its own, and names its problems for each calendar.
 #![allow(dead_code)]
-use super::net::{Answer, Call, pkce};
+use super::{
+    net::{Answer, Call, pkce},
+    repeats::{self, instant, times},
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -22,7 +34,24 @@ pub const SECRET: &str = "synthetic";
 const LIST: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 const READ: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
 const WRITE: &str = "https://www.googleapis.com/auth/calendar.events";
+const BUSY: &str = "https://www.googleapis.com/auth/calendar.events.freebusy";
 const HOUR: i64 = 60 * 60 * 1000;
+/// What a guest may change in their own copy.
+const OWN: [&str; 6] = [
+    "attendees",
+    "attendeesOmitted",
+    "reminders",
+    "colorId",
+    "transparency",
+    "visibility",
+];
+
+/// A mail that Google sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mail {
+    pub to: String,
+    pub event: String,
+}
 
 struct Code {
     client: String,
@@ -81,6 +110,7 @@ pub struct Google {
     pub stopped: Vec<String>,
     /// Refuses to send notifications to this server.
     pub no_push: bool,
+    pub mails: Vec<Mail>,
 }
 
 fn problem(status: u16, reason: &str) -> Answer {
@@ -113,6 +143,11 @@ impl Google {
             events: BTreeMap::new(),
         };
         self.calendars.insert(id.into(), calendar);
+    }
+    /// Its owner shares another part of it now.
+    pub fn share(&mut self, id: &str, mut entry: Value) {
+        entry["id"] = id.into();
+        self.calendars.get_mut(id).unwrap().entry = entry;
     }
     /// Stops sharing it with everyone.
     pub fn unshare(&mut self, id: &str) {
@@ -326,6 +361,12 @@ impl Google {
                 self.stopped.push(channel.id);
                 Answer::new(204, Value::Null)
             }
+            ("POST", ["freeBusy"]) => {
+                if !has(BUSY) {
+                    return problem(403, "insufficientPermissions");
+                }
+                self.busy(&grant.account, call)
+            }
             (method, ["calendars", calendar, "events", rest @ ..]) => {
                 let reads = method == "GET" || *rest == ["watch"];
                 if !(has(WRITE) || (reads && has(READ))) {
@@ -335,13 +376,15 @@ impl Google {
                     .calendars
                     .get(*calendar)
                     .is_some_and(|found| found.people.contains(&grant.account));
-                if !shared {
+                let busy = |id: &str| self.calendars[id].entry["accessRole"] == "freeBusyReader";
+                if !shared || busy(calendar) {
                     return problem(404, "notFound");
                 }
                 match (method, rest) {
                     ("GET", []) => self.list(calendar, call),
                     ("POST", ["watch"]) => self.watch(calendar, call, now),
                     ("POST", []) => self.insert(calendar, call),
+                    ("GET", [id, "instances"]) => self.instances(calendar, id, call),
                     (_, [id]) => self.one(calendar, id, call),
                     _ => problem(404, "notFound"),
                 }
@@ -415,19 +458,126 @@ impl Google {
     }
 
     fn insert(&mut self, calendar: &str, call: &Call) -> Answer {
-        let value = call.json();
+        let mut value = call.json();
         let id = value["id"].as_str().unwrap().to_owned();
         let base32hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'v').contains(&b);
         assert!((5..=1024).contains(&id.len()) && id.bytes().all(base32hex));
         if self.calendars[calendar].events.contains_key(&id) {
             return problem(409, "duplicate");
         }
+        if let Some(reason) = repeats::problem(&value) {
+            return problem(400, reason);
+        }
+        let says = |name: &str| call.query.get(name).map(String::as_str);
+        if says("supportsAttachments") != Some("true") {
+            value.as_object_mut().unwrap().remove("attachments");
+        }
+        if says("conferenceDataVersion") != Some("1") {
+            value.as_object_mut().unwrap().remove("conferenceData");
+        }
+        let request = value["conferenceData"]["createRequest"]["requestId"].clone();
+        if let Some(request) = request.as_str() {
+            value["conferenceData"] = json!({"conferenceId": format!("meet-{request}"),
+                "conferenceSolution": {"key": {"type": "hangoutsMeet"}}});
+        }
+        value["sequence"] = 0.into();
+        for guest in value["attendees"].as_array_mut().into_iter().flatten() {
+            // Whose calendar it is says so. Google works that out itself.
+            guest["self"] = (guest["email"] == calendar).into();
+            if guest["self"] != true || guest["responseStatus"].is_null() {
+                guest["responseStatus"] = "needsAction".into();
+            }
+        }
         self.put(calendar, &id, value);
-        Answer::ok(self.event(calendar, &id).unwrap())
+        let there = self.event(calendar, &id).unwrap();
+        self.mail(&there, call, true);
+        Answer::ok(there)
+    }
+
+    /// Who gets a mail about an event of the organizer, or about an answer to them.
+    fn mail(&mut self, event: &Value, call: &Call, organizes: bool) {
+        let to_all = match call.query.get("sendUpdates").map(String::as_str) {
+            Some("all") => true,
+            Some("externalOnly") => false,
+            other => panic!("nobody said who gets a mail: {other:?}"),
+        };
+        let guests = event["attendees"].as_array().into_iter().flatten();
+        let others = guests.filter(|guest| guest["self"] != true);
+        let others = others.filter(|guest| organizes || guest["organizer"] == true);
+        for guest in others {
+            let to = guest["email"].as_str().unwrap().to_owned();
+            let known = self.accounts.values().any(|email| *email == to);
+            if to_all || !known {
+                let event = event["id"].as_str().unwrap().to_owned();
+                self.mails.push(Mail { to, event });
+            }
+        }
+    }
+
+    /// One time of a series that nobody changed.
+    fn usual(&self, calendar: &str, id: &str) -> Option<Value> {
+        let (series, mark) = id.rsplit_once('_')?;
+        let event = self.event(calendar, series)?;
+        let time = times(&event).into_iter().find(|time| time.mark == mark)?;
+        let mut one = event.clone();
+        let fields = one.as_object_mut().unwrap();
+        fields.remove("recurrence");
+        let etag = event["etag"].as_str().unwrap().trim_matches('"').to_owned();
+        one["id"] = id.into();
+        one["etag"] = format!("\"{etag}-{mark}\"").into();
+        one["recurringEventId"] = series.into();
+        one["originalStartTime"] = time.start.clone();
+        (one["start"], one["end"]) = (time.start, time.end);
+        Some(one)
+    }
+
+    /// The times of a series that were changed on their own.
+    fn own(&self, calendar: &str, series: &str) -> Vec<Value> {
+        let all = self.calendars[calendar].events.values();
+        let own = all.filter(|event| event.value["recurringEventId"] == series);
+        own.map(|event| event.value.clone()).collect()
+    }
+
+    fn instances(&self, calendar: &str, id: &str, call: &Call) -> Answer {
+        let get = |name: &str| call.query.get(name).map(String::as_str);
+        let series = self.event(calendar, id);
+        let Some(series) = series.filter(|event| event["status"] != "cancelled") else {
+            return problem(404, "notFound");
+        };
+        if !series["recurrence"].is_array() {
+            return problem(400, "invalid");
+        }
+        let mut all = self.own(calendar, id);
+        for time in times(&series) {
+            if all.iter().all(|one| one["originalStartTime"] != time.start) {
+                all.extend(self.usual(calendar, &format!("{id}_{}", time.mark)));
+            }
+        }
+        if get("showDeleted") != Some("true") {
+            all.retain(|one| one["status"] != "cancelled");
+        }
+        if let Some(from) = get("timeMin") {
+            let from: jiff::Timestamp = from.parse().unwrap();
+            all.retain(|one| instant(&one["end"]).is_some_and(|end| end > from.as_millisecond()));
+        }
+        if let Some(wanted) = get("originalStart") {
+            // A date for whole days, and otherwise a moment.
+            let wanted = match wanted.parse::<jiff::Timestamp>() {
+                Ok(at) => at.as_millisecond(),
+                Err(_) => instant(&json!({ "date": wanted })).unwrap(),
+            };
+            all.retain(|one| instant(&one["originalStartTime"]) == Some(wanted));
+        }
+        all.sort_by_key(|one| instant(&one["originalStartTime"]));
+        let most = get("maxResults").map_or(250, |text| text.parse().unwrap());
+        assert!((1..=2500).contains(&most));
+        all.truncate(most);
+        Answer::ok(json!({"kind": "calendar#events", "items": all}))
     }
 
     fn one(&mut self, calendar: &str, id: &str, call: &Call) -> Answer {
-        let Some(before) = self.event(calendar, id) else {
+        let there = self.event(calendar, id);
+        let Some(before) = there.or_else(|| self.usual(calendar, id)) else {
             return problem(404, "notFound");
         };
         if call.method == "GET" {
@@ -440,21 +590,127 @@ impl Google {
         if wanted.is_some_and(|version| before["etag"] != version) {
             return problem(412, "conditionNotMet");
         }
+        let organizes = before["organizer"]["self"] == true;
+        let may = organizes || before["guestsCanModify"] == true;
         if call.method == "DELETE" {
-            self.remove(calendar, id);
+            if !may {
+                return problem(403, "forbiddenForNonOrganizer");
+            }
+            self.mail(&before, call, organizes);
+            self.delete(calendar, id, &before);
             return Answer::new(204, Value::Null);
         }
         assert_eq!(call.method, "PATCH");
-        let mut after = before;
-        merge(&mut after, &call.json());
+        let mut patch = call.json();
+        let names = patch.as_object().unwrap().keys();
+        if !may && names.into_iter().any(|name| !OWN.contains(&name.as_str())) {
+            return problem(403, "forbiddenForNonOrganizer");
+        }
+        if patch["sequence"].as_i64() < before["sequence"].as_i64() && !patch["sequence"].is_null()
+        {
+            return problem(400, "invalidSequenceValue");
+        }
+        let mut answers = false;
+        if let Some(guests) = patch["attendees"].as_array().cloned() {
+            let omitted = patch["attendeesOmitted"] == true;
+            if !omitted && !may {
+                return problem(403, "forbiddenForNonOrganizer");
+            }
+            let mut all = before["attendees"].as_array().cloned().unwrap_or_default();
+            for guest in guests {
+                let own = all.iter_mut().find(|own| own["email"] == guest["email"]);
+                let own = own.filter(|own| own["self"] == true && omitted);
+                let Some(own) = own else {
+                    // Nobody answers for somebody else.
+                    return problem(403, "forbidden");
+                };
+                merge(own, &guest);
+                if own["comment"] == "" {
+                    own.as_object_mut().unwrap().remove("comment");
+                }
+                answers = true;
+            }
+            patch["attendees"] = all.into();
+        }
+        let mut after = before.clone();
+        merge(&mut after, &patch);
         for end in ["start", "end"] {
             // "date" and "dateTime" together aren't a time.
             if after[end]["date"].is_string() == after[end]["dateTime"].is_string() {
                 return problem(400, "invalid");
             }
         }
+        if after["recurringEventId"].is_string() && !patch["recurrence"].is_null() {
+            return problem(400, "invalidRecurrence");
+        }
+        if let Some(reason) = repeats::problem(&after) {
+            return problem(400, reason);
+        }
+        let differs = |name: &str| {
+            let is = |event: &Value| (instant(&event[name]), event[name]["date"].is_string());
+            is(&before) != is(&after)
+        };
+        let moves = differs("start") || differs("end");
+        if organizes && (moves || before["recurrence"] != after["recurrence"]) {
+            let sequence = before["sequence"].as_i64().unwrap_or_default();
+            after["sequence"] = (sequence + 1).into();
+        }
+        if moves && after["recurrence"].is_array() {
+            for own in self.own(calendar, id) {
+                self.remove(calendar, own["id"].as_str().unwrap());
+            }
+        }
         self.put(calendar, id, after);
-        Answer::ok(self.event(calendar, id).unwrap())
+        let there = self.event(calendar, id).unwrap();
+        self.mail(&there, call, !answers);
+        Answer::ok(there)
+    }
+
+    /// One time of a series stays as one that doesn't happen. A series goes with all of it.
+    fn delete(&mut self, calendar: &str, id: &str, before: &Value) {
+        for own in self.own(calendar, id) {
+            self.remove(calendar, own["id"].as_str().unwrap());
+        }
+        self.remove(calendar, id);
+        if before["recurringEventId"].is_string() {
+            let there = self.calendars.get_mut(calendar).unwrap();
+            let value = &mut there.events.get_mut(id).unwrap().value;
+            for name in ["recurringEventId", "originalStartTime"] {
+                value[name] = before[name].clone();
+            }
+        }
+    }
+
+    /// When people are busy, with what touches put together.
+    fn busy(&self, account: &str, call: &Call) -> Answer {
+        let body = call.json();
+        let time = |name: &str| -> i64 {
+            let time: jiff::Timestamp = body[name].as_str().unwrap().parse().unwrap();
+            time.as_millisecond()
+        };
+        let (from, to) = (time("timeMin"), time("timeMax"));
+        if to <= from {
+            return problem(400, "timeRangeEmpty");
+        }
+        if to - from > 92 * 24 * HOUR {
+            return problem(400, "timeRangeTooLong");
+        }
+        let items = body["items"].as_array().unwrap();
+        assert!(items.len() <= 50);
+        let mut calendars = json!({});
+        for item in items {
+            let id = item["id"].as_str().unwrap();
+            let found = self.calendars.get(id);
+            let found = found.filter(|found| found.people.iter().any(|one| one == account));
+            calendars[id] = match found {
+                None => json!({"errors": [{"domain": "global", "reason": "notFound"}]}),
+                Some(found) => json!({"busy": stretches(found, from, to)}),
+            };
+        }
+        Answer::ok(
+            json!({"kind": "calendar#freeBusy", "timeMin": body["timeMin"],
+            "timeMax": body["timeMax"], "calendars": calendars}),
+        )
     }
 
     fn watch(&mut self, calendar: &str, call: &Call, now: i64) -> Answer {
@@ -483,6 +739,38 @@ impl Google {
         self.channels.push(channel);
         Answer::ok(answer)
     }
+}
+
+fn stretches(calendar: &Calendar, from: i64, to: i64) -> Vec<Value> {
+    let blocks = calendar.events.values().map(|event| &event.value);
+    let blocks = blocks.filter(|event| event["status"] == "confirmed");
+    let blocks = blocks.filter(|event| event["transparency"] != "transparent");
+    let mut all: Vec<(i64, i64)> = blocks
+        .flat_map(|event| match event["recurrence"].is_array() {
+            true => times(event)
+                .iter()
+                .map(|time| (time.at, time.until))
+                .collect(),
+            false => vec![(
+                instant(&event["start"]).unwrap(),
+                instant(&event["end"]).unwrap(),
+            )],
+        })
+        .filter(|(starts, ends)| *starts < to && *ends > from)
+        .map(|(starts, ends)| (starts.max(from), ends.min(to)))
+        .collect();
+    all.sort_unstable();
+    let mut out: Vec<(i64, i64)> = vec![];
+    for (starts, ends) in all {
+        match out.last_mut() {
+            Some(last) if starts <= last.1 => last.1 = last.1.max(ends),
+            _ => out.push((starts, ends)),
+        }
+    }
+    let time = |at: i64| jiff::Timestamp::from_millisecond(at).unwrap().to_string();
+    out.iter()
+        .map(|(starts, ends)| json!({"start": time(*starts), "end": time(*ends)}))
+        .collect()
 }
 
 /// Patch semantics: objects merge, `null` removes, everything else replaces.

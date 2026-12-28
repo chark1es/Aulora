@@ -24,6 +24,7 @@ import { gzipSync } from "node:zlib";
 import { readEnvCatalog } from "../lib/env-catalog.mjs";
 import { ENV_REFERENCE_PAGE, renderEnvReference } from "../lib/env-reference.mjs";
 import { EXTRA_ENV_VARS, EXTRA_GROUPS } from "../lib/env-reference-extras.mjs";
+import { GROUPS_2, publishes2 } from "../lib/guides-2.mjs";
 import { escapeHtml, renderMarkdown } from "../lib/markdown.mjs";
 import { buildSearchIndex } from "../lib/search-index.mjs";
 import {
@@ -81,7 +82,17 @@ const GROUPS = [
   },
 ];
 
-const PAGES = GROUPS.flatMap((group) => group.pages);
+// The guides of 2.0 stand beside those of 1.x, in a folder of their own, and only if
+// the build is told so. See lib/guides-2.mjs.
+const FIRST = { label: "Aulora 1", dir: "", content: contentDir, groups: GROUPS };
+const SECOND = {
+  label: "Aulora 2",
+  dir: "2/",
+  content: join(root, "content-2"),
+  groups: GROUPS_2,
+};
+const SHELVES = publishes2(process.env) ? [FIRST, SECOND] : [FIRST];
+const pagesOf = (shelf) => shelf.groups.flatMap((group) => group.pages);
 
 const icons = readIcons(readFileSync(join(repo, "packages/tokens/src/icons.ts"), "utf8"));
 const palettes = readPalettes(readFileSync(join(repo, "packages/tokens/src/colors.ts"), "utf8"));
@@ -196,8 +207,10 @@ function siteFooter({ base }) {
     </footer>`;
 }
 
-function sidebar(currentFile, docs) {
-  const groups = GROUPS.map((group) => {
+function sidebar(currentFile, docs, shelf) {
+  const others = SHELVES.filter((other) => other !== shelf);
+  const top = shelf.dir === "" ? docs : `${docs}../`;
+  const groups = shelf.groups.map((group) => {
     const links = group.pages.map((page) => {
       const active = page.file === currentFile ? ' aria-current="page"' : "";
       return `          <a href="${docs}${pageHref(page.file)}"${active}>${page.label}</a>`;
@@ -207,6 +220,13 @@ function sidebar(currentFile, docs) {
 ${links.join("\n")}
         </div>`;
   });
+  if (others.length > 0) {
+    const link = (other) => `          <a href="${top}${other.dir}">${other.label}</a>`;
+    groups.push(`        <div class="nav-group">
+          <p class="nav-label">Other versions</p>
+${others.map(link).join("\n")}
+        </div>`);
+  }
   return groups.join("\n");
 }
 
@@ -241,13 +261,14 @@ ${items.join("\n")}
       </aside>`;
 }
 
-function pager(currentFile, docs) {
-  const index = PAGES.findIndex((page) => page.file === currentFile);
+function pager(currentFile, docs, shelf) {
+  const pages = pagesOf(shelf);
+  const index = pages.findIndex((page) => page.file === currentFile);
   if (index === -1) {
     return "";
   }
-  const previous = PAGES[index - 1];
-  const next = PAGES[index + 1];
+  const previous = pages[index - 1];
+  const next = pages[index + 1];
   const link = (page, rel, label) =>
     page === undefined
       ? "<span></span>"
@@ -258,12 +279,12 @@ function pager(currentFile, docs) {
         </nav>`;
 }
 
-function docsLayout({ title, body, currentFile, base }) {
-  const docs = `${base}docs/`;
+function docsLayout({ title, body, currentFile, base, shelf = FIRST }) {
+  const docs = `${base}docs/${shelf.dir}`;
   // The page header carries the title, so drop the Markdown's own first heading.
   const content = decorateCode(body.replace(/^<h1 id="[^"]*">[\s\S]*?<\/h1>\n?/, ""));
   const minutes = Math.max(1, Math.round(plainText(content).split(/\s+/).length / 220));
-  const group = GROUPS.find((entry) => entry.pages.some((page) => page.file === currentFile));
+  const group = shelf.groups.find((entry) => entry.pages.some((page) => page.file === currentFile));
   return `${head({
     title: `${plainText(title)} · Aulora Docs`,
     description: "Documentation for Aulora, self-hosted team chat with server-side encryption.",
@@ -276,7 +297,7 @@ ${siteHeader({ base, section: "docs" })}
       <details class="docs-nav" open>
         <summary>${icon("menu")}<span>Contents</span></summary>
         <nav aria-label="Documentation">
-${sidebar(currentFile, docs)}
+${sidebar(currentFile, docs, shelf)}
         </nav>
       </details>
       <main class="docs-main">
@@ -288,7 +309,7 @@ ${sidebar(currentFile, docs)}
         <article class="prose">
 ${content}
         </article>
-${pager(currentFile, docs)}
+${pager(currentFile, docs, shelf)}
       </main>
 ${tableOfContents(content)}
     </div>
@@ -407,24 +428,29 @@ for (const page of LANDING_PAGES) {
   LANDING_IO.get(page.file).write(renderLanding(page));
 }
 
-/** Reads one docs page. `file` is always an entry of the PAGES manifest, never user input. */
-function readContentPage(file) {
+/** Reads one docs page. `file` is always an entry of a shelf's manifest, never user input. */
+function readContentPage(shelf, file) {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- manifest entry, not user input
-  return readFileSync(join(contentDir, file), "utf8");
+  return readFileSync(join(shelf.content, file), "utf8");
 }
 
 const indexPages = [];
-for (const page of PAGES) {
-  const { html, title } =
-    page.file === ENV_REFERENCE_PAGE
-      ? renderEnvReference(envCatalog, envExtras, icon)
-      : renderMarkdown(readContentPage(page.file));
-  writeFileSync(
-    join(docsOut, outputName(page.file)),
-    docsLayout({ title: title ?? page.label, body: html, currentFile: page.file, base: "../" }),
-    "utf8",
-  );
-  indexPages.push({ title: title ?? page.label, url: `docs/${pageHref(page.file)}`, html });
+for (const shelf of SHELVES) {
+  mkdirSync(join(docsOut, shelf.dir), { recursive: true });
+  for (const page of pagesOf(shelf)) {
+    const { html, title } =
+      page.file === ENV_REFERENCE_PAGE
+        ? renderEnvReference(envCatalog, envExtras, icon)
+        : renderMarkdown(readContentPage(shelf, page.file));
+    const base = shelf.dir === "" ? "../" : "../../";
+    writeFileSync(
+      join(docsOut, shelf.dir, outputName(page.file)),
+      docsLayout({ title: title ?? page.label, body: html, currentFile: page.file, base, shelf }),
+      "utf8",
+    );
+    const url = `docs/${shelf.dir}${pageHref(page.file)}`;
+    indexPages.push({ title: title ?? page.label, url, html });
+  }
 }
 writeFileSync(
   join(outDir, "search-index.json"),
@@ -491,5 +517,5 @@ function precompress(directory) {
 precompress(outDir);
 
 process.stdout.write(
-  `docs: wrote ${LANDING_PAGES.length} marketing pages and ${PAGES.length} docs pages to ${outDir}\n`,
+  `docs: wrote ${LANDING_PAGES.length} marketing pages and ${indexPages.length} docs pages to ${outDir}\n`,
 );
