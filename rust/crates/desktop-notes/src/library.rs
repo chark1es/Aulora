@@ -646,8 +646,9 @@ impl Library {
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    // None of them stands out: either way, somebody's change goes.
                     .child(
-                        self.button("form.mine", "Replace it with mine", Kind::Main, cx)
+                        self.button("form.mine", "Replace it with mine", Kind::Other, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                     )
                     .child(

@@ -654,7 +654,7 @@ impl Desk {
         };
         let mut buttons = vec![];
         if contested {
-            buttons.push(Button::main(button(Act::Mine), "Use mine"));
+            buttons.push(Button::other(button(Act::Mine), "Use mine"));
             buttons.push(Button::other(button(Act::Theirs), "Use theirs"));
         } else if changed {
             if may && !over && !settings.is_busy(page) {

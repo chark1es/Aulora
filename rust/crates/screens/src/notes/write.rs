@@ -153,7 +153,6 @@ impl Seen<'_> {
         let buttons = if naming.waits {
             vec![]
         } else if asks.is_some() {
-            // None of them is the main one, which the keyboard could press.
             vec![
                 Button::other(self.act(Act::UseMine), "Use mine"),
                 Button::other(self.act(Act::UseTheirs), "Use theirs"),
