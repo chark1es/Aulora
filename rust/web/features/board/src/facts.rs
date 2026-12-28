@@ -20,7 +20,7 @@ use aulora_web_attachments::{Arrived, Pick, Tray, attached};
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
-use aulora_web_workspace::{PeoplePicker, workspace};
+use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{collections::BTreeSet, time::Duration};
 use web_sys::HtmlInputElement;
@@ -289,7 +289,7 @@ fn Chooser(whole: Whole, on_it: Memo<Vec<Id>>) -> impl IntoView {
     });
     move || match members.get() {
         Some(people) => list(people).into_any(),
-        None => view! { <PeoplePicker chosen /> }.into_any(),
+        None => choose_people(chosen, true),
     }
 }
 

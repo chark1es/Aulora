@@ -38,8 +38,8 @@ const limits = [
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
-  // before, and what a search for messages finds.
-  ["Later: dialogs of channels and messages", /^part-dialogs\./, 40_000],
+  // before, and what a search for messages finds. The search for people is in it too.
+  ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
   ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
