@@ -218,6 +218,10 @@ pub struct Client {
     coming: Coming,
     /// The rooms where someone wanted to send before they had answered every question.
     sending: BTreeSet<Room>,
+    /// The threads where the next reply goes to the channel too.
+    also: BTreeSet<Room>,
+    /// The last message in view in each room.
+    lasts: BTreeMap<Room, i64>,
     calling: Calling,
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
@@ -267,6 +271,8 @@ impl Client {
             emojis: Emojis::default(),
             coming: Coming::default(),
             sending: BTreeSet::new(),
+            also: BTreeSet::new(),
+            lasts: BTreeMap::new(),
             calling: Calling::default(),
             sharing: None,
             resting: BTreeSet::new(),
@@ -713,6 +719,10 @@ impl Client {
             Action::Message(room, message, does) => {
                 self.notice = None;
                 return self.does(room, message, does, now);
+            }
+            Action::Jump(room, jump) => {
+                self.notice = None;
+                return self.jump(room, *jump, now);
             }
             Action::SaveFile(account, file) => {
                 self.notice = None;

@@ -7,7 +7,7 @@ use aulora_api_client::Secret;
 use crate::{
     asking::{Ask, Pick},
     calling::Act,
-    chat::{Does, Room},
+    chat::{Does, Jump, Room},
     paper::Paper,
     pictures::Key,
     prose::Prose,
@@ -81,6 +81,8 @@ pub enum Action {
     /// A message with those around it: the channel, and then the message.
     OpenMessage(u64, Id, Id),
     Message(Room, Id, Does),
+    /// A button that lies over the messages.
+    Jump(Room, Jump),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
     /// Something in a call, or to come into one, by its account.
