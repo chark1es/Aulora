@@ -21,6 +21,7 @@ mod target;
 pub use check::Problems;
 pub(crate) use fields::from_hex;
 pub use fields::{Mask, Ms, Whole};
+pub(crate) use identity::oldest;
 pub use report::Report;
 pub use run::{Interrupted, run, verify};
 pub use source::{Manifest, Source};

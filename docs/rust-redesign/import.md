@@ -77,7 +77,7 @@ import can't run or be verified again.
 | Part | Meaning |
 | --- | --- |
 | Rejected rows | Damage. Verification fails until you add `--accept-rejected <number>` with their exact number |
-| Leftovers | Rows that 1.x didn't use either, such as a password whose account is gone |
+| Leftovers | Rows that nobody misses, each with its reason, such as a password whose account is gone |
 | References to something that is gone | The row is there without the part that named it |
 | People for whom something changes as announced | [Changes from 1.x](changes-from-1x.md#import) explains each |
 | People for whom something changes, and shouldn't | Always stops the move |
@@ -161,20 +161,27 @@ Done: accounts, passwords, providers, second factors, sign-in and mail settings,
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
 permissions, bans, invites, the audit log, the key registry, messages, threads, reactions, read marks,
 scheduled calls, guest links, transcripts and their settings, bots with their code and tokens, webhooks,
-boards with their cards, comments and activity, notes with their folders, tags and revisions, and who had
-connected GitHub.
+boards with their cards, comments and activity, notes with their folders, tags and revisions, who had
+connected GitHub, the commercial license with its reports, and the server's other settings with the storage
+limits.
 
 | Feature | Still has to import |
 | --- | --- |
-| files | `_storage`, `files` (the board only notes which are its own), the logo in `server`, the limits in `instanceSettings` |
-| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
-| admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
+| files | `_storage`, `files` (the board only notes which are its own), the logo in `server` |
+| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs` |
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report
 counts its rows. A table that isn't in `tables.rs` stops the import.
 
 **For files:** a message keeps the IDs of its attachments as they are, also of files that are gone.
 Messages that 1.x had deleted come without them.
+
+**The license** stays with the installation, because the workspace keeps its ID. An import, its verification
+and a rehearsal never ask the licensing server. The real server asks when it starts, and sends the reports
+that 1.x still owed.
+
+**The push relay in the panel** stays behind, and the report says why: 1.x only showed it, and here it could
+stop push that works. Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as on the old server.
 
 ## Before the real move
 

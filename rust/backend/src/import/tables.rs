@@ -54,14 +54,14 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ),
     // The server and its settings.
     ("server", Parts(&["identity", "access", "files", "admin"])),
-    (
-        "instanceSettings",
-        Parts(&["identity", "files", "people", "admin"]),
-    ),
+    ("instanceSettings", Parts(&["identity", "admin"])),
     ("envOverrides", Parts(&["identity", "admin"])),
     ("emailSettings", Parts(&["identity"])),
     ("encryptionKeys", Parts(&["import"])),
-    ("backups", Parts(&["admin"])),
+    (
+        "backups",
+        Behind("the list of the old stack's backups, which only the old stack can restore"),
+    ),
     ("licenseReportKeys", Parts(&["admin"])),
     ("licenseActivity", Parts(&["admin"])),
     ("licenseUsageMonths", Parts(&["admin"])),

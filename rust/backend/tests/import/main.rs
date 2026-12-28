@@ -9,6 +9,7 @@ mod damage;
 mod decisions;
 mod export;
 mod github;
+mod license;
 mod meetings;
 mod resume;
 mod rows;

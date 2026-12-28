@@ -284,8 +284,9 @@ fn settings(export: &mut Export, root: &Root) {
         "instanceSettings",
         "is1",
         json!({
-            "storageQuotaBytes": 0.0, "maxUploadBytes": 1.0, "pushRelayEnabled": false,
-            "backupsEnabled": false, "authProviders": {"google": false, "github": true},
+            "storageQuotaBytes": 5_368_709_120_f64, "maxUploadBytes": 52_428_800.0,
+            "pushRelayEnabled": true, "pushRelayUrl": "https://push.example.test",
+            "serverId": "ridgeline", "backupsEnabled": false, "authProviders": {"google": false, "github": true},
         }),
     );
     for (key, value) in [
@@ -293,8 +294,13 @@ fn settings(export: &mut Export, root: &Root) {
         ("OIDC_DISCOVERY_URL", "https://sso.example.test/.well-known"),
         ("OIDC_CLIENT_ID", "aulora"),
         ("OIDC_CLIENT_SECRET", "synthetic"),
-        // Another feature's.
+        // The other settings of the server.
+        ("TURN_URLS", "turn:relay.example.test:3478"),
+        ("AUTH_RATE_LIMIT_MAX", "60"),
+        // 2.0 has none of it, and 1.x ignored the last two.
+        ("AULORA_ICE_SERVERS", "[]"),
         ("LIVEKIT_URL", "wss://media.example.test"),
+        ("PUSH_RELAY_URL", "https://ignored.example.test"),
     ] {
         let row = json!({
             "key": key, "valueCiphertext": root.seal("2", "env-override", key, value),
@@ -547,6 +553,66 @@ fn programs(export: &mut Export, root: &Root) {
         row.as_object_mut().unwrap().extend(fields);
         export.row("webhooks", id, row);
     }
+}
+
+/// Synthetic: no licensing server ever made these.
+pub fn license_key(letter: char) -> String {
+    format!("AULORA2_{}", letter.to_string().repeat(43))
+}
+
+/// A license that replaced an older one. The older one has a month whose last
+/// report was accepted, and one that waits for it.
+fn license(export: &mut Export, root: &Root) {
+    let digest = |key: &str| crate::export::sha256(key.as_bytes());
+    let (old, new) = (license_key('o'), license_key('n'));
+    export.change("server", "server1", |row| {
+        row["licenseKey"] = new.clone().into();
+        row["licenseValidation"] = json!({
+            "keyHash": digest(&new), "licenseId": "license-2",
+            "billingModel": "monthly-active-users", "state": "active", "tier": "commercial",
+            "licensee": "Ridgeline Inc", "issuedAt": (FROZEN - 9_000_000) as f64,
+            "expiresAt": (FROZEN + 2_000_000_000) as f64, "checkedAt": (FROZEN - 600_000) as f64,
+            "validUntil": (FROZEN + 3_000_000) as f64, "note": "Verified", "tags": ["nonprofit"],
+            "seats": 3.0,
+        });
+    });
+    for (id, license, version, key) in [
+        ("lk1", "license-1", "1", &old),
+        ("lk2", "license-2", "2", &new),
+    ] {
+        let row = json!({
+            "licenseId": license, "keyHash": digest(key), "instanceId": "server1",
+            "ciphertext": root.seal(version, "license-report-key", license, key),
+        });
+        export.row("licenseReportKeys", id, row);
+    }
+    let mut month = |id: &str, license: &str, month: &str, users: f64, extra: Value| {
+        let mut row = json!({"licenseId": license, "month": month, "activeUsers": users});
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("licenseUsageMonths", id, row);
+    };
+    let reported = json!({"reportedAt": 5.0, "reportedUsers": 7.0, "finalReported": true});
+    month("lm1", "license-1", "2026-10", 7.0, reported);
+    let provisional = json!({"reportedAt": 6.0, "reportedUsers": 1.0, "finalReported": false});
+    month("lm2", "license-1", "2026-11", 2.0, provisional);
+    month("lm3", "license-2", "2026-12", 1.0, json!({}));
+    for (id, license, month, user) in [
+        ("la1", "license-1", "2026-10", "mira"),
+        ("la2", "license-1", "2026-11", "mira"),
+        // Someone who has left still counts.
+        ("la3", "license-1", "2026-11", "deleted"),
+        ("la4", "license-1", "2026-11", "mira"),
+        ("la5", "license-2", "2026-12", "owner"),
+    ] {
+        let row = json!({"licenseId": license, "month": month, "userId": user});
+        export.row("licenseActivity", id, row);
+    }
+    export.row(
+        "backups",
+        "backup1",
+        json!({"trigger": "cron", "status": "succeeded", "startedAt": 5.0, "sizeBytes": 9.0}),
+    );
 }
 
 /// Content of other features, under both key versions.
@@ -868,6 +934,7 @@ pub fn workspace() -> Export {
     access(&mut export, &root);
     invitations(&mut export);
     settings(&mut export, &root);
+    license(&mut export, &root);
     conversation(&mut export, &root);
     meetings(&mut export, &root);
     programs(&mut export, &root);

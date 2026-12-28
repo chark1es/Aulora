@@ -49,15 +49,6 @@ macro_rules! stubs {
 stubs! {
     Storage = "files", "_storage";
     ServerFiles = "files", "server";
-    ServerAdmin = "admin", "server";
-    InstanceFiles = "files", "instanceSettings";
-    InstancePeople = "people", "instanceSettings";
-    InstanceAdmin = "admin", "instanceSettings";
-    Overrides = "admin", "envOverrides";
-    Backups = "admin", "backups";
-    ReportKeys = "admin", "licenseReportKeys";
-    Activity = "admin", "licenseActivity";
-    UsageMonths = "admin", "licenseUsageMonths";
     Profiles = "people", "members";
     Files = "files", "files";
     UserNotes = "people", "userNotes";
@@ -242,6 +233,7 @@ impl World {
                 "notes" => "- 'preview'",
                 // Counts on after a batch that was undone.
                 "card_files" => "- 'place'",
+                "license" => "- 'key_sealed'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

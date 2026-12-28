@@ -63,7 +63,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     has(&report, "unresolved", "bots", "b1", "deleted-channel");
     has(&report, "unresolved", "members", "m2", "long-gone");
     has(&report, "unresolved", "categories", "k1", "deleted");
-    assert_eq!(of("identity", "envOverrides").passed, 1);
+    assert_eq!(of("identity", "envOverrides").passed, 5);
     let behind = report
         .behind
         .iter()
@@ -74,7 +74,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
     assert_eq!(report.of_kind("changed").count(), 0, "{report}");
-    assert_eq!(report.compared.len(), 5);
+    assert_eq!(report.compared.len(), 6);
 
     // Nobody is signed in, and nothing waits to be sent.
     for table in [

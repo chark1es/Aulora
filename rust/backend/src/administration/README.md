@@ -83,13 +83,7 @@ server process.
 
 ## Import
 
-`instance_overrides` takes the rows of `envOverrides` that identity passes on, if their key is in
-`CATALOG`. `storage_limits` takes both limits of `instanceSettings`. Two values need care:
-
-- `pushRelayEnabled`, `pushRelayUrl` and `serverId`: leave them behind. 1.x only showed them in the panel and
-  sent wakes with the environment's values. Here such settings work, and the switch was off by default, so
-  importing them would stop push that works. The importer gives this as its reason.
-- `backupsEnabled` only switched off a note in the history. Leave it behind too.
-
-`backups` was the history of another runner and none of its files can be restored here. If it should be
-kept for reading, it fits `backup_runs`.
+[`import.rs`](import.rs) moves the storage limits and four settings that an owner could change in 1.x and can
+still change here. 1.x ignored saved values for other variables, so none of them may come alive now. The push
+relay in the panel, the switch for nightly backups, `AULORA_ICE_SERVERS` and the list of old backups stay
+behind, and the report says why. A value that this server can't use is rejected, and must be entered again.
