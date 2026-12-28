@@ -2,13 +2,14 @@
 //! export once and lists every problem, so that an operator can fix all of them
 //! in one go.
 use super::{
-    Options,
+    OPEN_REHEARSAL, Options,
     meter::{Counted, Meter},
     sealed::{sealed, version},
     source::{
         Archive, MANIFEST, Manifest, SNAPSHOT, STORAGE, Source, TableInfo, digest as digest_of, hex,
     },
     tables::{Plan, known},
+    wants_rehearsal,
 };
 use crate::{Settings, attachments, keys};
 use anyhow::{Context as _, anyhow};
@@ -129,6 +130,12 @@ pub(super) async fn check(
     let manifest = parse(&bytes).map_err(alone)?;
 
     let mut problems = Problems::default();
+    if !options.rehearsal && wants_rehearsal(settings) {
+        problems.add(format!(
+            "{OPEN_REHEARSAL}=1 is set, and --rehearsal is missing. Add --rehearsal to try the \
+             move. For the real move, take {OPEN_REHEARSAL} out of the settings"
+        ));
+    }
     release(&manifest, options, &mut problems);
     complete(&manifest, &mut problems);
     unclaimed(&manifest, options, plan, &mut problems);

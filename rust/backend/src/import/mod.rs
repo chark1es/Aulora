@@ -130,6 +130,11 @@ pub(crate) async fn is_rehearsal(pool: &PgPool) -> anyhow::Result<bool> {
     Ok(origin(pool).await?.is_some_and(|import| import.rehearsal))
 }
 
+/// Whether the operator means to look at a rehearsal.
+fn wants_rehearsal(settings: &Settings) -> bool {
+    settings.env.get(OPEN_REHEARSAL) == Some("1")
+}
+
 /// Why no server starts on this database, in words for the operator.
 pub async fn refusal(pool: &PgPool, settings: &Settings) -> anyhow::Result<Option<String>> {
     Ok(may_start(pool, settings).await.err().map(|e| e.to_string()))
@@ -152,7 +157,17 @@ pub(crate) async fn may_start(pool: &PgPool, settings: &Settings) -> anyhow::Res
              The old server is still the real one"
         );
     }
-    if progress.rehearsal && settings.env.get(OPEN_REHEARSAL) != Some("1") {
+    // Somebody forgot --rehearsal. Such a server would write to everyone, while the old
+    // one still runs. Once it was opened it is the real one, and must start again.
+    if !progress.rehearsal && !progress.opened && wants_rehearsal(settings) {
+        bail!(
+            "{OPEN_REHEARSAL}=1 is set, but this import isn't a rehearsal. A server on it is the \
+             real one, and sends mail and notifications to everybody. If this is the real move, \
+             take {OPEN_REHEARSAL} out of the settings. If not, import into an empty database \
+             again, with --rehearsal"
+        );
+    }
+    if progress.rehearsal && !wants_rehearsal(settings) {
         bail!(
             "this database is a rehearsal and must not become the real server. Set \
              {OPEN_REHEARSAL}=1 to look at it, and import into an empty database for the real move"

@@ -98,7 +98,8 @@ Afterwards remove its data, in the folder `aulora` of the new server:
 docker compose --profile '*' down --volumes
 ```
 
-Take `AULORA_OPEN_REHEARSAL` out of `.env` again. The other settings stay, so go on with step 5.
+Take `AULORA_OPEN_REHEARSAL` out of `.env` again, or the real import refuses to begin. The other settings stay, so
+go on with step 5.
 
 ## 5. Freeze the old server and export
 
