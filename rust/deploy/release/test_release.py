@@ -735,6 +735,17 @@ class Files(unittest.TestCase):
         self.assertEqual(listed[0]["licenses"], [{"expression": "MIT OR Apache-2.0"}])
         self.assertEqual(listed[0]["hashes"], [{"alg": "SHA-256", "content": "ff"}])
 
+    def test_the_programs_for_linux_name_the_library_that_is_in_them(self):
+        [(name, path)] = release.ASSETS["aulora-operator"].items()
+        text = (release.RUST / path).read_text()
+        self.assertIn("musl as a whole is licensed under", text)
+        self.assertIn(text.strip(), release.notices([], [(name, text)]))
+        # This version of Rust brings musl 1.2.5. After a newer one, look in its source at
+        # src/ci/docker/scripts/musl.sh, and take the text of that version.
+        workflow = (release.ROOT / ".github/workflows/rust-release.yml").read_text()
+        self.assertIn('rustup toolchain install 1.100.0 --profile minimal --target "$TARGET"', workflow)
+        self.assertTrue(name.startswith("musl 1.2.5"))
+
     def test_the_library_of_rust_is_in_the_notices(self):
         """With the words of the toolchain of 1.100.0, shortened."""
         licences = self.place / "licenses"

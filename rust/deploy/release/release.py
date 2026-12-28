@@ -71,6 +71,8 @@ OLD_INVITATION = "https://testflight.apple.com/join/YUp4ugyv"
 # What a program contains beside crates. Pictures that the import draws have text.
 ASSETS = {
     "aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"},
+    # Rust links it into the two programs for Linux, so that they run on every system.
+    "aulora-operator": {"musl 1.2.5, in the programs for Linux": "deploy/licenses/musl-1.2.5.txt"},
     "aulora-web": {
         "DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt",
         "Space Grotesk": "crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt",

@@ -3,7 +3,8 @@
 
   collect.py archive <folder with packages.json files> <output folder> [--strict]
 
-Everything under the GPL or LGPL, in exactly the versions of the lists, as files for a release:
+Everything under the GPL or LGPL, in exactly the versions of the lists, and everything in the
+program that starts the AppImage, because LGPL code is linked into it. As files for a release:
 aulora-sources-1.tar and so on, and aulora-sources.txt, which says what is where. If a source
 can't be found, --strict stops, as for everything that becomes public. Otherwise it is only said.
 
@@ -45,6 +46,9 @@ BUNDLED = {
         "c94dbbd2cd6d5d01a5a6822ea18f8ce34942c25a80e17b4682d547d5e652dbd0",
     ),
 }
+
+
+RUNTIME = pathlib.Path(__file__).resolve().parents[2] / "apps/desktop/packaging/runtime/runtime.json"
 
 
 class Missing(Exception):
@@ -152,6 +156,21 @@ def alpine(row):
     return found
 
 
+def appimage(row):
+    """What the runtime of the AppImage is built from. All of it: whoever wants to change the
+    LGPL part has to be able to build the program again."""
+    file = row["place"].rsplit("/", 1)[1]
+    return {f"appimage/{row['source']}-{file}": checked(row["place"], "sha256", row["sha256"])}
+
+
+def runtime():
+    listed = json.loads(RUNTIME.read_text(encoding="utf-8"))
+    for one in listed["parts"]:
+        row = {"kind": "AppImage", "source": one["name"].replace(" ", "-"), "number": one["version"],
+               "place": one["source"], "sha256": one["sha256"]}
+        yield row, {one["name"]: {"the AppImage"}}
+
+
 def python(row):
     place = BUNDLED.get((row["source"], row["number"]))
     if ":" not in row["name"] or not place:
@@ -209,15 +228,19 @@ The sources of what is in Aulora's images under the GPL or LGPL, as Debian, Alpi
 project and AlmaLinux published them. We changed nothing. The version of each is the one in the
 lists `aulora-<image>-<processor>-packages.txt`.
 
+appimage/ has everything that the program at the beginning of the AppImage for Linux is built from.
+It contains libfuse under the LGPL, changed by patches/libfuse in the source of that program, whose
+scripts/ build it.
+
 A Debian source is several files, and `dpkg-source -x` with the .dsc puts them together. Of Alpine
 there is a recipe with all its changes, and what it builds from is in alpine/originals.
 """
 
 
-def archive(folder, out, strict):
+def archive(folder, out, strict, more=()):
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    how = {"Debian": debian, "Alpine": alpine, "Python": python}
+    how = {"Debian": debian, "Alpine": alpine, "Python": python, "AppImage": appimage}
     archives, lines, missing = Archives(out), [INTRODUCTION], []
 
     def one(entry):
@@ -228,7 +251,7 @@ def archive(folder, out, strict):
 
     # Few at once, because these servers are for everybody.
     with concurrent.futures.ThreadPoolExecutor(4) as workers:
-        for (row, users), files, problem in workers.map(one, wanted(folder)):
+        for (row, users), files, problem in workers.map(one, [*wanted(folder), *more]):
             name = f"{row['kind']}: {row['source']} {row['number']}"
             lines.append(name)
             lines += [f"  for {package} in {', '.join(sorted(images))}" for package, images in sorted(users.items())]
@@ -310,7 +333,7 @@ def needs_text(root, out):
 def main(args):
     match args:
         case ["archive", folder, out, *strict] if strict in ([], ["--strict"]):
-            archive(folder, out, bool(strict))
+            archive(folder, out, bool(strict), runtime())
         case ["texts", root, out]:
             texts(root, out)
         case _:

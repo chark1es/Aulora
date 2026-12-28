@@ -139,6 +139,29 @@ class Collect(unittest.TestCase):
             found = collect.python(row("Python", "numpy: libquadmath", "numpy", "1"))
         self.assertEqual(found, {"python/numpy-1/gcc.src.rpm": b"gcc"})
 
+    def test_the_program_of_the_appimage_comes_with_all_of_its_source(self):
+        root = pathlib.Path(__file__).resolve().parents[3]
+        listed = json.loads(collect.RUNTIME.read_text())
+        # Whoever takes another runtime has to look what is in it.
+        script = (collect.RUNTIME.parents[1] / "linux.sh").read_text()
+        self.assertIn(f"RUNTIME_SHA256={listed['runtime_sha256']}\n", script)
+        self.assertEqual({one["name"].split()[0] for one in listed["parts"]},
+                         {"AppImage", "libfuse", "squashfuse", "musl", "zstd", "zlib", "mimalloc"})
+        for one in listed["parts"]:
+            self.assertGreater(len((root / "rust" / one["text"]).read_text()), 400, one["name"])
+            self.assertRegex(one["sha256"], "^[0-9a-f]{64}$")
+        self.debian()
+        lists = self.lists(tools=[row("Debian", "tiny1", "tiny", "1:1.0-1")])
+        place = "https://example.com/fuse-1.tar.xz"
+        self.servers[place] = b"fuse"
+        about = {"kind": "AppImage", "source": "libfuse", "number": "1", "place": place,
+                 "sha256": sha("sha256", b"fuse")}
+        with contextlib.redirect_stdout(io.StringIO()):
+            collect.archive(lists, self.place / "out", True, [(about, {"libfuse": {"the AppImage"}})])
+        with tarfile.open(self.place / "out/aulora-sources-1.tar") as tar:
+            self.assertEqual(tar.extractfile("aulora-sources/appimage/libfuse-fuse-1.tar.xz").read(), b"fuse")
+        self.assertEqual(len(list(collect.runtime())), len(listed["parts"]))
+
     def test_an_archive_stays_below_what_github_takes(self):
         with mock.patch.object(collect, "LIMIT", 10_000):
             archives = collect.Archives(self.place)
