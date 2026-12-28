@@ -70,10 +70,15 @@ printf 'OWNER_EMAIL=owner@example.test\nOWNER_PASSWORD=synthetic-%s\n' \
 # Starts the engine, Postgres and MinIO, and waits for them.
 compose run --rm -T setup > "$WORK/setup.log" 2>&1 ||
   { grep -vi 'token\|secret\|password' "$WORK/setup.log" | tail -n 60 >&2; bad "setup failed"; }
-engine="$(compose config --images convex-backend)"
-[ "$(docker inspect --format '{{.Config.Image}}' "$(compose ps -q convex-backend)")" = "$engine" ] ||
-  bad "the stack does not run the pinned engine"
-printf 'engine: %s\n' "$engine"
+# Not `config --images convex-backend`: many Compose versions also list the images
+# of the services it depends on.
+engine="$(compose config --format json 2> /dev/null | jq -er '.services["convex-backend"].image')"
+pinned="$(docker image inspect --format '{{.Id}}' "$engine")"
+running="$(docker inspect --format '{{.Image}}' "$(compose ps -q convex-backend 2> /dev/null)")"
+printf 'engine: %s\npinned:  %s\nrunning: %s\n' "$engine" "$pinned" "$running"
+[ "$running" = "$pinned" ] || bad "the stack does not run the pinned engine"
+printf 'Compose %s lists for "config --images convex-backend":\n%s\n' \
+  "$(docker compose version --short)" "$(compose config --images convex-backend 2> /dev/null)"
 OWNER="$(convex_run bridge:readiness '{}' | jq -er '.ownerIds[0]')"
 
 step "a request without a runner is refused"
