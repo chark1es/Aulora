@@ -250,7 +250,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    /// CI runs this under Xvfb with one window open.
+    /// CI runs this under Xvfb with a window manager and one window.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs an X server with a visible window"]

@@ -106,7 +106,7 @@ jobs:
           echo "CC=clang-21" >> "$GITHUB_ENV"
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
           sudo apt-get update
-          sudo apt-get install -y build-essential clang-21 pkg-config libasound2-dev libglib2.0-dev libpulse-dev libva-dev libdrm-dev xvfb x11-apps
+          sudo apt-get install -y build-essential clang-21 pkg-config libasound2-dev libglib2.0-dev libpulse-dev libva-dev libdrm-dev xvfb x11-apps openbox
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -124,7 +124,10 @@ jobs:
       - name: Capture a real X11 screen and window
         if: runner.os == 'Linux'
         run: |
+          # libwebrtc lists windows by what a window manager writes on them, and
+          # without one it ends the process with an X error.
           xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
+            openbox & sleep 1
             xclock -geometry 400x300 & sleep 2
             cargo test --locked --no-fail-fast -p aulora-media x11_ -- --ignored'
 
