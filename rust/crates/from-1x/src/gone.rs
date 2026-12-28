@@ -44,6 +44,12 @@ impl Gone {
     pub fn is_address(&self, address: &str) -> bool {
         self.address == mark(address)
     }
+
+    /// Whether 1.x wrote the address of its workspace like this. One with a path is another
+    /// workspace on the same host, and one that nobody can read is never the same.
+    pub fn is_workspace(&self, typed: &str) -> bool {
+        !has_path(typed) && Origin::parse(typed).is_ok_and(|own| self.is_address(own.as_str()))
+    }
 }
 
 /// What became of the data that 1.x has left of a deleted account.
@@ -100,10 +106,8 @@ pub fn remove(gone: &[Gone], theirs: Option<&Path>, stores: &[Store]) -> Removal
         most: MOST_WORKSPACES,
     };
     let workspaces = workspaces.without(theirs, |one| {
-        // With a path it is another workspace.
-        let address = one["address"].as_str().filter(|typed| !has_path(typed));
-        let address = address.and_then(|typed| Origin::parse(typed).ok());
-        address.is_some_and(|address| gone.iter().any(|gone| gone.is_address(address.as_str())))
+        let address = one["address"].as_str();
+        address.is_some_and(|typed| gone.iter().any(|gone| gone.is_workspace(typed)))
     });
     let (Ok(work), Ok(workspaces)) = (work, workspaces) else {
         return Removal::Later;
