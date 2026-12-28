@@ -20,8 +20,8 @@ if pace.is_too_slow() { /* the camera goes off, with a word on why */ }
 - **The masks are those of MediaPipe.** [`original.rs`](tests/original.rs) compares four pictures: each pixel may
   be one step of 255 off, and one in a thousand may be so.
 - **SIMD** comes from the compiler, because all sums are over arrays of eight. On 64-bit Intel, AMD and ARM it is
-  always there. A Wasm file needs `-C target-feature=+simd128`, and `opt-level = 3` also where the rest of a
-  program is built to be small. Without either it takes many times as long.
+  always there. A Wasm file needs `-C target-feature=+simd128`, and a program of its own with `opt-level = 3`:
+  a program that is built to be small stays without SIMD, also if only this package has another level.
 - **A slow computer** gets a mask for every other picture, by the limits of 1.x. If even that is too much,
   [`Pace`](src/pace.rs) says so, and then the camera has to go off. Never show the room instead.
 - **Blend each mask into the last one,** or the edge of a person flickers. 1.x takes 60 % of the new one.
