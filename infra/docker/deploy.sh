@@ -178,6 +178,13 @@ fi
 # and new frontend, so an old web bundle keeps working during this window and
 # a failed setup leaves the previously serving frontend in place.
 echo "==> Deploying Convex functions and refreshing the well-known document"
+if [ "${with_backups}" = 1 ]; then
+  # A starting runner saves its token in Convex, which then refuses to deploy.
+  # The one of releases 1.1.0 to 1.9.1 starts again and again. If anything fails
+  # before the new runner is up, the old one has to come back.
+  trap '"${compose[@]}" --profile backups start backup || true' EXIT
+  "${compose[@]}" --profile backups stop backup
+fi
 "${compose[@]}" run --rm setup
 
 echo "==> Recreating the web container after the backend is current"
@@ -197,6 +204,7 @@ echo "==> Starting the transcriber"
 if [ "${with_backups}" = 1 ]; then
   echo "==> Updating the backup runner"
   "${compose[@]}" --profile backups up -d --no-deps --force-recreate backup
+  trap - EXIT
 fi
 
 # Never advertise a completed deployment until both healthchecks pass.

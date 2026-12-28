@@ -224,6 +224,7 @@ export function createStagedUpdater({
       throw new Error("The checkout changed after download. Download the update again.");
     await assertPreparedImages(prepared);
     status(prepared.plan, "applying");
+    let stoppedBackups = false;
     try {
       if (head !== prepared.commit) await git("merge", "--ff-only", prepared.commit);
       // Compare immutable IDs, not tags: pulling/building never updates a container.
@@ -270,6 +271,10 @@ export function createStagedUpdater({
       }
       // Backend first: a failed setup must leave the previous frontend serving,
       // and the new functions must accept that old bundle during the window.
+      // A starting backup runner saves its token in Convex, which then refuses to
+      // deploy. The one of releases 1.1.0 to 1.9.1 starts again and again.
+      stoppedBackups = await runsBackups();
+      if (stoppedBackups) await compose(dockerDir, ...backups, "stop", "backup");
       await compose(dockerDir, "run", "--rm", "setup");
       await recreate("web");
       await recreate("smtp-gateway");
@@ -279,11 +284,12 @@ export function createStagedUpdater({
       // Always start the transcription service with the current shared token.
       // The service only restores cached models; downloads need an owner request.
       await recreate("transcriber");
-      if (await runsBackups()) {
+      if (stoppedBackups) {
         // The updater of release 1.9.1 or older prepared no image for the runner.
         if (!prepared.imageIds.backup)
           await compose(dockerDir, ...backups, prepared.imageTag ? "build" : "pull", "backup");
         await recreate("backup", backups);
+        stoppedBackups = false;
       }
       // Both services have healthchecks. Failure retains the ready marker and old stamp.
       await compose(
@@ -310,6 +316,9 @@ export function createStagedUpdater({
       status(plan, "current");
       return plan;
     } catch (cause) {
+      // The old runner has to come back if the new one didn't start.
+      if (stoppedBackups)
+        await compose(dockerDir, ...backups, "start", "backup").catch(() => undefined);
       // Keep the marker and old stamp so the owner can retry installation.
       status(prepared.plan, "ready", cause instanceof Error ? cause.message : "Restart failed.");
       throw cause;

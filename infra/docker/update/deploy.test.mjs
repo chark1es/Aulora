@@ -231,9 +231,20 @@ it("updates a backup runner that is running, after setup", async () => {
   const f = await deploy({ releaseTag: true, backups: true });
   expect(f.result.status).toBe(0);
   expect(f.calls).toContain(`compose pull ${IMAGE_SERVICES} backup`);
-  expect(f.calls.indexOf(`compose ${RECREATE_BACKUP}`)).toBeGreaterThan(
-    f.calls.indexOf("compose run --rm setup"),
-  );
+  // Its start would change a setting while setup deploys, which Convex refuses.
+  const stop = f.calls.indexOf("compose --profile backups stop backup");
+  const setup = f.calls.indexOf("compose run --rm setup");
+  expect(stop).toBeGreaterThan(-1);
+  expect(setup).toBeGreaterThan(stop);
+  expect(f.calls.indexOf(`compose ${RECREATE_BACKUP}`)).toBeGreaterThan(setup);
+  expect(f.calls).not.toContain("compose --profile backups start backup");
+});
+
+it("starts the old backup runner again when setup fails", async () => {
+  const f = await deploy({ releaseTag: true, backups: true, fail: "setup" });
+  expect(f.result.status).not.toBe(0);
+  expect(f.calls.at(-1)).toBe("compose --profile backups start backup");
+  expect(f.stamp).toBe("0.1.0\n");
 });
 
 it("starts no backup runner unless one runs or the profile is given", async () => {
