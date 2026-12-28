@@ -421,9 +421,9 @@ pub(crate) async fn reopen_lost(db: &mut PgConnection, link: &str, now: i64) -> 
 /// over by now, with their file.
 pub(crate) async fn released(db: &mut PgConnection) -> Result<Vec<(String, String)>, Error> {
     Ok(sqlx::query_as(
-        "SELECT DISTINCT v.file_id, h.holder FROM holds h JOIN revisions v ON v.id=h.revision_id
+        "SELECT DISTINCT v.file_id, h.holder FROM file_holds h JOIN file_revisions v ON v.id=h.revision_id
          JOIN drive_pushes p ON p.operation=h.holder
-         WHERE h.reason='open_gap' AND NOT EXISTS (SELECT FROM conflicts c
+         WHERE h.reason='open_gap' AND NOT EXISTS (SELECT FROM file_conflicts c
            WHERE c.branch=h.holder AND c.resolved_by IS NULL)
          AND NOT EXISTS (SELECT FROM drive_owed o WHERE o.link_id=p.link_id
            AND o.closed_at IS NULL AND (o.subject=h.holder OR (o.kind IN

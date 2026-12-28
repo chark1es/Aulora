@@ -3,6 +3,7 @@
 //! of the package is copied as it was, and the result is checked before it is
 //! returned. See `../../README.md`.
 
+mod blank;
 mod check;
 #[cfg(test)]
 mod corpus;
@@ -22,6 +23,7 @@ mod wordml;
 mod write;
 mod xml;
 
+pub use blank::blank;
 pub use check::Format;
 pub use deck::{
     DeckModel, Geometry, LayoutModel, Line, Paint, ShapeKind, ShapeModel, SlideEdit, SlideModel,

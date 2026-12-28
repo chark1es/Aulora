@@ -202,7 +202,7 @@ pub(crate) async fn token(
         let held = held(state, whose).await?;
         let config = {
             let mut db = state.pool().acquire().await?;
-            let member = access::member(&mut db, &held.user, now).await;
+            let member = access::member(&mut db, &held.user, false, now).await;
             member.map_err(|e| match e {
                 Error::Failure(_) => Trouble::NotMember,
                 other => other.into(),
@@ -355,7 +355,7 @@ async fn lose(state: &State, id: &Id, sealed: &str) -> Result<()> {
 pub(crate) async fn still(state: &State, user: &Id, connection: &Id) -> Result<(), Trouble> {
     let held = held(state, Whose::Connection(connection)).await?;
     let mut db = state.pool().acquire().await?;
-    access::member(&mut db, user, state.now()).await?;
+    access::member(&mut db, user, false, state.now()).await?;
     if held.user == *user {
         Ok(())
     } else {

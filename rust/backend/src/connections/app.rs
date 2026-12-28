@@ -139,7 +139,10 @@ pub(crate) async fn setup(state: &State, db: &mut PgConnection) -> Result<Vec<Se
 impl Answer for GetSetup {
     async fn run(self, view: &mut View) -> Result<Vec<Setup>> {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
-        if !access::member(view.db(), &user, now).await?.is_owner() {
+        if !access::member(view.db(), &user, false, now)
+            .await?
+            .is_owner()
+        {
             return Err(Error::denied());
         }
         setup(&state, view.db()).await

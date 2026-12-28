@@ -78,6 +78,10 @@ impl KeyProvider for NoKeys {
     fn key(&self, _: u32) -> Option<Zeroizing<[u8; 32]>> {
         None
     }
+
+    fn digest_key(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new([7; 32])
+    }
 }
 
 #[tokio::test]

@@ -92,6 +92,25 @@ python3 -I "$here/owner.py" http://localhost:8080 "$token" > "$work/session"
 python3 -I "$here/live.py" localhost 8080 "$(cat "$work/session")"
 get http://localhost:8080/v2/setup | has '"complete":true'
 
+step 'only the page that registers a GitHub App may send a form to GitHub'
+policies() { get -D - -o /dev/null "$1" | tr -d '\r' | grep -i '^content-security-policy:'; }
+started=$(get -X POST -H "Authorization: Bearer $(cat "$work/session")" -H 'content-type: application/json' \
+  -d '{"organization":null,"returnTo":"web","tx":"0123456789abcdefghijkl"}' \
+  http://localhost:8080/v2/connections/github-app/start)
+page=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["url"])' <<<"$started")
+get -D "$work/page.headers" -o "$work/page" "$page"
+grep -q '<form method="post" action="https://github.com/settings/apps/new' "$work/page"
+# A browser applies every policy that it gets, so each has to allow it.
+tr -d '\r' < "$work/page.headers" | grep -i '^content-security-policy:' > "$work/policies"
+[ -s "$work/policies" ]
+if grep -vq "form-action https://github.com;" "$work/policies"; then fail 'a policy stops the form'; fi
+rm -f -- "$work/page" "$work/page.headers"
+for path in '' v2/config v2/connections/github-app/start v2/connections/github-app/go/ v2/connections/go oauth/github; do
+  policies "http://localhost:8080/$path" > "$work/policies"
+  grep -q "form-action 'self'" "$work/policies" || fail "/$path has no policy for forms"
+  if grep -q 'github' "$work/policies"; then fail "/$path may send forms to GitHub"; fi
+done
+
 step 'uploads over the limit stop at the proxy'
 truncate -s 105000000 "$work/large"
 [ "$(status -X POST --data-binary @"$work/large" http://localhost:8080/v2/command || true)" = 413 ]

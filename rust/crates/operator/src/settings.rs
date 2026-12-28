@@ -199,7 +199,7 @@ pub const SETTINGS: &[Setting] = &[
         "AULORA_MAX_UPLOAD",
         "100m",
         &[To::Proxy, To::Server],
-        "The largest request that the proxy lets through.",
+        "The largest request that the proxy lets through. It doesn't limit files, because they arrive in parts of 4 MiB. Keep it above 8m.",
     ),
     set(
         NETWORK,

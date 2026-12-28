@@ -76,7 +76,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         divergence: &Divergence,
     ) -> Result<Outcome, Error> {
         let mut db = self.pool.acquire().await?;
-        let refused = barred(&mut db, link).await?;
+        let refused = barred(self.files.host(), &mut db, link).await?;
         drop(db);
         if let Some(why) = refused {
             self.stop(claim, why).await?;
@@ -154,7 +154,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(Outcome::Done);
         };
         let mut db = self.pool.acquire().await?;
-        let copy = store::find_copy(&mut db, &link.id).await?;
+        let copy = store::find_copy(self.files.host(), &mut db, &link.id).await?;
         drop(db);
         let copy = copy.filter(|c| c.created && link.copy_of.is_none());
         if let Some(copy) = &copy {

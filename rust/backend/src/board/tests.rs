@@ -63,9 +63,18 @@ async fn upload(server: &Fixture, user: &str, board: &Id, file: &str) -> Result<
     ctx.commit().await
 }
 
-async fn readable(server: &Fixture, user: &str, file: &str) -> Result<bool> {
+async fn readable(server: &Fixture, user: &str, board: &Id) -> Result<()> {
     let mut db = server.state.pool().acquire().await.unwrap();
-    may_download(&mut db, &id(user), &id(file), server.now()).await
+    may_download(&mut db, &id(user), board, server.now()).await
+}
+
+/// Whether the board still counts this file as its own.
+async fn held(server: &Fixture, file: &str) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM board_files WHERE file_id = $1)")
+        .bind(file)
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap()
 }
 
 async fn released(server: &Fixture) -> Vec<Id> {
@@ -122,11 +131,13 @@ async fn a_file_belongs_to_its_board_until_no_card_shows_it() {
     upload(&server, "theo", open, "three").await.unwrap();
 
     // Downloads follow the board.
-    assert!(readable(&server, "mira", "one").await.unwrap());
-    assert!(readable(&server, "owner", "one").await.unwrap());
-    assert_eq!(code(readable(&server, "theo", "one").await), Code::NotFound);
-    assert!(readable(&server, "vera", "three").await.unwrap());
-    assert!(!readable(&server, "owner", "elsewhere").await.unwrap());
+    readable(&server, "mira", private).await.unwrap();
+    readable(&server, "owner", private).await.unwrap();
+    assert_eq!(
+        code(readable(&server, "theo", private).await),
+        Code::NotFound
+    );
+    readable(&server, "vera", open).await.unwrap();
 
     let attach = |card: &Id, file: &str| AttachFile {
         card: card.clone(),
@@ -161,7 +172,7 @@ async fn a_file_belongs_to_its_board_until_no_card_shows_it() {
     let card = cards[1].clone();
     run(&server, "owner", DeleteCard { card }).await.unwrap();
     assert_eq!(released(&server).await, [id("one"), id("two")]);
-    assert!(!readable(&server, "mira", "one").await.unwrap());
+    assert!(!held(&server, "one").await);
     let mut db = server.state.pool().acquire().await.unwrap();
     forget_released(&mut db, &[id("one"), id("two")])
         .await
@@ -180,10 +191,12 @@ async fn a_file_belongs_to_its_board_until_no_card_shows_it() {
         code(upload(&server, "mira", private, "five").await),
         Code::Denied
     );
+    // The sweep of the files feature takes what is released, and has its turn first.
+    while run_next(&server.state).await.unwrap() {}
     let board = private.clone();
     run(&server, "owner", DeleteBoard { board }).await.unwrap();
     assert_eq!(
-        code(readable(&server, "mira", "four").await),
+        code(readable(&server, "mira", private).await),
         Code::NotFound
     );
     while run_next(&server.state).await.unwrap() {}
@@ -307,8 +320,7 @@ async fn an_abandoned_upload_goes_only_while_no_card_shows_it() {
     };
     let (late, ()) = tokio::join!(late, clean);
     assert_eq!(code(late), Code::NotFound);
-    assert!(!readable(&server, "mira", "unused").await.unwrap());
-    assert!(readable(&server, "mira", "used").await.unwrap());
+    assert!(!held(&server, "unused").await && held(&server, "used").await);
     // The files feature deleted the bytes itself, so they aren't offered again.
     assert!(released(&server).await.is_empty());
     server.close().await;

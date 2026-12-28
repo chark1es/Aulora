@@ -83,6 +83,46 @@ async fn drive_gets_a_token_or_the_reason() {
     world.server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_package_knows_whose_connection_to_drive_it_is() {
+    use crate::files::TokenError;
+    let Some((world, mira)) = prepared().await else {
+        return;
+    };
+    let theo = world.member("theo").await;
+    let state = &world.server.state;
+    // The server's settings have a client for Drive, so the two are joined.
+    let grants = state.files().grants().expect("nobody gives tokens");
+    let calendar = Service::GoogleCalendar;
+    world.connect(&mira, calendar, Access::Read, GOOGLE).await;
+    let drive = Service::GoogleDrive;
+    // The files that were picked are passed on, and nothing waits for them yet.
+    world.connect(&mira, drive, Access::Write, GOOGLE).await;
+    let picked = "jobs WHERE kind = 'files.drive.picked'";
+    assert_eq!(world.count(picked).await, 1);
+    world.drain().await;
+    let id = world.connection(&mira, drive).await.id.unwrap();
+    let other = world.connection(&mira, calendar).await.id.unwrap();
+    let (me, them) = (&mira.caller.user, &theo.caller.user);
+    grants.owns(state, me, &id).await.unwrap();
+    for (user, connection) in [(them, &id), (me, &other), (me, &Id::new("no").unwrap())] {
+        let refused = grants.owns(state, user, connection).await.unwrap_err();
+        assert_eq!(refused.code(), Code::NotFound);
+    }
+    let token = grants.token(state, &id, None).await.unwrap();
+    let same = drive_token(state, &id, None).await.ok().unwrap();
+    assert_eq!(token, same.value);
+    {
+        let mut google = world.net.google.lock().unwrap();
+        google.revoke("drive-client", GOOGLE);
+    }
+    world.advance(HOUR);
+    let gone = grants.token(state, &id, None).await;
+    assert_eq!(gone, Err(TokenError::Revoked));
+    assert!(grants.owns(state, me, &id).await.is_err());
+    world.server.close().await;
+}
+
 async fn as_mira(world: &World, mira: &Person) -> Ctx {
     let caller = Some(mira.caller.clone());
     Ctx::begin(&world.server.state, caller).await.unwrap()

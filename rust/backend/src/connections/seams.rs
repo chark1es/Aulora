@@ -1,12 +1,13 @@
 //! Where other packages connect. Each function runs in the transaction of the
 //! change that it reports, so whatever it writes is there exactly if the change
 //! is. Most of them do nothing until the other package exists.
-use super::{Token, Trouble, Whose, token};
-use crate::{Ctx, Result, State};
+use super::{Token, Trouble, Whose, provider::from_env, token};
+use crate::{Ctx, Error, Result, State, files};
 use aulora_api::{
     Id,
     connections::{Access, Service},
 };
+use std::sync::Arc;
 
 /// **Notifications.** A grant has ended without the person, so tell them to
 /// connect again. Called once for each loss.
@@ -25,34 +26,27 @@ pub(crate) async fn review_requested(_ctx: &mut Ctx, _user: &Id, _key: &str) -> 
 /// the sync engine keeps as its grant. After a reconnect it is the same, and
 /// only files that were picked again may go on.
 pub(crate) async fn drive_picked(
-    _ctx: &mut Ctx,
-    _user: &Id,
-    _connection: &Id,
-    _files: &[String],
+    ctx: &mut Ctx,
+    user: &Id,
+    connection: &Id,
+    picked: &[String],
 ) -> Result<()> {
-    Ok(())
+    files::picked(ctx, user, connection, picked).await
 }
 
 /// **Drive.** The person disconnects after they saw `reviewed`, the links that
-/// this affects. Refuse if there are others by now, and stop them otherwise.
+/// this affects. Refused if there are others by now, and they stop otherwise.
 pub(crate) async fn drive_disconnecting(
-    _ctx: &mut Ctx,
-    _user: &Id,
-    _reviewed: &[String],
+    ctx: &mut Ctx,
+    user: &Id,
+    reviewed: &[String],
 ) -> Result<()> {
-    Ok(())
-}
-
-/// **Drive.** The account is deleted, so every link of it stops. This can't be
-/// refused.
-pub(crate) async fn drive_ended(_ctx: &mut Ctx, _user: &Id) -> Result<()> {
-    Ok(())
+    files::disconnecting(ctx, user, reviewed).await
 }
 
 /// **Drive.** What the sync engine's `Tokens::access` needs. `Lost`,
 /// `NotConnected`, `NotMember` and `NotConfigured` are its `Revoked`. The rest
 /// is its `Unavailable`.
-#[allow(dead_code)] // The Drive package calls it.
 pub(crate) async fn drive_token(
     state: &State,
     connection: &Id,
@@ -65,4 +59,55 @@ pub(crate) async fn drive_token(
         rejected,
     )
     .await
+}
+
+/// **Drive.** Lets the sync engine use people's connections. A server without the
+/// two settings for Drive has none, and then no file can be linked.
+pub(crate) fn join_drive(state: &State) {
+    if from_env(state, Service::GoogleDrive).is_some() {
+        files::use_grants(state, Arc::new(Drive));
+    }
+}
+
+struct Drive;
+
+impl files::Grants for Drive {
+    fn owns<'a>(
+        &'a self,
+        state: &'a State,
+        user: &'a Id,
+        connection: &'a Id,
+    ) -> files::Asked<'a, ()> {
+        Box::pin(async move {
+            let own: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM connections WHERE id = $1 AND user_id = $2
+                    AND service = 'google_drive' AND lost IS NULL)",
+            )
+            .bind(connection.as_str())
+            .bind(user.as_str())
+            .fetch_one(state.pool())
+            .await?;
+            if own { Ok(()) } else { Err(Error::not_found()) }
+        })
+    }
+
+    fn token<'a>(
+        &'a self,
+        state: &'a State,
+        connection: &'a Id,
+        rejected: Option<&'a str>,
+    ) -> files::Asked<'a, String, files::TokenError> {
+        Box::pin(async move {
+            match drive_token(state, connection, rejected).await {
+                Ok(token) => Ok(token.value),
+                Err(
+                    Trouble::Lost
+                    | Trouble::NotConnected
+                    | Trouble::NotMember
+                    | Trouble::NotConfigured,
+                ) => Err(files::TokenError::Revoked),
+                Err(_) => Err(files::TokenError::Unavailable),
+            }
+        })
+    }
 }

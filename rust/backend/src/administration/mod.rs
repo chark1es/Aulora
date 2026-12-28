@@ -12,7 +12,9 @@ mod overview;
 mod settings;
 
 #[allow(unused_imports)] // Some wait for the features that will call them.
-pub(crate) use settings::{Limits, PushRelay, environment, limits, push_relay};
+pub(crate) use settings::{
+    Limits, PushRelay, environment, hold_quota, limits, proxy_refuses_parts, push_relay,
+};
 
 use crate::{Ctx, Error, Module, Result, Stream, View, access};
 use aulora_api::administration::{
@@ -55,6 +57,11 @@ pub fn module() -> Module {
             1501,
             "old database",
             include_str!("../../migrations/1501_old_database.sql"),
+        )
+        .migration(
+            1502,
+            "storage reservations",
+            include_str!("../../migrations/1502_storage_reservations.sql"),
         )
         .kept("storage_limits")
         .kept("checkup")

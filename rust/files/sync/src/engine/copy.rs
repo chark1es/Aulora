@@ -6,7 +6,7 @@ use super::{
     Engine, Planted,
     access::unusable,
     call::{context, point, request},
-    link::{NewLink, Original, md5_hex},
+    link::{NewLink, Original},
     worker::{Claim, Outcome},
 };
 use crate::{
@@ -15,7 +15,6 @@ use crate::{
     store::{self, COPY_ACCESS, COPY_DONE, Copy, Link, LinkState},
 };
 use aulora_files::{Holder, ObjectStore};
-use sha2::{Digest, Sha256};
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Whatever the original's drive, the copy is in the holder's own.
@@ -45,8 +44,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn run_copy(&self, claim: &Claim) -> Result<Outcome, Error> {
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
-        let refused = unusable(&mut db, &link).await?;
-        let copy = store::find_copy(&mut db, &link.id).await?;
+        let refused = unusable(self.files.host(), &mut db, &link).await?;
+        let copy = store::find_copy(self.files.host(), &mut db, &link.id).await?;
         drop(db);
         // Once somebody has decided, a copy is no more use.
         let open = link.divergence.as_ref();
@@ -107,7 +106,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let held = format!("copy:{}", link.id);
         aulora_files::hold_in(&mut db, &link.file, copy.revision, hold, &held).await?;
         store::lock_link(&mut db, &link.id, claim.generation).await?;
-        store::journal_copy(&mut db, &link.id, &copy).await?;
+        store::journal_copy(self.files.host(), &mut db, &link.id, &copy).await?;
         self.commit(db, "journal the copy").await?;
         Ok(copy)
     }
@@ -234,11 +233,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         let id = self.id();
         let content = Content {
-            sha: Sha256::digest(&bytes).to_vec(),
-            md5: md5_hex(&bytes),
+            sha: self.files.digests().content(&bytes),
+            md5: self.drive.of(&bytes),
             size: bytes.len() as u64,
         };
         let new = NewLink {
+            host: self.files.host(),
             id: &id,
             pick: &pick,
             drive_id: None,

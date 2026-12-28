@@ -85,6 +85,8 @@ impl Answer for GetOverview {
         let channels = counts::read(db, "channels").await?;
         let devices = counts::read(db, "devices").await?;
         let files = counts::read(db, "files").await?;
+        let used = counts::read(db, "used").await?;
+        let deleted = counts::read(db, "deleted").await?;
         let missing = || anyhow::anyhow!("a table is missing from the counted ones");
 
         let mut checks = backups::judge(&facts, last.first_at.unwrap_or(now), now);
@@ -131,7 +133,8 @@ impl Answer for GetOverview {
                 files: files.map(|(count, _)| count),
             },
             storage: Storage {
-                used_bytes: files.map(|(_, bytes)| bytes),
+                used_bytes: used.map(|(_, bytes)| bytes),
+                deleted_bytes: deleted.map(|(_, bytes)| bytes),
                 quota_bytes: limits.quota_bytes,
                 max_upload_bytes: limits.max_upload_bytes,
             },

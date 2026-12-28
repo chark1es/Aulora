@@ -383,9 +383,6 @@ impl Cleanup for Personal {
         .await?;
         end_visits(ctx, rows).await?;
         for service in Service::ALL {
-            if service == Service::GoogleDrive {
-                seams::drive_ended(ctx, user).await?;
-            }
             end(ctx, user, service).await?;
         }
         Ok(())
