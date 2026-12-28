@@ -448,8 +448,16 @@ impl Render for SignIn {
             .child(
                 kit::column()
                     .child(kit::title("sign-in.title", page.title))
-                    .children(self.host(cx).map(kit::text))
-                    .children(page.text.into_iter().map(kit::text))
+                    .children(
+                        self.host(cx)
+                            .map(|host| kit::paragraph("sign-in.host", host)),
+                    )
+                    .children(
+                        page.text
+                            .into_iter()
+                            .enumerate()
+                            .map(|(at, words)| kit::paragraph(format!("sign-in.text.{at}"), words)),
+                    )
                     .children(self.status(cx))
                     .children(fields)
                     .children(buttons)

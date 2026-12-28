@@ -1,7 +1,10 @@
 //! A visit to a provider in the system browser. The verifier never leaves this device
 //! before the exchange, so whoever catches the way back can't use it.
 
-use aulora_api::identity::{Connect, Return, VISIT_MS, path};
+use aulora_api::{
+    connections::{self, Access, Collect, Service, Start, StartApp},
+    identity::{Connect, Return, VISIT_MS, path},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::{Url, form_urlencoded};
@@ -73,6 +76,78 @@ impl PendingVisit {
         })
     }
 
+    /// Connects an account at another service, such as GitHub, to the one that is signed
+    /// in. Send the request, which answers with a
+    /// [`Started`](aulora_api::connections::Started). Save the visit, open that page in
+    /// the system browser, and give the way back to [`PendingVisit::collect`].
+    pub fn to_service(
+        origin: &Origin,
+        back: Return,
+        (service, access): (Service, Access),
+        now: i64,
+        random: [u8; 64],
+    ) -> (Request, Self) {
+        let visit = Self::start(origin, back, now, random);
+        let body = Start {
+            service,
+            access,
+            return_to: back,
+            challenge: visit.challenge(),
+            tx: visit.tx.clone(),
+        };
+        (Request::post(connections::path::START, &body), visit)
+    }
+
+    /// The request that fetches what [`PendingVisit::to_service`] brought, or why there is
+    /// none, in words for the person. `None` if the address isn't the way back from this
+    /// visit. It answers with a [`Pending`](aulora_api::connections::Pending), and the
+    /// visit works once.
+    pub fn collect(&self, address: &str, now: i64) -> Option<Result<Request, &'static str>> {
+        let result = self.result(address, "code")?;
+        Some(match result {
+            Err(error) => Err(explain_service(&error)),
+            Ok(_) if self.is_over(now) => Err(explain_service("auth_expired")),
+            Ok(code) => {
+                let body = Collect {
+                    code: code.expose().to_owned(),
+                    verifier: self.verifier.expose().to_owned(),
+                };
+                Ok(Request::post(connections::path::COLLECT, &body))
+            }
+        })
+    }
+
+    /// Registers a GitHub App for the server, for an owner. It goes on like
+    /// [`PendingVisit::to_service`], and [`PendingVisit::registered`] reads the way back.
+    pub fn to_github_app(
+        origin: &Origin,
+        back: Return,
+        organization: Option<String>,
+        now: i64,
+        random: [u8; 64],
+    ) -> (Request, Self) {
+        let visit = Self::start(origin, back, now, random);
+        let body = StartApp {
+            organization,
+            return_to: back,
+            tx: visit.tx.clone(),
+        };
+        let request = Request::post(connections::path::GITHUB_APP_START, &body);
+        (request, visit)
+    }
+
+    /// Whether the app is there now, or why not, in words for the person. `None` if the
+    /// address isn't the way back from this visit.
+    pub fn registered(&self, address: &str) -> Option<Result<(), &'static str>> {
+        let result = self.result(address, "done")?;
+        Some(result.map(drop).map_err(|error| explain_service(&error)))
+    }
+
+    /// SHA-256 of the verifier, which is all that leaves this device at first.
+    fn challenge(&self) -> String {
+        hex(&Sha256::digest(self.verifier.expose().as_bytes()))
+    }
+
     /// The page to open in the system browser, never in a view of the app.
     pub(crate) fn page(&self, provider: &str) -> Option<String> {
         let mut page = Url::parse(self.origin.as_str()).ok()?;
@@ -81,10 +156,7 @@ impl PendingVisit {
         page.query_pairs_mut()
             .append_pair("provider", provider)
             .append_pair("return", back.as_str()?)
-            .append_pair(
-                "challenge",
-                &hex(&Sha256::digest(self.verifier.expose().as_bytes())),
-            )
+            .append_pair("challenge", &self.challenge())
             .append_pair("tx", &self.tx);
         Some(page.into())
     }
@@ -97,6 +169,11 @@ impl PendingVisit {
     /// The code, or the name of what went wrong. `None` if the address isn't the way
     /// back from this visit. Any app or page can open such an address.
     pub(crate) fn returned(&self, address: &str) -> Option<Result<Secret, String>> {
+        self.result(address, "code")
+    }
+
+    /// The same, with the name of what a good end brings.
+    fn result(&self, address: &str, good: &str) -> Option<Result<Secret, String>> {
         let address = Url::parse(address).ok()?;
         let place = &address[..url::Position::AfterPath];
         // A fragment stays in the browser, so no server on the way can log it.
@@ -117,8 +194,8 @@ impl PendingVisit {
         if only("tx")? != self.tx || only("server")? != self.origin.as_str() {
             return None;
         }
-        match (only("code"), only("error")) {
-            (Some(code), None) => Some(Ok(Secret::new(code))),
+        match (only(good), only("error")) {
+            (Some(good), None) => Some(Ok(Secret::new(good))),
             (None, Some(error)) => Some(Err(error)),
             _ => None,
         }
@@ -134,6 +211,27 @@ pub(crate) fn explain(error: &str) -> &'static str {
         "rate_limited" => "You’re doing that too often. Wait a moment and try again.",
         "invalid_provider" => "This server no longer offers that way to sign in.",
         _ => "The sign-in didn’t work. Try again.",
+    }
+}
+
+/// The same for connecting an account at another service.
+fn explain_service(error: &str) -> &'static str {
+    match error {
+        "auth_cancelled" => "You cancelled it, so nothing has changed.",
+        "wrong_account" => {
+            "That’s another account than the one you had connected. Use the same one, or \
+             disconnect it first."
+        }
+        "scope_missing" => {
+            "A permission was left out, so this wouldn’t work. Try again and allow \
+             everything it asks for."
+        }
+        "already_registered" => "This server already has a GitHub App.",
+        "auth_expired" => "That took too long. Try again.",
+        "provider_unavailable" => "The service didn’t answer. Try again later.",
+        "rate_limited" => "You’re doing that too often. Wait a moment and try again.",
+        "invalid_provider" => "This server doesn’t offer that service any more.",
+        _ => "That didn’t work. Try again.",
     }
 }
 
@@ -207,6 +305,49 @@ mod tests {
                 .connect("aulora://auth/callback?code=abc", NOW)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_account_at_a_service_is_collected_with_the_verifier() {
+        let origin = Origin::parse("chat.example.org").unwrap();
+        let random = std::array::from_fn(|i| i as u8);
+        let wanted = (Service::GoogleCalendar, Access::Read);
+        let (start, visit) = PendingVisit::to_service(&origin, Return::App, wanted, NOW, random);
+        let body = start.body.as_ref().unwrap().expose();
+        assert!(!body.contains(visit.verifier.expose()));
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["service"], "googleCalendar");
+        assert_eq!(body["returnTo"], "app");
+        assert_eq!(body["challenge"], visit.challenge());
+
+        let request = visit.collect(&back(&visit, "code=abc"), NOW + 1);
+        let request = request.unwrap().unwrap();
+        assert_eq!(request.path, "/v2/connections/collect");
+        let body: serde_json::Value =
+            serde_json::from_str(request.body.as_ref().unwrap().expose()).unwrap();
+        assert_eq!(body["verifier"], visit.verifier.expose());
+
+        let other = back(&visit_by(Return::App, 9), "code=abc");
+        assert!(visit.collect(&other, NOW).is_none());
+        let refused = |more: &str, now| {
+            let result = visit.collect(&back(&visit, more), now);
+            result.unwrap().unwrap_err()
+        };
+        assert!(refused("code=abc", NOW + VISIT_MS).contains("too long"));
+        assert!(refused("error=wrong_account", NOW).contains("another account"));
+    }
+
+    #[test]
+    fn a_github_app_is_there_once_the_browser_says_so() {
+        let origin = Origin::parse("chat.example.org").unwrap();
+        let random = std::array::from_fn(|i| i as u8);
+        let owner = Some("ridgeline".to_owned());
+        let (start, visit) = PendingVisit::to_github_app(&origin, Return::App, owner, NOW, random);
+        assert_eq!(start.path, "/v2/connections/github-app/start");
+        let end = |more: &str| visit.registered(&back(&visit, more));
+        assert_eq!(end("done=github-app"), Some(Ok(())));
+        assert!(end("error=already_registered").unwrap().is_err());
+        assert_eq!(end("code=abc"), None);
     }
 
     #[test]
