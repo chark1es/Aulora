@@ -131,7 +131,7 @@ impl Passing {
             match told {
                 // Somebody has saved another one meanwhile, and nobody knows what that says.
                 Ok(told) if told.revision < file.revision => self.look(&file, held.pass),
-                Ok(told) if ask(&told).is_some() => {
+                Ok(told) if ask(&told, file.format).is_some() => {
                     let told = Some(told);
                     self.held.set(Some(Held { told, ..held }));
                     self.open.set(true);
@@ -159,7 +159,10 @@ impl Passing {
     }
 
     fn asks(&self) -> Option<Ask> {
-        self.held.with(|held| ask(held.as_ref()?.told.as_ref()?))
+        self.held.with(|held| {
+            let told = held.as_ref()?.told.as_ref()?;
+            ask(told, self.now()?.format)
+        })
     }
 
     fn answer(self, take: Take) {
