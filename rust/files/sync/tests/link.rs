@@ -2,7 +2,7 @@
 
 mod common;
 
-use aulora_drive_sync::{LinkState, Pick};
+use aulora_drive_sync::{Error, LinkState, Pick};
 use aulora_files::Member;
 use common::*;
 
@@ -87,6 +87,23 @@ both!(a_grant_reaches_only_what_it_picked, |shared| {
         ..again(&world, &"0".repeat(32))
     };
     assert!(world.engine.pick(&theo, pick).await.is_err());
+});
+
+both!(a_history_without_an_end_is_not_read_for_ever, |shared| {
+    let world = World::new(shared).await;
+    world.fake.state().page_size = 1;
+    for edit in 0..100 {
+        let bytes = pdf(&format!("synthetic-{edit}"));
+        world.fake.edit(&world.drive_file, &bytes);
+    }
+    let before = world.fake.calls(Kind::List);
+    let pick = again(&world, &"0".repeat(32));
+    let refused = world.engine.pick(&world.mira, pick).await.unwrap_err();
+    assert!(
+        matches!(refused, Error::Invalid(why) if why.contains("too long")),
+        "{refused:?}"
+    );
+    assert_eq!(world.fake.calls(Kind::List) - before, 100);
 });
 
 both!(another_members_grant_cannot_be_borrowed, |shared| {

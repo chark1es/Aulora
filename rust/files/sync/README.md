@@ -487,6 +487,9 @@ from the fake's true history, which the engine cannot read.
 
 ## Proof
 
+What an attacker could try against linked files, and what stops them, is in
+[its own list](../../../docs/rust-redesign/drive-attacks.md).
+
 - **Crashes** ([`tests/crash.rs`](tests/crash.rs)): a push, a lost reply, a
   resume, a pull, a raced push, a divergence and a retirement each die at every
   probe point in turn, then must reach the same result. Real processes are
