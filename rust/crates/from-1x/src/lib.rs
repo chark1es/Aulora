@@ -80,6 +80,43 @@ impl Leftovers {
         }
         remove(&self.gone, self.theirs.as_deref(), &self.stores)
     }
+
+    /// What to say if nobody can find out whether 1.x runs, since nothing is removed then: that
+    /// something can still be there, and where, so that people can delete it themselves. It names
+    /// each part, because the files of 2.0 can be in the same folder. Nothing if nothing is there.
+    pub fn where_they_are(&self) -> Option<String> {
+        // `migration/v1` has the files, and 1.x has nothing else in `migration`.
+        let files = self.theirs.as_deref().and_then(Path::parent);
+        let stores = self.stores.iter().map(|store| store.path.as_path());
+        let mut folders: Vec<(&Path, Vec<String>)> = vec![];
+        for path in files.into_iter().chain(stores) {
+            let is_there = fs::symlink_metadata(path).is_ok();
+            let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+                continue;
+            };
+            if !is_there {
+                continue;
+            }
+            let name = name.to_string_lossy().into_owned();
+            match folders.iter_mut().find(|(known, _)| *known == folder) {
+                Some((_, names)) => names.push(name),
+                None => folders.push((folder, vec![name])),
+            }
+        }
+        if folders.is_empty() {
+            return None;
+        }
+        let places = folders
+            .iter()
+            .map(|(folder, names)| format!("{}: {}", folder.display(), names.join(", ")));
+        Some(format!(
+            "This app couldn’t find out whether the earlier Aulora app is running, so it removed \
+             nothing of what that one may still have of this account. It tries again at its next \
+             start. You can also close the earlier app and delete this yourself: {}. What others \
+             kept with it on this computer goes too, such as unsent messages.",
+            places.collect::<Vec<_>>().join("; ")
+        ))
+    }
 }
 
 pub struct Past {

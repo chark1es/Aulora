@@ -425,6 +425,35 @@ fn an_account_that_is_deleted_during_a_removal_is_still_to_do() {
 }
 
 #[test]
+fn what_nobody_may_remove_is_named_with_its_place() {
+    let room = Room::new("gone-where");
+    let leave = |room: &Room| {
+        let mut past = room.open();
+        past.leave(&id("mira"), "https://b.example.com").unwrap();
+        past.leftovers().unwrap()
+    };
+    let folder = room.0.join("theirs/migration");
+    fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(leave(&room).where_they_are(), None, "nothing is there");
+    fs::create_dir_all(folder.join("v1")).unwrap();
+    two_people(&room);
+    let stores = fill_stores(&room);
+    let words = leave(&room).where_they_are().unwrap();
+    let files = room.0.join("theirs");
+    assert!(words.contains(&format!("{}: migration", files.display())));
+    for store in stores {
+        let folder = store.parent().unwrap().display().to_string();
+        let name = store.file_name().unwrap().to_string_lossy();
+        assert!(words.contains(&folder) && words.contains(&*name), "{words}");
+    }
+    // It only says so.
+    assert_eq!(
+        theirs(&room, "recovery.json")["accounts"][0]["userId"],
+        "mira"
+    );
+}
+
+#[test]
 fn the_store_of_the_earlier_app_goes_with_its_last_account() {
     let room = Room::new("gone-alone");
     let list = json!({"format": "aulora-profile-handoff", "version": 1, "activeAddress": null,
