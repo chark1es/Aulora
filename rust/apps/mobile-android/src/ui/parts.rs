@@ -214,11 +214,13 @@ impl Buttons {
             taken += style.px(TARGET);
         }
         let mut buttons = 0.;
-        for (button, view) in self.shown.borrow().iter().zip(self.views.borrow().iter()) {
-            let width = width_of(env, view.as_ref(), &button.label)?;
-            let across = if button.main { 4 } else { 2 };
-            let width = width + 2. * style.px(space(across)) as f32;
-            buttons += width.max(style.px(TARGET) as f32);
+        for button in self.views.borrow().iter() {
+            // Android has a least width of its own for a button, which is more than a short label
+            // needs. So the button says it itself.
+            const UNSPECIFIED: jint = 0;
+            let view: &View = button.as_ref();
+            view.measure(env, UNSPECIFIED, UNSPECIFIED)?;
+            buttons += view.get_measured_width(env)? as f32;
         }
         let mut words = Words {
             all: width_of(env, &title.text, &title.words)?,
