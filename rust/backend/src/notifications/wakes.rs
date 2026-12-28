@@ -5,6 +5,7 @@ use crate::{
     access::{self, Permission, Scope},
     board,
     chat::unfollowed,
+    connections, github,
     people::{Standing, standings},
     stored_id,
 };
@@ -178,6 +179,14 @@ async fn sees(
         NoticeKind::Card => board::may_see_card(db, user, subject, now).await,
         _ => access::look(db, user, &scope, now).await.map(drop),
     };
+    if answer.is_ok() {
+        // Done, or connected again, and then there is nothing to say any more.
+        match kind {
+            NoticeKind::Review => return github::still_waiting(db, user, subject).await,
+            NoticeKind::Connection => return connections::is_lost(db, user, subject).await,
+            _ => {}
+        }
+    }
     match answer {
         Ok(()) => Ok(true),
         Err(Error::Failure(_)) => Ok(false),
@@ -211,7 +220,13 @@ pub(super) async fn wanted(
         let own = wishes.remove(&user).unwrap_or_default();
         let place = reached.place.as_ref().and_then(|id| own.places.get(id));
         let reason = reached.reason.wire(notice.kind);
+        let unwanted = match notice.kind {
+            NoticeKind::Review => own.no_reviews,
+            NoticeKind::Connection => own.no_connections,
+            _ => false,
+        };
         let silent = notice.withdrawn.contains(name)
+            || unwanted
             || (left.contains(name) && !to.people.contains(&user))
             || !hears(reached.reason, standing)
             || !Effective::of(&own.workspace, place, now).wants(reason)

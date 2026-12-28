@@ -12,6 +12,7 @@ use aulora_api::{
 };
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use std::time::Duration;
 
 /// A token that ends sooner than this is refreshed first.
@@ -346,8 +347,21 @@ async fn lose(state: &State, id: &Id, sealed: &str) -> Result<()> {
     let (user, service) = (stored_id(user)?, provider::service(&service)?);
     forget(&mut ctx, service, id).await?;
     changed(&mut ctx, &user, service);
-    seams::connection_lost(&mut ctx, &user, service).await?;
+    seams::connection_lost(&mut ctx, &user, id).await?;
     ctx.commit().await
+}
+
+/// Whether this person still has to connect again. A notice about it asks just
+/// before it wakes them.
+pub(crate) async fn is_lost(db: &mut PgConnection, user: &Id, connection: &Id) -> Result<bool> {
+    let lost = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM connections WHERE id = $1 AND user_id = $2 AND lost IS NOT NULL)",
+    )
+    .bind(connection.as_str())
+    .bind(user.as_str())
+    .fetch_one(db)
+    .await?;
+    Ok(lost)
 }
 
 /// Whether the person may still see what this connection brought. Ask after a

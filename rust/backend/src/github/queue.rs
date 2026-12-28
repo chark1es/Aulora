@@ -10,7 +10,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    github::{GetQueue, Item, Kind, Queue, Reason, RefreshQueue, Waiting},
+    github::{GetQueue, GetWaiting, Item, Kind, Queue, Reason, RefreshQueue, Waiting},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -153,16 +153,17 @@ impl Job for Pull {
         .fetch_optional(ctx.db())
         .await?;
         let Some(known) = known else { return Ok(()) };
-        let rows: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT key, reason, item FROM github_queue WHERE connection_id = $1")
-                .bind(id)
-                .fetch_all(ctx.db())
-                .await?;
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT key, reason, item, id FROM github_queue WHERE connection_id = $1",
+        )
+        .bind(id)
+        .fetch_all(ctx.db())
+        .await?;
         // Found by what they are about, because keys change with a rotation.
         let mut before = HashMap::new();
-        for (key, reason, item) in rows {
+        for (key, reason, item, entry) in rows {
             let item: Item = open(state, ITEM, id, &item)?;
-            before.insert(subject(&item, &reason), (key, reason, item));
+            before.insert(subject(&item, &reason), (key, reason, item, entry));
         }
         let (mut seen, mut changed, mut gone) = (HashSet::new(), false, Vec::new());
         for Found { reason, name, item } in found {
@@ -172,7 +173,7 @@ impl Job for Pull {
             }
             let key = mark(state, "github.queue", &format!("{id}:{subject}"))?;
             let old = before.get(&subject);
-            if let Some((old_key, _, old_item)) = old {
+            if let Some((old_key, _, old_item, _)) = old {
                 if *old_key == key && *old_item == item {
                     continue;
                 }
@@ -181,9 +182,13 @@ impl Job for Pull {
                 }
             }
             changed = true;
+            let entry = match old {
+                Some((_, _, _, entry)) => stored_id(entry.clone())?,
+                None => ctx.new_id(),
+            };
             sqlx::query(
-                "INSERT INTO github_queue (connection_id, key, repository, reason, item, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, $6)
+                "INSERT INTO github_queue (connection_id, key, repository, reason, item, updated_at,
+                    id) VALUES ($1, $2, $3, $4, $5, $6, $7)
                  ON CONFLICT (connection_id, key) DO UPDATE SET item = $5, updated_at = $6",
             )
             .bind(id)
@@ -192,13 +197,14 @@ impl Job for Pull {
             .bind(name)
             .bind(seal(state, ITEM, id, &item)?)
             .bind(now)
+            .bind(entry.as_str())
             .execute(ctx.db())
             .await?;
             if old.is_none() && known.is_some() && reason == Reason::ReviewRequested {
-                seams::review_requested(&mut ctx, &owner, &key).await?;
+                seams::review_requested(&mut ctx, &owner, &entry).await?;
             }
         }
-        for (subject, (key, reason, _)) in &before {
+        for (subject, (key, reason, ..)) in &before {
             if !seen.contains(subject) && complete.contains(&reason.as_str()) {
                 gone.push(key.clone());
             }
@@ -265,22 +271,35 @@ fn parse(reason: &str) -> Option<Reason> {
         .map(|(reason, _, _)| *reason)
 }
 
+/// Whether this entry of someone's queue is still there. A notice about it asks
+/// just before it wakes them.
+pub(crate) async fn still_waiting(db: &mut PgConnection, user: &Id, entry: &Id) -> Result<bool> {
+    let there = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM github_queue q JOIN connections c ON c.id = q.connection_id
+         WHERE c.user_id = $1 AND c.tokens IS NOT NULL AND q.id = $2)",
+    )
+    .bind(user.as_str())
+    .bind(entry.as_str())
+    .fetch_one(db)
+    .await?;
+    Ok(there)
+}
+
 /// One entry of someone's queue, for the notification about it. `None` once it
 /// is done, or the connection is gone.
-#[allow(dead_code)] // The notifications package calls it.
 pub(crate) async fn waiting(
     state: &State,
     db: &mut PgConnection,
     user: &Id,
-    key: &str,
+    entry: &Id,
 ) -> Result<Option<Waiting>> {
     let row = sqlx::query_as::<_, (String, String, String)>(
         "SELECT c.id, q.reason, q.item FROM github_queue q
          JOIN connections c ON c.id = q.connection_id
-         WHERE c.user_id = $1 AND c.tokens IS NOT NULL AND q.key = $2",
+         WHERE c.user_id = $1 AND c.tokens IS NOT NULL AND q.id = $2",
     )
     .bind(user.as_str())
-    .bind(key)
+    .bind(entry.as_str())
     .fetch_optional(db)
     .await?;
     let Some((id, reason, item)) = row else {
@@ -288,6 +307,14 @@ pub(crate) async fn waiting(
     };
     let item = open(state, ITEM, &id, &item)?;
     Ok(parse(&reason).map(|reason| Waiting { reason, item }))
+}
+
+impl Answer for GetWaiting {
+    async fn run(self, view: &mut View) -> Result<Option<Waiting>> {
+        let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
+        access::member(view.db(), &user, false, now).await?;
+        waiting(&state, view.db(), &user, &self.entry).await
+    }
 }
 
 impl Answer for GetQueue {

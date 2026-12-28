@@ -57,7 +57,7 @@ pub(crate) struct Audience {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Notice {
     pub kind: NoticeKind,
-    /// The message, call, meeting or card.
+    /// The message, call, meeting, card, connection or entry of the GitHub queue.
     pub subject: Id,
     /// Where it happens. Only who sees this is woken, and its preferences apply.
     pub channel: Option<Id>,
@@ -73,6 +73,8 @@ fn kind_name(kind: NoticeKind) -> &'static str {
         NoticeKind::MissedCall => "missed_call",
         NoticeKind::Meeting => "meeting",
         NoticeKind::Card => "card",
+        NoticeKind::Review => "review",
+        NoticeKind::Connection => "connection",
     }
 }
 
@@ -83,6 +85,8 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
         "missed_call" => NoticeKind::MissedCall,
         "meeting" => NoticeKind::Meeting,
         "card" => NoticeKind::Card,
+        "review" => NoticeKind::Review,
+        "connection" => NoticeKind::Connection,
         _ => return Err(anyhow::anyhow!("a stored notice is of an unknown kind").into()),
     })
 }

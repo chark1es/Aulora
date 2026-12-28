@@ -30,8 +30,8 @@ const MAIN: &str = "mira@example.com";
 /// Every review request that notifications heard of, with whose it is.
 static HEARD: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
-pub(super) fn heard(user: &Id, key: &str) {
-    let news = (user.to_string(), key.to_owned());
+pub(super) fn heard(user: &Id, entry: &str) {
+    let news = (user.to_string(), entry.to_owned());
     HEARD.lock().unwrap().push(news);
 }
 
@@ -193,16 +193,17 @@ async fn a_notification_reads_its_entry_for_its_owner() {
     world.drain().await;
     let state = &world.server.state;
     let mut db = state.pool().acquire().await.unwrap();
-    let key: String = sqlx::query_scalar("SELECT key FROM github_queue")
+    let entry: String = sqlx::query_scalar("SELECT id FROM github_queue")
         .fetch_one(&mut *db)
         .await
         .unwrap();
-    let found = waiting(state, &mut db, &mira.id, &key).await.unwrap();
+    let entry = Id::new(entry).unwrap();
+    let found = waiting(state, &mut db, &mira.id, &entry).await.unwrap();
     let found = found.unwrap();
     assert_eq!(found.reason, Reason::ReviewRequested);
     assert_eq!(found.item.title, "A change");
     let theo = world.member("theo").await;
-    let other = waiting(state, &mut db, &theo.id, &key).await.unwrap();
+    let other = waiting(state, &mut db, &theo.id, &entry).await.unwrap();
     assert!(other.is_none());
     drop(db);
     world.server.close().await;
@@ -221,10 +222,10 @@ async fn a_new_encryption_key_announces_nothing_again() {
     let news = || -> Vec<String> {
         let heard = HEARD.lock().unwrap();
         let hers = heard.iter().filter(|(user, _)| user == "nora");
-        hers.map(|(_, key)| key.clone()).collect()
+        hers.map(|(_, entry)| entry.clone()).collect()
     };
-    let key = async || -> String {
-        sqlx::query_scalar("SELECT key FROM github_queue")
+    let names = async || -> (String, String) {
+        sqlx::query_as("SELECT key, id FROM github_queue")
             .fetch_one(state.pool())
             .await
             .unwrap()
@@ -241,8 +242,8 @@ async fn a_new_encryption_key_announces_nothing_again() {
     ask(2);
     world.advance(15 * MINUTE);
     world.drain().await;
-    let before = key().await;
-    assert_eq!(news(), [before.as_str()]);
+    let (before, entry) = names().await;
+    assert_eq!(news(), [entry.as_str()]);
 
     let old = format!(r#"{{"1":{{"AULORA_ENCRYPTION_KEY":"{}"}}}}"#, support::KEY);
     let env = state
@@ -253,14 +254,16 @@ async fn a_new_encryption_key_announces_nothing_again() {
     crate::keys::rotate_to(state, &env).await.unwrap();
     world.advance(15 * MINUTE);
     world.drain().await;
-    // One entry, under its new name, and found by it.
-    let after = key().await;
+    // One entry with a new fingerprint. A notice from before still finds it.
+    let (after, same) = names().await;
     assert_ne!(before, after);
+    assert_eq!(entry, same);
     let mut db = state.pool().acquire().await.unwrap();
-    let found = waiting(state, &mut db, &nora.id, &after).await.unwrap();
+    let id = Id::new(same).unwrap();
+    let found = waiting(state, &mut db, &nora.id, &id).await.unwrap();
     assert_eq!(found.unwrap().item.title, "A change");
     drop(db);
-    assert_eq!(news(), [before.as_str()]);
+    assert_eq!(news(), [entry.as_str()]);
 
     // A new request is still news.
     {
