@@ -96,6 +96,8 @@ pub struct Doc {
     doubt: bool,
     /// The device has been asked for the draft, and hasn't answered.
     loading: bool,
+    /// It was gone before that, and why.
+    late: Option<String>,
     look_at: Option<u64>,
     looking: bool,
 }
@@ -309,6 +311,7 @@ impl Docs {
                 needs: 0,
                 doubt: false,
                 loading: true,
+                late: None,
                 look_at: None,
                 looking: false,
             };
@@ -364,7 +367,10 @@ impl Docs {
             doc.session = Some(session);
             doc.leaves = Some(now.ticks);
         }
-        let id = doc.id.clone();
+        let (id, late) = (doc.id.clone(), doc.late.take());
+        if let Some(why) = late {
+            return self.gone(hub, &id, &why);
+        }
         self.sweep(&id);
     }
 
@@ -726,10 +732,15 @@ impl Docs {
         }
     }
 
+    /// What this person typed and nobody has saved is offered to them, once it is here.
     pub fn gone(&mut self, hub: &mut Hub, id: &Id, why: &str) {
         let Some(doc) = self.open.get_mut(id) else {
             return;
         };
+        if doc.loading {
+            doc.late = Some(why.to_owned());
+            return;
+        }
         let text = doc.unsaved().map(|edits| typed(&edits));
         if text.as_ref().is_some_and(|text| text.trim().is_empty()) {
             hub.tell(UNSENT);
