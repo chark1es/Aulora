@@ -80,7 +80,7 @@ pub enum Say {
     /// More is known of these files. See [`Talks::file`].
     Files(Vec<Id>),
     /// Send what is written there now, as if someone had asked for it again: every question
-    /// about its files is answered. See [`Talks::wants_to_send`].
+    /// about its files is answered. See [`Talks::press_send`].
     Send { channel: Id, slot: Slot },
     /// Once after a start: [`Talks::sources`] has all that is still needed.
     Sources,
@@ -90,6 +90,17 @@ pub enum Say {
     Written { id: Id, result: Result<(), String> },
     /// [`Talks::posted`] says something else than before.
     Posted,
+}
+
+/// What a press on Send means, from [`Talks::press_send`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// Nothing is in the way. Send it now.
+    Send,
+    /// Give this file's question the focus.
+    Asks(u64),
+    /// It was the second press, so the message doesn't leave by itself any more.
+    TakenBack,
 }
 
 struct Talk {
@@ -604,11 +615,11 @@ impl Talks {
 
     /// Lets everything about files go on that can, after every change.
     fn go_files(&mut self, accounts: &mut Accounts, now: Clock, step: &mut Step) {
-        for (channel, slot, text) in self.files.granted() {
-            let same = self.get(&channel);
-            let same = same.is_some_and(|talk| talk.draft(&slot) == text);
+        for (channel, slot) in self.files.granted() {
+            let talk = self.get(&channel);
+            let has_words = talk.is_some_and(|talk| !talk.draft(&slot).trim().is_empty());
             // Without the file nothing may be left of it.
-            if same && (!text.trim().is_empty() || self.files.is_attached(&channel, &slot)) {
+            if has_words || self.files.is_attached(&channel, &slot) {
                 step.says.push(Say::Send { channel, slot });
             }
         }
@@ -909,33 +920,50 @@ impl Talks {
         self.files.question(channel, slot)
     }
 
-    /// Call it when someone wants to send what is written there, before anything else. If a
-    /// file has an open question, this is the file, which needs the focus. Leave everything in
-    /// the field then: [`Say::Send`] comes after the last answer, unless they went on writing.
-    /// Without a file, send it now.
-    pub fn wants_to_send(
+    /// Call it for each press on Send, before anything else, and do what it says. While a file
+    /// has an open question, everything stays in the field, and they can still change the
+    /// text. [`Say::Send`] comes after the last answer. The second press takes that back.
+    pub fn press_send(
         &mut self,
         accounts: &mut Accounts,
         channel: &Id,
         slot: &Slot,
         now: Clock,
-    ) -> (Option<u64>, Step) {
-        let file = self.files.question(channel, slot);
-        let text = self.get(channel).map(|talk| talk.draft(slot).to_owned());
-        let step = self.change_files(accounts, now, |files, _, step| {
-            if let (Some(_), Some(text)) = (file, text) {
-                files.wish(channel, slot, text);
+    ) -> (Pressed, Step) {
+        let wished = self.files.wishes_to_send(channel, slot);
+        let pressed = match self.files.question(channel, slot) {
+            None => Pressed::Send,
+            Some(_) if wished => Pressed::TakenBack,
+            Some(file) => Pressed::Asks(file),
+        };
+        let step = match pressed {
+            Pressed::Send => self.finish(Step::default(), now),
+            Pressed::TakenBack => self.take_back(accounts, channel, slot, now),
+            Pressed::Asks(_) => self.change_files(accounts, now, |files, _, step| {
+                files.wish(channel, slot);
                 step.says.push(Say::Added);
-            }
-        });
-        (file, step)
+            }),
+        };
+        (pressed, step)
     }
 
-    /// Whether the message that is written there leaves by itself after the last answer.
+    /// They changed their mind, such as with Escape on the question. The question stays.
+    pub fn take_back(
+        &mut self,
+        accounts: &mut Accounts,
+        channel: &Id,
+        slot: &Slot,
+        now: Clock,
+    ) -> Step {
+        self.change_files(accounts, now, |files, _, step| {
+            files.take_back(channel, slot);
+            step.says.push(Say::Added);
+        })
+    }
+
+    /// Whether what is written there leaves by itself after the last answer.
     pub fn is_wanted(&self, channel: &Id, slot: &Slot) -> bool {
-        let wished = self.files.wished(channel, slot);
-        let text = self.get(channel).map(|talk| talk.draft(slot));
-        wished.is_some() && wished == text
+        self.files.wishes_to_send(channel, slot)
     }
 
     /// The app couldn't get the file. `why` is for the person.
