@@ -248,6 +248,13 @@ fn xml_that_could_be_read_two_ways_is_refused() {
         (root("<q:p/>"), bad),
         (root("<w:p a=\"1\" a=\"2\"/>"), bad),
         (root("<w:p a=1/>"), bad),
+        // Names that XML doesn't allow.
+        (root("<w:+p/>"), bad),
+        (root("<w:s\u{7f}./>"), bad),
+        (root("<w:1/>"), bad),
+        (root("<w:/>"), bad),
+        (root("<w:a:p/>"), bad),
+        (root("<w:p +a=\"1\"/>"), bad),
         (root("<w:p a=\"<\"/>"), bad),
         (root("&unknown;"), bad),
         (root("&#0;"), bad),

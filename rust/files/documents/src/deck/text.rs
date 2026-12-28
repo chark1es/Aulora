@@ -12,6 +12,7 @@ use std::ops::Range;
 
 const BREAK: &str = "the range crosses a line break";
 const NO_RANGE: Refusal = Refusal("the range isn't in the paragraph");
+const LOST: Refusal = Refusal("the text there holds markup that an edit would lose");
 
 /// A paragraph that is as the caller saw it and free to change.
 pub(crate) fn paragraph<'f>(
@@ -36,6 +37,18 @@ fn source<'x>(xml: &'x Xml, node: Option<usize>) -> &'x str {
     node.map_or("", |n| &xml.source[xml.nodes[n].span.clone()])
 }
 
+/// A paragraph's own properties come first and those of its end last. In any other
+/// order, what goes to which side of a cut would differ from what is shown.
+fn ordered(xml: &Xml, paragraph: usize) -> Result<(), Refusal> {
+    let children = &xml.nodes[paragraph].children;
+    let sound = children.iter().enumerate().all(|(at, &n)| {
+        let first = !xml.is(n, Ns::Drawing, "pPr") || at == 0;
+        first && (!xml.is(n, Ns::Drawing, "endParaRPr") || at + 1 == children.len())
+    });
+    let why = "the paragraph's markup is out of order";
+    sound.then_some(()).ok_or(Refusal(why))
+}
+
 /// Part of a run's text as a run of its own, with these properties.
 fn part(xml: &Xml, run: usize, text: &str, properties: &str) -> Result<String, Refusal> {
     let element = &xml.nodes[run];
@@ -43,16 +56,20 @@ fn part(xml: &Xml, run: usize, text: &str, properties: &str) -> Result<String, R
         let node = &xml.nodes[n];
         node.ns == Ns::Drawing && matches!(node.local(), "rPr" | "t")
     };
-    if element.marked || !xml.children(run).all(|n| known(&n)) {
-        let why = "the text there holds markup that an edit would lose";
-        return Err(Refusal(why));
+    let stray = element.marked || !element.text.trim().is_empty();
+    if stray || !xml.children(run).all(|n| known(&n)) {
+        return Err(LOST);
     }
     let open = &xml.source[element.span.start..element.content.start];
     let t = xml.child(run, Ns::Drawing, "t");
+    if t.is_some_and(|t| xml.nodes[t].marked || !xml.nodes[t].children.is_empty()) {
+        return Err(LOST);
+    }
+    let declared = t.map(|t| xml.declared(t)).unwrap_or_default();
     let t = t.map_or("t", |t| xml.nodes[t].qname);
     let name = element.qname;
     Ok(format!(
-        "{open}{properties}<{t}>{}</{t}></{name}>",
+        "{open}{properties}<{t}{declared}>{}</{t}></{name}>",
         escape(text)
     ))
 }
@@ -178,13 +195,14 @@ pub(crate) fn split(
     if at > length {
         return Err(NO_RANGE);
     }
+    ordered(xml, paragraph)?;
     let props = xml.child(paragraph, Ns::Drawing, "pPr");
-    let name = element.qname;
-    let between = format!("</{name}><{name}>{}", source(xml, props));
+    let (name, declared) = (element.qname, xml.declared(paragraph));
+    let between = format!("</{name}><{name}{declared}>{}", source(xml, props));
     let end = xml.child(paragraph, Ns::Drawing, "endParaRPr");
     if element.empty {
         let after = element.span.end;
-        out.replace(after..after, format!("<{name}></{name}>"));
+        out.replace(after..after, format!("<{name}{declared}></{name}>"));
         return Ok(());
     }
     if at == length {
@@ -258,6 +276,12 @@ pub(crate) fn join(
     };
     if around(paragraph) != around(next) {
         return Err(Refusal("no paragraph follows that one directly"));
+    }
+    ordered(xml, paragraph)?;
+    ordered(xml, next)?;
+    if !xml.portable(next, paragraph) {
+        let why = "the slide's markup is written in a way this editor can't add to";
+        return Err(Refusal(why));
     }
     let element = &xml.nodes[next];
     let props = xml.child(next, Ns::Drawing, "pPr");

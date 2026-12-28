@@ -230,11 +230,18 @@ fn a_slide_goes_with_its_notes_and_nothing_else() {
 
 /// The show with one part's text changed.
 fn with(name: &str, from: &str, to: &str) -> Vec<u8> {
+    changed(name, |text| {
+        assert!(text.contains(from), "{from}");
+        text.replacen(from, to, 1)
+    })
+}
+
+/// The presentation with one part written otherwise.
+fn changed(name: &str, change: impl FnOnce(String) -> String) -> Vec<u8> {
     let mut parts = unzip(&show());
     let found = parts.iter_mut().find(|p| p.0 == name).unwrap();
     let text = String::from_utf8(found.1.clone()).unwrap();
-    assert!(text.contains(from), "{from}");
-    found.1 = text.replacen(from, to, 1).into_bytes();
+    found.1 = change(text).into_bytes();
     let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
     fixtures::zip(&parts)
 }
@@ -499,4 +506,77 @@ fn paragraphs_are_split_and_joined() {
         seen: "North".into(),
     };
     assert_eq!(done(&before, cells), Err(alone));
+}
+
+/// As the Open XML SDK writes a part made from nothing: each element declares
+/// the prefix it uses, and the root none.
+#[test]
+fn prefixes_declared_where_they_are_used_are_enough() {
+    let a = format!(" xmlns:a=\"{}\"", fixtures::deck::A);
+    let before = changed(FIRST, |text| {
+        let text = text.replacen(&a, "", 1);
+        let mut pieces = text.split("<a:");
+        let mut made = pieces.next().unwrap().to_owned();
+        for piece in pieces {
+            let end = piece.find([' ', '/', '>']).unwrap();
+            made += &format!("<a:{}{a}{}", &piece[..end], &piece[end..]);
+        }
+        made
+    });
+    let red = Paint::Solid {
+        color: "CC0000".into(),
+    };
+    let split = SlideEdit::SplitParagraph {
+        slide: 0,
+        text: 1,
+        paragraph: 0,
+        seen: body_text(),
+        at: 5,
+    };
+    let after = done(&before, split).unwrap();
+    let join = SlideEdit::JoinParagraphs {
+        slide: 0,
+        text: 1,
+        paragraph: 0,
+        seen: "Sites".into(),
+    };
+    done(&after, join).unwrap();
+    let style = SlideEdit::StyleShape {
+        slide: 0,
+        shape: 10,
+        fill: Some(red.clone()),
+        line: Some(Line {
+            paint: Some(red.clone()),
+            width: Some(12_700),
+        }),
+    };
+    let after = done(&before, style).unwrap();
+    assert_eq!(model(&after).slides[0].shapes[2].fill, Some(red));
+    done(&before, put(10, Some(place(BOX)), place([1, 2, 3, 4]))).unwrap();
+    // This one had no place of its own to put the new one in.
+    let seen = Some(place(TITLE_PLACE));
+    done(&before, put(2, seen, place([5, 6, 7, 8]))).unwrap();
+
+    let r = format!(" xmlns:r=\"{}\"", fixtures::LINK);
+    let before = changed(MAIN_PART, |text| {
+        let text = text.replacen(&r, "", 1);
+        text.replace(" r:id=", &format!("{r} r:id="))
+    });
+    let copy = SlideEdit::DuplicateSlide { seen: 3, slide: 0 };
+    assert_eq!(model(&done(&before, copy).unwrap()).slides.len(), 4);
+}
+
+#[test]
+fn a_paragraph_out_of_order_is_refused_for_that() {
+    let end = "<a:endParaRPr lang=\"en-US\" sz=\"2400\"/>";
+    let late = with(FIRST, end, &format!("{end}<a:r><a:t>x</a:t></a:r>"));
+    let split = SlideEdit::SplitParagraph {
+        slide: 0,
+        text: 1,
+        paragraph: 0,
+        seen: body_text() + "x",
+        at: 5,
+    };
+    let why = "the paragraph's markup is out of order";
+    assert_eq!(done(&late, split), Err(why));
 }

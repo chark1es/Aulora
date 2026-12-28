@@ -110,20 +110,22 @@ impl<'a, 'x> Table<'a, 'x> {
         cells.any(|&c| self.property(c, "vMerge").is_some())
     }
 
-    /// An empty cell like another: its properties and its first paragraph's.
-    fn blank(&self, like: usize) -> String {
+    /// An empty cell like another: its properties and its first paragraph's, which
+    /// may stand in a content control.
+    fn blank(&self, like: usize) -> Result<String, Refusal> {
         let p = self.p;
         let props = self.xml.child(like, Ns::Word, "tcPr");
-        let first = self.xml.child(like, Ns::Word, "p");
+        let first = within(self.xml, like, "p").first().copied();
         let first = first.and_then(|n| self.xml.child(n, Ns::Word, "pPr"));
         // A section's end isn't the new cell's.
-        let ends = first.is_some_and(|n| self.xml.child(n, Ns::Word, "sectPr").is_some());
-        let first = first.filter(|_| !ends);
-        format!(
+        if first.is_some_and(|n| self.xml.child(n, Ns::Word, "sectPr").is_some()) {
+            return Err(SECTION);
+        }
+        Ok(format!(
             "<{p}tc>{}<{p}p>{}</{p}p></{p}tc>",
             self.source(props),
             self.source(first)
-        )
+        ))
     }
 
     fn untracked(&self, node: Option<usize>) -> Result<(), Refusal> {
@@ -131,7 +133,16 @@ impl<'a, 'x> Table<'a, 'x> {
             let name = self.xml.nodes[n].local();
             matches!(
                 name,
-                "ins" | "del" | "trPrChange" | "tcPrChange" | "pPrChange"
+                "ins"
+                    | "del"
+                    | "moveFrom"
+                    | "moveTo"
+                    | "cellIns"
+                    | "cellDel"
+                    | "cellMerge"
+                    | "trPrChange"
+                    | "tcPrChange"
+                    | "pPrChange"
             )
         };
         let held = node.is_some_and(|n| self.xml.descendants(n).any(tracked));
@@ -160,7 +171,8 @@ impl<'a, 'x> Table<'a, 'x> {
         let (node, cells) = &self.rows[like];
         self.untracked(Some(*node))?;
         let props = self.xml.child(*node, Ns::Word, "trPr");
-        let cells: String = cells.iter().map(|&c| self.blank(c)).collect();
+        let cells = cells.iter().map(|&c| self.blank(c));
+        let cells = cells.collect::<Result<String, Refusal>>()?;
         let p = self.p;
         let made = format!("<{p}tr>{}{cells}</{p}tr>", self.source(props));
         let span = &self.xml.nodes[*node].span;
@@ -226,7 +238,7 @@ impl<'a, 'x> Table<'a, 'x> {
         put(grid[like], self.source(Some(grid[like])).to_owned());
         for (_, cells) in &self.rows {
             self.untracked(Some(cells[like]))?;
-            put(cells[like], self.blank(cells[like]));
+            put(cells[like], self.blank(cells[like])?);
         }
         Ok(())
     }
@@ -246,8 +258,9 @@ impl<'a, 'x> Table<'a, 'x> {
     }
 }
 
-/// A new table with lines round its cells, as wide as a letter's text.
-pub(crate) fn new(p: &str, rows: usize, columns: usize) -> Result<String, Refusal> {
+/// A new table with lines round its cells, as wide as a letter's text. `declared`
+/// is what its prefix needs where the table goes.
+pub(crate) fn new(p: &str, declared: &str, rows: usize, columns: usize) -> Result<String, Refusal> {
     let sound = (1..=MOST_COLUMNS).contains(&columns) && rows >= 1;
     if !sound || rows.saturating_mul(columns) > MOST_CELLS {
         return Err(Refusal("a table can't have that many rows or columns"));
@@ -263,7 +276,7 @@ pub(crate) fn new(p: &str, rows: usize, columns: usize) -> Result<String, Refusa
     );
     let row = format!("<{p}tr>{}</{p}tr>", cell.repeat(columns));
     Ok(format!(
-        "<{p}tbl><{p}tblPr><{p}tblW {p}w=\"{}\" {p}type=\"dxa\"/><{p}tblBorders>{}</{p}tblBorders>\
+        "<{p}tbl{declared}><{p}tblPr><{p}tblW {p}w=\"{}\" {p}type=\"dxa\"/><{p}tblBorders>{}</{p}tblBorders>\
          </{p}tblPr><{p}tblGrid>{grid}</{p}tblGrid>{}</{p}tbl>",
         width * columns,
         lines.concat(),

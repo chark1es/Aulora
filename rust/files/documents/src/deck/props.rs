@@ -201,11 +201,24 @@ pub(crate) fn shape_sets(
     Ok(sets)
 }
 
-/// The prefix this part gives DrawingML.
-pub(crate) fn prefix<'x>(xml: &'x Xml) -> Result<&'x str, Refusal> {
-    let mut nodes = xml.nodes.iter();
-    let drawn = nodes.find(|n| n.ns == Ns::Drawing);
-    drawn.map(|n| n.prefix()).ok_or(Refusal(
+/// The prefix DrawingML has inside an element. Where it has none, since some
+/// programs declare it on each element that uses it, `a` and what it is to stand
+/// for.
+pub(crate) fn prefix(xml: &Xml, node: usize) -> Result<(String, Option<String>), Refusal> {
+    let mut known: Vec<&str> = Vec::new();
+    for (prefix, (ns, _)) in xml.scope(node) {
+        if ns == Ns::Drawing && !prefix.is_empty() {
+            known.push(prefix);
+        }
+    }
+    if let Some(prefix) = known.into_iter().min() {
+        return Ok((format!("{prefix}:"), None));
+    }
+    let drawn = xml.nodes.iter().position(|n| n.ns == Ns::Drawing);
+    let scope = drawn.map(|n| xml.scope(n)).unwrap_or_default();
+    let uri = scope.into_values().find(|(ns, _)| *ns == Ns::Drawing);
+    let (_, uri) = uri.ok_or(Refusal(
         "the slide's markup is written in a way this editor can't add to",
-    ))
+    ))?;
+    Ok(("a:".to_owned(), Some(uri.into_owned())))
 }

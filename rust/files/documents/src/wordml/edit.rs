@@ -13,6 +13,7 @@ use crate::{
     draft::{Draft, append},
     parts::Parts,
     shown::Shown,
+    text::Locked,
     word::{self, Body},
     xml::{Ns, Splices, Xml},
 };
@@ -21,6 +22,8 @@ use std::ops::Range;
 const NO_PARAGRAPH: Refusal = Refusal("no such paragraph");
 const NO_RANGE: Refusal = Refusal("the range isn't in the paragraph");
 const TRACKED: Refusal = Refusal("the range crosses a tracked change");
+const UNORDERED: Refusal = Refusal("the paragraph's markup is out of order");
+const HIDDEN: Refusal = Refusal("part of the document stands where this editor can't show it");
 
 /// The document part and what stands in it.
 struct Editing<'a, 'x> {
@@ -45,6 +48,11 @@ impl<'a, 'x> Editing<'a, 'x> {
         }
         if self.xml.nodes[node].prefix().is_empty() {
             return Err(NO_PREFIX);
+        }
+        // What a new or a joined paragraph takes over has to come first.
+        let props = self.properties(node);
+        if props.is_some() && props != self.xml.children(node).next() {
+            return Err(UNORDERED);
         }
         Ok(node)
     }
@@ -116,12 +124,16 @@ impl<'a, 'x> Editing<'a, 'x> {
         Ok(())
     }
 
-    /// The offsets a paragraph's child covers, from the runs under it.
+    /// The offsets a paragraph's child covers, by what is shown of it. This has to
+    /// count as the model does: an element this editor doesn't know is one
+    /// character there, whether or not it is a run.
     fn extent(&self, index: usize, child: usize, at: usize) -> Range<usize> {
         let span = &self.xml.nodes[child].span;
-        let inside = runs::listed(&self.body.runs[index]).into_iter();
-        let inside = inside.filter(|r| span.contains(&self.xml.nodes[r.node].span.start));
-        let ends: Vec<(usize, usize)> = inside.map(|r| (r.start, r.end)).collect();
+        let runs = &self.body.runs[index];
+        let own = |n: usize| span.contains(&self.xml.nodes[n].span.start);
+        let inside = runs.0.iter().zip(runs.spans());
+        let inside = inside.filter(|(item, _)| item.element.is_some_and(own));
+        let ends: Vec<(usize, usize)> = inside.map(|(_, ends)| ends).collect();
         match (ends.first(), ends.last()) {
             (Some(first), Some(last)) => first.0..last.1,
             _ => at..at,
@@ -141,12 +153,22 @@ impl<'a, 'x> Editing<'a, 'x> {
         if at > shown.text.chars().count() {
             return Err(NO_RANGE);
         }
-        if let Some(inside) = shown.locked.iter().find(|l| l.start < at && at < l.end) {
+        let spans = found.spans();
+        let cut = spans.iter().any(|(start, end)| *start < at && at < *end);
+        let mut held = shown.locked.iter().filter(|_| cut);
+        let mut whole = shown.locked.iter().filter(|l| word::whole(l.reason));
+        let inside = |l: &&Locked| l.start < at && at < l.end;
+        if let Some(inside) = held.find(inside).or_else(|| whole.find(inside)) {
             return Err(Refusal(inside.reason));
         }
         let props = self.settled(node)?;
         let p = element.prefix();
-        let between = format!("</{0}><{0}>{1}", element.qname, self.source(props));
+        let declared = xml.declared(node);
+        let between = format!(
+            "</{0}><{0}{declared}>{1}",
+            element.qname,
+            self.source(props)
+        );
         if self.ends_section(props) {
             // The section ends with the later of the two.
             self.format_paragraph(node, &[("sectPr", None)], out)?;
@@ -189,7 +211,10 @@ impl<'a, 'x> Editing<'a, 'x> {
         let run = format!("<{p}r>{last}<{p}t></{p}t></{p}r>");
         if element.empty {
             let end = element.span.end;
-            out.replace(end..end, format!("<{0}>{run}</{0}>", element.qname));
+            out.replace(
+                end..end,
+                format!("<{0}{declared}>{run}</{0}>", element.qname),
+            );
         } else {
             out.replace(place..place, format!("{between}{run}"));
         }
@@ -205,6 +230,9 @@ impl<'a, 'x> Editing<'a, 'x> {
         let (own, theirs) = (self.settled(node)?, self.settled(next)?);
         if self.ends_section(own) || self.ends_section(theirs) {
             return Err(SECTION);
+        }
+        if !self.xml.portable(next, node) {
+            return Err(NO_PREFIX);
         }
         let element = &self.xml.nodes[next];
         let from = theirs.map_or(element.content.start, |t| self.xml.nodes[t].span.end);
@@ -310,8 +338,14 @@ pub(crate) fn plan(parts: &Parts, main: usize, edit: &WordEdit) -> Result<Option
         number = Some(lists::number(&mut draft, &name, *list, &near, &known)?);
     }
     let mut followed = true;
+    let addressed = addresses(&expected.blocks);
     draft.change(&name, |xml, out| {
-        followed = make(&Editing::new(xml)?, edit, number.as_deref(), out)?;
+        let editing = Editing::new(xml)?;
+        // An address the model doesn't show would put every later one out.
+        if addressed != (editing.body.paragraphs.len(), editing.body.tables.len()) {
+            return Err(HIDDEN);
+        }
+        followed = make(&editing, edit, number.as_deref(), out)?;
         Ok(())
     })?;
     expect(&mut expected, edit, followed)?;
@@ -397,9 +431,10 @@ fn make(
             let node = editing.paragraph(*paragraph, Some(seen))?;
             let followed = editing.followed(node)?;
             let p = editing.xml.nodes[node].prefix();
-            let mut made = tables::new(p, *rows, *columns)?;
+            let declared = editing.xml.declared(node);
+            let mut made = tables::new(p, &declared, *rows, *columns)?;
             if !followed {
-                made += &format!("<{p}p></{p}p>");
+                made += &format!("<{p}p{declared}></{p}p>");
             }
             let end = editing.xml.nodes[node].span.end;
             out.replace(end..end, made);
@@ -469,6 +504,26 @@ fn table(blocks: &mut [Block], index: usize) -> Option<&mut TableModel> {
         }
     }
     None
+}
+
+/// How many paragraphs and tables the blocks hold.
+fn addresses(blocks: &[Block]) -> (usize, usize) {
+    let (mut paragraphs, mut tables) = (0, 0);
+    for block in blocks {
+        match block {
+            Block::Paragraph(_) => paragraphs += 1,
+            Block::Table(found) => {
+                tables += 1;
+                for cell in found.rows.iter().flat_map(|row| &row.cells) {
+                    let inside = addresses(&cell.blocks);
+                    paragraphs += inside.0;
+                    tables += inside.1;
+                }
+            }
+            Block::Other => {}
+        }
+    }
+    (paragraphs, tables)
 }
 
 /// Addresses are places in document order.

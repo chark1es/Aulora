@@ -86,15 +86,20 @@ fn list(draft: &mut Draft, main: &str, at: usize, link: &str) -> Result<(), Refu
         if id >= 1 << 31 {
             return Err(UNREADABLE);
         }
-        // The prefix relationships have here, from an entry that has one.
-        let linked = (0..xml.nodes.len()).find_map(|n| {
+        // The prefix relationships have here, from an entry that has one. It may
+        // be declared on that entry alone.
+        let mut all = entries.iter().copied().chain(0..xml.nodes.len());
+        let linked = all.find_map(|n| {
             let id = xml.find_attribute(n, Ns::Link, "id")?;
             let name = xml.source[id.span.clone()].split('=').next()?;
-            Some(name.trim())
+            Some((name.trim(), xml.declared(n)))
         });
-        let linked = linked.ok_or(UNREADABLE)?;
+        let (linked, declared) = linked.ok_or(UNREADABLE)?;
         let p = xml.nodes[0].prefix();
-        let made = format!("<{p}sldId id=\"{id}\" {linked}=\"{}\"/>", escape(link));
+        let made = format!(
+            "<{p}sldId{declared} id=\"{id}\" {linked}=\"{}\"/>",
+            escape(link)
+        );
         let before = at.checked_sub(1).and_then(|b| entries.get(b));
         let near = match (before, entries.first()) {
             (Some(&before), _) => (before, true),
@@ -104,7 +109,8 @@ fn list(draft: &mut Draft, main: &str, at: usize, link: &str) -> Result<(), Refu
         beside(xml, near.0, near.1, &made, out);
         if let Some(section) = sectioned(xml, xml.attribute(near.0, "id")) {
             let name = xml.nodes[section].qname;
-            let made = format!("<{name} id=\"{id}\"/>");
+            let declared = xml.declared(section);
+            let made = format!("<{name}{declared} id=\"{id}\"/>");
             beside(xml, section, near.1, &made, out);
         }
         Ok(())

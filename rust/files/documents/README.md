@@ -34,7 +34,9 @@ carries nothing from the file.
 Text and cell edits can be made many at a time. An edit of the structure or the
 look must be the only one in its call. It is worked out twice: as changes to the
 XML, and as what the model must be afterwards. The result is read again and must
-be that model, or the edit is refused.
+be that model, or the edit is refused. That should never be the reason a person
+sees: a file the editor can't follow is refused for what is wrong with it, when
+it is opened or before the edit is made.
 
 A structural edit can add a part, such as `word/numbering.xml`. New entries go
 after all the others, whose bytes stay as they were.
@@ -69,8 +71,8 @@ and otherwise starts one of its own.
   bookmark, comment or field; removing one that holds a note, a comment or a
   control, or the last one a cell needs.
 - Adding or removing a row or column that merged cells reach into.
-- A document whose markup uses no prefix for WordprocessingML, which no known
-  writer makes.
+- A document whose markup uses no prefix for WordprocessingML, or a paragraph
+  whose properties don't come first, which no known writer makes.
 
 ## PowerPoint
 

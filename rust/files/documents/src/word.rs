@@ -159,7 +159,10 @@ impl Walk<'_, '_> {
                 | "moveToRangeStart" | "moveToRangeEnd" => {}
                 _ => {
                     self.skipped(child);
-                    runs.0.push(Item::object(OTHER));
+                    runs.0.push(Item {
+                        element: Some(child),
+                        ..Item::object(OTHER)
+                    });
                 }
             }
         }
@@ -204,6 +207,7 @@ impl Walk<'_, '_> {
                 }
             };
             item.place = Some((run, child));
+            item.element = Some(child);
             runs.0.push(item);
         }
     }
@@ -218,10 +222,17 @@ impl Walk<'_, '_> {
         Item {
             node: Some(node),
             place: None,
+            element: Some(node),
             text: text.to_owned(),
             lock: lock.or((self.fields > 0).then_some(FIELD)),
         }
     }
+}
+
+/// Whether a locked stretch is one thing however many characters it has: a field
+/// or a tracked change can't be cut between two of them, as two pictures can.
+pub(crate) fn whole(reason: &str) -> bool {
+    [FIELD, TRACKED].contains(&reason)
 }
 
 /// The reason a control's property gives for leaving its content alone: what

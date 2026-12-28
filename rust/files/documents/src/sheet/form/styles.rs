@@ -202,11 +202,16 @@ impl Codes {
         let own = listed(xml, "numFmts", "numFmt").into_iter();
         let own = own.filter_map(|n| {
             let code = xml.attribute(n, "formatCode")?.to_owned();
-            Some((code, number::<u32>(xml, n, "numFmtId")?))
+            Some((number::<u32>(xml, n, "numFmtId")?, code))
         });
-        let built = BUILT_IN.iter().map(|b| (b.1.to_owned(), b.0));
-        let known: BTreeMap<String, u32> = built.chain(own).collect();
-        let next = known.values().copied().max().unwrap_or(0).max(163) + 1;
+        // The first to say what a number means is right, and a file may give a
+        // built-in one a meaning of its own.
+        let mut means: BTreeMap<u32, String> = BTreeMap::new();
+        for (id, code) in own.chain(BUILT_IN.iter().map(|b| (b.0, b.1.to_owned()))) {
+            means.entry(id).or_insert(code);
+        }
+        let next = means.keys().copied().max().unwrap_or(0).max(163) + 1;
+        let known = means.into_iter().map(|(id, code)| (code, id)).collect();
         Self {
             known,
             next,

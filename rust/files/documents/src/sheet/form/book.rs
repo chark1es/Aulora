@@ -96,9 +96,11 @@ pub(crate) fn add(
         let linked = xml.source[linked.span.clone()].split('=').next();
         let linked = linked.ok_or(UNREADABLE)?.trim();
         let element = &xml.nodes[*near];
+        // The prefix of `linked` may be declared on that entry alone.
         let made = format!(
-            "<{} name=\"{}\" sheetId=\"{id}\" {linked}=\"{}\"/>",
+            "<{}{} name=\"{}\" sheetId=\"{id}\" {linked}=\"{}\"/>",
             element.qname,
+            xml.declared(*near),
             escape(name),
             escape(&link)
         );

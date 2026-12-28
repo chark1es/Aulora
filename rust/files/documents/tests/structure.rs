@@ -600,3 +600,97 @@ fn a_document_without_prefixes_is_left_alone() {
     let why = "the document's markup is written in a way this editor can't add to";
     assert_eq!(done(&bytes, split(0, "text", 1)), Err(why));
 }
+
+/// What the fuzzer found: an element this editor doesn't know counts as one
+/// character, so a cut has to leave it on the side it is shown on.
+#[test]
+fn a_cut_beside_an_unknown_element_leaves_it_where_it_is_shown() {
+    let math = "<m:oMath xmlns:m=\"urn:math\"><m:r/></m:oMath>";
+    let end = "<w:customXmlInsRangeEnd w:id=\"1\"/>";
+    for unknown in [end, math] {
+        let before = document(&paragraph(&(run("a") + unknown)));
+        let after = done(&before, split(0, "a\u{fffc}", 1)).unwrap();
+        assert_eq!(texts(&after), ["a", "\u{fffc}"], "{unknown}");
+        let after = done(&before, split(0, "a\u{fffc}", 2)).unwrap();
+        assert_eq!(texts(&after), ["a\u{fffc}", ""], "{unknown}");
+    }
+    // Two equations side by side.
+    let before = document(&paragraph(&format!("{math}{math}{}", run("b"))));
+    let seen = "\u{fffc}\u{fffc}b";
+    let after = done(&before, split(0, seen, 1)).unwrap();
+    assert_eq!(texts(&after), ["\u{fffc}", "\u{fffc}b"]);
+    let after = done(&before, split(0, seen, 2)).unwrap();
+    assert_eq!(texts(&after), ["\u{fffc}\u{fffc}", "b"]);
+    let tabs = document(&paragraph("<w:r><w:tab/><w:tab/></w:r>"));
+    let after = done(&tabs, split(0, "\t\t", 1)).unwrap();
+    assert_eq!(texts(&after), ["\t", "\t"]);
+}
+
+#[test]
+fn a_field_is_not_cut_between_its_marks() {
+    let mark = |kind| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let field = format!("{}{}{}", mark("begin"), mark("separate"), mark("end"));
+    let before = document(&paragraph(&field));
+    let why = "the range crosses a field";
+    assert_eq!(
+        done(&before, split(0, "\u{fffc}\u{fffc}\u{fffc}", 1)),
+        Err(why)
+    );
+}
+
+#[test]
+fn markup_out_of_order_is_refused_for_that() {
+    let late = document(&format!("<w:p>{}<w:pPr/></w:p>", run("one")));
+    let why = "the paragraph's markup is out of order";
+    assert_eq!(done(&late, split(0, "one", 1)), Err(why));
+    let astray = document("<w:tbl><w:p/><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>");
+    let why = "part of the document stands where this editor can't show it";
+    assert_eq!(done(&astray, split(2, "", 0)), Err(why));
+}
+
+#[test]
+fn a_new_cell_looks_like_a_paragraph_in_a_control() {
+    let held = format!(
+        "<w:p><w:pPr><w:pStyle w:val=\"Quote\"/></w:pPr>{}</w:p>",
+        run("a")
+    );
+    let before = document(&format!(
+        "<w:tbl><w:tr><w:tc><w:sdt><w:sdtContent>{held}</w:sdtContent></w:sdt><w:p/></w:tc></w:tr>\
+         </w:tbl><w:p/>"
+    ));
+    let edit = WordEdit::InsertRow {
+        table: 0,
+        seen: 1,
+        row: 1,
+    };
+    let after = done(&before, edit).unwrap();
+    let Block::Paragraph(first) = &table(&after).rows[1].cells[0].blocks[0] else {
+        panic!("not a paragraph");
+    };
+    assert_eq!(first.style.as_deref(), Some("Quote"));
+}
+
+/// Some programs declare a prefix on each element that uses it.
+#[test]
+fn a_prefix_declared_on_a_paragraph_goes_along() {
+    let own = |text: &str| {
+        let w = memo::W;
+        format!("<q:p xmlns:q=\"{w}\"><q:r><q:t>{text}</q:t></q:r></q:p>")
+    };
+    let before = document(&(own("ab") + &own("c")));
+    let after = done(&before, split(0, "ab", 1)).unwrap();
+    assert_eq!(texts(&after), ["a", "b", "c"]);
+    let after = done(&after, join(1, "b")).unwrap();
+    assert_eq!(texts(&after), ["a", "bc"]);
+    let edit = WordEdit::InsertTable {
+        paragraph: 1,
+        seen: "c".into(),
+        rows: 1,
+        columns: 1,
+    };
+    assert_eq!(texts(&done(&before, edit).unwrap()), ["ab", "c", "", ""]);
+    // One that the other paragraph doesn't know can't go into it.
+    let mixed = document(&(paragraph(&run("a")) + &own("b")));
+    let why = "the document's markup is written in a way this editor can't add to";
+    assert_eq!(done(&mixed, join(0, "a")), Err(why));
+}

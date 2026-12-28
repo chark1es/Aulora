@@ -497,3 +497,66 @@ fn a_form_edit_stands_alone_and_a_reserved_workbook_is_left() {
     };
     assert_eq!(done(&book.build(), edit), Err("the workbook is protected"));
 }
+
+/// A workbook with one part written otherwise.
+fn changed(before: &[u8], name: &str, change: impl FnOnce(String) -> String) -> Vec<u8> {
+    let mut parts = fixtures::unzip(before);
+    let found = parts.iter_mut().find(|p| p.0 == name).unwrap();
+    found.1 = change(String::from_utf8(found.1.clone()).unwrap()).into_bytes();
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+    fixtures::zip(&parts)
+}
+
+/// The Open XML SDK declares the prefix on each sheet's entry and not above.
+#[test]
+fn a_sheet_is_added_where_each_entry_declares_its_prefix() {
+    let r = format!(" xmlns:r=\"{}\"", fixtures::LINK);
+    let before = changed(&data("", ""), BOOK, |text| {
+        assert!(text.contains(&r));
+        text.replacen(&r, "", 1)
+            .replace(" r:id=", &format!("{r} r:id="))
+    });
+    for at in [0, 1] {
+        let edit = SheetEdit::AddSheet {
+            name: "New".into(),
+            at,
+        };
+        assert_eq!(names(&done(&before, edit).unwrap())[at], "New");
+    }
+}
+
+/// A format that names no font has the first one.
+#[test]
+fn a_font_is_set_where_a_format_names_none() {
+    let before = data(&row(1, &[number("A1", 0.5)]), "");
+    let edit = SheetEdit::FormatCells {
+        sheet: "Data".into(),
+        range: "A1".into(),
+        format: CellFormat {
+            bold: Some(true),
+            ..CellFormat::default()
+        },
+    };
+    let formats = model(&done(&before, edit).unwrap()).formats;
+    assert_eq!(formats[0].font.as_deref(), Some("Calibri"));
+    let last = formats.last().unwrap();
+    assert_eq!((last.bold, last.size), (Some(true), Some(11.0)));
+}
+
+/// A file may give a built-in number a meaning of its own.
+#[test]
+fn a_number_format_is_found_by_what_the_file_says_it_is() {
+    let own = "<numFmts count=\"1\"><numFmt numFmtId=\"1\" formatCode=\"0.0\"/></numFmts><fonts";
+    let before = changed(&budget(), "xl/styles.xml", |text| {
+        text.replacen("<fonts", own, 1)
+    });
+    let edit = format(
+        "B2",
+        CellFormat {
+            number: Some("0".into()),
+            ..CellFormat::default()
+        },
+    );
+    let after = done(&before, edit).unwrap();
+    assert!(part(&after, "xl/styles.xml").contains("numFmtId=\"164\" formatCode=\"0\""));
+}

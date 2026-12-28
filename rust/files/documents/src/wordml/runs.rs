@@ -17,6 +17,8 @@ const HARMLESS: [&str; 3] = [
     "the range crosses a special hyphen",
 ];
 
+const LOST: Refusal = Refusal("the text there holds markup that an edit would lose");
+
 /// The first reason nothing in a range may be touched.
 pub(crate) fn locked(runs: &Runs, range: &Range<usize>) -> Result<(), Refusal> {
     let spans = runs.spans();
@@ -58,9 +60,9 @@ pub(crate) fn part(
     properties: &str,
 ) -> Result<String, Refusal> {
     let element = &xml.nodes[run.node];
-    if element.marked {
-        let why = "the text there holds markup that an edit would lose";
-        return Err(Refusal(why));
+    // Text beside the elements isn't shown, and would go unnoticed.
+    if element.marked || !element.text.trim().is_empty() {
+        return Err(LOST);
     }
     let open = &xml.source[element.span.start..element.content.start];
     let mut made = format!("{open}{properties}");
@@ -91,6 +93,9 @@ pub(crate) fn part(
         }
         let (from, to) = (start.max(range.start), end.min(range.end));
         if from < to {
+            if node.marked || !node.children.is_empty() {
+                return Err(LOST);
+            }
             // Only text can be longer than the one character others count as.
             let shown = if xml.preserves(child) {
                 node.text.as_str()
@@ -99,7 +104,11 @@ pub(crate) fn part(
             };
             let kept: String = shown.chars().skip(from - start).take(to - from).collect();
             let name = node.qname;
-            made += &format!("<{name} xml:space=\"preserve\">{}</{name}>", escape(&kept));
+            let declared = xml.declared(child);
+            made += &format!(
+                "<{name}{declared} xml:space=\"preserve\">{}</{name}>",
+                escape(&kept)
+            );
         }
     }
     Ok(format!("{made}</{}>", element.qname))

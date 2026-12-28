@@ -43,6 +43,8 @@ pub(crate) struct Item {
     pub node: Option<usize>,
     /// The run it stands in and the element it is there.
     pub place: Option<(usize, usize)>,
+    /// The element it stands for, in a run or beside the runs.
+    pub element: Option<usize>,
     pub text: String,
     pub lock: Option<&'static str>,
 }
@@ -52,6 +54,7 @@ impl Item {
         Self {
             node: None,
             place: None,
+            element: None,
             text: OBJECT.to_string(),
             lock: Some(reason),
         }
@@ -61,6 +64,7 @@ impl Item {
         Self {
             node: None,
             place: None,
+            element: None,
             text: c.to_string(),
             lock: Some(reason),
         }

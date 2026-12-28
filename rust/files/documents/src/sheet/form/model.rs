@@ -114,7 +114,9 @@ pub(crate) fn formats(xml: &Xml) -> Vec<CellFormat> {
     let numbers = listed(xml, "numFmts", "numFmt");
     let each = listed(xml, "cellXfs", "xf").into_iter();
     each.map(|xf| {
-        let font = number::<usize>(xml, xf, "fontId").and_then(|n| fonts.get(n));
+        // One that names no font has the first.
+        let font = number::<usize>(xml, xf, "fontId").unwrap_or(0);
+        let font = fonts.get(font);
         let fill = number::<usize>(xml, xf, "fillId").and_then(|n| fills.get(n));
         let code = number::<u32>(xml, xf, "numFmtId").unwrap_or(0);
         let mut format = font.map_or_else(CellFormat::default, |&f| fonted(xml, f));

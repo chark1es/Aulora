@@ -5,7 +5,7 @@ use super::props;
 use crate::{
     Refusal,
     draft::prepend,
-    xml::{Ns, Splices, Xml},
+    xml::{Ns, Splices, Xml, escape},
 };
 
 const LOCKED: Refusal = Refusal("the shape is locked");
@@ -79,7 +79,10 @@ pub(crate) fn place(
     if anatomy.kind == ShapeKind::Table && sized {
         return Err(Refusal("a table is as large as its rows and columns"));
     }
-    let a = props::prefix(xml)?;
+    let look = xml.child(node, Ns::Slide, anatomy.look);
+    let (a, uri) = props::prefix(xml, look.unwrap_or(node))?;
+    let declared = uri.map(|uri| format!(" xmlns:a=\"{}\"", escape(&uri)));
+    let declared = declared.unwrap_or_default();
     let had = placed(xml, node, &anatomy);
     // A group's own space, which what it holds is measured in, stays.
     let space = had.into_iter().flat_map(|n| xml.children(n));
@@ -102,14 +105,13 @@ pub(crate) fn place(
         }
     }
     let made = format!(
-        "<{name}{marks}><{a}off x=\"{}\" y=\"{}\"/><{a}ext cx=\"{}\" cy=\"{}\"/>{space}</{name}>",
+        "<{name}{declared}{marks}><{a}off x=\"{}\" y=\"{}\"/><{a}ext cx=\"{}\" cy=\"{}\"/>{space}</{name}>",
         to.x, to.y, to.width, to.height
     );
     match had {
         Some(had) => out.replace(xml.nodes[had].span.clone(), made),
         None if framed => return Err(Refusal("the slide is unreadable")),
         None => {
-            let look = xml.child(node, Ns::Slide, anatomy.look);
             let look = look.ok_or(Refusal("the slide is unreadable"))?;
             prepend(xml, look, &made, out);
         }
@@ -136,10 +138,13 @@ pub(crate) fn style(
     }
     let look = xml.child(node, Ns::Slide, anatomy.look);
     let look = look.ok_or(Refusal("the slide is unreadable"))?;
-    let a = props::prefix(xml)?;
-    let sets = props::shape_sets(xml, look, a, fill, line)?;
+    let (a, uri) = props::prefix(xml, look)?;
+    let mut sets = props::shape_sets(xml, look, &a, fill, line)?;
     if sets.children.is_empty() {
         return Ok(());
+    }
+    if uri.is_some() {
+        sets.attributes.push(("xmlns:a", uri));
     }
     let made = props::rebuilt(xml, Some(look), "", props::SHAPE, &sets)?;
     out.replace(xml.nodes[look].span.clone(), made);

@@ -47,6 +47,7 @@ fn item(xml: &Xml, node: usize, locked: Option<&'static str>) -> Option<Item> {
         xml.child(node, Ns::Drawing, "t").map(|t| Item {
             node: Some(t),
             place: Some((node, t)),
+            element: Some(node),
             text: xml.nodes[t].text.clone(),
             lock,
         })

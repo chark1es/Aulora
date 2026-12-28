@@ -304,7 +304,10 @@ fn placeholder(xml: &Xml, node: usize, anatomy: &Anatomy) -> Option<(String, Str
     let naming = xml.child(node, Ns::Slide, anatomy.naming)?;
     let ph = xml.path(naming, Ns::Slide, &["nvPr", "ph"])?;
     let value = |name: &str, default: &str| xml.attribute(ph, name).unwrap_or(default).to_owned();
+    // Others may have a prefix the new slide doesn't know.
+    let known = ["type", "idx", "orient", "sz", "hasCustomPrompt"];
     let written = xml.nodes[ph].attributes.iter();
+    let written = written.filter(|a| known.iter().any(|name| a.plain(name)));
     let written = written.map(|a| &xml.source[a.span.clone()]).collect();
     Some((value("type", "obj"), value("idx", "0"), written))
 }
@@ -356,6 +359,10 @@ pub(crate) fn layouts(parts: &Parts, main: usize) -> Result<Vec<Layout>, Refusal
             let Some(part) = link.target.as_deref().and_then(|t| parts.find(t)) else {
                 continue;
             };
+            // One listed twice is still one.
+            if found.iter().any(|l| l.part == part) {
+                continue;
+            }
             let source = parts.text(part)?;
             let xml = Xml::parse(&source, parts)?;
             let mut own = placeholders(&xml);
