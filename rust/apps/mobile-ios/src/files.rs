@@ -74,7 +74,7 @@ struct About {
     mime: String,
     shape: Option<(u32, u32)>,
     small: Option<Vec<u8>>,
-    /// That of the name, if the file is what the library has.
+    /// That of the name, if Drive gets the very file that the library has.
     ending: Option<String>,
 }
 
@@ -256,25 +256,27 @@ impl Files {
             return;
         };
         let kind_name = kind.to_string();
-        let is_seen = [pick::PICTURE, pick::FILM].contains(&kind_name.as_str());
-        // Drive gets the photo itself, and only a message a JPEG of it.
+        let is_picture = kind_name == pick::PICTURE;
+        let is_seen = is_picture || kind_name == pick::FILM;
         let is_original = chores::is_original(number.1);
-        let is_drawn = kind_name == pick::PICTURE && !is_original;
         let (sender, wake) = (self.sender.clone(), self.wake);
         let ready = RcBlock::new(move |url: *mut NSURL, _: *mut NSError| {
             // SAFETY: a valid URL or null, for the whole call. Its file is gone after that.
             let from = unsafe { url.as_ref() }.and_then(|url| url.to_file_path());
-            let about = match from {
-                Some(from) if is_drawn => image::take_photo(&from, &into)
-                    .map(About::from)
-                    .ok_or(Lost::Unreadable),
-                Some(from) => take_as_it_is(&from, &into).map(|about| {
+            let made = from.as_deref().filter(|_| is_picture);
+            let made = made.and_then(|from| image::take_photo(from, &into, is_original));
+            let about = match (made, from) {
+                (Some(about), _) => Ok(About::from(about)),
+                (None, None) => Err(Lost::Unreachable),
+                (None, Some(_)) if is_picture && !is_original => Err(Lost::Unreadable),
+                // A film, a document, or a photo for Drive of which there is no JPEG, such as one
+                // that is too large for that.
+                (None, Some(from)) => take_as_it_is(&from, &into).map(|about| {
                     // The name of anything else has its ending already.
                     let ending = from.extension().filter(|_| is_original && is_seen);
                     let ending = ending.map(|ending| ending.to_string_lossy().into_owned());
                     About { ending, ..about }
                 }),
-                None => Err(Lost::Unreachable),
             };
             let _ = sender.send(Found::Taken(number, into.clone(), about));
             turn::wake(wake);

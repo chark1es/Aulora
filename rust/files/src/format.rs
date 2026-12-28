@@ -40,6 +40,9 @@ const ALL: [Format; 12] = [
     Format::Other,
 ];
 
+/// People read this, after "That doesn't work: ".
+const ANOTHER_KIND: &str = "this is another kind of file";
+
 impl Format {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -120,7 +123,7 @@ impl Format {
         };
         match right {
             true => Ok(()),
-            false => Err("the content is not what its type says"),
+            false => Err(ANOTHER_KIND),
         }
     }
 
@@ -167,6 +170,9 @@ mod tests {
 
     #[test]
     fn images_and_text_have_to_be_what_they_say() {
+        // A new version of a picture, from a phone.
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+        assert_eq!(Format::Jpeg.check(heic), Err(ANOTHER_KIND));
         let samples: [(Format, &[u8]); 5] = [
             (Format::Png, b"\x89PNG\r\n\x1a\nrest"),
             (Format::Jpeg, b"\xff\xd8\xff\xe0rest"),

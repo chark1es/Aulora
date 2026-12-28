@@ -51,8 +51,9 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
 
 - **Choosing.** Photos and documents come from the system's own sheets, which run outside of the app. It needs no
   permission, and sees only what someone picks. A photo that is only in iCloud shows how far it is.
-- **HEIC photos become JPEG** in messages, because not every browser can show them. The others keep their pixels. Pick a
-  photo through Files to send the original. Drive always gets the original.
+- **HEIC photos from the photo library become JPEG** in their full size, because not every browser can show them, and
+  Drive has no preview of a HEIC. The others keep their pixels. Pick a photo through Files to send or add the original.
+  A JPEG for Drive says what the photo said, also where it was taken, so the question about the place stays.
 - **Where a photo or a film was taken** never leaves the phone by accident. `aulora-client-clean` takes the place and the
   camera out of the copy, whatever kind of file it is and wherever it comes from. If it can't, the file waits above the
   field, and someone decides.
