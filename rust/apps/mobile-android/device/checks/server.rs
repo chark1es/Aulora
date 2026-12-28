@@ -86,14 +86,18 @@ fn open_channel(phone: &Phone) -> Outcome {
     field(phone, MESSAGE).map(drop)
 }
 
-/// The row of a message, which a screen reader reads as a whole.
+/// The row of a message, which a screen reader reads as a whole. A space at the end of the text
+/// makes no difference, such as the one after a name that was completed.
 fn said(phone: &Phone, author: &str, text: &str) -> Outcome<Node> {
+    // The time follows. The line that a reply quotes has the name and the text too, but not
+    // this.
+    let author_and_time = format!("{author}, ");
     phone.until(&format!("“{text}” from {author}"), 20, || {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
             let label = node.label();
             // While it is on its way, more comes after the text.
-            label.contains(author) && label.ends_with(text)
+            label.contains(&author_and_time) && label.trim_end().ends_with(text)
         }))
     })
 }
