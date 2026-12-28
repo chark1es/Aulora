@@ -18,8 +18,8 @@ use gpui::{
 use crate::paper::{Place, Shows};
 
 const FIND: &str = "Find in this file";
-const SOME: &str =
-    "Only the cells that were loaded are searched. “Show all of it” has the others too.";
+const SOME: &str = "Only the cells that were loaded are searched.";
+const OTHERS: &str = "“Show all of it” has the others too.";
 
 /// One place that has the words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +48,11 @@ pub trait Finds: Shows {
     fn finding_mut(&mut self) -> &mut Option<Finding>;
     /// Where the keyboard goes when nobody looks any more.
     fn after_find(&self, cx: &Context<Self>) -> FocusHandle;
+
+    /// Whether the view can show all of a sheet of which only some cells are here.
+    fn can_show_all(&self, _: &Context<Self>) -> bool {
+        false
+    }
 
     /// Whether there is anything to look through now.
     fn can_find(&self) -> bool {
@@ -251,7 +256,14 @@ pub trait Finds: Shows {
             let all = Area::new(0..part.size.0, 0..part.size.1);
             !part.areas.iter().any(|own| own.holds(&all))
         });
-        let some = some.map(|_| kit::note(colors, self.part("find-some"), SOME));
+        let some = some.map(|_| {
+            let words = if self.can_show_all(cx) {
+                format!("{SOME} {OTHERS}")
+            } else {
+                SOME.to_owned()
+            };
+            kit::note(colors, self.part("find-some"), words)
+        });
         Some(
             div()
                 .flex()

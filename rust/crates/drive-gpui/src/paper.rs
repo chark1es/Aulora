@@ -647,6 +647,7 @@ pub trait Shows: Sized + 'static {
             .accessibility_id(id)
             .role(Role::Document)
             .aria_label(self.title(cx))
+            .debug_selector(|| "document".into())
             .track_scroll(&self.paper().scroll)
             .size_full()
             .overflow_y_scroll()
@@ -740,7 +741,9 @@ pub trait Shows: Sized + 'static {
                         } else {
                             colors.highlight
                         };
-                        x.bg(kit::color(behind)).text_color(kit::color(colors.ink))
+                        x.bg(kit::color(behind))
+                            .text_color(kit::color(colors.ink))
+                            .when(now, |x| x.debug_selector(|| "found-now".into()))
                     })
                     .child(shown),
             )

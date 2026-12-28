@@ -675,6 +675,11 @@ impl Finds for DocView {
     fn after_find(&self, _: &Context<Self>) -> FocusHandle {
         self.focus.clone()
     }
+
+    fn can_show_all(&self, cx: &Context<Self>) -> bool {
+        let opened = self.doc(cx).and_then(Doc::opened);
+        opened.is_some_and(|opened| !opened.formats.is_empty())
+    }
 }
 
 impl Works for DocView {
