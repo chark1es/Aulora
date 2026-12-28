@@ -85,7 +85,8 @@ fn level() -> u32 {
     // SAFETY: the name ends with a zero, and the buffer is as long as Android's libc
     // says that a value can be.
     unsafe { __system_property_get(c"ro.build.version.sdk".as_ptr(), value.as_mut_ptr()) };
-    let bytes = value.map(|unit| unit as u8);
+    // Its characters have a sign on x86, and none on ARM.
+    let bytes = value.map(|unit| u8::from_ne_bytes(unit.to_ne_bytes()));
     let text = CStr::from_bytes_until_nul(&bytes).ok();
     let level = text.and_then(|text| text.to_str().ok()?.parse().ok());
     // Every Android says it. Without an answer, only the oldest ways are safe.

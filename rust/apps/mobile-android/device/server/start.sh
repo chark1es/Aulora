@@ -31,8 +31,7 @@ done
 [[ $ready = 200 ]] || { echo "start.sh: the server isn't ready. It said:" >&2; cat "$out/server.txt" >&2; exit 1; }
 node "$here/people.mjs"
 
-# Until Android itself is there, and not only adb.
-timeout 600 adb shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done'
+"$here/../ready.sh"
 adb reverse tcp:38443 tcp:38443
 # Named as Android names the authorities that a person installs.
 name=$(openssl x509 -in "$work/ca.pem" -noout -subject_hash_old).0

@@ -16,14 +16,7 @@ for apk in "$app" "$tests"; do
 done
 mkdir -p "$out"
 
-adb wait-for-device
-# Ten minutes at most.
-for _ in {1..300}; do
-    booted=$(adb shell getprop sys.boot_completed | tr -d '\r') || booted=
-    [[ $booted = 1 ]] && break
-    sleep 2
-done
-[[ $booted = 1 ]] || { echo "run.sh: Android didn't start within ten minutes" >&2; exit 1; }
+"$here/ready.sh"
 adb shell getprop ro.build.fingerprint | tee "$out/device.txt"
 adb shell wm size | tee -a "$out/device.txt"
 
@@ -39,6 +32,13 @@ adb shell settings put system accelerometer_rotation 0
 adb shell svc power stayon true
 # An offer to save a password would cover the app.
 adb shell settings put secure autofill_service null
+if [[ $suite = server ]]; then
+    # The app has to work on a phone without Google's services too.
+    adb shell pm disable-user --user 0 com.google.android.gms 2>&1 | tee -a "$out/device.txt" || true
+    disabled=$(adb shell pm list packages -d) || disabled=
+    [[ $disabled = *com.google.android.gms* ]] ||
+        problems+=("Google's services are still on, so this doesn't show that the app works without")
+fi
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell 'rm -f /data/local/tmp/aulora-*.png'
