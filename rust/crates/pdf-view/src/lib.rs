@@ -2,9 +2,11 @@
 //! computer never opens the file itself. See the README.
 
 mod pages;
+mod select;
 mod view;
 
 pub use self::{
     pages::{Pages, Sheet, State},
-    view::PdfView,
+    select::Area,
+    view::{Leaf, Part, PdfView, Selected, Selection},
 };

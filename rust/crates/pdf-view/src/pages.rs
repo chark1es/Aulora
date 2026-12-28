@@ -19,6 +19,9 @@ use gpui::{App, Context, RenderImage, Subscription, Task};
 
 /// Older graphics cards take no longer side than that.
 const LONGEST: u32 = 8_192;
+/// So many questions about texts are on their way at once while somebody searches. The server
+/// opens the file for each.
+const AT_ONCE: usize = 3;
 /// So many pages before and after those in view keep their pictures.
 const NEAR: usize = 3;
 const GONE: &str = "You aren’t signed in here any more.";
@@ -61,6 +64,10 @@ pub struct Pages {
     sheets: BTreeMap<u32, Sheet>,
     /// Nothing while the server hasn't said what is on the page.
     texts: BTreeMap<u32, Option<PageText>>,
+    /// Pages whose text is on its way.
+    reading: BTreeSet<u32>,
+    /// Somebody searches, so the text of every page is needed.
+    reads_all: bool,
     /// Pages whose picture was refused once. The address may have ended, so it is asked for
     /// again, and the next time counts.
     refused: BTreeSet<u32>,
@@ -105,6 +112,8 @@ impl Pages {
             column: None,
             sheets: BTreeMap::new(),
             texts: BTreeMap::new(),
+            reading: BTreeSet::new(),
+            reads_all: false,
             refused: BTreeSet::new(),
             stuck: false,
             asking: false,
@@ -133,6 +142,39 @@ impl Pages {
         self.texts.get(&u32::try_from(page).ok()?)?.as_ref()
     }
 
+    /// Reads what every page says, a few at a time.
+    pub fn read_all(&mut self, cx: &mut Context<Self>) {
+        self.reads_all = true;
+        self.read_on(cx);
+    }
+
+    /// How many pages have been read or have failed, and how many of them have failed.
+    pub fn read_so_far(&self) -> (usize, usize) {
+        let done = self
+            .texts
+            .keys()
+            .filter(|page| !self.reading.contains(page));
+        let failed = self
+            .texts
+            .iter()
+            .filter(|(page, text)| text.is_none() && !self.reading.contains(page));
+        (done.count(), failed.count())
+    }
+
+    fn read_on(&mut self, cx: &mut Context<Self>) {
+        let Some(column) = self.column.as_ref().filter(|_| self.reads_all) else {
+            return;
+        };
+        let count = u32::try_from(column.len()).unwrap_or(u32::MAX);
+        let next = (0..count).filter(|page| !self.texts.contains_key(page));
+        let next: Vec<u32> = next
+            .take(AT_ONCE.saturating_sub(self.reading.len()))
+            .collect();
+        for page in next {
+            self.read_page(page, cx);
+        }
+    }
+
     /// Whether nothing more is loaded until [`Self::try_again`].
     pub fn is_stuck(&self) -> bool {
         self.stuck
@@ -146,7 +188,10 @@ impl Pages {
             sheet.failed = false;
         }
         // What a page says can have been refused too.
-        self.texts.retain(|_, text| text.is_some());
+        let reading = &self.reading;
+        self.texts
+            .retain(|page, text| text.is_some() || reading.contains(page));
+        self.read_on(cx);
         if matches!(self.state, State::Failed(_)) {
             self.state = State::Asking;
             self.ask(&ask(self.of.clone()), cx);
@@ -160,6 +205,7 @@ impl Pages {
             if self.state != State::Failed(GONE.into()) {
                 drop_pictures(std::mem::take(&mut self.sheets).into_values(), cx);
                 self.texts.clear();
+                self.reading.clear();
                 (self.column, self.asks) = (None, None);
                 self.state = State::Failed(GONE.into());
                 cx.notify();
@@ -308,16 +354,17 @@ impl Pages {
         }
         let Some(column) = &self.column else { return };
         self.texts.insert(page, None);
+        self.reading.insert(page);
         let request = Request::post(GetPageText::PATH, &column.text(page));
         let answer = self.access.call(request, cx);
         cx.spawn(async move |this, cx| {
             // Without it the page is still there to see.
-            let Ok(text) = read::<GetPageText>(answer.await) else {
-                return;
-            };
+            let text = read::<GetPageText>(answer.await).ok();
             let _ = this.update(cx, |this, cx| {
+                this.reading.remove(&page);
                 if this.column.is_some() {
-                    this.texts.insert(page, Some(text));
+                    this.texts.insert(page, text);
+                    this.read_on(cx);
                     cx.notify();
                 }
             });
@@ -428,6 +475,39 @@ mod tests {
         stage.look(7..8, cx);
         assert_eq!(stage.wanted(cx), ["/v2/p/7/160", "/v2/p/6/160"]);
         assert!(!stage.has(0, cx));
+    }
+
+    #[gpui::test]
+    fn a_search_reads_all_pages_a_few_at_a_time(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.play(cx, |server, cx| {
+            server.answer("files/pages", &sizes("/v2/p"), cx)
+        });
+        stage.pages.update(cx, Pages::read_all);
+        cx.run_until_parked();
+        let asked = |stage: &Stage, cx: &mut TestAppContext| {
+            stage.server.read_with(cx, |server, _| {
+                let texts = server.asked.iter();
+                texts
+                    .filter(|(_, path)| path.ends_with("page-text"))
+                    .count()
+            })
+        };
+        assert_eq!(asked(&stage, cx), AT_ONCE);
+        let text = json!({"text": "Tiles", "boxes": [], "complete": true, "missing": false});
+        for _ in 0..7 {
+            stage.play(cx, |server, cx| server.answer("files/page-text", &text, cx));
+        }
+        assert_eq!(asked(&stage, cx), 1);
+        stage.play(cx, |server, cx| {
+            server.refuse("files/page-text", &refusal(Code::Unavailable, "Busy."), cx);
+        });
+        let so_far =
+            |cx: &mut TestAppContext| stage.pages.read_with(cx, |pages, _| pages.read_so_far());
+        assert_eq!(so_far(cx), (8, 1));
+        stage.pages.update(cx, Pages::try_again);
+        cx.run_until_parked();
+        assert_eq!((asked(&stage, cx), so_far(cx)), (1, (7, 0)));
     }
 
     #[gpui::test]

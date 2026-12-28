@@ -76,6 +76,13 @@ impl Paper {
         }
     }
 
+    /// Mod+F. False if there is nothing to look in.
+    pub fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        let Some(view) = &self.view else { return false };
+        view.update(cx, |view, cx| view.find(w, cx));
+        true
+    }
+
     fn id(&self, name: &str) -> SharedString {
         self.host.control_id(&format!("paper.{name}"))
     }

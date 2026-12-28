@@ -1,21 +1,26 @@
 //! What someone sees of a PDF: its pages in one long column, and the buttons over it.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use aulora_api::files::PageSource;
 use aulora_client_files::pages::{Column, MISSING};
 use aulora_feature::Access;
 use aulora_ui_gpui::{
+    Field,
     features::Host,
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, ObjectFit, Pixels, Render, Role, ScrollHandle, SharedString, Size, Stateful,
-    Subscription, Window, div, img, point, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Window, div, img,
+    point, prelude::*, px,
 };
 
-use crate::pages::{Pages, State};
+use crate::{
+    pages::{Pages, State},
+    select::{self, Area, Chosen, Spot},
+};
 
 /// Between two pages, and around all of them.
 const GAP: f32 = 16.;
@@ -30,6 +35,48 @@ const STEP: f32 = 60.;
 const UNREADABLE: &str = "This page can’t be read.";
 const UNLOADED: &str = "This page couldn’t be loaded.";
 const EMPTY: &str = "This PDF has no pages.";
+const FIND: &str = "Find in this PDF";
+
+/// A page as it is drawn. `scale` turns points of the page into those of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leaf {
+    pub page: u32,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+}
+
+/// What somebody has selected. Each page that something of it is on has a part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selection {
+    pub text: String,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub page: u32,
+    /// One for each line, in points from the page's upper left corner.
+    pub lines: Vec<Area>,
+}
+
+/// Something else is selected now, or nothing.
+pub struct Selected;
+impl EventEmitter<Selected> for PdfView {}
+
+type Over = Rc<dyn Fn(&Leaf, &App) -> Option<AnyElement>>;
+
+/// What somebody looks for.
+#[derive(Default)]
+struct Search {
+    phrase: String,
+    /// By page, in the order of the document.
+    hits: Vec<(usize, Range<usize>)>,
+    /// So many pages were read when the hits were counted.
+    read: usize,
+    /// The one that somebody is at.
+    at: Option<usize>,
+}
 
 /// One PDF. Drop it when access to its place ends.
 pub struct PdfView {
@@ -42,8 +89,15 @@ pub struct PdfView {
     /// The room in the last frame.
     room: Size<Pixels>,
     zoom: f32,
+    chosen: Option<Chosen>,
+    /// The mouse is held down, and selects letters.
+    pulls: bool,
+    selects: bool,
+    over: Option<Over>,
+    field: Field,
+    search: Search,
     focus: FocusHandle,
-    _follows: Subscription,
+    _follows: [Subscription; 2],
 }
 
 /// Where everything is, in the points of the window.
@@ -98,6 +152,26 @@ fn zoomed(now: f32, larger: bool) -> f32 {
     }
 }
 
+/// How far a search is. `read` is how many pages are done, how many of them couldn't be read,
+/// and how many there are.
+fn count_words(at: Option<usize>, hits: usize, read: (usize, usize, usize)) -> String {
+    let (done, failed, all) = read;
+    let mut words = match (at, hits) {
+        (_, 0) if done < all => String::new(),
+        (_, 0) => "Nothing found.".into(),
+        (Some(at), hits) => format!("{} of {hits}.", at + 1),
+        (None, 1) => "1 place.".into(),
+        (None, hits) => format!("{hits} places."),
+    };
+    if done < all {
+        words += &format!(" Page {done} of {all} searched…");
+    } else if failed > 0 {
+        let pages = if failed == 1 { "page" } else { "pages" };
+        words += &format!(" {failed} {pages} couldn’t be searched.");
+    }
+    words.trim().to_owned()
+}
+
 impl PdfView {
     pub fn new(
         host: Host,
@@ -108,15 +182,30 @@ impl PdfView {
         cx: &mut Context<Self>,
     ) -> Self {
         let pages = cx.new(|cx| Pages::new(access, of, cx));
-        let follows = cx.observe(&pages, |_, _, cx| cx.notify());
+        let id: SharedString = id.into();
+        let field =
+            Field::line(host.control_id(&format!("pdf.find.{id}")), FIND, cx).placeholder(FIND, cx);
+        let follows = [
+            cx.observe(&pages, |this, _, cx| {
+                this.count_hits(cx);
+                cx.notify();
+            }),
+            field.observe(cx, |this, cx| this.search(cx)),
+        ];
         Self {
             pages,
             host,
-            id: id.into(),
+            id,
             name: name.into(),
             scroll: ScrollHandle::new(),
             room: Size::default(),
             zoom: 1.,
+            chosen: None,
+            pulls: false,
+            selects: true,
+            over: None,
+            field,
+            search: Search::default(),
             focus: cx.focus_handle().tab_stop(true),
             _follows: follows,
         }
@@ -187,8 +276,332 @@ impl PdfView {
         self.go(new.0 + part * new.1 - line, cx);
     }
 
+    // What others do with it.
+
+    /// Draws something over each page in view, exactly as large as the page.
+    pub fn set_over(
+        &mut self,
+        over: impl Fn(&Leaf, &App) -> Option<AnyElement> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.over = Some(Rc::new(over));
+        cx.notify();
+    }
+
+    /// False while somebody draws, so that the mouse belongs to what is over the page.
+    pub fn set_selects(&mut self, selects: bool, cx: &mut Context<Self>) {
+        self.selects = selects;
+        self.clear_selection(cx);
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.pulls = false;
+        self.choose(None, cx);
+    }
+
+    /// Nothing for a part of a page whose text isn't here.
+    pub fn selection(&self, cx: &App) -> Option<Selection> {
+        let chosen = self.chosen.filter(|chosen| !chosen.is_empty())?;
+        let pages = self.pages.read(cx);
+        let (mut texts, mut parts) = (vec![], vec![]);
+        for page in chosen.pages() {
+            let Some(text) = pages.text(page) else {
+                continue;
+            };
+            let letters = chosen.on(page, text);
+            texts.push(select::words(text, &letters));
+            let lines = select::lines(text, letters);
+            if let (false, Ok(page)) = (lines.is_empty(), u32::try_from(page)) {
+                parts.push(Part { page, lines });
+            }
+        }
+        let text = texts.join("\n");
+        (!text.trim().is_empty()).then_some(Selection { text, parts })
+    }
+
+    /// Brings this place of a page into view, a little below the edge. `top` is in points of
+    /// the page.
+    pub fn reveal(&mut self, page: u32, top: f32, cx: &mut Context<Self>) {
+        let page = page as usize;
+        let column = self.pages.read(cx).column();
+        let found = column.and_then(|column| {
+            let width = layout(column, self.space(), 0., self.zoom).width;
+            let (wide, _) = column.size(page)?;
+            Some(column.top(page, width, GAP) + EDGE + top * width / wide)
+        });
+        if let Some(down) = found {
+            // Whoever sees it already stays where they are.
+            let (seen, high) = (self.top(), self.space().1);
+            if down < seen + EDGE || down > seen + high * 0.8 {
+                self.go(down - high / 4., cx);
+            }
+        }
+    }
+
+    /// Gives the keyboard to the field for searching, as Mod+F does.
+    pub fn find(&self, w: &mut Window, cx: &mut App) {
+        w.focus(&self.field.focus_handle(cx), cx);
+    }
+
+    // Letters.
+
+    fn choose(&mut self, chosen: Option<Chosen>, cx: &mut Context<Self>) {
+        if self.chosen != chosen {
+            self.chosen = chosen;
+            cx.emit(Selected);
+            cx.notify();
+        }
+    }
+
+    /// Which page this place of the window is on, or is nearest to, and where on it in points.
+    fn place(&self, at: Point<Pixels>, cx: &App) -> Option<(usize, (f32, f32))> {
+        let column = self.pages.read(cx).column()?;
+        let own = at - self.scroll.bounds().origin - self.scroll.offset();
+        let now = layout(column, self.space(), self.top(), self.zoom);
+        let down = own.y.as_f32() - EDGE;
+        let mut start = 0.;
+        let mut page = 0;
+        while page + 1 < column.len() {
+            let high = column.height(page, now.width);
+            if down < start + high + GAP / 2. {
+                break;
+            }
+            start += high + GAP;
+            page += 1;
+        }
+        let points = column.size(page)?.0 / now.width;
+        let across = own.x.as_f32() - (now.across - now.width) / 2.;
+        Some((page, (across * points, (down - start) * points)))
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.focus, cx);
+        w.prevent_default();
+        if !self.selects {
+            return;
+        }
+        let Some((page, place)) = self.place(event.position, cx) else {
+            return;
+        };
+        let pages = self.pages.read(cx);
+        let text = pages.text(page);
+        let Some((text, at)) = text.and_then(|text| Some((text, select::nearest(text, place)?)))
+        else {
+            return self.choose(None, cx);
+        };
+        let spot = |at: usize| Spot { page, at };
+        let chosen = match (event.click_count, self.chosen) {
+            // Shift goes on from where it began.
+            (1, Some(chosen)) if event.modifiers.shift => Some(Chosen {
+                to: spot(at),
+                ..chosen
+            }),
+            (2.., _) if select::is_on_text(text, place) => {
+                let word = select::word(text, at);
+                Some(Chosen {
+                    from: spot(word.start),
+                    to: spot(word.end),
+                })
+            }
+            _ => Some(Chosen {
+                from: spot(at),
+                to: spot(at),
+            }),
+        };
+        self.pulls = true;
+        self.choose(chosen, cx);
+    }
+
+    fn pull(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // It can have been let go outside of the window.
+        self.pulls &= event.dragging();
+        let Some(chosen) = self.chosen.filter(|_| self.pulls) else {
+            return;
+        };
+        let (room, top) = (self.scroll.bounds(), self.top());
+        if event.position.y > room.bottom() - px(EDGE) {
+            self.go(top + STEP / 2., cx);
+        } else if event.position.y < room.top() + px(EDGE) {
+            self.go(top - STEP / 2., cx);
+        }
+        let Some((page, place)) = self.place(event.position, cx) else {
+            return;
+        };
+        let text = self.pages.read(cx).text(page);
+        if let Some(at) = text.and_then(|text| select::nearest(text, place)) {
+            let to = Spot { page, at };
+            self.choose(Some(Chosen { to, ..chosen }), cx);
+        }
+    }
+
+    /// Makes the selection longer or shorter by a word, also over the end of a page.
+    fn step(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(chosen) = self.chosen else { return };
+        let pages = self.pages.read(cx);
+        let Spot { page, at } = chosen.to;
+        let Some(text) = pages.text(page) else { return };
+        let next = select::step(text, at, on);
+        let to = if next != at {
+            Spot { page, at: next }
+        } else if on && pages.text(page + 1).is_some() {
+            Spot {
+                page: page + 1,
+                at: 0,
+            }
+        } else if let Some((page, text)) = page
+            .checked_sub(1)
+            .filter(|_| !on)
+            .and_then(|page| Some((page, pages.text(page)?)))
+        {
+            Spot {
+                page,
+                at: text.boxes.len(),
+            }
+        } else {
+            return;
+        };
+        self.choose(Some(Chosen { to, ..chosen }), cx);
+        self.show_spot(to, cx);
+    }
+
+    fn show_spot(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        let text = self.pages.read(cx).text(spot.page);
+        let areas = text.map(|text| {
+            let at = spot.at.min(text.boxes.len().saturating_sub(1));
+            select::lines(text, at..at + 1)
+        });
+        let top = areas.and_then(|areas| Some(areas.first()?[1]));
+        if let (Some(top), Ok(page)) = (top, u32::try_from(spot.page)) {
+            self.reveal(page, top, cx);
+        }
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        if let Some(selection) = self.selection(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(selection.text));
+        }
+    }
+
+    /// All of the page that somebody reads.
+    fn choose_page(&mut self, cx: &mut Context<Self>) {
+        let page = self.page(cx);
+        let count = self.pages.read(cx).text(page).map(|it| it.boxes.len());
+        if let Some(count) = count {
+            let (from, to) = (Spot { page, at: 0 }, Spot { page, at: count });
+            self.choose(Some(Chosen { from, to }), cx);
+        }
+    }
+
+    // Searching.
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let phrase = self.field.value(cx).trim().to_owned();
+        if phrase == self.search.phrase {
+            return;
+        }
+        self.search = Search {
+            phrase,
+            ..Search::default()
+        };
+        if !self.search.phrase.is_empty() {
+            self.pages.update(cx, Pages::read_all);
+        }
+        self.count_hits(cx);
+        cx.notify();
+    }
+
+    /// Counts again once more pages have been read. The one that somebody is at stays.
+    fn count_hits(&mut self, cx: &App) {
+        let pages = self.pages.read(cx);
+        let (read, _) = pages.read_so_far();
+        if self.search.phrase.is_empty() || read == self.search.read {
+            return;
+        }
+        let own = self.search.at.and_then(|at| self.search.hits.get(at));
+        let own = own.cloned();
+        let count = pages.column().map_or(0, Column::len);
+        let hits = (0..count).flat_map(|page| {
+            let text = pages.text(page);
+            let found = text.map(|text| select::find(text, &self.search.phrase));
+            let found = found.unwrap_or_default().into_iter();
+            found.map(move |letters| (page, letters))
+        });
+        let hits: Vec<_> = hits.collect();
+        let at = own.and_then(|own| hits.iter().position(|hit| *hit == own));
+        (self.search.hits, self.search.at, self.search.read) = (hits, at, read);
+    }
+
+    /// Goes to the next or the last hit, from the page that somebody reads. It is selected
+    /// then, to copy it or to mark it.
+    fn go_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        let page = self.page(cx);
+        let hits = &self.search.hits;
+        let count = hits.len();
+        if count == 0 {
+            return;
+        }
+        let at = match self.search.at {
+            Some(at) if on => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+            None if on => hits.iter().position(|hit| hit.0 >= page).unwrap_or(0),
+            None => hits
+                .iter()
+                .rposition(|hit| hit.0 <= page)
+                .unwrap_or(count - 1),
+        };
+        self.search.at = Some(at);
+        let (page, letters) = self.search.hits[at].clone();
+        let (from, to) = (letters.start, letters.end);
+        let from = Spot { page, at: from };
+        let to = Spot { page, at: to };
+        self.choose(Some(Chosen { from, to }), cx);
+        self.show_spot(from, cx);
+        cx.notify();
+    }
+
+    /// What came of the search, in words.
+    fn said(&self, cx: &App) -> Option<String> {
+        if self.search.phrase.is_empty() {
+            return None;
+        }
+        let pages = self.pages.read(cx);
+        let all = pages.column().map_or(0, Column::len);
+        let (read, failed) = pages.read_so_far();
+        Some(count_words(
+            self.search.at,
+            self.search.hits.len(),
+            (read, failed, all),
+        ))
+    }
+
+    fn field_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        match stroke.key.as_str() {
+            "enter" if !self.field.is_composing(cx) => self.go_on(!stroke.modifiers.shift, cx),
+            "escape" if !self.search.phrase.is_empty() => {
+                self.field.set_value("", cx);
+                w.focus(&self.focus, cx);
+            }
+            // Everything else is for the field. [`Self::key`] leaves it alone.
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        // Whoever types there moves no page.
+        if self.field.focus_handle(cx).is_focused(w) {
+            return;
+        }
+        if stroke.modifiers.secondary(cx) {
+            match stroke.key.as_str() {
+                "c" => self.copy(cx),
+                "a" => self.choose_page(cx),
+                _ => return,
+            }
+            return cx.stop_propagation();
+        }
         // macOS reports the arrow keys with the function modifier, and `+` can need Shift.
         let modifiers = Modifiers {
             function: false,
@@ -211,6 +624,13 @@ impl PdfView {
             "pagedown" | "space" => self.go(top + screen, cx),
             "home" => self.go(0., cx),
             "end" => self.go(f32::MAX, cx),
+            "left" | "right" if stroke.modifiers.shift && self.chosen.is_some() => {
+                self.step(stroke.key == "right", cx);
+            }
+            // Without a selection it closes what the PDF is in.
+            "escape" if self.chosen.is_some_and(|chosen| !chosen.is_empty()) => {
+                self.clear_selection(cx);
+            }
             "left" => self.turn(false, cx),
             "right" => self.turn(true, cx),
             "+" | "=" => self.zoom(zoomed(self.zoom, true), cx),
@@ -281,6 +701,7 @@ impl PdfView {
             .w(px(at.width))
             .h(px(high))
             .bg(kit::color(colors.surface_2))
+            .when(self.selects, |x| x.cursor_text())
             .child(match (picture, problem) {
                 (Some(picture), _) => img(picture.clone())
                     .size_full()
@@ -291,15 +712,57 @@ impl PdfView {
                     words.p_6().into_any_element()
                 }
             })
+            .children(self.marks(page, at.width, cx))
+            .children(self.leaf(page, at.width, cx).and_then(|leaf| {
+                let over = self.over.as_ref()?(&leaf, cx)?;
+                Some(div().absolute().top_0().left_0().size_full().child(over))
+            }))
     }
 
-    fn bar(&self, cx: &Context<Self>) -> Div {
+    fn leaf(&self, page: usize, width: f32, cx: &App) -> Option<Leaf> {
+        let column = self.pages.read(cx).column()?;
+        Some(Leaf {
+            page: u32::try_from(page).ok()?,
+            width,
+            height: column.height(page, width),
+            scale: width / column.size(page)?.0,
+        })
+    }
+
+    /// What is found and selected on a page.
+    fn marks(&self, page: usize, width: f32, cx: &App) -> Vec<Div> {
+        let pages = self.pages.read(cx);
+        let (Some(leaf), Some(text)) = (self.leaf(page, width, cx), pages.text(page)) else {
+            return vec![];
+        };
+        let color = kit::color(self.host.colors(cx).accent);
+        let mark = |[left, top, right, bottom]: Area, strong: f32| {
+            div()
+                .absolute()
+                .left(px(left * leaf.scale))
+                .top(px(top * leaf.scale))
+                .w(px((right - left) * leaf.scale))
+                .h(px((bottom - top) * leaf.scale))
+                .bg(color.opacity(strong))
+        };
+        let hits = self.search.hits.iter().filter(|hit| hit.0 == page);
+        let hits = hits.flat_map(|hit| select::lines(text, hit.1.clone()));
+        let chosen = self.chosen.filter(|chosen| chosen.pages().contains(&page));
+        let chosen = chosen.map(|chosen| select::lines(text, chosen.on(page, text)));
+        let marks = hits.map(|area| mark(area, 0.2));
+        let own = chosen.into_iter().flatten().map(|area| mark(area, 0.35));
+        marks.chain(own).collect()
+    }
+
+    fn bar(&self, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.host.colors(cx);
         let pages = self.pages.read(cx);
         let count = pages.column().map_or(0, Column::len);
         let page = self.page(cx);
         let text = pages.text(page);
-        let words = text.map(|text| text.text.clone());
+        let chosen = self.selection(cx).map(|selection| selection.text);
+        let has_chosen = chosen.is_some();
+        let words = chosen.or_else(|| Some(text?.text.clone()));
         let words = words.filter(|words| !words.trim().is_empty());
         let missing = text.is_some_and(|text| text.missing);
         let button = |id: &str, words: &'static str, enabled: bool| {
@@ -334,8 +797,22 @@ impl PdfView {
             .child(size("larger", "Larger", zoomed(self.zoom, true)))
             .child(size("fit", "Fit", 1.))
             .child(
+                div()
+                    .w(px(220.))
+                    .on_key_down(cx.listener(Self::field_key))
+                    .child(self.field.show_bare(colors, w, cx)),
+            )
+            .children(
+                self.said(cx)
+                    .map(|said| kit::status(colors, self.id("said"), said, false).w_auto()),
+            )
+            .child(
                 button("copy", "Copy text", can_copy)
-                    .aria_label("Copy the text of this page")
+                    .aria_label(if has_chosen {
+                        "Copy what is selected"
+                    } else {
+                        "Copy the text of this page"
+                    })
                     .when_some(words, |x, words| {
                         x.on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
@@ -397,6 +874,8 @@ impl PdfView {
             .w_full()
             .overflow_scroll()
             .track_scroll(&self.scroll)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_mouse_move(cx.listener(|this, event, _, cx| this.pull(event, cx)))
             .child(
                 div()
                     .relative()
@@ -419,7 +898,7 @@ impl Render for PdfView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         cx.on_next_frame(w, |this, w, cx| this.look(w, cx));
         let is_here = *self.pages.read(cx).state() == State::Here;
-        let bar = is_here.then(|| self.bar(cx));
+        let bar = is_here.then(|| self.bar(w, cx));
         div()
             .id(self.id("view"))
             .track_focus(&self.focus)
@@ -472,6 +951,16 @@ mod tests {
         assert_eq!(at(980.), 2);
         // In the space between two pages it is the next one, and below all of them the last.
         assert_eq!((at(330.), at(5_000.)), (1, 2));
+    }
+
+    #[test]
+    fn a_search_says_how_far_it_is() {
+        let words = count_words;
+        assert_eq!(words(None, 0, (3, 0, 9)), "Page 3 of 9 searched…");
+        assert_eq!(words(None, 1, (9, 0, 9)), "1 place.");
+        assert_eq!(words(Some(1), 4, (9, 0, 9)), "2 of 4.");
+        let left = "Nothing found. 2 pages couldn’t be searched.";
+        assert_eq!(words(None, 0, (9, 2, 9)), left);
     }
 
     #[test]

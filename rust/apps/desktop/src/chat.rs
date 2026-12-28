@@ -258,6 +258,17 @@ impl ChatView {
         self.main.update(cx, |lane, cx| lane.go_to(message, cx));
     }
 
+    /// Mod+F, for a PDF that is open.
+    pub fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        match self.viewing.as_ref().map(|viewing| &viewing.shown) {
+            Some(Shown::Pdf(paper)) => {
+                let paper = paper.clone();
+                paper.update(cx, |paper, cx| paper.find(w, cx))
+            }
+            Some(Shown::Picture(_)) | None => false,
+        }
+    }
+
     fn name(&self, user: &Id, cx: &App) -> SharedString {
         let account = self.people.read(cx).accounts().account(self.number);
         let name = account.map_or("…", |account| account.lists.called(user));

@@ -16,11 +16,21 @@ Save and Close, stands around it. Drop it when access to the place ends: it hear
 | Part | What it does |
 | --- | --- |
 | [`pages`](src/pages.rs) | The sizes, the pictures and the text of the pages. It asks for a new address when the old one has ended, once, and loads only what is near |
+| [`select`](src/select.rs) | Which letter is at a place, which lines a selection covers, and where words are |
 | [`view`](src/view.rs) | One long column that fits into the window, with sizes from half to four times that |
 
 **Keys:** the arrows, Page Up, Page Down, Space, Home and End move. Left and right go to the page before and after.
-`+`, `-` and `0` change the size.
+`+`, `-` and `0` change the size. Mod+C copies what is selected, and Mod+A selects the page. Shift with left and right
+makes a selection longer or shorter by a word.
+
+**Searching** reads the text of every page from the server, three at a time, and says how far it is. Enter goes to the
+next place and Shift+Enter to the last one. The place is selected then, so everything that needs a selection works
+without a mouse.
+
+**Drawing over a page:** `set_over` gets a `Leaf` for each page in view and returns an element, which is exactly as large
+as the page. `selection` has one area for each line. All places are in points from the page's upper left corner, and
+`Leaf::scale` turns them into points of the window.
 
 **Screen readers** get each page in view as one element, with its number and what it says. "Next page" brings the next.
 
-**Not here:** finding words, selecting a part of the text, and marks. The text of a page can be copied as a whole.
+**Not here:** marks. Whoever shows the file draws them over the page.

@@ -1056,8 +1056,8 @@ fn a_pdf_is_read_with_the_keyboard_and_leads_back(cx: &mut TestAppContext) {
         this.page(cx);
         !this.fetches.is_empty()
     });
-    let text = json!({"text": "Tiles for the roof", "boxes": [], "complete": true,
-        "missing": true});
+    let text = json!({"text": "Tiles for the roof", "boxes": vec![[1., 1., 2., 2.]; 18],
+        "complete": true, "missing": true});
     stage.answer("files/page-text", &text, cx);
     let page = stage.page(cx);
     assert!(page.contains("Page 1 of 2. Some characters"), "{page}");
@@ -1068,7 +1068,32 @@ fn a_pdf_is_read_with_the_keyboard_and_leads_back(cx: &mut TestAppContext) {
     stage.page(cx);
     let page = stage.page(cx);
     assert!(page.contains("Page 2 of 2"), "{page}");
+    stage.answer("files/page-text", &text, cx);
     stage.tab_to("Copy the text of this page", cx);
+    // Mod+F leads to the search, and Enter to each place, which is selected then.
+    stage.press(
+        if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        },
+        cx,
+    );
+    assert_eq!(stage.focused(cx), "Find in this PDF");
+    type_in(stage.window, "ROOF 0", cx);
+    assert!(!stage.page(cx).contains("places."));
+    stage.press("backspace", cx);
+    assert!(stage.page(cx).contains("2 places."), "{}", stage.page(cx));
+    stage.press("enter", cx);
+    // It begins at the page that somebody reads.
+    assert!(stage.page(cx).contains("2 of 2."), "{}", stage.page(cx));
+    stage.tab_to("Copy what is selected", cx);
+    stage.press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("roof"));
+    // The first Escape lets go of the selection.
+    stage.press("escape", cx);
+    assert!(!stage.focused(cx).contains("The plan"));
     stage.press("escape", cx);
     assert!(stage.focused(cx).contains("The plan"));
 }
