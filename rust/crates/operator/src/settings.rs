@@ -1572,9 +1572,11 @@ mod tests {
             "TRUST_EMAIL",
         ];
         // Of the build, its rehearsal and its tests.
-        const BUILD: [&str; 4] = [
+        const BUILD: [&str; 5] = [
             // Works only for an address on this machine.
             "AULORA_DRIVE_ENDPOINT",
+            // Only 1.x had it. The import says that it stays behind.
+            "AULORA_ICE_SERVERS",
             "AULORA_REHEARSE_UNWELL",
             "AULORA_VERSION",
             "CARGO_PKG_VERSION",
