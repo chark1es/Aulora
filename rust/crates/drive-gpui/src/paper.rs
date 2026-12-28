@@ -25,6 +25,8 @@ use gpui::{
     uniform_list,
 };
 
+use crate::canvas::{Slides as _, Stage};
+
 const FINISH: &str = "Finish the line that you are changing first.";
 
 /// The content as a view draws it. It stays until the next version is here as a whole.
@@ -82,6 +84,8 @@ pub struct Paper {
     before: String,
     /// The slide whose options are open, counted from zero.
     slide: Option<usize>,
+    /// The slide that is shown, and the shape that somebody has chosen there.
+    pub stage: Stage,
     /// The table that is shown.
     pub table: usize,
     /// Nothing for a table that is here as a whole.
@@ -102,6 +106,7 @@ impl Paper {
             editing: None,
             before: String::new(),
             slide: None,
+            stage: Stage::default(),
             table: 0,
             part: None,
             is_old: false,
@@ -114,6 +119,23 @@ impl Paper {
     pub fn clear(&mut self) {
         (self.held, self.editing, self.is_old) = (None, None, false);
         self.stays = false;
+        self.stage.drop_it();
+    }
+
+    /// Somebody goes on from a line that they haven’t changed.
+    pub fn close_line(&mut self) {
+        self.editing = None;
+    }
+
+    /// What is old goes, unless somebody is still at a line of it.
+    pub fn catch_up(&mut self) {
+        if self.is_old && self.editing.is_none() {
+            self.clear();
+        }
+    }
+
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
     }
 
     /// The document reads differently now. What is held goes, but not under somebody who types
@@ -145,6 +167,7 @@ impl Paper {
         };
         let stays = std::mem::take(&mut self.stays);
         self.editing = self.editing.take().filter(|own| stays && same(own));
+        self.stage.take(&held.content);
         (self.held, self.is_old, self.slide) = (Some(held), false, None);
     }
 
@@ -182,7 +205,8 @@ impl Paper {
     }
 
     pub fn is_changing(&self, cx: &App) -> bool {
-        self.editing.is_some() && !(self.stays && self.typed(cx).is_none())
+        let types = self.editing.is_some() && !(self.stays && self.typed(cx).is_none());
+        types || self.stage.is_held()
     }
 
     fn shown(&self) -> Option<&Table> {
@@ -195,13 +219,14 @@ impl Paper {
         (*value != *self.before).then(|| value.to_string())
     }
 
-    /// Another number for other words, and 0 for none.
+    /// Another number for other words, and 0 if nothing would be lost.
     pub fn revision(&self, cx: &App) -> u64 {
-        self.typed(cx).map_or(0, |typed| {
-            let mut hasher = DefaultHasher::new();
-            typed.hash(&mut hasher);
-            hasher.finish().max(1)
-        })
+        self.typed(cx)
+            .map_or(u64::from(self.stage.is_held()), |typed| {
+                let mut hasher = DefaultHasher::new();
+                typed.hash(&mut hasher);
+                hasher.finish().max(1)
+            })
     }
 }
 
@@ -493,6 +518,9 @@ pub trait Shows: Sized + 'static {
     }
 
     fn drawn_lines(&self, held: &Held, w: &Window, cx: &Context<Self>) -> AnyElement {
+        if matches!(held.content, Content::Deck(_)) {
+            return self.drawn_deck(held, w, cx);
+        }
         let may = self.may_change(cx);
         let row = |(at, line): (usize, &Line)| self.drawn_line(at, line, may, w, cx);
         let id = self.part("document");

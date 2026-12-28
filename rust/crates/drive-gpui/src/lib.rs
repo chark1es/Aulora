@@ -3,6 +3,7 @@
 
 mod adding;
 mod browser;
+mod canvas;
 mod doc;
 mod managing;
 mod model;
