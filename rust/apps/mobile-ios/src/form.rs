@@ -85,19 +85,7 @@ define_class!(
         /// Goes to the next field, and from the last one on.
         #[unsafe(method(textFieldShouldReturn:))]
         fn entered(&self, field: &UITextField) -> bool {
-            let mut after = self.fields().iter().map(|(_, own)| own);
-            after.find(|own| own.isEqual(Some(field)));
-            if let Some(next) = after.next() {
-                next.becomeFirstResponder();
-                return false;
-            }
-            let view = self.ivars().view.borrow();
-            let main = view.shape.buttons.iter().find(|button| button.main);
-            let main = main.filter(|_| !view.busy).map(|main| main.action.clone());
-            drop(view);
-            if let Some(main) = main {
-                self.act(&main);
-            }
+            self.go_on(field);
             false
         }
     }
@@ -204,6 +192,21 @@ impl Form {
             typed.put(*kind, text_of(field));
         }
         typed
+    }
+
+    /// Someone is done with a field.
+    fn go_on(&self, field: &UITextField) {
+        let mut after = self.fields().iter().map(|(_, own)| own);
+        after.find(|own| own.isEqual(Some(field)));
+        if let Some(next) = after.next() {
+            next.becomeFirstResponder();
+            return;
+        }
+        let view = self.ivars().view.borrow().clone();
+        let main = view.shape.buttons.iter().find(|button| button.main);
+        if let Some(main) = main.filter(|_| !view.busy) {
+            self.act(&main.action);
+        }
     }
 
     fn act(&self, action: &Action) {
