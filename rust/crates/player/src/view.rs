@@ -310,7 +310,7 @@ impl View {
                     .on_click(cx.listener(|this, _, _, cx| this.turn(cx))),
             )
             .children(position)
-            .child(kit::muted(colors, place).flex_none())
+            .child(kit::note(colors, self.control_id("time"), place).flex_none())
             .when(!self.kind.is_film, |x| {
                 let words = format!("{}×", self.speed);
                 let spoken = format!("Speed {}, change it to {speed}", self.speed);
