@@ -248,7 +248,7 @@ impl GuestsView {
                 this.life = at;
                 cx.notify();
             });
-            look.choice(&format!("life.{at}"), *words, at == life, choose)
+            look.choice(&format!("life.{at}"), words, at == life, choose)
         });
         let lives: Vec<_> = lives.collect();
         let make = if guests.is_making() {

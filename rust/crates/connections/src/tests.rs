@@ -1125,8 +1125,9 @@ fn hosted() -> Value {
 }
 
 fn waits(app: &App) -> Vec<String> {
+    let call = id("call");
     let lobbies = app.services.guests().lobbies();
-    let guests = lobbies.pending(&id("call"), app.now().unix);
+    let guests = lobbies.pending(&call, app.now().unix);
     guests.map(|guest| guest.name.clone()).collect()
 }
 
