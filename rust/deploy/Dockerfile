@@ -35,11 +35,17 @@ COPY --from=pdfium-archive /pdfium.tgz /pdfium.tgz
 ADD --checksum=sha256:56d3edfb377a8bc3c4b77f4476405c770173c0e31221ad7c77d0a8e1f3039a3e \
   https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/5fdb80059e6cb1ffb3590ac3415c9072c1a8b17c/data/fonts/DroidSansFallback.ttf /DroidSansFallback.ttf
 COPY pdf-pages/DroidSansFallback-NOTICE.txt /DroidSansFallback-NOTICE.txt
+# For Greek, Cyrillic and Hebrew.
+ADD --checksum=sha256:7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0 \
+  https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz /liberation.tgz
 # Parts of PDFium whose licence isn't in the archive, or not in full.
 COPY pdf-pages/OpenJPEG-LICENSE.txt pdf-pages/libcxx-LICENSE.txt pdf-pages/libcxxabi-LICENSE.txt /pdfium-licenses/
 RUN mkdir /pdfium && tar -xzf /pdfium.tgz -C /pdfium --no-same-owner \
   && install -Dm 0644 /DroidSansFallback.ttf /out/usr/lib/aulora/DroidSansFallback.ttf \
   && install -Dm 0644 /DroidSansFallback-NOTICE.txt /out/licenses/DroidSansFallback-NOTICE.txt \
+  && mkdir /liberation && tar -xzf /liberation.tgz -C /liberation --strip-components=1 --no-same-owner \
+  && install -Dm 0644 /liberation/LiberationSans-Regular.ttf /out/usr/lib/aulora/LiberationSans-Regular.ttf \
+  && install -Dm 0644 /liberation/LICENSE /out/licenses/LiberationSans-LICENSE.txt \
   && install -Dm 0644 /pdfium/lib/libpdfium.so /out/usr/lib/aulora/libpdfium.so \
   && mkdir -p /out/licenses && cp -R /pdfium/licenses /out/licenses/pdfium \
   && cp /pdfium-licenses/* /out/licenses/pdfium/ \

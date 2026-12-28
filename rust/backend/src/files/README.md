@@ -111,7 +111,8 @@ of what: a version of a file, or a PDF that a message or a card carries. Notes c
 `PDF_PREVIEWS=false` turns it off. `aulora doctor` draws an empty page and says whether that works, and what
 keeps the process in.
 
-**Fonts.** One for Chinese, Japanese and Korean is in the image, for files that name such a font without bringing it. If
+**Fonts.** Two are in the image, for files that name a font without bringing it: one for Chinese, Japanese and Korean,
+and one for Greek, Cyrillic and Hebrew. Arabic has none, since PDFium doesn't join its letters. If
 characters are missing all the same, `PageText::missing` says so, and the viewer has to say it beside the page.
 
 **Not here:** filling in forms, whose fields are drawn as they are, links, and files with a password.

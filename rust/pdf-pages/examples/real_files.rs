@@ -5,7 +5,8 @@
 //! table and writes both pictures side by side into `<folder>/both`. It says where to look.
 //! What it means that a page looks different, somebody has to see.
 //!
-//! `AULORA_FALLBACK` can name the font for Chinese, Japanese and Korean.
+//! `AULORA_FALLBACK` can name the font for Chinese, Japanese and Korean, and `AULORA_LETTERS` the
+//! one for Greek, Cyrillic and Hebrew.
 //!
 //! It fails if a listed file isn't there, or if any page isn't drawn and compared.
 use aulora_pdf_pages::{Area, Fault, Limits, Pages, Setup};
@@ -115,6 +116,7 @@ fn main() -> Result<()> {
         argument: None,
         library: std::path::absolute(library)?,
         fallback: std::env::var_os("AULORA_FALLBACK").map(PathBuf::from),
+        letters: std::env::var_os("AULORA_LETTERS").map(PathBuf::from),
         limits: Limits::default(),
     };
     std::fs::create_dir_all(folder.join("both"))?;
