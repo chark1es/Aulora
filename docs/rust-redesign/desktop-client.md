@@ -32,6 +32,9 @@ Phones use the same `aulora-account`. It has two halves:
   is marked, the server ends the session, and key and data go. If the server can't be told, the app says
   that the session is still there. If something unsaved or unsent would be lost, it asks before the first
   step.
+- **Logging out of the computer** loses nothing, on Linux as well. Slice 1 asks through the desktop portal
+  or the session manager, with a time limit, and keeps drafts on disk in any case. Until that works, nobody
+  uses a real account.
 - **Lost access** takes everything with it at once: views, cached messages, search, drafts, unsent
   messages. Only `News::Closed` means that. `News::Delayed` never does.
 - **What is on screen says how old it is.** Cached content shows before the server answers. While offline
