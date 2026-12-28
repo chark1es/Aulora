@@ -103,3 +103,11 @@ condition = "AND"
 paths = ['rust/crates/ui-gpui/src/diagnostics/redact\.rs$']
 regexTarget = "line"
 regexes = ['"key sk_live_51H8xYzAbCdEfGh gone"']
+
+[[allowlists]]
+description = "Column names in a view of stored objects, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/backend/migrations/1310_files_server\.sql$']
+regexTarget = "line"
+regexes = ['SELECT o\.key, o\.stored_sha256 AS sha256, o\.stored_length AS bytes FROM file_objects o']

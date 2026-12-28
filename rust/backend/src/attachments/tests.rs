@@ -2,11 +2,12 @@
 //! store in memory.
 #[path = "../../tests/bucket/mod.rs"]
 pub(crate) mod bucket;
-#[path = "../../tests/support/mod.rs"]
-pub(crate) mod support;
 
 use super::*;
-use crate::{Caller, execute, modules, query, run_next};
+use crate::{
+    Caller, execute, modules, query, run_next,
+    support::{Fixture, call, server_with},
+};
 use aulora_api::{
     Code, Command, Query,
     attachments::{
@@ -17,7 +18,6 @@ use aulora_api::{
 use bucket::{Bucket, Fault};
 use serde_json::json;
 use std::sync::Arc;
-use support::{Fixture, call, server_with};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic picture";
 const HOUR: i64 = 60 * 60 * 1000;

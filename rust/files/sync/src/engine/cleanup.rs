@@ -17,6 +17,7 @@ use sqlx::{PgConnection, Row};
 struct Case {
     file: String,
     revision: String,
+    #[cfg_attr(not(feature = "synthetic"), allow(dead_code))]
     link: Link,
     facts: Pinned,
 }

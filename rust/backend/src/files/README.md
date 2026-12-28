@@ -71,6 +71,27 @@ held, the Drive jobs must not run: the adapter doesn't use `state.outbound()`, s
 nobody doesn't stop it. Once the installer is merged, `turn` and `sync` in `drive.rs` have to ask
 `state.held()` first.
 
+## After a restore
+
+Restore calls two functions of the log, on the new database and before a server uses it:
+
+1. `Files::mark_restored`, as soon as the tables are filled and before the first process that writes
+   connects. It closes the log's gate: nothing can be saved or collected, and nothing goes to Drive.
+2. `Files::verify_restore`, once the bucket's objects are back and the server's key opens
+   `file_keys`. It reads every object that a version needs and compares it. Then, in one transaction,
+   it ends the uploads and backups that the snapshot had in flight, and opens the gate again.
+
+If an object is missing or altered, or the process ends half way, the gate stays closed and
+`verify_restore` can run again. `mark_restored` is the operator's word that this is a restored
+database, so never call either on a live one. Both need the log as `log(state)` opens it. A backup
+needs nothing of this: the lock `aulora.backup` already keeps every deletion away.
+
+**One thing to settle with the installer.** Both databases use one bucket, and the installer keeps the
+old database for going back. Step 2 takes objects that the restored database doesn't know for
+leftovers, and the next `files.keep` deletes them without waiting. Files saved after the backup would
+then be missing from the old database. So `files.keep` must not run until the operator gives the old
+database up. Nothing calls the two functions yet.
+
 ## Google Drive
 
 Before a file is linked, a client shows the text of `files.driveTerms` in full: what is pinned in Drive

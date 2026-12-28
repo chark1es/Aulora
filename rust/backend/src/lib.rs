@@ -23,6 +23,10 @@ mod outbound;
 mod roles;
 mod session;
 mod socket;
+// Once for all unit tests, because Clippy refuses a file that is two modules.
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 mod view;
 
 pub use address::{Address, Proxies};
