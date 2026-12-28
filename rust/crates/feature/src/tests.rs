@@ -266,6 +266,19 @@ fn nothing_goes_on_without_the_account(cx: &mut TestAppContext) {
     cx.update(|_| drop(board));
 }
 
+#[gpui::test]
+fn whoever_begins_late_finds_the_connection_at_the_account(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let epoch = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.access.workspace(cx).and_then(Account::epoch))
+    };
+    let first = epoch(cx).expect("it has been there since the start");
+    stage.play(cx, Played::cut);
+    assert_eq!(epoch(cx), None);
+    stage.play(cx, Played::reconnect);
+    assert_eq!(epoch(cx), Some(first + 1));
+}
+
 /// A file of six bytes, for a server that takes four at a time.
 fn upload(stage: &Stage, cx: &mut TestAppContext) -> Entity<Sending> {
     let start = Start {

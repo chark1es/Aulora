@@ -115,6 +115,11 @@ impl Model {
 }
 ```
 
+**A model begins late.** It is made when someone opens the first view, and by then the connection has long been there.
+So it never hears that `News::Welcome`, nor what the account's lists were told. Look at the account once when you make
+it: `access.workspace(cx)?.epoch()` has the epoch while there is a connection, and `is_online()` is enough without one.
+After that, `hear` tells every change.
+
 What `run` causes is told after the current update and never inside it, so `drive` isn't called while it runs.
 
 ## What to hold to
