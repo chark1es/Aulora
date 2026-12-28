@@ -1,10 +1,11 @@
 //! Bots as they are stored, together with what access knows about them.
 use crate::{Error, Result, access::Permissions, stored_id};
 use aulora_api::{
-    Id,
+    Code, Id,
     bots::{Author, Bot, Language, Status},
 };
 use sqlx::{FromRow, PgConnection, Row, postgres::PgRow};
+use std::collections::HashSet;
 
 const SELECT: &str = "SELECT b.id, b.user_id, b.name, b.description, v.language,
         u.disabled_at IS NULL AS enabled, coalesce(m.bot_grants, 0) AS grants,
@@ -83,11 +84,66 @@ impl FromRow<'_, PgRow> for Stored {
     }
 }
 
-/// All of them, oldest first. There are never many.
-pub(super) async fn list(db: &mut PgConnection) -> Result<Vec<Bot>> {
+/// The accounts of those bots that are in a private channel or a conversation
+/// without this person. Nobody reads there without being in it, not even an owner.
+async fn beyond(db: &mut PgConnection, user: &Id, bots: Vec<&Bot>) -> Result<HashSet<String>> {
+    let bots: Vec<String> = bots.into_iter().map(|bot| bot.user.to_string()).collect();
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT b.user_id FROM channel_members b JOIN channels c ON c.id = b.channel_id
+         WHERE b.user_id = ANY($1) AND (c.private OR c.dm_key IS NOT NULL) AND NOT EXISTS (
+            SELECT 1 FROM channel_members m WHERE m.channel_id = c.id AND m.user_id = $2)",
+    )
+    .bind(bots)
+    .bind(user.as_str())
+    .fetch_all(db)
+    .await?;
+    Ok(found.into_iter().collect())
+}
+
+/// Whoever has a bot's token, writes its code or reads what it prints also reads what
+/// the bot reads. So they have to be in every private place that it is in.
+pub(super) async fn within_reach(db: &mut PgConnection, user: &Id, bot: &Bot) -> Result<()> {
+    if beyond(db, user, vec![bot]).await?.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::Denied,
+        "This bot is in a private channel or a conversation that you aren't in. With its token, \
+         its code or its log you could read what is written there. You can still switch it off, \
+         revoke its token or delete it.",
+    ))
+}
+
+/// Takes out what a program said when it crashed, if [`within_reach`] would refuse its
+/// log. It can quote a message.
+pub(super) async fn discreet(db: &mut PgConnection, user: &Id, bots: &mut [Bot]) -> Result<()> {
+    let said: Vec<&Bot> = bots
+        .iter()
+        .filter(|bot| bot.status_message.is_some())
+        .collect();
+    if said.is_empty() {
+        return Ok(());
+    }
+    let beyond = beyond(db, user, said).await?;
+    for bot in bots {
+        if bot.status_message.is_some() && beyond.contains(bot.user.as_str()) {
+            bot.status_message = Some(
+                "What it said isn't shown, because it is in a private channel or a conversation \
+                 that you aren't in."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// All of them as this person may see them, oldest first. There are never many.
+pub(super) async fn list(db: &mut PgConnection, user: &Id) -> Result<Vec<Bot>> {
     let sql = format!("{SELECT} ORDER BY b.created_at, b.id");
-    let rows: Vec<Stored> = sqlx::query_as(&sql).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|row| row.0).collect())
+    let rows: Vec<Stored> = sqlx::query_as(&sql).fetch_all(&mut *db).await?;
+    let mut bots: Vec<Bot> = rows.into_iter().map(|row| row.0).collect();
+    discreet(db, user, &mut bots).await?;
+    Ok(bots)
 }
 
 pub(super) async fn find(db: &mut PgConnection, bot: &Id) -> Result<Bot> {

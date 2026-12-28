@@ -153,7 +153,8 @@ pub(super) async fn load(
 }
 
 /// Changing what a bot does is acting as that bot. So nobody may do it who
-/// couldn't have given it these rights.
+/// couldn't have given it these rights. What the bot reads is another question,
+/// see [`store::within_reach`].
 pub(super) fn control(member: &Member, bot: &Bot) -> Result<()> {
     member.may_grant(bot.grants).map_err(|_| {
         Error::new(
@@ -215,6 +216,7 @@ pub(super) async fn save(ctx: &mut Ctx, actor: &Actor, bot: &Id, change: Change)
     let member = actor.manages(ctx).await?;
     let bot = store::lock(ctx.db(), bot).await?;
     control(&member, &bot)?;
+    store::within_reach(ctx.db(), &actor.user, &bot).await?;
     let (_, mut env) = load(&state, ctx.db(), &bot.id, bot.revision).await?;
     let before = env.clone();
     env.retain(|name, _| !change.remove.contains(name));

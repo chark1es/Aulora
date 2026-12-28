@@ -233,6 +233,13 @@ impl Handle for SetGrants {
         // All of them, and not only the new ones: whoever saves this answers
         // for everything that the bot may do.
         member.may_grant(self.grants)?;
+        // Somebody may have the token already. So it mustn't begin to read where the
+        // caller can't.
+        let history = |grants: Permissions| grants.contains(Permission::ReadHistory);
+        let everywhere = bot.channels.is_some() && self.channels.is_none();
+        if history(self.grants) && (!history(bot.grants) || everywhere) {
+            store::within_reach(ctx.db(), &actor.user, &bot).await?;
+        }
         if let Some(channels) = &self.channels {
             let now = ctx.now;
             let seen = visible_channels(ctx.db(), &actor.user, now).await?;
@@ -257,6 +264,7 @@ impl Handle for Deploy {
         let member = actor.manages(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
         control(&member, &bot)?;
+        store::within_reach(ctx.db(), &actor.user, &bot).await?;
         if hosting::switch(&ctx.state).is_none() {
             return Err(Error::conflict(
                 "This server doesn't run bots. Run it elsewhere with its API token.",
@@ -324,6 +332,7 @@ impl Handle for SetToken {
         let member = actor.manages(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
         control(&member, &bot)?;
+        store::within_reach(ctx.db(), &actor.user, &bot).await?;
         if !is_secret(&self.token, TOKEN_PREFIX) {
             return Err(Error::invalid("That isn't a new API token."));
         }
@@ -417,7 +426,8 @@ impl Handle for DeleteBot {
 impl Answer for Bots {
     async fn run(self, view: &mut View) -> Result<Vec<Bot>> {
         managing(view).await?;
-        store::list(view.db()).await
+        let user = view.caller.user.clone();
+        store::list(view.db(), &user).await
     }
 }
 

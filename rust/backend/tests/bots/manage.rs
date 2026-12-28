@@ -226,6 +226,121 @@ async fn nobody_gives_a_bot_more_than_they_hold() {
     server.close().await;
 }
 
+/// A bot reads as much as somebody in the room. So whoever isn't in there gets neither
+/// its token nor its code nor what it prints, also as an owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_reads_a_private_place_through_a_bot() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    let new_token = || SetToken {
+        bot: bot.id.clone(),
+        token: token(TOKEN_PREFIX),
+    };
+    let logs = || Logs {
+        bot: bot.id.clone(),
+        limit: None,
+    };
+    let write = |text: &str| save(&bot.id, vec![file("a.ts", text)]);
+    let runs = async |user: &str, revision| {
+        let bot = bot.id.clone();
+        run(&server, user, Deploy { bot, revision }).await
+    };
+    // Outside of every private place nothing is in the way.
+    run(&server, "admin", new_token()).await.unwrap();
+    run(&server, "admin", write("1")).await.unwrap();
+    runs("admin", 2).await.unwrap();
+    let report = json!({"botId": bot.id, "status": "crashed", "message": "quoted words"});
+    runner(&server, "POST", "report", Some(report)).await;
+    let line = json!({"stream": "stdout", "text": "quoted words", "at": server.now()});
+    let lines = json!({"botId": bot.id, "lines": [line]});
+    runner(&server, "POST", "logs", Some(lines)).await;
+    assert_eq!(ask(&server, "admin", logs()).await.unwrap().len(), 1);
+
+    let join = format!(
+        "INSERT INTO channel_members VALUES ('secret', '{}', 1)",
+        bot.user
+    );
+    sql(&server, &join).await;
+    let refused = async |user: &str| {
+        let refused = [
+            run(&server, user, new_token()).await,
+            run(&server, user, write("2")).await.map(drop),
+            run(&server, user, set(&bot.id, "KEY", "x")).await.map(drop),
+            runs(user, 1).await,
+            ask(&server, user, logs()).await.map(drop),
+        ];
+        for refused in refused {
+            let failure = refused.unwrap_err().into_failure();
+            assert_eq!(failure.code, Code::Denied);
+            assert!(failure.message.contains("private channel"), "{failure:?}");
+        }
+        let bots = ask(&server, user, Bots {}).await.unwrap();
+        let said = bots[0].status_message.clone().unwrap();
+        assert!(!said.contains("quoted words"), "{said}");
+        let (_, token) = server.sign_in(user).await;
+        let mut socket = server.connect(&token).await;
+        let list = open(&mut socket, "bots").await.to_string();
+        assert!(!list.contains("quoted words"), "{list}");
+    };
+    refused("admin").await;
+    // The owner is in that channel.
+    run(&server, "owner", new_token()).await.unwrap();
+    run(&server, "owner", write("3")).await.unwrap();
+    assert_eq!(ask(&server, "owner", logs()).await.unwrap().len(), 1);
+    let said = look(&server, &bot.id).await.status_message;
+    assert_eq!(said.as_deref(), Some("quoted words"));
+
+    // Somebody else's conversation with it is nobody else's business.
+    let talk = OpenDirect {
+        users: vec![bot.user.clone()],
+        group: false,
+    };
+    run(&server, "mira", talk).await.unwrap();
+    refused("owner").await;
+
+    // Everything that stops it still works.
+    let id = || bot.id.clone();
+    run(&server, "admin", RevokeToken { bot: id() })
+        .await
+        .unwrap();
+    run(&server, "admin", Undeploy { bot: id() }).await.unwrap();
+    switch(&server, &bot.id, false).await;
+    run(&server, "admin", DeleteBot { bot: id() })
+        .await
+        .unwrap();
+    server.close().await;
+}
+
+/// Whoever made a bot may have kept its token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_in_a_private_place_isnt_given_eyes_from_outside() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    let blind = TALKS.without(Permissions::of(&[Permission::ReadHistory]));
+    grant(&server, "admin", &bot.id, blind, None).await.unwrap();
+    let join = format!(
+        "INSERT INTO channel_members VALUES ('secret', '{}', 1)",
+        bot.user
+    );
+    sql(&server, &join).await;
+    let refused = grant(&server, "admin", &bot.id, TALKS, None).await;
+    assert_eq!(code(refused), Code::Denied);
+    grant(&server, "owner", &bot.id, TALKS, None).await.unwrap();
+    // Less is always possible, and then not everything again.
+    let general: &[&str] = &["general"];
+    grant(&server, "admin", &bot.id, TALKS, Some(general))
+        .await
+        .unwrap();
+    let refused = grant(&server, "admin", &bot.id, TALKS, None).await;
+    assert_eq!(code(refused), Code::Denied);
+    grant(&server, "admin", &bot.id, blind, None).await.unwrap();
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_stays_within_its_channels_and_grants() {
     let Some(server) = workspace().await else {

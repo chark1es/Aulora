@@ -416,6 +416,8 @@ impl Answer for Logs {
         managing(view).await?;
         let state = view.state.clone();
         let bot = store::find(view.db(), &self.bot).await?;
+        let user = view.caller.user.clone();
+        store::within_reach(view.db(), &user, &bot).await?;
         read_logs(&state, view.db(), &bot.id, self.limit).await
     }
 }

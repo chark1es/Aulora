@@ -242,10 +242,12 @@ fn sees(session: &Session, bot: &Id) -> bool {
 
 async fn visible(db: &mut PgConnection, session: &Session, bot: &str) -> Result<Bot> {
     let id = Id::new(bot).filter(|id| sees(session, id));
-    match store::find(db, &id.ok_or_else(no_bot)?).await {
-        Err(e) if e.code() == Code::NotFound => Err(no_bot()),
-        other => other,
-    }
+    let mut bot = match store::find(db, &id.ok_or_else(no_bot)?).await {
+        Err(e) if e.code() == Code::NotFound => return Err(no_bot()),
+        other => other?,
+    };
+    store::discreet(db, &session.user, std::slice::from_mut(&mut bot)).await?;
+    Ok(bot)
 }
 
 fn summary(bot: &Bot, files: usize) -> Value {
@@ -302,7 +304,7 @@ async fn look(
         "list_bots" => {
             let Nothing {} = args(given)?;
             let mut bots = Vec::new();
-            for bot in store::list(db).await? {
+            for bot in store::list(db, &session.user).await? {
                 if sees(session, &bot.id) {
                     bots.push(summarize(db, &bot).await?);
                 }
@@ -338,6 +340,7 @@ async fn look(
         "read_logs" => {
             let ReadLogs { bot_id, limit } = args(given)?;
             let bot = visible(db, session, &bot_id).await?;
+            store::within_reach(db, &session.user, &bot).await?;
             let limit = Some(limit.unwrap_or(100));
             let lines = hosting::read_logs(state, db, &bot.id, limit).await?;
             Ok(json!({"lines": lines}))
@@ -449,7 +452,7 @@ async fn write(state: &State, hash: &[u8], name: &str, given: Value) -> Result<V
                 manage::switch(&mut ctx, &actor, &bot.id, false).await?;
                 revoked = true;
             }
-            let bot = store::find(ctx.db(), &bot.id).await?;
+            let bot = visible(ctx.db(), &session, &wanted.bot_id).await?;
             summarize(ctx.db(), &bot).await?
         }
         "write_files" => {

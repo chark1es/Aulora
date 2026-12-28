@@ -230,15 +230,16 @@ impl Stream for Bots {
     }
 
     async fn snapshot(view: &mut View, _: &str) -> Result<Value> {
-        let state = view.state.clone();
+        let (state, user) = (view.state.clone(), view.caller.user.clone());
         Ok(serde_json::to_value(BotsSnapshot {
-            bots: store::list(view.db()).await?,
+            bots: store::list(view.db(), &user).await?,
             runner: hosting::runner(&state, view.db()).await?,
         })?)
     }
 
     async fn hydrate(view: &mut View, _: &str, events: &[Event]) -> Result<Vec<Option<Value>>> {
-        let bots = store::list(view.db()).await?;
+        let user = view.caller.user.clone();
+        let bots = store::list(view.db(), &user).await?;
         events
             .iter()
             .enumerate()
