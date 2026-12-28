@@ -301,6 +301,13 @@ impl Stage {
         label.unwrap_or_default().to_owned()
     }
 
+    /// Whether a screen reader finds a text with exactly these words that stands by itself.
+    pub(crate) fn reads(&self, words: &str, cx: &mut TestAppContext) -> bool {
+        let page: Value = serde_json::from_str(&self.page(cx)).unwrap();
+        let mut nodes = page["nodes"].as_object().unwrap().values();
+        nodes.any(|node| node["aria"]["role"] == "Label" && node["aria"]["value"] == words)
+    }
+
     /// Goes on with Tab until something with this name has the keyboard.
     pub(crate) fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
         let mut passed = vec![];
@@ -498,6 +505,23 @@ fn everything_about_a_message_works_with_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_screen_reader_finds_what_stands_between_the_messages(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    assert!(stage.reads("Nobody has written here yet.", cx));
+    stage.event(11, &message(1, "theo", "Hello"), cx);
+    stage.name_everyone(cx);
+    assert!(!stage.reads("Nobody has written here yet.", cx));
+    // Rows only say the time, so the day has to be there too.
+    let zone = jiff::tz::TimeZone::system();
+    let at = message(1, "theo", "").at;
+    let at = jiff::Timestamp::from_millisecond(at).unwrap();
+    let there = at.to_zoned(zone.clone()).date();
+    let today = jiff::Timestamp::now().to_zoned(zone).date();
+    assert!(stage.reads(&day_name(there, today), cx));
+}
+
+#[gpui::test]
 fn a_thread_opens_beside_the_channel(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     let root = Message {
@@ -531,6 +555,8 @@ fn a_thread_opens_beside_the_channel(cx: &mut TestAppContext) {
     stage.answer("chat.thread", &thread, cx);
     let page = stage.page(cx);
     assert!(page.contains("At the boat house") && page.contains("Where do we meet?"));
+    // The first message stands over the list, and not in a row of it.
+    assert!(stage.reads("Where do we meet?", cx), "{page}");
     // Whoever writes now replies in the thread.
     assert_eq!(stage.focused(cx), "Reply in the thread");
     type_in(stage.window, "Fine", cx);
