@@ -398,8 +398,12 @@ impl Desk {
                     self.loads.remove(load);
                     out.chores.push(self.part(lost(load, why)));
                 }
+                let is_done = |own: &Going| matches!(own.stage, Stage::Done(_));
                 for own in self.runner.drive().uploads() {
-                    if matches!(own.stage, Stage::Done(_)) {
+                    // Taking one out can have dealt with the others already.
+                    let still = self.runner.drive().uploads();
+                    let is_there = still.iter().any(|one| one.number == own.number);
+                    if is_done(&own) && is_there {
                         let words = format!("{} is in Drive now.", clean(&own.name));
                         out.hints.push(Hint::Say(words));
                         // It is in its list, so it needs no line of its own.
