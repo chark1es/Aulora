@@ -160,6 +160,7 @@ impl Played {
             user: id("mira"),
             session: id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![mira],

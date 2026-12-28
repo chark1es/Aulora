@@ -238,6 +238,79 @@ fn whoever_deploys_a_bot_reads_first_what_is_different(cx: &mut TestAppContext) 
     assert_eq!(command["args"], json!({"bot": "b1", "revision": 2}));
 }
 
+/// Mira wants to delete her account, and has said yes. The operation.
+fn deletes(stage: &mut Stage, cx: &mut TestAppContext) -> aulora_api::Id {
+    // The one channel is open, and its field has the keyboard.
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    stage.go("account/page/security", cx);
+    stage.answer("identity.me", &me(), cx);
+    stage.page(cx);
+    stage.tab_to("Delete account…", cx);
+    stage.press("enter", cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        question.starts_with("Delete your account in "),
+        "{question}"
+    );
+    // Asked now, because nobody asks once it is gone.
+    assert!(detail.starts_with("Unsent messages "), "{detail}");
+    cx.simulate_prompt_answer("Delete account");
+    let name = "identity.delete_account";
+    stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
+    fixtures::id(stage.left(name)[0]["op"].as_str().unwrap())
+}
+
+fn is_signed_in(stage: &Stage, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| !stage.people.read(cx).accounts().all().is_empty())
+}
+
+#[gpui::test]
+fn a_deleted_account_is_gone_from_the_window_too(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let op = deletes(&mut stage, cx);
+    let output = Value::Null;
+    stage.hear(Server::Done { op, output }, cx);
+    assert!(!is_signed_in(&stage, cx) && !cx.has_pending_prompt());
+    let page = stage.page(cx);
+    let words = "is deleted, and nothing of it is left here.";
+    assert!(page.contains(words), "{page}");
+    assert!(!page.contains("Half a thought"), "{page}");
+}
+
+#[gpui::test]
+fn a_session_that_ends_during_the_deletion_is_not_an_ordinary_sign_out(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    deletes(&mut stage, cx);
+    stage.hear(Server::SignInRequired, cx);
+    assert!(!is_signed_in(&stage, cx) && !cx.has_pending_prompt());
+    let page = stage.page(cx);
+    let words = "while your account there was being deleted";
+    assert!(page.contains(words), "{page}");
+    assert!(!page.contains("Half a thought"), "{page}");
+}
+
+#[gpui::test]
+fn a_refused_deletion_costs_nothing(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let op = deletes(&mut stage, cx);
+    let error = Failure {
+        code: Code::Conflict,
+        message: "Make somebody else an owner first.".into(),
+        retry_after_ms: None,
+    };
+    stage.hear(Server::Failed { op, error }, cx);
+    assert!(is_signed_in(&stage, cx));
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Make somebody else an owner first."),
+        "{page}"
+    );
+    stage.go("chat/channel/general", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Half a thought"), "{page}");
+}
+
 /// A made-up photo whose camera has written down where it was.
 fn photo() -> Vec<u8> {
     let segment = |code: u8, body: &[u8]| {

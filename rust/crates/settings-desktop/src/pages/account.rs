@@ -2,7 +2,7 @@
 
 use aulora_api::{
     attachments::{SetLogo, Variant},
-    identity::{DeleteAccount, GetMe, RevokeOthers, RevokeSession, Session, Sessions, Unlink},
+    identity::{GetMe, RevokeOthers, RevokeSession, Session, Sessions, Unlink},
     notifications::{Devices, RevokeDevice},
     people::{GetProfile, GetStatus, RemoveAvatar, SetStatus},
 };
@@ -197,16 +197,9 @@ pub fn security(view: &mut View, form: &mut Form) {
     providers(view, form, &me.providers);
 
     form.section("Delete this account");
-    form.button("delete", "Delete account…", Kind::Other, |view, w, cx| {
-        view.ask(
-            "Delete your account?",
-            "Your account, its sessions and your personal settings are gone for good. Your \
-             messages stay in their channels.",
-            "Delete account",
-            Rc::new(|view, _, cx| change(view, DeleteAccount {}, cx)),
-            w,
-            cx,
-        );
+    // The app asks first, because it knows what isn't sent or saved in all windows.
+    form.button("delete", "Delete account…", Kind::Other, |view, _, cx| {
+        view.host.request(AccountRequest::Delete, cx);
     });
 }
 

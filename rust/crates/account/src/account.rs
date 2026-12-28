@@ -17,7 +17,7 @@ use aulora_client_chat::unread::{Total, total};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    Ask, Asked, Do, Refusal, Tickets, Timer,
+    Ask, Asked, Do, Gone, Refusal, Tickets, Timer,
     counts::{self, Counts},
     lists::{Lists, Need, PEOPLE, Standing, WORKSPACE},
 };
@@ -32,6 +32,20 @@ pub struct Kept {
     pub user: Id,
     pub session: Id,
     pub token: Secret,
+    /// Someone deletes the account, and the server hasn't said how that went. It is written
+    /// down, so that the app still knows after a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleting: bool,
+}
+
+impl Kept {
+    /// Whether both are the same sign-in, also if one of them is marked as `deleting`.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.origin == other.origin
+            && self.user == other.user
+            && self.session == other.session
+            && self.token == other.token
+    }
 }
 
 pub(crate) enum Work {
@@ -86,6 +100,10 @@ pub struct Account {
     pub problem: Option<String>,
     /// The server ended this session.
     pub(crate) over: bool,
+    /// The operation that deletes the account, until it has an answer.
+    deletion: Option<Id>,
+    /// The server has deleted the account.
+    deleted: bool,
     live: Connection,
     /// The one socket that counts.
     socket: Option<u64>,
@@ -113,6 +131,8 @@ impl Account {
             joining: None,
             problem: None,
             over: false,
+            deletion: None,
+            deleted: false,
             live: Connection::native(random),
             socket: None,
             refused: None,
@@ -616,8 +636,49 @@ impl Account {
         stream == WORKSPACE || stream == PEOPLE || stream == self.own_stream()
     }
 
+    /// The next operation deletes the account.
+    pub(crate) fn deletes(&mut self, op: Id) {
+        self.deletion = Some(op);
+        self.kept.deleting = true;
+    }
+
+    /// Why it is gone, once it is [`Self::over`].
+    pub(crate) fn why(&self) -> Gone {
+        if self.deleted {
+            Gone::Deleted
+        } else if self.kept.deleting {
+            Gone::PerhapsDeleted
+        } else {
+            Gone::ByServer
+        }
+    }
+
+    /// Follows what becomes of a deletion.
+    fn hear_of_deletion(&mut self, news: &News) {
+        let own = |op: &Id| self.deletion.as_ref() == Some(op);
+        match news {
+            News::Done { op, .. } if own(op) => {
+                self.deleted = true;
+                self.over = true;
+            }
+            News::Failed { op, error } if own(op) => {
+                self.deletion = None;
+                // These say that nobody knows. Everything else is a refusal, also the question
+                // for a password, after which it is another operation.
+                self.kept.deleting = matches!(
+                    error.code,
+                    Code::SignInRequired | Code::Unavailable | Code::Expired
+                );
+            }
+            // The session is still good, so the account is there.
+            News::Welcome { .. } if self.deletion.is_none() => self.kept.deleting = false,
+            _ => {}
+        }
+    }
+
     /// Everything but the answers to this account's own work goes to the app too.
     fn hear(&mut self, news: News) -> Vec<Need> {
+        self.hear_of_deletion(&news);
         let own =
             matches!(&news, News::Done { op, .. } | News::Failed { op, .. } if self.works_on(op));
         let needs = self.take(&news);
@@ -692,6 +753,7 @@ impl From<Session> for Kept {
             session: session.id,
             // `SignIn` never finishes without one in an app.
             token: session.token.unwrap_or_else(|| Secret::new("")),
+            deleting: false,
         }
     }
 }

@@ -6,8 +6,8 @@ mod transfers;
 pub use self::transfers::{NO_DIALOG, Picture, Saving};
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
-    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
-    read,
+    Account, Accounts, Act, Desk, Do, Gone, Happened, Now, Setup, Status, Step, Told, Trouble,
+    explain, read,
 };
 use aulora_api::{
     Id,
@@ -735,19 +735,16 @@ impl People {
                     self.say(&removed, cx);
                 }
             }
-            Told::Left {
-                number,
-                name,
-                by_server,
-            } => {
+            Told::Left { number, name, why } => {
                 self.names.remove(number);
                 self.talking.remove(number);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
-                if *by_server {
-                    let told = format!("You were signed out of {name}. Sign in again to go on.");
-                    self.say(&told, cx);
+                let ended = (*why == Gone::ByServer)
+                    .then(|| format!("You were signed out of {name}. Sign in again to go on."));
+                if let Some(words) = why.farewell(name).or(ended) {
+                    self.say(&words, cx);
                 }
             }
             // The server takes the account, so it can also say who that is.

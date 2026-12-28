@@ -9,14 +9,17 @@ mod when;
 
 use std::rc::Rc;
 
-use aulora_api::Id;
+use aulora_api::{Id, identity::DeleteAccount};
 use aulora_feature::account;
 use aulora_settings::{Area, Page};
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
 use aulora_workspace::{Restore, Route};
 use gpui::{App, AppContext as _, SharedString};
 
-use crate::view::{SettingsScreen, View};
+use crate::{
+    model::Model,
+    view::{SettingsScreen, View},
+};
 
 const ACCOUNT: &str = "account";
 const ADMINISTRATION: &str = "administration";
@@ -32,6 +35,20 @@ pub fn register() {
         id: ADMINISTRATION,
         name: "Administration",
         glyph: "side",
+    });
+}
+
+/// Deletes the account at this server of the shell. The app asks before, since only it knows
+/// what isn't saved in all windows. The page with the button says what came of it, and asks for
+/// a password if the server wants one.
+pub fn delete_account(server: &str, cx: &mut App) {
+    let Some(access) = account(server, cx) else {
+        return;
+    };
+    Model::of(&access, cx).update(cx, |model, cx| {
+        model.drive(cx, |settings, accounts, now| {
+            settings.change(accounts, &Page::Security, DeleteAccount {}, now)
+        });
     });
 }
 

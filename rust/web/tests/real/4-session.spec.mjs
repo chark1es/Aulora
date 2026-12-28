@@ -137,6 +137,59 @@ test("another account in the same browser sends nothing of the first", async ({
   ]);
 });
 
+/** What this browser has kept of whoever is signed in. */
+const kept = (page) =>
+  page.evaluate(async () => {
+    const databases = (await indexedDB.databases()).map(({ name }) => name);
+    return { databases, keys: Object.keys(localStorage) };
+  });
+const DELETING = "aulora.deleting";
+
+test("a deleted account leaves nothing in the browser", async ({ member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const page = await theo.open(`/chat/${await newChannel("last-words")}`);
+  await composer(page).fill("a private draft");
+  await expect.poll(async () => (await kept(page)).databases.length).toBe(1);
+  await rail(page).getByRole("link", { name: "Settings" }).click();
+  await view(page).getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete account" }).click();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await expect(page.getByText(/nothing of it is left in this browser/)).toBeVisible();
+  await expect.poll(async () => (await kept(page)).databases).toEqual([]);
+  expect((await kept(page)).keys).not.toContain(DELETING);
+  const again = { email: theo.email, password: PASSWORD };
+  await expect(theo.post("/v2/auth/sign-in", again)).rejects.toThrow(/40\d/);
+});
+
+test("a browser remembers over a reload that an account was being deleted", async ({
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const page = await theo.open(`/chat/${await newChannel("half-way")}`);
+  await composer(page).fill("a private draft");
+  await expect.poll(async () => (await kept(page)).databases.length).toBe(1);
+  /** As if the page had gone before the server said how it went. */
+  const mark = async () => {
+    const name = (await kept(page)).databases[0].replace("aulora-", "");
+    await page.evaluate(([key, name]) => localStorage.setItem(key, name), [DELETING, name]);
+  };
+  // The session is still good, so nothing was deleted.
+  await page.waitForTimeout(1_000);
+  await mark();
+  await page.reload();
+  await expect(composer(page)).toHaveValue("a private draft", { timeout: 30_000 });
+  expect((await kept(page)).keys).not.toContain(DELETING);
+
+  // This time it is over.
+  await mark();
+  await theo.context.clearCookies();
+  await page.reload();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await expect(page.getByText(/while your account was being deleted/)).toBeVisible();
+  await expect.poll(async () => (await kept(page)).databases).toEqual([]);
+});
+
 test("every tab signs out and in together", async ({ member }) => {
   const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
   const first = await theo.open("/people");

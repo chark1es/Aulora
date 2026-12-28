@@ -27,6 +27,7 @@ fn kept(server: &str, user: &str) -> Kept {
         user: id(user),
         session: id("s1"),
         token: Secret::new("t0ken"),
+        deleting: false,
     }
 }
 
@@ -286,7 +287,7 @@ fn one_account_that_ends_leaves_the_others_alone() {
     let expected = Told::Left {
         number: gone,
         name: "chat.example.org".into(),
-        by_server: true,
+        why: Gone::ByServer,
     };
     assert_eq!(told(&mut all), [expected]);
     // What that socket still says finds nobody.
@@ -321,7 +322,7 @@ fn signing_out_doesnt_wait_for_the_server() {
     assert!(matches!(
         told(&mut all)[..],
         [Told::Left {
-            by_server: false,
+            why: Gone::SignedOut,
             ..
         }]
     ));
@@ -332,6 +333,150 @@ fn signing_out_doesnt_wait_for_the_server() {
     };
     all.handle(silence, NOW);
     assert_eq!(told(&mut all), [Told::Untold]);
+}
+
+/// Mira deletes her account. Its number, its socket, the operation and what leaves.
+fn deleting() -> (Accounts, u64, u64, Id, Vec<Do>) {
+    let (mut all, number, socket) = online();
+    let (op, out) = all.change(number, &DeleteAccount {}, NOW).unwrap();
+    (all, number, socket, op, out)
+}
+
+fn marked(out: &[Do]) -> Option<bool> {
+    saved(out).map(|kept| kept.iter().any(|one| one.deleting))
+}
+
+fn why(all: &mut Accounts) -> Vec<Gone> {
+    let left = |one: Told| match one {
+        Told::Left { why, .. } => Some(why),
+        _ => None,
+    };
+    all.told().into_iter().filter_map(left).collect()
+}
+
+fn failed(op: &Id, code: Code) -> Server {
+    let error = Failure {
+        code,
+        message: "Not like this.".into(),
+        retry_after_ms: None,
+    };
+    let op = op.clone();
+    Server::Failed { op, error }
+}
+
+fn welcome() -> Server {
+    Server::Welcome {
+        epoch: NOW.unix,
+        user: id("mira"),
+        session: id("s1"),
+    }
+}
+
+/// The connection breaks, and the next one opens. Its socket.
+fn reconnect(all: &mut Accounts, socket: u64) -> u64 {
+    let closed = Event::Closed {
+        socket,
+        refused: None,
+    };
+    let out = all.handle(closed, NOW);
+    let wake = out.iter().find_map(|one| match one {
+        Do::Wake {
+            timer: timer @ Timer::Live(_),
+            after,
+        } => Some((*timer, *after)),
+        _ => None,
+    });
+    let (timer, after) = wake.unwrap();
+    let later = Now {
+        ticks: NOW.ticks + after,
+        ..NOW
+    };
+    sockets(&all.handle(Event::Woke(timer), later))[0]
+}
+
+#[test]
+fn a_deleted_account_leaves_at_once() {
+    let (mut all, _, socket, op, out) = deleting();
+    // Written down before anything leaves.
+    assert!(matches!(out[0], Do::Keep { .. }));
+    assert_eq!(marked(&out), Some(true));
+    assert_eq!(frames(&out)[0]["name"], DeleteAccount::NAME);
+    let output = Value::Null;
+    let out = hear(&mut all, socket, Server::Done { op, output });
+    assert!(all.all().is_empty());
+    assert!(saved(&out).is_some_and(<[_]>::is_empty));
+    assert!(out.iter().any(|one| matches!(one, Do::Close { .. })));
+    assert_eq!(why(&mut all), [Gone::Deleted]);
+}
+
+#[test]
+fn a_session_that_ends_while_its_account_is_deleted_leaves_nothing() {
+    // The server ends all sessions before it answers.
+    let (mut all, _, socket, ..) = deleting();
+    hear(&mut all, socket, Server::SignInRequired);
+    assert_eq!(why(&mut all), [Gone::PerhapsDeleted]);
+
+    // The connection breaks first, and the next one is refused.
+    let (mut all, _, socket, ..) = deleting();
+    let socket = reconnect(&mut all, socket);
+    assert!(why(&mut all).is_empty());
+    all.handle(Event::Unauthorized { socket }, NOW);
+    assert_eq!(why(&mut all), [Gone::PerhapsDeleted]);
+    assert!(Gone::PerhapsDeleted.clears() && !Gone::ByServer.clears());
+}
+
+#[test]
+fn a_refused_deletion_is_forgotten_at_once() {
+    // The question for the password is one too. Nothing happens until it is answered.
+    for code in [Code::ConfirmRequired, Code::Conflict, Code::Denied] {
+        let (mut all, _, socket, op, _) = deleting();
+        let out = hear(&mut all, socket, failed(&op, code));
+        assert_eq!(marked(&out), Some(false), "{code:?}");
+        assert!(why(&mut all).is_empty());
+        hear(&mut all, socket, Server::SignInRequired);
+        assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
+    }
+}
+
+#[test]
+fn a_deletion_outlives_the_app() {
+    let (mut all, _, socket, op, out) = deleting();
+    let kept = saved(&out).unwrap().to_vec();
+    // The connection comes back, and the operation is still on its way.
+    let socket = reconnect(&mut all, socket);
+    let out = hear(&mut all, socket, welcome());
+    let again = frames(&out);
+    assert!(again.iter().any(|one| one["op"] == op.as_str()));
+    assert!(marked(&out).is_none() && all.all()[0].kept.deleting);
+
+    // The app ends there. The next run is refused.
+    let (mut all, out) = started(kept.clone());
+    let socket = sockets(&out)[0];
+    all.handle(Event::Unauthorized { socket }, NOW);
+    assert_eq!(why(&mut all), [Gone::PerhapsDeleted]);
+
+    // Or the account is still there, and is one like any other.
+    let (mut all, out) = started(kept);
+    let socket = sockets(&out)[0];
+    let out = hear(&mut all, socket, welcome());
+    assert_eq!(marked(&out), Some(false));
+    hear(&mut all, socket, Server::SignInRequired);
+    assert_eq!(why(&mut all), [Gone::ByServer]);
+}
+
+#[test]
+fn a_sign_in_from_before_this_mark_can_still_be_read() {
+    let mira = kept("https://chat.example.org", "mira");
+    let text = serde_json::to_string(&mira).unwrap();
+    assert!(!text.contains("deleting"));
+    assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), mira);
+    let marked = Kept {
+        deleting: true,
+        ..mira.clone()
+    };
+    let text = serde_json::to_string(&marked).unwrap();
+    assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), marked);
+    assert!(marked.is_same(&mira) && marked != mira);
 }
 
 #[test]
