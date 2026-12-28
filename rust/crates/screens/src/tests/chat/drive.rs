@@ -5,8 +5,9 @@ use aulora_api::documents::{Content, Grid, Text, TextKind};
 
 use super::*;
 use crate::{
-    drive::{Act, Pane as Of, Place},
+    drive::{Act, Pane as Of, Place, Text as Field},
     files::{Chore, Part},
+    paper::Paper,
     pictures::What,
 };
 
@@ -14,6 +15,7 @@ const MINE: &str = "files:user:mira";
 const OPEN: &str = "/v2/query/files.open";
 const VIEW: &str = "/v2/files/view";
 const PAGES: &str = "/v2/files/pages";
+const TELLS: &str = "/v2/files/tells";
 const FIND: &str = "/v2/query/files.search";
 
 fn file(name: &str, format: &str, owner: &str) -> Value {
@@ -44,6 +46,12 @@ impl Phone {
         let id = id(file["id"].as_str().unwrap());
         self.drive(Act::Open(Of::File(id)));
         assert!(self.answer(OPEN, opened(file)));
+    }
+
+    /// At the details of this file, which the server has just told about.
+    fn about(&mut self, file: &Value) {
+        self.open_file(file);
+        self.press("Details");
     }
 
     /// The next part of the open file, which has so many.
@@ -386,4 +394,144 @@ fn a_file_that_was_read_opens_without_a_connection() {
         (last.as_str(), status(&mut phone.client).as_str()),
         ("one", old)
     );
+}
+
+#[test]
+fn a_file_gets_another_name_that_survives_a_restart() {
+    let mut phone = Phone::new();
+    let plan = file("plan.txt", "text", "mira");
+    phone.about(&plan);
+    phone.press("Rename");
+    let paper = Paper::Drive(Field::Name(id("plan")));
+    let field = phone.sheet(&paper).fields.remove(0);
+    assert_eq!(field.fill.unwrap().text, "plan.txt");
+    phone.put(&paper, 0, "plan.txt");
+    assert!(phone.sheet(&paper).buttons.is_empty());
+    phone.put(&paper, 0, " ");
+    let sheet = phone.sheet(&paper);
+    assert_eq!(sheet.fields[0].state, Some(("Enter a name.".into(), true)));
+    assert!(sheet.buttons.is_empty());
+    phone.put(&paper, 0, "route.txt");
+    phone.pass(1_000);
+
+    // The system ends the app, and it opens at the same place.
+    let place = phone.client.place().unwrap();
+    let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
+    client.resume(place);
+    client.shown(true, NOW);
+    let saved = Saved {
+        accounts: vec![kept("mira")],
+        visit: None,
+    };
+    let out = client.handle(Event::Recalled(Ok(saved)), NOW);
+    let stores = phone.stores.into_iter();
+    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+    let mut phone = Phone::before(client, &out, stores.collect());
+    phone.settle(out);
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(true, &[], false)));
+    phone.hear(snapshot("workspace", workspace(&[], &[])));
+    phone.answer(OPEN, opened(&plan));
+    assert_eq!(phone.title(), "Rename");
+    let field = phone.sheet(&paper).fields.remove(0);
+    assert_eq!(field.fill.unwrap().text, "route.txt");
+
+    phone.button(&paper, "Save");
+    let args = phone.args("files.rename");
+    assert_eq!(args, json!({"file": "plan", "name": "route.txt"}));
+    // Not a second time while it is on its way.
+    assert!(phone.sheet(&paper).buttons.is_empty());
+    phone.finish("files.rename", Value::Null);
+    assert_eq!(phone.title(), "plan.txt");
+}
+
+#[test]
+fn a_deleted_file_closes_and_can_be_brought_back() {
+    let mut phone = Phone::new();
+    let mut plan = file("plan.txt", "text", "mira");
+    phone.about(&plan);
+    phone.press("Delete");
+    assert_eq!(phone.title(), "Delete plan.txt?");
+    phone.press("Delete");
+    assert_eq!(phone.args("files.delete"), json!({"file": "plan"}));
+    phone.finish("files.delete", Value::Null);
+    assert_eq!(phone.title(), "Ridgeline");
+    assert!(status(&mut phone.client).contains("30 days"));
+
+    plan["deletedAt"] = 200.into();
+    phone.drive(Act::Open(Of::List(Place::Deleted)));
+    phone.answer("/v2/query/files.list", page(&[plan]));
+    phone.press("plan.txt");
+    phone.press("Bring back");
+    assert_eq!(phone.args("files.undelete"), json!({"file": "plan"}));
+}
+
+#[test]
+fn whoever_may_only_read_a_file_changes_nothing() {
+    let mut phone = Phone::new();
+    let mut plan = file("plan.txt", "text", "theo");
+    plan["canEdit"] = false.into();
+    plan["canManage"] = false.into();
+    phone.about(&plan);
+    let titles = titles(&mut phone.client);
+    for title in ["Rename", "Share", "Move", "Delete"] {
+        assert!(!titles.contains(&title.to_owned()), "{title}");
+    }
+    assert!(titles.contains(&"Versions".to_owned()));
+}
+
+#[test]
+fn nobody_sees_where_a_picture_was_taken_without_a_question() {
+    let mut phone = Phone::new();
+    phone.about(&file("lake.png", "png", "mira"));
+    let says = json!({"revision": 4, "current": {"place": true}, "older": {}});
+    let ask = |phone: &mut Phone| {
+        phone.press("Move");
+        phone.press("general");
+        assert!(phone.left("files.move").is_empty());
+        assert!(phone.answer(TELLS, says.clone()));
+        assert_eq!(phone.title(), "Before others can see it");
+        view(&mut phone.client).shape.buttons
+    };
+    let buttons = ask(&mut phone);
+    // The two answers, and a way out.
+    assert_eq!(buttons.len(), 3);
+    assert!(buttons.iter().all(|button| !button.main));
+
+    // Going back means no.
+    phone.act(&Action::Back);
+    assert_eq!(phone.title(), "lake.png");
+    phone.pass(100);
+    assert!(phone.left("files.move").is_empty());
+    assert_eq!(status(&mut phone.client), "");
+
+    let buttons = ask(&mut phone);
+    phone.act(&buttons[1].action);
+    let args = json!({"file": "lake", "place": {"kind": "channel", "id": "general"}});
+    assert_eq!(phone.args("files.move"), args);
+    assert_eq!(phone.title(), "lake.png");
+}
+
+#[test]
+fn an_older_version_becomes_the_current_one() {
+    let mut phone = Phone::new();
+    phone.about(&file("plan.txt", "text", "mira"));
+    phone.press("Versions");
+    let version = |revision: i64, author: &str| {
+        json!({"revision": revision, "parents": [], "author": author, "at": revision,
+            "size": 3, "kept": true, "lost": false})
+    };
+    let all = json!([version(2, "theo"), version(4, "mira")]);
+    phone.answer("/v2/query/files.history", all);
+    assert_eq!(titles(&mut phone.client), ["Current version", "Version"]);
+    phone.press("Version");
+    let is_old = |(_, to, body): &&(u64, &str, Value)| *to == VIEW && body["revision"] == 2;
+    let ticket = sent(&phone.out).iter().find(is_old).unwrap().0;
+    let part = json!({"revision": 2, "parts": 1, "content": text("before")});
+    phone.call(|client, now| client.handle(reply(ticket, 200, part), now));
+    assert_eq!(phone.spoken().pop().unwrap(), "before");
+    phone.press("Make it the current version");
+    phone.press("Make it current");
+    let body = phone.body("/v2/files/restore");
+    assert_eq!((&body["base"], &body["revision"]), (&json!(4), &json!(2)));
 }
