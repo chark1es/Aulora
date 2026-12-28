@@ -10,6 +10,7 @@ pub mod files;
 pub mod host;
 pub mod import;
 pub mod install;
+pub mod key;
 pub mod release;
 pub mod service;
 pub mod settings;

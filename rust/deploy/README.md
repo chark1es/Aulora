@@ -139,7 +139,7 @@ auloractl go-live
 `auloractl check` looks at this machine, the settings and the public address, and runs `aulora doctor`
 in the server: database, roles, keys, jobs, storage, mail, push relay, LiveKit, relay and backups. Each
 line says what to do. `docker compose exec server /aulora help` lists the rest, such as `jobs`,
-`setup-token`, `recover-factor` and `rotate-key`.
+`setup-token`, `recover-factor`, `rotate-key` and `keys`.
 
 ## Coolify
 
@@ -148,10 +148,38 @@ With `AULORA_COOLIFY_URL`, `AULORA_COOLIFY_API_TOKEN` and `AULORA_COOLIFY_APPLIC
 update from the app: it makes a backup, then sets the commit and image digests of the signed release and
 deploys. Coolify itself doesn't stop the server before the backup or go back by itself.
 
+## Changing the root key
+
+1. Put the old key into `AULORA_RETIRED_KEYS`, for example `{"1":{"AULORA_ENCRYPTION_KEY":"<old key>"}}`.
+   Then set the new one in `AULORA_ENCRYPTION_KEY`, and `AULORA_ENCRYPTION_KEY_VERSION` to a number that
+   was never used. `auloractl vault setup` does all of this for Vault.
+2. `docker compose up -d`, on every machine that runs a server. Nothing changes yet.
+3. `docker compose exec server /aulora rotate-key`. New data has the new key within a minute.
+
+From then on the server seals everything again in the background, while people work: every sealed column
+and every uploaded file. Owners see the progress in the overview, and `auloractl key status` prints it. A
+restart or another server goes on where it stopped. Two things take time:
+
+- **A month** for the receipts of commands, which name the key that made them.
+- **Uploaded files** are stored again, and the old objects stay for seven days like deleted ones. The server
+  goes on in portions, so that these take at most half of the storage limit. Without a limit it is 5 GiB, or
+  half of what is stored if that is more. Expect weeks for a large bucket.
+
+**The old key can go** once the server has looked through the whole database and found nothing of it.
+`auloractl key remove 1` then says which backups still need the key, saves it to `old-key-1.json`, and takes
+it out of `.env`. With Coolify, run `aulora remove-key 1` in the server and take it out of the variables by
+hand.
+
+> **Every backup from before still needs the old key.** Without it nobody can open them, and nobody can help.
+> Keep `old-key-1.json` on another machine for as long as you keep one of those backups. To restore one, put
+> the file's content into `AULORA_RETIRED_KEYS` first.
+
+If some values can't be opened, the overview says how many, and the old key stays in use.
+
 ## The bundled Vault
 
 `auloractl vault setup` makes a root key that only Vault can open, under a new key version. The old key
-stays for old data. Move `vault-unseal.json` to another machine, because whoever has it and `.env` has
+stays [until nothing needs it](#changing-the-root-key). Move `vault-unseal.json` to another machine, because whoever has it and `.env` has
 the key. After a restart, Vault stays closed until `auloractl vault unseal`. The server waits for it: it
 answers everything with 503, says why at `/health/ready` and in `doctor`, and serves within seconds once
 Vault is open. The same goes for any key manager that can't be reached. If it refuses the token or
