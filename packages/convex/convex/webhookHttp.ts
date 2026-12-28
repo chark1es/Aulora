@@ -5,7 +5,7 @@
 import { parseWebhookPath, parseWebhookPayload, WEBHOOK_LIMITS } from "@aulora/core";
 import type { HttpRouter } from "convex/server";
 import { internal } from "./_generated/api";
-import { httpAction } from "./_generated/server";
+import { httpAction } from "./lib/functions";
 import { hashWebhookToken } from "./lib/webhookAuth";
 
 function json(body: unknown, status: number, headers: Record<string, string> = {}): Response {

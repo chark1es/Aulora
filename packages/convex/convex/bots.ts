@@ -9,7 +9,6 @@
  */
 import { isValidBotGrant, Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { botTokenLast4, generateBotToken, hashBotToken } from "./lib/botAuth";
 import {
@@ -30,6 +29,7 @@ import {
   updateBotAs,
 } from "./lib/botOperations";
 import type { BotDetail, BotLogLine, BotRunnerStatus, BotSummary } from "./lib/botTypes";
+import { mutation, query } from "./lib/functions";
 import { requireCanGrant, requireWorkspaceContext } from "./lib/permissions";
 
 const language = v.union(v.literal("typescript"), v.literal("python"));

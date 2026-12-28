@@ -1,5 +1,5 @@
 import { internal } from "./_generated/api";
-import { internalAction } from "./_generated/server";
+import { internalAction } from "./lib/functions";
 import { LICENSE_SERVER_URL } from "./lib/licenseAuthority";
 import { openString } from "./lib/sse";
 

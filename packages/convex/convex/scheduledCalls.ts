@@ -27,13 +27,6 @@ import {
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import {
-  internalMutation,
-  type MutationCtx,
-  mutation,
-  type QueryCtx,
-  query,
-} from "./_generated/server";
 import { accountNames } from "./lib/accountNames";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
@@ -48,6 +41,14 @@ import {
 } from "./lib/calls";
 import { requireChannelAccessForUser } from "./lib/channels";
 import { randomToken } from "./lib/crypto";
+import { assertCallsOpen } from "./lib/freeze";
+import {
+  internalMutation,
+  type MutationCtx,
+  mutation,
+  type QueryCtx,
+  query,
+} from "./lib/functions";
 import { loadPermissionContext, requireWorkspaceContext } from "./lib/permissions";
 import { enforceRateLimit, userRateLimitKey } from "./lib/rateLimit";
 import {
@@ -780,6 +781,7 @@ async function insertScheduledCall(
   clientId: string,
   maxParticipants: number,
 ): Promise<{ callId: Id<"calls"> }> {
+  await assertCallsOpen(ctx);
   const now = Date.now();
   const callId = await ctx.db.insert("calls", {
     ...(scheduled.channelId !== undefined ? { channelId: scheduled.channelId } : {}),

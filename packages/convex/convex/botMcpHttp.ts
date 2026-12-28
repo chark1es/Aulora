@@ -9,7 +9,6 @@ import type { GenericActionCtx, HttpRouter } from "convex/server";
 import { ConvexError } from "convex/values";
 import { internal } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
-import { httpAction } from "./_generated/server";
 import { hashBotMcpToken, looksLikeBotMcpToken } from "./lib/botMcpAuth";
 import {
   handleMcpMessage,
@@ -20,6 +19,7 @@ import {
 } from "./lib/botMcpProtocol";
 import { findTool } from "./lib/botMcpTools";
 import { authSiteOrigin } from "./lib/env";
+import { httpAction } from "./lib/functions";
 
 type ActionCtx = GenericActionCtx<DataModel>;
 

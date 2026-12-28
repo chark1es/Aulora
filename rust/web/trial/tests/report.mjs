@@ -1,6 +1,7 @@
 // Merges every job's results into one table.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 
 const [results, dist] = process.argv.slice(2);
@@ -20,7 +21,7 @@ for (const name of readdirSync(results).filter((f) => f.endsWith(".json")).sort(
         const mark = { passed: "pass", skipped: "–" }[last?.status] ?? "FAIL";
         row.set(column, mark);
         if (mark === "FAIL") {
-          const why = (last?.error?.message ?? "no result").replace(/\u001b\[[0-9;]*m/g, "");
+          const why = stripVTControlCharacters(last?.error?.message ?? "no result");
           console.log(`${column} | ${spec.title} | ${why.split("\n").slice(0, 6).join(" ").slice(0, 700)}`);
         }
         for (const note of run.annotations.concat(last?.annotations ?? [])) {

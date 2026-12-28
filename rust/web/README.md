@@ -48,13 +48,21 @@ outside. In Firefox on macOS it also drew Arabic as empty boxes.
 | The strict policy reported an error in WebKit | Playwright adds a `<style>` element for each screenshot. The policy is unchanged |
 | Scrolling fell short in WebKit and in Chromium at phone size, on Linux only | See [scrolling](#scrolling) |
 
-A screenshot showed a fifth: the newest message could open below the edge of the screen.
+Two more came up on the way. A screenshot showed that the newest message could open below the edge of
+the screen. WebKit reported a `ResizeObserver` loop, because the timeline drew rows from inside a
+size report. It now measures new rows before they are painted.
 
 ### Scrolling
 
 The check now first scrolls a plain page the same way, so that its distance separates the machine
-from the list. The list must cover at least 80% of it. It also no longer corrects the scroll
-position during a scroll, which can stop one in Safari.
+from the list. In [run 52206836906](https://github.com/chark1es/Aulora/actions/runs/52206836906) both
+moved 36,000 px at desktop size in every browser on both systems, with WebKit on Linux
+among them. So the list was the cause: it corrected the scroll position while someone scrolled. It
+now waits for a pause.
+
+Frames during that scroll, as median and 95th percentile on Linux: 16.7 and 33.4 ms in Chromium,
+17.1 and 17.1 ms in Firefox, 16.0 and 17.0 ms in WebKit. These machines draw without graphics
+hardware, so they compare changes and don't predict a real computer.
 
 ### What needs real devices
 

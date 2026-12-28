@@ -94,6 +94,37 @@ fn SignIn(trial: StoredValue<Trial>, screen: RwSignal<Screen>) -> impl IntoView 
     }
 }
 
+fn directory(trial: StoredValue<Trial>, channel: RwSignal<usize>) -> impl IntoView {
+    view! {
+        // Firefox makes every scroller a tab stop. The links already are.
+        <nav class="directory" aria-label="Channels" tabindex="-1">
+            <h2 id="channels">"Channels"</h2>
+            <ul role="list" aria-labelledby="channels">
+                {channels()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        view! {
+                            <li>
+                                <a
+                                    href="#chat"
+                                    aria-current=move || (channel.get() == i).then_some("page")
+                                    on:click=move |event| {
+                                        event.prevent_default();
+                                        trial.update_value(|t| t.open(i));
+                                        channel.set(i);
+                                    }
+                                >
+                                    {name}
+                                </a>
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+            </ul>
+        </nav>
+    }
+}
+
 #[component]
 fn Chat(trial: StoredValue<Trial>) -> impl IntoView {
     let rows = Rows::new(MESSAGES, 70.);
@@ -136,32 +167,7 @@ fn Chat(trial: StoredValue<Trial>) -> impl IntoView {
     };
     view! {
         <div class="app">
-            // Firefox makes every scroller a tab stop. The links already are.
-            <nav class="directory" aria-label="Channels" tabindex="-1">
-                <h2 id="channels">"Channels"</h2>
-                <ul role="list" aria-labelledby="channels">
-                    {channels()
-                        .enumerate()
-                        .map(|(i, name)| {
-                            view! {
-                                <li>
-                                    <a
-                                        href="#chat"
-                                        aria-current=move || (channel.get() == i).then_some("page")
-                                        on:click=move |event| {
-                                            event.prevent_default();
-                                            trial.update_value(|t| t.open(i));
-                                            channel.set(i);
-                                        }
-                                    >
-                                        {name}
-                                    </a>
-                                </li>
-                            }
-                        })
-                        .collect_view()}
-                </ul>
-            </nav>
+            {directory(trial, channel)}
             <main class="conversation">
                 <header>
                     <h1>{title}</h1>

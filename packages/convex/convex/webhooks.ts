@@ -10,10 +10,10 @@
 import { Permission, WEBHOOK_LIMITS, WEBHOOK_USER_ID_PREFIX } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type MutationCtx, mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
 import { requireChannelAccess, requireChannelAccessFromContext } from "./lib/channels";
+import { type MutationCtx, mutation, query } from "./lib/functions";
 import { requireMember, requireWorkspaceContext } from "./lib/permissions";
 import { generateWebhookToken, hashWebhookToken, webhookTokenLast4 } from "./lib/webhookAuth";
 
