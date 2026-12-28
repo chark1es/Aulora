@@ -5,7 +5,7 @@
 use aulora_preferences::{SavedPlace, SavedWindow, WindowFile};
 use gpui::{
     AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, Size,
-    WeakEntity, Window, WindowId, point, px, size,
+    WeakEntity, Window, point, px, size,
 };
 use std::{
     cell::{Cell, RefCell},

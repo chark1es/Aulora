@@ -23,10 +23,12 @@ fn the_frame_shows_whatever_the_profile_says() {
     let (mut v, s) = shell();
     v.update(|_, cx| {
         s.update(cx, |s, cx| {
-            let mut profile = Profile::default();
-            profile.account = Account {
-                name: "Ada Birch".into(),
-                presence: Presence::Away,
+            let mut profile = Profile {
+                account: Account {
+                    name: "Ada Birch".into(),
+                    presence: Presence::Away,
+                },
+                ..Default::default()
             };
             profile.servers[0].name = "Harbor Works".into();
             profile.servers[3].for_you = 120;

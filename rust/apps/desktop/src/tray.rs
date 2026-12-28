@@ -63,7 +63,7 @@ fn icon(size: u32) -> Vec<u8> {
     let inside = |x: f32, y: f32| {
         let half = 0.46 * y;
         let from_middle = (x - 0.5).abs();
-        let leg = from_middle <= half && from_middle >= half - 0.2;
+        let leg = (half - 0.2..=half).contains(&from_middle);
         let bar = (0.62..0.76).contains(&y) && from_middle <= half;
         leg || bar
     };

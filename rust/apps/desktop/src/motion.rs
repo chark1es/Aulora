@@ -31,6 +31,7 @@ fn reduced() -> bool {
     };
     // A Win32 `BOOL`.
     let mut animate = 1_i32;
+    // SAFETY: this query writes one `BOOL`, and `animate` outlives the call.
     let read = unsafe {
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
