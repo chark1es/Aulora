@@ -61,7 +61,7 @@ impl View for Preferences {
         let brought = self.groups.iter().map(|group| (group.section, group.title));
         let all: Vec<(&str, &str)> = OWN.into_iter().chain(brought).collect();
         let title = all.iter().find(|(own, _)| *own == section);
-        let title = title.map_or("Not here", |(_, title)| title);
+        let title = title.map_or("Not here", |(_, title)| *title);
         let links = all.iter().map(|(own, title)| {
             let current = (*own == section).then_some("page");
             view! {
