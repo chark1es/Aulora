@@ -1,13 +1,18 @@
 //! The files that messages and cards carry: showing them, and adding new ones.
-//! This file is all that the first screen has of it. What draws attachments and
-//! what uploads them are two parts, which come when somebody needs them.
+//! This file is all that the first screen has of it. What draws attachments, what
+//! uploads them and what shows a PDF are parts, which come when somebody needs them.
 #![cfg(target_family = "wasm")]
 mod care;
 mod clean;
+mod folder;
+mod pages;
 mod picture;
 mod shown;
+mod sums;
 mod tray;
 
+pub use folder::{PickFolder, draw as draw_folder, drop_files};
+pub use pages::{draw as draw_pages, pages};
 pub use shown::draw as draw_shown;
 pub use tray::draw as draw_tray;
 
@@ -16,11 +21,16 @@ use aulora_api::{
     attachments::{Attachment, Place},
 };
 use aulora_web_shell::{Part, Shell, piece};
-use aulora_web_ui::{fresh_id, once_drawn};
-use leptos::prelude::*;
+use aulora_web_ui::{follow, fresh_id};
+use futures_channel::oneshot;
+use leptos::{
+    prelude::*,
+    task::{spawn_local, tick},
+};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicU32, Ordering},
 };
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -34,6 +44,10 @@ pub struct Parts {
     pub shown: Part,
     /// Uploads new ones: [`draw_tray`].
     pub tray: Part,
+    /// Brings a whole folder to the server: [`draw_folder`].
+    pub folder: Part,
+    /// Shows the pages of a PDF: [`draw_pages`].
+    pub pages: Part,
 }
 
 /// What the server said about an attachment, and when.
@@ -73,12 +87,11 @@ pub fn begin(shell: Shell, parts: Parts) {
     };
     KNOWN.set(Some(known));
     let user = shell.account();
-    let user = Memo::new(move |_| user.get());
-    Effect::new(move |_| {
-        user.track();
+    let forget = move || {
         known.found.set(BTreeMap::new());
         known.wanted.set_value(BTreeSet::new());
-    });
+    };
+    follow(move || user.get(), forget);
     // A file that misses its place would open instead of this page.
     for name in ["dragover", "drop"] {
         let _ = window_event_listener_untyped(name, |event| {
@@ -136,16 +149,26 @@ struct Fresh {
     care: Care,
 }
 
+enum Picking {
+    File(Fresh),
+    Folder(folder::Whole),
+    /// A folder that was dropped, which nobody can read this way.
+    Dropped,
+}
+
 /// A file that the server has now, for whoever adds it to something.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Arrived {
     pub id: Id,
     /// As it was called where it was picked.
     pub name: String,
-    /// What [`Tray::about`] said when it was picked.
+    /// What [`Tray::about`] said when the button was pressed, or when it was dropped or pasted.
     pub about: String,
     /// What [`Tray::care`] said then.
     pub care: Care,
+    /// For one of a whole folder: the folder waits to hear whether it was added, or why not.
+    /// Whoever adds it says nothing by itself then.
+    pub made: Option<oneshot::Sender<Result<(), String>>>,
 }
 
 /// What someone adds to one message or card. It lives as long as its view.
@@ -159,20 +182,27 @@ pub struct Tray {
     /// Whatever its view has to remember about a file from when it was picked,
     /// such as the list that was open. It can be another one when it arrives.
     pub about: StoredValue<String>,
+    /// What it said when the button for picking was pressed. The dialog of the browser can
+    /// stay open for long, and what the person saw then is what counts.
+    pressed: StoredValue<Option<String>>,
     /// Counts for the files that are picked from now on.
     pub care: StoredValue<Care>,
     /// Picked, and not taken by the part yet.
-    picked: StoredValue<Vec<Fresh>, LocalStorage>,
+    picked: StoredValue<Vec<Picking>, LocalStorage>,
     news: RwSignal<u32>,
     /// Those that are in the tray now, and whether they have arrived.
     held: RwSignal<Vec<Held>>,
     problem: RwSignal<Option<String>>,
-    /// Someone has sent the message, and it leaves by itself once every file has
-    /// arrived and every question is answered. Until then it stays where it is
-    /// written. Whoever changes it there has to send it again.
-    pub wish: RwSignal<bool>,
+    /// What Escape does in a question about a file.
+    pub leave: StoredValue<Option<Callback<()>>>,
     /// The ID of its list in the page.
     list: StoredValue<String>,
+    number: u32,
+    /// Everything here belongs to it, so a tray lives until its view or
+    /// [`Tray::end`] ends it.
+    owner: StoredValue<Owner>,
+    /// What uploads, from the first drawing on. The tray can be drawn elsewhere later.
+    desk: StoredValue<Option<tray::Desk>, LocalStorage>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -200,31 +230,46 @@ pub enum Load {
 }
 
 impl Tray {
+    /// It belongs to the view that is being built.
     pub fn new(place: Place, most: usize, each: Option<Callback<Arrived>>) -> Self {
+        let owner = Owner::current()
+            .expect("a view that is being built")
+            .child();
+        let own = owner.clone();
+        owner.with(|| Self::make(own, place, most, each))
+    }
+
+    fn make(owner: Owner, place: Place, most: usize, each: Option<Callback<Arrived>>) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let tray = Self {
             place: StoredValue::new(place),
             most,
             each,
             about: StoredValue::new(String::new()),
+            pressed: StoredValue::new(None),
             care: StoredValue::new(Care::default()),
             picked: StoredValue::new_local(vec![]),
             news: RwSignal::new(0),
             held: RwSignal::new(vec![]),
             problem: RwSignal::new(None),
-            wish: RwSignal::new(false),
+            leave: StoredValue::new(None),
             list: StoredValue::new(fresh_id("tray")),
+            number: NEXT.fetch_add(1, Ordering::Relaxed),
+            owner: StoredValue::new(owner),
+            desk: StoredValue::new_local(None),
         };
         // A browser keeps no file over a reload, also not one that the part which
         // uploads hasn't taken yet.
-        known().shell.protect(Signal::derive(move || {
-            tray.news.track();
-            !tray.is_empty() || tray.picked.with_value(|picked| !picked.is_empty())
-        }));
+        known()
+            .shell
+            .protect(Signal::derive(move || !tray.is_empty()));
         tray
     }
 
+    /// Also counts what was picked and isn't held yet.
     pub fn is_empty(&self) -> bool {
-        self.held.with(Vec::is_empty)
+        self.news.track();
+        self.held.with(Vec::is_empty) && self.picked.with_value(Vec::is_empty)
     }
 
     pub fn load(&self) -> Load {
@@ -251,13 +296,20 @@ impl Tray {
         self.problem.set(None);
     }
 
-    /// The message isn't to leave by itself any more. On screen, the line that
-    /// says that it waits goes away. A screen reader hears it.
-    pub fn take_back(&self) {
-        if self.wish.get_untracked() {
-            self.wish.set(false);
-            let shell = known().shell;
-            shell.say("The message isn't sent. It is still in the field.");
+    /// No other tray of this page has it.
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// Makes something that lives as long as this tray.
+    pub fn within<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.owner.get_value().with(work)
+    }
+
+    /// Gives up what is on its way. Nothing may use the tray after that.
+    pub fn end(&self) {
+        if let Some(owner) = self.owner.try_get_value() {
+            owner.cleanup();
         }
     }
 
@@ -267,32 +319,56 @@ impl Tray {
             .with(|held| held.iter().filter(|one| one.asks).count())
     }
 
-    /// Leads to the first question about a file.
+    /// Leads to the first question about a file. The tray can still be on its way to
+    /// another place in the page.
     pub fn focus_question(&self) {
         let place = self.list.with_value(|list| format!("#{list} .question"));
-        once_drawn(move || {
-            let found = document().query_selector(&place).ok().flatten();
-            if let Some(found) = found.and_then(|one| one.dyn_into::<HtmlElement>().ok()) {
-                let _ = found.focus();
+        spawn_local(async move {
+            for _ in 0..10 {
+                tick().await;
+                let found = document().query_selector(&place).ok().flatten();
+                if let Some(found) = found.and_then(|one| one.dyn_into::<HtmlElement>().ok()) {
+                    let _ = found.focus();
+                    return;
+                }
             }
         });
     }
 
+    /// For the field that opens the dialog of the browser.
+    fn chosen(&self, files: Option<FileList>) {
+        let pressed = self.pressed.try_update_value(Option::take).flatten();
+        self.add_for(files, pressed);
+    }
+
     fn add(&self, files: Option<FileList>) -> bool {
+        self.add_for(files, None)
+    }
+
+    fn add_for(&self, files: Option<FileList>, about: Option<String>) -> bool {
         let Some(files) = files.filter(|files| files.length() > 0) else {
             return false;
         };
-        let (about, care) = (self.about.get_value(), self.care.get_value());
+        let about = about.unwrap_or_else(|| self.about.get_value());
+        // Not from when the button was pressed: somebody can have shared the file since.
+        let care = self.care.get_value();
         self.picked.update_value(|picked| {
             let files = (0..files.length()).filter_map(|at| files.get(at));
-            picked.extend(files.map(|file| Fresh {
-                file,
-                about: about.clone(),
-                care,
+            picked.extend(files.map(|file| {
+                Picking::File(Fresh {
+                    file,
+                    about: about.clone(),
+                    care,
+                })
             }));
         });
         self.news.update(|n| *n = n.wrapping_add(1));
         true
+    }
+
+    fn put(&self, one: Picking) {
+        self.picked.try_update_value(|picked| picked.push(one));
+        self.news.try_update(|n| *n = n.wrapping_add(1));
     }
 
     fn data(&self, data: Option<DataTransfer>) -> bool {
@@ -344,9 +420,10 @@ pub fn Pick(
                 type="file"
                 multiple=many
                 accept=(!accept.is_empty()).then_some(accept)
+                on:click=move |_| tray.pressed.set_value(Some(tray.about.get_value()))
                 on:change=move |event| {
                     let field: HtmlInputElement = event_target(&event);
-                    tray.add(field.files());
+                    tray.chosen(field.files());
                     // The same file can be picked again.
                     field.set_value("");
                 }

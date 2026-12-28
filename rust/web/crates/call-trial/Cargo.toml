@@ -7,7 +7,12 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# What covers a room behind a person.
+cover = []
+
 [target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
 aulora-web-call.workspace = true
 js-sys.workspace = true
 wasm-bindgen.workspace = true

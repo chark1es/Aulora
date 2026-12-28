@@ -1,0 +1,235 @@
+// Planned meetings and guest links with the real server. It has no LiveKit here, so
+// everything goes as far as the call itself.
+import { watch } from "../support.mjs";
+import { expect, heading, test, view } from "./people.mjs";
+
+const HOUR = 60 * 60 * 1000;
+const NO_CALLS = "Calls aren't set up on this server.";
+const button = (within, name) => within.getByRole("button", { name, exact: true });
+const door = (page) => page.getByRole("list", { name: "At the door" });
+
+test.beforeEach(async ({ owner }) => {
+  for (const addon of ["scheduledCalls", "guestCalls"]) {
+    await owner.run("access.set_addon", { addon, enabled: true });
+  }
+});
+
+let count = 0;
+/** A meeting in a voice channel that everybody sees, and only some are invited to. */
+async function planned(owner, title, more = {}) {
+  const kind = { kind: "voice", name: `ridge-${++count}-${Date.now()}`, private: false, members: [] };
+  const channel = await owner.run("access.create_channel", kind);
+  const startsAt = Date.now() + 3 * HOUR;
+  return owner.run("meetings.create", {
+    title,
+    startsAt,
+    durationMinutes: 45,
+    channel,
+    inviteOnly: true,
+    ...more,
+  });
+}
+
+test("a meeting is planned in the form, and an invited person waits at its door", async ({
+  owner,
+  member,
+}) => {
+  const ivy = await member("Ivy Quill");
+  const page = await owner.open("/meetings");
+  await expect(heading(page)).toHaveText("Meetings");
+  await button(view(page), "Plan a meeting").click();
+  const dialog = page.getByRole("dialog", { name: "Plan a meeting" });
+  await dialog.getByRole("textbox", { name: "Title" }).fill("Trail review");
+  const tomorrow = await page.evaluate(() => {
+    const day = new Date();
+    day.setDate(day.getDate() + 1);
+    const two = (number) => String(number).padStart(2, "0");
+    return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+  });
+  await dialog.getByLabel("Day", { exact: true }).fill(tomorrow);
+  await dialog.getByLabel("Start", { exact: true }).fill("14:30");
+  await dialog.getByRole("combobox", { name: "Length" }).selectOption("45 min");
+  // Nobody is invited to a room of its own yet, and the form says so.
+  await button(dialog, "Plan the meeting").click();
+  await expect(dialog.getByRole("alert")).toHaveText("Invite at least one person or role.");
+  await dialog.getByRole("textbox", { name: "Find by name" }).fill("Ivy Quill");
+  await dialog.getByRole("checkbox", { name: "Ivy Quill" }).check();
+  await button(dialog, "Plan the meeting").click();
+  await expect(heading(page)).toHaveText("Trail review");
+  await expect(view(page).getByText("Tomorrow, 14:30 (45 min)")).toBeVisible();
+  await expect(view(page).getByText("A room of its own")).toBeVisible();
+
+  const theirs = await ivy.open("/meetings");
+  await expect(view(theirs).getByRole("heading", { name: "Tomorrow" })).toBeVisible();
+  await expect(view(theirs).getByText("14:30 to 15:15")).toBeVisible();
+  await view(theirs).getByRole("link", { name: "Trail review" }).click();
+  await expect(heading(theirs)).toHaveText("Trail review");
+  await expect(button(view(theirs), "Cancel the meeting")).toHaveCount(0);
+  await button(view(theirs), "Wait for it to open: Trail review").click();
+  await expect(button(view(theirs), "Stop waiting: Trail review")).toBeVisible();
+
+  const waiting = view(page).getByRole("list", { name: "Waiting" });
+  await expect(waiting).toContainText("Ivy Quill waits for it to open.");
+  await button(waiting, "Let in Ivy Quill").click();
+  // Their page goes in by itself, and there it ends without LiveKit.
+  await expect(theirs.getByRole("status").filter({ hasText: NO_CALLS }).first()).toBeVisible();
+  await expect(waiting).toHaveCount(0);
+});
+
+test("somebody without an invitation knocks, and a host answers from anywhere", async ({
+  owner,
+  member,
+}) => {
+  const kai = await member("Kai Marsh");
+  const meeting = await planned(owner, "Map night");
+  const theirs = await kai.open(`/meetings/${meeting}`);
+  await expect(heading(theirs)).toHaveText("Map night");
+  await expect(view(theirs).getByText(/You aren’t invited/)).toBeVisible();
+  const page = await owner.open("/people");
+  await button(view(theirs), "Ask to join: Map night").click();
+  await expect(view(theirs).getByText(/You asked to join/)).toBeVisible();
+  await expect(door(page)).toContainText("Kai Marsh asks to join Map night.");
+  const rail = page.getByRole("navigation", { name: "Aulora" });
+  await expect(rail.getByRole("link", { name: /Meetings.*1 for you/ })).toBeVisible();
+  await button(door(page), "Turn away Kai Marsh").click();
+  await expect(door(page)).toHaveCount(0);
+  await expect(view(theirs).getByText(/A host turned you away/)).toBeVisible();
+  await expect(rail.getByRole("link", { name: /1 for you/ })).toHaveCount(0);
+});
+
+test("whoever plans a meeting can go on with a link for guests", async ({ owner }) => {
+  const page = await owner.open("/meetings");
+  await button(view(page), "Plan a meeting").click();
+  const dialog = page.getByRole("dialog", { name: "Plan a meeting" });
+  await dialog.getByRole("textbox", { name: "Title" }).fill("Open day");
+  const kind = { kind: "voice", name: `field-${Date.now()}`, private: false, members: [] };
+  const channel = await owner.run("access.create_channel", kind);
+  await dialog.getByRole("combobox", { name: "Where" }).selectOption(channel);
+  await dialog.getByRole("checkbox", { name: "Then make a link for guests" }).check();
+  await button(dialog, "Plan the meeting").click();
+  await expect(heading(page)).toHaveText("Open day");
+  await expect(page.getByRole("dialog", { name: "Guests" })).toBeVisible();
+});
+
+test("a meeting has one note, and the button says who can read it", async ({ owner, member }) => {
+  const rio = await member("Rio Hale");
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+  const meeting = await planned(owner, "Bridge plans", { people: [rio.user] });
+  const page = await owner.open(`/meetings/${meeting}`);
+  await expect(view(page).getByText("Everyone who may see notes can read it")).toBeVisible();
+  const theirs = await rio.open(`/meetings/${meeting}`);
+  await expect(button(view(theirs), "Make a note")).toBeVisible();
+  await button(view(page), "Make a note").click();
+  await expect(page).toHaveURL(/\/notes\/./);
+  const note = page.url();
+  // Rio finds the same one.
+  await button(view(theirs), "Open the note").click();
+  await expect(theirs).toHaveURL(note);
+  await page.goBack();
+  await expect(heading(page)).toHaveText("Bridge plans");
+  await expect(view(page).getByText("Everyone who may see notes can read it")).toHaveCount(0);
+  await button(view(page), "Open the note").click();
+  await expect(page).toHaveURL(note);
+});
+
+test("a host changes a meeting, closes its door and cancels it", async ({ owner, member }) => {
+  const nell = await member("Nell Ortiz");
+  const meeting = await planned(owner, "Gear chek", { people: [nell.user] });
+  const page = await owner.open(`/meetings/${meeting}`);
+  const theirs = await nell.open(`/meetings/${meeting}`);
+  await expect(heading(theirs)).toHaveText("Gear chek");
+  await button(view(page), "Change").click();
+  const dialog = page.getByRole("dialog", { name: "Change the meeting" });
+  await expect(dialog.getByText("Invited: Nell Ortiz")).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Title" }).fill("Gear check");
+  await button(dialog, "Save").click();
+  await expect(dialog).toHaveCount(0);
+  for (const one of [page, theirs]) await expect(heading(one)).toHaveText("Gear check");
+
+  const closed = view(page).getByRole("checkbox", { name: /^Closed door/ });
+  await closed.click();
+  await expect(closed).toBeChecked();
+  await expect(view(theirs).getByText(/The door is closed/)).toBeVisible();
+
+  await button(view(page), "Cancel the meeting").click();
+  const sure = page.getByRole("dialog", { name: "Cancel this meeting?" });
+  await button(sure, "Cancel the meeting").click();
+  for (const one of [page, theirs]) {
+    await expect(view(one).getByText("This meeting was cancelled")).toBeVisible();
+  }
+  await expect(button(view(page), "Change")).toHaveCount(0);
+});
+
+test("a guest link is shown once, leads to the meeting, and can be revoked", async ({
+  owner,
+  browser,
+  contextOptions,
+  crashes,
+}) => {
+  const meeting = await planned(owner, "Open house");
+  const page = await owner.open(`/meetings/${meeting}`);
+  await button(view(page), "Invite a guest").click();
+  const dialog = page.getByRole("dialog", { name: "Guests" });
+  const life = dialog.getByRole("combobox", { name: "The link works for" });
+  await life.selectOption("15 minutes");
+  await expect(dialog.getByText("It stops working before the meeting opens.")).toBeVisible();
+  await life.selectOption("Until the meeting is over");
+  await expect(dialog.getByText("It stops working before the meeting opens.")).toHaveCount(0);
+  await dialog.getByRole("spinbutton", { name: "How many guests it lets in" }).fill("2");
+  await dialog.getByRole("textbox", { name: /^Name of the link/ }).fill("For the roofers");
+  await button(dialog, "Make a link").click();
+  const address = await dialog.locator("code").textContent();
+  expect(address).toMatch(/^https:\/\/localhost:38443\/call\/guest#agu_[0-9a-f]{64}$/);
+  const links = dialog.getByRole("list", { name: "Links" });
+  await expect(links).toContainText("For the roofers");
+  await expect(links).toContainText("0 of 2 let in, works until");
+
+  // Someone who has no account here.
+  const context = await browser.newContext(contextOptions);
+  watch(context, crashes);
+  const ada = await context.newPage();
+  await ada.goto(address);
+  const title = ada.getByRole("heading", { level: 1 });
+  await expect(title).toHaveText("Open house");
+  await expect(ada.getByText(/^The call hasn't started yet. It starts/)).toBeVisible();
+
+  await button(dialog, "Close").click();
+  await button(view(page), "Invite a guest").click();
+  await expect(links).toContainText("For the roofers");
+  await expect(dialog.locator("code")).toHaveCount(0);
+  await button(links, "Revoke the link: For the roofers").click();
+  await expect(links).toContainText("Revoked, 0 of 2 let in");
+  await ada.goto("about:blank");
+  await ada.goto(address);
+  await expect(title).toHaveText("This guest link isn't available");
+  await context.close();
+});
+
+test("meetings leave the client when the workspace switches them off", async ({ owner }) => {
+  const page = await owner.open("/chat");
+  const link = page
+    .getByRole("navigation", { name: "Aulora" })
+    .getByRole("link", { name: /^Meetings/ });
+  await expect(link).toBeVisible();
+  await owner.run("access.set_addon", { addon: "scheduledCalls", enabled: false });
+  await expect(link).toHaveCount(0);
+  await owner.run("access.set_addon", { addon: "scheduledCalls", enabled: true });
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(heading(page)).toHaveText("Meetings");
+});
+
+// Without a transcriber there is none to read. Its rules have tests in client-calls.
+test("transcripts have their place, also without planned meetings", async ({ owner }) => {
+  await owner.run("access.set_addon", { addon: "transcription", enabled: true });
+  await owner.run("access.set_addon", { addon: "scheduledCalls", enabled: false });
+  const page = await owner.open("/meetings");
+  await expect(view(page).getByRole("heading", { name: "Transcripts" })).toBeVisible();
+  await expect(view(page).getByText(/^When somebody starts a transcript/)).toBeVisible();
+  await expect(button(view(page), "Plan a meeting")).toHaveCount(0);
+  await page.goto("/transcripts/unknown");
+  await expect(heading(page)).toHaveText("Transcript");
+  await expect(view(page).getByRole("status").first()).not.toHaveText("Loading…");
+  await owner.run("access.set_addon", { addon: "scheduledCalls", enabled: true });
+  await owner.run("access.set_addon", { addon: "transcription", enabled: false });
+});

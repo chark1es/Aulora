@@ -1,13 +1,16 @@
 //! What someone does with a whole file, wherever it is shown.
-use crate::{may, name};
+use crate::{
+    may, name,
+    passing::{Pass, Passing, Question},
+};
 use aulora_api::{
     Command, Id,
     access::Permission,
-    files::{Delete, File, FilePlace, Move, Person, Rename, Share, Undelete},
+    files::{Delete, File, FilePlace, Person, Rename, Undelete},
 };
 use aulora_client_files::rights::{Allowed, Rights};
 use aulora_web_identity::run;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Part, Shell, on_first_use};
 use aulora_web_ui::{Choice, Confirm, Dialog, For, Show, TextField, Toggle};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
@@ -20,14 +23,33 @@ pub fn others(file: &File) -> Vec<Person> {
     people
 }
 
-/// Name, place, people and deletion of one file. `done` hears of every change.
-#[component]
-pub fn FileDialog(
+/// What the dialog is about. The part finds it in the context.
+#[derive(Clone, Copy)]
+struct About {
+    file: Signal<Option<File>>,
+    open: RwSignal<bool>,
+    /// Hears of every change.
+    done: Callback<()>,
+}
+
+/// Name, place, people and deletion of one file, in a part that comes when somebody opens
+/// it. `done` hears of every change.
+pub fn file_dialog(
     shell: Shell,
-    #[prop(into)] file: Signal<Option<File>>,
+    part: Part,
+    file: Signal<Option<File>>,
     open: RwSignal<bool>,
     done: Callback<()>,
-) -> impl IntoView {
+) -> AnyView {
+    let needs = move || provide_context(About { file, open, done });
+    on_first_use(shell, part, vec![open], Box::new(needs))
+}
+
+/// Draws the dialog that is in the context.
+pub fn dialog(shell: Shell) -> AnyView {
+    let Some(About { file, open, done }) = use_context() else {
+        return ().into_any();
+    };
     Effect::new(move |_| {
         // Someone else can have taken it away.
         if open.get() && file.with(Option::is_none) {
@@ -88,27 +110,21 @@ pub fn FileDialog(
         all.extend(named);
         all
     });
+    let passing = Passing::new(shell, file, done);
     let go = Callback::new(move |to: String| {
-        let Some(file) = id() else { return };
         let place = Id::new(to).map_or(FilePlace::Private, FilePlace::Channel);
-        run(shell, Move { file, place }, move |()| {
-            done.try_run(());
-        });
+        passing.start(Pass::Move(place));
     });
 
     let people =
         Memo::new(move |_| file.with(|file| file.as_ref().map(others).unwrap_or_default()));
-    let share = move |people: Vec<Person>| {
-        if let Some(file) = id() {
-            run(shell, Share { file, people }, move |()| {
-                done.try_run(());
-            });
-        }
-    };
+    let share = move |people: Vec<Person>| passing.start(Pass::Share(people));
     let adding = RwSignal::new(false);
     let chosen = RwSignal::new(BTreeSet::<Id>::new());
     Effect::new(move |_| {
         if !open.get() {
+            // Whoever goes away hasn't said yes.
+            passing.drop_it();
             adding.set(false);
             chosen.set(BTreeSet::new());
         }
@@ -219,6 +235,11 @@ pub fn FileDialog(
                     </button>
                 </Show>
             </Show>
+            <Show when=move || passing.waits()>
+                <p class="hint" role="status">
+                    "Looking at what the picture says…"
+                </p>
+            </Show>
             <div class="actions">
                 <Show when=move || deletes.get()>
                     <button class="button" type="button" on:click=move |_| sure.set(true)>
@@ -232,6 +253,7 @@ pub fn FileDialog(
                 </Show>
             </div>
         </Dialog>
+        <Question passing />
         <Confirm
             open=sure
             title="Delete this file?"
@@ -240,6 +262,7 @@ pub fn FileDialog(
             on_yes=delete
         />
     }
+    .into_any()
 }
 
 /// Runs a command that ends what the dialog was open for.

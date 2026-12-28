@@ -15,6 +15,8 @@ use crate::{
     account::{Cx, One, lost, review},
     book::Work,
     list::{entry, is_beside_chat},
+    short::object,
+    table::sort,
     words,
 };
 
@@ -33,6 +35,11 @@ pub(crate) struct Kept {
     /// Seen here, and the server hasn't said yet that it knows.
     pub seen: Vec<SeenForYou>,
 }
+object!(Kept default {
+    at: "at",
+    rows: "rows",
+    seen: "seen",
+});
 
 /// What was seen, on its way to the server.
 #[derive(Debug)]
@@ -47,7 +54,7 @@ fn covers(seen: &SeenForYou, id: &Id, at: i64) -> bool {
 }
 
 fn newest(entries: &mut Vec<Waits>) {
-    entries.sort_by(|a, b| (b.at, &b.id).cmp(&(a.at, &a.id)));
+    sort(entries, |a, b| (a.at, &a.id) > (b.at, &b.id));
     entries.truncate(MAX_FOR_YOU);
 }
 

@@ -1,5 +1,5 @@
 // What is loaded after the first screen.
-import { SITE, expect, heading, stage, test, view } from "./people.mjs";
+import { SITE, expect, heading, stage, test, titled, view } from "./people.mjs";
 
 const rail = (page) => page.getByRole("navigation", { name: "Aulora" });
 const failed = (page) => page.getByText(/^This part of Aulora couldn't be loaded/);
@@ -30,7 +30,7 @@ test.describe("without a service worker", () => {
     await rail(page).getByRole("link", { name: "Settings" }).click();
     await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
     await expect(heading(page)).toBeFocused();
-    await expect(page).toHaveTitle("Settings · Aulora");
+    await expect(page).toHaveTitle(titled("Settings"));
   });
 
   test("a part that can't be loaded says so, and can be tried again", async ({ owner }) => {

@@ -1,10 +1,13 @@
 //! The lists of files, and adding new ones.
 use crate::{
-    actions::FileDialog,
+    Inside,
+    actions::file_dialog,
     format,
+    google::{Shelf as Google, is_connected},
     lists::Lists,
     name,
     saving::{Changes, new_file, once},
+    search::{Finding, Search},
     size,
 };
 use aulora_api::{
@@ -17,12 +20,13 @@ use aulora_client_files::{
     save::Work,
     shelf::{Badge, Entry, badge, entries},
 };
-use aulora_web_attachments::{Arrived, Care, Pick, Tray};
+use aulora_web_attachments::{Arrived, Care, Pick, PickFolder, Tray, drop_files};
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{For, Show, fresh_id};
+use aulora_web_shell::{Place, Route, Shell, piece};
+use aulora_web_ui::{For, Show, TextField, fresh_id};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
+use std::hash::Hash;
 
 const AT_ONCE: usize = 20;
 
@@ -38,9 +42,20 @@ fn label(shelf: &Shelf) -> String {
     }
 }
 
-pub fn library(shell: Shell, place: Place) -> AnyView {
+pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
+    let connected = is_connected(shell);
+    // Whether Google Drive is open in place of a list.
+    let abroad = RwSignal::new(false);
+    let there = Memo::new(move |_| abroad.get() && connected.get());
     let lists = Lists::new(shell, place.visible);
+    let search = Search::new(shell);
+    let changed = move || {
+        lists.refresh();
+        search.again();
+    };
     let changes = Changes::new(shell);
+    // Those of whole folders, which say themselves how far they are.
+    let quiet = Changes::new(shell);
     // The channel that a new file goes to, or nothing for one's own. `None` if
     // this list takes none.
     let target = Memo::new(move |_| match lists.shelf.get() {
@@ -66,9 +81,17 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
             people: vec![],
             upload: file.id,
         };
-        changes.send(Work::Create(create), move |_| {
+        let work = Work::Create(create);
+        if let Some(made) = file.made {
+            quiet.send_one(work, move |saved| {
+                let _ = made.send(saved.map(drop));
+                changed();
+            });
+            return;
+        }
+        changes.send(work, move |_| {
             shell.say(format!("{named} is among the files now"));
-            lists.refresh();
+            changed();
         });
     });
     let tray = Tray::new(Upload::Own, AT_ONCE, Some(add));
@@ -82,11 +105,14 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
         });
         tray.about.set_value(channel);
     });
-    let adds = Memo::new(move |_| target.with(Option::is_some));
+    let adds = Memo::new(move |_| target.with(Option::is_some) && !there.get());
 
     let chosen = RwSignal::new(None::<Id>);
     let open = RwSignal::new(false);
-    let file = Signal::derive(move || chosen.get().and_then(|id| lists.file(&id)));
+    let file = Signal::derive(move || {
+        let id = chosen.get()?;
+        lists.file(&id).or_else(|| search.file(&id))
+    });
     let choose = Callback::new(move |id: Id| {
         chosen.set(Some(id));
         open.set(true);
@@ -105,12 +131,13 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                     class="place"
                     type="button"
                     aria-current=move || {
-                        lists
-                            .shelf
-                            .with(|now| own.with_value(|own| now == own))
-                            .then_some("true")
+                        let is_it = lists.shelf.with(|now| own.with_value(|own| now == own));
+                        (is_it && !there.get()).then_some("true")
                     }
-                    on:click=move |_| lists.shelf.set(own.get_value())
+                    on:click=move |_| {
+                        abroad.set(false);
+                        lists.shelf.set(own.get_value());
+                    }
                 >
                     <span>{move || own.with_value(label)}</span>
                 </button>
@@ -133,13 +160,17 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
             .collect::<Vec<Shelf>>()
     });
     let heading = fresh_id("files");
+    let finds = move || {
+        provide_context(Finding { search, choose });
+        piece(shell, inside.hits, "stack")
+    };
     let row = move |file: File| view! { <Row file choose /> };
     view! {
         <div
             class="library"
             on:drop=move |event| {
                 if adds.get_untracked() {
-                    tray.dropped(&event);
+                    drop_files(tray, &event);
                 }
             }
             on:paste=move |event| {
@@ -152,6 +183,7 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                 <h1>"Files"</h1>
                 <Show when=move || adds.get()>
                     <Pick tray label="Add files" />
+                    <PickFolder tray />
                 </Show>
             </header>
             {tray.draw()}
@@ -160,13 +192,51 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                     "Saving…"
                 </p>
             </Show>
-            <div class="shelves">
+            <form
+                class="find-files"
+                role="search"
+                on:submit=move |event| {
+                    event.prevent_default();
+                    search.again();
+                }
+            >
+                <TextField
+                    label="Find files by name"
+                    value=search.text
+                    kind="search"
+                    required=false
+                />
+            </form>
+            <Show when=move || search.is_on()>
+                {finds}
+            </Show>
+            <div class="shelves" hidden=move || search.is_on()>
                 <nav class="places" aria-label="Lists of files">
                     <ul role="list">
                         <For each=move || shelves.get() key=key children=entry />
+                        <Show when=move || connected.get()>
+                            <li>
+                                <button
+                                    class="place"
+                                    type="button"
+                                    aria-current=move || there.get().then_some("true")
+                                    on:click=move |_| abroad.set(true)
+                                >
+                                    <span>"Google Drive"</span>
+                                </button>
+                            </li>
+                        </Show>
                     </ul>
                 </nav>
-                <section aria-labelledby=heading.clone()>
+                {move || {
+                    there
+                        .get()
+                        .then(|| {
+                            provide_context(Google { inside });
+                            piece(shell, inside.google, "stack")
+                        })
+                }}
+                <section aria-labelledby=heading.clone() hidden=move || there.get()>
                     <h2 id=heading.clone()>{move || lists.shelf.with(label)}</h2>
                     <Show when=move || lists.shelf.with(|shelf| *shelf == Shelf::Deleted)>
                         <p class="hint">"A deleted file can be brought back for 30 days."</p>
@@ -190,13 +260,7 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                     <ul role="list" class="note-list" aria-labelledby=heading.clone()>
                         <For
                             each=move || files.get()
-                            key=|file| {
-                                (
-                                    (file.id.clone(), file.revision, file.name.clone()),
-                                    (file.conflicts, file.lost, file.can_manage),
-                                    (file.deleted_at, channel(file)),
-                                )
-                            }
+                            key=drawn_by
                             children=row
                         />
                     </ul>
@@ -212,10 +276,19 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                     </Show>
                 </section>
             </div>
-            <FileDialog shell file open done=Callback::new(move |()| lists.refresh()) />
+            {file_dialog(shell, inside.dialog, file, open, Callback::new(move |()| changed()))}
         </div>
     }
     .into_any()
+}
+
+/// A row is drawn again when one of these changes.
+pub fn drawn_by(file: &File) -> impl Hash + use<> {
+    (
+        (file.id.clone(), file.revision, file.name.clone()),
+        (file.conflicts, file.lost, file.can_manage),
+        (file.deleted_at, channel(file)),
+    )
 }
 
 /// Something that tells the lists apart.
@@ -245,7 +318,7 @@ pub fn mark(file: &File) -> Option<String> {
 }
 
 #[component]
-fn Row(file: File, choose: Callback<Id>) -> impl IntoView {
+pub fn Row(file: File, choose: Callback<Id>) -> impl IntoView {
     let title = name(&file);
     let actions = format!("Actions for {title}");
     let place = channel(&file).map(Shelf::Channel);

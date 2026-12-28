@@ -1,16 +1,19 @@
 // What a browser downloads for the engine, and for what finds a person, and their limits.
-// usage: size.mjs <built engine>
+// usage: size.mjs <built engine alone> <folder with cover.wasm>
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
 // As a program of its own, with an allocator and all. In the client it shares
-// those with the other parts.
-const LIMIT = 64_000;
+// those with the other parts. It was 66,863 before calls could share a screen in VP9, take
+// noise out by a network, make a camera smaller on a poor connection, and cover a room. The
+// last is a part of its own and isn't in here. The others are in the engine, because each of
+// them changes how it sends. It measured 71,995 then.
+const LIMIT = 73_000;
 /** Of the program that finds a person, about 3 % above what it measures. 190,614 of it are
  * the weights. */
 const COVER = 211_000;
-const [dist] = process.argv.slice(2);
+const [dist, beside] = process.argv.slice(2);
 
 /** Without the notes that the bundler also leaves out of what it ships. */
 function shipped(wasm) {
@@ -35,7 +38,7 @@ const compressed = (bytes) =>
 
 let total = 0;
 const lines = ["### The call engine", "", "| File | Bytes | Brotli |", "| --- | --- | --- |"];
-for (const file of readdirSync(dist).filter((name) => !name.startsWith("cover")).sort()) {
+for (const file of readdirSync(dist).sort()) {
   const whole = readFileSync(join(dist, file));
   const bytes = file.endsWith(".wasm") ? shipped(whole) : whole;
   const small = compressed(bytes);
@@ -43,7 +46,7 @@ for (const file of readdirSync(dist).filter((name) => !name.startsWith("cover"))
   lines.push(`| ${file} | ${bytes.length} | ${small} |`);
 }
 lines.push(`| **All, of ${LIMIT}** | | **${total}** |`, "");
-const cover = compressed(shipped(readFileSync(join(dist, "cover.wasm"))));
+const cover = compressed(shipped(readFileSync(join(beside, "cover.wasm"))));
 lines.push(`What finds a person has ${cover} bytes of ${COVER}.`, "");
 console.log(lines.join("\n"));
 if (cover > COVER) {

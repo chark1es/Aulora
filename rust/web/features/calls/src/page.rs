@@ -3,6 +3,7 @@
 use crate::{
     desk::{Desk, desk, on_change},
     join::{administration, is_busy, leads_to_administration},
+    person::Manage,
     stage::Opened,
     text,
 };
@@ -27,13 +28,17 @@ enum Shown {
     Stopped,
 }
 
-pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
+pub fn page(shell: Shell, place: Place, stage: Part, moderate: Part) -> AnyView {
     let desk = desk();
     let Route::Call(id) = place.route.get_untracked() else {
         return ().into_any();
     };
     let id = StoredValue::new(id);
     let visible = place.visible;
+    let manage = Manage::new(id);
+    // Once somebody wanted something of it, it stays.
+    let moderates =
+        Memo::new(move |was: Option<&bool>| was == Some(&true) || manage.is_asked(desk));
     let call = move || {
         desk.read(|session| id.with_value(|id| session.find(id).cloned()))
             .flatten()
@@ -56,7 +61,7 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
     let title =
         Memo::new(move |_| call().map_or_else(|| "Call".to_owned(), |c| text::title(desk, &c)));
     on_change(move || {
-        title.track();
+        title.with(|_| ());
         if visible.get() {
             shell.retitle();
         }
@@ -87,25 +92,50 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
         let goes_on = call().is_some_and(|call| call.status != CallStatus::Ended);
         !inside && goes_on && desk.off().is_none()
     };
+    // Only whoever is in the call has it beside the stage.
+    let readable = move || {
+        let runs = call().and_then(|call| call.transcript);
+        runs.filter(|_| shown.get() == Shown::Stage && (desk.facts.reads)())
+    };
+    let beside = Memo::new(move |_| readable().filter(|_| desk.along.get()));
+    let can_end = move || {
+        matches!(shown.get(), Shown::People | Shown::Stage) && id.with_value(|id| desk.may_end(id))
+    };
     view! {
         <div class="page">
             <h1>{move || title.get()}</h1>
-            {move || match shown.get() {
-                Shown::Stopped => {
-                    view! { <p>{move || stopped(desk.off()).to_owned()}</p> }.into_any()
-                }
-                Shown::Over => view! { <p>"This call has ended."</p> }.into_any(),
-                Shown::People => people(desk, id),
-                Shown::Stage => {
-                    provide_context(Opened { call: id, visible });
-                    piece(shell, stage, "stage")
-                }
-                Shown::Unknown => {
-                    view! { <p>"This call doesn't exist, or you can't open it any more."</p> }
-                        .into_any()
-                }
-                Shown::Loading => view! { <p role="status">"Loading…"</p> }.into_any(),
-            }}
+            <Show when=move || readable().is_some()>
+                <p>
+                    <button
+                        class="button"
+                        type="button"
+                        aria-pressed=move || desk.along.get().to_string()
+                        on:click=move |_| desk.along.update(|along| *along = !*along)
+                    >
+                        "Text of the call"
+                    </button>
+                </p>
+            </Show>
+            <div class:beside=move || beside.with(Option::is_some)>
+                // Under its button, where a narrow screen shows it without scrolling.
+                {move || beside.get().map(|id| untrack(|| (desk.facts.text)(id)))}
+                {move || match shown.get() {
+                    Shown::Stopped => {
+                        view! { <p>{move || stopped(desk.off()).to_owned()}</p> }.into_any()
+                    }
+                    Shown::Over => view! { <p>"This call has ended."</p> }.into_any(),
+                    Shown::People => people(desk, id, manage),
+                    Shown::Stage => {
+                        provide_context(Opened { call: id, visible, manage });
+                        piece(shell, stage, "stage")
+                    }
+                    Shown::Unknown => {
+                        view! { <p>"This call doesn't exist, or you can't open it any more."</p> }
+                            .into_any()
+                    }
+                    Shown::Loading => view! { <p role="status">"Loading…"</p> }.into_any(),
+                }}
+            </div>
             <Show when=move || desk.off().is_some() && (!is_stopped() || admin())>
                 <p>{move || sentence()} " " <Show when=admin>{administration()}</Show></p>
             </Show>
@@ -121,12 +151,27 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
                     </button>
                 </p>
             </Show>
+            <Show when=can_end>
+                <p>
+                    <button class="button danger" type="button" on:click=move |_| manage.ending.set(true)>
+                        "End for everyone…"
+                    </button>
+                </p>
+            </Show>
+            {move || {
+                moderates
+                    .get()
+                    .then(|| {
+                        provide_context(manage);
+                        piece(shell, moderate, "stack")
+                    })
+            }}
         </div>
     }
     .into_any()
 }
 
-fn people(desk: Desk, id: StoredValue<Id>) -> AnyView {
+fn people(desk: Desk, id: StoredValue<Id>, manage: Manage) -> AnyView {
     let rows = move || {
         desk.read(|session| {
             let call = id.with_value(|id| session.find(id));
@@ -147,14 +192,14 @@ fn people(desk: Desk, id: StoredValue<Id>) -> AnyView {
     view! {
         <ul role="list" class="rows" aria-label="In the call">
             <For each=rows key let(row)>
-                {person(desk, row)}
+                {person(desk, row, manage)}
             </For>
         </ul>
     }
     .into_any()
 }
 
-fn person(desk: Desk, row: Participant) -> AnyView {
+fn person(desk: Desk, row: Participant, manage: Manage) -> AnyView {
     let me = desk.shell.user();
     let row = StoredValue::new(row);
     let name = move || {
@@ -167,7 +212,10 @@ fn person(desk: Desk, row: Participant) -> AnyView {
     view! {
         <li class="row">
             <span>{move || name()}</span>
-            <span class="hint">{move || row.with_value(|row| text::state(desk, row))}</span>
+            <span class="answers">
+                <span class="hint">{move || row.with_value(|row| text::state(desk, row))}</span>
+                {manage.button(desk, move || Some(row.get_value()))}
+            </span>
         </li>
     }
     .into_any()

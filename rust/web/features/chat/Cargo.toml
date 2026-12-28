@@ -11,6 +11,7 @@ aulora-storage.workspace = true
 aulora-web-attachments.workspace = true
 aulora-web-client.workspace = true
 aulora-web-identity.workspace = true
+aulora-web-notices.workspace = true
 aulora-web-shell.workspace = true
 aulora-web-storage.workspace = true
 aulora-web-ui.workspace = true

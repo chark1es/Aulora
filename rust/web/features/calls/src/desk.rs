@@ -1,28 +1,45 @@
 //! The one place that knows about calls on this page. It outlives every view,
 //! because a call belongs to the page and not to what is on screen.
+mod devices;
+mod network;
 mod pictures;
+mod powers;
 mod views;
+mod writer;
+pub(crate) use devices::{own_picture, plain as constraints};
 pub use {
     pictures::can_share,
     views::{Picture, Pictures, Size},
 };
 
-use crate::line::{Engine, Line, Open};
+use crate::{
+    line::{Covers, Engine, Kit, Line, MakeWriter, Voices},
+    rooms::{self, Seat},
+};
 use aulora_api::{
     Code, Command, Id, Query,
     calls::{
         CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted, JoinCall,
-        LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall,
+        LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall, VideoCodec,
     },
+    meetings::JoinMeeting,
 };
 use aulora_client_calls::{
-    Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted,
+    Effect as Step, Line as Number, Off, Service, Session, Target,
+    devices::{Devices, Uncovered},
+    entry, granted, meeting_entry,
+    moderate::Powers,
+    network::{Network, Step as Saving},
+    scribe::Scribing,
 };
-use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track as Heard};
+use aulora_web_call::{
+    MakeCover, Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
+    decodes,
+};
 use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
-use js_sys::{Array, Object, Reflect};
+use js_sys::Array;
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -32,7 +49,6 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use wasm_bindgen::JsValue;
 use web_sys::MediaStream;
 
 const STREAM: &str = "calls";
@@ -61,30 +77,29 @@ pub struct Facts {
     pub switched_on: fn() -> Option<bool>,
     /// Whether this person owns the workspace.
     pub owner: fn() -> bool,
-}
-
-/// Why nobody hears or sees this person, or this person hears nobody.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trouble {
-    /// The browser or the reader said no.
-    Refused,
-    Missing,
-    /// Another program has it.
-    Busy,
-    /// It was pulled out.
-    Lost,
-    Unknown,
-    /// The browser waits for a click before it plays anything.
-    Blocked,
-    /// It doesn't play, and doesn't say why.
-    Silent,
-    /// The camera is on and sends no picture.
-    Still,
-    /// The computer doesn't let the browser record the screen.
-    ShareRefused,
-    ShareFailed,
-    /// The call went on over a new connection, which has no share.
-    ShareEnded,
+    /// The title of the planned meeting that has this call.
+    pub meeting: fn(&Id) -> Option<String>,
+    /// Whether this person may invite guests to a call, by its ID and channel.
+    pub invites: fn(&Id, Option<&Id>) -> bool,
+    /// Shows the guest links of the same call.
+    pub invite: fn(Id, Option<Id>),
+    /// What this person may do about the others in a call, by its ID and channel.
+    pub powers: fn(&Id, Option<&Id>) -> Powers,
+    /// Whether this person may start and stop transcripts.
+    pub transcribes: fn() -> bool,
+    /// Whether this person may read them.
+    pub reads: fn() -> bool,
+    /// This person answers the call, so nothing rings for it any more, in any tab.
+    pub silence: fn(&Id),
+    /// The same for one that they don't want, and that they didn't miss either.
+    pub declined: fn(&Id),
+    /// Whether the workspace allows a small window, and whether it allows a camera to be made
+    /// smaller or turned off for somebody with a poor connection. Both are for emergencies,
+    /// and hold during a call too.
+    pub floats: fn() -> bool,
+    pub lowers: fn() -> bool,
+    /// Draws what is being said, by the ID of the transcript.
+    pub text: fn(Id) -> AnyView,
 }
 
 struct Connection {
@@ -92,6 +107,8 @@ struct Connection {
     call: Id,
     generation: i64,
     line: Rc<dyn Line>,
+    /// What it was told that everyone can show.
+    codecs: RefCell<Vec<VideoCodec>>,
 }
 
 #[derive(Clone, Copy)]
@@ -99,15 +116,55 @@ pub struct Desk {
     pub shell: Shell,
     pub facts: Facts,
     engine: Engine,
-    open: StoredValue<Option<Open>>,
+    kit: StoredValue<Option<Kit>>,
+    voice: Voices,
+    maker: StoredValue<Option<MakeWriter>>,
+    /// It was asked for. After a failure somebody has to ask again.
+    fetched: StoredValue<bool>,
+    /// They kept their voice out before it was here.
+    kept_out: StoredValue<bool>,
+    covers: Covers,
+    coverer: StoredValue<Option<MakeCover>>,
+    /// Counts each time that the camera goes on or off, to know a late answer.
+    filming: StoredValue<u32>,
     session: StoredValue<Option<Session>, LocalStorage>,
     connections: StoredValue<Vec<Connection>, LocalStorage>,
     /// Which line the microphone was opened for.
     microphone: StoredValue<Option<Number>>,
-    /// The camera that this person changed to. Otherwise the browser chooses.
-    camera: StoredValue<Option<String>>,
+    /// What this person has chosen.
+    pub devices: RwSignal<Devices>,
+    /// The dialog for it.
+    pub arranging: RwSignal<bool>,
+    /// The camera is off because the room behind this person isn't covered. It is asked
+    /// now what to do.
+    pub unveiling: RwSignal<bool>,
+    pub uncovered: RwSignal<Uncovered>,
+    /// The microphone is sent as it is, although something was to be done to it.
+    pub unshaped: RwSignal<bool>,
+    /// What is held to talk.
+    pub held: RwSignal<bool>,
+    /// What is done about a poor connection in this call, and what this person hasn't
+    /// answered yet.
+    network: StoredValue<Network>,
+    pub saving: RwSignal<Option<Saving>>,
+    /// The call that this person came into. A new line in it is no new arrival.
+    arrived: StoredValue<Option<Id>>,
+    /// This person's voice on its way into a transcript.
+    writer: StoredValue<Option<Rc<dyn Writer>>, LocalStorage>,
+    pub scribing: RwSignal<Scribing>,
+    /// The last transcript of the present call, or of the one before, with that call.
+    /// People read it afterwards.
+    pub written: RwSignal<Option<(Id, Id)>>,
+    /// The text stands beside the stage.
+    pub along: RwSignal<bool>,
+    /// The microphone as the call sends it.
+    own_voice: StoredValue<Option<MediaStream>, LocalStorage>,
     /// What the stage shows, and how large.
     shown: StoredValue<BTreeMap<Picture, Size>>,
+    /// The same for the small window, which has one.
+    floating: StoredValue<Option<(Picture, Size)>>,
+    /// What the engine was asked for after both.
+    asked: StoredValue<BTreeMap<Picture, Size>>,
     /// The identity of whoever shares, or nothing.
     sharer: StoredValue<String>,
     stream: StoredValue<Option<Subscription>, LocalStorage>,
@@ -125,32 +182,66 @@ pub struct Desk {
     pub trouble: RwSignal<Option<Trouble>>,
     /// The same for the camera and the shared screen.
     pub picture: RwSignal<Option<Trouble>>,
+    /// Whom this person has put out of calls.
+    removed: RwSignal<Vec<powers::Removed>>,
     /// The engine is being loaded for a click that waits.
     pub loading: RwSignal<bool>,
     /// It couldn't be loaded.
     pub missing: RwSignal<bool>,
 }
 
-type Root = (Shell, Owner, Facts, Engine);
+type Root = (Shell, Owner, Facts, Engine, Voices, Covers);
 
 thread_local! {
     static ROOT: RefCell<Option<Root>> = const { RefCell::new(None) };
     static DESK: Cell<Option<Desk>> = const { Cell::new(None) };
 }
 
+/// What only somebody in a call needs. It comes with the engine, which is there before anybody
+/// gets a seat. So whoever never joins one doesn't load it.
+#[derive(Clone, Copy)]
+pub struct Inside {
+    connect: fn(Desk, Number),
+    microphone: fn(Desk),
+    camera: fn(Desk),
+    share: fn(Desk),
+    writer: fn(Desk),
+    network: fn(Desk, u64),
+    undo_saving: fn(Desk),
+}
+
+/// Reach it only from the part of the engine.
+pub const INSIDE: Inside = Inside {
+    connect: Desk::connect_now,
+    microphone: Desk::fit_microphone_now,
+    camera: Desk::open_camera_now,
+    share: Desk::share_now,
+    writer: Desk::fit_writer_now,
+    network: Desk::watch_network_now,
+    undo_saving: Desk::undo_saving_now,
+};
+
 /// Once, before anything is drawn. The rest begins when it is needed.
-pub fn begin(shell: Shell, facts: Facts, engine: Engine) {
+pub fn begin(shell: Shell, facts: Facts, engine: Engine, voice: Voices, covers: Covers) {
     let owner = Owner::current().expect("a page that is being built");
-    ROOT.set(Some((shell, owner, facts, engine)));
+    rooms::begin(facts);
+    ROOT.set(Some((shell, owner, facts, engine, voice, covers)));
+}
+
+/// For what is only drawn beside the bar or on the page of a call, which have begun it. What
+/// begins it would otherwise be in every part.
+pub(crate) fn begun() -> Option<Desk> {
+    DESK.get()
 }
 
 pub(crate) fn desk() -> Desk {
     if let Some(desk) = DESK.get() {
         return desk;
     }
-    let (shell, owner, facts, engine) = ROOT.with_borrow(Clone::clone).expect("begin ran first");
+    let root = ROOT.with_borrow(Clone::clone);
+    let (shell, owner, facts, engine, voice, covers) = root.expect("begin ran first");
     // The page owns it, and not the view that happens to be the first.
-    let desk = owner.with(|| Desk::new(shell, facts, engine));
+    let desk = owner.with(|| Desk::new(shell, facts, engine, voice, covers));
     DESK.set(Some(desk));
     desk
 }
@@ -199,52 +290,47 @@ async fn tab() -> (Id, Option<Turn>) {
     (new_id(), None)
 }
 
-/// In the form that a browser takes as `iceServers`.
+/// The relays that the server names, if it has any.
 fn relays(relay: Option<&aulora_api::calls::Relay>) -> Array {
-    let list = Array::new();
-    if let Some(relay) = relay {
-        let server = Object::new();
-        let urls: Array = relay
-            .urls
-            .iter()
-            .map(|url| JsValue::from_str(url))
-            .collect();
-        let set = |name: &str, value: &JsValue| {
-            let _ = Reflect::set(&server, &name.into(), value);
-        };
-        set("urls", &urls);
-        set("username", &relay.username.as_str().into());
-        set("credential", &relay.credential.as_str().into());
-        list.push(&server);
-    }
-    list
-}
-
-fn trouble(error: &JsValue) -> Trouble {
-    let name = Reflect::get(error, &"name".into())
-        .ok()
-        .and_then(|name| name.as_string())
-        .unwrap_or_default();
-    match name.as_str() {
-        "NotAllowedError" | "SecurityError" => Trouble::Refused,
-        "NotFoundError" | "OverconstrainedError" => Trouble::Missing,
-        "NotReadableError" | "AbortError" => Trouble::Busy,
-        _ => Trouble::Unknown,
-    }
+    relay.map_or_else(Array::new, |relay| {
+        aulora_web_call::relays(&relay.urls, &relay.username, &relay.credential)
+    })
 }
 
 impl Desk {
-    fn new(shell: Shell, facts: Facts, engine: Engine) -> Self {
+    fn new(shell: Shell, facts: Facts, engine: Engine, voice: Voices, covers: Covers) -> Self {
         let desk = Self {
             shell,
             facts,
             engine,
-            open: StoredValue::new(None),
+            kit: StoredValue::new(None),
+            voice,
+            maker: StoredValue::new(None),
+            fetched: StoredValue::new(false),
+            kept_out: StoredValue::new(false),
+            covers,
+            coverer: StoredValue::new(None),
+            filming: StoredValue::new(0),
             session: StoredValue::new_local(None),
             connections: StoredValue::new_local(vec![]),
             microphone: StoredValue::new(None),
-            camera: StoredValue::new(None),
+            devices: RwSignal::new(devices::kept()),
+            arranging: RwSignal::new(false),
+            unveiling: RwSignal::new(false),
+            uncovered: RwSignal::new(Uncovered::Failed),
+            unshaped: RwSignal::new(false),
+            held: RwSignal::new(false),
+            network: StoredValue::new(Network::default()),
+            saving: RwSignal::new(None),
+            arrived: StoredValue::new(None),
+            writer: StoredValue::new_local(None),
+            scribing: RwSignal::new(Scribing::Off),
+            written: RwSignal::new(None),
+            along: RwSignal::new(false),
+            own_voice: StoredValue::new_local(None),
             shown: StoredValue::new(BTreeMap::new()),
+            floating: StoredValue::new(None),
+            asked: StoredValue::new(BTreeMap::new()),
             sharer: StoredValue::new(String::new()),
             stream: StoredValue::new_local(None),
             tab: StoredValue::new_local(None),
@@ -256,6 +342,7 @@ impl Desk {
             pictures: RwSignal::new_local(BTreeMap::new()),
             trouble: RwSignal::new(None),
             picture: RwSignal::new(None),
+            removed: RwSignal::new(vec![]),
             loading: RwSignal::new(false),
             missing: RwSignal::new(false),
         };
@@ -278,6 +365,54 @@ impl Desk {
                 desk.follow();
             }
         });
+        on_change(move || {
+            let seats = desk.read(|session| {
+                let calls = session.live().filter_map(|call| {
+                    let seats = call.participants.iter().map(Seat::of);
+                    Some((call.channel.clone()?, seats.collect()))
+                });
+                calls.collect()
+            });
+            rooms::fill(seats.unwrap_or_default());
+        });
+        on_change(move || {
+            let voices = desk.voices.with(|all| all.keys().cloned().collect());
+            rooms::speak(voices);
+        });
+        on_change(move || {
+            let present = desk.read(|session| session.call().map(|call| call.id.clone()));
+            let joins = desk.loading.get() || desk.read(Session::is_joining) == Some(true);
+            let present = present.flatten();
+            shell.hold_update(present.is_some() || joins);
+            rooms::stand(present, joins, desk.off().map(Off::sentence));
+        });
+        on_change(move || {
+            let now = desk.read(|session| {
+                let call = session.call()?.id.clone();
+                Some((call, session.transcript().cloned()))
+            });
+            let Some((call, transcript)) = now.flatten() else {
+                return;
+            };
+            let was = desk.written.get_untracked();
+            let other = was.as_ref().is_some_and(|(of, _)| *of != call);
+            let next = transcript.map(|transcript| (call, transcript));
+            if (next.is_some() || other) && next != was {
+                desk.written.set(next);
+            }
+        });
+        let wish = rooms::own().wish;
+        on_change(move || {
+            // Not before this tab has a name for the server.
+            if desk.read(|_| ()).is_none() {
+                return;
+            }
+            if let Some((meeting, call)) = wish.get() {
+                wish.set(None);
+                desk.join(Target::Meeting { meeting, call });
+            }
+        });
+        desk.follow_keys();
         set_interval(move || desk.tick(), TICK);
         // LiveKit then frees the seat at once and not after a while.
         let _ = window_event_listener_untyped("pagehide", move |_| {
@@ -290,16 +425,30 @@ impl Desk {
         desk
     }
 
+    /// Does something for whoever is in a call. Before the first one there is nothing to do.
+    fn inside(self, run: impl FnOnce(Inside)) {
+        if let Some(kit) = self.kit.get_value() {
+            run(kit.inside);
+        }
+    }
+
     fn clear(self) {
         self.round.update_value(|round| *round += 1);
+        // The first round only begins. In every other one somebody else may be here.
+        if self.round.get_value() > 1 {
+            rooms::own().wish.set(None);
+        }
         self.stream.set_value(None);
         self.session.set_value(None);
+        self.written.set(None);
         let connections = self.connections.try_update_value(std::mem::take);
         for connection in connections.into_iter().flatten() {
             connection.line.leave();
         }
         self.tab.set_value(None);
         self.microphone.set_value(None);
+        self.stop_writing();
+        self.removed.set(vec![]);
         self.quiet_down();
         self.trouble.set(None);
         self.picture.set(None);
@@ -312,6 +461,8 @@ impl Desk {
         self.weak.set(BTreeMap::new());
         self.pictures.set(BTreeMap::new());
         self.shown.set_value(BTreeMap::new());
+        self.floating.set_value(None);
+        self.asked.set_value(BTreeMap::new());
         self.sharer.set_value(String::new());
     }
 
@@ -385,11 +536,19 @@ impl Desk {
         let effects = self
             .session
             .try_update_value(|session| session.as_mut().map(|session| decide(session, now)));
-        for effect in effects.flatten().unwrap_or_default() {
+        self.follow_session(effects.flatten().unwrap_or_default());
+    }
+
+    /// The same code for everything that is decided.
+    fn follow_session(self, effects: Vec<Step>) {
+        for effect in effects {
             self.carry_out(effect);
         }
+        self.tell_codecs();
+        self.forget_arrival();
         self.fit_microphone();
         self.fit_share();
+        self.fit_writer();
         self.seen.update(|seen| *seen += 1);
     }
 
@@ -400,8 +559,12 @@ impl Desk {
             .try_update_value(|session| session.as_mut().map(|session| session.tick(now)));
         let effects = effects.flatten().unwrap_or_default();
         self.clock.set(now);
+        self.inside(|inside| (inside.network)(self, now));
         if !effects.is_empty() {
             self.act(|_, _| effects);
+        }
+        if let Some(writer) = self.writer.get_value() {
+            writer.tick();
         }
     }
 
@@ -415,16 +578,35 @@ impl Desk {
         self.missing.set(false);
         self.loading.set(true);
         spawn_local(async move {
-            if self.open.get_value().is_none() {
-                self.open.set_value((self.engine)().await);
+            if self.kit.get_value().is_none() {
+                self.kit.set_value((self.engine)().await);
             }
             self.loading.set(false);
-            if self.open.get_value().is_some() {
+            if self.kit.get_value().is_some() {
+                self.hush(&target);
                 self.act(|session, _| session.join(target));
             } else {
                 self.missing.set(true);
             }
         });
+    }
+
+    /// Ends the ringing of the call that this leads to. A call can be answered from its own
+    /// page and from its channel, too.
+    fn hush(self, target: &Target) {
+        let now = self.clock.get_untracked();
+        let rings = self.read(|session| {
+            let mut all = session.incoming(now);
+            let found = all.find(|call| match target {
+                Target::Call(id) => call.id == *id,
+                Target::Channel { id, .. } => call.channel.as_ref() == Some(id),
+                Target::Meeting { call: own, .. } => own.as_ref() == Some(&call.id),
+            });
+            found.map(|call| call.id.clone())
+        });
+        if let Some(call) = rings.flatten() {
+            (self.facts.silence)(&call);
+        }
     }
 
     pub fn mute(self, muted: bool) {
@@ -484,6 +666,23 @@ impl Desk {
         });
     }
 
+    /// A share goes out in what everyone in the call can show.
+    fn tell_codecs(self) {
+        self.session.with_value(|session| {
+            let Some(call) = session.as_ref().and_then(Session::call) else {
+                return;
+            };
+            self.connections.with_value(|all| {
+                for one in all.iter().filter(|one| one.call == call.id) {
+                    if *one.codecs.borrow() != call.codecs {
+                        one.codecs.borrow_mut().clone_from(&call.codecs);
+                        one.line.codecs(call.codecs.clone());
+                    }
+                }
+            });
+        });
+    }
+
     fn with_line(self, number: Number, run: impl FnOnce(&Connection)) {
         self.connections.with_value(|connections| {
             if let Some(found) = connections.iter().find(|one| one.number == number) {
@@ -496,17 +695,22 @@ impl Desk {
         let state = self
             .session
             .with_value(|session| session.as_ref().map(|s| (s.is_quiet(), s.media().deafened)));
+        let waits = self.waits_to_talk();
         if let Some((quiet, deaf)) = state {
             self.each(|line| {
-                line.mute(Source::Microphone, quiet);
+                line.mute(Source::Microphone, quiet || waits);
                 line.deafen(deaf);
             });
         }
     }
 
+    fn fit_microphone(self) {
+        self.inside(|inside| (inside.microphone)(self));
+    }
+
     /// Opens the microphone once somebody is to be heard, and not for someone
     /// who joined muted. From then on it stays open, so that unmuting is quick.
-    fn fit_microphone(self) {
+    fn fit_microphone_now(self) {
         let wanted = self.session.with_value(|session| {
             let session = session.as_ref()?;
             let (number, ..) = session.line()?;
@@ -517,17 +721,24 @@ impl Desk {
         else {
             return;
         };
+        let chosen = self.devices.get_untracked();
         let mut opening = None;
         self.with_line(number, |connection| {
-            opening = Some(connection.line.microphone(JsValue::TRUE));
+            let wanted = constraints(&chosen.microphone());
+            opening = Some(connection.line.microphone(wanted, chosen.filter()));
         });
         let Some(opening) = opening else { return };
         self.microphone.set_value(Some(number));
         spawn_local(async move {
             let opened = opening.await;
+            // It can have been moved while the microphone opened.
+            let filter = self.devices.with_untracked(Devices::filter);
+            if let Some(filter) = filter {
+                self.with_line(number, |one| one.line.filter(filter));
+            }
             // Only what is said about the present line is of interest.
             if self.microphone.get_value() == Some(number) {
-                let found = opened.err().map(|error| trouble(&error));
+                let found = opened.err().map(|error| Trouble::of(&error));
                 self.trouble.update(|now| {
                     // That nothing is heard has nothing to do with it.
                     let deaf = matches!(now, Some(Trouble::Blocked | Trouble::Silent));
@@ -567,8 +778,26 @@ impl Desk {
                 ask,
                 target,
                 takeover,
-            } => self.enter(ask, target, takeover),
-            Step::Connect(number) => self.connect(number),
+            } => self.enter_call(ask, target, takeover),
+            Step::EnterMeeting {
+                ask,
+                meeting,
+                takeover,
+                claim,
+            } => {
+                let Some(client) = self.client() else { return };
+                let command = JoinMeeting {
+                    meeting,
+                    client,
+                    takeover,
+                    claim,
+                    decodes: decodes(),
+                };
+                self.enter(&command, meeting_entry, move |session, answer, now| {
+                    session.entered_meeting(ask, answer, now)
+                });
+            }
+            Step::Connect(number) => self.inside(|inside| (inside.connect)(self, number)),
             Step::Disconnect(number) => {
                 self.with_line(number, |connection| connection.line.leave());
                 self.drop_pictures(number);
@@ -576,6 +805,7 @@ impl Desk {
                     .update_value(|all| all.retain(|one| one.number != number));
                 if self.connections.with_value(Vec::is_empty) {
                     self.microphone.set_value(None);
+                    self.write_from(None);
                     self.quiet_down();
                     self.trouble.set(None);
                     self.picture.set(None);
@@ -619,21 +849,29 @@ impl Desk {
         }
     }
 
-    fn enter(self, ask: u32, target: Target, takeover: bool) {
-        let client = self
-            .session
-            .with_value(|session| session.as_ref().map(Session::client));
-        let Some(client) = client else { return };
+    /// Asks for a seat, and gives the answer to the session if it is still about the
+    /// same account.
+    fn enter<C: Command, E: 'static>(
+        self,
+        command: &C,
+        read: fn(&Value) -> Option<E>,
+        entered: impl FnOnce(&mut Session, Option<E>, u64) -> Vec<Step> + 'static,
+    ) {
         let round = self.round.get_value();
-        let done = move |answer: Option<Value>| {
+        self.run(command, move |answer| {
             if self.round.get_value() == round {
-                let entry = answer.as_ref().and_then(entry);
+                let entry = answer.as_ref().and_then(read);
                 if answer.is_some() && entry.is_none() {
                     self.shell.tell("The answer couldn't be read. Try again.");
                 }
-                self.act(|session, now| session.entered(ask, entry, now));
+                self.act(|session, now| entered(session, entry, now));
             }
-        };
+        });
+    }
+
+    fn enter_call(self, ask: u32, target: Target, takeover: bool) {
+        let Some(client) = self.client() else { return };
+        let entered = move |session: &mut Session, entry, now| session.entered(ask, entry, now);
         match target {
             Target::Channel { id, kind } => {
                 let command = StartCall {
@@ -642,44 +880,54 @@ impl Desk {
                     ring: None,
                     client,
                     takeover,
-                    // The server takes that for VP8 alone, which every browser shows.
-                    decodes: vec![],
+                    decodes: decodes(),
                 };
-                self.run(&command, done);
+                self.enter(&command, entry, entered);
             }
             Target::Call(call) => {
                 let command = JoinCall {
                     call,
                     client,
                     takeover,
-                    decodes: vec![],
+                    decodes: decodes(),
                 };
-                self.run(&command, done);
+                self.enter(&command, entry, entered);
             }
+            // It comes as `EnterMeeting`.
+            Target::Meeting { .. } => {}
         }
     }
 
-    fn connect(self, number: Number) {
-        let open = self.open.get_value();
+    fn client(self) -> Option<Id> {
+        self.session
+            .with_value(|session| session.as_ref().map(Session::client))
+    }
+
+    fn connect_now(self, number: Number) {
+        let kit = self.kit.get_value();
         let place = self
             .session
             .with_value(|session| session.as_ref().and_then(Session::line));
-        let (Some(open), Some((_, call, generation))) = (open, place) else {
+        let (Some(kit), Some((_, call, generation))) = (kit, place) else {
             return;
         };
-        let line = open(Rc::new(Listener { desk: self, number }));
+        let line = (kit.line)(Rc::new(Listener { desk: self, number }));
         line.join();
+        self.tune(&*line);
+        let arrived = call.clone();
         let connection = Connection {
             number,
             call,
             generation,
             line,
+            codecs: RefCell::new(vec![VideoCodec::Vp8]),
         };
         self.connections.update_value(|all| all.push(connection));
         self.voices.set(BTreeMap::new());
         self.follow_media();
         self.show_again(number);
         self.carry_pictures();
+        self.arrive(&arrived);
     }
 
     /// Every connection gets a grant of its own, so the server decides each time.
@@ -737,7 +985,7 @@ struct Listener {
 }
 
 impl Listener {
-    fn voice(&self, who: &str, level: f32) {
+    fn level(&self, who: &str, level: f32) {
         if !self.desk.is_present(self.number) {
             return;
         }
@@ -782,7 +1030,7 @@ impl Page for Listener {
 
     fn person(&self, who: &str, here: bool) {
         if !here {
-            self.voice(who, 0.0);
+            self.level(who, 0.0);
         }
     }
 
@@ -799,8 +1047,21 @@ impl Page for Listener {
         self.desk.picture_came(self.number, picture, stream);
     }
 
+    fn shaped(&self, is: bool) {
+        if self.desk.is_present(self.number) {
+            let wanted = self.desk.devices.with_untracked(Devices::filter);
+            self.desk.unshaped.set(wanted.is_some() && !is);
+        }
+    }
+
+    fn voice(&self, stream: Option<&MediaStream>) {
+        if self.desk.is_present(self.number) {
+            self.desk.write_from(stream);
+        }
+    }
+
     fn speaking(&self, who: &str, level: f32) {
-        self.voice(who, level);
+        self.level(who, level);
     }
 
     fn connection(&self, who: &str, quality: u8) {
