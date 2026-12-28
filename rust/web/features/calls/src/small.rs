@@ -114,7 +114,7 @@ impl Still {
     fn draw(&self, name: &str) -> Option<()> {
         let pen = self.canvas.get_context("2d").ok()??;
         let pen: CanvasRenderingContext2d = pen.dyn_into().ok()?;
-        let style = window().get_computed_style(&body()?).ok()??;
+        let style = window().get_computed_style(&body()?.into()).ok()??;
         let of = |name: &str| style.get_property_value(name).unwrap_or_default();
         let (width, height) = (f64::from(STILL.0), f64::from(STILL.1));
         pen.set_fill_style_str(&of("background-color"));
@@ -315,7 +315,7 @@ impl Small {
                             class="button"
                             type="button"
                             aria-pressed=move || quiet().to_string()
-                            on:click:undelegated=move |_| desk.mute(!quiet())
+                            on:click=move |_| desk.mute(!quiet())
                         >
                             "Mute"
                         </button>
@@ -323,7 +323,7 @@ impl Small {
                     <button
                         class="button"
                         type="button"
-                        on:click:undelegated=move |_| {
+                        on:click=move |_| {
                             let _ = window().focus();
                             // It takes this button away, so not while it is pressed.
                             spawn_local(async move { self.end() });
@@ -334,7 +334,7 @@ impl Small {
                     <button
                         class="button danger"
                         type="button"
-                        on:click:undelegated=move |_| desk.act(|session, _| session.leave())
+                        on:click=move |_| desk.act(|session, _| session.leave())
                     >
                         "Leave"
                     </button>

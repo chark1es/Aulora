@@ -165,13 +165,15 @@ impl Pump {
 }
 
 type Listener = Closure<dyn FnMut(MessageEvent)>;
+/// A clock of the page, with what it runs.
+type Timer = (i32, Closure<dyn FnMut()>);
 
 struct Covered {
     raw: MediaStreamTrack,
     made: RefCell<Option<MediaStreamTrack>>,
     worker: Worker,
     pump: RefCell<Option<Rc<Pump>>>,
-    timer: RefCell<Option<(i32, Closure<dyn FnMut()>)>>,
+    timer: RefCell<Option<Timer>>,
     message: RefCell<Option<Listener>>,
 }
 

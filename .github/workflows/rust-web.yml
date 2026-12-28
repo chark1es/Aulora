@@ -359,6 +359,17 @@ jobs:
           # The specs use the version that bun.lock already pins.
           ln -s ../../apps/web/node_modules rust/web/node_modules
           rust/web/node_modules/.bin/playwright install --with-deps ${{ matrix.browser }}
+      # A runner has no sound output, and without one Firefox never begins to read a voice.
+      - name: Give Firefox something to play to
+        if: matrix.browser == 'firefox'
+        run: |
+          sudo apt-get install -y pulseaudio
+          export XDG_RUNTIME_DIR=$RUNNER_TEMP/session
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=tests
+          pactl set-default-sink tests
       - name: Test in one browser
         working-directory: rust/web/tests
         env:
