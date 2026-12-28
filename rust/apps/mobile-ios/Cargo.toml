@@ -32,6 +32,7 @@ aulora-api = { path = "../../crates/api" }
 aulora-api = { path = "../../crates/api" }
 aulora-chat = { path = "../../crates/chat" }
 aulora-screens = { path = "../../crates/screens" }
+aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-uikit = { path = "../../crates/ui-uikit" }
 block2 = "0.6.2"
@@ -40,6 +41,7 @@ getrandom = "0.3"
 libc = "0.2"
 objc2 = "0.6.5"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+zeroize = "1"
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-core-foundation]
 version = "0.3.2"
@@ -67,6 +69,8 @@ features = [
     "std",
     "NSArray",
     "NSAttributedString",
+    "NSDate",
+    "NSDateFormatter",
     "NSDictionary",
     "NSError",
     "NSGeometry",
@@ -76,6 +80,7 @@ features = [
     "NSRange",
     "NSString",
     "NSURL",
+    "NSValue",
     "objc2-core-foundation",
 ]
 
@@ -90,6 +95,7 @@ features = [
     "NSIndexPath_UIKitAdditions",
     "NSLayoutAnchor",
     "NSLayoutConstraint",
+    "NSParagraphStyle",
     "UIAccessibility",
     "UIAccessibilityConstants",
     "UIAccessibilityCustomAction",
