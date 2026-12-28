@@ -8,6 +8,7 @@ use crate::{
     chat::{Does, Room},
     paper::Paper,
     prose::Prose,
+    reacting::in_words,
 };
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
@@ -157,6 +158,8 @@ pub struct Shape {
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,
+    /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
+    pub emojis: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,7 +221,13 @@ impl Row {
         }
         let waits = self.badge.as_ref().map(|badge| badge.spoken.as_str());
         let filled = |text| Some(text).filter(|text: &&str| !text.is_empty());
-        let parts = [filled(&self.title), waits, filled(&self.detail)];
+        let title = match &self.tap {
+            Some((Action::Message(_, _, Does::React(emoji, _)), _)) => {
+                in_words(&self.title, &[emoji])
+            }
+            _ => self.title.clone(),
+        };
+        let parts = [filled(&title), waits, filled(&self.detail)];
         parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }

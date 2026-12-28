@@ -20,6 +20,7 @@ use crate::{
     Client, Pane,
     files::{self, File, Going},
     naming::Offer,
+    reacting::in_words,
     text::{self, Mark},
     view::{Action, Button, Row, Shape, View},
 };
@@ -27,8 +28,8 @@ use crate::{
 const GONE: &str = "You can’t see this conversation any more.";
 const DELETED: &str = "Message deleted";
 const NO_CHANCE: &str = "This phone can’t make a new message right now. Try again.";
-/// The web client's first ones, for a list that a thumb can reach.
-const EMOJIS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "✅"];
+/// How many emojis the menu of a message offers, so that a thumb can reach the rest.
+const QUICK: usize = 6;
 
 /// A channel or conversation that is open, or a thread in it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -68,6 +69,8 @@ pub enum Does {
     Reply,
     Thread,
     React(String, bool),
+    /// Opens all emojis, to react with one.
+    PickEmoji,
     Copy,
     /// A link in it.
     Open(String),
@@ -192,6 +195,8 @@ pub struct Said {
     pub going: Vec<Going>,
     /// Below all that, such as reactions.
     pub notes: Vec<String>,
+    /// The emojis in those, for their names.
+    pub emojis: Vec<String>,
     /// It names this person.
     pub for_me: bool,
     pub state: State,
@@ -226,9 +231,10 @@ impl Said {
             }
             out.push_str(&file);
         }
+        let emojis: Vec<&str> = self.emojis.iter().map(String::as_str).collect();
         for note in &self.notes {
             out.push_str(". ");
-            out.push_str(note);
+            out.push_str(&in_words(note, &emojis));
         }
         match &self.state {
             State::Here => {}
@@ -346,6 +352,12 @@ fn said(
         } else {
             notes(lists, message, room.thread.is_some())
         },
+        emojis: if deleted {
+            vec![]
+        } else {
+            let reactions = message.reactions.iter();
+            reactions.map(|one| one.emoji.clone()).collect()
+        },
         for_me: message.mentions_me || mentions.everyone || mentions.here,
         state: State::Here,
     })
@@ -371,6 +383,7 @@ fn unsent_row(lists: &Lists, me: &Id, unsent: &Unsent) -> Said {
             0 => vec![],
             count => vec![many(count, "file", "files")],
         },
+        emojis: vec![],
         for_me: false,
         state: match &unsent.failed {
             Some(why) => State::Failed(why.clone()),
@@ -453,6 +466,7 @@ impl Client {
             out.extend(self.follow_panes(now));
         }
         out.extend(self.name_readers());
+        self.check_picker();
         let panes = &self.panes;
         if !panes
             .all()
@@ -547,6 +561,10 @@ impl Client {
             Say::Added | Say::Files(_) => {}
             Say::Sources => self.rooms.sources(account),
             Say::Rested => self.rested(account),
+            // Nothing on the phones posts anything but messages yet.
+            Say::Written { .. } | Say::Posted => {}
+            // The menu of a message asks for them, and the picker keeps its own.
+            Say::Recent => {}
             Say::Show {
                 channel,
                 place,
@@ -753,6 +771,8 @@ impl Client {
         }
         self.written
             .insert(room.clone(), (slot.clone(), text.clone()));
+        // The field gets the emoji and the caret, because this isn't what it has.
+        let text = self.with_emoji(room, &slot, &text).unwrap_or(text);
         let long = check(&text).err();
         match long.and_then(problem) {
             Some(problem) => self.problems.insert(room.clone(), problem),
@@ -793,6 +813,19 @@ impl Client {
         });
         self.explain(room, why);
         out
+    }
+
+    /// Whether this person can react to a message that is still here.
+    pub(crate) fn may_react(&self, room: &Room, message: &Id, now: Now) -> bool {
+        let found = self.talk(room).and_then(|talk| find(talk, room, message));
+        let may = |found: &Message| self.rights(room, now, |rights| rights.react(found).is_ok());
+        found.and_then(may) == Some(true)
+    }
+
+    pub(crate) fn has_reacted(&self, room: &Room, message: &Id, emoji: &str) -> bool {
+        let found = self.talk(room).and_then(|talk| find(talk, room, message));
+        let mut reactions = found.iter().flat_map(|found| &found.reactions);
+        reactions.any(|one| one.mine && one.emoji == emoji)
     }
 
     pub(crate) fn may_call_everyone(&self, room: &Room, now: Now) -> bool {
@@ -942,8 +975,16 @@ impl Client {
                 vec![]
             }
             Does::React(emoji, on) => {
-                let (emoji, on) = (emoji.clone(), *on);
-                self.with(room, now, |talk, now| talk.react(id, emoji, on, now))
+                let (sign, on) = (emoji.clone(), *on);
+                let mut out = self.with(room, now, |talk, now| talk.react(id, sign, on, now));
+                if on {
+                    out.extend(self.used_emoji(room.account, emoji, now));
+                }
+                out
+            }
+            Does::PickEmoji => {
+                self.open_picker(room, message);
+                vec![]
             }
             Does::Copy => {
                 let text = self.body(room, message);
@@ -1090,16 +1131,24 @@ impl Client {
                 add("Open thread".into(), Does::Thread, "Open");
             }
             if may(|rights, found| rights.react(found).is_ok()) {
-                for emoji in EMOJIS {
-                    let mine = |one: &aulora_api::chat::Reaction| one.emoji == emoji && one.mine;
-                    let on = !found.reactions.iter().any(mine);
-                    let title = if on {
-                        format!("React with {emoji}")
-                    } else {
-                        format!("Take back {emoji}")
-                    };
-                    add(title, Does::React(emoji.into(), on), "React");
+                let talks = self.rooms.talks(room.account);
+                let quick = talks.map(|talks| talks.recent().quick(QUICK));
+                let quick = quick.unwrap_or_default();
+                let mine: Vec<&str> = found
+                    .reactions
+                    .iter()
+                    .filter(|one| one.mine)
+                    .map(|one| one.emoji.as_str())
+                    .collect();
+                for emoji in &mine {
+                    let title = format!("Take back {emoji}");
+                    add(title, Does::React((*emoji).into(), false), "React");
                 }
+                for (emoji, _) in quick.iter().filter(|(emoji, _)| !mine.contains(emoji)) {
+                    let title = format!("React with {emoji}");
+                    add(title, Does::React((*emoji).into(), true), "React");
+                }
+                add("More emojis…".into(), Does::PickEmoji, "Open");
             }
             if found.body.is_some() {
                 add("Copy text".into(), Does::Copy, "Copy");

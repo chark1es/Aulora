@@ -196,6 +196,37 @@ pub fn writes(phone: &Phone) -> Outcome {
     field(phone, MESSAGE).map(drop)
 }
 
+/// One emoji out of all, found by its name.
+pub fn reacts(phone: &Phone) -> Outcome {
+    const FIRST: &str = "The hut is open until October.";
+    const EMOJIS: &str = "Search emojis";
+    signed_in(phone)?;
+    open_channel(phone)?;
+    let row = said(phone, "Mira Solen", FIRST)?;
+    phone.press(row.label())?;
+    phone.press("More emojis…")?;
+    field(phone, EMOJIS)?;
+    phone.find("Skin tone, none")?;
+    audit(phone, "emojis", &[("Back", BUTTON)])?;
+    phone.picture("emojis")?;
+    phone.set_text(EMOJIS, "rocket")?;
+    press_button(phone, "rocket")?;
+    let named = phone.until("the reaction in words", 20, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            label.contains(FIRST) && label.contains("rocket 1 with yours")
+        }))
+    })?;
+    phone.picture("reaction")?;
+    ensure!(
+        !named.label().contains('🚀'),
+        "a screen reader reads the bare sign: “{}”",
+        named.label()
+    );
+    Ok(())
+}
+
 /// From Android's own app for files to the server and back. What comes back is what everyone
 /// else gets.
 pub fn sends_a_photo(phone: &Phone) -> Outcome {

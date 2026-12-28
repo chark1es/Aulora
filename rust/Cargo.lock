@@ -597,6 +597,7 @@ dependencies = [
  "anyhow",
  "aulora-api",
  "aulora-bot",
+ "aulora-client-emoji",
  "aulora-crypto",
  "aulora-documents",
  "aulora-drive-sync",
@@ -699,6 +700,10 @@ name = "aulora-client-clean"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-emoji"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
@@ -715,6 +720,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-emoji",
  "aulora-client-files",
  "aulora-storage",
  "serde",
@@ -760,6 +766,7 @@ dependencies = [
  "aulora-client-chat",
  "aulora-client-files",
  "aulora-conversation",
+ "aulora-feature",
  "aulora-preferences",
  "aulora-storage",
  "aulora-tokens",
@@ -803,6 +810,24 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "aulora-feature"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "serde_json",
 ]
 
 [[package]]
@@ -1016,6 +1041,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-client-chat",
  "aulora-client-clean",
+ "aulora-client-emoji",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-notices",

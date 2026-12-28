@@ -18,6 +18,7 @@ pub mod panes;
 pub mod paper;
 pub mod pictures;
 pub mod prose;
+pub mod reacting;
 mod rooms;
 mod rows;
 mod sections;
@@ -47,6 +48,7 @@ use self::{
     files::Coming,
     finding::{Ahead, Finding},
     panes::Panes,
+    reacting::Emojis,
     rooms::Rooms,
     sections::{Outcome, Sections},
     sharing::Sharing,
@@ -80,6 +82,8 @@ enum Pane {
     Message(Room, Id),
     /// Whether to delete it.
     Delete(Room, Id),
+    /// All emojis, to react to it with one.
+    Emoji(Room, Id),
     /// A file of a message, by its account.
     File(u64, Id),
     /// Words that couldn't be sent any more.
@@ -101,6 +105,7 @@ impl Pane {
             Self::End(_)
             | Self::Message(..)
             | Self::Delete(..)
+            | Self::Emoji(..)
             | Self::File(..)
             | Self::Rescued
             | Self::Search
@@ -191,6 +196,7 @@ pub struct Client {
     naming: BTreeSet<Room>,
     /// Where someone was in each room. Nothing means at its end.
     readings: BTreeMap<Room, Option<(i64, f32)>>,
+    emojis: Emojis,
     /// Files that a message waits for.
     coming: Coming,
     /// The rooms where someone wanted to send before they had answered every question.
@@ -240,6 +246,7 @@ impl Client {
             carets: BTreeMap::new(),
             naming: BTreeSet::new(),
             readings: BTreeMap::new(),
+            emojis: Emojis::default(),
             coming: Coming::default(),
             sending: BTreeSet::new(),
             sharing: None,
@@ -335,7 +342,12 @@ impl Client {
     /// Call [`Client::tick`] when the clock that goes on is there. It is another one after
     /// every call.
     pub fn wake(&self) -> Option<u64> {
-        let wakes = [self.rooms.wake(), self.sections.wake(), self.finding_wake()];
+        let wakes = [
+            self.rooms.wake(),
+            self.sections.wake(),
+            self.finding_wake(),
+            self.emojis.wake(),
+        ];
         wakes.into_iter().flatten().min()
     }
 
@@ -344,6 +356,7 @@ impl Client {
         let outcome = self.sections.tick(&mut self.accounts, now);
         out.extend(self.take(outcome));
         out.extend(self.find_due(now));
+        self.say_found(now);
         self.settled(&mut out, now);
         out
     }
@@ -409,6 +422,8 @@ impl Client {
                 }
             }
             Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
+            // Nothing here opens such a page yet.
+            Told::Returned { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
@@ -828,6 +843,7 @@ impl Client {
                 licences::page(notices, *at)
             }
             Pane::Delete(..) => chat::deleting(),
+            Pane::Emoji(..) => reacting::view(notice),
             Pane::Rescued => {
                 let own = self
                     .rescued

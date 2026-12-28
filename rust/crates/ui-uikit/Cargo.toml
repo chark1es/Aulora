@@ -41,6 +41,7 @@ features = [
     "UIAccessibilityConstants",
     "UIAction",
     "NSAttributedString",
+    "NSStringDrawing",
     "UIButtonConfiguration",
     "UIContentSizeCategory",
     "UIFontMetrics",

@@ -16,6 +16,7 @@ desktop has its own screens.
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
+| [`reacting`](src/reacting.rs) | All emojis, to react with one |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`finding`](src/finding.rs) | The search for messages |
@@ -59,6 +60,20 @@ After each call that returns something to do, an app also takes:
 
 While someone types `@` or `#`, `Field::offers` has names that fit. An app tells where the caret is with `caret`, and
 `complete` takes one of them.
+
+## Emojis
+
+The menu of a message offers the six that someone used last, and `Does::PickEmoji` opens all of them. That screen has
+`Shape::emojis`: a field with the label `reacting::SEARCH`, and below it what `picker()` describes. Its rows are a
+virtual list, whose cells are drawn as they are, with the skin tone in them.
+
+- Once after a start, call `draws_emojis` with `Support::probe`. Say `emoji_columns` whenever the width changes.
+- `find_emoji` takes each change of the field, and what a screen reader has to say about it comes as `Hint::Say`.
+- `pick_emoji` takes a cell's text, or one of `Picker::choices` after a long press, and closes the screen.
+- `emoji_tone` changes the skin tone of all of them, and it is remembered.
+- `press_emoji` moves with a keyboard.
+
+While someone writes, `:smi` offers emojis in the same line as names, and a finished `:smile:` becomes one.
 
 ## Files in messages
 
