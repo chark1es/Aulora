@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     android::since,
-    phone::{APP, Outcome, Phone},
+    phone::{ACTION_CLICK, APP, Outcome, Phone},
 };
 
 /// What the `audio` counter says. See `voice::report`.
@@ -33,8 +33,22 @@ fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
         (_, true) => "permission_allow_button",
         (_, false) => "permission_deny_button",
     };
-    phone.press_system(&format!("{button} for the {question}"), |node| {
-        node.id.ends_with(button)
+    // Android puts one question after the other into the same window, and a press while they
+    // change is lost. So this waits for the words, and until they are gone.
+    let words = match question {
+        "microphone" => "record audio",
+        _ => "send you notifications",
+    };
+    let mut asked = false;
+    phone.until(&format!("answer about the {question}"), 30, || {
+        let nodes = phone.nodes(None)?;
+        if !nodes.iter().any(|node| node.label().contains(words)) {
+            return Ok(asked.then_some(()));
+        }
+        asked = true;
+        phone.act(None, |node| node.id.ends_with(button), ACTION_CLICK, None)?;
+        sleep(Duration::from_millis(700));
+        Ok(None)
     })
 }
 
@@ -51,8 +65,6 @@ fn start(phone: &Phone, microphone: bool, notifications: bool) -> Outcome {
     if !asks {
         return Ok(());
     }
-    // The second question can reuse the first one's window.
-    sleep(Duration::from_millis(1500));
     answer(phone, "notifications", notifications)
 }
 

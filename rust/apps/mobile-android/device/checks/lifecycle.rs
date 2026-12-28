@@ -204,9 +204,13 @@ pub fn back(phone: &Phone) -> Outcome {
     phone.until("home screen", 10, || {
         Ok(phone.app()?.is_empty().then_some(()))
     })?;
+    // Android may have ended the activity, which would have reported it. The process and
+    // what it counted are still there.
+    phone.launch()?;
+    let now = phone.counter("back_taken")?;
     ensure!(
-        phone.counter("back_taken")? == taken,
-        "the app took Back from the directory"
+        now == taken,
+        "Back was taken {taken} times before the directory, and {now} times after it"
     );
-    phone.launch()
+    Ok(())
 }

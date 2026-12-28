@@ -327,7 +327,7 @@ impl Phone {
     }
 
     /// Does something to the first visible node that `wanted` accepts.
-    fn act(
+    pub fn act(
         &self,
         package: Option<&str>,
         wanted: impl Fn(&Node) -> bool,
