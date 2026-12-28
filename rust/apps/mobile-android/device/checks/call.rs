@@ -355,8 +355,7 @@ pub fn shares(phone: &Phone) -> Outcome {
     let until = |what: &str, wanted: &dyn Fn(&Value) -> bool| {
         until_wish(phone, "screen", what, wanted).map(drop)
     };
-    mira("leave")?;
-    signed_in(phone)?;
+    begins(phone)?;
     press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     press_button(phone, "Call")?;
