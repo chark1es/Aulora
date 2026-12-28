@@ -4,13 +4,16 @@ use crate::{
     mail::{Event, Mail},
     peer::Peer,
     sdp,
+    sight::Eye,
     signal::{Layer, NewTrack, Source, add_track},
 };
-use js_sys::Array;
+use js_sys::{Array, Map};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{MediaStreamTrack, RtcRtpTransceiver, RtcRtpTransceiverDirection};
+use web_sys::{
+    MediaStreamConstraints, MediaStreamTrack, RtcRtpTransceiver, RtcRtpTransceiverDirection,
+};
 
 /// A track that is to be sent.
 pub struct Capture {
@@ -22,6 +25,8 @@ pub struct Capture {
     pub rate: u32,
     /// We opened the device, so we also close it.
     pub ours: bool,
+    /// How to open it again.
+    pub again: Option<MediaStreamConstraints>,
 }
 
 impl Capture {
@@ -53,6 +58,12 @@ pub struct Sending {
     pub sid: String,
     /// What the server said about the track. It asks for it after a loss.
     pub info: Vec<u8>,
+    /// Whether the device gives pictures.
+    pub eye: Eye,
+    /// Somebody wants the picture.
+    wanted: bool,
+    /// The device is being opened again, under this number.
+    pub awaits: Option<u32>,
     _ended: Closure<dyn FnMut()>,
 }
 
@@ -89,6 +100,9 @@ impl Sending {
             cid: String::new(),
             sid: String::new(),
             info: Vec::new(),
+            eye: Eye::default(),
+            wanted: true,
+            awaits: None,
             _ended: watch(&capture, mail),
             capture: Some(capture),
         }
@@ -160,6 +174,8 @@ impl Sending {
         self.release();
         self._ended = watch(&capture, mail);
         self.capture = Some(capture);
+        self.eye = Eye::default();
+        self.awaits = None;
         Ok(())
     }
 
@@ -167,6 +183,42 @@ impl Sending {
     pub async fn stop(&mut self) {
         let _ = self.put(None).await;
         self.release();
+        self.awaits = None;
+    }
+
+    /// Closes the device to open it again. Returns how, and what it was for.
+    pub async fn close(&mut self) -> Option<(MediaStreamConstraints, u32, u32, u32)> {
+        let old = self.capture.as_ref()?;
+        let how = (old.again.clone()?, old.width, old.height, old.rate);
+        self.stop().await;
+        Some(how)
+    }
+
+    /// Whether the device should give pictures now, and it would show.
+    pub fn is_watched(&self) -> bool {
+        self.stage == Stage::Live && self.wanted && self.is_on()
+    }
+
+    /// How many pictures the device has given. Not every browser counts them at the
+    /// source, but each counts those that it sends.
+    pub async fn pictures(&self) -> Option<f64> {
+        let asked = self.transceiver.as_ref()?.sender().get_stats();
+        let report = JsFuture::from(asked).await.ok()?;
+        let (mut given, mut sent) = (None, None);
+        report
+            .unchecked_ref::<Map>()
+            .for_each(&mut |entry: JsValue, _: JsValue| {
+                let number = |name| js::get(&entry, name).as_f64();
+                match js::text(&entry, "type").as_str() {
+                    "media-source" => given = number("frames").or(given),
+                    "outbound-rtp" => {
+                        let more = number("framesEncoded").unwrap_or_default();
+                        sent = Some(sent.unwrap_or_default() + more);
+                    }
+                    _ => {}
+                }
+            });
+        given.or(sent)
     }
 
     /// The server doesn't take this track any more.
@@ -189,7 +241,8 @@ impl Sending {
 
     /// Sends only the sizes that anybody wants. Firefox goes on sending a size
     /// that is off, so there it becomes as small as it can.
-    pub async fn choose(&self, sizes: &[(u8, bool)], firefox: bool) {
+    pub async fn choose(&mut self, sizes: &[(u8, bool)], firefox: bool) {
+        self.wanted = sizes.iter().any(|(_, wanted)| *wanted);
         let Some(transceiver) = &self.transceiver else {
             return;
         };

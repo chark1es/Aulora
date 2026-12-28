@@ -9,6 +9,12 @@ pub fn now() -> f64 {
         .map_or(0.0, |clock| clock.now())
 }
 
+pub fn is_hidden() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden())
+}
+
 pub fn object(fields: &[(&str, JsValue)]) -> Object {
     let object = Object::new();
     for (name, value) in fields {

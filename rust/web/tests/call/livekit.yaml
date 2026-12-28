@@ -17,4 +17,5 @@ room:
     - mime: video/av1
     - mime: video/rtx
 logging:
-  level: info
+  # For whoever reads a failure. The log is kept with the results.
+  level: debug

@@ -163,13 +163,18 @@ class Room {
     return this.call(name, "show", this.id(who), source, width, height);
   }
 
-  /** Sees moving pictures of the right person. */
+  /**
+   * Sees moving pictures of the right person. Where a browser can't draw or read
+   * them, only that they move.
+   */
   sees(name, who, { source = "camera", color = COLORS[who], size = () => true, most } = {}) {
     return until(
       `${name} sees ${who}'s ${source}`,
       async () => {
         const seen = await this.do(name, "sees", this.id(who), source);
-        const right = seen?.frames > 0 && (!color || seen.color === color) && size(seen.width);
+        const drawn = this.seats.get(who).about.paints;
+        const known = color && drawn && !seen?.unread;
+        const right = seen?.frames > 0 && (!known || seen.color === color) && size(seen.width);
         return right || seen;
       },
       most,
@@ -206,6 +211,54 @@ const equal = (what, one, two) => {
   if (JSON.stringify(one) !== JSON.stringify(two)) {
     throw new Error(`${what}: ${JSON.stringify(one)} instead of ${JSON.stringify(two)}`);
   }
+};
+
+/** What both ends say about a picture that stands still, and what helps. */
+async function why(room, viewer, sender, source = "camera", nudges = true) {
+  const lines = [];
+  const look = async () => {
+    const [sends, receives] = await Promise.all([
+      room.do(sender, "examines", room.id(viewer), source),
+      room.do(viewer, "examines", room.id(sender), source),
+    ]);
+    lines.push(`${JSON.stringify(sends)}\n  -> ${JSON.stringify(receives)}`);
+  };
+  await look();
+  await pause(700);
+  await look();
+  const steps = [
+    [
+      "muting and unmuting",
+      async () => {
+        await room.call(sender, "mute", source, true);
+        await pause(500);
+        await room.call(sender, "mute", source, false);
+      },
+    ],
+    [
+      "off and on",
+      async () => {
+        await room.call(sender, "stop", source);
+        await pause(500);
+        await room.call(sender, "camera", true, 640, 360, 15);
+      },
+    ],
+  ];
+  for (const [what, work] of nudges ? steps : []) {
+    await work();
+    const helps = await room.sees(viewer, sender, { source, color: null, most: 4_000 }).then(
+      () => true,
+      () => false,
+    );
+    lines.push(`${what} helps: ${helps}`);
+    if (helps) break;
+  }
+  return lines.join("\n");
+}
+
+/** Adds to a failure what is known about its picture. */
+const explained = (room, viewer, sender, source, nudges) => async (error) => {
+  throw new Error(`${error.message}\n${await why(room, viewer, sender, source, nudges)}`);
 };
 
 const scenarios = {
@@ -308,7 +361,11 @@ const scenarios = {
     await room.told("a", "b", "share", "on");
     await room.hears("a", ["b"]);
     await room.show("a", "b", "share", 1920, 1080);
-    await room.sees("a", "b", { source: "share", size: (width) => width >= 1920, most: 25_000 });
+    const began = Date.now();
+    await room
+      .sees("a", "b", { source: "share", size: (width) => width >= 1920, most: 25_000 })
+      .catch(explained(room, "a", "b", "share", false));
+    const took = Date.now() - began;
     await room.hears("a", ["b", "d"]);
     // The sound goes on while the picture is out of sight.
     await room.show("a", "b", "share", 0, 0);
@@ -320,6 +377,7 @@ const scenarios = {
     await room.color("b", "share", 1920, 1080);
     await room.show("a", "b", "share", 1920, 1080);
     await room.sees("a", "b", { source: "share" });
+    return `in its whole size after ${took} ms`;
   },
 
   async "mute, and a camera that goes off and on"(room) {
@@ -367,6 +425,7 @@ const scenarios = {
     const wants = (id) => (id ? { deviceId: { exact: id } } : true);
     const microphones = await tab.run("inputs", "audioinput");
     const cameras = await tab.run("inputs", "videoinput");
+    const before = await tab.run("opened");
     // Firefox has one false device of each kind, which is opened again then.
     for (const at of [0, microphones.length - 1]) {
       await room.call("a", "microphone", wants(microphones[at]));
@@ -377,12 +436,40 @@ const scenarios = {
     }
     for (const at of [0, cameras.length - 1]) {
       await room.call("a", "camera", wants(cameras[at]), 640, 360, 15);
-      await room.sees("b", "a", { color: null });
+      await room.sees("b", "a", { color: null }).catch(explained(room, "b", "a"));
     }
     equal("devices that are on", (await tab.run("open_devices")).sort(), ["audio", "video"]);
     const off = (await room.do("b", "log")).filter((line) => line[1] === "track" && line[4] === "off");
     equal("times that something of a was off", off.length, 0);
-    return `${microphones.length} microphones, ${cameras.length} cameras`;
+    // More than the four that were asked for: a camera gave no picture.
+    const again = (await tab.run("opened")) - before - 4;
+    return `${microphones.length} microphones, ${cameras.length} cameras, ${again} opened again`;
+  },
+
+  async "a camera that is on and gives no picture"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    await room.show("b", "a", "camera", 640, 360);
+    // Opening it once more helps.
+    await tab.run("blinds", 1);
+    const before = await tab.run("opened");
+    await room.call("a", "camera", true, 640, 360, 15);
+    await room.sees("b", "a", { color: null });
+    equal("times that it was opened", (await tab.run("opened")) - before, 2);
+    // It doesn't, and its owner is told, and nobody tries for ever.
+    await tab.run("blinds", 9);
+    await room.call("a", "camera", true, 640, 360, 15);
+    await room.mine("a", "camera", "still");
+    const tries = (await tab.run("opened")) - before;
+    equal("times that it was opened, with a camera that stays blind", tries, 4);
+    await pause(6_000);
+    equal("times that it was opened later", (await tab.run("opened")) - before, tries);
+    // Another one works.
+    await tab.run("blinds", 0);
+    await room.call("a", "camera", true, 640, 360, 15);
+    await room.mine("a", "camera", "on");
+    await room.sees("b", "a", { color: null });
+    equal("devices that are on", await tab.run("open_devices"), ["video"]);
   },
 
   async "a device that is pulled out"(room) {
@@ -545,7 +632,13 @@ const scenarios = {
   },
 
   async "only through a relay"(room) {
-    await room.pair({ relayOnly: true });
+    try {
+      await room.pair({ relayOnly: true });
+    } catch (error) {
+      const ways = await room.do("a", "ways").catch(String);
+      const said = stage.relayed_log();
+      throw new Error(`${error.message}\n${[ways].flat().join("\n")}\nThe relay said:\n${said}`);
+    }
     for (const name of ["a", "b"]) {
       equal(`the ways of ${name}`, await room.do(name, "routes"), ["relay", "relay"]);
     }
@@ -638,6 +731,32 @@ const silent = {
   },
 };
 
+/**
+ * Which way through the relay a browser takes, to find out why one doesn't. None
+ * of these decides anything.
+ */
+const relays = {};
+for (const [what, kinds, aside] of [
+  ["over UDP", ["udp"], false],
+  ["over TCP", ["tcp"], false],
+  ["over UDP, at an address that LiveKit doesn't have", ["udp"], true],
+]) {
+  relays[`a relay ${what}`] = async (room) => {
+    const usual = stage.through;
+    const address = aside ? stage.aside : usual.address;
+    stage.through = { kinds, address };
+    try {
+      await room.enter(["a", "b"], { relayOnly: true });
+      return "works";
+    } catch (error) {
+      const ways = await room.do("a", "ways").catch(String);
+      throw new Error(`${error.message}\n${[ways].flat().join("\n")}\n${stage.relayed_log()}`);
+    } finally {
+      stage.through = usual;
+    }
+  };
+}
+
 /** Not every browser has a picker that a test can use, so these are told apart. */
 const extras = {
   async "the browser's own picker"(room) {
@@ -726,22 +845,43 @@ try {
     ? Object.entries(extras)
     : names.includes("firefox-silent")
     ? Object.entries(silent)
-    : [...Object.entries(scenarios), ...(names.length === 1 ? Object.entries(extras) : [])];
+    : names.includes("firefox-relay")
+    ? Object.entries(relays)
+    : [...Object.entries(scenarios), ...(names.length === 1 && !names.includes("safari") ? Object.entries(extras) : [])];
   const began = Date.now();
+  /** Why the last scenarios failed, without who and how much. */
+  let streak = { reasons: [], length: 0 };
   for (const [name, scenario] of list) {
     if (!name.includes(wanted)) continue;
+    if (streak.length >= 5) {
+      table.push({ name, good: 0, runs: 0, slowest: 0, notes: `not tried: ${streak.reasons[0]}` });
+      continue;
+    }
     if (Date.now() - began > ALL) {
       failed = true;
       table.push({ name, good: 0, runs: 0, slowest: 0, notes: "no time was left for it" });
       continue;
     }
     // Only a browser that was started for it promises a picker.
-    const optional = name in extras && !names.includes("chromium-picker");
+    const optional = (name in extras && !names.includes("chromium-picker")) || name in relays;
     const runs = [];
     for (let round = 1; round <= (optional ? 1 : rounds); round += 1) {
       runs.push(await attempt(name, scenario, round));
     }
     const good = runs.filter((run) => run.ok);
+    const reasons = good.length
+      ? []
+      : runs.map((run) =>
+          run.note
+            .split("\n")[0]
+            .replace(/-trial-\d+/g, "")
+            .replace(/\b[a-e]\b/g, "x")
+            .replace(/\d+/g, "0"),
+        );
+    const same = reasons.filter((reason) => streak.reasons.includes(reason));
+    streak = same.length
+      ? { reasons: same, length: streak.length + 1 }
+      : { reasons, length: reasons.length ? 1 : 0 };
     if (good.length < runs.length && !optional) failed = true;
     const slowest = Math.max(...runs.map((run) => run.ms));
     const notes = [...new Set(runs.map((run) => run.note).filter(Boolean))].join("; ");
@@ -761,6 +901,9 @@ const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0
 const lines = [
   `### ${browsers}`,
   "",
+  ...names
+    .filter((_, at) => tabs[at] && !tabs[at].about.paints)
+    .map((name) => `${name} can't draw pictures here. It sends those of its camera, which aren't told apart.\n`),
   "| Criterion | Passed | Slowest | |",
   "| --- | --- | --- | --- |",
   ...table.map(

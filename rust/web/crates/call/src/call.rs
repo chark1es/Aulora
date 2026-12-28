@@ -42,6 +42,9 @@ pub enum Mine {
     Off,
     /// The device went, or the share was ended in the browser's own bar.
     Lost,
+    /// The camera is on and gives no pictures, also after it was opened again. `On`
+    /// follows if it does later.
+    Still,
     /// The server doesn't take it, or not any more.
     Refused,
 }
@@ -78,6 +81,13 @@ fn devices() -> Result<MediaDevices, JsValue> {
         .ok_or(JsValue::UNDEFINED)?
         .navigator()
         .media_devices()
+}
+
+/// The track of one device.
+pub async fn opened(options: &MediaStreamConstraints) -> Result<MediaStreamTrack, JsValue> {
+    let asked = devices()?.get_user_media_with_constraints(options)?;
+    let stream: MediaStream = JsFuture::from(asked).await?.unchecked_into();
+    first(&stream.get_tracks()).ok_or(JsValue::UNDEFINED)
 }
 
 fn first(tracks: &Array) -> Option<MediaStreamTrack> {
@@ -185,16 +195,14 @@ impl Call {
         options: &MediaStreamConstraints,
         (width, height, rate): (u32, u32, u32),
     ) -> Result<bool, JsValue> {
-        let asked = devices()?.get_user_media_with_constraints(options)?;
-        let stream: MediaStream = JsFuture::from(asked).await?.unchecked_into();
-        let track = first(&stream.get_tracks()).ok_or(JsValue::UNDEFINED)?;
         let capture = Capture {
             source,
-            track,
+            track: opened(options).await?,
             width,
             height,
             rate,
             ours: true,
+            again: (source == Source::Camera).then(|| options.clone()),
         };
         if !self.is_newest(source, wish) {
             capture.stop();
@@ -227,6 +235,7 @@ impl Call {
             height,
             rate,
             ours: true,
+            again: None,
         };
         let picture = capture(Source::Share, track);
         let sound =
@@ -262,6 +271,7 @@ impl Call {
             height,
             rate,
             ours: false,
+            again: None,
         }));
     }
 

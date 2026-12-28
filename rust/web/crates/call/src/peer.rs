@@ -3,7 +3,7 @@ use crate::{
     js,
     mail::{Event, Mail},
     sdp,
-    signal::{Layer, Relay},
+    signal::{self, Layer, Relay},
 };
 use js_sys::{Array, JSON};
 use std::rc::Rc;
@@ -57,7 +57,7 @@ pub struct Peer {
 /// The relays that the page brought and those that LiveKit has itself.
 pub fn configuration(page: &Array, server: &[Relay], relay_only: bool) -> RtcConfiguration {
     let relays = page.slice(0, page.length());
-    for relay in server {
+    for relay in signal::relays(server) {
         let urls: Array = relay.urls.iter().map(JsValue::from).collect();
         relays.push(&js::object(&[
             ("urls", urls.into()),

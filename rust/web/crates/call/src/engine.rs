@@ -1,6 +1,6 @@
 //! Does what the plan and the room say, one event after the other.
 use crate::{
-    call::{Mine, Page, Status, Track},
+    call::{self, Mine, Page, Status, Track},
     hearing::Hearing,
     js,
     mail::{Event, Mail},
@@ -9,6 +9,7 @@ use crate::{
     room::{News, Room, Step},
     sdp,
     sending::{Capture, Sending, Stage},
+    sight::{Eye, Sight},
     signal::{self, Join, Known, Relay, Response, Source},
     socket::Socket,
 };
@@ -100,6 +101,9 @@ pub struct Engine {
     relays: Array,
     socket: Option<Socket>,
     turn: u32,
+    /// Counts the devices that were opened again.
+    tickets: u32,
+    ticks: u32,
     attempt: u32,
     /// The server hasn't said yet whether we are in.
     fresh: bool,
@@ -160,6 +164,8 @@ impl Engine {
             relays: Array::new(),
             socket: None,
             turn: 0,
+            tickets: 0,
+            ticks: 0,
             attempt: 0,
             fresh: false,
             build: 0,
@@ -268,6 +274,7 @@ impl Engine {
                 self.carry(step);
             }
             Event::Send(capture) => self.send(capture).await,
+            Event::Again { ticket, capture } => self.opened(ticket, capture).await,
             Event::Mute { source, muted } => self.mute(source, muted),
             Event::Stop(source) => self.stop(source, Mine::Off).await,
             Event::Ended { source, id } => {
@@ -305,6 +312,10 @@ impl Engine {
             }
             Event::Tick => {
                 self.tell_sound();
+                self.ticks = self.ticks.wrapping_add(1);
+                if self.ticks.is_multiple_of(2) {
+                    self.look_at_camera(now).await;
+                }
                 return self.plan.tick(now);
             }
             Event::Look => return self.plan.look(now),
@@ -349,7 +360,8 @@ impl Engine {
         if !resume {
             self.silence();
             self.disconnect();
-            self.sending.retain(Sending::is_on);
+            self.sending
+                .retain(|sending| sending.is_on() || sending.awaits.is_some());
             for sending in &mut self.sending {
                 sending.reset();
             }
@@ -476,7 +488,7 @@ impl Engine {
                 }
             }
             Response::Wanted { sid, sizes } => {
-                if let Some(sending) = self.sending.iter().find(|sending| sending.sid == sid) {
+                if let Some(sending) = self.sending.iter_mut().find(|s| s.sid == sid) {
                     sending.choose(&sizes, self.browser.0 == "firefox").await;
                 }
             }
@@ -661,6 +673,74 @@ impl Engine {
         self.publish();
     }
 
+    /// A camera can be on and give no pictures. Then it is opened once again, and
+    /// if that doesn't help, its owner is told.
+    async fn look_at_camera(&mut self, now: f64) {
+        // A page that nobody sees may get no pictures from its camera, as on a phone.
+        let quiet = self.muted.contains(&Source::Camera) || !self.plan.is_live() || js::is_hidden();
+        let camera = |sending: &&mut Sending| sending.source == Source::Camera;
+        let Some(sending) = self.sending.iter_mut().find(camera) else {
+            return;
+        };
+        let pictures = if quiet || !sending.is_watched() {
+            None
+        } else {
+            sending.pictures().await
+        };
+        let Some(pictures) = pictures else {
+            sending.eye.rest();
+            return;
+        };
+        let state = match sending.eye.look(pictures, now) {
+            None => return,
+            Some(Sight::Back) => Mine::On,
+            Some(Sight::Blind) => Mine::Still,
+            Some(Sight::Again) => {
+                if let Some((options, width, height, rate)) = sending.close().await {
+                    self.tickets += 1;
+                    let ticket = self.tickets;
+                    sending.awaits = Some(ticket);
+                    let mail = Rc::clone(&self.mail);
+                    spawn_local(async move {
+                        let track = call::opened(&options).await.ok();
+                        let capture = track.map(|track| Capture {
+                            source: Source::Camera,
+                            track,
+                            width,
+                            height,
+                            rate,
+                            ours: true,
+                            again: Some(options),
+                        });
+                        mail.push(Event::Again { ticket, capture });
+                    });
+                    return;
+                }
+                sending.eye.give_up();
+                Mine::Still
+            }
+        };
+        self.page.mine(Source::Camera, state);
+    }
+
+    /// In the meantime somebody can have turned the camera off, or chosen another.
+    async fn opened(&mut self, ticket: u32, capture: Option<Capture>) {
+        let awaits = |sending: &Sending| sending.awaits == Some(ticket);
+        let is_awaited = self.sending.iter().any(awaits);
+        match capture {
+            Some(capture) if is_awaited => {
+                self.send(capture).await;
+                let camera = |sending: &&mut Sending| sending.source == Source::Camera;
+                if let Some(sending) = self.sending.iter_mut().find(camera) {
+                    sending.eye = Eye::opened_again(js::now());
+                }
+            }
+            Some(capture) => capture.stop(),
+            None if is_awaited => self.stop(Source::Camera, Mine::Lost).await,
+            None => {}
+        }
+    }
+
     fn mute(&mut self, source: Source, muted: bool) {
         self.muted.retain(|other| *other != source);
         if muted {
@@ -679,8 +759,9 @@ impl Engine {
         };
         sending.stop().await;
         self.report(source, why);
-        self.sending
-            .retain(|sending| sending.is_on() || sending.stage != Stage::Waiting);
+        self.sending.retain(|sending| {
+            sending.is_on() || sending.awaits.is_some() || sending.stage != Stage::Waiting
+        });
     }
 
     async fn withdraw(&mut self, is_over: impl Fn(&Sending) -> bool) {

@@ -126,21 +126,22 @@ export const open = {
       ],
     }),
   /**
-   * With its own picker, which takes this very tab, and no other devices. The
-   * false answers for cameras would also choose a screen, so they stay out, and
-   * it needs a window. In CI that is one of xvfb.
+   * With its own picker, which takes the whole screen, and no other devices. In
+   * CI that is the screen of xvfb.
    */
   "chromium-picker": () =>
     playwright("chromium", {
       channel: "chromium",
       headless: false,
       args: [
-        "--auto-select-tab-capture-source-by-title=Aulora call trial",
+        "--auto-select-desktop-capture-source=Entire screen",
         "--autoplay-policy=no-user-gesture-required",
       ],
     }),
   firefox,
   /** The same on a computer without any sound output. The workflow sees to that. */
   "firefox-silent": firefox,
+  /** With everything that it says about its connections. */
+  "firefox-relay": firefox,
   safari,
 };
