@@ -927,6 +927,7 @@ dependencies = [
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-pdf-view",
  "aulora-people",
  "aulora-player",
  "aulora-preferences",
@@ -1053,6 +1054,7 @@ dependencies = [
  "aulora-drive",
  "aulora-feature",
  "aulora-local-files",
+ "aulora-pdf-view",
  "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
@@ -1362,6 +1364,21 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aulora-pdf-view"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-files",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-ui-gpui",
+ "gpui",
+ "image",
+ "serde_json",
 ]
 
 [[package]]
