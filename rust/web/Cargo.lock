@@ -260,6 +260,13 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+]
+
+[[package]]
 name = "aulora-client-chat"
 version = "0.1.0"
 dependencies = [
@@ -300,12 +307,31 @@ dependencies = [
 name = "aulora-web"
 version = "2.0.0"
 dependencies = [
+ "aulora-web-board",
  "aulora-web-chat",
  "aulora-web-identity",
  "aulora-web-shell",
  "aulora-web-workspace",
  "leptos",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "aulora-web-board"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-board",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "js-sys",
+ "leptos",
+ "serde",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
