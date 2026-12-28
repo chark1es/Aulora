@@ -7,6 +7,8 @@ writes the files that people download. It never publishes anything.
     release.py images <archives> <out>    one image for both processors
     release.py assemble <in> <out>        every file of the release
     release.py sums <folder> [--check]    SHA256SUMS
+    release.py out <tag>                  is it public already? For GITHUB_OUTPUT
+    release.py same <approved> <public>   whether a public version is the approved one
 
 docs/rust-redesign/releasing-2.md explains the whole.
 """
@@ -79,6 +81,8 @@ HELD = {
     "erased": "erased",
     "convert_case_extras": "convert_case_extras",
 }
+# What `publish` adds to the approved files.
+SIGNATURE = "aulora-server.json.sig"
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?")
 INDEX = "application/vnd.oci.image.index.v1+json"
 
@@ -118,6 +122,20 @@ def versions(tags):
     return [t for t in tags if t.startswith(TAG) and VERSION.fullmatch(t.removeprefix(TAG))]
 
 
+def newer(tag, published):
+    number = parse(tag.removeprefix(TAG))
+    return sorted(t for t in published if t != tag and parse(t.removeprefix(TAG)) >= number)
+
+
+def is_out(tag, published):
+    """Whether an earlier attempt of `publish` already made this version public. Then only
+    the feeds are left, which must never go back to an older version."""
+    later = newer(tag, published)
+    if later:
+        raise Refused(f"{', '.join(later)} is out by now, and versions only go up")
+    return tag in published
+
+
 def strays(tags):
     """Tags that 1.x would take for its next version."""
     numbers = ((tag, VERSION.fullmatch(tag[1:])) for tag in tags if tag.startswith("v"))
@@ -148,9 +166,9 @@ def decide(facts):
         why.append(f"publishing needs the tag typed out, and {tag} wasn't")
     if not facts["on_main"]:
         why.append("the commit isn't on main")
-    newer = [t for t in facts["published"] if t != tag and parse(t.removeprefix(TAG)) >= number]
-    if newer:
-        why.append(f"{', '.join(sorted(newer))} is out already, and versions only go up")
+    later = newer(tag, facts["published"])
+    if later:
+        why.append(f"{', '.join(later)} is out already, and versions only go up")
     if tag in facts["published"]:
         why.append(f"{tag} is out already, and nobody may change a release")
     if not facts["notes"]:
@@ -213,6 +231,12 @@ def gh(path, missing=None):
     return json.loads(done.stdout)
 
 
+def published(repo):
+    """The versions of 2.x that everybody can see."""
+    releases = gh(f"repos/{repo}/releases?per_page=100", [])
+    return versions(r["tag_name"] for r in releases if not r["draft"])
+
+
 def git(*args):
     done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else None
@@ -242,8 +266,6 @@ def plan():
         rule for rule in environment.get("protection_rules", [])
         if rule["type"] == "required_reviewers" and rule.get("reviewers")
     ]
-    releases = gh(f"repos/{repo}/releases?per_page=100", [])
-    published = versions(r["tag_name"] for r in releases if not r["draft"])
     tags = git("ls-remote", "--tags", "--refs", "origin")
     if tags is None:
         raise Refused("the tags of the repository can't be read")
@@ -255,7 +277,7 @@ def plan():
         "ref": ref,
         "confirmed": confirmed,
         "on_main": git("merge-base", "--is-ancestor", commit, "origin/main") is not None,
-        "published": published,
+        "published": published(repo),
         "strays": strays(re.findall(r"refs/tags/(\S+)", tags)),
         "stores": stores,
         "old_track": env.get("PLAY_TRACK", "").strip(),
@@ -658,6 +680,18 @@ def sums(folder, check=False):
         raise Refused("these aren't the files that were assembled")
 
 
+def same(approved, public):
+    """A version that is out must have the approved files, and only the signature beside them."""
+    approved, public = pathlib.Path(approved), pathlib.Path(public)
+    before, now = ({path.name: digest(path) for path in folder.iterdir()} for folder in (approved, public))
+    added = {SIGNATURE, "SHA256SUMS"}
+    wrong = {name for name in (before.keys() | now.keys()) - added if before.get(name) != now.get(name)}
+    wrong |= added - now.keys()
+    if wrong:
+        raise Refused(f"what is public isn't what was approved: {', '.join(sorted(wrong))}")
+    sums(public, check=True)
+
+
 def main(args):
     env = os.environ
     match args:
@@ -683,6 +717,12 @@ def main(args):
             sums(folder)
         case ["sums", folder, "--check"]:
             sums(folder, check=True)
+        case ["out", tag]:
+            out = is_out(tag, published(env["GITHUB_REPOSITORY"]))
+            with open(env["GITHUB_OUTPUT"], "a") as file:
+                file.write(f"out={json.dumps(out)}\n")
+        case ["same", approved, public]:
+            same(approved, public)
         case _:
             raise Refused(__doc__)
 
