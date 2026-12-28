@@ -12,7 +12,7 @@ devices, and `administration`, which is the workspace and, for owners, the serve
 | [`model.rs`](src/model.rs) | The settings of one account, shared by all tabs and windows |
 | [`view.rs`](src/view.rs) | A tab: the list of pages, one page, its fields, the keyboard and the question for a password |
 | [`form.rs`](src/form.rs) | What a page is made of. Every control gets its ID, role and name here |
-| [`pages/`](src/pages) | What is on each page |
+| [`pages.rs`](src/pages.rs), `pages/` | What is on each page |
 
 - **A tab goes from page to page.** Its place is the page, so it is there again after a restart.
 - **Something that isn't possible is still there,** with the reason below it.
