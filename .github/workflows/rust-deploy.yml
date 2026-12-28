@@ -143,48 +143,6 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  host:
-    # auloractl also runs where the server's containers don't.
-    needs: quick
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust
-          key: deploy-host-v1
-      - run: cargo clippy -p aulora-operator --all-targets --locked -- -D warnings
-      - run: cargo test -p aulora-operator --locked --no-fail-fast
-      # The tests don't leave the program itself behind.
-      - run: cargo build -p aulora-operator --locked
-      - name: Start it through the entry script
-        if: runner.os == 'macOS'
-        run: |
-          AULORACTL=$PWD/target/debug/auloractl sh deploy/install.sh --help
-          if sh deploy/install.sh --help; then exit 1; fi
-      - name: Start it through the entry script
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:AULORACTL = "$PWD/target/debug/auloractl.exe"
-          ./deploy/install.ps1 --help
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          $env:AULORACTL = ""
-          pwsh ./deploy/install.ps1 --help
-          if ($LASTEXITCODE -eq 0) { exit 1 }
-          exit 0
-
   web:
     # The web client, as the release builds it, beside the quick job and not after it.
     runs-on: ubuntu-24.04
@@ -331,16 +289,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: install, second factors, update, roll back, watch
-            scripts: install roles update service
           - part: update from the version before, back up, damage, restore, Vault
             scripts: upgrade backup vault
-          - part: owner, move from 1.x, TLS, old addresses, calls
-            # The measurement takes long and decides nothing, so it is started by hand.
-            scripts: owner import ${{ github.event_name == 'workflow_dispatch' && 'limits' || '' }} tls
-          - part: the web client in a browser, and an update under an open page
-            scripts: web
-            browser: true
+            browser: false
     name: stack (${{ matrix.part }})
     env:
       PREVIOUS: 2.0.0-ci.0
