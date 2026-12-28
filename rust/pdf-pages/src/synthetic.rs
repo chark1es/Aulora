@@ -110,6 +110,41 @@ pub fn report(pages: usize) -> Vec<u8> {
     pdf(&objects)
 }
 
+/// One sheet of paper for each page, all with the same picture in JPEG.
+pub fn scans(pages: usize, (width, height): (u32, u32), jpeg: &[u8]) -> Vec<u8> {
+    let kids: String = (0..pages).map(|n| format!("{} 0 R ", 3 + 3 * n)).collect();
+    let mut objects = vec![
+        object("<< /Type /Catalog /Pages 2 0 R >>"),
+        object(format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>")),
+    ];
+    for number in 0..pages {
+        let (content, picture) = (4 + 3 * number, 5 + 3 * number);
+        objects.push(object(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {content} 0 R
+                /Resources << /XObject << /X1 {picture} 0 R >> >> >>"
+        )));
+        objects.push(stream("", b"595 0 0 842 0 0 cm /X1 Do"));
+        let entries = format!(
+            "/Type /XObject /Subtype /Image /Width {width} /Height {height}
+             /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"
+        );
+        objects.push(stream(&entries, jpeg));
+    }
+    pdf(&objects)
+}
+
+/// A map or a plan: so many short lines on one page.
+pub fn drawing(lines: usize) -> Vec<u8> {
+    let mut dice = Dice(0x0d2a);
+    let mut content = String::from("0.3 w\n");
+    for _ in 0..lines {
+        let (x, y) = (20 + dice.below(540), 20 + dice.below(790));
+        let (to_x, to_y) = (x + dice.below(16), y + dice.below(16));
+        let _ = writeln!(content, "{x} {y} m {to_x} {to_y} l S");
+    }
+    page("/MediaBox [0 0 595 842]", content.as_bytes(), vec![])
+}
+
 /// Each form draws the next one three times, so the last is drawn 3^`depth` times.
 fn fan(depth: usize) -> Vec<u8> {
     let form = |number: usize| {

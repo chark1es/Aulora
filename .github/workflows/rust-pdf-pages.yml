@@ -79,6 +79,19 @@ jobs:
         run: |
           set -o pipefail
           target/release/trial "$AULORA_PDFIUM" github.com:443 | tee trial.md
+      - name: Measure as a small server
+        # In the image that the server ships in, as closed as its compose file keeps it.
+        if: "!cancelled() && runner.os == 'Linux'"
+        run: |
+          set -o pipefail
+          cargo build --release --locked --example small_server
+          docker run --rm --cpuset-cpus 0,1 --memory 4g --memory-swap 4g --network none \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            -v "$PWD/target/release:/trial:ro" -v "$PWD/pdfium/lib:/pdfium:ro" \
+            --entrypoint /trial/examples/small_server \
+            gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd \
+            /trial/aulora-pdf-worker /pdfium/libpdfium.so | tee server.md
+          cat server.md >> "$GITHUB_STEP_SUMMARY"
       - name: Size of the download
         if: always()
         run: |
@@ -95,5 +108,7 @@ jobs:
         if: always()
         with:
           name: pdf-pages-${{ matrix.build }}
-          path: rust/pdf-pages/trial.md
+          path: |
+            rust/pdf-pages/trial.md
+            rust/pdf-pages/server.md
           if-no-files-found: warn

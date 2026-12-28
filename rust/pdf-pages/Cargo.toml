@@ -46,5 +46,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+# Only for the measurement of a server, which gives clients a picture and no pixels.
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
 [profile.dev]
 debug = 0
