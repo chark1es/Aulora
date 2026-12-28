@@ -380,7 +380,10 @@ workspace. The [checks](device/checks/server.rs) then do what a person does:
 - Without a network the app says so, and it goes on by itself once there is one again.
 - A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
 - In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one
-  frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved".
+  frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved". The log says
+  what a letter is made of: the way between the test and the app, the app's own work, and for each picture its layout,
+  recording and drawing. The wait for the next
+  picture is in the whole time too.
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
