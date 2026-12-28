@@ -484,3 +484,45 @@ fn the_app_can_take_back_what_it_said() {
     app.pass(MINUTE);
     assert!(app.shown.iter().all(|one| one.body != "Secret"));
 }
+
+#[test]
+fn what_the_app_said_goes_at_the_next_start_and_messages_stay() {
+    let mut app = App::start();
+    tell(&mut app, "calendar/event/e1", "In ten minutes");
+    app.say("general", "theo", "one");
+    assert_eq!(app.screen.len(), 2);
+    // It ends without a word, so both stay on the screen.
+    app.quit();
+    app.launch();
+    assert_eq!(app.sees(), [("Theo Park in #general", "one")]);
+    tell(&mut app, "calendar/event/e1", "In five minutes");
+    assert_eq!(app.sees()[1], ("Export", "In five minutes"));
+}
+
+#[test]
+fn whoever_was_removed_while_the_app_was_away_finds_no_notice() {
+    let mut app = App::start();
+    app.say("general", "theo", "one");
+    assert_eq!(app.screen.len(), 1);
+    app.quit();
+    app.world.removed = true;
+    app.launch();
+    assert!(app.screen.is_empty());
+    assert_eq!(app.shown.len(), 1);
+}
+
+#[test]
+fn a_lost_workspace_takes_what_the_app_said_and_lets_nothing_more_through() {
+    let mut app = App::start();
+    tell(&mut app, "board/card/c1", "Due");
+    assert_eq!(app.screen.len(), 1);
+    let access = json!({"me": null, "channels": [], "more": false});
+    app.emit("workspace", "access", access);
+    app.pass(1_000);
+    assert!(app.screen.is_empty());
+    // The feature hasn't heard of it yet.
+    tell(&mut app, "board/card/c2", "Due, too");
+    app.pass(MINUTE);
+    assert!(app.screen.is_empty());
+    assert_eq!(app.shown.len(), 1);
+}

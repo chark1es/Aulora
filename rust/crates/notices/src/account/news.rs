@@ -27,7 +27,13 @@ impl One {
     }
 
     /// The app itself has something to say. The newest about a place replaces the older ones.
+    /// Nothing if this person isn't in the workspace any more. Until the server has said
+    /// whether they are, it waits.
     pub fn tell(&mut self, route: &str, title: &str, words: &str, cx: &mut Cx<'_>) {
+        let account = cx.accounts.account(self.number);
+        if account.is_none_or(|account| account.lists.standing() == Standing::Outside) {
+            return;
+        }
         let id = format!("{OWN}{route}");
         self.sayings.retain(|one| one.id != id);
         let place = Place::Own {

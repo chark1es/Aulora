@@ -111,6 +111,8 @@ pub(crate) struct World {
     pub wakes: BTreeMap<String, Value>,
     /// These channels aren't for Mira any more.
     pub lost: BTreeSet<String>,
+    /// Mira isn't in the workspace any more.
+    pub removed: bool,
     events: Vec<(String, i64, &'static str, Value)>,
     /// Older events than these are gone.
     pub kept_from: i64,
@@ -147,6 +149,7 @@ impl World {
             waiting: json!([]),
             wakes: BTreeMap::new(),
             lost: BTreeSet::new(),
+            removed: false,
             events: vec![],
             kept_from: 0,
         }
@@ -231,7 +234,7 @@ impl World {
             return (!self.lost.contains(channel)).then(|| json!(self.counts(channel)));
         }
         Some(match stream {
-            "user:mira" => fixtures::user(true, &self.directs, false),
+            "user:mira" => fixtures::user(!self.removed, &self.directs, false),
             "workspace" => self.workspace(),
             "calls" => {
                 let calls: Vec<&Value> = self.calls.values().collect();

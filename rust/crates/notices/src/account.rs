@@ -340,6 +340,13 @@ impl One {
         }
     }
 
+    /// Something is on screen, in the list, or waits to be shown.
+    fn has_any(&self) -> bool {
+        let book = self.book.as_ref();
+        !self.sayings.is_empty()
+            || book.is_some_and(|book| !book.shown.is_empty() || !book.items.is_empty())
+    }
+
     /// Reads the book.
     fn open(&self, step: &mut Step) {
         step.jobs.push(self.job(Work::Open));
@@ -383,6 +390,9 @@ impl One {
             }
         }
         self.book = Some(book);
+        // The app knows only in memory what it said, so after a crash nobody could take these
+        // back. It says again what still holds.
+        self.hide(cx, |one| one.id.starts_with(OWN));
         if let (Some(book), Some(left)) = (&mut self.book, self.left.take()) {
             book.join(left);
             self.dirty = true;
@@ -632,7 +642,8 @@ impl One {
             return;
         };
         match account.lists.standing() {
-            Standing::Outside if self.begun => self.lose(cx),
+            // Also what an earlier run showed, if the person was removed while the app was away.
+            Standing::Outside if self.begun || self.has_any() => self.lose(cx),
             Standing::Member if account.is_online() => {
                 let sections = [Section::Meetings, Section::Github, Section::Drive];
                 let sections = sections.map(|section| has(account, section));
@@ -1093,7 +1104,14 @@ impl One {
     /// Someone clicked on a notice, or put it away. Returns where it leads.
     pub fn touched(&mut self, id: &str, cx: &mut Cx<'_>) -> Option<Place> {
         let shown = &self.book.as_ref()?.shown;
-        let place = shown.iter().find(|one| one.id == id)?.place.clone();
+        let place = match (shown.iter().find(|one| one.id == id), id.strip_prefix(OWN)) {
+            (Some(one), _) => one.place.clone(),
+            // From an earlier run, which this one has forgotten.
+            (None, Some(route)) => Place::Own {
+                route: route.to_owned(),
+            },
+            (None, None) => return None,
+        };
         self.hide(cx, |one| one.id == id);
         Some(place)
     }

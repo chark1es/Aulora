@@ -160,11 +160,14 @@ impl Book {
         self.since = self.since.max(other.since);
     }
 
-    /// For another process: IDs and times, and neither content nor who wrote what.
+    /// For another process: IDs and times, and neither content nor who wrote what. What the app
+    /// said itself isn't in it, because a process that starts takes that away.
     fn ledger(&self) -> String {
+        let shown = self.shown.iter().filter(|one| !one.id.starts_with(OWN));
         let ledger = Self {
             cursor: None,
             items: vec![],
+            shown: shown.cloned().collect(),
             ..self.clone()
         };
         serde_json::to_string(&ledger).unwrap_or_default()
@@ -335,6 +338,7 @@ mod tests {
         // Of the two, only the first is news. The other was hidden here meanwhile.
         other.show(shown("message:b"));
         other.show(shown("message:a"));
+        other.show(shown("own:board/card/c1"));
         book.join(Book::of_ledger(&other.ledger()));
         assert_eq!(book.shown.len(), 1);
         assert_eq!(book.shown[0].id, "message:b");
