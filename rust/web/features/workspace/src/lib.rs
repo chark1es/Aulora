@@ -3,9 +3,15 @@
 //! again.
 #![cfg(target_family = "wasm")]
 mod admin;
+pub mod asked;
+mod bans;
+mod blocked;
 mod categories;
 mod channels;
+mod features;
+mod invites;
 mod join;
+mod log;
 mod model;
 mod naming;
 mod order;
@@ -13,9 +19,9 @@ mod people;
 mod permissions;
 mod picker;
 mod roles;
-mod server;
 mod text;
-pub use admin::Admin;
+mod why;
+pub use admin::{Admin, administration, comings, pages, places_with};
 pub use categories::CategorySettings;
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
 pub use join::Invitation;
@@ -29,6 +35,21 @@ pub use text::{body, document, named};
 use aulora_web_shell::Shell;
 use aulora_web_ui::Show;
 use leptos::{prelude::*, task::spawn_local};
+
+/// When a day from a field for dates begins for whoever reads this.
+fn day_begin(day: &str) -> Option<i64> {
+    let date = js_sys::Date::new(&format!("{day}T00:00:00").into());
+    let at = date.get_time();
+    // An empty field gives a date that isn't one.
+    at.is_finite().then_some(at as i64)
+}
+
+/// The last moment of that day. It can have 23 or 25 hours.
+fn day_end(day: &str) -> Option<i64> {
+    let date = js_sys::Date::new(&format!("{day}T23:59:59.999").into());
+    let at = date.get_time();
+    at.is_finite().then_some(at as i64)
+}
 
 /// Once, after `aulora_web_identity::begin`.
 pub fn begin(shell: Shell) {
@@ -69,12 +90,17 @@ pub fn for_members(shell: Shell, view: impl Fn() -> AnyView + Send + Sync + 'sta
     .into_any()
 }
 
+/// Puts a text on the clipboard. Returns whether the browser allowed it.
+async fn copied(text: &str) -> bool {
+    let clipboard = window().navigator().clipboard();
+    let written = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(text)).await;
+    written.is_ok()
+}
+
 /// Puts a text on the clipboard, and says so either way.
 pub fn copy(shell: Shell, text: String) {
     spawn_local(async move {
-        let clipboard = window().navigator().clipboard();
-        let written = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(&text)).await;
-        if written.is_ok() {
+        if copied(&text).await {
             shell.say("Copied");
         } else {
             shell.tell("This browser didn't allow copying.");

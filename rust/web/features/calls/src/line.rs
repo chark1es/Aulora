@@ -1,0 +1,86 @@
+//! One connection to a call, behind an interface that a test can fill too.
+use aulora_web_call::{Call, Page, Source};
+use js_sys::Array;
+use std::{pin::Pin, rc::Rc};
+use wasm_bindgen::JsValue;
+
+/// What the browser said about a device: whether it is used now, or why not.
+pub type Opening = Pin<Box<dyn Future<Output = Result<bool, JsValue>>>>;
+
+/// See `aulora_web_call::Call`, which explains each of these.
+pub trait Line {
+    fn join(&self);
+    fn grant(&self, url: String, token: String, relays: Array);
+    fn refuse(&self);
+    fn leave(&self);
+    fn allow(&self, identities: Vec<String>);
+    fn microphone(&self, constraints: JsValue) -> Opening;
+    fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening;
+    fn share(&self, options: JsValue, rate: u32) -> Opening;
+    fn show(&self, who: String, picture: Source, width: u32, height: u32);
+    fn hide(&self, who: String, picture: Source);
+    fn stop(&self, source: Source);
+    fn mute(&self, source: Source, muted: bool);
+    fn deafen(&self, deaf: bool);
+    fn listen(&self);
+}
+
+/// Makes a connection for a listener.
+pub type Open = fn(Rc<dyn Page>) -> Rc<dyn Line>;
+/// Loads what makes them. `None` if that failed. Asking again tries again.
+pub type Engine = fn() -> Pin<Box<dyn Future<Output = Option<Open>>>>;
+
+struct Real(Rc<Call>);
+
+impl Line for Real {
+    fn join(&self) {
+        self.0.join();
+    }
+    fn grant(&self, url: String, token: String, relays: Array) {
+        self.0.grant(url, token, relays);
+    }
+    fn refuse(&self) {
+        self.0.refuse();
+    }
+    fn leave(&self) {
+        self.0.leave();
+    }
+    fn allow(&self, identities: Vec<String>) {
+        self.0.allow(identities);
+    }
+    fn microphone(&self, constraints: JsValue) -> Opening {
+        let call = self.0.clone();
+        Box::pin(async move { call.microphone(&constraints).await })
+    }
+    fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening {
+        let call = self.0.clone();
+        Box::pin(async move { call.camera(&constraints, width, height, rate).await })
+    }
+    fn share(&self, options: JsValue, rate: u32) -> Opening {
+        let call = self.0.clone();
+        Box::pin(async move { call.share(options, rate).await })
+    }
+    fn show(&self, who: String, picture: Source, width: u32, height: u32) {
+        self.0.show(who, picture, width, height);
+    }
+    fn hide(&self, who: String, picture: Source) {
+        self.0.hide(who, picture);
+    }
+    fn stop(&self, source: Source) {
+        self.0.stop(source);
+    }
+    fn mute(&self, source: Source, muted: bool) {
+        self.0.mute(source, muted);
+    }
+    fn deafen(&self, deaf: bool) {
+        self.0.deafen(deaf);
+    }
+    fn listen(&self) {
+        self.0.listen();
+    }
+}
+
+/// The real engine. It is a part of its own: reach it only from there.
+pub fn engine() -> Open {
+    |page| Rc::new(Real(Rc::new(Call::new(page, false))))
+}

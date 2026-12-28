@@ -1,5 +1,5 @@
 //! Making and changing channels, and who is in them.
-use crate::{PeoplePicker, permissions::OverrideEditor, workspace};
+use crate::{PeoplePicker, blocked::Blocked, permissions::OverrideEditor, workspace};
 use aulora_api::{
     Id,
     access::{
@@ -272,6 +272,8 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
             topic.set(channel.topic.unwrap_or_default());
         }
     });
+    // They are read again when someone is kept out, which is one of them.
+    let exceptions = Trigger::new();
     let read = move |part: fn(&Channel) -> bool| {
         Signal::derive(move || place.with(|c| c.as_ref().is_some_and(part)))
     };
@@ -353,7 +355,11 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
                     run(shell, ArchiveChannel { channel, archived }, |()| {});
                 })
             />
-            <Overrides scope=Scope::Channel(id.get_value()) />
+            <Blocked channel=id.get_value() changed=Callback::new(move |()| exceptions.notify()) />
+            {move || {
+                exceptions.track();
+                view! { <Overrides scope=Scope::Channel(id.get_value()) /> }
+            }}
         </Dialog>
     }
 }

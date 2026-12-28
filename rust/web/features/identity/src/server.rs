@@ -35,6 +35,8 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
     let held = RwSignal::new(None::<MailSettings>);
     let problem = RwSignal::new(None::<String>);
     let done = RwSignal::new(None::<&'static str>);
+    // Someone is setting up a new server, and hears what comes after this.
+    let first = untrack(unfinished);
     let load = move || {
         spawn_local(async move {
             let found = match shell.http().ask(&GetMailSettings {}).await {
@@ -194,6 +196,13 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
             </button>
         </form>
         <p role="status">{move || done.get()}</p>
+        <Show when=move || first && !unfinished()>
+            <p>
+                "Next: "
+                <a href="/admin/features">"choose what this workspace needs"</a>
+                ", such as boards and notes."
+            </p>
+        </Show>
         <p class="problem" role="alert">
             {move || problem.get()}
         </p>
@@ -398,10 +407,11 @@ fn look(shell: Shell, setup: RwSignal<Option<Setup>>) {
 
 fn setup_changed() {
     if let Some(setup) = SETUP.get() {
-        setup.set(Some(Setup {
-            claimed: true,
-            complete: true,
-        }));
+        setup.update(|setup| {
+            if let Some(setup) = setup {
+                (setup.claimed, setup.complete) = (true, true);
+            }
+        });
     }
 }
 
