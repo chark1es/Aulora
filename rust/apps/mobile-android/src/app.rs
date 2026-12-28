@@ -1684,11 +1684,15 @@ impl App {
     }
 
     /// Whether nobody may get this touch, because it was for something that has just gone.
-    pub fn keeps(&self, env: &mut Env, id: jlong, touch: &MotionEvent) -> Result<bool> {
-        match self.window(id) {
-            Some(window) => window.guard.keeps(env, &window.host, touch),
-            None => Ok(false),
+    pub fn keeps(self: &Rc<Self>, env: &mut Env, id: jlong, touch: &MotionEvent) -> Result<bool> {
+        let Some(window) = self.window(id) else {
+            return Ok(false);
+        };
+        let is_kept = window.guard.keeps(env, &window.host, touch)?;
+        if !is_kept {
+            ui::call::touched(env, self, touch)?;
         }
+        Ok(is_kept)
     }
 
     /// This activity is the small window now, or isn't any more.

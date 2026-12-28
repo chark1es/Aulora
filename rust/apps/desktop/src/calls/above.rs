@@ -251,6 +251,29 @@ impl Render for Above {
         } else {
             who
         };
+        // Said by a screen reader in the window that is in front.
+        let reduced = self.calling.read(cx).reduced().map(|words| {
+            let undo = kit::button(colors, "above.undo", "Undo", Kind::Other, true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.calling
+                        .update(cx, |calling, cx| calling.tell(Command::UndoReduction, cx));
+                }),
+            );
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .pt_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(kit::note(colors, "above.reduced", words)),
+                )
+                .child(undo)
+        });
         let mute = if muted { "Unmute" } else { "Mute" };
         let mute = kit::button(colors, "above.mute", mute, Kind::Other, true).on_click(
             cx.listener(move |this, _, _, cx| {
@@ -336,6 +359,7 @@ impl Render for Above {
                     .children(picture)
                     .children(measured),
             )
+            .children(reduced)
             .child(
                 div()
                     .flex()

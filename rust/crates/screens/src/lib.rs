@@ -152,6 +152,8 @@ enum Pane {
     Before(Id),
     /// Before a camera that shows what someone had hidden.
     Reveal,
+    /// Whom they hear in a call, and what else can be changed in it.
+    Adjust,
     /// What someone chose for calls on this phone.
     Tuning,
     /// What others made that is in the app.
@@ -193,6 +195,7 @@ impl Pane {
             | Self::Pins(_)
             | Self::Before(_)
             | Self::Reveal
+            | Self::Adjust
             | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
@@ -810,6 +813,8 @@ impl Client {
             self.leave_trial();
             self.unsee();
             self.close_camera();
+            // Nobody holds a button of an app that isn't there.
+            self.talk(false);
         }
         self.follow_notice();
         let mut out = vec![];
@@ -1244,6 +1249,7 @@ impl Client {
             Pane::Reveal => return Some(self.reveal_view(account)),
             Pane::Before(channel) => return self.before_view(account, channel, notice),
             Pane::Tuning => return self.tuning_view(account, notice),
+            Pane::Adjust => return self.adjust_view(account, notice),
             Pane::Pins(room) => return self.pins_view(room, notice),
             Pane::Threads => return self.threads_view(account, notice),
             Pane::Search => return self.search_view(account),
@@ -1260,6 +1266,7 @@ impl Client {
             | Pane::Services(_)
             | Pane::Before(_)
             | Pane::Reveal
+            | Pane::Adjust
             | Pane::Tuning
             | Pane::Pins(_)
             | Pane::Threads

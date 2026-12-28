@@ -16,9 +16,10 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, ns_string};
 use objc2_ui_kit::{
-    NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIFontTextStyle,
-    UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
-    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment,
+    NSLayoutConstraint, NSObjectUIAccessibility, UIAccessibilityIsSwitchControlRunning,
+    UIAccessibilityIsVoiceOverRunning, UIButton, UIButtonConfiguration, UIControlEvents,
+    UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline,
+    UILabel, UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment,
     UIStackViewDistribution, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
     UIViewController,
 };
@@ -55,6 +56,8 @@ pub struct CallIvars {
     small: OnceCell<Option<Small>>,
     /// The small window is there.
     floats: Cell<bool>,
+    /// The first button is the one to talk.
+    has_talk: Cell<bool>,
     place: Place,
     parts: OnceCell<Parts>,
 }
@@ -206,6 +209,7 @@ impl CallScreen {
             pictures: RefCell::default(),
             small: OnceCell::new(),
             floats: Cell::new(false),
+            has_talk: Cell::new(false),
             place,
             parts: OnceCell::new(),
         });
@@ -396,6 +400,12 @@ impl CallScreen {
         if old.as_ref().map(Call::buttons) != Some(call.buttons()) {
             self.show_buttons(parts, &call);
         }
+        if let Some(first) = parts.buttons.arrangedSubviews().firstObject() {
+            // VoiceOver says it after the name. Nobody else needs it, with a finger on the button.
+            let state = if call.is_talking { "On" } else { "Off" };
+            let state = call.holds.then(|| string(state));
+            first.setAccessibilityValue(state.as_deref(), self.mtm());
+        }
         self.say_notice();
     }
 
@@ -426,6 +436,8 @@ impl CallScreen {
         if let Some(small) = self.small(parts, call.can_float) {
             small.follows(call.can_float && call.is_on());
             small.name(&call.title);
+            let state = call.state.filter(|_| call.is_reduced);
+            small.says(state);
         }
         self.arrange();
     }
@@ -581,12 +593,53 @@ impl CallScreen {
         app::notice_shown(has_notice && self.is_seen());
     }
 
+    /// The button is held for as long as somebody talks. A screen reader and a switch can't hold
+    /// one, so with those each press turns it around.
+    fn hold_to_talk(button: &UIButton, account: u64, mtm: MainThreadMarker) {
+        let act =
+            move |on: bool| app::act(&Action::Call(account, Act::Talk(on)), &Typed::default());
+        let presses =
+            || UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning();
+        let down = move || {
+            if !presses() {
+                act(true);
+            }
+        };
+        let up = move || {
+            let talks = app::call().is_some_and(|call| call.is_talking);
+            act(presses() && !talks);
+        };
+        let lost = move || act(false);
+        let ways: [(UIControlEvents, Box<dyn Fn()>); 3] = [
+            (UIControlEvents::TouchDown, Box::new(down)),
+            (UIControlEvents::TouchUpInside, Box::new(up)),
+            (
+                UIControlEvents::TouchUpOutside | UIControlEvents::TouchCancel,
+                Box::new(lost),
+            ),
+        ];
+        for (when, does) in ways {
+            button.addAction_forControlEvents(&action("", None, does, mtm), when);
+        }
+    }
+
     fn show_buttons(&self, parts: &Parts, call: &Call) {
         let mtm = self.mtm();
-        for button in parts.buttons.arrangedSubviews().to_vec() {
+        let new = call.buttons();
+        // The one to talk stays, because a finger can be on it.
+        let is_talk = |all: &[(Act, &str)]| matches!(all.first(), Some((Act::Talk(_), _)));
+        let had_talk = self.ivars().has_talk.replace(is_talk(&new));
+        let keeps = usize::from(had_talk && is_talk(&new));
+        for button in parts
+            .buttons
+            .arrangedSubviews()
+            .to_vec()
+            .into_iter()
+            .skip(keeps)
+        {
             button.removeFromSuperview();
         }
-        for (at, (act, name)) in call.buttons().into_iter().enumerate() {
+        for (at, (act, name)) in new.into_iter().enumerate().skip(keeps) {
             // The first one is what someone needs in a hurry.
             let look = if at == 0 {
                 let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
@@ -604,10 +657,17 @@ impl CallScreen {
                 look
             };
             letter(&look);
-            let does = Action::Call(call.account, act);
-            let tap = move || app::act(&does, &Typed::default());
-            let tap = action(name, None, tap, mtm);
-            let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
+            let button = if matches!(act, Act::Talk(_)) {
+                look.setTitle(Some(&string(name)));
+                let button = UIButton::buttonWithConfiguration_primaryAction(&look, None);
+                Self::hold_to_talk(&button, call.account, mtm);
+                button
+            } else {
+                let does = Action::Call(call.account, act);
+                let tap = move || app::act(&does, &Typed::default());
+                let tap = action(name, None, tap, mtm);
+                UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap))
+            };
             let height = button.heightAnchor();
             let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
             height.setActive(true);

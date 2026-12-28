@@ -99,10 +99,7 @@ impl Client {
             let found = faces.iter().find(|(own, _)| own == user);
             found.and_then(|(_, face)| face.clone())
         };
-        let (joins_muted, microphone) = (
-            self.calling.tuning.settings.join_muted,
-            self.calling.microphone,
-        );
+        let how = self.calling.joining();
         // The same as `call`, with a borrow of its own.
         let calls = self.calling.calls.as_ref();
         let calls = calls.and_then(|calls| calls.of(account));
@@ -129,7 +126,7 @@ impl Client {
             let row = list.tap("conversation", "Conversation", detail, open, "Open");
             row.badge = own.unread(channel).and_then(unread);
             if may && !is_here {
-                tuning::joining(account, joins_muted, microphone, &mut list);
+                tuning::joining(account, how, &mut list);
                 if is_elsewhere {
                     list.row("other", "", "Joining ends the call that you’re in.");
                 }

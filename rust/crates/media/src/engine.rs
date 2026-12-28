@@ -120,7 +120,8 @@ pub enum Command {
     ReduceVideo(bool),
     /// How large a tile is drawn, or `None` when it isn't.
     Show(TileKey, Option<(u32, u32)>),
-    /// 0 to 2, for one person.
+    /// 0 to 2, for one person. A phone plays the sound itself and can't make one person louder or
+    /// quieter, so there they are heard at any number but 0.
     Volume(UserId, f32),
     Settings(Box<Settings>),
     /// Runs the microphone's meter outside a call, for the settings page.
@@ -1314,8 +1315,10 @@ impl Driver {
         }
         if self.hosts.transport.records() {
             // The system asks the person when it opens, and shows that it is open. So
-            // only once they can be heard, and whoever only listens is never asked.
-            if self.opened || !self.transmitting() {
+            // only once they want to be heard, and whoever only listens is never asked.
+            // For push-to-talk it opens before the first press, and sends silence: that
+            // press would lose its first words otherwise.
+            if self.opened || !self.may_be_heard() {
                 return;
             }
             self.opened = true;
@@ -1390,6 +1393,13 @@ impl Driver {
                 };
                 self.shared.mixer.set_line_volume(track, *volume);
             }
+        }
+        if self.hosts.transport.records()
+            && let Some(connection) = &self.connection
+        {
+            let is_hushed = |user: &UserId| self.volumes.get(user) == Some(&0.0);
+            let hushed = self.session.others().filter(|row| is_hushed(&row.user));
+            connection.hush(hushed.map(|row| row.identity.clone()).collect());
         }
     }
 
@@ -1488,12 +1498,16 @@ impl Driver {
     }
 
     fn transmitting(&self) -> bool {
+        self.may_be_heard() && (!self.settings.push_to_talk || self.talking)
+    }
+
+    /// The same, whether or not the key of push-to-talk is down.
+    fn may_be_heard(&self) -> bool {
         self.session.call().is_some()
             && !self.session.holds_sound()
             && !self.interrupted
             && !self.media.muted
             && !self.media.deafened
-            && (!self.settings.push_to_talk || self.talking)
     }
 
     /// Lets our sound go once the notice about a transcript has stood.

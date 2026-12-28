@@ -660,7 +660,7 @@ These are **planning floors**. The tables below map [audited capabilities](featu
 | M9 | N04, V15, H06 | Web Push, browser PiP, visitor lobby and guest calls plus web adaptations of all required rows below |
 | M10 | All required rows | Final bridge, distribution and coordinated acceptance |
 
-M0 measures feasibility. M1–M5 implement shared behavior and desktop delivery. Carry R16 into M2 policy tests and M3 moderation review, D03 into M1 research and V12 into M3 audio research. Price any newly approved work separately. M5 documents the six proposed cuts (R10, C06, T11, M12, I03, P02) and tests their replacements or recovery routes. M10 repeats those checks.
+M0 measures feasibility. M1–M5 implement shared behavior and desktop delivery. Carry R16 into M2 policy tests and M3 moderation review, and D03 into M1 research. V12 is dropped. Price any newly approved work separately. M5 documents the six proposed cuts (R10, C06, T11, M12, I03, P02) and tests their replacements or recovery routes. M10 repeats those checks.
 
 ### M3 work breakdown
 
