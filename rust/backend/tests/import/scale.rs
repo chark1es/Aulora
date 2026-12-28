@@ -309,12 +309,12 @@ async fn the_watchers_can_begin_before_the_import_has_written_anything() {
         return;
     };
     let mut seen = Seen::new();
-    let why = tokio::select! {
-        why = stuck(&world, SLOW, Duration::from_secs(2)) => why,
+    let found = tokio::select! {
+        found = stuck(&world, SLOW, Duration::from_secs(2)) => found,
         () = seen.watch(&world, 1) => unreachable!("it never ends"),
     };
     // What the watchers ask themselves doesn't count as progress.
-    assert_eq!(why, "no statement ran for 2s");
+    assert_eq!(found, ("no statement ran for 2s".to_owned(), None));
     assert!(seen.begun.is_none() && seen.most.database > 0);
     world.close().await;
 }
