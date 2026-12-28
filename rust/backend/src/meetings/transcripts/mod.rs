@@ -12,6 +12,7 @@ mod summary;
 mod voice;
 
 pub(super) use endpoint::check as check_address;
+pub use service::{TranscriberHealth, transcriber_health};
 pub(super) use session::{arrived, block, call_ended, check_addon, departed};
 pub(super) use voice::{guest_is_out, guest_opts_out, guest_ticket};
 

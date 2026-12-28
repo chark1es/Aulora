@@ -8,7 +8,7 @@ use crate::{Env, Outbound, Request};
 use aulora_api::{Id, transcripts::AudioTicket};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -104,6 +104,30 @@ impl<'a> Runtime<'a> {
             Err(_) => Err("The transcription service couldn't be reached.".into()),
         }
     }
+
+    /// What it answers about itself. `None` if it doesn't. This needs no secret, so
+    /// it doesn't show whether the two sides have the same one.
+    pub async fn health(&self, outbound: &Outbound) -> Option<Health> {
+        let mut request = Request::get(format!("{}/health", self.url));
+        request.timeout = Duration::from_secs(5);
+        request.max_reply = 16 * 1024;
+        let reply = outbound.send(request).await.ok()?;
+        match reply.ok() {
+            true => serde_json::from_slice(&reply.body).ok(),
+            false => None,
+        }
+    }
+}
+
+/// The part of the answer that counts. `status` is that of the model.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Health {
+    pub status: String,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[cfg(test)]

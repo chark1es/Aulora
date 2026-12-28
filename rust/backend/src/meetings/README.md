@@ -111,6 +111,9 @@ file here changes.
 Everything runs in the transaction of the change. An error undoes it, so queue a job for anything slow.
 `MeetingInfo` has no title, because titles are content.
 
+**For a checkup,** `transcriber_health(state)` asks the transcriber how it is. `Silent` means that it answers
+but never reports here, which is usually another `TRANSCRIBER_TOKEN` or a wrong address on its side.
+
 With the calendar package, `copy` calls `calendar::put_meeting` and `drop_copy` calls
 `calendar::drop_meeting`. Both take the same values. The meeting goes from the calendar when its owner can't
 see it any more.

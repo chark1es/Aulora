@@ -5,7 +5,7 @@ use super::{
     service_changed, settings,
     settings::STALE_MS,
 };
-use crate::{Ctx, Error, Handle, Job, Result, Run, State, access};
+use crate::{Ctx, Error, Handle, Job, Result, Run, State, access, meetings::one_line};
 use aulora_api::{
     access::Addon,
     transcripts::{InstallModel, MODELS, ModelStatus},
@@ -352,6 +352,55 @@ impl Job for Install {
         }
         ctx.commit().await
     }
+}
+
+/// How the transcriber is, for whoever runs the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TranscriberHealth {
+    /// This server has no `TRANSCRIBER_TOKEN`.
+    NotSetUp,
+    /// Nothing answers at `TRANSCRIBER_URL`.
+    Unreachable,
+    /// It answers, but hasn't reported here for minutes. Usually it has another
+    /// `TRANSCRIBER_TOKEN`, or doesn't know the address of this server.
+    Silent,
+    /// It works and has no model yet, or is downloading one.
+    WithoutModel {
+        downloading: bool,
+    },
+    /// Its model can't be used, and why, on one line.
+    Failed(String),
+    Ready {
+        model: String,
+    },
+}
+
+/// Asks the transcriber how it is. This makes a request, so don't hold a
+/// transaction meanwhile. It works with the addon switched off too.
+pub async fn transcriber_health(state: &State) -> Result<TranscriberHealth> {
+    let Some(runtime) = Runtime::of(state.env()) else {
+        return Ok(TranscriberHealth::NotSetUp);
+    };
+    let Some(health) = runtime.health(state.outbound()).await else {
+        return Ok(TranscriberHealth::Unreachable);
+    };
+    let seen_at = {
+        let mut db = state.pool().acquire().await?;
+        settings::load(&mut db).await?.seen_at
+    };
+    if seen_at.is_none_or(|at| state.now() - at > STALE_MS) {
+        return Ok(TranscriberHealth::Silent);
+    }
+    Ok(match (health.status.as_str(), health.model_id) {
+        ("ready", Some(model)) => TranscriberHealth::Ready { model },
+        ("error", _) => {
+            let error = one_line(&health.error.unwrap_or_default());
+            TranscriberHealth::Failed(error.chars().take(MAX_ERROR).collect())
+        }
+        (status, _) => TranscriberHealth::WithoutModel {
+            downloading: status == "downloading",
+        },
+    })
 }
 
 /// Tells everyone when the transcriber has fallen silent. It can't say so itself.

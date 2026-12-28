@@ -10,6 +10,7 @@ use aulora_api::{
     guests::{GuestOptOut, path},
     transcripts::*,
 };
+use aulora_backend::{TranscriberHealth, transcriber_health};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
@@ -373,4 +374,48 @@ async fn only_the_transcriber_may_report() {
     let status = hall.text("SELECT speech_status FROM transcription").await;
     assert_eq!(status.as_deref(), Some("ready"));
     hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkup_learns_what_is_wrong_with_the_transcriber() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let health = async |body: Value| {
+        hall.outside.answer(200, body.to_string());
+        transcriber_health(hall.state()).await.unwrap()
+    };
+    // As it answers: the state of the model has taken the place of an "ok".
+    let ready = json!({
+        "status": "ready", "models": [MODEL], "modelId": MODEL, "progress": 100, "error": null,
+    });
+    let expected = TranscriberHealth::Ready {
+        model: MODEL.into(),
+    };
+    assert_eq!(health(ready.clone()).await, expected);
+    let asked = hall.outside.asked().remove(0);
+    assert_eq!(asked.0, format!("{TRANSCRIBER}/health"));
+    assert_eq!(asked.1, "", "it needs no secret");
+    for (status, downloading) in [("not_installed", false), ("downloading", true)] {
+        let body = json!({"status": status, "modelId": null, "error": null});
+        let expected = TranscriberHealth::WithoutModel { downloading };
+        assert_eq!(health(body).await, expected);
+    }
+    let broken = json!({"status": "error", "modelId": MODEL, "error": "no\nspace"});
+    let expected = TranscriberHealth::Failed("no space".into());
+    assert_eq!(health(broken).await, expected);
+    // Nobody is there, or something else is.
+    let nobody = transcriber_health(hall.state()).await.unwrap();
+    assert_eq!(nobody, TranscriberHealth::Unreachable);
+    assert_eq!(health(json!("hello")).await, TranscriberHealth::Unreachable);
+    // It answers, but its reports don't arrive.
+    hall.server.advance(4 * MINUTE);
+    assert_eq!(health(ready).await, TranscriberHealth::Silent);
+    hall.close().await;
+
+    let without = Hall::build(Vec::new, |env| env.with("TRANSCRIBER_TOKEN", "")).await;
+    let without = without.unwrap();
+    let off = transcriber_health(without.state()).await.unwrap();
+    assert_eq!(off, TranscriberHealth::NotSetUp);
+    without.close().await;
 }
