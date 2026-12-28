@@ -627,7 +627,7 @@ fn sounds_of_1x_are_taken_once_and_said_to_be_safe_only_when_they_are() {
 }
 
 /// What the question behind this button or row says, and goes back from it.
-fn asks(phone: &mut Phone, words: &str) -> String {
+pub(super) fn asks(phone: &mut Phone, words: &str) -> String {
     phone.press(words);
     let text = view(&mut phone.client).shape.text.unwrap();
     phone.press("Cancel");

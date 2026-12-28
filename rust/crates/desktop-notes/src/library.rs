@@ -28,18 +28,6 @@ use crate::{
     moment, named, route_to,
 };
 
-/// The colors on offer for tags, with names for those who can't see them.
-const COLORS: [(&str, &str); 8] = [
-    ("Orange", "#c2410c"),
-    ("Red", "#be123c"),
-    ("Pink", "#a21caf"),
-    ("Violet", "#6d28d9"),
-    ("Blue", "#1d4ed8"),
-    ("Teal", "#0f766e"),
-    ("Green", "#15803d"),
-    ("Brown", "#854d0e"),
-];
-
 /// What the bar above the list asks for.
 #[derive(Clone, PartialEq)]
 enum Form {
@@ -95,7 +83,7 @@ impl Library {
             known: SharedString::default(),
             form: None,
             name,
-            color: COLORS[0].1.into(),
+            color: words::COLORS[0].1.into(),
             act: None,
             problem: None,
             made: None,
@@ -458,21 +446,7 @@ impl Library {
         if !book.search().text().is_empty() {
             return "Search".into();
         }
-        let shelves = book.shelves();
-        match &self.which {
-            Which::All => "All notes".into(),
-            Which::Unfiled => "Without a folder".into(),
-            Which::Archived => "Archive".into(),
-            Which::Folder(id) => {
-                let folder = shelves.and_then(|it| it.folder(id));
-                named(folder.map_or("", |folder| &folder.name), "folder")
-            }
-            Which::Tag(id) => {
-                let tags = shelves.map(|it| it.tags()).unwrap_or_default();
-                let tag = tags.into_iter().find(|tag| tag.id == *id);
-                named(tag.map_or("", |tag| &tag.name), "tag")
-            }
-        }
+        words::place(book, &self.which)
     }
 
     /// What can be done with the folder or the tag that is shown.
@@ -642,9 +616,9 @@ impl Library {
     fn colors(&self, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
         // One from another client can be any color.
-        let own = COLORS.iter().all(|(_, code)| *code != self.color);
+        let own = words::COLORS.iter().all(|(_, code)| *code != self.color);
         let own = own.then_some(("As it is", self.color.as_str()));
-        let all = own.into_iter().chain(COLORS);
+        let all = own.into_iter().chain(words::COLORS);
         let all = all.map(|(name, code)| {
             let chosen = code == self.color;
             let id = self.id(&format!("color.{}", code.trim_start_matches('#')));

@@ -388,13 +388,19 @@ doesn't have yet, include it.
 CI also starts the app itself, on the same versions of Android, with the server that this repository
 builds. [start.sh](device/server/start.sh) puts it on the stage of the web client's tests, with HTTPS and a
 certificate authority made for that run, and [people.mjs](device/server/people.mjs) fills it with a made-up
-workspace. The [checks](device/checks/server.rs) then do what a person does:
+workspace. [act.mjs](../mobile-ios/device/act.mjs) lets a check have somebody else do something while the app is open.
+The [checks](device/checks/server.rs) then do what a person does, also [on boards](device/checks/boards.rs):
 
 - An authority that the phone doesn't know, and a certificate for another address, are refused and explained.
 - A wrong password is explained. The right one leads to the channels and conversations, without the private
   channel of others. They are back after a restart, from what Android's key store sealed.
 - Without a network the app says so, and it goes on by itself once there is one again.
 - A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
+- A card is made on a board, moved from its menu, and found in the next column with a swipe.
+- Somebody else changes the title that this person is writing, and both titles are there to choose from.
+- Somebody takes a board away while this person writes on it. The board goes, and the words stay for copying.
+- In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one
+  frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved".
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is

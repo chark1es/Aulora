@@ -4,7 +4,7 @@ use std::ptr::NonNull;
 
 use aulora_screens::prose::{self, Prose};
 use aulora_screens::text::{Look, Mark};
-use aulora_screens::view::{Kind, Row, Sign, Typed, View};
+use aulora_screens::view::{Action, Kind, Row, Sign, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::speech;
@@ -479,7 +479,12 @@ fn speak(cell: &UITableViewCell, row: &Row, when: Option<&str>, mtm: MainThreadM
     }
     cell.setAccessibilityTraits(traits, mtm);
     cell.setAccessibilityValue(value.map(string).as_deref(), mtm);
-    let more = row.more.as_ref().map(|more| {
+    offer(cell, row.more.as_ref(), mtm);
+}
+
+/// Has VoiceOver offer what the button at the end of a row does, which it can't reach.
+pub fn offer(cell: &UITableViewCell, more: Option<&Action>, mtm: MainThreadMarker) {
+    let more = more.map(|more| {
         let more = more.clone();
         let run = RcBlock::new(move |_: NonNull<UIAccessibilityCustomAction>| {
             app::act(&more, &Typed::default());

@@ -1,6 +1,7 @@
 //! What is on each page.
 
 mod account;
+mod approve;
 mod bots;
 mod people;
 mod server;
@@ -11,6 +12,7 @@ use aulora_api::Id;
 use aulora_settings::{May, Page, Rights, Why};
 use gpui::App;
 
+pub(crate) use self::approve::Compared;
 use crate::{form::Form, view::View};
 
 pub(crate) fn draw(view: &mut View, page: &Page, form: &mut Form) {
@@ -32,6 +34,7 @@ pub(crate) fn draw(view: &mut View, page: &Page, form: &mut Form) {
         Page::Webhooks => bots::webhooks(view, form),
         Page::Bots => bots::bots(view, form),
         Page::Bot(id) => bots::bot(view, id, form),
+        Page::Revision(bot, revision) => approve::revision(view, bot, *revision, form),
         Page::BotTokens => bots::tokens(view, form),
         Page::Overview => server::overview(view, form),
         Page::Storage => server::storage(view, form),

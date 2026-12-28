@@ -35,9 +35,10 @@ since then can still be in it.
 
 **In 2.0** [`aulora-from-1x`](../../rust/crates/from-1x/README.md) reads both files, for all native apps, and changes
 neither. The desktop names the workspaces on its first page. Unsent messages can be copied there, and after signing in
-also put into their conversation, where the person sends them. The desktop reads
-no older store: the updater of 1.x always goes through 1.9.2, and whoever installed 2.0 by hand is told to use the
-address that they open in a browser.
+also put into their conversation, where the person sends them. On phones,
+[`aulora-from-1x-phone`](../../rust/crates/from-1x-phone/README.md) reads the older store itself, because 1.9.1 leaves
+neither file. The desktop reads no older store: the updater of 1.x always goes through 1.9.2, and whoever installed 2.0
+by hand is told to use the address that they open in a browser.
 
 ## `profiles.json`
 
