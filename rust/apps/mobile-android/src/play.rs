@@ -22,7 +22,7 @@ use jni::{
 use crate::{
     android::*,
     app::App,
-    net::{waker, with_env},
+    net::{NEWS, waker, with_env},
     voice,
 };
 
@@ -265,7 +265,7 @@ pub fn follow(env: &mut Env, app: &Rc<App>) -> Result<bool> {
 
 /// Android reads the file for that, so it happens in a thread of its own.
 fn look_into(env: &mut Env, desk: &Desk, path: PathBuf) -> Result<()> {
-    let (sender, wake) = (desk.sender.clone(), waker(env)?);
+    let (sender, wake) = (desk.sender.clone(), waker(env, NEWS)?);
     let otherwise = (path.clone(), None);
     let begun = thread::Builder::new().name("play".into()).spawn(move || {
         let media = with_env(|env| open(env, &path)).ok();
@@ -275,7 +275,7 @@ fn look_into(env: &mut Env, desk: &Desk, path: PathBuf) -> Result<()> {
     });
     if begun.is_err() {
         let _ = desk.sender.send(otherwise);
-        waker(env)?();
+        waker(env, NEWS)?();
     }
     Ok(())
 }
