@@ -96,6 +96,8 @@ pub enum Want {
     Send {
         id: Id,
         message: Box<SendMessage>,
+        /// The ID that a reply gets in the channel, if it goes there too.
+        copy: Option<Id>,
         slot: Option<Slot>,
     },
     /// Bring this message into view, and give it the focus.

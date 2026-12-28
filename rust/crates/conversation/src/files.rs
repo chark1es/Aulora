@@ -182,8 +182,9 @@ struct Held {
     message: SendMessage,
     /// Where it was written.
     slot: String,
-    /// It has the same files as this one, such as a reply that goes to the channel too.
-    with: Option<Id>,
+    /// The ID that it gets in the channel, if this is a reply that goes there too.
+    #[serde(default)]
+    copy: Option<Id>,
     count: usize,
     failed: Option<String>,
     /// The store has been asked to put it into the outbox.
@@ -196,12 +197,6 @@ struct Held {
     /// The server refused it, because something that it needs is gone.
     #[serde(default)]
     missing: bool,
-}
-
-impl Held {
-    fn key(&self) -> &Id {
-        self.with.as_ref().unwrap_or(&self.id)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -433,11 +428,9 @@ impl Files {
 
     /// The files of a message that waits for them.
     pub(crate) fn with(&self, message: &Id) -> Vec<Added> {
-        let mut held = self.held.iter().filter(|held| !held.out);
-        let held = held.find(|held| held.id == *message);
-        let key = held.map(Held::key);
+        let holds = self.holds(message);
         let files = self.files.iter();
-        let own = files.filter(|file| matches!(&file.of, Of::Message(id) if Some(id) == key));
+        let own = files.filter(|file| holds && file.of == Of::Message(message.clone()));
         let rests = self.rests();
         own.map(|file| file.added(rests)).collect()
     }
@@ -625,12 +618,12 @@ impl Files {
         if let Some(Of::Message(key)) = of {
             // The message goes without it, unless nothing is left of it.
             for held in &mut self.held {
-                if *held.key() == key {
+                if held.id == key {
                     held.count = held.count.saturating_sub(1);
                 }
             }
             let blank = |held: &Held| held.count == 0 && check(&held.message.body).is_err();
-            self.held.retain(|held| *held.key() != key || !blank(held));
+            self.held.retain(|held| held.id != key || !blank(held));
         }
         step.says.push(Say::Added);
     }
@@ -680,7 +673,7 @@ impl Files {
     }
 
     /// This message takes the files of its slot, and waits for them.
-    pub(crate) fn hold(&mut self, id: Id, message: SendMessage, slot: &Slot) {
+    pub(crate) fn hold(&mut self, id: Id, message: SendMessage, copy: Option<Id>, slot: &Slot) {
         let channel = message.channel.clone();
         let mut count = 0;
         for file in &mut self.files {
@@ -694,7 +687,7 @@ impl Files {
             id,
             message,
             slot: slot.name(),
-            with: None,
+            copy,
             count,
             failed: None,
             leaving: false,
@@ -702,20 +695,6 @@ impl Files {
             missing: false,
         });
         self.changed = true;
-    }
-
-    /// Another message with the files of the one that was held last.
-    pub(crate) fn hold_copy(&mut self, id: Id, message: SendMessage) {
-        let Some(first) = self.held.last() else {
-            return;
-        };
-        let copy = Held {
-            id,
-            with: Some(first.key().clone()),
-            message,
-            ..first.clone()
-        };
-        self.held.push(copy);
     }
 
     pub(crate) fn holds(&self, message: &Id) -> bool {
@@ -752,6 +731,7 @@ impl Files {
             Unsent {
                 id: held.id.clone(),
                 message: held.message.clone(),
+                copy: held.copy.clone(),
                 stream: format!("chat:{}", held.message.channel),
                 failed: held.failed.clone().or_else(failed),
             }
@@ -763,7 +743,7 @@ impl Files {
             return;
         };
         held.failed = None;
-        let key = held.key().clone();
+        let key = held.id.clone();
         let failed = self.files.iter().filter(|file| {
             file.of == Of::Message(key.clone()) && matches!(file.stage, Stage::Failed(_))
         });
@@ -785,17 +765,10 @@ impl Files {
         let Some(at) = self.held.iter().position(|held| held.id == *message) else {
             return;
         };
-        let key = self.held.remove(at).key().clone();
+        let key = self.held.remove(at).id;
         self.changed = true;
-        self.let_go(accounts, &key, now, step);
-    }
-
-    /// The files of a message go once no message waits for them.
-    fn let_go(&mut self, accounts: &mut Accounts, key: &Id, now: Clock, step: &mut Step) {
-        if !self.held.iter().any(|held| held.key() == key) {
-            let own = |file: &File| file.of == Of::Message(key.clone());
-            self.drop_files(accounts, own, now, step);
-        }
+        let own = |file: &File| file.of == Of::Message(key.clone());
+        self.drop_files(accounts, own, now, step);
     }
 
     /// The outbox has a message, or says why it doesn't take it.
@@ -825,11 +798,7 @@ impl Files {
         self.held = held;
         for done in done {
             self.changed = true;
-            let key = done.key();
-            if self.held.iter().any(|held| held.key() == key) {
-                continue;
-            }
-            let own = |file: &File| file.of == Of::Message(key.clone());
+            let own = |file: &File| file.of == Of::Message(done.id.clone());
             let sources = self.files.iter().filter(|file| own(file));
             let sources = sources.filter_map(|file| Some(file.picked.as_ref()?.source.clone()));
             step.frees.extend(sources);
@@ -851,7 +820,7 @@ impl Files {
     /// they waited.
     pub(crate) fn stale<'a>(&self, outbox: &'a [Unsent], now: Clock) -> Vec<&'a Id> {
         let is_old = |held: &Held| {
-            let of = Of::Message(held.key().clone());
+            let of = Of::Message(held.id.clone());
             let mut own = self.files.iter().filter(|file| file.of == of);
             own.any(
                 |file| matches!(file.stage, Stage::There { since, .. } if now.unix - since > FRESH),
@@ -876,19 +845,12 @@ impl Files {
         let missing = held.missing;
         held.id = new.clone();
         (held.out, held.missing, held.failed) = (false, false, None);
-        for held in &mut self.held {
-            if held.with.as_ref() == Some(old) {
-                held.with = Some(new.clone());
-            }
-        }
-        let key = self.held.iter().find(|held| held.id == *new);
-        let key = key.map_or_else(|| new.clone(), |held| held.key().clone());
         for file in &mut self.files {
             if file.of == Of::Message(old.clone()) {
                 file.of = Of::Message(new.clone());
-            }
-            if missing && file.of == Of::Message(key.clone()) {
-                (file.stage, file.tries) = (Stage::Due(0), 0);
+                if missing {
+                    (file.stage, file.tries) = (Stage::Due(0), 0);
+                }
             }
         }
         self.changed = true;
@@ -902,7 +864,7 @@ impl Files {
         };
         let held = self.held.remove(at);
         let slot = Slot::named(&held.slot);
-        if let (None, Some(slot)) = (&held.with, slot) {
+        if let Some(slot) = slot {
             for file in &mut self.files {
                 if file.of == Of::Message(held.id.clone()) {
                     file.of = Of::Slot(slot.clone());
@@ -923,7 +885,7 @@ impl Files {
             if held.leaving || held.out || held.failed.is_some() {
                 continue;
             }
-            let of = Of::Message(held.key().clone());
+            let of = Of::Message(held.id.clone());
             let own: Vec<&File> = self.files.iter().filter(|file| file.of == of).collect();
             if own.len() < held.count {
                 held.failed = Some(MISSING.into());
@@ -953,6 +915,7 @@ impl Files {
             step.jobs.push(Job(Work::Send {
                 id: held.id.clone(),
                 message: Box::new(message),
+                copy: held.copy.clone(),
                 slot: None,
             }));
         }

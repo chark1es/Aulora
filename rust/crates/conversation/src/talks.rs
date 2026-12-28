@@ -11,7 +11,7 @@ use aulora_api::{
     Code, Command, Failure, Id, Query,
     access::Permission,
     attachments::Variant,
-    chat::{Message, SendMessage},
+    chat::{Heads, Message, SendMessage},
 };
 use aulora_api_client::{Link, News, Reader};
 use aulora_client_chat::{
@@ -142,6 +142,7 @@ struct Talk {
 /// Whose answer it is.
 enum Asked {
     Talk(Id, u64),
+    Heads,
     Index,
     Search(u64),
 }
@@ -664,6 +665,10 @@ impl Talks {
                     self.apply(accounts, &channel, out, now, step);
                 }
             }
+            Some(Asked::Heads) => {
+                let (fills, wake) = self.index.headed(answer, clock);
+                self.fill(accounts, fills, wake, now, step);
+            }
             Some(Asked::Index) => {
                 let (fills, wake) = self.index.answered(answer, clock);
                 self.fill(accounts, fills, wake, now, step);
@@ -1025,7 +1030,7 @@ impl Talks {
             talk.wake = out.wake.map(|after| now.ticks + after);
         }
         let own = || channel.clone();
-        // Whether its message, and the copy that comes right after it, wait for files.
+        // Whether its message waits for files.
         let mut held = false;
         step.says
             .extend(out.rows.into_iter().map(|(place, change)| Say::Rows {
@@ -1058,6 +1063,7 @@ impl Talks {
                 Want::Send {
                     id,
                     message,
+                    copy,
                     slot: Some(slot),
                 } if self.files.is_attached(channel, &slot) => {
                     held = true;
@@ -1067,22 +1073,24 @@ impl Talks {
                         channel: own(),
                         slot: slot.clone(),
                     }));
-                    self.files.hold(id, *message, &slot);
+                    self.files.hold(id, *message, copy, &slot);
                     continue;
                 }
                 Want::Send {
                     id,
                     message,
-                    slot: None,
-                } if held => {
-                    self.files.hold_copy(id, *message);
-                    continue;
-                }
-                Want::Send { id, message, slot } => {
+                    copy,
+                    slot,
+                } => {
                     if let Some(slot) = &slot {
                         self.leaves(&id, &message, slot);
                     }
-                    Work::Send { id, message, slot }
+                    Work::Send {
+                        id,
+                        message,
+                        copy,
+                        slot,
+                    }
                 }
                 Want::Follow(from) => {
                     let stream = format!("chat:{channel}");
@@ -1599,6 +1607,13 @@ impl Talks {
         self.index_wake = wake.map(|after| now.ticks + after);
         for fill in fills {
             match fill {
+                // Without an account nothing goes on here anyway.
+                Fill::Heads => {
+                    if let Some((ticket, dos)) = accounts.ask(self.number, &Heads {}) {
+                        self.asks.insert(ticket, Asked::Heads);
+                        step.dos.extend(dos);
+                    }
+                }
                 Fill::Follow(channel) => step.jobs.push(Job(Work::Cursor(channel))),
                 Fill::Unfollow(channel) => {
                     let own = |(of, _): &mut (Id, Reader)| *of == channel;
