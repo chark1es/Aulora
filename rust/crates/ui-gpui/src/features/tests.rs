@@ -5,11 +5,16 @@ use crate::tests::{focused, press, shell, tree};
 use core::prelude::v1::test;
 use std::cell::Cell;
 
+thread_local! {
+    /// How often a route's restart policy was asked for.
+    static ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
 /// Stands in for a feature with live data. It replaces the sample Board.
 struct Boards {
     id: &'static str,
     opened: Rc<Cell<usize>>,
-    closable: Rc<Cell<bool>>,
+    dirty: Rc<Cell<bool>>,
 }
 impl Feature for Boards {
     fn manifest(&self) -> Manifest {
@@ -22,13 +27,15 @@ impl Feature for Boards {
     fn title(&self, route: &Route) -> Option<SharedString> {
         match route.kind() {
             None => Some("Live boards".into()),
-            Some("card" | "preview" | "channel") => Some("Loading…".into()),
+            Some("card" | "preview" | "scratch" | "channel") => Some("Loading…".into()),
             Some(_) => None,
         }
     }
     fn restore(&self, route: &Route) -> Restore {
+        ASKED.set(ASKED.get() + 1);
         match route.kind() {
             Some("preview") => Restore::Home,
+            Some("scratch") => Restore::Discard,
             _ => Restore::Reopen,
         }
     }
@@ -42,13 +49,13 @@ impl Feature for Boards {
                 place: None,
                 draft: None,
             }),
-            closable: self.closable.clone(),
+            dirty: self.dirty.clone(),
         })
     }
 }
 struct BoardScreen {
     view: Entity<BoardView>,
-    closable: Rc<Cell<bool>>,
+    dirty: Rc<Cell<bool>>,
 }
 struct BoardView {
     focus: FocusHandle,
@@ -73,6 +80,9 @@ impl Render for BoardView {
     }
 }
 impl Screen for BoardScreen {
+    fn revision(&self, _: &App) -> u64 {
+        u64::from(self.dirty.get())
+    }
     fn view(&self) -> AnyView {
         self.view.clone().into()
     }
@@ -93,8 +103,8 @@ impl Screen for BoardScreen {
         self.view
             .update(cx, |view, _| view.draft = Some(draft.clone()));
     }
-    fn may_close(&self, _: &mut Window, _: &mut App) -> bool {
-        self.closable.get()
+    fn unsaved(&self, cx: &App) -> bool {
+        self.dirty.get() || self.draft(cx).is_some_and(|draft| !draft.is_empty())
     }
 }
 
@@ -102,21 +112,21 @@ struct Rig {
     v: VisualTestContext,
     s: Entity<Shell>,
     opened: Rc<Cell<usize>>,
-    closable: Rc<Cell<bool>>,
+    dirty: Rc<Cell<bool>>,
 }
 fn rig() -> Rig {
     let (v, s) = shell();
-    let (opened, closable) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let (opened, dirty) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     register(Boards {
         id: "board",
         opened: opened.clone(),
-        closable: closable.clone(),
+        dirty: dirty.clone(),
     });
     Rig {
         v,
         s,
         opened,
-        closable,
+        dirty,
     }
 }
 impl Rig {
@@ -133,6 +143,20 @@ impl Rig {
         let s = self.s.clone();
         self.v
             .update(|_, cx| s.read(cx).workspace.current().active())
+    }
+    /// What the active tab's screen was opened with.
+    fn host(&mut self) -> Host {
+        let s = self.s.clone();
+        self.v.update(|_, cx| {
+            let shell = s.read(cx);
+            let tab = shell.workspace.current().active();
+            Host {
+                shell: s.downgrade(),
+                server: shell.server,
+                tab,
+                mount: shell.views.mounts[&tab],
+            }
+        })
     }
     /// The name the active tab's screen gives itself.
     fn screen(&mut self) -> String {
@@ -178,6 +202,36 @@ fn a_registered_feature_takes_over_its_rail_tile() {
     let nodes = crate::tests::manifest::controls(&page);
     assert_eq!(nodes["Board"]["selected"], true);
     assert_eq!(rig.opened.get(), 1);
+}
+
+#[test]
+fn a_registered_feature_replaces_its_sample_in_search() {
+    let mut rig = rig();
+    let s = rig.s.clone();
+    let mut names = |phrase: &'static str| -> String {
+        rig.v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                s.search.update(cx, |f, cx| f.restore(phrase.into(), cx));
+                w.focus(&s.search.focus_handle(cx), cx);
+                cx.notify();
+            })
+        });
+        rig.v.run_until_parked();
+        let page = tree(&mut rig.v);
+        let nodes = crate::tests::manifest::controls(&page);
+        let results = nodes
+            .iter()
+            .filter(|it| it.0.starts_with("conversation-result."));
+        results
+            .map(|(_, node)| node["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let live = names("live boards");
+    assert!(live.starts_with("Live boards"), "{live}");
+    // The sample's own title and one of its cards.
+    let launch = names("launch");
+    assert!(!launch.contains("Launch board"), "{launch}");
 }
 
 #[test]
@@ -253,18 +307,153 @@ fn a_restart_follows_each_routes_policy() {
 }
 
 #[test]
+fn a_discarded_tab_leaves_the_rest_of_its_window_alone() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    rig.follow("aulora://open/RS/board/scratch/tmp?at=comment-2")
+        .unwrap();
+    let (s, tab) = (rig.s.clone(), rig.active());
+    let route = |s: &str| resolve(&s.parse().unwrap()).unwrap();
+    let saved = rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            // A restart brings neither the tab back nor the way to it.
+            let history = (vec![route("board/scratch/old")], vec![route("board")]);
+            s.views.history.insert(tab, history);
+            s.snapshot(cx).unwrap()
+        })
+    });
+    assert!(saved.contains(" 10:false:::"), "{saved}");
+    assert!(
+        !saved.contains("scratch") && !saved.contains("comment"),
+        "{saved}"
+    );
+    let mut next = self::rig();
+    let s = next.s.clone();
+    next.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            assert!(s.restore_layout(&saved, w, cx));
+            assert!(s.shows(&"aulora://open/RS/board/card/7".parse().unwrap(), cx));
+        })
+    });
+}
+
+#[test]
+fn a_window_with_too_much_for_a_file_keeps_what_was_used_last() {
+    let mut rig = rig();
+    let s = rig.s.clone();
+    let card = |n: u64| resolve(&format!("board/card/{n:0>128}").parse().unwrap()).unwrap();
+    let saved = rig.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.switch_server(1, w, cx);
+            s.switch_server(0, w, cx);
+            for n in 0..70 {
+                let tab = s.allocate(card(n), cx);
+                s.workspace.activate(CHAT, tab);
+                let long = vec![card(n); restore::MAX_HISTORY];
+                s.views.history.insert(tab, (long.clone(), long));
+                s.mru.insert(0, tab);
+            }
+            s.snapshot(cx).unwrap()
+        })
+    });
+    assert!(saved.len() <= MAX_LAYOUT, "{}", saved.len());
+
+    let mut next = self::rig();
+    let s = next.s.clone();
+    next.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            assert!(s.restore_layout(&saved, w, cx));
+            assert_eq!(s.columns(1400.).count, 2, "both panes stay");
+            assert!(s.sessions.contains_key(&1), "and the other server");
+            let leaf = s.workspace.current();
+            assert_eq!(s.views.routes[&leaf.active()], card(69));
+            let open: Vec<_> = leaf.tabs().iter().map(|tab| s.views.routes[tab]).collect();
+            assert!(open.contains(&card(20)), "used later than");
+            assert!(!open.contains(&card(0)), "this one");
+            // One tab each in the other pane and on the other server.
+            assert_eq!(open.len(), 62);
+        })
+    });
+}
+
+#[test]
+fn a_long_history_costs_no_more_to_save_than_a_short_one() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let (s, tab) = (rig.s.clone(), rig.active());
+    rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let route = s.views.routes[&tab];
+            s.views
+                .history
+                .insert(tab, (vec![route; 50_000], vec![route; 50_000]));
+            ASKED.set(0);
+            let saved = s.snapshot(cx).unwrap();
+            assert_eq!(saved.matches("board/card/7").count(), 33);
+            assert!(ASKED.get() < 50, "{}", ASKED.get());
+        })
+    });
+}
+
+/// A restart's policy is for restarts. A tab that moves is still in use.
+#[test]
+fn a_moved_tab_keeps_its_object_and_draft_whatever_a_restart_does() {
+    for kind in ["card", "preview", "scratch"] {
+        let mut rig = rig();
+        rig.follow(&format!("aulora://open/RS/board/{kind}/7?at=comment-2"))
+            .unwrap();
+        let (source, tab) = (rig.s.clone(), rig.active());
+        let moved = Rc::new(RefCell::new(None));
+        let slot = moved.clone();
+        rig.v.update(|_, cx| {
+            cx.subscribe(&source, move |_, request: &MoveToWindow, _| {
+                slot.replace(Some(request.clone()));
+            })
+            .detach();
+            source.update(cx, |s, cx| {
+                s.views.screens[&tab].restore_draft(&"half a thought".into(), cx);
+                s.join_desktop(None, cx);
+                s.move_to_window(cx);
+            })
+        });
+        rig.v.run_until_parked();
+        let request = moved.take().unwrap();
+        // The new window. The registry belongs to the thread, as in the app.
+        let window = rig.v.cx.open_window(size(px(1440.), px(900.)), Shell::new);
+        window
+            .update(&mut rig.v.cx, |s, w, cx| {
+                assert!(s.restore_layout(&request.layout, w, cx));
+                assert!(s.receive_move(&request, cx), "{kind}");
+                let tab = s.workspace.current().active();
+                let route = route_of(s.views.routes[&tab]).unwrap();
+                assert_eq!(route.to_string(), format!("board/{kind}/7"));
+                assert_eq!(s.screen_anchor(tab, cx).as_deref(), Some("comment-2"));
+                let draft = s.views.screens[&tab].draft(cx);
+                assert_eq!(draft.as_deref(), Some("half a thought"));
+                // Anything else is refused, so the source keeps its tab.
+                s.navigate(INBOX, w, cx);
+                assert!(!s.receive_move(&request, cx), "{kind}");
+            })
+            .unwrap();
+    }
+}
+
+#[test]
 fn unsaved_work_keeps_its_tab_open_and_travels_with_it() {
     let mut rig = rig();
     rig.follow("aulora://open/RS/board/card/7").unwrap();
     let tab = rig.active();
-    rig.closable.set(false);
+    rig.dirty.set(true);
     let close = if cfg!(target_os = "macos") {
         "cmd-w"
     } else {
         "ctrl-w"
     };
     press(&mut rig.v, close);
+    rig.v.simulate_prompt_answer("Keep editing");
+    rig.v.run_until_parked();
     assert_eq!(rig.active(), tab);
+    rig.dirty.set(false);
     let s = rig.s.clone();
     rig.v.update(|_, cx| {
         s.update(cx, |s, cx| {
@@ -276,9 +465,36 @@ fn unsaved_work_keeps_its_tab_open_and_travels_with_it() {
             assert_eq!(screen.draft(cx).as_deref(), Some("half a thought"));
         })
     });
-    rig.closable.set(true);
+    // A draft is unsaved work unless the screen says otherwise.
     press(&mut rig.v, close);
+    assert_eq!(rig.active(), tab);
+    rig.v.simulate_prompt_answer("Discard");
+    rig.v.run_until_parked();
     assert_ne!(rig.active(), tab);
+}
+
+/// The tab has gone on to another screen by the time of the answer.
+#[test]
+fn an_answer_about_one_screen_leaves_the_next_alone() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let tab = rig.active();
+    rig.dirty.set(true);
+    let s = rig.s.clone();
+    rig.v
+        .update(|w, cx| s.update(cx, |s, cx| s.command(Command::Close(tab), w, cx)));
+    rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            // What any way of changing the route does.
+            let route = s.views.routes[&tab];
+            let screen = s.open_screen(route, tab, cx).unwrap();
+            s.views.screens.insert(tab, screen);
+        })
+    });
+    rig.v.simulate_prompt_answer("Discard");
+    rig.v.run_until_parked();
+    assert_eq!(rig.active(), tab);
+    assert!(!rig.v.has_pending_prompt());
 }
 
 #[test]
@@ -286,12 +502,8 @@ fn a_screen_opens_other_destinations_and_renames_its_tab() {
     let mut rig = rig();
     rig.follow("aulora://open/RS/board/card/7").unwrap();
     let s = rig.s.clone();
+    let host = rig.host();
     rig.v.update(|_, cx| {
-        let host = Host {
-            shell: s.downgrade(),
-            server: 0,
-            tab: s.read(cx).workspace.current().active(),
-        };
         host.set_title("Print the maps", cx);
         assert_eq!(host.server(cx).as_deref(), Some("RS"));
         let route = "board/card/7".parse().unwrap();
@@ -305,6 +517,93 @@ fn a_screen_opens_other_destinations_and_renames_its_tab() {
     let to = rig.v.update(|_, cx| s.read(cx).workspace.focused());
     assert_ne!(from, to);
     assert_eq!(rig.title(), "Loading…");
+}
+
+#[test]
+fn a_title_stays_with_its_own_tab_and_server() {
+    let mut rig = rig();
+    register(Boards {
+        id: "chat",
+        opened: rig.opened.clone(),
+        dirty: rig.dirty.clone(),
+    });
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let first = rig.host();
+    rig.follow("aulora://open/NB/board/card/7").unwrap();
+    let second = rig.host();
+    rig.v
+        .update(|_, cx| first.set_title("Ridgeline's plans", cx));
+    rig.v.run_until_parked();
+    // The same ID names another card on the other server.
+    assert_eq!(rig.title(), "Loading…");
+    rig.v.update(|_, cx| second.set_title("Harbor map", cx));
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "Harbor map");
+    // An answer for a screen that its tab has left changes nothing.
+    rig.follow("aulora://open/NB/chat/channel/one").unwrap();
+    let left = rig.host();
+    rig.follow("aulora://open/NB/chat/channel/two").unwrap();
+    assert_eq!(rig.host().tab, left.tab);
+    let s = rig.s.clone();
+    rig.v.update(|w, cx| {
+        left.set_title("one", cx);
+        left.close(w, cx);
+    });
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "Loading…");
+    rig.v.update(|_, cx| {
+        let views = &s.read(cx).views;
+        assert!(views.routes.contains_key(&left.tab));
+        assert_eq!(views.titles.len(), 2);
+    });
+}
+
+/// Away and back shows the same object in the same tab, but on a new screen.
+#[test]
+fn a_screen_that_was_left_cannot_touch_the_one_that_came_back() {
+    let mut rig = rig();
+    register(Boards {
+        id: "chat",
+        opened: rig.opened.clone(),
+        dirty: rig.dirty.clone(),
+    });
+    rig.follow("aulora://open/RS/chat/channel/one").unwrap();
+    let old = rig.host();
+    rig.follow("aulora://open/RS/chat/channel/two").unwrap();
+    let s = rig.s.clone();
+    rig.v
+        .update(|w, cx| s.update(cx, |s, cx| s.history(false, w, cx)));
+    rig.v.run_until_parked();
+    let new = rig.host();
+    assert_eq!(
+        (new.tab, rig.screen()),
+        (old.tab, "chat/channel/one".into())
+    );
+    let (tabs, elsewhere) = (rig.v.update(|_, cx| s.read(cx).open_tabs()), "board/card/7");
+    rig.v.update(|w, cx| {
+        let screen = s.read(cx).views.screens[&new.tab].clone();
+        screen.restore_draft(&"half a thought".into(), cx);
+        // Answers to what the first screen had asked for.
+        old.set_title("one", cx);
+        old.open(&elsewhere.parse().unwrap(), Place::NewTab, w, cx);
+        old.close(w, cx);
+    });
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "Loading…");
+    rig.v.update(|_, cx| {
+        let s = s.read(cx);
+        assert_eq!(s.open_tabs(), tabs);
+        let draft = s.views.screens[&new.tab].draft(cx);
+        assert_eq!(draft.as_deref(), Some("half a thought"));
+    });
+    // Its own screen still can.
+    rig.v.update(|w, cx| {
+        new.set_title("one", cx);
+        new.close(w, cx);
+    });
+    rig.v.run_until_parked();
+    rig.v
+        .update(|_, cx| assert!(s.read(cx).workspace.root().owner(new.tab).is_none()));
 }
 
 #[test]
@@ -344,7 +643,7 @@ fn a_registered_chat_moves_between_conversations_in_one_tab() {
     register(Boards {
         id: "chat",
         opened: rig.opened.clone(),
-        closable: rig.closable.clone(),
+        dirty: rig.dirty.clone(),
     });
     let s = rig.s.clone();
     // The first live conversation takes the sample's place in the tab.
@@ -366,10 +665,70 @@ fn a_registered_chat_moves_between_conversations_in_one_tab() {
         (rig.active(), rig.screen()),
         (tab, "chat/channel/one".into())
     );
+    // Going forward would replace the screen, and the work in it.
+    rig.dirty.set(true);
+    let forward = if cfg!(target_os = "macos") {
+        "cmd-]"
+    } else {
+        "alt-right"
+    };
+    press(&mut rig.v, forward);
+    assert_eq!(rig.screen(), "chat/channel/one");
+    rig.v.simulate_prompt_answer("Keep editing");
+    rig.v.run_until_parked();
+    assert_eq!(rig.screen(), "chat/channel/one");
+    press(&mut rig.v, forward);
+    rig.v.simulate_prompt_answer("Discard");
+    rig.v.run_until_parked();
+    assert_eq!(rig.screen(), "chat/channel/two");
     // Unsaved work stays where it is, and the next one gets its own tab.
-    rig.closable.set(false);
     rig.follow("aulora://open/RS/chat/channel/three").unwrap();
     assert_ne!(rig.active(), tab);
     rig.v
         .update(|_, cx| assert!(s.read(cx).workspace.root().owner(tab).is_some()));
+}
+
+/// Closing the last tab leaves an empty window, and the tab's place in it.
+#[test]
+fn an_answer_for_the_last_closed_tab_finds_nothing() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let host = rig.host();
+    let s = rig.s.clone();
+    let tabs = rig.v.update(|_, cx| s.read(cx).open_tabs());
+    rig.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            for (_, tab) in tabs {
+                s.command(Command::Discard(tab), w, cx);
+            }
+            assert!(s.detached);
+        })
+    });
+    rig.v.run_until_parked();
+    let snapshot = |rig: &mut Rig| {
+        let s = rig.s.clone();
+        rig.v.update(|_, cx| {
+            let s = s.read(cx);
+            (
+                s.detached,
+                s.open_tabs(),
+                s.snapshot(cx),
+                s.views.titles.len(),
+            )
+        })
+    };
+    let before = snapshot(&mut rig);
+    rig.v.update(|w, cx| {
+        host.set_title("Too late", cx);
+        host.open(&"board/card/9".parse().unwrap(), Place::NewTab, w, cx);
+        host.close(w, cx);
+    });
+    rig.v.run_until_parked();
+    assert_eq!(snapshot(&mut rig), before);
+    // The window still works, with a screen of its own.
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let host = rig.host();
+    rig.v.update(|_, cx| host.set_title("In time", cx));
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "In time");
 }

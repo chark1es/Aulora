@@ -59,7 +59,7 @@ fn modal(b: &mut A11ySubtreeBuilder) {
 }
 // 01g `.account .who`: 12px inside the popover's 4px, so a 16px inset; `b`
 // is semibold.
-fn account_header(colors: Colors, name: SharedString, status: Control) -> Div {
+fn account_header(colors: Colors, account: &profile::Account, status: Control) -> Div {
     row()
         .debug_selector(|| "menu.header".into())
         .mx(-s(1))
@@ -68,10 +68,10 @@ fn account_header(colors: Colors, name: SharedString, status: Control) -> Div {
         .gap_3()
         .border_b_1()
         .border_color(c(colors.border))
-        .child(navigation::presence(colors, "eli", 10))
+        .child(navigation::presence(colors, "eli", 10, account.presence))
         .child(
             col()
-                .child(label(name).font_weight(weight(Weight::Semibold)))
+                .child(label(account.name.clone()).font_weight(weight(Weight::Semibold)))
                 .child(
                     status
                         .ml(-s(1))
@@ -192,7 +192,15 @@ impl Shell {
                     .child(icon(colors, "side"));
                 None
             }
-            _ if p.menu == Some(Menu::Account) && (1..=4).contains(&i) => Some(i == 1),
+            _ if p.menu == Some(Menu::Account) && (1..=4).contains(&i) => {
+                let place = match self.profile.read(cx).account.presence {
+                    profile::Presence::Online => 1,
+                    profile::Presence::Away => 2,
+                    profile::Presence::DoNotDisturb => 3,
+                    profile::Presence::Offline => 4,
+                };
+                Some(i == place)
+            }
             _ => None,
         };
         self.menu_label(row, item, checked, cx)
@@ -278,13 +286,19 @@ impl Shell {
         self.palette_panel(panel, p, w, cx)
     }
     fn place_menu(&self, menu: Menu, panel: Div, w: &Window) -> Div {
-        let left = self.offset();
+        // The largest text leaves less room than a menu is wide.
+        let view = w.viewport_size();
+        let within = |left: Pixels| {
+            let most = view.width - menu_width(menu).min(view.width - s(2)) - s(1);
+            left.min(most).max(s(1))
+        };
         match menu {
-            Menu::Servers => panel.top(s(12)).left(s(4)),
-            Menu::Account => panel.left(d(left) + s(2)).bottom(s(3)),
-            Menu::Tabs(pane) => panel.top(s(22)).left(d(self.pane_start(pane, w)
-                + self.pane_width(pane, w)
-                - t::space(70))),
+            Menu::Servers => panel.top(s(12)).left(within(s(4))),
+            Menu::Account => panel.left(within(d(self.offset()) + s(2))).bottom(s(3)),
+            Menu::Tabs(pane) => {
+                let end = self.pane_start(pane, w) + self.pane_width(pane, w);
+                panel.top(s(22)).left(within(d(end - t::space(70))))
+            }
             Menu::Compose(tab) => {
                 let p = self.workspace.root().owner(tab).unwrap();
                 let dock = self.pane_width(p, w) >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN
@@ -293,18 +307,22 @@ impl Shell {
                     + t::space(9)
                     + if dock { t::DIRECTORY_WIDTH } else { 0. };
                 panel
-                    .left(d(x).min(w.viewport_size().width - s(68)))
+                    .left(d(x).min(view.width - s(68)).max(s(1)))
                     .bottom(s(25))
             }
             Menu::Message(tab, id) => self.beside_more(panel, tab, id, w),
             Menu::Tab(_) | Menu::Field => {
                 let at = self.context.at.get();
-                let view = w.viewport_size();
-                // Four items at most, with the panel's padding.
-                let lowest = view.height - s(42);
+                let rows = self.popup.as_ref().map_or(0, |popup| popup.items.len());
+                // With the panel's padding and border.
+                let lowest = view.height - s(10) * rows as f32 - s(3);
                 panel
                     .top((at.bottom() + s(1)).min(lowest).max(px(0.)))
-                    .left(at.left().min(view.width - menu_width(menu) - s(2)))
+                    .left(
+                        at.left()
+                            .min(view.width - menu_width(menu) - s(2))
+                            .max(s(1)),
+                    )
             }
         }
     }
@@ -314,7 +332,7 @@ impl Shell {
                 .id("menu")
                 .stable("menu")
                 .debug_selector(|| "menu".into())
-                .w(menu_width(menu))
+                .w(menu_width(menu).min(w.viewport_size().width - s(2)))
                 .max_h(w.viewport_size().height - s(24))
                 .overflow_y_scroll()
                 .when_some(p.scroll.as_ref(), |x, scroll| x.track_scroll(scroll))
@@ -342,8 +360,7 @@ impl Shell {
             }
             let entry = self.menu_row(p, i, item, cx);
             entries.push(if menu == Menu::Account && i == 0 {
-                account_header(colors, self.profile.read(cx).account.name.clone(), entry)
-                    .into_any_element()
+                account_header(colors, &self.profile.read(cx).account, entry).into_any_element()
             } else if let Action::Tab(_, Some(name)) = action
                 && group != Some(name)
             {
