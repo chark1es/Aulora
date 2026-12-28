@@ -14,7 +14,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, Context, Div, Focusable as _, InteractiveText, KeyDownEvent, Modifiers,
-    PromptButton, PromptLevel, SharedString, StyledText, Window, div, prelude::*,
+    PromptButton, PromptLevel, Role, SharedString, StyledText, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 
@@ -221,9 +221,10 @@ impl CardView {
         let all = sheet.comments().iter();
         let all = all.map(|comment| self.comment(comment, &names, w, cx));
         let all: Vec<Div> = all.collect();
-        let nothing = all
-            .is_empty()
-            .then(|| kit::muted(colors, "No comments yet."));
+        let nothing = all.is_empty().then(|| {
+            let id = self.desk.id("comments.none");
+            kit::note(colors, id, "No comments yet.")
+        });
         let ready = !sheet.is_loading_older();
         let older = sheet.has_older().then(|| {
             let words = if ready {
@@ -274,7 +275,8 @@ impl CardView {
             .children(form)
             .children(offers)
             .when(quiet, |x| {
-                x.child(kit::muted(colors, "Enter sends it. @ names someone."))
+                let id = self.desk.id("comment.hint");
+                x.child(kit::note(colors, id, "Enter sends it. @ names someone."))
             })
             .child(kit::spoken(self.desk.id("naming"), choice))
     }
@@ -310,6 +312,11 @@ impl CardView {
             (None, None) => kit::muted(colors, "This comment can’t be read."),
         };
         let readable = comment.body.is_some();
+        // Its words are drawn in pieces, so the comment says them as a whole.
+        let words = comment.body.as_deref();
+        let words = words.map(|body| markup::plain(&markup::parse(body, names)));
+        let words = words.unwrap_or_else(|| "This comment can’t be read.".to_owned());
+        let spoken = format!("{name}, {at}{edited}. {words}");
         row()
             .w_full()
             .items_start()
@@ -317,6 +324,10 @@ impl CardView {
             .child(kit::face(colors, &name, 8))
             .child(
                 col()
+                    .id(id("item"))
+                    .accessibility_id(id("item"))
+                    .role(Role::ListItem)
+                    .aria_label(spoken)
                     .flex_1()
                     .min_w_0()
                     .gap_1()
@@ -361,12 +372,13 @@ impl CardView {
         let now = self.desk.now(cx).server;
         let zone = TimeZone::system();
         let shown = sheet.activity().iter().filter(|_| self.history);
-        let lines = shown.map(|one| {
+        let lines = shown.enumerate().map(|(nth, one)| {
             let name = self.desk.name(&one.actor, cx);
             let what = one.body.as_deref();
             let what = what.unwrap_or("did something that can’t be read");
             let at = moment(one.at, now, &zone);
-            kit::muted(colors, format!("{name}: {what}, {at}"))
+            let id = self.desk.id(&format!("activity.{nth}"));
+            kit::note(colors, id, format!("{name}: {what}, {at}"))
         });
         let lines: Vec<_> = lines.collect();
         let open = self.history;

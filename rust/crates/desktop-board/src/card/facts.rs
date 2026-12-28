@@ -16,7 +16,8 @@ use gpui::{
 
 use super::{CardView, Choosing};
 use crate::desk::{
-    Desk, PRIORITIES, choice, col, date, due, enters, label, priority_name, row, spent, toggle,
+    Desk, PRIORITIES, choice, col, date, due, enters, label, priority_name, read_as, row, spent,
+    toggle,
 };
 
 const NO_DAY: &str = "Write the day like 2027-03-14.";
@@ -196,10 +197,12 @@ impl CardView {
         let open = boards.and_then(|boards| boards.board(&card.board));
         let live = open.and_then(aulora_boards::Open::live);
         let Some(live) = live else {
-            return part.child(kit::muted(colors, "Loading…"));
+            let id = self.desk.id("stands.loading");
+            return part.child(kit::note(colors, id, "Loading…"));
         };
         if card.summary.archived {
-            return part.child(kit::text("It is archived."));
+            let id = self.desk.id("stands.archived");
+            return part.child(kit::paragraph(id, "It is archived."));
         }
         let columns = &live.board().columns;
         let here = columns.iter().find(|column| {
@@ -245,7 +248,7 @@ impl CardView {
                 x.on_click(cx.listener(move |this, _, _, cx| this.step(step, cx)))
             })
         };
-        part.child(kit::text(name))
+        part.child(kit::paragraph(self.desk.id("stands.in"), name))
             .when(arranges, |x| {
                 x.child(
                     row()
@@ -263,15 +266,17 @@ impl CardView {
     pub(super) fn people(&self, card: &Card, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.desk.colors(cx);
         let on_it = &card.summary.assignees;
-        let nobody = on_it
-            .is_empty()
-            .then(|| kit::muted(colors, "Nobody has this card."));
+        let nobody = on_it.is_empty().then(|| {
+            let id = self.desk.id("people.none");
+            kit::note(colors, id, "Nobody has this card.")
+        });
         let names = on_it.iter().map(|person| {
             let name = self.desk.name(person, cx);
-            row()
+            let shown = row()
                 .gap_2()
                 .child(kit::face(colors, &name, 6))
-                .child(kit::text(name).min_w_0().truncate())
+                .child(kit::text(name.clone()).min_w_0().truncate());
+            read_as(self.desk.id(&format!("has.{person}")), name, shown)
         });
         let names: Vec<_> = names.collect();
         let part = self
@@ -322,9 +327,19 @@ impl CardView {
             .labels
             .iter()
             .filter(|label| on_it.contains(&label.id));
-        let own = own.map(|own| label(colors, &own.name, &own.color));
+        let own = own.map(|own| {
+            let shown = label(colors, &own.name, &own.color);
+            read_as(
+                self.desk.id(&format!("has.label.{}", own.id)),
+                own.name.clone(),
+                shown,
+            )
+        });
         let own: Vec<_> = own.collect();
-        let nothing = own.is_empty().then(|| kit::muted(colors, "No labels."));
+        let nothing = own.is_empty().then(|| {
+            let id = self.desk.id("labels.none");
+            kit::note(colors, id, "No labels.")
+        });
         let edits = self.edits(cx).is_ok();
         let choosing = self.choosing == Some(Choosing::Labels) && edits;
         let options = board.labels.iter().filter(|_| choosing).map(|own| {
@@ -365,7 +380,7 @@ impl CardView {
             } else {
                 words
             };
-            kit::text(words)
+            kit::paragraph(self.desk.id("fact.when"), words)
         });
         if self.edits(cx).is_err() {
             let mut facts = vec![priority_name(summary.priority).to_owned()];
@@ -377,7 +392,7 @@ impl CardView {
             );
             return part
                 .children(when)
-                .children(facts.into_iter().map(kit::text).collect::<Vec<_>>());
+                .child(kit::paragraph(self.desk.id("fact.all"), facts.join(", ")));
         }
         let priorities = PRIORITIES.into_iter().map(|priority: Priority| {
             let chosen = summary.priority == priority;
@@ -444,7 +459,8 @@ impl CardView {
         let time = spent(tracked_ms(timer, now.server) / 60_000);
         let runs = timer.running.as_ref().map(|running| {
             let name = self.desk.name(&running.user, cx);
-            kit::text(format!("The clock runs for {name}."))
+            let id = self.desk.id("clock.runs");
+            kit::paragraph(id, format!("The clock runs for {name}."))
         });
         let boards = self.desk.boards(cx);
         let may = |ask: fn(
@@ -479,7 +495,7 @@ impl CardView {
             )
         });
         self.section("clock", "Time")
-            .child(kit::text(time))
+            .child(kit::paragraph(self.desk.id("clock.time"), time))
             .children(runs)
             .children(button.map(|button| row().child(button)))
     }

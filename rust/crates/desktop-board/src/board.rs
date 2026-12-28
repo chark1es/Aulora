@@ -485,7 +485,11 @@ impl BoardView {
             let private = board.private.then_some("Private");
             let archived = board.archived.then_some("Archived");
             let marks = private.into_iter().chain(archived);
-            marks.map(|mark| crate::desk::tag(colors, mark)).collect()
+            let marks = marks.map(|mark| {
+                let shown = crate::desk::tag(colors, mark);
+                crate::desk::read_as(id(&format!("mark.{mark}")), mark, shown)
+            });
+            marks.collect()
         });
         let marks: Vec<_> = marks.unwrap_or_default();
         let filtered = !self.filter.is_empty();
@@ -513,7 +517,7 @@ impl BoardView {
                             .child(kit::title(id("title"), name).min_w_0().truncate())
                             .children(marks),
                     )
-                    .children(about.map(|about| kit::muted(colors, about).truncate())),
+                    .children(about.map(|about| kit::note(colors, id("about"), about).truncate())),
             )
             .child(
                 div()
@@ -692,9 +696,10 @@ impl BoardView {
                 })
         });
         let rows: Vec<_> = rows.collect();
-        let empty = rows
-            .is_empty()
-            .then(|| kit::text("No card of this board is archived."));
+        let empty = rows.is_empty().then(|| {
+            let id = self.desk.id("archived.none");
+            kit::paragraph(id, "No card of this board is archived.")
+        });
         col()
             .id(self.desk.id("archived"))
             .size_full()

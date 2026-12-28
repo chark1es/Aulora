@@ -485,7 +485,10 @@ impl Render for HomeView {
                 )
                 .children(age)
                 .children(self.new_board(w, cx))
-                .when(none, |x| x.child(kit::text("There is no board yet.")))
+                .when(none, |x| {
+                    let id = self.desk.id("none");
+                    x.child(kit::paragraph(id, "There is no board yet."))
+                })
                 .children(own)
                 .when(has_old, |x| {
                     x.child(

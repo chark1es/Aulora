@@ -503,9 +503,11 @@ impl SettingsView {
                 })),
             )
             .when(private, |x| {
-                x.child(kit::text(format!("Members: {}", names.join(", "))))
-                    .child(kit::muted(
+                let members = format!("Members: {}", names.join(", "));
+                x.child(kit::paragraph(self.desk.id("share.members"), members))
+                    .child(kit::note(
                         colors,
+                        self.desk.id("share.note"),
                         "Whoever you take off here is also taken off the board’s cards.",
                     ))
                     .child(
@@ -544,8 +546,9 @@ impl SettingsView {
             "Archive the board"
         };
         self.section("ending", "Archive or delete")
-            .child(kit::muted(
+            .child(kit::note(
                 colors,
+                self.desk.id("set.ending.note"),
                 "An archived board can still be read. Nobody can change it until it is restored.",
             ))
             .child(

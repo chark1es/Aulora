@@ -202,11 +202,12 @@ impl Page {
             .map(|one| format!("{}:\n{}", one.what, one.text))
             .collect();
         let all = all.join("\n\n");
-        let shown = words.iter().map(|one| {
+        let shown = words.iter().enumerate().map(|(at, one)| {
+            let id = |part: &str| desk.id(&format!("rescued.{part}.{at}"));
             col()
                 .w_full()
-                .child(kit::muted(colors, one.what.clone()))
-                .child(kit::text(one.text.clone()))
+                .child(kit::note(colors, id("what"), one.what.clone()))
+                .child(kit::paragraph(id("text"), one.text.clone()))
         });
         let shown: Vec<_> = shown.collect();
         let model = desk.model.clone();

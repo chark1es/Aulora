@@ -25,7 +25,7 @@ use gpui::{
 
 use crate::{
     board::delete,
-    desk::{Around, Desk, Verb, col, enters, form, row, toggle},
+    desk::{Around, Desk, Verb, col, enters, form, read_as, row, toggle},
     people::Picker,
     talk::Talk,
 };
@@ -415,7 +415,10 @@ impl CardView {
                             .aria_label(format!("Go to the board {back}"))
                             .on_click(move |event, w, cx| desk.go("board", &board, event, w, cx)),
                     )
-                    .when(archived, |x| x.child(crate::desk::tag(colors, "Archived"))),
+                    .when(archived, |x| {
+                        let tag = crate::desk::tag(colors, "Archived");
+                        x.child(read_as(id("archived"), "Archived", tag))
+                    }),
             )
             .child(title)
     }
@@ -449,7 +452,8 @@ impl CardView {
             "Edit the description"
         };
         part.when(empty, |x| {
-            x.child(kit::muted(colors, "No description yet."))
+            let id = self.desk.id("description.none");
+            x.child(kit::note(colors, id, "No description yet."))
         })
         .when(!empty, |x| {
             x.child(
@@ -537,7 +541,10 @@ impl CardView {
             });
         let items: Vec<AnyElement> = items.collect();
         let done = card.checklist.iter().filter(|item| item.done).count();
-        let count = (last > 0).then(|| kit::muted(colors, format!("{done} of {last} done")));
+        let count = (last > 0).then(|| {
+            let id = self.desk.id("checklist.count");
+            kit::note(colors, id, format!("{done} of {last} done"))
+        });
         let new = edits.then(|| self.text(&Spot::NewItem, "new line", "Add", w, cx));
         Some(
             self.section("checklist", "Checklist")

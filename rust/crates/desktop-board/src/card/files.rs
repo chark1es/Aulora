@@ -139,16 +139,21 @@ impl CardView {
         let model = self.desk.model.read(cx);
         let there = card.files.iter().map(|id| {
             let about = sheet.and_then(|sheet| sheet.file(id));
+            let control = |part: &str| self.desk.id(&format!("file.{part}.{id}"));
             let Some(about) = about else {
-                return col().child(kit::muted(colors, "Loading a file…"));
+                return col().child(kit::note(colors, control("loading"), "Loading a file…"));
             };
             let Some(about) = about else {
-                return col().child(kit::muted(colors, "This file isn’t there any more."));
+                return col().child(kit::note(
+                    colors,
+                    control("gone"),
+                    "This file isn’t there any more.",
+                ));
             };
             let name = clean(about.name.as_deref().unwrap_or_default());
             let how = model.saving(id);
             let busy = matches!(how, Some(Saving::Going { .. }));
-            let control = |part: &str| self.desk.id(&format!("file.{part}.{id}"));
+            let all = format!("{name}, {}", size(about.size));
             let (own, gone) = (about.clone(), about.clone());
             let status = how
                 .map(saving)
@@ -159,8 +164,12 @@ impl CardView {
                     row()
                         .w_full()
                         .gap_2()
-                        .child(kit::text(name.clone()).flex_1().min_w_0().truncate())
-                        .child(crate::desk::small(colors, size(about.size)))
+                        .child(
+                            kit::paragraph(control("name"), all)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
                         .child(
                             kit::button(colors, control("save"), "Save", Kind::Quiet, !busy)
                                 .aria_label(format!("Save {name} on this computer"))
@@ -189,7 +198,10 @@ impl CardView {
         let coming = coming.iter().map(|one| self.coming(one, cx));
         let coming: Vec<Div> = coming.collect();
         self.section("files", "Files")
-            .when(nothing, |x| x.child(kit::muted(colors, "No files.")))
+            .when(nothing, |x| {
+                let id = self.desk.id("files.none");
+                x.child(kit::note(colors, id, "No files."))
+            })
             .children(there)
             .children(coming)
             .when(self.may_attach(cx), |x| {
@@ -222,7 +234,11 @@ impl CardView {
             .w_full()
             .flex_wrap()
             .gap_2()
-            .child(kit::text(name.clone()).min_w_0().truncate())
+            .child(
+                kit::paragraph(id("name"), name.clone())
+                    .min_w_0()
+                    .truncate(),
+            )
             .child(kit::status(colors, id("state"), words, problem))
             .when(problem, |x| {
                 x.child(button("again", "Try again").on_click(cx.listener(
@@ -375,8 +391,9 @@ impl CardView {
                             }),
                         ),
                 )
-                .child(kit::muted(
+                .child(kit::note(
                     colors,
+                    self.desk.id("link.note"),
                     "Everyone who sees this board sees the address.",
                 ))
                 .children(

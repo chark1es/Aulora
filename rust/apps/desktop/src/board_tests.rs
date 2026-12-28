@@ -308,6 +308,7 @@ fn lost_access_leaves_only_what_the_person_wrote(cx: &mut TestAppContext) {
     assert!(!page.contains("Mend the roof") && !page.contains("Clear the path"));
     assert!(page.contains("This board isn’t here any more"));
     assert!(page.contains("These words couldn’t be saved"));
+    assert!(page.contains("Oil the hinges"), "{page}");
     tab_to(&stage, "Copy all", cx);
     stage.press("enter", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
@@ -349,4 +350,76 @@ fn settings_are_saved_one_by_one(cx: &mut TestAppContext) {
     let args = sent(&mut stage, "board.update", cx);
     let labels = args["args"]["labels"].as_array().unwrap();
     assert_eq!((labels.len(), &labels[1]["name"]), (2, &json!("Stone")));
+}
+
+/// Finds each of these where a screen reader does. Text without an ID isn't there.
+fn reads(stage: &Stage, all: &[&str], cx: &mut TestAppContext) {
+    let page = stage.page(cx);
+    for words in all {
+        assert!(page.contains(words), "nobody can read {words}: {page}");
+    }
+}
+
+#[gpui::test]
+fn the_list_of_boards_reads_out_what_is_not_there(cx: &mut TestAppContext) {
+    let stage = stage("board", cx);
+    reads(&stage, &["Looks through the titles and descriptions"], cx);
+    stage.snapshot("boards", 2, json!([]), cx);
+    reads(&stage, &["There is no board yet."], cx);
+}
+
+#[gpui::test]
+fn a_board_reads_out_what_is_not_there(cx: &mut TestAppContext) {
+    let stage = on_board(&three(), cx);
+    reads(&stage, &["Done, 0 cards", "No cards here."], cx);
+    tab_to(&stage, "Archived cards", cx);
+    stage.press("enter", cx);
+    reads(&stage, &["No card of this board is archived."], cx);
+}
+
+#[gpui::test]
+fn a_card_reads_out_its_comments_and_what_is_not_there(cx: &mut TestAppContext) {
+    let mut stage = stage("board/card/c1", cx);
+    follows(&mut stage, "card:c1", cx);
+    stage.snapshot("card:c1", 1, whole(""), cx);
+    follows(&mut stage, "board:b1", cx);
+    stage.snapshot("board:b1", 1, board(&three()), cx);
+    let nothing = [
+        "No description yet.",
+        "Nobody has this card.",
+        "No files.",
+        "No labels.",
+        "No comments yet.",
+        "0 min",
+        "Everyone who sees this board sees the address.",
+    ];
+    reads(&stage, &nothing, cx);
+    let comment = json!({
+        "id": "k1", "author": "mira", "body": "The **long** ladder", "at": 5, "updatedAt": 5,
+    });
+    let event = Server::Event {
+        stream: "card:c1".into(),
+        seq: 2,
+        kind: "comment".into(),
+        data: Some(json!({"id": "k1", "comment": comment})),
+    };
+    stage.hear(event, cx);
+    // Who wrote it and what, without the marks.
+    reads(&stage, &["You, on ", ". The long ladder"], cx);
+}
+
+#[gpui::test]
+fn the_settings_read_out_what_a_choice_means(cx: &mut TestAppContext) {
+    let mut stage = stage("board/settings/b1", cx);
+    follows(&mut stage, "board:b1", cx);
+    let mut private = board(&three());
+    private["board"]["private"] = json!(true);
+    private["board"]["members"] = json!(["mira"]);
+    stage.snapshot("board:b1", 1, private, cx);
+    let words = [
+        "Members: You",
+        "Whoever you take off here is also taken off",
+        "An archived board can still be read.",
+    ];
+    reads(&stage, &words, cx);
 }

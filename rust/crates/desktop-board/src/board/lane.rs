@@ -208,7 +208,10 @@ impl BoardView {
             } else {
                 "No cards here."
             };
-            kit::muted(colors, words).absolute().top_0().px_2()
+            kit::note(colors, id("empty"), words)
+                .absolute()
+                .top_0()
+                .px_2()
         });
         let over = self.over.as_ref().filter(|over| over.lane == at);
         let ends = over.is_some_and(|over| over.before.is_none());

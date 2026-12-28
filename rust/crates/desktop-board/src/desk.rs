@@ -175,7 +175,22 @@ pub(crate) fn col() -> Div {
     div().flex().flex_col()
 }
 
-/// A few words that matter less, as wide as they are.
+/// Lets screen readers find something that is drawn, such as a label with its color. What
+/// stands in a row or a button that says it already doesn't need this.
+pub(crate) fn read_as(
+    id: SharedString,
+    words: impl Into<SharedString>,
+    shown: impl IntoElement,
+) -> Stateful<Div> {
+    div()
+        .id(id.clone())
+        .accessibility_id(id)
+        .role(Role::Label)
+        .aria_label(words)
+        .child(shown)
+}
+
+/// A few words that matter less, as wide as they are. Only for eyes, like [`kit::text`].
 pub(crate) fn small(colors: Colors, words: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
@@ -184,7 +199,8 @@ pub(crate) fn small(colors: Colors, words: impl Into<SharedString>) -> Div {
         .child(words.into())
 }
 
-/// A few words in a frame, such as a priority. Never only a color.
+/// A few words in a frame, such as a priority. Never only a color. Only for eyes, like
+/// [`kit::text`].
 pub(crate) fn tag(colors: Colors, words: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
@@ -199,7 +215,7 @@ pub(crate) fn tag(colors: Colors, words: impl Into<SharedString>) -> Div {
         .child(words.into())
 }
 
-/// The name of a label, with its color beside it.
+/// The name of a label, with its color beside it. Only for eyes, like [`kit::text`].
 pub(crate) fn label(colors: Colors, name: &str, color: &str) -> Div {
     let color = label_color(color).unwrap_or(colors.control);
     row()
@@ -347,7 +363,7 @@ pub(crate) fn form<V: 'static>(
     };
     let discards = form.is_some() && state != Some(&FormState::Saving);
     let theirs = theirs.filter(|_| contested).map(|theirs| {
-        kit::text(theirs.to_owned())
+        kit::paragraph(name("theirs"), theirs.to_owned())
             .p_3()
             .rounded(kit::space(1))
             .bg(kit::color(colors.surface_2))
