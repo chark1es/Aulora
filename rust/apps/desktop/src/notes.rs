@@ -126,7 +126,7 @@ fn a_note_is_written_with_the_keyboard_alone(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_list_is_sorted_with_the_keyboard_and_says_so(cx: &mut TestAppContext) {
     let notes = [summary("a", "Rope", 2), summary("b", "Accounts", 1)];
-    let stage = library(&notes, cx);
+    let mut stage = library(&notes, cx);
     assert!(stage.page(cx).contains("Sort by"));
     stage.tab_to("Title (A–Z)", cx);
     stage.press("enter", cx);
