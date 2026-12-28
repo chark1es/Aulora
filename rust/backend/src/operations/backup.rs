@@ -10,6 +10,7 @@ use sqlx::{Connection as _, PgConnection, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -100,6 +101,8 @@ pub(super) struct Runner {
     store: Option<Store>,
     off_site: Option<Store>,
     settings: Settings,
+    /// The run that this process works on.
+    current: Mutex<Option<String>>,
 }
 
 struct Done {
@@ -127,6 +130,7 @@ impl Runner {
             store: Store::of_server(env)?,
             off_site: Store::off_site(env)?,
             settings: Settings::from_env(env)?,
+            current: Mutex::default(),
         })
     }
 
@@ -227,7 +231,25 @@ impl Runner {
         self.run(&id).await
     }
 
+    /// The process ends. Whoever makes the next backup needn't wait until this
+    /// one counts as silent.
+    pub async fn give_up(&self) -> anyhow::Result<()> {
+        let current = self.current.lock().ok().and_then(|current| current.clone());
+        sqlx::query(
+            "UPDATE backup_runs SET state = 'failed', finished_at = $2,
+                message = 'The backup runner was stopped.' WHERE id = $1 AND state = 'running'",
+        )
+        .bind(current)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     async fn run(&self, id: &str) -> anyhow::Result<String> {
+        if let Ok(mut current) = self.current.lock() {
+            *current = Some(id.to_owned());
+        }
         let result = tokio::select! {
             result = self.perform() => result,
             () = self.beat(id) => unreachable!("the beat never ends"),
@@ -358,13 +380,7 @@ impl Runner {
             .to_str()
             .context("the backup folder has a strange name")?;
         let snapshot = format!("--snapshot={snapshot}");
-        let args = [
-            "--format=custom",
-            "--no-owner",
-            snapshot.as_str(),
-            "--file",
-            path,
-        ];
+        let args = ["--format=custom", snapshot.as_str(), "--file", path];
         self.connection.tool("pg_dump", &args).await?;
         tx.rollback().await?;
         std::fs::File::open(&file)?.sync_all()?;
@@ -401,25 +417,27 @@ impl Runner {
         wanted: &BTreeMap<String, Reference>,
     ) -> anyhow::Result<()> {
         // A key is never written twice, so a file that an earlier run copied
-        // needs no second download.
-        let earlier = match self.archive.names()?.last() {
-            Some(name) => self.archive.manifest(name).map(|m| m.objects)?,
-            None => BTreeMap::new(),
-        };
+        // needs no second download. If the copy went bad since, it does.
+        let earlier = self.archive.names()?.pop();
+        let earlier = earlier.and_then(|name| self.archive.manifest(&name).ok());
+        let earlier = earlier.map(|manifest| manifest.objects).unwrap_or_default();
         for (key, size) in store.list("").await? {
             if key.starts_with(PROBES) {
                 continue;
             }
-            let known = earlier.get(&key).filter(|object| {
-                object.bytes == size && self.archive.object(&object.sha256).is_file()
-            });
-            let copied = match known {
-                Some(object) => Some(Digested {
-                    sha256: object.sha256.clone(),
-                    bytes: object.bytes,
-                }),
-                None => self.fetch(store, &key).await?,
-            };
+            let mut copied = None;
+            if let Some(object) = earlier.get(&key).filter(|object| object.bytes == size) {
+                let path = self.archive.object(&object.sha256);
+                if archive::holds(&path, &object.sha256, object.bytes).await? {
+                    copied = Some(Digested {
+                        sha256: object.sha256.clone(),
+                        bytes: object.bytes,
+                    });
+                }
+            }
+            if copied.is_none() {
+                copied = self.fetch(store, &key).await?;
+            }
             // Removed since the listing. If it matters, it's missing below.
             let Some(copied) = copied else { continue };
             let reference = wanted.get(&key);

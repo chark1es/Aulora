@@ -289,6 +289,10 @@ fn run() -> anyhow::Result<()> {
 
 fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result<()> {
     let _lock = folder.lock()?;
+    ensure!(
+        !updater.interrupted()?,
+        "an earlier update was interrupted. Run auloractl resume first"
+    );
     let release = updater.check()?;
     let current = updater.current()?;
     if !release.is_newer_than(&current) {

@@ -1,0 +1,124 @@
+"""A small client for the tests: sign-in, second factor, commands, queries."""
+import base64
+import hashlib
+import hmac
+import json
+import struct
+import sys
+import time
+import urllib.error
+import urllib.request
+
+PASSWORD = "a long synthetic password 7391"
+EMAIL = "owner@example.com"
+
+
+class Refused(Exception):
+    def __init__(self, status, body):
+        super().__init__(f"HTTP {status}: {body}")
+        self.status = status
+
+
+class Client:
+    def __init__(self, site, token=None):
+        self.site, self.token = site, token
+
+    def post(self, path, body):
+        headers = {"content-type": "application/json"}
+        if self.token:
+            headers["authorization"] = f"Bearer {self.token}"
+        request = urllib.request.Request(self.site + path, json.dumps(body).encode(), headers)
+        try:
+            with urllib.request.urlopen(request, timeout=60) as answer:
+                return json.load(answer)
+        except urllib.error.HTTPError as error:
+            raise Refused(error.code, error.read().decode()) from None
+
+    def sign_in(self, secret=None):
+        answer = self.post("/v2/auth/sign-in", {"email": EMAIL, "password": PASSWORD})
+        if answer["type"] == "factor":
+            answer = self.post(
+                "/v2/auth/factor", {"challenge": answer["challenge"], "code": code(secret)}
+            )
+        self.token = answer["token"]
+        return self.token
+
+    def command(self, name, args):
+        now = int(time.time() * 1000)
+        call = {"op": f"ci-{time.time_ns()}", "epoch": now, "name": name, "args": args}
+        return self.post("/v2/command", call)
+
+    def query(self, name, args=None):
+        return self.post(f"/v2/query/{name}", args or {})
+
+
+def code(secret):
+    """RFC 6238 with SHA-1, six digits and 30 seconds."""
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+    start = digest[-1] & 15
+    number = struct.unpack(">I", digest[start : start + 4])[0] & 0x7FFFFFFF
+    return f"{number % 1_000_000:06}"
+
+
+def updated(client, action, done, minutes=8):
+    """Asks for one operation and waits for its end, as the app does."""
+    until = time.time() + minutes * 60
+    while True:
+        try:
+            client.command("operations.request_update", {"action": action})
+            break
+        except Refused as error:
+            # The watcher may be looking for a release by itself right now.
+            if error.status != 409 or time.time() > until:
+                raise
+            time.sleep(3)
+    while time.time() < until:
+        time.sleep(3)
+        try:
+            state = client.query("operations.updates")
+        except (Refused, OSError):
+            continue  # It is away while it is updated.
+        print(state["phase"], state.get("step"), flush=True)
+        if state.get("error"):
+            sys.exit(f"the update failed: {state['error']}")
+        if done(state):
+            return
+    sys.exit(f"{action} took too long")
+
+
+def main():
+    site, what, *rest = sys.argv[1:]
+    client = Client(site)
+    if what == "enroll":
+        # A fresh session counts as confirmed.
+        client.sign_in()
+        secret = client.post("/v2/auth/factor/enroll", {})["secret"]
+        client.post("/v2/auth/factor/enable", {"code": code(secret)})
+        print(secret)
+    elif what == "sign-in":
+        # A code works once, and the one before may have been this one.
+        time.sleep(31)
+        print(client.sign_in(rest[0]))
+    elif what == "alive":
+        client.token = rest[0]
+        print(client.query("identity.me")["email"])
+    elif what == "backup":
+        client.token = rest[0]
+        wanted = client.command("operations.request_backup", {})
+        for _ in range(60):
+            time.sleep(2)
+            found = [b for b in client.query("operations.backups") if b["id"] == wanted]
+            if found and found[0]["state"] not in ("requested", "running"):
+                sys.exit(None if found[0]["state"] == "succeeded" else str(found[0]))
+        sys.exit("nobody made the backup")
+    elif what == "update":
+        client.token, version = rest
+        updated(client, "check", lambda s: s["latestVersion"] == version and s["phase"] == "idle")
+        updated(client, "download", lambda s: s["phase"] == "ready")
+        updated(client, "install", lambda s: s["currentVersion"] == version and s["phase"] == "idle")
+    else:
+        sys.exit(f"unknown: {what}")
+
+
+main()

@@ -60,7 +60,7 @@ async fn installation() -> Option<Installation> {
         let mut address: url::Url = url.parse().unwrap();
         if role != "admin" {
             address.set_username(&format!("{role}_{suffix}")).unwrap();
-            address.set_password(Some("it's a % secret")).unwrap();
+            address.set_password(Some("it's a secret@/")).unwrap();
             address.set_path(&format!("/{database}_{suffix}"));
         }
         address.to_string()
@@ -106,15 +106,12 @@ impl Installation {
     }
 }
 
-const DENIED: [&str; 2] = ["42501", "42704"];
-
 async fn refused(pool: &PgPool, sql: &str) {
     let error = sqlx::raw_sql(sql).execute(pool).await.expect_err(sql);
     let sqlx::Error::Database(error) = error else {
         panic!("{sql}: {error}");
     };
-    let code = error.code().unwrap_or_default().into_owned();
-    assert!(DENIED.contains(&code.as_str()), "{sql}: {error}");
+    assert_eq!(error.code().as_deref(), Some("42501"), "{sql}: {error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

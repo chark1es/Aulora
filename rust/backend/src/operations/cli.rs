@@ -93,9 +93,10 @@ async fn schema(env: &Env) -> anyhow::Result<()> {
 async fn backups(env: &Env, args: &[&str]) -> anyhow::Result<()> {
     match args {
         ["watch"] => {
+            let runner = backup::Runner::from_env(env).await?;
             tokio::select! {
-                result = async { backup::Runner::from_env(env).await?.watch().await } => result,
-                () = crate::stopped() => Ok(()),
+                result = runner.watch() => result,
+                () = crate::stopped() => runner.give_up().await,
             }
         }
         ["run"] | ["run", "--update"] => {

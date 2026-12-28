@@ -223,19 +223,26 @@ pub fn renew_certificate(
     certificate: Option<&(PathBuf, PathBuf)>,
 ) -> anyhow::Result<()> {
     let mut env = folder.load()?;
-    if let Some(certificate) = certificate {
-        take_certificate(&mut env, folder, certificate, true)?;
-        env.save(&folder.env())?;
-    }
     ensure!(
         env.get("AULORA_TLS") == Some("on"),
         "the bundled proxy has no certificate here. The one in front of it has"
     );
-    // The new files are checked first, and the old ones stay if they are wrong.
+    let place = folder.path().join("tls");
+    let old = ["tls.crt", "tls.key"].map(|name| (name, std::fs::read(place.join(name)).ok()));
+    if let Some(certificate) = certificate {
+        take_certificate(&mut env, folder, certificate, true)?;
+        env.save(&folder.env())?;
+    }
     let nginx = ["compose", "exec", "-T", "proxy", "nginx"];
-    machine
-        .docker(&[&nginx[..], &["-t", "-q"]].concat(), None)
-        .context("the proxy refuses the new certificate and keeps the old one")?;
+    if let Err(e) = machine.docker(&[&nginx[..], &["-t", "-q"]].concat(), None) {
+        // Otherwise the next start of the proxy would fail.
+        for (name, text) in old {
+            if let Some(text) = text {
+                crate::env_file::write_private(&place.join(name), &text)?;
+            }
+        }
+        return Err(e.context("the proxy refuses this certificate, so the old one stays"));
+    }
     machine.docker(&[&nginx[..], &["-s", "reload"]].concat(), None)?;
     machine.say("The proxy uses the certificate");
     Ok(())
@@ -514,6 +521,11 @@ impl Installer<'_> {
                     "Your setup token, which works for a day:\n\n    {token}\n\nOpen the app, add \
                      this server and enter it there."
                 ));
+            } else {
+                machine.say(
+                    "No new setup token: the server has an owner, or an earlier token still works. \
+                     For another one: docker compose exec server /aulora setup-token --rotate",
+                );
             }
         }
         let to = env.get("OWNER_EMAIL").context("OWNER_EMAIL is missing")?;

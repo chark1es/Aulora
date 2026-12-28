@@ -66,19 +66,20 @@ pub(crate) const VERSION: &str = match option_env!("AULORA_VERSION") {
 
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![
+    let mut modules = vec![
         access::module(),
         identity::module(),
         mail::module(),
         operations::module(),
-        // Only in the images that CI updates to. See deploy/README.md.
-        #[cfg(feature = "rehearsal")]
-        Module::new().migration(
-            90_000,
-            "rehearsal",
-            "CREATE TABLE rehearsal (id text PRIMARY KEY)",
-        ),
-    ]
+    ];
+    modules.extend(rehearsal());
+    modules
+}
+
+/// Only in the images that CI updates to. See `deploy/README.md`.
+fn rehearsal() -> Option<Module> {
+    const SQL: &str = "CREATE TABLE rehearsal (id text PRIMARY KEY)";
+    cfg!(feature = "rehearsal").then(|| Module::new().migration(90_000, "rehearsal", SQL))
 }
 
 #[derive(Clone, Debug)]
@@ -144,7 +145,9 @@ impl Settings {
             .env
             .get("AULORA_RECOMMENDED_CLIENT_VERSION")
             .map(str::to_owned);
-        settings.separate_roles = !local;
+        // The bundled Compose file has separate roles on localhost too.
+        settings.separate_roles =
+            !local || settings.env.get("AULORA_SEPARATE_ROLES") == Some("true");
         if let Some(list) = settings.env.get("AULORA_TRUSTED_PROXIES") {
             settings.proxies = Proxies::parse(list)?;
         }

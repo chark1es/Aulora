@@ -1111,7 +1111,12 @@ mod tests {
                                 .bytes()
                                 .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit());
                         // Set in the Compose file itself.
-                        let fixed = ["AULORA_LISTEN", "AULORA_TRUSTED_PROXIES", "BACKUP_DIR"];
+                        let fixed = [
+                            "AULORA_LISTEN",
+                            "AULORA_SEPARATE_ROLES",
+                            "AULORA_TRUSTED_PROXIES",
+                            "BACKUP_DIR",
+                        ];
                         let fixed = fixed.contains(&name);
                         if shouted && !fixed {
                             found += 1;

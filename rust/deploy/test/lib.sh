@@ -1,0 +1,81 @@
+# Shared by the tests of the real stack. Every value here is synthetic and
+# lives in containers of one CI job.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+work=${WORK:?the folder of this run}
+ctl=${AULORACTL:?the built auloractl}
+site=$work/site
+relay=aulora-test-mail
+
+step() { printf '\n=== %s\n' "$*"; }
+fail() {
+  printf 'FAILED: %s\n' "$*" >&2
+  exit 1
+}
+ctl() { "$ctl" "$@" --dir "$site"; }
+compose() { (cd "$site" && docker compose "$@"); }
+aulora() { compose exec -T server /aulora "$@"; }
+operator() { compose run --rm -T operator "$@"; }
+setting() { sed -n "s/^$1=//p" "$site/.env" | tr -d "'\""; }
+
+# psql as one of the three roles, inside the database's network.
+as_role() {
+  local role=$1 password
+  shift
+  case $role in
+    postgres) password=$(setting POSTGRES_PASSWORD) ;;
+    aulora_owner) password=$(setting AULORA_DB_OWNER_PASSWORD) ;;
+    aulora_server) password=$(setting AULORA_DB_SERVER_PASSWORD) ;;
+    aulora_backup) password=$(setting AULORA_DB_BACKUP_PASSWORD) ;;
+  esac
+  compose exec -T -e PGPASSWORD="$password" postgres \
+    psql -h 127.0.0.1 -U "$role" -d "${DATABASE:-aulora}" -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -qAt "$@"
+}
+sql() { as_role postgres -c "$1"; }
+
+# A statement that Postgres must refuse for want of rights, and nothing else.
+refused() {
+  local role=$1 statement=$2 output
+  if output=$(as_role "$role" -c "$statement" 2>&1); then
+    fail "$role was allowed to: $statement"
+  fi
+  grep -q '42501' <<<"$output" || fail "$role: $statement failed for another reason: $output"
+}
+
+# Like `grep -q`, and reads to the end, so that nothing before it in the pipe
+# fails because it left early.
+has() { grep "$@" > /dev/null; }
+get() { curl -sS --max-time 20 "$@"; }
+status() { get -o /dev/null -w '%{http_code}' "$@"; }
+
+# A relay that keeps what it gets. The server reaches it by name, because it
+# joins the network that the server is in.
+mail_start() {
+  docker run -d --name "$relay" \
+    axllent/mailpit:v1.27.0@sha256:fb84cfb1c3a33007cfdee8ba5a77b8c6c894de5b1a368372ddc5c965cf5c0b6d
+}
+mail_join() { docker network connect --alias mail aulora_front "$relay" 2>/dev/null || true; }
+mail_count() {
+  docker exec "$relay" wget -qO- http://127.0.0.1:8025/api/v1/messages |
+    python3 -I -c 'import json, sys; print(json.load(sys.stdin)["total"])'
+}
+
+answers() {
+  cat <<ANSWERS
+AULORA_SITE_URL=${SITE_URL:-http://localhost:8080}
+WORKSPACE_NAME='Test team'
+OWNER_EMAIL=owner@example.com
+AULORA_EMAIL_FROM='Aulora <aulora@example.com>'
+SMTP_HOST=mail
+SMTP_PORT=1025
+SMTP_TLS=none
+AULORA_RELEASE_PUBLIC_KEY=${PUBLIC_KEY:-}
+AULORA_UPDATE_MANIFEST_URL=file://$work/release.json
+ANSWERS
+}
+
+logs() {
+  compose ps -a || true
+  compose logs --no-color --tail=80 || true
+}

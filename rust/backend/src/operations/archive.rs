@@ -160,10 +160,21 @@ impl Archive {
             std::fs::remove_file(self.run(name).join("manifest.json"))?;
             std::fs::remove_dir_all(self.run(name))?;
         }
-        let mut wanted = BTreeSet::new();
+        // With an unreadable manifest nobody knows what is still needed.
+        let mut wanted = Some(BTreeSet::new());
         for name in &names {
-            let objects = self.manifest(name)?.objects;
-            wanted.extend(objects.into_values().map(|object| object.sha256));
+            match self.manifest(name) {
+                Ok(manifest) => {
+                    if let Some(wanted) = &mut wanted {
+                        let objects = manifest.objects.into_values();
+                        wanted.extend(objects.map(|object| object.sha256));
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e:#}. No stored file is removed while it stays");
+                    wanted = None;
+                }
+            }
         }
         for entry in std::fs::read_dir(self.runs())? {
             let entry = entry?;
@@ -172,7 +183,8 @@ impl Archive {
                 std::fs::remove_dir_all(entry.path())?;
             }
         }
-        let Ok(folders) = std::fs::read_dir(self.0.join("objects")) else {
+        let folders = std::fs::read_dir(self.0.join("objects"));
+        let (Some(wanted), Ok(folders)) = (wanted, folders) else {
             return Ok(old);
         };
         for folder in folders {
@@ -353,6 +365,11 @@ mod tests {
         assert!(archive.damage(&kept).await.unwrap().is_empty());
         assert!(!archive.object(&old.objects["a"].sha256).exists());
         assert!(!archive.runs().join("20261228T030000Z.partial").exists());
+        // A damaged manifest must not cost the files that it named.
+        let damaged = archive.run("20261227T030000Z").join("manifest.json");
+        std::fs::write(damaged, "{").unwrap();
+        archive.prune(1).unwrap();
+        assert!(archive.object(&kept.objects["b"].sha256).exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

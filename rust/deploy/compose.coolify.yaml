@@ -141,6 +141,7 @@ services:
     environment:
       <<: [*serving, *storage, *keys]
       AULORA_LISTEN: 0.0.0.0:38200
+      AULORA_SEPARATE_ROLES: "true"
       # The bundled proxy, then Coolify's, which is the only one that can reach it.
       AULORA_TRUSTED_PROXIES: ${AULORA_PROXY_ADDRESS:-172.31.238.2} ${AULORA_OUTER_PROXIES:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16}
       AULORA_MIN_CLIENT_VERSION: ${AULORA_MIN_CLIENT_VERSION:-}

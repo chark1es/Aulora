@@ -6,7 +6,7 @@
 //! proven itself. Until then going back loses nothing. The journal says how far
 //! an update came, so that one that was interrupted can be finished or undone.
 use crate::{
-    env_file::write_private,
+    env_file::{EnvFile, write_private},
     files::{self, Files},
     host::{Folder, Machine},
     release::{self, MANIFEST_URL, Release},
@@ -21,6 +21,13 @@ use std::{
 /// How long a new version may take from its start to its first good answer,
 /// not counting the migrations.
 const PATIENCE_MS: i64 = 180_000;
+/// What [`Release::variables`] sets.
+const VERSION_SETTINGS: [&str; 4] = [
+    "AULORA_VERSION",
+    "AULORA_PROXY_IMAGE",
+    "AULORA_SERVER_IMAGE",
+    "AULORA_TOOLS_IMAGE",
+];
 const MAINTENANCE: &str = "/tmp/aulora/maintenance";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +97,11 @@ impl Updater<'_> {
     }
     pub fn last(&self) -> anyhow::Result<Option<Last>> {
         read(&self.last_path())
+    }
+
+    /// Whether an update stopped halfway and has to be resumed.
+    pub fn interrupted(&self) -> anyhow::Result<bool> {
+        Ok(self.journal()?.is_some_and(|j| j.stage != Stage::Ready))
     }
 
     fn write(&self, journal: &Journal) -> anyhow::Result<()> {
@@ -310,15 +322,16 @@ impl Updater<'_> {
 
     fn old_files(&self) -> anyhow::Result<()> {
         let previous = self.previous();
-        for (from, to) in [
-            (".env", self.folder.env()),
-            ("compose.yaml", self.folder.compose()),
-        ] {
-            let text = std::fs::read(previous.join(from))
-                .context("the files of the old version are gone")?;
-            write_private(&to, &text)?;
+        let compose = std::fs::read(previous.join("compose.yaml"))
+            .context("the files of the old version are gone")?;
+        write_private(&self.folder.compose(), &compose)?;
+        // Only the version goes back. Other settings may have changed since.
+        let old = EnvFile::load(&previous.join(".env"))?;
+        let mut env = self.folder.load()?;
+        for name in VERSION_SETTINGS {
+            env.set(name, old.get(name).unwrap_or_default());
         }
-        Ok(())
+        env.save(&self.folder.env())
     }
 
     /// Finishes or undoes an update that was interrupted. Returns whether
@@ -443,10 +456,7 @@ pub fn fetch(machine: &dyn Machine, url: &str, key: Option<&str>) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        env_file::EnvFile,
-        host::fake::{Fake, Temporary},
-    };
+    use crate::host::fake::{Fake, Temporary};
     use std::{cell::RefCell, rc::Rc};
 
     /// What the pretended containers do.
@@ -626,6 +636,9 @@ mod tests {
             assert!(updater.rollback(false).is_err());
             updater.download(release::example("2.1.0")).unwrap();
             updater.install().unwrap();
+            let mut env = place.0.load().unwrap();
+            env.set("SMTP_HOST", "changed.since");
+            env.save(&place.0.env()).unwrap();
             if migrates {
                 let error = updater.rollback(false).unwrap_err().to_string();
                 assert!(error.contains("is lost") && error.contains("--restore-backup"));
@@ -634,6 +647,14 @@ mod tests {
             updater.rollback(migrates).unwrap();
             assert_eq!(updater.current().unwrap(), "2.0.0");
             assert_eq!(fake.count("--replace"), usize::from(migrates));
+            let env = place.0.load().unwrap();
+            assert_eq!(env.get("SMTP_HOST"), Some("changed.since"));
+            let names: Vec<_> = release::example("1.0.0").variables();
+            assert!(
+                names
+                    .iter()
+                    .all(|(name, _)| VERSION_SETTINGS.contains(&name.as_str()))
+            );
             assert!(updater.rollback(true).is_err());
         }
     }

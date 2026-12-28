@@ -5,6 +5,8 @@ The wire types are in [`aulora-api`](../crates/api/src/lib.rs).
 
 Run it with `DATABASE_URL`, `AULORA_SITE_URL` and, if needed, `AULORA_LISTEN`
 (`127.0.0.1:38200` by default). It migrates the database before it listens. Put TLS in front.
+A [real deployment](../deploy/README.md) has separate database roles. There `aulora setup-database`
+migrates, and the server only checks.
 
 ## Add a feature
 
