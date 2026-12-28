@@ -86,6 +86,8 @@ pub(crate) enum Asked {
         round: u32,
     },
     EditDoc(Id),
+    /// Something else leads to this file, and shows what it is called.
+    Referred(Id),
     /// What a picture says, before others can read it.
     Tells(u64),
 }

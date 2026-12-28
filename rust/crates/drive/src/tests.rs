@@ -1198,6 +1198,52 @@ fn a_question_goes_when_the_access_does() {
     assert_eq!(app.has("Move"), 0);
 }
 
+#[test]
+fn a_card_can_say_what_the_file_is_called_that_it_leads_to() {
+    let mut app = App::online();
+    let both = [id("a"), id("b")];
+    app.call(|drive, now| drive.need(&both, now));
+    app.call(|drive, now| drive.need(&both, now));
+    assert_eq!(app.has("Open"), 2, "once for each");
+    assert_eq!(app.drive.referred(&both[0]), Some(&Referred::Loading));
+    app.answer("Open", Ok(opened(file("a", 1))));
+    app.answer("Open", no(Code::NotFound));
+    let name = |app: &App| match app.drive.referred(&both[0]) {
+        Some(Referred::Here(file)) => file.name.clone().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(name(&app), "a.txt");
+    assert_eq!(app.drive.referred(&both[1]), Some(&Referred::Gone));
+    // Without a connection it is still called that. With the next one, it is looked at again.
+    app.cut();
+    assert_eq!(name(&app), "a.txt");
+    app.says.clear();
+    app.welcome(2);
+    assert!(app.says.contains(&Say::Referred(both[0].clone())));
+    assert_eq!(app.has("Open"), 0);
+    app.call(|drive, now| drive.need(&both[..1], now));
+    app.answer("Open", no(Code::Denied));
+    assert_eq!(app.drive.referred(&both[0]), Some(&Referred::Gone));
+}
+
+#[test]
+fn what_the_sync_tells_somebody_changes_an_open_file() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    assert_eq!(app.has("Open"), 0);
+    let other = json!({"id": "n1", "file": "b"});
+    app.event("user:mira", "file_notice", other);
+    assert_eq!(app.has("Open"), 0);
+    let news = json!({"id": "n2", "file": "a"});
+    app.event("user:mira", "file_notice", news);
+    // Its links are asked for with the answer.
+    assert_eq!(app.has("Open"), 1);
+    let mut linked = opened(file("a", 1));
+    linked["links"] = json!(["l1"]);
+    app.answer("Open", Ok(linked));
+    assert_eq!(app.has("GetLink"), 1);
+}
+
 // Google documents.
 
 fn opened_google(kind: &str, modified: i64) -> Value {

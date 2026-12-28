@@ -4,7 +4,7 @@
 into them, uploads, downloads, Google Drive, and what the device keeps. It has no thread, clock, network, disk or view.
 The rules for a single file are in [`aulora-client-files`](../client-files/README.md).
 
-**Owner:** the files worker.
+**Owner:** the files worker. [What an app has to build on it](APPS.md), on one page.
 
 | Part | What it does |
 | --- | --- |
@@ -15,7 +15,9 @@ The rules for a single file are in [`aulora-client-files`](../client-files/READM
 | [`Sheet`](src/file.rs) | An open file: content, versions, conflicts, links, and what isn't saved. The pages of a PDF have a view of their own |
 | [`Change`](src/changes.rs), [`saves`](src/saves.rs) | A new name, place or reader; and new content, which has to arrive exactly once |
 | [`uploads`](src/uploads.rs), [`loads`](src/loads.rs) | Files on their way, in either direction |
-| [`Telling`](src/telling.rs) | Which question comes before others can read a picture that says where it was taken |
+| [`Telling`](src/telling.rs) | Which question comes before others can read a picture that somebody adds |
+| [`passing`](src/passing.rs) | The same for one that is here already: the server looks at it, and `Drive::change` waits for the answer |
+| [`Referred`](src/refers.rs) | What a file is called that something else leads to, such as a card |
 | [`Google`](src/google.rs), [`Doc`](src/docs.rs) | Picks, links and notices; and open Google Docs, Sheets and Slides |
 | [`keeps`](src/keeps.rs) | What can be read without a connection |
 
@@ -45,6 +47,8 @@ Lists, files and Google documents are opened by each view and closed by each. Al
   restart and without the file being open. If somebody was faster, nothing is saved until the person has looked. When
   access ends, `Say::Rescue` offers the words, once.
 - **Nothing is made twice.** A file that is made, a new version, and a decision keep their ID until there is an answer.
+- **Nobody new reads a picture that says where it was taken,** unless the person wants that. `Drive::change` can't be used
+  without the question. If nobody could look at the file, nothing is shared.
 - **When access ends, everything goes at once,** on screen and on the device. Only `News::Closed`, "not found" and
   "denied" mean that. A lost connection never does.
 - **Everything says how old it is,** with `Fresh`. What isn't saved yet says so with `Sheet::saving`.

@@ -36,6 +36,7 @@ use crate::{
     lists::Lists,
     loads::{self, Loads},
     passing::{Passing, Passings},
+    refers::{Referred, Refers},
     saves::{Came, Save, Saves},
     search::Searches,
     telling::{Ask, Take, others_read_file},
@@ -78,6 +79,7 @@ pub struct Drive {
     changes: Changes,
     /// Changes that wait for a look at the picture, or for an answer.
     passings: Passings,
+    refers: Refers,
     saves: Saves,
     uploads: Uploads,
     loads: Loads,
@@ -109,6 +111,7 @@ impl Drive {
             searches: Searches::default(),
             changes: Changes::default(),
             passings: Passings::default(),
+            refers: Refers::default(),
             saves: Saves::default(),
             uploads: Uploads::default(),
             loads: Loads::default(),
@@ -334,6 +337,23 @@ impl Drive {
             }
             Err(why) => Saves::refused(&mut self.hub, act, why),
         }
+    }
+
+    /// Something shows a link to these files, such as a card, and says what they are called.
+    /// Call it again after [`Say::Referred`], as long as they are shown.
+    pub fn need(&mut self, files: &[Id], now: Now) -> Out {
+        for file in files {
+            self.refers.need(&mut self.hub, file);
+            if let Some(known) = self.known(file).cloned() {
+                self.refers.learn(&mut self.hub, &known);
+            }
+        }
+        self.finish(now)
+    }
+
+    /// What there is to say about a file of [`need`](Self::need).
+    pub fn referred(&self, file: &Id) -> Option<&Referred> {
+        self.refers.get(file)
     }
 
     // What someone does with an open file.
@@ -768,6 +788,11 @@ impl Drive {
                     self.sheets.event(&mut self.hub, &file, now);
                 } else if *stream == self.own() {
                     self.google.event(&mut self.hub, kind);
+                    // A link can stand differently now, and the file itself has no event for it.
+                    let file = data.as_ref().and_then(|data| data["file"].as_str());
+                    if let Some(file) = file.and_then(Id::new).filter(|_| kind == "file_notice") {
+                        self.sheets.event(&mut self.hub, &file, now);
+                    }
                 }
             }
             News::Ready { stream } => self.lists.ready(&mut self.hub, stream),
@@ -882,6 +907,7 @@ impl Drive {
         self.docs.online(&mut self.hub, now);
         self.searches.online(&mut self.hub);
         self.google.online(&mut self.hub);
+        self.refers.online(&mut self.hub);
         self.keeps.online(&mut self.hub, now);
         self.hub.say(Say::Moving);
     }
@@ -925,6 +951,7 @@ impl Drive {
         self.google.all_gone(&mut self.hub);
         self.saves.all.clear();
         self.passings.all_gone();
+        self.refers.all_gone();
         let me = &self.hub.me;
         let mut streams = vec![format!("files:user:{me}")];
         let channels = std::mem::take(&mut self.channels);
@@ -1024,6 +1051,7 @@ impl Drive {
         self.lists.learn(&mut self.hub, file, now);
         self.sheets.learn(&mut self.hub, file, now);
         self.searches.learn(&mut self.hub, &file.id, Some(file));
+        self.refers.learn(&mut self.hub, file);
     }
 
     /// Nobody here may see this file any more, or it is deleted.
@@ -1032,6 +1060,7 @@ impl Drive {
         self.searches.learn(&mut self.hub, file, None);
         self.loads.lose(&mut self.hub, file);
         self.passings.lose(&mut self.hub, file, GONE);
+        self.refers.lose(&mut self.hub, file);
         if self.keeps.forget(&mut self.hub, file) {
             self.hub.purge(vec![keeps::stream(file)]);
             self.hub.say(Say::Kept);
@@ -1192,6 +1221,9 @@ impl Drive {
             }
             Asked::Cells { doc, round } => {
                 self.docs.cells(hub, &doc, round, parsed(answer), now);
+            }
+            Asked::Referred(file) => {
+                let _ = self.seen(&file, parsed(answer), now);
             }
             Asked::Tells(act) => {
                 let file = self.passings.file(act).cloned();

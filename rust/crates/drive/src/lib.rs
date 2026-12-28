@@ -18,6 +18,7 @@ mod keeps;
 mod lists;
 mod loads;
 mod passing;
+mod refers;
 mod runner;
 mod saves;
 mod search;
@@ -50,6 +51,7 @@ pub use self::{
     keeper::{Back, Job, Keeper},
     lists::List,
     loads::{Going as Leaving, To},
+    refers::Referred,
     runner::{Disk, Runner, Step},
     search::Search,
     telling::{Ask, Finding, Take, Telling, others_read},
@@ -169,6 +171,8 @@ pub enum Say {
     Google,
     /// Anything of this Google document.
     Doc(Id),
+    /// [`Drive::referred`] of this file. It may have to be needed again.
+    Referred(Id),
     /// What the device keeps for reading without a connection.
     Kept,
     /// What came of [`Drive::change`] and the like. If it didn't work, this says why.
