@@ -807,6 +807,10 @@ On a device or emulator:
 
 ## Limits
 
+- **Another app's window over ours,** such as a filter for blue light, lets touches through. The app takes them, but not
+  where a tap can't be taken back: signing in, being heard or seen in a call, the answer to a question, and whatever is
+  red. There it says why, and `Action::is_costly` decides it. Android 12 and later stop most of this before the app hears
+  of it.
 - The list has one result per conversation. If the draft matches, the result is the
   draft, and matching messages can't be stepped through until it is sent or changed.
 - The matches are the ones found when the conversation was opened. The whole message

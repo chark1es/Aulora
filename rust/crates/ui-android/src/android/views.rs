@@ -44,6 +44,8 @@ bind! { View => "android.view.View",
         fn set_translation_y(down: jfloat),
         fn set_content_description(description: JCharSequence),
         fn set_enabled(enabled: jboolean),
+        fn get_filter_touches_when_obscured() -> jboolean,
+        fn is_shown() -> jboolean,
         fn set_filter_touches_when_obscured(filters: jboolean),
         fn set_focusable(focusable: jboolean),
         fn set_foreground(foreground: Drawable),
@@ -161,6 +163,12 @@ bind! { TruncateAt => "android.text.TextUtils$TruncateAt",
     },
 }
 bind! { TextWatcher => "android.text.TextWatcher", }
+bind! { Toast => "android.widget.Toast",
+    methods {
+        static fn make_text(context: Context, text: JCharSequence, length: jint) -> Toast,
+        fn show(),
+    },
+}
 bind! { TextView => "android.widget.TextView",
     is_instance_of = { View },
     constructors { fn new(context: Context) },

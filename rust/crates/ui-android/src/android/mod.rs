@@ -71,6 +71,7 @@ macro_rules! bind {
                 Spannable => "android.text.Spannable",
                 TextPaint => "android.text.TextPaint",
                 TextView => "android.widget.TextView",
+                Toast => "android.widget.Toast",
                 TextWatcher => "android.text.TextWatcher",
                 TruncateAt => "android.text.TextUtils$TruncateAt",
                 Typeface => "android.graphics.Typeface",

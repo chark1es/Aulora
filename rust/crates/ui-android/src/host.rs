@@ -127,11 +127,7 @@ impl Host {
         let screen = build(env, number)?;
         self.shown.replace(Some(screen.clone()));
         screen.fill(env, self)?;
-        self.activity.set_content_view(env, screen.root())?;
-        // Another app can lay a window over this one that lets touches through, so that somebody
-        // presses what they don't see. This is around everything, also what lies over the screen.
-        let window = self.activity.get_window(env)?.get_decor_view(env)?;
-        window.set_filter_touches_when_obscured(env, true)
+        self.activity.set_content_view(env, screen.root())
     }
 
     /// For a screen that shows [`Frame::under`](crate::widgets::Frame::under), or hides it.

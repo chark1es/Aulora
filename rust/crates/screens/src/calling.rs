@@ -97,6 +97,25 @@ pub enum Act {
     Share(bool),
 }
 
+impl Act {
+    /// Whether it lets somebody be heard or seen. See
+    /// [`Action::is_costly`](crate::view::Action::is_costly).
+    pub fn is_costly(&self) -> bool {
+        matches!(
+            self,
+            Self::Join(_)
+                | Self::Answer(_)
+                | Self::TakeOver
+                | Self::PutOut
+                | Self::Mute(false)
+                | Self::Talk(_)
+                | Self::Camera(true)
+                | Self::Reveal
+                | Self::Share(true)
+        )
+    }
+}
+
 /// A call that someone hasn't answered yet. It lies over everything, in every workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ringing {

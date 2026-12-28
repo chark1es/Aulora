@@ -36,8 +36,6 @@ const ACTION_UP: jint = 1;
 const ACTION_CANCEL: jint = 3;
 /// One of several fingers goes up, and others stay.
 const ACTION_POINTER_UP: jint = 6;
-/// The window of another app lies there.
-const FLAG_WINDOW_IS_OBSCURED: jint = 0x1;
 /// Android turns a finger that goes up into a click, a moment later. That is no second press.
 const CLICK_COMES: Duration = Duration::from_millis(500);
 
@@ -88,7 +86,7 @@ pub fn touched(env: &mut Env, app: &Rc<App>, touch: &MotionEvent) -> Result<()> 
     app.act_in_call(env, Act::Talk(talks))
 }
 
-/// Whether a finger comes down on the button to talk, and on nothing that lies over it.
+/// Whether a finger comes down on the button to talk.
 fn is_on_button(env: &mut Env, touch: &MotionEvent) -> Result<bool> {
     let button = TALK.with(|talk| {
         let button = talk.button.borrow();
@@ -100,9 +98,6 @@ fn is_on_button(env: &mut Env, touch: &MotionEvent) -> Result<bool> {
     let Some(button) = button else {
         return Ok(false);
     };
-    if touch.get_flags(env)? & FLAG_WINDOW_IS_OBSCURED != 0 {
-        return Ok(false);
-    }
     let view: &View = button.as_ref();
     let (left, top) = place_of(env, view)?;
     let (wide, high) = (view.get_width(env)?, view.get_height(env)?);
@@ -326,6 +321,8 @@ impl CallScreen {
             let Some((act, words)) = found else { continue };
             let text: &TextView = button.as_ref();
             set_text(env, text, words)?;
+            let view: &View = button.as_ref();
+            view.set_filter_touches_when_obscured(env, act.is_costly())?;
             // The first one has a color behind it.
             if at > 0 {
                 let color = if *act == Act::Leave {

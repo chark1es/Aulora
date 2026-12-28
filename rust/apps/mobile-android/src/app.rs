@@ -39,7 +39,7 @@ use aulora_screens::{
 };
 use aulora_ui_android::{
     Host,
-    widgets::{say, to_string},
+    widgets::{say, to_string, toast},
 };
 use jni::{
     Env,
@@ -101,6 +101,8 @@ const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
 const LOST_PICK: &str =
     "Android closed Aulora while you were choosing, so nothing was added. Please choose again.";
+const COVERED: &str =
+    "Another app covers the screen, so this doesn’t count. Close that app’s window, and try again.";
 const NO_FILES: &str = "You can’t add files here.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
@@ -1848,6 +1850,10 @@ impl App {
         let is_kept = window.guard.keeps(env, &window.host, touch)?;
         if !is_kept {
             ui::call::touched(env, self, touch)?;
+        }
+        if window.guard.takes_covered() {
+            // Nobody should tap in vain, and there are screens without a line for this.
+            toast(env, window.host.activity.as_ref(), COVERED)?;
         }
         Ok(is_kept)
     }

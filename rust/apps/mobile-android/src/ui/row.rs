@@ -492,6 +492,8 @@ fn make_usable(
     };
     let does = content.tap.as_ref().map(|(_, does)| *does);
     let hold = content.more.is_some().then_some("More");
+    let costs = content.tap.as_ref().is_some_and(|(tap, _)| tap.is_costly());
+    row.set_filter_touches_when_obscured(env, costs)?;
     if role == Role::Text && hold.is_none() {
         row.set_accessibility_delegate(env, AccessibilityDelegate::null())?;
     } else {

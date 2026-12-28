@@ -5,6 +5,7 @@ use aulora_api::{Id, people::Status};
 use aulora_api_client::Secret;
 use aulora_client_avatars::{self as avatars, Drawing};
 use aulora_client_notices::{Cue, Place};
+use aulora_drive::Take;
 
 use crate::{
     account, arriving,
@@ -226,6 +227,28 @@ pub enum Action {
     Arriving(Option<u64>, arriving::Does),
 }
 
+impl Action {
+    /// Whether a tap on this costs something that nobody can take back: it signs in, says yes to a
+    /// question, lets somebody be heard or seen, or sends a file with the place where it was taken.
+    /// So it counts only if people see what they press. Another app can lay its window over this
+    /// one and let their touches through.
+    pub fn is_costly(&self) -> bool {
+        match self {
+            Self::Continue | Self::Register | Self::Provider(_) | Self::Join => true,
+            Self::Call(_, act) => act.is_costly(),
+            Self::Message(_, _, does) => matches!(does, Does::Anyway(_)),
+            Self::Board(_, act) => matches!(act, board::Act::Anyway(_)),
+            Self::Drive(_, act) => match act {
+                drive::Act::Answer(_, take)
+                | drive::Act::Tell(_, take)
+                | drive::Act::Hand(_, take) => *take != Take::Leave,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Button {
     pub action: Action,
@@ -238,6 +261,11 @@ pub struct Button {
 }
 
 impl Button {
+    /// The same as [`Action::is_costly`], and for everything that is red.
+    pub fn is_costly(&self) -> bool {
+        self.is_danger || self.action.is_costly()
+    }
+
     pub fn main(action: Action, label: impl Into<String>) -> Self {
         Self {
             action,
@@ -659,6 +687,21 @@ impl Typed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_cannot_be_taken_back_wants_a_clear_view() {
+        let call = |act| Action::Call(1, act).is_costly();
+        assert!(call(Act::Mute(false)) && !call(Act::Mute(true)));
+        assert!(call(Act::Camera(true)) && !call(Act::Camera(false)));
+        assert!(!call(Act::Leave) && !call(Act::Adjust));
+        let answer = |take| Action::Drive(1, drive::Act::Answer(7, take)).is_costly();
+        assert!(answer(Take::AsItIs) && answer(Take::Clean) && !answer(Take::Leave));
+        // The way back out of a question stays open for everybody.
+        assert!(Button::main(Action::Continue, "Delete").is_costly());
+        assert!(!Button::other(Action::Back, "Cancel").is_costly());
+        assert!(Button::danger(Action::Switch, "Remove").is_costly());
+        assert!(!Action::OpenForYou(1).is_costly());
+    }
 
     #[test]
     fn a_face_has_letters_and_a_color_that_stay() {
