@@ -4,7 +4,11 @@
 use aulora_api::Id;
 use aulora_api_client::Secret;
 
-use crate::chat::{Does, Room};
+use crate::{
+    chat::{Does, Room},
+    paper::Paper,
+    prose::Prose,
+};
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +35,11 @@ impl Kind {
             Self::Invite => "Invite link or code",
             Self::Search => "Search messages",
         }
+    }
+
+    /// Whether it stands above a list, which then shows what is found.
+    pub fn is_search(self) -> bool {
+        self == Self::Search
     }
 
     /// Whether the app may put it back into its field after a rotation.
@@ -130,7 +139,7 @@ impl Spot {
 
 /// What stays the same while a screen is open. Another shape is another screen, which
 /// is built anew and read out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     pub title: String,
     pub text: Option<String>,
@@ -145,6 +154,9 @@ pub struct Shape {
     pub room: Option<Room>,
     /// The app loads and draws this picture, by its account, and lets someone make it larger.
     pub picture: Option<(u64, Id)>,
+    /// Someone writes here, for this account. The app draws the fields and the buttons from
+    /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
+    pub paper: Option<(u64, Paper)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,7 +166,7 @@ pub struct View {
     pub status: Option<String>,
     /// Something is on its way, so the buttons wait.
     pub busy: bool,
-    /// Only a list has them.
+    /// Only a list has them, or a screen with a [`Shape::paper`].
     pub rows: Vec<Row>,
 }
 
@@ -170,7 +182,7 @@ pub struct Open {
     pub stack: Option<(u64, Vec<View>)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     /// Stays the row's own while others come and go.
     pub id: i64,
@@ -184,11 +196,26 @@ pub struct Row {
     pub badge: Option<Badge>,
     /// What a tap does, and what a screen reader calls it.
     pub tap: Option<(Action, &'static str)>,
+    /// What a long press does, and a button at the end of the row.
+    pub more: Option<Action>,
+    /// Whether it is chosen, or ticked, if that can be said of it. The app draws it, and says
+    /// it to a screen reader as the system does.
+    pub check: Option<bool>,
+    /// A dot before the title, `#rrggbb`. Its name is in the words too.
+    pub color: Option<String>,
+    /// How far it is indented, because it belongs to a row above it.
+    pub depth: u8,
+    /// `detail` is a piece of a longer text, and looks like this.
+    pub prose: Option<Prose>,
 }
 
 impl Row {
-    /// What a screen reader says for the whole row.
+    /// What a screen reader says for the whole row. It is empty for a mere line between
+    /// others, which it should pass over.
     pub fn spoken(&self) -> String {
+        if let Some(prose) = &self.prose {
+            return prose.spoken(&self.detail);
+        }
         let waits = self.badge.as_ref().map(|badge| badge.spoken.as_str());
         let filled = |text| Some(text).filter(|text: &&str| !text.is_empty());
         let parts = [filled(&self.title), waits, filled(&self.detail)];

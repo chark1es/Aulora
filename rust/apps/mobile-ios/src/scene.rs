@@ -5,9 +5,11 @@ use aulora_ui_uikit::theme::color;
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_ui_kit::{
-    UIApplicationDelegate, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate,
-    UISceneSession, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIApplicationDelegate, UIPopoverArrowDirection, UIResponder, UIScene, UISceneConnectionOptions,
+    UISceneDelegate, UISceneSession, UIViewController, UIWindow, UIWindowScene,
+    UIWindowSceneDelegate,
 };
 
 use crate::app;
@@ -181,6 +183,16 @@ impl Window {
         let mut top: Retained<UIViewController> = Retained::into_super(self.deck.clone());
         while let Some(next) = top.presentedViewController() {
             top = next;
+        }
+        // An iPad shows some of them, such as the one for sharing, beside what they are about,
+        // and UIKit throws if they aren't told where that is. The others have no such thing.
+        let beside = sheet.popoverPresentationController();
+        if let (Some(beside), Some(view)) = (beside, top.view()) {
+            let size = view.bounds().size;
+            let middle = NSPoint::new(size.width / 2., size.height / 2.);
+            beside.setSourceView(Some(&view));
+            beside.setSourceRect(NSRect::new(middle, NSSize::new(0., 0.)));
+            beside.setPermittedArrowDirections(UIPopoverArrowDirection::empty());
         }
         top.presentViewController_animated_completion(sheet, true, None);
     }

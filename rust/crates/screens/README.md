@@ -11,6 +11,10 @@ desktop has its own screens.
 | [`view`](src/view.rs) | What a screen is made of: a form with fields and buttons, or a list with rows |
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
+| [`sections`](src/sections.rs) | The parts of a workspace beside its conversations, and what the client needs from each |
+| [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
+| [`input`](src/input.rs) | A field for a text that others may change at the same time |
+| [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
@@ -95,6 +99,31 @@ wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
 come before the accounts are here. After a tap, the text stands below whatever was written there, and `Hint::Shared`
 names the conversation for the files: add each with `attach`, as if it had been picked there. Nothing is sent by
 itself. Keep the files while `is_sharing()`, and until the hint has come.
+
+## Sections
+
+The first screen of a workspace has a row for each of its sections, above the channels: those that the server calls
+available for this person and that this version has. Everything about one is in a module of its own. How to add one is
+at the top of [`sections`](src/sections.rs).
+
+### Writing a text that stays
+
+`Shape::paper` says that someone writes here, such as a note or the title of a card. Others can change the same text
+meanwhile.
+
+| Call | What it is for |
+| --- | --- |
+| `page_is_new(account, paper)` | The app has built the screen, so its fields are empty. Also after a rotation |
+| `page(account, paper, now)` | The fields, and the buttons. Ask again after every call. `View::rows` stand below them |
+| `wrote((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
+| `chose((account, paper, field), chosen)` | Only the caret or the selection moved |
+| `take_offer((account, paper, field), name, now)` | Someone took one of the names on offer |
+
+`Field::fill` is only there if the field needs another text, and never while the keyboard composes: what others wrote
+then waits, and both become one text afterwards. After a fill, the app calls `wrote` as if someone had typed it.
+
+The buttons of such a screen are in the `Page` and not in the `Shape`. They change while someone types, and another
+shape is another screen, which would take the field away.
 
 ## Search
 

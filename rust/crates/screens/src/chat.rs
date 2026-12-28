@@ -1027,6 +1027,7 @@ impl Client {
                 is_heading: false,
                 badge: None,
                 tap: Some((Action::Message(room.clone(), message.clone(), does), spoken)),
+                ..Row::default()
             });
         };
         let (talk, place) = (self.talk(room), room.place());
@@ -1135,8 +1136,7 @@ impl Client {
                 goes_back: true,
                 is_list: true,
                 spot: None,
-                room: None,
-                picture: None,
+                ..Shape::default()
             },
             status,
             busy: false,
@@ -1180,7 +1180,7 @@ impl Client {
                 is_list: true,
                 spot: None,
                 room: Some(room.clone()),
-                picture: None,
+                ..Shape::default()
             },
             status: notice.or(status).or(own),
             busy: false,
@@ -1223,8 +1223,7 @@ fn form(title: &str, text: String, buttons: Vec<Button>) -> View {
             goes_back: true,
             is_list: false,
             spot: None,
-            room: None,
-            picture: None,
+            ..Shape::default()
         },
         status: None,
         busy: false,
