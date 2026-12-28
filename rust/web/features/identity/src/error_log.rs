@@ -78,6 +78,11 @@ fn save(text: &str) -> Option<()> {
     Some(())
 }
 
+/// Only for the part: the page of a server that can't be used.
+pub fn error_log(shell: Shell) -> AnyView {
+    view! { <ErrorLog shell /> }.into_any()
+}
+
 #[component]
 pub(crate) fn ErrorLog(shell: Shell) -> impl IntoView {
     let steps = RwSignal::new(String::new());

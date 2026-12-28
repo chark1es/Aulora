@@ -100,6 +100,7 @@ pub fn start() {
             parts::DIALOGS,
             parts::THREADS,
         ],
+        log: Some(parts::ERROR_LOG),
         ..Options::new(features(), sign_in)
     });
 }

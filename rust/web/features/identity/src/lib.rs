@@ -17,6 +17,7 @@ mod status;
 mod visits;
 pub use account::{Account, account};
 pub use act::{act, run, with_proof};
+pub use error_log::error_log;
 pub use preferences::{Group, Preferences};
 pub use server::{MailPage, SignInPage, unfinished};
 pub(crate) use sessions::NOTHING;

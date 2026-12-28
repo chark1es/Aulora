@@ -77,3 +77,13 @@ test("the error log is there before signing in, and knows where the last page st
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
+
+test("the error log is there when the server can't be used", async ({ page }) => {
+  await page.context().route(/\/\.well-known\/aulora/, (route) => route.fulfill({ status: 503, body: "" }));
+  await page.goto(SITE);
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await page.getByRole("button", { name: "Error log" }).click();
+  const report = page.getByRole("group", { name: "Report" });
+  await expect(report).toContainText("error request: something at an address: 503");
+  await expect(report).toContainText("Server: not connected");
+});

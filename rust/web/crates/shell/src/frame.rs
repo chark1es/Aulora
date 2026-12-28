@@ -1,5 +1,7 @@
 use crate::{
-    Part, Place, Server, Shell, Storage, ThemePicker, View, initials, part::load_all, shell::Phase,
+    Part, Place, Server, Shell, Storage, ThemePicker, View, initials,
+    part::{load_all, piece},
+    shell::Phase,
     tips::tips,
 };
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
@@ -31,6 +33,8 @@ pub struct Options {
     /// What to load in the background once someone is connected, the last one
     /// first.
     pub parts: Vec<Part>,
+    /// Draws what went wrong, for the page of a server that can't be used.
+    pub log: Option<Part>,
 }
 
 impl Options {
@@ -43,6 +47,7 @@ impl Options {
             rail_end: |_| ().into_any(),
             start: None,
             parts: vec![],
+            log: None,
         }
     }
 }
@@ -57,7 +62,13 @@ pub fn run(options: Options) {
         (options.begin)(shell);
         load_all(shell, options.parts);
         shell.begin();
-        frame(shell, options.sign_in, options.above, options.rail_end)
+        frame(
+            shell,
+            options.sign_in,
+            options.above,
+            options.rail_end,
+            options.log,
+        )
     });
 }
 
@@ -66,6 +77,7 @@ fn frame(
     sign_in: fn(Shell) -> AnyView,
     above: fn(Shell) -> AnyView,
     rail_end: fn(Shell) -> AnyView,
+    log: Option<Part>,
 ) -> impl IntoView {
     // A memo, so that a page isn't built again for the same phase.
     let phase = shell.phase();
@@ -85,7 +97,7 @@ fn frame(
                 }
                     .into_any()
             }
-            Phase::Blocked(gate) => blocked(shell, &gate),
+            Phase::Blocked(gate) => blocked(shell, &gate, log),
             Phase::SignedOut => sign_in(shell),
             Phase::Leaving => leaving(shell),
             Phase::SomeoneElse => someone_else(shell),
@@ -161,7 +173,7 @@ fn told(shell: Shell) -> impl IntoView {
     }
 }
 
-fn blocked(shell: Shell, gate: &Gate) -> AnyView {
+fn blocked(shell: Shell, gate: &Gate, log: Option<Part>) -> AnyView {
     let (title, text) = match gate {
         Gate::OldServer => ("Upgrade needed", OLD_SERVER.to_owned()),
         Gate::OldClient { minimum } => (
@@ -194,6 +206,23 @@ fn blocked(shell: Shell, gate: &Gate) -> AnyView {
                     {if old_client { "Reload" } else { "Try again" }}
                 </button>
             </p>
+            {log
+                .map(|log| {
+                    let shown = RwSignal::new(false);
+                    view! {
+                        <p class="hint">
+                            <button
+                                class="link"
+                                type="button"
+                                aria-expanded=move || shown.get().to_string()
+                                on:click=move |_| shown.update(|shown| *shown = !*shown)
+                            >
+                                "Error log"
+                            </button>
+                        </p>
+                        {move || shown.get().then(|| piece(shell, log, "stack"))}
+                    }
+                })}
         </main>
     }
     .into_any()
