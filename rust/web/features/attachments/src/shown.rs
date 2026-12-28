@@ -3,7 +3,7 @@
 use crate::{Found, Known, Shown, known, save, size_text};
 use aulora_api::{
     Id,
-    attachments::{Attachment, Get, MAX_IDS},
+    attachments::{Attachment, Get as GetAttachments, MAX_IDS},
 };
 use aulora_web_shell::{Shell, pause};
 use aulora_web_ui::{Dialog, For, Show};
@@ -83,7 +83,11 @@ impl Known {
     async fn ask(self, ids: Vec<Id>) -> bool {
         let user = self.shell.user();
         let own = user.get_untracked();
-        let answer = self.shell.http().ask(&Get { ids: ids.clone() }).await;
+        let answer = self
+            .shell
+            .http()
+            .ask(&GetAttachments { ids: ids.clone() })
+            .await;
         if user.with_untracked(|now| *now != own) {
             // Whoever is here now asks for themselves.
             return true;

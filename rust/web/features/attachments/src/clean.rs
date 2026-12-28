@@ -56,7 +56,8 @@ fn build(file: &Blob, plan: &Plan) -> Option<Blob> {
     for piece in plan.pieces() {
         match piece {
             Piece::Keep(range) => {
-                pieces.push(&slice(file, range)?);
+                let kept = slice(file, range)?;
+                pieces.push(&kept);
             }
             Piece::New(bytes) => {
                 pieces.push(&Uint8Array::from(&bytes[..]));
