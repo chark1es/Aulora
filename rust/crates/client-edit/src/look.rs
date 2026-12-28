@@ -1,7 +1,12 @@
 //! What a file holds, as lines and tables that can be drawn, and what a change on screen is for
 //! the server. Nothing here draws.
 
-use std::{borrow::Cow, collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 use crate::{
     dates::{EARLY, Moment, moment},
@@ -293,7 +298,12 @@ pub struct TableCell {
     pub format: Option<Arc<CellFormat>>,
     /// Which side it is on. Without a word it is the left.
     pub side: Option<Horizontal>,
+    /// Its text looks one way in one part and another way in the next.
+    pub is_parted: bool,
 }
+
+const PARTED: &str =
+    "Parts of this text look different. If you change it, all of it gets one look.";
 
 /// `B7` as the row and column, from zero.
 pub fn place(at: &str) -> Option<(usize, usize)> {
@@ -391,6 +401,7 @@ fn cell(
         marks: Marks::default(),
         format: None,
         side,
+        is_parted: false,
     }
 }
 
@@ -420,6 +431,8 @@ pub fn tables(content: &Content, region: Region) -> Vec<Table> {
                 let mut table = Table::new(sheet.name.clone(), region);
                 table.from_1904 = book.from_1904;
                 let cells = book.cells.iter().filter(|cells| cells.sheet == at);
+                let parted = cells.clone().flat_map(|cells| &cells.parted);
+                let parted: HashSet<&str> = parted.map(String::as_str).collect();
                 for own in cells.flat_map(|cells| &cells.cells) {
                     let Some((row, column)) = place(&own.at) else {
                         continue;
@@ -432,7 +445,8 @@ pub fn tables(content: &Content, region: Region) -> Vec<Table> {
                         region,
                         book.from_1904,
                     );
-                    let cell = dressed(cell, format);
+                    let mut cell = dressed(cell, format);
+                    cell.is_parted = parted.contains(own.at.as_str());
                     table.put(row, column, cell);
                 }
                 table
@@ -492,6 +506,12 @@ impl Table {
             Some(holds) => field(holds, self.around(cell)),
             None => own.shown.clone(),
         }
+    }
+
+    /// What somebody should know before they change what is in this cell.
+    pub fn warning(&self, row: usize, column: usize) -> Option<&'static str> {
+        let cell = self.cells.get(&(row, column))?;
+        cell.is_parted.then_some(PARTED)
     }
 
     /// Shows what somebody has typed into a cell before the server has said what it comes to. For
@@ -897,6 +917,7 @@ mod tests {
             cells: vec![Cells {
                 sheet: 0,
                 cells: vec![sum],
+                parted: vec![],
             }],
             from_1904: false,
         });
@@ -951,13 +972,23 @@ mod tests {
         let book = Content::Workbook(Workbook {
             sheets: vec![sheet],
             formats: vec![],
-            cells: vec![Cells { sheet: 0, cells }],
+            cells: vec![Cells {
+                sheet: 0,
+                cells,
+                parted: vec!["XEZ900000".into()],
+            }],
             from_1904: false,
         });
-        let table = tables(&book, Region::default()).remove(0);
+        let mut table = tables(&book, Region::default()).remove(0);
         assert_eq!((table.rows, table.columns), (900_000, 16_380));
         assert_eq!(table.get(899_999, 16_379).unwrap().shown, "last");
         assert_eq!(table.get(5, 5), None);
+
+        // Whoever changes a text with two looks is told before, and it has one from then on.
+        assert_eq!((table.warning(0, 0), table.warning(5, 5)), (None, None));
+        assert_eq!(table.warning(899_999, 16_379), Some(PARTED));
+        table.type_in((899_999, 16_379), "the end", true);
+        assert_eq!(table.warning(899_999, 16_379), None);
     }
 
     #[test]
@@ -995,7 +1026,11 @@ mod tests {
         let mut book = Workbook {
             sheets: vec![sheet],
             formats: vec![CellFormat::default(), day],
-            cells: vec![Cells { sheet: 0, cells }],
+            cells: vec![Cells {
+                sheet: 0,
+                cells,
+                parted: vec![],
+            }],
             from_1904: true,
         };
         let shown = |book: &Workbook, column| {

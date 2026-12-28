@@ -46,6 +46,7 @@ pub use wordml::{
 };
 
 use parts::Parts;
+use std::collections::HashSet;
 use write::{Change, Changes};
 
 /// Why something was not done. The message can be shown to a user: it is one
@@ -225,6 +226,16 @@ impl<'a> Document<'a> {
             return Err(Refusal("not a workbook"));
         }
         sheet::read(&self.parts, self.main)
+    }
+
+    /// The addresses of a workbook's cells whose text looks one way in one part and another way in
+    /// the next, for each sheet in order. Setting such a cell gives all of it one look.
+    pub fn parted(&self) -> Result<Vec<HashSet<String>>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::parted(&self.parts, self.main)
     }
 
     /// What a workbook's formulas give, for a client to show before a save.

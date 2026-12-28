@@ -139,6 +139,8 @@ becomes `#REF!`. Shared formulas in the sheet are written out one by one.
 
 **A new text takes the place of the whole cell's, in one format.** What was bold in
 only a part of it isn't any more, as after typing over a cell in Excel.
+`Document::parted` names the cells that have such texts, so that a client can say so
+before.
 
 A stored result is kept if its formula reads the same cells as before. It is
 dropped if a range it reads grew, shrank or went, if it asks where a cell is, or

@@ -145,6 +145,9 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - **Formulas are written in one way everywhere:** `=SUM(A1,1.5)`. Excel in Germany wants `=SUMME(A1;1,5)`.
 - **The region is that of the device.** Neither a person nor a workspace can choose another one, and the other pages of the
   app write days in one way for everybody.
+- **A cell whose text is bold in only a part of it gets one look with any change**, also if somebody changes a few
+  letters, where Excel keeps the rest. The app says so before. Only the look is lost and never the text, and keeping it
+  needs formats for parts of a cell in the engine, the API and the app.
 - **Pictures in a Google presentation** are boxes with their names. Google gives only addresses to them that end soon, so
   the server would have to fetch each one and pass it on.
 - **Drawings of Windows (EMF, WMF), GIFs and turned pictures** on a slide are boxes with their names too.

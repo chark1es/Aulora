@@ -99,6 +99,7 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
         .iter()
         .map(|found| ((found.sheet.as_str(), found.cell.as_str()), found))
         .collect();
+    let parted = document.parted()?;
     let mut all = Vec::new();
     for (index, sheet) in outline.iter().enumerate() {
         for cell in &sheet.cells {
@@ -109,19 +110,26 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
                 result: result(cell, missing.get(&place).copied())?,
                 format: cell.style,
             };
-            all.push((index, made));
+            let own = parted.get(index);
+            let is_parted = own.is_some_and(|own| own.contains(&cell.address));
+            all.push((index, made, is_parted));
         }
     }
     let mut sheets: Vec<wire::Sheet> = to_wire(&model.sheets)?;
     let mut formats: Vec<wire::CellFormat> = to_wire(&model.formats)?;
     let each = split(all)?.into_iter().map(|part| {
         let mut cells: Vec<Cells> = Vec::new();
-        for (sheet, cell) in part {
+        for (sheet, cell, is_parted) in part {
+            let parted = is_parted.then(|| cell.at.clone());
             match cells.last_mut().filter(|last| last.sheet == sheet) {
-                Some(last) => last.cells.push(cell),
+                Some(last) => {
+                    last.cells.push(cell);
+                    last.parted.extend(parted);
+                }
                 None => cells.push(Cells {
                     sheet,
                     cells: vec![cell],
+                    parted: parted.into_iter().collect(),
                 }),
             }
         }

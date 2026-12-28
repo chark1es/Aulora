@@ -787,6 +787,7 @@ mod tests {
                     // This one is a part of `B2:C5`, which has room.
                     cell("B4", 1),
                 ],
+                parted: vec![],
             }],
             ..Workbook::default()
         });

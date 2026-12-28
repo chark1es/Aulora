@@ -346,6 +346,7 @@ mod tests {
                     cell("B2", CellContent::Empty, 1),
                     cell("C3", CellContent::Unreadable, 0),
                 ],
+                parted: vec![],
             }],
             ..Workbook::default()
         })

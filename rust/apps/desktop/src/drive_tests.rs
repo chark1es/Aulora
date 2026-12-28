@@ -423,6 +423,7 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     sheet["merged"] = json!(["B2:C3"]);
     sheet["columns"] = json!([{"first": 4, "last": 4, "width": null, "hidden": true}]);
     sheet["rows"] = json!([{"row": 5, "height": 45.0, "hidden": false}]);
+    content["holds"]["cells"][0]["parted"] = json!(["B2"]);
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
     stage.answer("files.open", &opened, cx);
@@ -442,10 +443,13 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     stage.press("down right right", cx);
     stage.press("enter", cx);
     assert_eq!(stage.focused(cx), "Content of E2");
+    let warning = "all of it gets one look";
+    assert!(!stage.page(cx).contains(warning));
     stage.press("escape", cx);
     assert_eq!(stage.focused(cx), "Table Costs");
     stage.press("left enter", cx);
     assert_eq!(stage.focused(cx), "Content of B2");
+    assert!(stage.page(cx).contains(warning));
     stage.press("escape", cx);
 
     // The first row stays in sight at the other end, and no cell is there twice.

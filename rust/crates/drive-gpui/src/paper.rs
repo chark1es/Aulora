@@ -1175,10 +1175,14 @@ pub trait Shows: Sized + 'static {
                 let place = (*row, *column);
                 let all = at_cell(&held.content, table, place);
                 let row = self.field_row(field, w, cx);
+                let warning = table.warning(place.0, place.1);
+                let warning = warning
+                    .map(|words| kit::status(colors, self.part("cell.warning"), words, false));
                 Some(
                     div()
                         .w_full()
                         .child(row)
+                        .children(warning)
                         .child(self.drawn_form(held, table, cx))
                         .child(self.offers(all, cx)),
                 )

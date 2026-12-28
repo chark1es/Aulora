@@ -312,6 +312,10 @@ pub struct Cells {
     /// The sheet's place in the workbook.
     pub sheet: usize,
     pub cells: Vec<Cell>,
+    /// Those of them whose text looks one way in one part and another way in the next, such as
+    /// `B7`. A change gives all of it one look, so say that before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parted: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
