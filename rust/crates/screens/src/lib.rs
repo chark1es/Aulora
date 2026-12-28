@@ -460,8 +460,8 @@ impl Client {
                 }
             }
             Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
-            // `arriving` looks whether it is a link.
-            Told::Returned { .. } => {}
+            // Both are for `arriving`.
+            Told::Returned { .. } | Told::Version { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
@@ -691,7 +691,7 @@ impl Client {
             }
             Action::Arriving(account, does) => {
                 self.remember(typed);
-                return self.arrive(*account, does, now);
+                return self.arrive(*account, does, typed, now);
             }
             Action::ShareIn(account, channel) => {
                 return self.share_in(*account, channel, now);
@@ -806,6 +806,11 @@ impl Client {
             return true;
         }
         self.notice = None;
+        if self.is_too_old() {
+            // Whatever else is open there can't be seen.
+            self.panes.go(None);
+            return true;
+        }
         self.panes.back()
     }
 
@@ -838,7 +843,8 @@ impl Client {
         };
         let several = self.has_several();
         let notice = self.notice.clone();
-        if let Some(pane) = self.panes.top().cloned() {
+        let is_open = !self.arriving.is_too_old(account.number);
+        if let Some(pane) = self.panes.top().filter(|_| is_open).cloned() {
             let number = account.number;
             return self.opened(number, &pane, notice);
         }
@@ -884,7 +890,11 @@ impl Client {
         };
         let several = self.has_several();
         let number = account.number;
-        let panes = self.panes.open(&number).to_vec();
+        let panes = if self.arriving.is_too_old(number) {
+            vec![]
+        } else {
+            self.panes.open(&number).to_vec()
+        };
         let calls = self.in_calls(number);
         let mut screens = vec![first(
             account,
@@ -1136,10 +1146,7 @@ fn joining(account: &Account, authority: &'static str) -> View {
     });
     if let Some(found) = listed.filter(|found| !found.email_verified) {
         let address = found.email_hint.as_deref().unwrap_or("your address");
-        text += &format!(
-            "\n\nWithout an invite, {address} may join once it is confirmed. You can do that in a \
-             browser."
-        );
+        text += &format!("\n\nWithout an invite, {address} may join once it is confirmed.");
     }
     let mut buttons = vec![];
     if !banned {
@@ -1147,6 +1154,10 @@ fn joining(account: &Account, authority: &'static str) -> View {
     }
     if open {
         buttons.push(Button::other(Action::Join, "Join without one"));
+    }
+    if listed.is_some_and(|found| !found.email_verified) {
+        let mail = Action::Arriving(Some(account.number), arriving::Does::MailCode);
+        buttons.push(Button::other(mail, "Confirm by mail"));
     }
     buttons.push(Button::other(
         Action::OpenAccount(account.number),

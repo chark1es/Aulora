@@ -8,13 +8,15 @@
 mod disk;
 mod links;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Account, Accounts, Act, Do, Now, Problem, Standing, Told};
 use aulora_api::{
-    Id,
+    Failure, Id,
     chat::{Locate, Located},
+    identity::{Mailed, Verify, path},
 };
+use aulora_api_client::{Gate, News, Secret, is_newer, sign_in::Request};
 use aulora_conversation::Shelf;
 use aulora_from_1x::{Past, UNREADABLE, Work};
 use aulora_storage::Store;
@@ -27,7 +29,7 @@ use crate::{
     chat::{Hint, Room},
     rooms::Errand,
     stores,
-    view::{Action, Button, Kind, Row, Shape, Spot, View},
+    view::{Action, Button, Kind, Row, Shape, Spot, Typed, View},
 };
 
 pub const TITLE: &str = "Unsent messages from the earlier app";
@@ -45,6 +47,9 @@ const UNLISTED: &str = "You had workspaces in the earlier app, and this version 
 const INVITED: &str = "Your invite is ready for as soon as you’re signed in.";
 const BUSY: &str = "Finish this first, and then open the link again.";
 const FILLED_IN: &str = "The invite from your link is filled in.";
+
+/// How long an answer about versions holds, in milliseconds. A phone connects again and again.
+const HOLDS: u64 = 10 * 60 * 1000;
 
 /// What fits into a row of the list. Whatever is longer has to be opened to count as seen.
 const IN_A_ROW: usize = 200;
@@ -68,6 +73,13 @@ pub enum Does {
     HideNote,
     /// The page of this app in the phone's store.
     Store,
+    /// Whether the server still wants a newer app.
+    CheckVersion,
+    /// Mails a code to the account's own address, which may join once that is confirmed.
+    MailCode,
+    /// The code from that mail is in its field.
+    Confirm,
+    ForgetCode,
 }
 
 /// A page about unsent messages.
@@ -96,15 +108,40 @@ struct Moving {
     is_asked: bool,
 }
 
+/// What an account's server says about versions.
+#[derive(Default)]
+struct Version {
+    /// When it was asked, on the clock that goes on.
+    asked: u64,
+    /// This app is older than what it takes.
+    minimum: Option<String>,
+    /// It takes this app, and would like that one more.
+    newer: Option<String>,
+}
+
+/// Someone confirms their address, to join without an invite.
+#[derive(Default)]
+struct Confirming {
+    account: u64,
+    /// The request that is on its way.
+    ticket: Option<u64>,
+    /// The address, and what goes with the code. Nothing until the mail is.
+    mailed: Option<(String, Secret)>,
+}
+
 #[derive(Default)]
 pub(crate) struct Arriving {
+    /// The version of this app. Empty until it has said so.
+    pub own: &'static str,
+    versions: BTreeMap<u64, Version>,
+    confirming: Option<Confirming>,
     /// Nothing until the app has read it.
     past: Option<Past>,
     /// The pages on top of everything else, for someone who isn't in a workspace.
     cover: Vec<At>,
     /// What someone has seen in full, or copied.
     seen: BTreeSet<String>,
-    said: Option<&'static str>,
+    said: Option<String>,
     /// The first message of a thread, whose channel the server is asked for.
     locating: Option<(u64, u64, String)>,
     moving: Vec<Moving>,
@@ -166,6 +203,32 @@ fn host(address: &str) -> &str {
 
 fn does(account: Option<u64>, does: Does) -> Action {
     Action::Arriving(account, does)
+}
+
+/// In place of a workspace whose server doesn't take this app any more.
+fn too_old(account: &Account, minimum: &str) -> View {
+    let of = Some(account.number);
+    let text = format!(
+        "{} needs version {minimum} of this app, or a newer one. What you have written stays on \
+         this phone.",
+        account.name()
+    );
+    View {
+        shape: Shape {
+            title: "Update Aulora".into(),
+            text: Some(text),
+            buttons: vec![
+                Button::main(does(None, Does::Store), "Open the store"),
+                Button::other(does(of, Does::CheckVersion), "Try again"),
+                Button::other(Action::Switch, "Other workspaces"),
+            ],
+            goes_back: true,
+            ..Shape::default()
+        },
+        status: None,
+        busy: false,
+        rows: vec![],
+    }
 }
 
 fn count_of(count: usize) -> String {
@@ -280,6 +343,31 @@ impl Arriving {
     /// On the first screen of a workspace: above its channels, or beside the field for an
     /// invite.
     pub fn on_first_screen(&self, account: &Account, view: &mut View) {
+        let of = Some(account.number);
+        let version = self.versions.get(&account.number);
+        if let Some(minimum) = version.and_then(|version| version.minimum.as_ref()) {
+            *view = too_old(account, minimum);
+            return;
+        }
+        let confirming = self.confirming.as_ref();
+        if let Some(it) = confirming.filter(|it| of == Some(it.account)) {
+            let is_outside = view.shape.fields.contains(&Kind::Invite);
+            if is_outside && let Some((address, _)) = &it.mailed {
+                view.shape.title = "Confirm your address".into();
+                view.shape.text = Some(format!("Enter the code that was mailed to {address}."));
+                view.shape.fields = vec![Kind::Code];
+                view.shape.buttons = vec![
+                    Button::main(does(of, Does::Confirm), "Confirm and join"),
+                    Button::other(does(of, Does::MailCode), "Send another one"),
+                    Button::other(does(of, Does::ForgetCode), "Cancel"),
+                ];
+            }
+            if is_outside {
+                view.busy |= it.ticket.is_some();
+                let status = view.busy.then(|| ONE_MOMENT.to_owned());
+                view.status = status.or_else(|| self.said.clone()).or(view.status.take());
+            }
+        }
         let is_invited = self.invite_of(account.number).is_some();
         if is_invited && view.shape.fields.contains(&Kind::Invite) {
             // Another text is another screen, so the field is built again with the code in it.
@@ -288,6 +376,17 @@ impl Arriving {
             text.push_str(FILLED_IN);
         }
         let count = self.works(Some(account)).len();
+        let newer = version.and_then(|version| version.newer.as_ref());
+        if let Some(newer) = newer.filter(|_| view.shape.is_list) {
+            let row = Row {
+                id: -4,
+                title: "A newer Aulora is there".into(),
+                detail: format!("Version {newer}"),
+                tap: Some((does(None, Does::Store), "Open the store")),
+                ..Row::default()
+            };
+            view.rows.insert(0, row);
+        }
         if view.shape.is_list && count > 0 {
             let row = Row {
                 id: -3,
@@ -299,6 +398,12 @@ impl Arriving {
         }
     }
 
+    /// Whether this account's server doesn't take this app any more.
+    pub fn is_too_old(&self, account: u64) -> bool {
+        let version = self.versions.get(&account);
+        version.is_some_and(|version| version.minimum.is_some())
+    }
+
     /// The invite that a link brought for this account.
     pub fn invite_of(&self, account: u64) -> Option<&str> {
         let invite = self.invite.as_ref()?;
@@ -306,7 +411,7 @@ impl Arriving {
     }
 
     pub fn page(&self, account: Option<&Account>, at: &At, notice: Option<String>) -> View {
-        let said = self.said.map(str::to_owned);
+        let said = self.said.clone();
         match at {
             At::List => self.list(account, notice.or(said)),
             At::One(key) => self.one(account, key, notice.or(said)),
@@ -513,7 +618,13 @@ impl Client {
         }
     }
 
-    pub(crate) fn arrive(&mut self, account: Option<u64>, what: &Does, now: Now) -> Vec<Do> {
+    pub(crate) fn arrive(
+        &mut self,
+        account: Option<u64>,
+        what: &Does,
+        typed: &Typed,
+        now: Now,
+    ) -> Vec<Do> {
         self.notice = None;
         self.arriving.said = None;
         match what {
@@ -543,7 +654,7 @@ impl Client {
             Does::Copy(key) => {
                 let text = self.arriving.work(key).map(Work::for_copying);
                 self.arriving.see(key);
-                self.arriving.said = text.is_some().then_some(COPIED);
+                self.arriving.said = text.is_some().then(|| COPIED.to_owned());
                 self.hints.extend(text.map(Hint::Copy));
                 vec![]
             }
@@ -568,7 +679,93 @@ impl Client {
                 self.hints.push(Hint::Store);
                 vec![]
             }
+            Does::CheckVersion => account.map_or_else(Vec::new, |account| self.check(account, now)),
+            Does::MailCode => {
+                let request = Request::post(path::VERIFY_OWN, &serde_json::json!({}));
+                account.map_or_else(Vec::new, |account| self.confirm(account, request))
+            }
+            Does::Confirm => {
+                let confirming = self.arriving.confirming.as_ref();
+                let mailed = confirming.and_then(|it| it.mailed.as_ref());
+                let (Some(account), Some((_, proof))) = (account, mailed) else {
+                    return vec![];
+                };
+                // People type and paste codes in groups.
+                let code: String = typed.get(Kind::Code).split_whitespace().collect();
+                if code.is_empty() {
+                    self.arriving.said = Some("Enter the code.".into());
+                    return vec![];
+                }
+                let verify = Verify {
+                    proof: proof.expose().to_owned(),
+                    code,
+                    // It starts no session.
+                    device: Default::default(),
+                };
+                let request = Request::post(path::VERIFY, &verify);
+                self.confirm(account, request)
+            }
+            Does::ForgetCode => {
+                self.arriving.confirming = None;
+                vec![]
+            }
         }
+    }
+
+    /// Asks an account's server which version of this app it takes.
+    fn check(&mut self, account: u64, now: Now) -> Vec<Do> {
+        let known = self.arriving.versions.entry(account).or_default();
+        known.asked = now.ticks;
+        self.accounts.check(account).into_iter().collect()
+    }
+
+    /// One step of confirming the address of an account. The second of two quick taps does
+    /// nothing.
+    fn confirm(&mut self, account: u64, request: Request) -> Vec<Do> {
+        let known = self.arriving.confirming.take();
+        let mut known = known.filter(|it| it.account == account).unwrap_or_default();
+        let mut out = vec![];
+        if known.ticket.is_none()
+            && let Some((ticket, send)) = self.accounts.call(account, request)
+        {
+            known.account = account;
+            known.ticket = Some(ticket);
+            out = send;
+        }
+        self.arriving.confirming = Some(known);
+        out
+    }
+
+    /// What came of that.
+    fn confirmed(&mut self, answer: &Result<String, Failure>, now: Now) {
+        let Some(it) = &mut self.arriving.confirming else {
+            return;
+        };
+        it.ticket = None;
+        let account = it.account;
+        match answer {
+            Err(failure) => self.arriving.said = Some(failure.message.clone()),
+            Ok(text) => match serde_json::from_str::<Mailed>(text) {
+                Ok(mailed) => it.mailed = Some((mailed.email, Secret::new(mailed.proof))),
+                // The code was right, and that is all it says.
+                Err(_) => {
+                    self.arriving.confirming = None;
+                    let out = self.accounts.join(account, None, now);
+                    self.owed.extend(out);
+                }
+            },
+        }
+    }
+
+    /// Whether the workspace in front wants a newer app.
+    pub(crate) fn is_too_old(&self) -> bool {
+        let here = self.panes.here();
+        here.is_some_and(|here| self.arriving.is_too_old(*here))
+    }
+
+    /// The version of this app, to compare with what a server recommends.
+    pub fn runs(&mut self, version: &'static str) {
+        self.arriving.own = version;
     }
 
     /// Looks for the conversation of an unsent message, and puts the text into its field.
@@ -593,7 +790,7 @@ impl Client {
                 out
             }
             None => {
-                self.arriving.said = Some(GONE);
+                self.arriving.said = Some(GONE.to_owned());
                 vec![]
             }
         }
@@ -607,7 +804,7 @@ impl Client {
         };
         let may = self.rights(&above, now, |rights| rights.send().is_ok());
         if may != Some(true) {
-            self.arriving.said = Some(GONE);
+            self.arriving.said = Some(GONE.to_owned());
             return vec![];
         }
         // Whoever goes back from there comes to the channels, and not to a message that isn't
@@ -696,10 +893,44 @@ impl Client {
                     self.arriving.invite = None;
                 }
                 self.arriving.moving.retain(|one| one.account != *number);
+                self.arriving.versions.remove(number);
+                let confirming = self.arriving.confirming.as_ref();
+                if confirming.is_some_and(|it| it.account == *number) {
+                    self.arriving.confirming = None;
+                }
                 let locating = self.arriving.locating.as_ref();
                 if locating.is_some_and(|(account, ..)| account == number) {
                     self.arriving.locating = None;
                 }
+            }
+            Told::News {
+                number,
+                news: News::Welcome { .. },
+            } => {
+                let known = self.arriving.versions.get(number);
+                if known.is_none_or(|known| now.ticks >= known.asked + HOLDS) {
+                    let out = self.check(*number, now);
+                    self.owed.extend(out);
+                }
+            }
+            Told::Version { number, gate } => {
+                let own = self.arriving.own;
+                let known = self.arriving.versions.entry(*number).or_default();
+                match gate {
+                    Gate::OldClient { minimum } => known.minimum = Some(minimum.clone()),
+                    Gate::Open(config) => {
+                        known.minimum = None;
+                        let newer = config.recommended_client_version.clone();
+                        known.newer = newer.filter(|newer| is_newer(newer, own));
+                    }
+                    // Nobody has said anything new.
+                    Gate::OldServer | Gate::Offline | Gate::Unknown => {}
+                }
+            }
+            Told::Answer { ticket, answer, .. }
+                if self.arriving.confirming.as_ref().and_then(|it| it.ticket) == Some(*ticket) =>
+            {
+                self.confirmed(answer, now);
             }
             Told::Answer { ticket, answer, .. } => {
                 let locating = self.arriving.locating.take();
@@ -717,7 +948,7 @@ impl Client {
                         let out = self.put_into(account, found.message.channel, work, now);
                         self.owed.extend(out);
                     }
-                    _ => self.arriving.said = Some(GONE),
+                    _ => self.arriving.said = Some(GONE.to_owned()),
                 }
             }
             Told::Returned { address } => self.linked(address.expose()),

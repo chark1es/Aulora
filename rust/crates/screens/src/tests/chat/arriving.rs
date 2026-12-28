@@ -436,3 +436,133 @@ fn a_tap_that_comes_too_late_does_nothing() {
     assert!(phone.client.hints().is_empty());
     assert_eq!(left.count(), 4);
 }
+
+/// The server says this about versions, to a phone that is signed in.
+fn versions(phone: &mut Phone, gate: Gate) {
+    let find = |one: &Do| match one {
+        Do::Check { ticket, .. } => Some(*ticket),
+        _ => None,
+    };
+    let ticket = phone.out.iter().rev().find_map(find).expect("a question");
+    let event = Event::Checked {
+        ticket,
+        gate,
+        refused: None,
+    };
+    phone.call(|client, now| client.handle(event, now));
+}
+
+fn recommends(version: &str) -> Gate {
+    Gate::Open(Box::new(Config {
+        api_version: 2,
+        version: "2.3.0".into(),
+        min_client_version: "2.0.0".into(),
+        recommended_client_version: Some(version.into()),
+        capabilities: vec![],
+    }))
+}
+
+#[test]
+fn a_server_can_ask_for_a_newer_app_while_someone_is_signed_in() {
+    let mut phone = Phone::with(vec![]);
+    phone.client.runs("2.1.0");
+    phone.write("half a thought");
+    // Not again with every connection, but some time later.
+    phone.out.clear();
+    phone.hear(welcome());
+    assert!(!phone.out.iter().any(|one| matches!(one, Do::Check { .. })));
+    phone.ticks += 11 * 60 * 1000;
+    phone.hear(welcome());
+    let minimum = "2.4.0".to_owned();
+    versions(&mut phone, Gate::OldClient { minimum });
+    let page = view(&mut phone.client);
+    assert_eq!(page.shape.title, "Update Aulora");
+    assert!(
+        page.shape
+            .text
+            .unwrap()
+            .contains("Ridgeline needs version 2.4.0")
+    );
+    phone.client.hints();
+    phone.tap("Open the store");
+    assert_eq!(phone.client.hints(), [Hint::Store]);
+    // The other workspaces are still there, and back leads to them too.
+    assert!(phone.client.back());
+    assert_eq!(titles(&mut phone.client), ["Ridgeline"]);
+    phone.act(&Action::OpenWorkspace(phone.account));
+
+    // Nothing answers, so it stays as it was. Then the operator went back.
+    phone.tap("Try again");
+    versions(&mut phone, Gate::Offline);
+    assert_eq!(view(&mut phone.client).shape.title, "Update Aulora");
+    phone.tap("Try again");
+    versions(&mut phone, recommends("2.1.0"));
+    // What was open and half written is still there.
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+    let room = phone.room();
+    let talk = phone.client.rooms.get(room.account, &room.channel).unwrap();
+    assert_eq!(talk.draft(&Slot::Channel), "half a thought");
+}
+
+#[test]
+fn a_recommended_version_is_a_row_and_stops_nobody() {
+    let mut phone = Phone::with(vec![]);
+    phone.client.runs("2.1.0");
+    phone.act(&Action::Back);
+    let before = titles(&mut phone.client);
+    phone.ticks += 11 * 60 * 1000;
+    phone.hear(welcome());
+    versions(&mut phone, recommends("2.2.0"));
+    let row = view(&mut phone.client).rows.remove(0);
+    assert_eq!(row.spoken(), "A newer Aulora is there, Version 2.2.0");
+    assert_eq!(titles(&mut phone.client)[1..], before);
+    phone.client.hints();
+    phone.tap("A newer Aulora");
+    assert_eq!(phone.client.hints(), [Hint::Store]);
+}
+
+#[test]
+fn an_address_on_the_list_is_confirmed_with_a_code_and_then_joins() {
+    let (mut client, out) = one_account();
+    let socket = socket(&out);
+    frame(&mut client, socket, welcome());
+    let out = frame(
+        &mut client,
+        socket,
+        snapshot("user:mira", user(false, &[], false)),
+    );
+    let (ticket, _) = only(&out, "/v2/query/access.joining");
+    let joining = json!({"workspace": "Ridgeline", "member": false, "inviteOnly": true,
+        "banned": false, "allowlisted": true, "emailVerified": false,
+        "emailHint": "m***@example.org"});
+    client.handle(reply(ticket, 200, joining), NOW);
+    assert!(text(&mut client).contains("m***@example.org"));
+
+    // The server can refuse it, such as after too many mails.
+    let (ticket, _) = only(&tap(&mut client, "Confirm by mail"), "/v2/auth/verify/own");
+    assert!(view(&mut client).busy);
+    let refused = json!({"code": "invalid", "message": "Too many mails."});
+    client.handle(reply(ticket, 400, refused), NOW);
+    assert_eq!(status(&mut client), "Too many mails.");
+    let (ticket, _) = only(&tap(&mut client, "Confirm by mail"), "/v2/auth/verify/own");
+    let mailed = json!({"proof": "p1", "email": "mira@example.org", "expiresAt": NOW.unix});
+    client.handle(reply(ticket, 200, mailed), NOW);
+    let page = view(&mut client).shape;
+    assert_eq!(page.fields, [Kind::Code]);
+    assert!(page.text.unwrap().contains("mira@example.org"));
+
+    let confirm = page.buttons[0].action.clone();
+    assert!(client.act(&confirm, &Typed::default(), NOW).is_empty());
+    assert_eq!(status(&mut client), "Enter the code.");
+    let code = typed(&[(Kind::Code, "123 456")]);
+    let (ticket, body) = only(&client.act(&confirm, &code, NOW), "/v2/auth/verify");
+    assert_eq!(
+        (&body["proof"], &body["code"]),
+        (&json!("p1"), &json!("123456"))
+    );
+    // The second of two taps sends nothing.
+    assert!(client.act(&confirm, &code, NOW).is_empty());
+    let out = client.handle(reply(ticket, 200, Value::Null), NOW);
+    let joins = |one: &Do| matches!(one, Do::Frame { text, .. } if text.contains("access.join"));
+    assert!(out.iter().any(joins), "{out:?}");
+}

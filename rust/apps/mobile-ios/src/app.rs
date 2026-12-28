@@ -299,6 +299,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         platform: "ios".into(),
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    client.runs(VERSION);
     let file = File::new(folder.join("open"));
     if let Some(place) = file.read() {
         client.resume(place);

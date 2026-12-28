@@ -205,6 +205,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         platform: "android".into(),
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    client.runs(VERSION);
     match emojis(env) {
         Ok(support) => client.draws_emojis(support),
         // Then all are offered, also those that this phone shows as a box.
