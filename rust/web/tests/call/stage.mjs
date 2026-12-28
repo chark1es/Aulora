@@ -15,6 +15,9 @@ const LIVEKIT = { host: "127.0.0.1", port: 7880 };
 // Public test values, the same as in livekit.yaml.
 const KEY = "fixture";
 const SECRET = "fixture-for-tests-only-0123456789";
+const RELAY_SECRET = "fixture-not-secret";
+const RELAY_IMAGE =
+  "coturn/coturn:4.18.0-r0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3";
 const POLICY = [
   "default-src 'none'",
   "script-src 'self' 'wasm-unsafe-eval'",
@@ -57,7 +60,7 @@ export class Stage {
   }
 
   async start() {
-    await this.livekit();
+    await Promise.all([this.livekit(), this.relay()]);
     this.server = http.createServer((request, reply) => this.#answer(request, reply));
     this.server.on("upgrade", (request, socket, head) => this.#connect(request, socket, head));
     await new Promise((done) => this.server.listen(PORT, "127.0.0.1", done));
@@ -66,6 +69,8 @@ export class Stage {
   async stop() {
     this.media(true);
     this.process?.kill("SIGKILL");
+    this.relayed?.kill("SIGKILL");
+    if (this.contained) execFileSync("docker", ["rm", "-f", this.contained]);
     this.server.closeAllConnections();
     this.server.close();
     for (const lines of this.#lines.values()) for (const line of lines) line.end();
@@ -92,6 +97,62 @@ export class Stage {
       await pause(100);
     }
     throw new Error(`LiveKit doesn't start:\n${readFileSync(this.log, "utf8").slice(-3000)}`);
+  }
+
+  /**
+   * coturn, as a deployment runs it: in a container of its own, and with only
+   * LiveKit's address allowed. TURNSERVER names a program instead, where there
+   * are no containers.
+   */
+  async relay() {
+    const options = [
+      "--log-file=stdout",
+      "--fingerprint",
+      "--lt-cred-mech",
+      "--use-auth-secret",
+      `--static-auth-secret=${RELAY_SECRET}`,
+      "--realm=aulora",
+      "--stale-nonce=600",
+      "--listening-port=3478",
+      "--no-tls",
+      "--min-port=49160",
+      // More than a deployment, because everybody in the trial is new.
+      "--max-port=49999",
+      "--no-tcp-relay",
+      "--no-multicast-peers",
+      "--denied-peer-ip=10.0.0.0-10.255.255.255",
+      "--denied-peer-ip=172.16.0.0-172.31.255.255",
+      "--denied-peer-ip=192.168.0.0-192.168.255.255",
+      `--allowed-peer-ip=${this.address}`,
+    ];
+    if (process.env.TURNSERVER) {
+      const output = openSync(this.log.replace("livekit-", "relay-"), "a");
+      this.relayed = spawn(process.env.TURNSERVER, ["-n", ...options], {
+        stdio: ["ignore", output, output],
+      });
+    } else {
+      const ports = ["-p", "3478:3478/udp", "-p", "3478:3478/tcp"];
+      const run = ["run", "-d", ...ports, RELAY_IMAGE, ...options];
+      this.contained = execFileSync("docker", run, { encoding: "utf8" }).trim();
+    }
+    for (let tries = 0; tries < 100; tries += 1) {
+      const answers = await new Promise((done) => {
+        const socket = net.connect(3478, this.address);
+        socket.once("connect", () => (socket.destroy(), done(true)));
+        socket.once("error", () => done(false));
+      });
+      if (answers) return;
+      await pause(100);
+    }
+    throw new Error("the relay doesn't start");
+  }
+
+  /** What the Aulora server answers to `calls.relay`. */
+  #relays(user) {
+    const username = `${Math.floor(Date.now() / 1000) + 3600}:${user}`;
+    const credential = createHmac("sha1", RELAY_SECRET).update(username).digest("base64");
+    const urls = ["udp", "tcp"].map((kind) => `turn:${this.address}:3478?transport=${kind}`);
+    return [{ urls, username, credential }];
   }
 
   async crash() {
@@ -154,7 +215,7 @@ export class Stage {
       },
     };
     const token = sign(claims, next === "forged" ? "another-secret-for-tests-0123456789" : SECRET);
-    return { path: "/livekit", token, relays: [] };
+    return { path: "/livekit", token, relays: this.#relays(person.identity) };
   }
 
   // The page and the way to LiveKit.

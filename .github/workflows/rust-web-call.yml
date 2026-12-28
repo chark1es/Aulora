@@ -256,6 +256,8 @@ jobs:
           if [[ $BROWSERS == *chromium* ]]; then
             rust/web/node_modules/.bin/playwright install chromium
           fi
+          brew install coturn
+          echo "TURNSERVER=$(brew --prefix coturn)/bin/turnserver" >> "$GITHUB_ENV"
           sudo safaridriver --enable
       - name: Try it
         working-directory: rust/web

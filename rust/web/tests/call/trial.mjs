@@ -399,8 +399,16 @@ const scenarios = {
   async "a connection that is dead without saying so"(room) {
     await room.pair();
     stage.hold(room.id("a"));
-    await room.state("a", "resuming", 25_000);
-    await room.state("a", "connected", 20_000);
+    // Nobody hears that it is dead, so this takes as long as the silence does.
+    await until(
+      "a comes back",
+      async () => {
+        const states = await room.states("a");
+        return (states.length === 4 && states.at(-1) === "connected") || states;
+      },
+      40_000,
+    );
+    equal("states of a", await room.states("a"), ["connecting", "connected", "resuming", "connected"]);
     await room.call("a", "mute", "microphone", true);
     await room.told("b", "a", "microphone", "muted");
     await room.call("a", "mute", "microphone", false);
