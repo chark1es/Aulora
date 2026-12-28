@@ -1,3 +1,4 @@
+/* eslint-disable security/detect-non-literal-fs-filename -- Paths are an isolated temp fixture or this checkout, never request data. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {

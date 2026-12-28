@@ -1,3 +1,4 @@
+/* eslint-disable security/detect-non-literal-fs-filename -- The operator names the export directory; file names inside it are fixed. */
 // Reads a ZIP archive entry by entry without loading it into memory. Convex
 // snapshots can exceed the 4 GiB limits of the original format, so ZIP64 is
 // supported. Dependency-free because the runner image ships no unzip.
@@ -57,11 +58,14 @@ function applyZip64(entry, extra) {
     const length = extra.readUInt16LE(at + 2);
     if (id === 0x0001) {
       let field = at + 4;
-      for (const key of ["size", "compressed", "offset"]) {
-        if (entry[key] !== MAX32) continue;
-        entry[key] = Number(extra.readBigUInt64LE(field));
+      const widen = (value) => {
+        if (value !== MAX32) return value;
         field += 8;
-      }
+        return Number(extra.readBigUInt64LE(field - 8));
+      };
+      entry.size = widen(entry.size);
+      entry.compressed = widen(entry.compressed);
+      entry.offset = widen(entry.offset);
       return;
     }
     at += 4 + length;

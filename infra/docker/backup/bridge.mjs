@@ -1,3 +1,4 @@
+/* eslint-disable security/detect-non-literal-fs-filename -- The operator names the export directory; file names inside it are fixed. */
 // Operator command for the move to Aulora 2.0. Run it through the backup image:
 //
 //   docker compose --profile backups run --rm backup bridge <command>
@@ -64,7 +65,9 @@ function scanJobs() {
 }
 
 function unfinished(readiness) {
-  return Object.keys(readiness.backfills).filter((key) => readiness.backfills[key] !== true);
+  return Object.entries(readiness.backfills)
+    .filter(([, complete]) => complete !== true)
+    .map(([key]) => key);
 }
 
 /** Polls `check` until it returns nothing left to wait for. */
@@ -160,6 +163,7 @@ async function engineVersion() {
 
 async function sourceFacts(readiness) {
   const project = JSON.parse(readFileSync(join(PROJECT, "package.json"), "utf8"));
+  const recorded = ["@convex-dev/better-auth", "better-auth", "convex"];
   const revision = /^[0-9a-f]{40}$/.test(env.AULORA_SOURCE_REVISION ?? "")
     ? env.AULORA_SOURCE_REVISION
     : null;
@@ -172,10 +176,7 @@ async function sourceFacts(readiness) {
     engine: env.AULORA_ENGINE_IMAGE,
     engineReported: await engineVersion(),
     dependencies: Object.fromEntries(
-      ["@convex-dev/better-auth", "better-auth", "convex"].map((name) => [
-        name,
-        project.dependencies[name],
-      ]),
+      Object.entries(project.dependencies).filter(([name]) => recorded.includes(name)),
     ),
   };
 }

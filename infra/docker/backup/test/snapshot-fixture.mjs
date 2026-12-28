@@ -1,3 +1,4 @@
+/* eslint-disable security/detect-non-literal-fs-filename -- Paths are an isolated temp fixture or this checkout, never request data. */
 // Synthetic Convex snapshot for the export tests. No real data or keys.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";

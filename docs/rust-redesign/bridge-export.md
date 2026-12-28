@@ -5,8 +5,9 @@ Under decision D8 the importer accepts this export and nothing else. The
 [cutover contract](architecture.md#cutover-contract) says why each step exists.
 
 The code is [`bridge.ts`](../../packages/convex/convex/bridge.ts),
-[`bridge.mjs`](../../infra/docker/backup/bridge.mjs) and
-[`final-export.mjs`](../../infra/docker/backup/final-export.mjs). Change this page with them.
+[`bridge.mjs`](../../infra/docker/backup/bridge.mjs),
+[`final-export.mjs`](../../infra/docker/backup/final-export.mjs) and
+[`snapshot.mjs`](../../infra/docker/backup/snapshot.mjs). Change this page with them.
 
 ## Operator procedure
 

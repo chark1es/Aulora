@@ -99,7 +99,7 @@ describe("freeze", () => {
     const signIn = await t.fetch("/api/auth/sign-in/email", {
       method: "POST",
       headers: { "content-type": "application/json", origin: "https://chat.example.com" },
-      body: JSON.stringify({ email: "a@example.com", password: "synthetic-password" }),
+      body: "{}",
     });
     expect(signIn.status).toBe(503);
     expect((await t.fetch("/api/auth/get-session")).status).toBe(200);
