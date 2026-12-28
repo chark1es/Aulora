@@ -16,7 +16,8 @@ use aulora_screens::{
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
-    paper::{At, Page, Paper, Typing},
+    input::Change,
+    paper::{At, Format, Page, Paper, Typing},
     pictures::Key,
     reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
@@ -775,6 +776,11 @@ pub fn filled_page(at: At<'_>, typing: Typing) {
         let todo = app.client.borrow_mut().wrote_page(at, typing, now());
         app.carry_out(todo);
     }
+}
+
+/// What a button for Markdown changes in the field.
+pub fn mark(at: At<'_>, format: Format) -> Option<Change> {
+    running()?.client.borrow_mut().mark(at, format)
 }
 
 /// Nothing is drawn, because that can be going on.

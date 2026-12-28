@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use aulora_screens::input::Fill;
 use aulora_screens::naming::Offer;
-use aulora_screens::paper::{self, Page, Paper, Typing};
+use aulora_screens::paper::{self, FORMATS, Format, Page, Paper, Typing};
 use aulora_screens::view::{Action, Button, Row, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
@@ -17,7 +17,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSIndexPath, NSIndexSet, NSInteger, NSPoint, NSRange, NSSize, NSString, ns_string,
+    NSArray, NSIndexPath, NSIndexSet, NSInteger, NSPoint, NSRange, NSRect, NSSize, NSString,
+    ns_string,
 };
 use objc2_ui_kit::{
     NSIndexPathUIKitAdditions, NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonType,
@@ -50,6 +51,8 @@ struct Field {
     names_row: Retained<UIStackView>,
     offers: RefCell<Vec<Offer>>,
     is_long: bool,
+    /// Whether the buttons for Markdown are above the keyboard.
+    has_marks: Cell<bool>,
     /// How high its text was at the last look.
     height: Cell<f64>,
 }
@@ -70,8 +73,11 @@ pub struct PageIvars {
     view: RefCell<View>,
     /// Built again only if it has other fields, such as when the text came late.
     parts: RefCell<Option<Rc<Parts>>>,
-    /// Whether it was on the screen before.
+    /// Whether it has been on the screen.
     was_seen: Cell<bool>,
+    /// Whether the keyboard came by itself. It does that once, and not again when someone comes
+    /// back.
+    has_begun: Cell<bool>,
 }
 
 define_class!(
@@ -95,19 +101,14 @@ define_class!(
             self.refresh();
         }
 
-        /// The keyboard comes by itself where nothing is written yet, but not again when
-        /// someone comes back.
         #[unsafe(method(viewDidAppear:))]
         fn view_did_appear(&self, animated: bool) {
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
-            if self.ivars().was_seen.replace(true) {
-                return;
-            }
-            let parts = self.parts();
-            let first = parts.as_ref().and_then(|parts| parts.fields.first());
-            if let Some(first) = first.filter(|own| own.text.text().len_utf16() == 0) {
-                first.text.becomeFirstResponder();
+            let ivars = self.ivars();
+            ivars.was_seen.set(true);
+            if let Some(page) = app::page(ivars.account, &ivars.paper) {
+                self.begin(&page);
             }
         }
 
@@ -198,6 +199,18 @@ define_class!(
     }
 );
 
+fn symbol(format: Format) -> &'static str {
+    match format {
+        Format::Bold => "bold",
+        Format::Italic => "italic",
+        Format::Heading => "textformat.size",
+        Format::List => "list.bullet",
+        Format::Ticks => "checklist",
+        Format::Quote => "text.quote",
+        Format::Code => "chevron.left.forwardslash.chevron.right",
+    }
+}
+
 /// What a field has now. A word that is still being composed counts too.
 fn typing(text: &UITextView) -> Typing {
     let words = text.text();
@@ -257,6 +270,7 @@ impl Field {
             names_row: row,
             offers: RefCell::default(),
             is_long: own.is_long,
+            has_marks: Cell::new(false),
             height: Cell::new(0.),
         }
     }
@@ -318,6 +332,7 @@ impl PageScreen {
             view: RefCell::new(view.clone()),
             parts: RefCell::new(None),
             was_seen: Cell::new(false),
+            has_begun: Cell::new(false),
         });
         // SAFETY: UITableViewController's designated initializer.
         let this: Retained<Self> =
@@ -503,11 +518,31 @@ impl PageScreen {
             says.extend(field.show(new));
             self.offer(at, field, &new.offers, &mut says);
         }
+        if let Some(last) = parts.fields.last() {
+            self.show_marks(last, page.has_marks);
+        }
         self.show_buttons(&parts, &page.buttons);
         self.fit();
+        self.begin(&page);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
         for words in says.iter().filter(|_| is_seen) {
             speech::say(words, self.mtm());
+        }
+    }
+
+    /// Opens the keyboard where someone begins, which can be known only after a while.
+    fn begin(&self, page: &Page) {
+        let ivars = self.ivars();
+        let Some(at) = page.starts_in.filter(|_| ivars.was_seen.get()) else {
+            return;
+        };
+        if ivars.has_begun.replace(true) {
+            return;
+        }
+        let parts = self.parts();
+        if let Some(field) = parts.as_ref().and_then(|parts| parts.fields.get(at)) {
+            input::set_caret(&field.text, field.text.text().len_utf16());
+            field.text.becomeFirstResponder();
         }
     }
 
@@ -551,6 +586,61 @@ impl PageScreen {
                 best.name
             ));
         }
+    }
+
+    /// Puts the buttons for Markdown above the keyboard, or takes them away.
+    fn show_marks(&self, field: &Field, has: bool) {
+        if field.has_marks.replace(has) == has {
+            return;
+        }
+        let bar = has.then(|| self.marks());
+        field.text.setInputAccessoryView(bar.as_deref());
+        if field.text.isFirstResponder() {
+            // UIKit only looks for them when the keyboard comes.
+            field.text.reloadInputViews();
+        }
+    }
+
+    fn marks(&self) -> Retained<UIView> {
+        let mtm = self.mtm();
+        let (scroll, row) = names(mtm);
+        for (format, name) in FORMATS {
+            let mark = weakly(self, move |page: &Self| page.mark(format));
+            let tap = action("", Some(symbol(format)), mark, mtm);
+            let button =
+                UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
+            button.setAccessibilityLabel(Some(&string(name)), mtm);
+            button
+                .widthAnchor()
+                .constraintGreaterThanOrEqualToConstant(TARGET)
+                .setActive(true);
+            row.addArrangedSubview(&button);
+        }
+        scroll.setHidden(false);
+        scroll.setBackgroundColor(Some(&color(|p| p.surface_2)));
+        // The keyboard makes it as wide as itself, and leaves the height.
+        let size = NSSize::new(TARGET, TARGET);
+        scroll.setFrame(NSRect::new(NSPoint::new(0., 0.), size));
+        Retained::into_super(scroll)
+    }
+
+    /// Puts a mark around what is selected in the last field, or in front of its lines.
+    fn mark(&self, format: Format) {
+        let Some(parts) = self.parts() else { return };
+        let Some((last, field)) = parts.fields.iter().enumerate().next_back() else {
+            return;
+        };
+        let ivars = self.ivars();
+        let at = (ivars.account, &ivars.paper, last);
+        let Some(change) = app::mark(at, format) else {
+            return;
+        };
+        // UIKit counts this as typing, so "Undo" takes it back.
+        input::replace(&field.text, change.place, &string(&change.with));
+        input::choose(&field.text, change.chosen);
+        self.fit();
+        app::wrote_page(at, typing(&field.text));
+        self.follow(&field.text);
     }
 
     fn show_buttons(&self, parts: &Parts, new: &[Button]) {
