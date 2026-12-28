@@ -183,7 +183,7 @@ class Sources(unittest.TestCase):
             found = re.fullmatch(r"([a-z0-9-]+)==(\S+)((?: \\\n    --hash=sha256:[0-9a-f]{64})+)\s*", entry)
             self.assertTrue(found, entry)
             locked[found[1]] = found[2]
-        asked = (DEPLOY.parents[1] / "infra/transcriber/requirements.txt").read_text(encoding="utf-8")
+        asked = (DEPLOY / "speech-requirements.in").read_text(encoding="utf-8")
         for name, version in re.findall(r"^([A-Za-z0-9_.-]+)(?:\[\w+\])?==(\S+)$", asked, re.M):
             self.assertEqual(locked.get(re.sub(r"[-_.]+", "-", name).lower()), version, name)
 

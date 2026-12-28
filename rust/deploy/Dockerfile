@@ -177,10 +177,11 @@ USER node
 EXPOSE 8790
 CMD ["node", "src/server.mjs"]
 
-# Turns voices into text. The model isn't in it: an owner downloads that into a volume.
+# Turns voices into text. The model isn't in it: an owner downloads that into a volume. FastAPI
+# can send measurements away if a variable names a place, and here it never does.
 FROM python AS speech-base
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
-  MODELS_DIR=/models HF_HOME=/models/hf-cache XDG_CACHE_HOME=/models/hf-cache
+  OTEL_SDK_DISABLED=true MODELS_DIR=/models HF_HOME=/models/hf-cache XDG_CACHE_HOME=/models/hf-cache
 RUN groupadd --system --gid 10002 transcriber \
   && useradd --system --uid 10002 --gid transcriber --home-dir /home/transcriber --create-home transcriber \
   && mkdir -p /app /models/hf-cache && chown -R transcriber:transcriber /app /models /home/transcriber
@@ -197,6 +198,8 @@ COPY --from=speech-list /out/ /
 FROM speech-base AS speech
 COPY --from=speech-packages / /licenses/system/
 COPY --from=infra --chown=transcriber:transcriber transcriber/app ./app
+# The program was written for an older FastAPI. If it doesn't fit this one, the build says so.
+RUN python -c "import app.main"
 USER transcriber
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
