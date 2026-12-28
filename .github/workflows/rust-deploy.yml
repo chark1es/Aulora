@@ -1,37 +1,8 @@
 name: Rust installer and deployment
 
 on:
-  push:
-    branches: [main]
-    # On main also after changes to the server that is deployed.
-    paths:
-      - "rust/backend/**"
-      - "rust/crates/operator/**"
-      - "rust/deploy/**"
-      # The client is in the proxy's image.
-      - "rust/web/**"
-      - "rust/pdf-pages/pdfium.sha256"
-      - ".github/workflows/rust-deploy.yml"
-  pull_request:
-    paths:
-      # What decides how the image is built and which headers the proxy has to send. The
-      # rest of the client is tested by rust-web.yml, and here again on main.
-      - "rust/web/crates/bundle/**"
-      - "rust/web/build.sh"
-      - "rust/web/Cargo.lock"
-      - "rust/web/tests/budget.mjs"
-      - "rust/web/tests/parts.mjs"
-      - "rust/crates/operator/**"
-      - "rust/deploy/**"
-      - "rust/backend/migrations/**"
-      - "rust/backend/src/operations/**"
-      - "rust/backend/src/import/**"
-      - "rust/backend/tests/import/**"
-      - "rust/backend/src/installation.rs"
-      - "rust/backend/src/main.rs"
-      - "rust/backend/src/roles.rs"
-      - "rust/pdf-pages/pdfium.sha256"
-      - ".github/workflows/rust-deploy.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -274,6 +245,11 @@ jobs:
           base=${BASE:-$(git merge-base HEAD origin/main || true)}
           source=$PWD
           here=$(git rev-parse HEAD)
+          if [ "$base" = "$here" ]; then
+            # Main itself, at night or before a release: what it was a day before its last change.
+            day=$(($(git log -1 --format=%ct HEAD) - 86400))
+            base=$(git rev-list -1 --first-parent --min-age="$day" HEAD)
+          fi
           for ref in $(git -c versionsort.suffix=- tag --list 'aulora-[0-9]*' --merged HEAD --sort=-v:refname) "$base"; do
             commit=$(git rev-parse -q --verify "$ref^{commit}" || true)
             if [ -n "$commit" ] && [ "$commit" != "$here" ] &&

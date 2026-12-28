@@ -1,16 +1,15 @@
 name: Rust files fuzzing
 
 on:
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
+    inputs:
+      seconds:
+        description: Seconds for each target
+        type: string
+        default: "60"
   schedule:
     - cron: "17 3 * * 1,4"
-  pull_request:
-    paths:
-      - "rust/files/documents/**"
-      - "rust/files/pdf/**"
-      - "rust/files/plain/**"
-      - "rust/files/fuzz.sh"
-      - "rust/crates/client-clean/**"
-      - ".github/workflows/rust-files-fuzz.yml"
   workflow_dispatch:
     inputs:
       seconds:
@@ -18,7 +17,7 @@ on:
         default: "3600"
 
 concurrency:
-  group: rust-files-fuzz-${{ github.ref }}
+  group: rust-files-fuzz-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

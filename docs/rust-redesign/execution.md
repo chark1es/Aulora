@@ -89,11 +89,15 @@ Each feature owns `rust/backend/src/<feature>/`, `rust/backend/tests/<feature>*.
   until the pull request with the recordings has.
   [The M0b README](../../rust/m0b/README.md#recording-when-a-group-of-milestones-has-settled)
   has the steps. A series without a clean pair is registered as what it is. Every other Rust
-  check must pass before a merge, including `identity`, which runs the real import
-  comparison each time.
+  check that ran must pass before a merge.
 - A branch must contain the latest `main`. If every check passed and the only later change is
-  a clean merge of `main`, then `quick`, the package's own workflow and the required checks
-  are enough on the new head. `main` itself runs everything after each merge.
+  a clean merge of `main`, then "Rust quick" and the required checks are enough on the new
+  head.
+- **Tests run less often.** [CONTRIBUTING.md](../../CONTRIBUTING.md#which-rust-tests-run-when)
+  says which start by themselves. Bundle finished branches, set the labels of what the bundle
+  touches **once, when it is ready to merge**, and wait for those. A change of the import also needs
+  `test:desktop`, because `identity` compares it with 1.x. The rest of `main` is tested each
+  night, so look at "Rust tests" in the morning.
 - Large files go under `~/.cache/aulora-scratch/`, never in `/tmp`, which is held in RAM on
   the development machine. Remove them afterwards.
 - When a milestone is complete, the two reviewers read its whole diff independently. Their
