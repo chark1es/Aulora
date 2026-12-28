@@ -300,7 +300,7 @@ fn signing_out_warns_of_nothing_that_is_not_there(cx: &mut TestAppContext) {
     assert!(detail.starts_with("What Aulora has kept of "), "{detail}");
 }
 
-const NOTES: &str = "Changes to notes that aren’t saved yet will be lost.";
+const NOTES: &str = "What isn’t saved yet in notes will be lost.";
 
 /// Mira begins a note about Theo, and leaves his page without saving it.
 fn note_about_theo(stage: &mut Stage, cx: &mut TestAppContext) {

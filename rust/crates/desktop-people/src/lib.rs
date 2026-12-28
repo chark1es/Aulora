@@ -46,6 +46,14 @@ pub fn register(rescue: impl Fn(Vec<String>, &mut App) + 'static, cx: &mut App) 
     add(People(jump::Jump::default()));
 }
 
+/// Stands for the notes about people that this account hasn't saved, also without a tab. Another
+/// number after each change.
+pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
+    let access = aulora_feature::numbered(account, cx)?;
+    let model = access.shared::<Model>(model::SHARED, cx)?;
+    model.read(cx).unsaved_mark()
+}
+
 /// Everybody.
 pub fn home() -> Option<Route> {
     Route::home(ID).ok()

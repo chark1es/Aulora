@@ -20,6 +20,8 @@ use crate::{faces::Faces, parts::color_of};
 
 /// Where the store has the notes that nobody saved.
 const SLOT: &str = "people.notes";
+/// What the tabs of an account share it under.
+pub(crate) const SHARED: &str = "people";
 
 pub struct Model {
     pub(crate) access: Access,
@@ -60,7 +62,7 @@ impl Model {
     /// The one of this account.
     pub fn of(access: &Access, cx: &mut App) -> Entity<Self> {
         let own = access.clone();
-        access.share("people", cx, move |cx| Self::new(own, cx))
+        access.share(SHARED, cx, move |cx| Self::new(own, cx))
     }
 
     fn new(access: Access, cx: &mut Context<Self>) -> Self {
@@ -173,7 +175,7 @@ impl Model {
     }
 
     /// Stands for the notes about people that aren't saved. Another number after each change.
-    pub fn unsaved_mark(&self) -> Option<u64> {
+    pub(crate) fn unsaved_mark(&self) -> Option<u64> {
         let mut mark = DefaultHasher::new();
         self.people()?.keep()?.hash(&mut mark);
         Some(mark.finish())
