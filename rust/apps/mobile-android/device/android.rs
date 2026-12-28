@@ -195,7 +195,7 @@ bind! { KeyboardInsets => "android.inputmethodservice.InputMethodService$Insets"
     },
 }
 bind! { EditorInfo => "android.view.inputmethod.EditorInfo",
-    fields { package_name: JString },
+    fields { input_type: jint, package_name: JString },
 }
 bind! { InputMethodService => "android.inputmethodservice.InputMethodService",
     is_instance_of = { Context },
