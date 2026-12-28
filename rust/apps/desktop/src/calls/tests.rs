@@ -487,6 +487,32 @@ fn whoever_may_starts_a_transcript_and_hears_why_it_did_not(cx: &mut TestAppCont
     assert_eq!(args, json!({"transcript": "t1"}));
 }
 
+#[gpui::test]
+fn whoever_may_read_transcripts_finds_the_one_of_their_call(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(Some("t1"), cx);
+    stage.sees(words::TRANSCRIBED, cx);
+    // Everyone hears of it, and only some may read it.
+    assert!(!stage.page(cx).contains("Open the transcript"));
+    let mut voice = fixtures::channel("voice", "voice", 0);
+    let bits = |some: &[Permission]| {
+        let all = some.iter().fold(0_u64, |all, one| all | (1 << *one as u64));
+        json!(all.to_string())
+    };
+    voice["permissions"] = bits(&[Permission::ViewChannel, Permission::Connect]);
+    let mut workspace = fixtures::workspace(&[], &[voice]);
+    workspace["workspace"]["addons"] = json!(["transcription"]);
+    workspace["access"]["me"]["permissions"] = bits(&[Permission::ViewTranscripts]);
+    stage.snapshot("workspace", workspace, cx);
+    stage.sees("Open the transcript", cx);
+    stage.choose("Leave call", cx);
+    stage.sees("Your last call was transcribed.", cx);
+    stage.choose("Open the transcript", cx);
+    stage.wait("the transcript", cx, |this, _| {
+        this.asked.iter().any(|(_, to)| to.contains("transcripts."))
+    });
+}
+
 /// Mira may bring guests into the call of the voice channel.
 fn guests_are_welcome(stage: &Stage, cx: &mut TestAppContext) {
     let mut voice = fixtures::channel("voice", "voice", 0);

@@ -2,7 +2,7 @@
 use super::{
     Calling, above, before::Before, elapsed, name, pictures::Pictures, place, share::Picker,
 };
-use crate::people::People;
+use crate::{people::People, workspace::place_of};
 use aulora_account::Account;
 use aulora_api::{
     Id,
@@ -817,6 +817,57 @@ impl CallsView {
         }))
     }
 
+    /// The way to the transcript of the call that goes on, or of the last one, for whoever may
+    /// read it.
+    fn written(&self, account: &Account, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let transcript = self.calling.read(cx).written(account.number)?;
+        let lists = &account.lists;
+        let has_addon = lists
+            .workspace()
+            .is_some_and(|about| about.addons.contains(&Addon::Transcription));
+        let reads = lists
+            .me()
+            .is_some_and(|me| me.owner || me.permissions.has(Permission::ViewTranscripts));
+        if !has_addon || !reads {
+            return None;
+        }
+        let route = Route::object("meetings", "transcript", transcript.as_str()).ok()?;
+        let (host, id) = (self.host.clone(), self.id("transcript.read"));
+        let button = kit::button(
+            self.host.colors(cx),
+            id,
+            "Open the transcript",
+            Kind::Other,
+            true,
+        );
+        Some(button.on_click(move |event, w, cx| host.open(&route, place_of(event, cx), w, cx)))
+    }
+
+    /// After a call: its transcript, until someone puts this away.
+    fn afterwards(&self, account: &Account, cx: &Context<Self>) -> Option<AnyElement> {
+        let open = self.written(account, cx)?;
+        let close = self.act(
+            "transcript.close",
+            "Close",
+            Kind::Quiet,
+            cx,
+            |this, _, cx| {
+                this.calling
+                    .update(cx, |calling, cx| calling.put_away_transcript(cx));
+            },
+        );
+        let words = "Your last call was transcribed.";
+        let status = kit::status(
+            self.host.colors(cx),
+            self.id("transcript.last"),
+            words,
+            false,
+        );
+        let row = div().flex().gap_2().child(open).child(close);
+        let all = div().flex().flex_col().gap_2().child(status).child(row);
+        Some(all.into_any_element())
+    }
+
     /// For whoever may start one here. Everyone is told once it has begun.
     fn transcript_button(
         &self,
@@ -932,6 +983,7 @@ impl CallsView {
             .children(hosts.then(|| beside("guests", "Guests", Beside::Guests)))
             .child(beside("devices", "Devices", Beside::Devices))
             .children(self.transcript_button(view, account, cx))
+            .children(self.written(account, cx))
             .children(on_top)
             .child(
                 self.act("leave", "Leave call", Kind::Other, cx, |this, _, cx| {
@@ -1209,6 +1261,7 @@ impl Render for CallsView {
         }
         let view = view.as_ref();
         let mut all = view.map(|view| self.outcome(view, cx)).unwrap_or_default();
+        all.extend(self.afterwards(account, cx));
         all.extend(match &self.before {
             Some(before) => self.entrance(before, account, view, cx),
             None => self.list(account, cx),

@@ -118,6 +118,12 @@ struct Guests {
     _follows: Subscription,
 }
 
+struct Written {
+    account: u64,
+    call: Id,
+    transcript: Id,
+}
+
 /// The call that someone is in, for every window, the tray and the menus, and those that ring.
 pub struct Calling {
     people: Entity<People>,
@@ -149,6 +155,8 @@ pub struct Calling {
     meeting: Option<(Id, SharedString)>,
     /// Whose guests these are, and who of them waits.
     guests: Option<Guests>,
+    /// The last transcript of the present call, or of the one that was before.
+    written: Option<Written>,
     /// A meeting to go to, once they agree to leave the call that they are in.
     asks: Option<Asks>,
     /// The small window that stays on top.
@@ -200,6 +208,7 @@ impl Calling {
                 refused: None,
                 meeting: None,
                 guests: None,
+                written: None,
                 asks: None,
                 above: None,
                 file,
@@ -233,6 +242,7 @@ impl Calling {
         self.look_for_rings(cx);
         self.look_for_meeting(cx);
         self.look_for_guests(cx);
+        self.look_for_transcript();
         if !self.is_busy() {
             self.asks = None;
         }
@@ -372,6 +382,41 @@ impl Calling {
         let guests = self.guests.as_ref()?;
         let concerns = guests.waiting.read(cx).concerns();
         concerns.then_some(&guests.hosted)
+    }
+
+    /// The transcript stays after the call, because that is when people read it.
+    fn look_for_transcript(&mut self) {
+        let Some((account, view)) = &self.now else {
+            return;
+        };
+        let Some(call) = view
+            .call
+            .as_ref()
+            .and_then(|call| Id::new(call.id.0.as_str()))
+        else {
+            return;
+        };
+        let about = view.transcription.as_ref();
+        if let Some(transcript) = about.and_then(|about| Id::new(about.transcript.0.as_str())) {
+            self.written = Some(Written {
+                account: *account,
+                call,
+                transcript,
+            });
+        } else if self.written.as_ref().is_some_and(|it| it.call != call) {
+            self.written = None;
+        }
+    }
+
+    /// The transcript of the present or the last call of this account.
+    fn written(&self, account: u64) -> Option<&Id> {
+        let written = self.written.as_ref().filter(|it| it.account == account);
+        written.map(|it| &it.transcript)
+    }
+
+    fn put_away_transcript(&mut self, cx: &mut Context<Self>) {
+        self.written = None;
+        cx.notify();
     }
 
     /// Says that guests wait, while some do.
