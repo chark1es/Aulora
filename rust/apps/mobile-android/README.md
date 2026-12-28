@@ -186,6 +186,18 @@ on an ordinary phone.
 it merges the libraries' manifests, shrinker rules, native code and resources with ours, and makes and
 signs the APK and the bundle. There is no Kotlin and no Java written by hand.
 
+**When version 10 of the Android plugin comes.** [gradle.properties](packaging/gradle.properties) says
+`android.builtInKotlin=false`, and version 10 drops that. Without it, the plugin has to ask for the libraries'
+Android variants in another way:
+
+1. Take the line out, and leave the plugin's own Kotlin support on. It asks for Android's variants, and has
+   nothing to compile.
+2. Build, and run [check-apk.sh](check-apk.sh). If a library came in its variant for computers, it names the
+   missing class.
+3. If it does, ask for `org.jetbrains.kotlin.platform.type` = `androidJvm` on `releaseCompileClasspath` and
+   `releaseRuntimeClasspath` in [build.gradle](packaging/app/build.gradle), with a rule that takes `jvm` where a
+   library has nothing else. That is what the plugin does today.
+
 **From outside**, with the same names as in today's release workflow: `BUILD_NUMBER` and
 `RELEASE_VERSION`, and for the owner's key `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Without a key, a test key signs. With
