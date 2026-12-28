@@ -273,6 +273,8 @@ pub struct Shell {
     // Session sends follow the common fixture, separately for each server.
     reactions: Entity<chat::Reactions>,
     design_tail: Vec<Vec<chat::Message>>,
+    /// A run with `--reader`, whose keys insert invented messages.
+    reader: bool,
     incoming: bool,
     prepended: bool,
     server_list: bool,
@@ -392,6 +394,9 @@ impl Shell {
             design_tail: Default::default(),
             messages: live.as_ref().map_or_else(chat::fixture, |_| vec![]),
             live,
+            // Select the reader diagnosis.
+            // nosemgrep: rust.lang.security.args.args
+            reader: std::env::args().any(|s| s == "--reader"),
             incoming: false,
             prepended: false,
             server_list: false,
@@ -492,15 +497,19 @@ impl Shell {
                     .update(cx, |field, cx| field.record_composition(w, cx))
             }
             // Print a diagnostic for the active accessibility tree.
-            // nosemgrep: rust.lang.security.args.args
-            "f10" if std::env::args().any(|s| s == "--reader") => {
+            "f10" if self.reader => {
                 if let Some(snapshot) = w.debug_a11y_tree_json().filter(|_| w.is_a11y_active()) {
                     println!("{snapshot}");
                 } else {
                     eprintln!("Accessibility inactive. Enable the platform reader first.");
                 }
             }
-            "f8" | "f9" if self.input.focus_handle(cx).is_focused(w) => {
+            // Only in the offline fixture. A live row needs a delivery state.
+            "f8" | "f9"
+                if self.reader
+                    && self.live.is_none()
+                    && self.input.focus_handle(cx).is_focused(w) =>
+            {
                 self.reader_message(key == "f8", cx)
             }
             _ => return false,
