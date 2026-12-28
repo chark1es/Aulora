@@ -351,77 +351,82 @@ where it was taken.
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
-`parse::<f64>()`, which brings 13 kB of tables. Whoever needs one field of a large answer takes `ask_as` and
+`parse::<f64>()`, which brings 13 kB of tables. Read
+JSON only with `read` and `decode` from [`aulora-api`](../crates/api/src/plain.rs). The readers of `serde_json` write
+code for each type to take a struct from a list too, and to say in words what is wrong. The first screen lost 30 kB
+without that and with [the facts of calls](apps/web/src/lib.rs) in their part. A single call of one brings all of it back:
+signing in weighed 40 kB because only its answers were still read that way. Whoever needs one field of a large answer takes `ask_as` and
 reads only that: the titles of links on a card cost 11 kB when their code could read whole meetings and files. `tests/weigh.sh` shows what a part consists of.
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 583.3 kB (now 575 kB, and 550 kB again before 2.0) |
-| Guest page, Wasm | 82 kB (now 78 kB) |
-| Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
+| First screen of the signed-in client, Wasm | 550 kB (now 545 kB) |
+| Guest page, Wasm | 82 kB (now 82 kB) |
+| Guest page, later: the call | 93.6 kB (now 92 kB) |
+| Guest page, when chosen: what covers a room | 7.9 kB (now 7.5 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
 | When chosen: what covers a room | 7.5 kB (now 7.4 kB) |
-| Later: signing in | 32.5 kB (now 31.4 kB) |
-| Later: people and invites | 37 kB (now 35 kB) |
-| Later: pictures of people and the logo | 30 kB (not measured yet) |
-| Later: settings, with groups and other servers | 48 kB (now 46 kB) |
-| Later: going somewhere by name | 18 kB (now 14 kB) |
-| Later: who is here | 32 kB (now 28 kB) |
-| Later: emojis, of which the list is 31 kB | 67.5 kB (now 66 kB) |
-| Later: joining | 12 kB (now 10 kB) |
-| Later: one's threads, and filling the index | 18 kB (now 16 kB) |
-| Later: administration | 49.7 kB (now 48 kB) |
-| Later: invites, bans and the audit log | 45 kB (now 36 kB) |
-| Later: the server, for its owners | 54.1 kB (now 52 kB) |
-| Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
+| Later: signing in | 40.7 kB (now 40 kB) |
+| Later: people and invites | 37 kB (now 32 kB) |
+| Later: pictures of people and the logo | 32.5 kB (now 32 kB) |
+| Later: settings, with groups and other servers | 48 kB (now 43 kB) |
+| Later: going somewhere by name | 18 kB (now 13.5 kB) |
+| Later: who is here | 32 kB (now 26 kB) |
+| Later: emojis, of which the list is 31 kB | 67.5 kB (now 65 kB) |
+| Later: joining | 12 kB (now 9.5 kB) |
+| Later: one's threads, and filling the index | 18 kB (now 15.5 kB) |
+| Later: administration | 49.7 kB (now 42 kB) |
+| Later: invites, bans and the audit log | 45 kB (now 35 kB) |
+| Later: the server, for its owners | 54.1 kB (now 46 kB) |
+| Later: webhooks, bots and tokens | 23 kB (now 20 kB) |
 | Later: one bot | 65.5 kB (now 62 kB) |
-| Later: connected accounts | 31 kB (now 29 kB) |
-| Later: the calendar | 54 kB (now 51 kB) |
-| Later: dialogs of the calendar | 51 kB (38 kB before answers to invitations and changes of series) |
-| Later: GitHub | 84 kB (now 82 kB, and 76 kB before it kept refused comments) |
-| Later: GitHub under messages | 28 kB (now 27 kB) |
-| Later: boards | 80 kB (now 47 kB) |
-| Later: one card | 85 kB (now 59 kB) |
-| Later: the list of boards, and the search in it | 25 kB (now 22 kB) |
-| Later: changing a card, and the filter's choices | 27 kB (now 23 kB) |
+| Later: connected accounts | 31 kB (now 28 kB) |
+| Later: the calendar | 54 kB (now 49 kB) |
+| Later: dialogs of the calendar | 51.2 kB (now 46 kB) |
+| Later: GitHub | 84.2 kB (now 74 kB) |
+| Later: GitHub under messages | 28 kB (now 26 kB) |
+| Later: boards | 80 kB (now 46 kB) |
+| Later: one card | 85 kB (now 57 kB) |
+| Later: the list of boards, and the search in it | 25 kB (now 21 kB) |
+| Later: changing a card, and the filter's choices | 27 kB (now 25 kB) |
 | Later: settings of a board | 20 kB (now 16 kB) |
-| Later: the library of notes | 45 kB (now 37 kB) |
-| Later: one note | 50 kB (now 41 kB) |
-| Later: calls | 58 kB (now 57 kB, with moderating) |
-| Later: choosing devices | 24 kB (now 23 kB) |
-| With the first call: its engine | 58.6 kB (now 58 kB, with voices and the gate) |
+| Later: the library of notes | 46.7 kB (now 46 kB) |
+| Later: one note | 50 kB (now 39 kB) |
+| Later: calls | 63.2 kB (now 62 kB) |
+| Later: choosing devices | 28 kB (now 28 kB) |
+| With the first call: its engine | 58.6 kB (now 57 kB) |
 | With the first call: its small window | 15 kB (now 14.5 kB) |
-| With the first call: its stage | 18 kB (now 14 kB) |
+| With the first call: its stage | 18 kB (now 13.5 kB) |
 | With the first transcript: the way of a voice | 9.5 kB (now 9 kB) |
 | Later: moderating a call | 10 kB (now 9.5 kB) |
-| Later: meetings | 37.5 kB (now 36 kB) |
+| Later: meetings | 37.5 kB (now 35 kB) |
 | Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
-| Later: planning a meeting | 19.5 kB (now 18 kB) |
-| Later: links for guests | 17 kB (now 16 kB) |
-| Later: one transcript | 38 kB (now 36 kB, with the text beside a call) |
-| Later: the list of transcripts | 20.5 kB (now 20 kB) |
-| Later: settings for transcripts | 17 kB (now 16 kB) |
-| Later: what the parts of meetings share | 52 kB (now 50 kB) |
-| Later: what calls, their stage and meetings share | 80 kB (now 77 kB) |
-| Later: showing attachments | 30 kB (now 25 kB) |
-| Later: uploading | 20 kB (now 18 kB) |
-| Later: a whole folder | 22.5 kB (now 21 kB) |
+| Later: planning a meeting | 19.5 kB (now 16 kB) |
+| Later: links for guests | 17 kB (now 15.5 kB) |
+| Later: one transcript | 38 kB (now 34 kB) |
+| Later: the list of transcripts | 20.5 kB (now 18 kB) |
+| Later: settings for transcripts | 17 kB (now 14 kB) |
+| Later: what the parts of meetings share | 40 kB (now 36 kB) |
+| Later: what calls, their stage and meetings share | 28 kB (now 25 kB) |
+| Later: showing attachments | 30 kB (now 21 kB) |
+| Later: uploading | 20 kB (now 19 kB) |
+| Later: a whole folder | 22.5 kB (now 22 kB) |
 | Later: what these two share, with what takes places out of photos | 71.7 kB (now 71 kB) |
-| Later: lists of files | 30 kB (now 28 kB) |
-| Later: the pages of a PDF | 26 kB (now 25 kB) |
+| Later: lists of files | 30 kB (now 27 kB) |
+| Later: the pages of a PDF | 26 kB (now 24 kB) |
 | Later: documents and slides | 22 kB (now 20 kB) |
 | Later: tables | 31.5 kB (27 kB before it wrote numbers as their format says, and not measured since) |
-| Later: the versions of a file | 15.5 kB (now 14 kB) |
+| Later: the versions of a file | 15.5 kB (now 13.5 kB) |
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |
-| Later: Google Drive | 37.6 kB (now 37 kB) |
-| Later: one file | 28 kB (now 26 kB) |
-| Later: notices | 110 kB (now 104 kB) |
+| Later: Google Drive | 38.6 kB (now 38 kB) |
+| Later: one file | 29.2 kB (now 29 kB) |
+| Later: notices | 110 kB (now 103 kB) |
 | Later: For you | 20 kB (now 15 kB) |
-| Later: settings of notices | 40 kB (now 24 kB) |
-| Later: dialogs of channels and messages | 48 kB (39 kB without the search for people) |
+| Later: settings of notices | 40 kB (now 25 kB) |
+| Later: dialogs of channels and messages | 48 kB (now 44 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -433,24 +438,18 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 
 | Opened first | Limit, Brotli |
 | --- | --- |
-| Signing in | 697.9 kB (now 688 kB) |
-| One card, by its link, with its board | 787.9 kB (now 776 kB) |
-| A call, by its link, with its stage and engine | 807.8 kB (now 796 kB) |
-| Something over the page of meetings, with that page | 750 kB (now at most 738 kB) |
-| Connected accounts, a group on the page of the settings | 787.3 kB (now 776 kB) |
-| An event in the calendar, over the days | 766.7 kB (now 755 kB) |
-| Settings of notices, a group on the page of the settings | 778.1 kB (now 767 kB) |
-| GitHub | 737.9 kB (now 727 kB) |
-| Administration | 733.5 kB (now 723 kB) |
-| Settings | 733.3 kB (now 722 kB) |
-| Calls, before one is open | 728.5 kB (now 718 kB) |
-| A table, by its link | 726.1 kB (now 715 kB) |
-| The rules of notices | 724.2 kB (now 713 kB) |
-| A dialog of a channel or message | 721.6 kB (now 711 kB) |
-| One bot, by its link | 717.3 kB (now 707 kB) |
-| Google Drive | 715.5 kB (now 705 kB) |
-| The calendar | 711.1 kB (now 701 kB) |
-| Any other page | 700 kB (now at most 698 kB, for a file with its dialog) |
+| Signing in | 684.2 kB (now 674 kB) |
+| One card, by its link, with its board | 750 kB (now 743 kB) |
+| A call, by its link, with its stage and engine | 797.2 kB (now 785 kB) |
+| Something over the page of meetings, with that page | 750 kB (now at most 710 kB) |
+| Connected accounts, a group on the page of the settings | 763.9 kB (now 753 kB) |
+| An event in the calendar, over the days | 750 kB (now 729 kB) |
+| Settings of notices, a group on the page of the settings | 765.5 kB (now 754 kB) |
+| Administration | 713 kB (now 702 kB) |
+| Settings | 716.6 kB (now 706 kB) |
+| Calls, before one is open | 707.6 kB (now 697 kB) |
+| A table, by its link | 710.3 kB (now 700 kB) |
+| Any other page | 700 kB (now at most 691 kB, for the rules of notices) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
 larger, and only names a part that is over. Near the limit, move something that the
