@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - "rust/apps/mobile-android/**"
+      - "rust/crates/account/**"
       - "rust/crates/api/**"
       - "rust/crates/api-client/**"
       - "rust/crates/bridge-generator/**"
       - "rust/crates/chat/**"
+      - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
       - "rust/crates/ui-android/**"
       - "rust/crates/ui-gpui/assets/fonts/**"
@@ -19,10 +21,12 @@ on:
   pull_request:
     paths:
       - "rust/apps/mobile-android/**"
+      - "rust/crates/account/**"
       - "rust/crates/api/**"
       - "rust/crates/api-client/**"
       - "rust/crates/bridge-generator/**"
       - "rust/crates/chat/**"
+      - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
       - "rust/crates/ui-android/**"
       - "rust/crates/ui-gpui/assets/fonts/**"
@@ -98,7 +102,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           status=0
-          for crate in aulora-bridge-generator aulora-ui-android aulora-mobile-android; do
+          for crate in aulora-account aulora-bridge-generator aulora-ui-android aulora-mobile-android; do
             cargo test --locked --no-fail-fast -p "$crate" || status=1
           done
           exit "$status"

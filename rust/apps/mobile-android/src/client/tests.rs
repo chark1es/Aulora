@@ -1,10 +1,9 @@
-use aulora_api::Config;
+use aulora_account::fixtures::{access, channel, direct, person, user, workspace};
+use aulora_api::{Code, Config, Failure, Server};
+use aulora_api_client::{Gate, Origin, Reply, Secret};
 use serde_json::{Value, json};
 
-use super::{
-    lists::tests::{channel, direct, person, user, workspace},
-    *,
-};
+use super::*;
 
 const NOW: Now = Now {
     ticks: 0,
@@ -258,6 +257,17 @@ fn someone_signs_in_and_sees_their_channels() {
         ["Channels", "general", "Conversations", "Theo Park"]
     );
     assert_eq!(view(&mut client).status, None);
+
+    // The rows that stay are the same rows.
+    let before = view(&mut client).rows;
+    let fewer = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "access".into(),
+        data: Some(access(&[], false)),
+    };
+    frame(&mut client, socket, fewer);
+    assert_eq!(view(&mut client).rows, before[2..]);
     assert!(client.back());
     assert_eq!(titles(&mut client), ["Ridgeline"]);
     assert!(!client.back());
@@ -288,6 +298,10 @@ fn a_server_that_cant_be_used_says_why_and_gets_nothing() {
         };
         assert!(client.handle(event, NOW).is_empty());
         assert!(status(&mut client).contains(words), "{words}");
+        // Android's own words, which name its settings.
+        if refused == Some(Refusal::UnknownAuthority) {
+            assert_eq!(status(&mut client), AUTHORITY);
+        }
         // What was typed is still there.
         assert_eq!(client.typed(Kind::Address), "chat.example.org");
     }
@@ -367,7 +381,7 @@ fn a_session_that_the_server_ended_leaves_nothing_here() {
 #[test]
 fn signing_out_forgets_the_account_even_if_the_server_is_away() {
     let (mut client, out) = one_account();
-    let number = client.accounts[0].number;
+    let number = client.accounts.all()[0].number;
     let socket = socket(&out);
     let out = client.act(&Action::SignOut(number), &Typed::default(), NOW);
     assert!(matches!(out[0], Do::Close { socket: closed } if closed == socket));
@@ -429,7 +443,7 @@ fn another_device_is_signed_out_after_a_question() {
     let (mut client, out) = one_account();
     let socket = socket(&out);
     frame(&mut client, socket, welcome());
-    let number = client.accounts[0].number;
+    let number = client.accounts.all()[0].number;
     let out = client.act(&Action::OpenAccount(number), &Typed::default(), NOW);
     let (ticket, _) = only(&out, "/v2/query/identity.sessions");
     let device = |id: &str, name: &str, current: bool| {
@@ -488,7 +502,7 @@ fn someone_outside_joins_with_a_link_that_they_paste() {
     // There is no way in without an invite.
     assert!(shape.buttons.iter().all(|b| b.action != Action::Join));
     assert!(go(&mut client, &[]).is_empty());
-    assert_eq!(status(&mut client), NO_INVITE);
+    assert_eq!(status(&mut client), "Enter the invite as you got it.");
 
     let link = "https://chat.example.org/invite/abcd-efgh";
     let out = go(&mut client, &[(Kind::Invite, link)]);
@@ -512,7 +526,7 @@ fn someone_outside_joins_with_a_link_that_they_paste() {
     assert!(!view(&mut client).busy);
 
     // Once it works, the lists come by themselves.
-    let access = lists::tests::access(&[channel("general", "text", 0)], false);
+    let access = access(&[channel("general", "text", 0)], false);
     let member = Server::Event {
         stream: "user:mira".into(),
         seq: 2,
@@ -555,12 +569,18 @@ fn a_busy_key_store_takes_nobodys_sign_ins() {
 
 #[test]
 fn a_sign_in_that_wont_last_is_said() {
-    let (mut client, _) = one_account();
-    let Do::Keep { ticket, .. } = client.keep(None, Asked::Nothing) else {
-        panic!("nothing to keep")
-    };
+    let (mut client, _) = started(Ok(Saved {
+        accounts: vec![kept("mira"), kept("theo")],
+        visit: None,
+    }));
+    let number = client.accounts.all()[1].number;
+    let out = client.act(&Action::SignOut(number), &Typed::default(), NOW);
+    let ticket = out.iter().find_map(|one| match one {
+        Do::Keep { ticket, .. } => Some(*ticket),
+        _ => None,
+    });
     let event = Event::Saved {
-        ticket,
+        ticket: ticket.expect("something to keep"),
         kept: false,
     };
     assert!(client.handle(event, NOW).is_empty());

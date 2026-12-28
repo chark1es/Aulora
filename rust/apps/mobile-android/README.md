@@ -37,8 +37,10 @@ When the server ends a session, the account and everything that it showed disapp
 
 ## How a screen comes about
 
-1. [`client`](src/client/mod.rs) knows everything about servers and accounts. It has no Android, network
-   or files in it, so all of it runs in host tests. Each call says what happened, and returns what to do.
+1. [`client`](src/client/mod.rs) knows where someone is and describes the screens. What it knows about
+   servers and accounts comes from [`aulora-account`](../../crates/account/README.md), which the desktop
+   uses too. Neither has Android, network or files in it, so all of it runs in host tests. Each call says
+   what happened, and returns what to do.
 2. [`app`](src/app.rs) runs it on the main thread. It outlives the activities, so a rotation has nothing
    to save.
 3. [`net`](src/net/mod.rs) is one background thread. It sends the requests, holds the live connections and

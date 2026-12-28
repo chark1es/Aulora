@@ -15,8 +15,6 @@ use aulora_api::{
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::view::Row;
-
 /// The stream with what every member shares.
 pub const WORKSPACE: &str = "workspace";
 /// The stream with names.
@@ -45,6 +43,32 @@ pub enum Need {
     Joining,
 }
 
+/// What a group of the list is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupKind {
+    /// Those without a category.
+    Channels,
+    Category(Id),
+    Conversations,
+    Hidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub kind: GroupKind,
+    pub title: String,
+    pub channels: Vec<Entry>,
+}
+
+/// A channel or conversation, as this person sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: Id,
+    pub title: String,
+    /// What kind of channel it is, and what it is about. Often empty.
+    pub detail: String,
+}
+
 #[derive(Default)]
 pub struct Lists {
     user: Option<Id>,
@@ -61,8 +85,6 @@ pub struct Lists {
     asked: BTreeSet<Id>,
     channel_pages: Pages,
     direct_pages: Pages,
-    /// Row ids by what the row is for.
-    numbers: BTreeMap<String, i64>,
 }
 
 /// The pages of a list that arrived so far. A newer list starts another round, and pages
@@ -248,7 +270,6 @@ impl Lists {
             standing: Standing::Outside,
             channel_pages: std::mem::take(&mut self.channel_pages),
             direct_pages: std::mem::take(&mut self.direct_pages),
-            numbers: std::mem::take(&mut self.numbers),
             ..Self::default()
         };
         match before {
@@ -335,9 +356,9 @@ impl Lists {
         }
     }
 
-    /// The list as it is on screen: channels without a category, each category,
-    /// conversations, and what is hidden or archived at the end.
-    pub fn rows(&mut self) -> Vec<Row> {
+    /// The list in its order: channels without a category, each category, conversations,
+    /// and what is hidden or archived at the end. Without the groups that are empty.
+    pub fn groups(&self) -> Vec<Group> {
         let hidden = |channel: &&Channel| {
             channel.archived
                 || self
@@ -360,12 +381,12 @@ impl Lists {
             });
             own.copied().collect()
         };
-        let mut groups = vec![("channels".to_owned(), "Channels", within(None))];
+        let mut groups = vec![(GroupKind::Channels, "Channels", within(None))];
         let mut categories: Vec<&Category> = self.categories.iter().collect();
         categories.sort_by_key(|category| (category.position, &category.id));
         for category in categories {
-            let key = format!("category {}", category.id);
-            groups.push((key, category.name.as_str(), within(Some(&category.id))));
+            let kind = GroupKind::Category(category.id.clone());
+            groups.push((kind, category.name.as_str(), within(Some(&category.id))));
         }
         let mut directs: Vec<&Channel> = self
             .recent
@@ -379,36 +400,24 @@ impl Lists {
             let pinned = preference.and_then(|preference| preference.pinned_at);
             (pinned.is_none(), pinned)
         });
-        groups.push(("conversations".into(), "Conversations", directs));
+        groups.push((GroupKind::Conversations, "Conversations", directs));
         let rest = self.channels.values().filter(hidden).collect();
-        groups.push(("hidden".into(), "Hidden and archived", rest));
+        groups.push((GroupKind::Hidden, "Hidden and archived", rest));
 
-        let mut found = vec![];
-        for (key, title, channels) in groups {
-            if channels.is_empty() {
-                continue;
-            }
-            found.push((key, title.to_owned(), String::new(), true));
-            for channel in channels {
-                let key = format!("channel {}", channel.id);
-                found.push((key, self.title(channel), describe(channel), false));
-            }
-        }
-        found
+        groups.retain(|(_, _, channels)| !channels.is_empty());
+        let entry = |channel: &Channel| Entry {
+            id: channel.id.clone(),
+            title: self.title(channel),
+            detail: describe(channel),
+        };
+        groups
             .into_iter()
-            .map(|(key, title, detail, is_heading)| Row {
-                id: self.number(key),
-                title,
-                detail,
-                is_heading,
-                tap: None,
+            .map(|(kind, title, channels)| Group {
+                kind,
+                title: title.to_owned(),
+                channels: channels.into_iter().map(entry).collect(),
             })
             .collect()
-    }
-
-    fn number(&mut self, key: String) -> i64 {
-        let next = self.numbers.len() as i64;
-        *self.numbers.entry(key).or_insert(next)
     }
 }
 
@@ -428,69 +437,22 @@ fn describe(channel: &Channel) -> String {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::fixtures::{access, channel, direct, id, person, user, workspace};
 
-    pub fn id(text: &str) -> Id {
-        Id::new(text).unwrap()
-    }
-
-    pub fn channel(name: &str, kind: &str, position: i32) -> Value {
-        json!({
-            "id": name, "kind": kind, "category": null, "name": name, "topic": null,
-            "position": position, "private": false, "archived": false, "joined": true,
-            "permissions": "0", "people": [],
-        })
-    }
-
-    pub fn direct(name: &str, people: &[&str]) -> Value {
-        let mut direct = channel(name, "dm", 0);
-        direct["name"] = Value::Null;
-        direct["people"] = json!(people);
-        direct
-    }
-
-    pub fn access(channels: &[Value], more: bool) -> Value {
-        json!({
-            "me": {"user": "mira", "owner": false, "nickname": null, "roles": [],
-                "timeoutUntil": null, "permissions": "0", "sections": []},
-            "channels": channels, "more": more,
-        })
-    }
-
-    pub fn workspace(categories: &[Value], channels: &[Value]) -> Value {
-        json!({
-            "workspace": {"id": "w", "name": "Ridgeline", "description": "", "iconSeed": "s",
-                "logo": null, "owners": [], "inviteOnly": true, "voiceEnabled": true,
-                "videoEnabled": true, "screenShareEnabled": true, "maxCallParticipants": 10,
-                "addons": []},
-            "roles": [], "categories": categories, "access": access(channels, false),
-        })
-    }
-
-    pub fn user(member: bool, directs: &[Value], more: bool) -> Value {
-        json!({"member": member, "directs": directs, "more": more, "preferences": []})
-    }
-
-    pub fn person(user: &str, name: &str, nickname: Option<&str>) -> Value {
-        json!({
-            "user": user, "name": name, "avatar": null,
-            "member": {"user": user, "owner": false, "bot": false, "nickname": nickname,
-                "roles": [], "joinedAt": 0, "timeoutUntil": null},
-            "presence": {"user": user, "status": "online", "text": null, "version": 1},
-        })
-    }
-
-    fn shown(lists: &mut Lists) -> Vec<String> {
-        let rows = lists.rows();
-        rows.iter()
-            .map(|row| {
-                let mark = if row.is_heading { "# " } else { "" };
-                format!("{mark}{}", row.spoken())
-            })
-            .collect()
+    fn shown(lists: &Lists) -> Vec<String> {
+        let mut shown = vec![];
+        for group in lists.groups() {
+            shown.push(format!("# {}", group.title));
+            shown.extend(group.channels.into_iter().map(|entry| {
+                let parts = [entry.title, entry.detail];
+                parts.join(", ").trim_end_matches(", ").to_owned()
+            }));
+        }
+        shown
     }
 
     fn joined() -> Lists {
@@ -526,7 +488,7 @@ pub mod tests {
         );
         assert_eq!(lists.name(), Some("Ridgeline"));
         assert_eq!(
-            shown(&mut lists),
+            shown(&lists),
             [
                 "# Channels",
                 "general",
@@ -546,14 +508,11 @@ pub mod tests {
         let both = [channel("general", "text", 1), channel("secret", "text", 2)];
         lists.snapshot(WORKSPACE, &workspace(&[], &both));
         lists.event("direct", &direct("d1", &["mira", "theo"]));
-        let before = lists.rows();
         lists.event("access", &access(&both[..1], false));
         assert_eq!(
-            shown(&mut lists),
+            shown(&lists),
             ["# Channels", "general", "# Conversations", "…"]
         );
-        // The rows that stay are the same rows.
-        assert_eq!(lists.rows()[1].id, before[1].id);
 
         // Out of the workspace, and nothing is left to read.
         let mut nobody = access(&[], false);
@@ -561,11 +520,11 @@ pub mod tests {
         let needs = lists.event("access", &nobody);
         assert_eq!(needs, [Need::Follow(false), Need::Joining]);
         assert_eq!(lists.standing(), Standing::Outside);
-        assert!(lists.rows().is_empty() && lists.name().is_none());
+        assert!(lists.groups().is_empty() && lists.name().is_none());
         // Back in.
         let again = lists.event("access", &access(&both, false));
         assert_eq!(again, [Need::Follow(true)]);
-        assert_eq!(lists.rows().len(), 3);
+        assert_eq!(shown(&lists), ["# Channels", "general", "secret"]);
     }
 
     #[test]
@@ -578,7 +537,7 @@ pub mod tests {
         };
         assert_eq!(*after, Some(id("a")));
         // Nothing half-read is shown.
-        assert!(lists.rows().is_empty());
+        assert!(lists.groups().is_empty());
         let needs = lists.event("access", &page("b", true));
         let [Need::Channels(second, _)] = &needs[..] else {
             panic!("{needs:?}")
@@ -589,11 +548,11 @@ pub mod tests {
                 .more_channels(*first, answer(page("old", false)))
                 .is_empty()
         );
-        assert!(lists.rows().is_empty());
+        assert!(lists.groups().is_empty());
         let more = lists.more_channels(*second, answer(page("c", true)));
         assert_eq!(more, [Need::Channels(*second, Some(id("c")))]);
         lists.more_channels(*second, answer(page("d", false)));
-        assert_eq!(shown(&mut lists), ["# Channels", "b", "c", "d"]);
+        assert_eq!(shown(&lists), ["# Channels", "b", "c", "d"]);
     }
 
     #[test]
@@ -606,12 +565,12 @@ pub mod tests {
         let needs = lists.snapshot("user:mira", &user(true, &directs, false));
         let wanted = vec![id("theo"), id("ana")];
         assert_eq!(needs, [Need::Follow(true), Need::Names(wanted.clone())]);
-        assert_eq!(shown(&mut lists)[1..], ["…, …", "Just you"]);
+        assert_eq!(shown(&lists)[1..], ["…, …", "Just you"]);
         let theo = read(&person("theo", "Theo Park", Some("Theo"))).unwrap();
         lists.found(&wanted, vec![theo]);
-        assert_eq!(shown(&mut lists)[1], "Theo, Former member");
+        assert_eq!(shown(&lists)[1], "Theo, Former member");
         lists.event("profile", &person("ana", "Ana", None));
-        assert_eq!(shown(&mut lists)[1], "Theo, Ana");
+        assert_eq!(shown(&lists)[1], "Theo, Ana");
         // Someone who isn't on this screen isn't remembered.
         lists.event("profile", &person("sam", "Sam", None));
         assert!(!lists.names.contains_key(&id("sam")));
@@ -619,10 +578,10 @@ pub mod tests {
         // A pinned one goes first, and a hidden one last.
         let preference = |channel: &str, pinned: Option<i64>, hidden: bool| json!({"channel": channel, "pinnedAt": pinned, "hidden": hidden});
         lists.event("preference", &preference("d2", Some(5), false));
-        assert_eq!(shown(&mut lists)[1..], ["Just you", "Theo, Ana"]);
+        assert_eq!(shown(&lists)[1..], ["Just you", "Theo, Ana"]);
         lists.event("preference", &preference("d2", None, true));
         assert_eq!(
-            shown(&mut lists)[1..],
+            shown(&lists)[1..],
             ["Theo, Ana", "# Hidden and archived", "Just you"]
         );
     }

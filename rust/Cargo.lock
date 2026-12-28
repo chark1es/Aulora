@@ -550,6 +550,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-account"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-storage",
+ "futures-util",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "aulora-api"
 version = "0.1.0"
 dependencies = [
@@ -697,21 +713,18 @@ dependencies = [
 name = "aulora-mobile-android"
 version = "0.1.0"
 dependencies = [
+ "aulora-account",
  "aulora-api",
  "aulora-api-client",
  "aulora-bridge-generator",
  "aulora-chat",
  "aulora-tokens",
  "aulora-ui-android",
- "futures-util",
  "getrandom 0.3.4",
  "jni",
- "reqwest",
  "rustls",
- "serde",
  "serde_json",
  "tokio",
- "tokio-tungstenite",
 ]
 
 [[package]]

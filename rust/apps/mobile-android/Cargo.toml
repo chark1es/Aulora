@@ -14,25 +14,25 @@ path = "device/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+aulora-account = { path = "../../crates/account" }
 aulora-api = { path = "../../crates/api" }
 aulora-api-client = { path = "../../crates/api-client" }
 aulora-chat = { path = "../../crates/chat" }
 aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-android = { path = "../../crates/ui-android" }
-futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 getrandom = "0.3"
 jni = "=0.22.5"
-# Neither of these brings certificates of its own. Android decides whom to trust.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
+# It brings no certificates of its own. Android decides whom to trust.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { workspace = true }
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["__rustls-tls", "connect", "handshake"] }
 
 [features]
 # Lets the device tests fill a conversation. build.sh sets it for them, and only then.
 archive = []
+
+[dev-dependencies]
+aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 
 [build-dependencies]
 aulora-bridge-generator = { path = "../../crates/bridge-generator" }
