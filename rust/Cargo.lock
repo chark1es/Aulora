@@ -815,6 +815,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-from-1x-phone"
+version = "0.1.0"
+dependencies = [
+ "md-5 0.10.6",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-google-drive"
 version = "0.1.0"
 dependencies = [
