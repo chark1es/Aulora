@@ -120,11 +120,12 @@ answers_with() {
   die "$address answered $status and not $expected"
 }
 
-# A rehearsal can't send its test mail, so the installer ends with 3 and the server runs.
+# A rehearsal sends no test mail. The installer ends with 3 for that, although the
+# server runs. With 0 it would call that finished, which is right as well.
 start_next() {
   local code=0
   ctl install --yes --local-images "$NEXT_VERSION" || code=$?
-  [ "$code" = 3 ] || die "auloractl ended with $code, and a rehearsal ends with 3"
+  [ "$code" = 0 ] || [ "$code" = 3 ] || die "auloractl ended with $code, so the server does not run"
   answers_with 200 http://localhost:38080/health/ready
 }
 

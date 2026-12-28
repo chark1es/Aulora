@@ -127,7 +127,7 @@ test("each way in which an import can lose something is a problem", () => {
 
 test("the description has every table with rows, and every reason", () => {
   const text = described(report());
-  expect(text).toContain("messages (chat): 3, 2, 1, 0");
+  expect(text).toContain("messages (chat): 3, 2, 0, 1, 0");
   expect(text).not.toContain("noteTags");
   expect(text).toContain("typing: 4 rows, it lasts for seconds");
   expect(text).toContain("newTable: empty, and unknown to 2.0");

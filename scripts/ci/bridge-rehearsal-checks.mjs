@@ -131,10 +131,11 @@ const KINDS = new Map([
 
 /** What came along, and everything that stayed behind with the reason. */
 export function described(report) {
-  const lines = ["Table: rows in 1.x, stored, left, rejected"];
+  const lines = ["Table: rows in 1.x, stored, not for this part, left, rejected"];
   for (const table of report.tables.filter(({ rows }) => rows > 0)) {
-    const { rows, stored, left, rejected } = table;
-    lines.push(`  ${table.table} (${table.feature}): ${rows}, ${stored}, ${left}, ${rejected}`);
+    const { rows, stored, passed, left, rejected } = table;
+    const counts = [rows, stored, passed, left, rejected].join(", ");
+    lines.push(`  ${table.table} (${table.feature}): ${counts}`);
   }
   lines.push("Left behind on purpose");
   for (const { table, rows, why } of report.behind) lines.push(`  ${table}: ${rows} rows, ${why}`);

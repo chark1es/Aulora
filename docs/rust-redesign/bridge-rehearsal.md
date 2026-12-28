@@ -5,18 +5,22 @@ freeze, export, import into 2.0, restore and rollback. It covers most of what th
 because they use a stand-in for the engine. The [final export guide](bridge-export.md) explains
 what each command does.
 
-| Date | Commit | Result |
-| --- | --- | --- |
-| 28 December 2026 | `10b5794e` | **Passed**, without the steps into 2.0, which didn't exist yet: [run 52233304937][run] |
+| Date | Bridge | 2.0 | Result |
+| --- | --- | --- | --- |
+| 28 December 2026 | `10b5794e` | not yet a part of it | **Passed:** [run 52233304937][first] |
+| 28 December 2026 | `38dc3859` | `1b04b540` | **Every step passed but 12,** which stopped halfway because of a mistake in the rehearsal itself: [run 52246742236][second] |
 
-That run moved 40 people, 608 messages and 3 files. Around the freeze it made 185 requests: 86 were
-refused, 2 crossed the freeze, and none was lost or cut short. All 85 tables were identical after the
-restore, and the scheduled call had its job again after the rollback.
+**In the second run** the import was verified: no row was rejected, nothing differed, and nobody's access
+or sign-in changed. It moved 116 accounts, 630 messages and 6 stored files. Around the freeze there were
+178 requests: 85 were refused, 1 crossed the freeze, and none was lost or cut short. After the restore all
+85 tables were identical, and after the rollback the scheduled call had its job again.
 
-**Steps 10 to 12, into 2.0, never ran.** They come from reading the code, and so does what step 2
-now adds to people and messages. Expect the first run to correct some of it.
+In step 12, people found everything of theirs up to and including the bot. The webhook then accepted its
+message, and the script failed while it read the answer a second time. **What comes after that has never
+run:** a message written on the new server, what 1.x apps are told, and the old addresses.
 
-[run]: https://github.com/chark1es/Aulora/actions/runs/52233304937
+[first]: https://github.com/chark1es/Aulora/actions/runs/52233304937
+[second]: https://github.com/chark1es/Aulora/actions/runs/52246742236
 
 ## Run it
 
@@ -252,6 +256,17 @@ notifications came along. The import is verified: no row was rejected, nothing d
 access or sign-in changed. The report names the bot and both SVG pictures.
 
 The log lists each table with what was stored, and everything that stayed behind with the reason.
+What to know when you read it:
+
+- **A small number under "stored" is no loss by itself.** Several parts can read one table, and each counts
+  all of its rows. Of 115 members, the part for profiles stored the one with a text about themselves. Our log
+  has a column for the rest, "not for this part". The report that `auloractl` prints leaves it out.
+- **After the first command it says "Imported, but not verified".** That is as it should be. Run the second.
+- **An SVG logo with words in it** is drawn with another font. Compare it with the old one.
+- **A bot that the old server ran stands still,** also if it was switched on.
+- **The audit log is kept for good** until an owner chooses a time. 1.x deleted entries after 180 days.
+- **`--old-env` doesn't compare `SEND_RATE_LIMIT` and `SEND_RATE_WINDOW_MS`.** If you had raised them, set
+  them again.
 
 | If not | Do this |
 | --- | --- |
@@ -264,8 +279,11 @@ The log lists each table with what was stored, and everything that stayed behind
 
 ```sh
 echo AULORA_OPEN_REHEARSAL=1 >> .env
-auloractl install --yes --local-images 2.0.0-rehearsal.1   # ends with 3: a rehearsal sends no mail
+auloractl install --yes --local-images 2.0.0-rehearsal.1
 ```
+
+It ends with exit code 3 and "Correct the mail settings". **In a rehearsal that is no fault:** the server
+runs, and sends no mail on purpose.
 
 People look for what they had, each through their own account.
 
@@ -284,7 +302,7 @@ People look for what they had, each through their own account.
 - The code of the released app says "waiting" for the old server and "ready" for the new one.
 
 Then the old server stops, and the ports of its site and its API lead to the new proxy, as on the
-evening of a move. A 1.x app now hears "ready" at both, and the webhook works at its old address.
+evening of a move. A 1.x app now hears "ready" at both, and the webhook and the guest link work at their old address.
 Afterwards the old server gets its ports back.
 
 | If not | Do this |

@@ -24,8 +24,8 @@ const LAST_APP = "1.9.2";
 /** A server never says whether something is hidden or missing. */
 const HIDDEN = ["not_found", "denied"];
 
-async function post(path, body, token) {
-  const response = await fetch(`${NEXT}${path}`, {
+async function post(path, body, token, server = NEXT) {
+  const response = await fetch(`${server}${path}`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -266,8 +266,9 @@ async function checkWebhook(state, { owner }, server) {
     });
   const content = `Sent to ${server}`;
   const response = await send(state.webhook, content);
-  must(response.ok, `the webhook answered ${response.status}: ${await response.text()}`);
-  const { id } = await response.json();
+  const answer = await response.text();
+  must(response.ok, `the webhook answered ${response.status}: ${answer}`);
+  const { id } = JSON.parse(answer);
   const [message] = await owner.query("chat.messages", { messages: [id] });
   const [hook] = await owner.query("webhooks.list");
   must(message?.body === content && message.channel === state.general, "its message is wrong");
@@ -440,6 +441,11 @@ export async function switched() {
   }
   const page = await fetch(`${WEB}/call/guest`);
   must(page.ok, `the page for guests answered ${page.status}`);
+  // The page asks this with the code that stands behind the `#` of an old link.
+  const link = { code: state.guests.open.code };
+  const { title } = await post("/v2/guest/preview", link, undefined, WEB);
+  must(title === state.call.title, "an old guest link leads elsewhere");
+  console.log("an old guest link leads to its call");
   await checkWebhook(state, { owner: await enter(state.owner) }, WEB);
   await checkOldApps([
     [WEB, "ready"],
