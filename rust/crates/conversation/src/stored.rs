@@ -249,7 +249,7 @@ fn lost_access_leaves_nothing_on_the_device() {
 #[test]
 fn whatever_someone_has_written_and_not_sent_is_found() {
     let has = |device: &Device, channel: &str| {
-        has_unsent_words(&device.store, "user:mira", &[id("other"), id(channel)])
+        has_unsent_words(&device.store, "user:mira", &[id("other"), id(channel)]).unwrap()
     };
     let reply = Slot::Thread(id("m1"));
     let edits = vec![(id("m2"), "Another text".to_owned())];
@@ -292,6 +292,9 @@ fn whatever_someone_has_written_and_not_sent_is_found() {
     device.write("Half a thought");
     device.write("");
     assert!(!has(&device, "c"), "it was sent or taken away");
+    // After a long time offline nothing can be read, and that isn't the same.
+    device.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    assert!(has_unsent_words(&device.store, "user:mira", &[id("c")]).is_err());
 }
 
 #[test]

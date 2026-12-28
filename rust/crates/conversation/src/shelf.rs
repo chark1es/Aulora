@@ -145,19 +145,28 @@ impl Slot {
 /// Whether someone has written something here and not sent it: a message, a reply, another text
 /// for a message, or files. `own` is the person's own stream. Ask before all of it is deleted.
 /// Can wait for the disk.
-pub fn has_unsent_words(store: &Store, own: &str, channels: &[Id]) -> bool {
-    let files = store.draft(own, FILES).unwrap_or_default();
+///
+/// # Errors
+///
+/// The store can't be read, such as after a long time offline. Then there can be something.
+pub fn has_unsent_words(store: &Store, own: &str, channels: &[Id]) -> Result<bool> {
+    let files = readable(store.draft(own, FILES))?;
     let files: Waiting = serde_json::from_str(&files.text).unwrap_or_default();
-    let written = |channel: &Id| {
+    if !files.is_empty() {
+        return Ok(true);
+    }
+    for channel in channels {
         let stream = stream(channel);
-        let mut texts = store.drafts(&stream).unwrap_or_default();
+        let mut texts = store.drafts(&stream)?;
         // This one names what is quoted, too, which nobody has written.
-        let unfinished = store.draft(&stream, UNFINISHED).unwrap_or_default().text;
+        let unfinished = readable(store.draft(&stream, UNFINISHED))?.text;
         texts.retain(|text| *text != unfinished);
         let unfinished: Unfinished = serde_json::from_str(&unfinished).unwrap_or_default();
-        !unfinished.edits.is_empty() || texts.iter().any(|text| !text.trim().is_empty())
-    };
-    !files.is_empty() || channels.iter().any(written)
+        if !unfinished.edits.is_empty() || texts.iter().any(|text| !text.trim().is_empty()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Shelf {
