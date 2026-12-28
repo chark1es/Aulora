@@ -623,13 +623,11 @@ const scenarios = {
       return shaped === wanted || `shaped: ${shaped}`;
     };
     const notes = [];
-    // The network knows only 48,000 samples a second, and Firefox takes a microphone only at
-    // its own rate.
-    const { agent, rate } = tab.about;
-    const fits = rate === 48_000 || !agent.includes("Firefox/");
-    if (!fits) notes.push(`without the network at ${rate}`);
+    // The network knows only 48,000 samples a second. A browser whose sound has another rate
+    // changes it on the way, Firefox too.
+    if (tab.about.rate !== 48_000) notes.push(`the browser's own rate is ${tab.about.rate}`);
     for (const [file, wanted] of [
-      ["/engine/quiet.wasm", fits],
+      ["/engine/quiet.wasm", true],
       ["/engine/missing.wasm", false],
       // Something that isn't a program, as after a broken download.
       ["/voice.js", false],
