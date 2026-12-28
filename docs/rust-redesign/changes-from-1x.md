@@ -114,3 +114,40 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 - An edit notifies nobody. A moderator's edit or deletion of someone else's message is logged.
 - Threads are one level deep. `@everyone` doesn't work in threads and conversations.
 - An account that is deleted takes its reactions and marks with it. What it wrote stays.
+
+## Bots and webhooks
+
+### Can break something that works today
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| `bot.call` in the SDKs reached every Convex function. | The bridge for 1.x has the eight functions behind the SDKs' own methods. Everything else is refused by name. | Bots that use `bot.call`, or speak to Convex without an SDK. | Search the bots' code for `call(` before the move. [The bots guide](../../rust/backend/src/bots/README.md#programs-written-for-1x) says what replaces it. |
+| Bots called the address of Convex. | They call `/bots/v1` at the workspace's address. | Everyone who runs a bot elsewhere. | Set `AULORA_CONVEX_URL` and `AULORA_SITE_URL`. The token stays the same. |
+| The server ran every bot that was switched on. | It runs none until the operator sets `AULORA_HOSTED_BOTS` and a person deploys a revision. | Everyone with a hosted bot. It stands still after the move. | Decide whether this server runs bots, then deploy each of them once. |
+| A saved file ran within seconds. | Saving makes a revision. It runs after someone deploys it. | People who edit bots. | Nothing. |
+| An AI client could switch bots on and restart them, so what it wrote ran at once. | It writes drafts, and a person deploys them. It can still switch a bot off. | People who work on bots through MCP. | Deploy the revision that the client names. |
+
+### Stricter
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| After a token was changed or revoked, the bot could go on for up to an hour. | Its sessions end at once. | Nobody with a working program. The SDKs get a new session by themselves. | Nothing. |
+| Any channel ID could be put into a bot's list. | Only channels that one sees. Those already in the list can stay. | Managers of bots outside a private channel. | Someone in the channel adds it. |
+| A bot's list of channels had their overrides and people. | It hasn't. | Bots that read them. | Nothing. |
+| Logs showed what a program printed. | Values of its variables and Aulora's tokens are blacked out. | People who print secrets to look at them. | Nothing. |
+
+### More forgiving
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Messages of a deleted bot lost its name. | They keep it. | Everyone. | Nothing. |
+| A bot that was away for more than an hour didn't learn that it had missed events. | The new address says so. The bridge can't. | New programs. | Nothing. |
+| The list of webhooks needed `ManageWebhooks` in the workspace. | It shows those of every channel where one holds the right. | Managers of single channels. | Nothing. |
+
+### The same as 1.x
+
+- API tokens, MCP tokens and webhook addresses go on working after the import.
+- A bot starts switched off and without any right. It can't start a conversation.
+- The payloads, limits and answers of webhooks, and that they name nobody.
+- The limits of files, variables and logs, and the runner's protocol.
+- Someone who manages bots can switch on, restart or delete one that holds more than they do.
