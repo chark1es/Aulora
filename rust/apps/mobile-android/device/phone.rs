@@ -693,9 +693,17 @@ impl Phone {
         Ok(())
     }
 
+    /// Ends the app, and takes away all that it has. Android ends it once more a moment later, up to
+    /// a quarter of a second in our logs, and with it whatever was started meanwhile.
+    pub fn clear(&self) -> Outcome {
+        self.shell(&format!("pm clear {APP}"))?;
+        sleep(Duration::from_secs(1));
+        Ok(())
+    }
+
     /// Starts with no saved state and no permissions decided.
     pub fn fresh(&self, extras: &str) -> Outcome {
-        self.shell(&format!("pm clear {APP}"))?;
+        self.clear()?;
         self.reopen(extras)
     }
 

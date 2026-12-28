@@ -59,7 +59,7 @@ pub(super) fn field(phone: &Phone, hint: &str) -> Outcome<String> {
 /// As after a new install.
 pub(super) fn begin(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
-    phone.shell(&format!("pm clear {APP}"))?;
+    phone.clear()?;
     open(phone)?;
     field(phone, ADDRESS).map(drop)
 }
