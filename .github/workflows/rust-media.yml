@@ -124,12 +124,17 @@ jobs:
       - name: Capture a real X11 screen and window
         if: runner.os == 'Linux'
         run: |
-          # libwebrtc lists windows by what a window manager writes on them, and
-          # without one it ends the process with an X error.
+          # libwebrtc lists windows by what a window manager writes on them.
           xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
             openbox & sleep 1
             xclock -geometry 400x300 & sleep 2
-            cargo test --locked --no-fail-fast -p aulora-media x11_ -- --ignored'
+            cargo test --locked --no-fail-fast -p aulora-media x11_ -- --ignored --test-threads=1'
+      - name: Open the picker without a window manager
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
+            xclock -geometry 400x300 & sleep 2
+            cargo test --locked --no-fail-fast -p aulora-media bare_server -- --ignored'
 
   phones:
     # Compiles the foreground sound of the phones. Nothing runs here.

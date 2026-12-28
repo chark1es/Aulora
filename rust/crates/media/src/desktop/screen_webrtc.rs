@@ -62,6 +62,8 @@ pub(super) fn sources() -> Result<Vec<ShareSource>, ShareError> {
             preview: None,
         }]);
     }
+    #[cfg(target_os = "linux")]
+    super::super::x11::require_window_manager()?;
     let deadline = Instant::now() + PREVIEWS_WAIT;
     let mut found = vec![];
     let screens = capturer(DesktopCaptureSourceType::Screen, false)?;
@@ -197,6 +199,10 @@ fn begin(source: SourceId, sink: ShareSink) -> Result<Run, ShareError> {
         #[cfg(not(target_os = "linux"))]
         SourceId::SystemPicker => return Err(ShareError::Gone),
     };
+    #[cfg(target_os = "linux")]
+    if id.is_some() {
+        super::super::x11::survive_errors()?;
+    }
     let mut capturer = capturer(kind, true)?;
     let chosen = match id {
         None => None,
@@ -284,5 +290,93 @@ mod tests {
             }
             drop(capture);
         }
+    }
+
+    /// CI runs this under Xvfb with a window but without a window manager.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs an X server without a window manager"]
+    fn bare_server_is_an_error_not_a_crash() {
+        match sources() {
+            Err(ShareError::Failed(reason)) => assert!(reason.contains("window manager")),
+            other => panic!("{other:?}"),
+        }
+        // Past that check it still must not end the process.
+        let windows = capturer(DesktopCaptureSourceType::Window, false).unwrap();
+        assert!(windows.get_source_list().is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs an X server with a window manager"]
+    fn x11_windows_may_close_while_they_are_listed_or_shared() {
+        use std::process::{Child, Command};
+
+        let open = || -> Child {
+            Command::new("xclock")
+                .args(["-title", "Closing"])
+                .spawn()
+                .unwrap()
+        };
+        let close = |mut clock: Child| {
+            clock.kill().unwrap();
+            clock.wait().unwrap();
+        };
+        super::super::super::x11::survive_errors().unwrap();
+        let list = || {
+            capturer(DesktopCaptureSourceType::Window, false)
+                .unwrap()
+                .get_source_list()
+        };
+        let churn = thread::spawn(move || {
+            for index in 0..60 {
+                let clock = open();
+                thread::sleep(Duration::from_millis(40 + index % 7 * 15));
+                close(clock);
+            }
+        });
+        let mut seen = 0;
+        while !churn.is_finished() {
+            for window in list() {
+                seen += usize::from(window.title() == "Closing");
+                let soon = Instant::now() + Duration::from_millis(30);
+                look(DesktopCaptureSourceType::Window, window.id(), soon);
+            }
+        }
+        churn.join().unwrap();
+        assert!(seen > 0, "no window was open while listing");
+
+        let clock = open();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let id = loop {
+            let found = list()
+                .into_iter()
+                .find(|window| window.title() == "Closing");
+            if let Some(window) = found {
+                break window.id();
+            }
+            assert!(Instant::now() < deadline, "the window never came");
+            thread::sleep(Duration::from_millis(50));
+        };
+        let (tell, told) = mpsc::channel();
+        let profile = crate::video::share_profile(
+            crate::settings::ShareResolution::P720,
+            30,
+            crate::settings::ShareCodec::Auto,
+        );
+        let sink: ShareSink = Box::new(move |event| {
+            let _ = tell.send(match event {
+                ShareEvent::Picture(_) => None,
+                ShareEvent::Ended(error) => Some(error),
+            });
+        });
+        let _capture = start(SourceId::Window(id), profile, sink).unwrap();
+        let wait = Duration::from_secs(5);
+        assert_eq!(told.recv_timeout(wait), Ok(None), "a picture first");
+        close(clock);
+        let ended = std::iter::from_fn(|| told.recv_timeout(wait).ok())
+            .flatten()
+            .next();
+        assert_eq!(ended, Some(ShareError::Gone));
     }
 }

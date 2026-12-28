@@ -110,7 +110,7 @@ library's own reference recording, and from the WebAssembly module that 1.x ship
 Both got the same samples. CI tests the *hiss* rows for the pauses in the crate
 itself. *Flat* noise reaches 24 kHz. *Hiss* falls off from about 5 kHz.
 
-| Noise | Level | In the pauses of a voice, 2.0 and 1.x | Seconds to lose 20 dB if nobody speaks, 2.0 and 1.x |
+| Noise | Level | In the pauses of a voice, 2.0 and 1.x | Seconds to lose 20 dB if nobody speaks, 2.0 without its warm-up and 1.x |
 | --- | --- | --- | --- |
 | Flat | -60 dBFS | -40 and -38 dB | 3 and 2 |
 | Flat | -50 dBFS | -34 and -34 dB | over 15 and 6 |
@@ -123,7 +123,12 @@ itself. *Flat* noise reaches 24 kHz. *Hiss* falls off from about 5 kHz.
 - The network needs a voice, or some seconds, to tell steady hiss from sound that
   matters. Until then it removes only a few dB. Once someone has spoken, hiss stays
   about 40 dB down, and the noise gate then closes on it.
-- Both versions start slowly. Which one is faster differs from noise to noise.
+- Without help both versions start slowly. Which one is faster differs from noise to
+  noise.
+- 2.0 therefore warms the network up once, with half a second of overtones made in
+  code, and every new suppressor starts from a copy. Nothing of it is heard. CI
+  checks that hiss is down 20 dB by the second second when nobody speaks, and that a
+  voice comes through from its first frame.
 
 ## Logs
 
@@ -133,6 +138,10 @@ so the engine can't do this alone.
 
 ## Behavior worth knowing
 
+- On X11 the engine replaces Xlib's error handler, which ends the process, unless
+  the app has set one. libwebrtc lets errors reach it, for example when a window
+  closes while the picker lists windows. Without a window manager the picker returns
+  an error with a reason.
 - After a lost connection the SDK repairs what it can. When it gives up, the
   engine asks the server for a new grant, at once and then after 1, 2, 4 and 8
   seconds, for a minute. It never goes back in with a token it already had.
