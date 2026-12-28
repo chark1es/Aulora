@@ -292,7 +292,7 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
     }
     // LiveKit's SDK finds no certificate authorities on Android.
     let provider = rustls::crypto::ring::default_provider();
-    if !trust(Arc::new(net::AndroidTrust::new(&provider))) {
+    if !trust(Arc::new(net::AndroidTrust::for_calls(&provider))) {
         return None;
     }
     let hosts: MakeHosts = Box::new(aulora_media::phone::hosts);
