@@ -495,6 +495,9 @@ mod tests {
                 let focus = tree["gpui_focus"].as_str().unwrap_or_default();
                 if tree["nodes"][focus]["aria"]["label"] == name {
                     view.simulate_keystrokes("enter");
+                    // A button answers when the key comes up again.
+                    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                    view.simulate_event(gpui::KeyUpEvent { keystroke });
                     return;
                 }
                 view.simulate_keystrokes("tab");
