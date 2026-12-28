@@ -306,6 +306,19 @@ The words, who may do what, and the checks before a request are in
 says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
 else changes the same text meanwhile, both stand there, and the person chooses.
 
+## Pictures of people
+
+[`face` and `emblem`](features/workspace/src/face.rs) draw somebody's picture and the logo of the workspace, wherever a
+name stands. Without an uploaded one there is the picture that belongs to the account, drawn by
+[`aulora-client-avatars`](../crates/client-avatars/README.md) as in 1.x. The first screen has only the
+[place for it](crates/ui/src/avatar.rs), in its size from the first moment. What stands in it is
+[drawn by a part](features/workspace/src/paint.rs) that is the first to load. An uploaded picture is loaded once it is
+nearly on screen, and stays with the page: an address of the server ends after five minutes. If it can't be loaded,
+the generated one stands there.
+
+[`portrait.rs`](features/workspace/src/portrait.rs) chooses one's own picture and the logo. Nothing goes up that says
+where it was taken.
+
 ## Notices
 
 [`aulora-client-notices`](../crates/notices/README.md) decides for every client what is announced.
@@ -348,6 +361,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | When chosen: what covers a room | 7 kB (now 6 kB) |
 | Later: signing in | 32.5 kB (now 31.4 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
+| Later: pictures of people and the logo | 30 kB (not measured yet) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: going somewhere by name | 18 kB (now 14 kB) |
 | Later: who is here | 32 kB (now 28 kB) |

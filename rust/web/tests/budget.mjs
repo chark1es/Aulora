@@ -40,6 +40,9 @@ const limits = [
   // A person's page also says why they have each right, bans for a chosen time with a
   // reason, and removes a lost second factor.
   ["Later: people and invites", /^part-people\./, 37_000],
+  // Finding the uploaded pictures of people and the logo, and drawing one for whoever has
+  // none. It loads first, and no page waits for it. Not measured yet.
+  ["Later: pictures of people", /^part-faces\./, 30_000],
   // With their groups and the list of other servers, which took 8 kB.
   ["Later: settings", /^part-settings\./, 48_000],
   ["Later: going somewhere by name", /^part-jump\./, 18_000],

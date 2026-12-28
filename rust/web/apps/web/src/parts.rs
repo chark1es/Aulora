@@ -3,6 +3,7 @@
 //! name of the attribute. Reach it from anywhere else, and it moves back.
 use aulora_web_calls::{Covers, Engine, Kit, MakeCover, MakeWriter, Voices};
 use aulora_web_shell::{Draw, Loading, Part, View};
+use aulora_web_ui::{Paint, Painter};
 use leptos::{
     prelude::*,
     task::spawn_local,
@@ -151,7 +152,11 @@ pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Pref
             part: DEVICES,
         },
     ],
+    picture: PORTRAIT,
 };
+part!(settings, draw_portrait, PORTRAIT, |shell, _| {
+    aulora_web_workspace::portrait(shell)
+});
 part!(dialogs, draw_dialog, DIALOGS, |_, _| {
     aulora_web_workspace::dialog()
 });
@@ -203,6 +208,21 @@ pub const CALL_ENGINE: Engine = || {
             let _ = STAGE().await;
         });
         open
+    })
+};
+/// The pictures of people and of the workspace. All that they take is here: finding
+/// the uploaded ones, and drawing one for whoever has none.
+#[wasm_split(faces, wasm_split_path = leptos::wasm_split, fallible)]
+fn paint_faces() -> Result<Paint, SplitLoaderError> {
+    let paint: Paint = aulora_web_workspace::paint;
+    Ok(paint)
+}
+pub const PAINTER: Painter = || Box::pin(async { paint_faces().await.ok() });
+/// The same, to load it before anybody needs it.
+pub const FACES: Part = || {
+    Box::pin(async {
+        let nothing: Draw = |_, _| ().into_any();
+        paint_faces().await.ok().map(|_| nothing)
     })
 };
 pub const ADMINISTRATION: aulora_web_workspace::Admin = aulora_web_workspace::Admin {
