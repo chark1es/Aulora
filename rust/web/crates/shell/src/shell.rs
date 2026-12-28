@@ -70,6 +70,8 @@ pub struct Shell {
     config: Shared<Option<Config>>,
     link: Shared<Link>,
     user: Shared<Option<Id>>,
+    /// Whose place the address is, after their session has ended.
+    last: StoredValue<Option<Id>>,
     storage: Shared<Storage>,
     /// `None` when the address means nothing here.
     route: Shared<Option<Route>>,
@@ -110,6 +112,7 @@ impl Shell {
             config: Shared::new(None),
             link: Shared::new(Link::Offline),
             user,
+            last: StoredValue::new(None),
             storage,
             route: Shared::new(None),
             kept: Shared::new(Kept::default()),
@@ -390,12 +393,18 @@ impl Shell {
     }
 
     pub(crate) fn go_home(&self) {
+        self.last.set_value(None);
         self.replace(&Route::Home);
     }
 
     /// Drops every view and all that they held in memory.
     pub(crate) fn close(&self) {
         self.kept.update(Kept::clear);
+        // No view does this any more, and it can be the name of a channel.
+        document().set_title("Aulora");
+        if let Some(user) = self.user.get_untracked() {
+            self.last.set_value(Some(user));
+        }
         self.user.set(None);
         self.local.set_value(None);
         self.storage.set(Storage::Opening);
@@ -413,6 +422,13 @@ impl Shell {
             // Someone else, through another tab. Nothing of the last one may
             // be shown or sent now, least of all from their outbox.
             self.close();
+        }
+        // Whoever signs in again goes on where they were. For anybody else that is no place
+        // to begin.
+        let last = self.last.get_value();
+        self.last.set_value(None);
+        if last.is_some_and(|last| last != user) {
+            self.go_home();
         }
         self.user.set(Some(user.clone()));
         self.show(self.route.get_untracked());
