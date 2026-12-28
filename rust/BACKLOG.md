@@ -37,6 +37,12 @@ whether the frame marker reaches the Xvfb root window and whether the
 [frame sampler](crates/ui-gpui/src/chat/live.rs) samples it at the expected
 coordinates. Preserve the registered trial limits and report missing samples.
 
+On 28 December nine `benchmark` captures on Ubuntu 24.04 sampled every message in
+both clients, with the same sampler. The registered series also gives each Xvfb a
+mount namespace of its own, which has not run on that image yet. A rehearsal of
+[the recording workflow](../.github/workflows/rust-recordings.yml) on an earlier commit
+shows whether the samples were lost to the old image or to that isolation.
+
 ## Sync journal lock can outlive its owner (M0b)
 
 [The M0b journal](crates/sync/src/journal.rs) releases its lock only by closing

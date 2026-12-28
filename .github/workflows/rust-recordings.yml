@@ -1,0 +1,173 @@
+name: Rust recordings
+
+# Makes the three recordings that `benchmark` and `identity-archive` compare with
+# the current code. Start it by hand on the commit that ends a milestone and
+# commit what it uploads. rust/m0b/README.md has the steps and the reasons.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: rust-recordings-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: rust
+
+jobs:
+  licences:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Record what the licence checks print
+        shell: bash
+        run: |
+          # Downloads and compiler output aren't part of the result.
+          cargo fetch --locked
+          cargo build --locked -p aulora-inventory
+          out="$RUNNER_TEMP/licenses.txt"
+          {
+            cargo deny --version
+            echo "cargo deny check licenses"
+            cargo deny --color never check licenses 2>&1 | sed "s#$PWD/##"
+            echo
+            echo "cargo xtask license-drift"
+            cargo --quiet xtask license-drift
+            sha256sum Cargo.lock deny.toml licenses/inventory.toml
+          } | tee "$out"
+          grep -qx 'licenses ok' "$out"
+          grep -q 'No drift\.$' "$out"
+          cp "$out" evidence/m0a/licenses.txt
+          git diff --binary -- evidence > "$RUNNER_TEMP/licences.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recording-licences
+          path: ${{ runner.temp }}/licences.patch
+          if-no-files-found: error
+
+  identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.4
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libfaketime=0.9.10-2.1
+          rustup toolchain install 1.100.0 --profile minimal
+      # The same comparison as `identity` in rust-shell.yml.
+      - name: Compare Identity-100 and record the run
+        run: |
+          python3 -B -m unittest discover -s m0c
+          python3 -B m0c/run.py
+          cp target/m0c/diagnostic/runs.json target/m0c/diagnostic/runs.sha256 evidence/m0c/diagnostic/
+          python3 -B m0c/run.py --verify
+          git diff --binary -- evidence > "$RUNNER_TEMP/identity.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recording-identity
+          path: ${{ runner.temp }}/identity.patch
+          if-no-files-found: error
+
+  m0b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Every attempt on a build counts, so nobody may run a second series and
+      # keep the better one. A run that ended before its first attempt left no
+      # series behind and doesn't count.
+      - name: Refuse a second series on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/rust-recordings.yml/runs?head_sha=$GITHUB_SHA&per_page=100" --jq '.workflow_runs[].id')
+          for run in $runs; do
+            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '[.artifacts[] | select(.name | startswith("m0b-series"))] | length')
+            if (( found > 0 )); then
+              echo "::error::Run $run already recorded a series on $GITHUB_SHA. Register that one."
+              exit 1
+            fi
+          done
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Prepare the runner
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev xvfb xauth mesa-vulkan-drivers dbus-daemon postgresql-client x11-utils
+          rustup toolchain install 1.100.0 --profile minimal
+          python -m pip install -r m0b/requirements.txt
+          # Docker Hub answers with an error now and then.
+          for wait in 5 20 60 0; do docker pull -q postgres:17.11 && break; sleep "$wait"; done
+          docker image inspect postgres:17.11 > /dev/null
+          # Each registered display has a private mount namespace. Ubuntu 24.04
+          # keeps those from ordinary users unless this is off.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [[ ! -d /tmp/.X11-unix ]]; then sudo install -d -m 1777 /tmp/.X11-unix; fi
+          unshare -Urm true
+          python -B -m unittest discover -s m0b
+      - name: Build what the series measures
+        run: python -B -c 'import sys; sys.path.insert(0, "m0b"); import provenance; provenance.build_executables()' > /dev/null
+      - name: Run the registered series
+        run: M0B_PYTHON=python bash m0b/series.sh
+      # First of all, whatever happens next: these are the attempts themselves.
+      - name: Keep every attempt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m0b-series-${{ github.run_attempt }}
+          path: |
+            rust/target/m0b/*/operator.log
+            rust/target/m0b/*/*/*/*.csv
+            rust/target/m0b/*/*/*/failure.txt
+            rust/target/m0b/*/*/*/gate.json
+            rust/target/m0b/*/*/*/window.json
+            rust/target/m0b/*/*/*/build.json
+            rust/target/m0b/*/*/*/cargo.json
+            rust/target/m0b/*/*/*/report.json
+          retention-days: 90
+          if-no-files-found: ignore
+      # Strict verification reads the evidence from a commit. This one stays
+      # here. The patch is what gets committed.
+      - name: Archive the series and verify it as evidence
+        shell: bash
+        run: |
+          python -B m0b/archive.py | tee "$RUNNER_TEMP/series.md" "$GITHUB_STEP_SUMMARY"
+          git -c user.name=recording -c user.email=recording@example.test commit -qm "recording"
+          python -B m0b/provenance.py --verify --strict
+          git diff --binary HEAD~1 HEAD > "$RUNNER_TEMP/m0b.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recording-m0b
+          path: |
+            ${{ runner.temp }}/m0b.patch
+            ${{ runner.temp }}/series.md
+          if-no-files-found: error

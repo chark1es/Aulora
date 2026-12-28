@@ -85,6 +85,8 @@ Each feature owns `rust/backend/src/<feature>/`, `rust/backend/tests/<feature>*.
   They go stale with any app, crate, server or lockfile change and are recorded once per
   milestone, after that milestone's changes have merged. Every other Rust check must pass
   before a merge, including `identity`, which runs the real import comparison each time.
+  [The M0b README](../../rust/m0b/README.md#recording-at-the-end-of-a-milestone) has the
+  steps. Nothing else merges between the recording and its pull request.
 - A branch must contain the latest `main`. If every check passed and the only later change is
   a clean merge of `main`, then `quick`, the package's own workflow and the required checks
   are enough on the new head. `main` itself runs everything after each merge.
