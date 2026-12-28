@@ -50,7 +50,7 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | A version that doesn't start, or fails on trial, is undone with its migration. Nobody got in, and nothing was sent | Proved: stack `update` |
 | A power cut at any step of an update or a rollback, and a second one while resuming | Proved ◦: crate `update.rs`, `a_power_cut_at_any_step_loses_nothing`; stack `update` kills both once |
 | Going back later says what it costs, and its backup is still there | Proved ◦: stack `update`, also with one backup to keep |
-| Between two versions that were written at different times | Proved: stack `upgrade`, from the newest `main` before the change. **Nothing** from a published version, because there is none yet |
+| Between two versions that were written at different times | Proved: stack `upgrade`, from the newest `main` before the change. **Nothing** from a published version, because there is none yet, and nothing with the old version's real web client |
 | An owner updates from the app | Proved: stack `update`, "an owner updates from the app" |
 | The service on Linux: starts, comes back after a crash, goes away | Proved: stack `service` |
 | The service on macOS (launchd), and after a real restart of a machine | **Nothing.** A person: [part C](first-server-checks.md) |
@@ -97,5 +97,8 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
    and B works [before anything is published](first-server-checks.md#before-anything-is-published), with the files of a
    dry run.
 2. **#365 and this branch have to be green.** Until then half of this page is a promise.
-3. **After the first preview:** `upgrade.sh` should start from that published version instead of an older `main`.
+3. **After the first preview:** `upgrade.sh` should start from the images of that published version instead of a build of
+   an older `main`. **With them comes back what is missing until then:** an old proxy that starts with its real client.
+   The build of an older `main` has a stand-in in its place, so that a client that can't be built stops no test of an
+   update.
 4. **Not planned:** a whole server on arm64, macOS and Windows in GitHub's machines. The guide calls the last two a trial.
