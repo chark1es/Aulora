@@ -104,6 +104,89 @@ fn every_text_size_keeps_the_essential_controls_inside_the_window() {
     }
 }
 
+/// The column of servers takes room from the panes and needs more height than
+/// the smallest window has.
+#[test]
+fn the_server_list_keeps_every_control_within_reach_at_any_text_size() {
+    let (mut v, s) = shell();
+    v.simulate_resize(size(px(640.), px(676.)));
+    v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let mut profile = profile::Profile::default();
+            for id in ["srv-5", "srv-6"] {
+                profile.servers.push(profile::Server {
+                    id: id.into(),
+                    name: id.into(),
+                    monogram: "HB".into(),
+                    for_you: 3,
+                    unread: true,
+                    live: true,
+                });
+            }
+            s.set_profile(profile, cx).unwrap();
+            s.server_list = true;
+        })
+    });
+    for percent in TEXT_SIZES.into_iter().chain([(MAX_TEXT * 100.) as u16]) {
+        set_text(&mut v, percent.min(250));
+        v.update(|_, cx| set_text_size(percent, cx));
+        v.run_until_parked();
+        let window = Bounds::new(point(px(0.), px(0.)), size(px(640.5), px(676.5)));
+        let inside = |at: Bounds<Pixels>| at.intersect(&window) == at;
+        for id in ["close-window", "Leave call", "account", "tab.0", "servers"] {
+            let at = v.debug_bounds(id).unwrap();
+            assert!(inside(at), "{percent}%: {id} {at:?}");
+        }
+        // All tabs offers what a narrow strip has no room for.
+        let offers = v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                let at = s.openers[&Menu::Tabs(CHAT)].outer();
+                assert!(inside(at), "{percent}%: All tabs {at:?}");
+                s.open_menu(Menu::Tabs(CHAT), None, w, cx);
+                navigation::tabs::compact_strip(s.pane_width(CHAT, w))
+            })
+        });
+        v.run_until_parked();
+        let at = v.debug_bounds("menu").unwrap();
+        assert!(inside(at), "{percent}%: menu {at:?}");
+        assert_eq!(offers, percent > 250, "{percent}%");
+        let page = tree(&mut v);
+        let nodes = crate::tests::manifest::controls(&page);
+        for name in ["New tab", "Show in the other pane"] {
+            let mut items = nodes.iter().filter(|(id, _)| id.starts_with("menu."));
+            assert_eq!(items.any(|(_, node)| node["label"] == name), offers);
+        }
+        press(&mut v, "escape");
+
+        // The keyboard reaches the last server and the button below it.
+        let first = v.update(|w, cx| {
+            let tile = s.read(cx).server_tiles[0].clone();
+            w.focus(&tile, cx);
+            tile
+        });
+        for id in ["server.1", "server.2", "server.3", "server.4", "server.5"]
+            .into_iter()
+            .chain(["join-server"])
+        {
+            press(&mut v, "tab");
+            v.update(|w, cx| w.draw(cx).clear(cx));
+            let (column, tile) = (v.debug_bounds("servers"), v.debug_bounds(id));
+            let (column, tile) = (column.unwrap(), tile.unwrap());
+            assert!(
+                tile.top() >= column.top() - px(1.) && tile.bottom() <= column.bottom() + px(1.),
+                "{percent}%: {id} {tile:?} in {column:?}"
+            );
+        }
+        for _ in 0..6 {
+            press(&mut v, "shift-tab");
+        }
+        v.update(|w, _| assert!(first.is_focused(w)));
+        v.update(|w, cx| w.draw(cx).clear(cx));
+        let (column, tile) = (v.debug_bounds("servers"), v.debug_bounds("server.0"));
+        assert!(tile.unwrap().top() >= column.unwrap().top() - px(1.));
+    }
+}
+
 #[test]
 fn a_feature_below_the_fold_scrolls_into_view_for_the_keyboard() {
     let (mut v, s) = shell();

@@ -119,6 +119,31 @@ fn tab_group(id: &'static str, name: &'static str) -> Control {
         .aria_label(name)
         .aria_orientation(accesskit::Orientation::Vertical)
 }
+/// What a window has below its title bar, in design units.
+fn room_below_title(w: &Window) -> f32 {
+    w.viewport_size().height.as_f32() / zoom() - t::space(12)
+}
+/// Tiles that scroll where there isn't room for all of them.
+#[derive(Default)]
+pub(super) struct Column {
+    scroll: ScrollHandle,
+    /// The tile last scrolled to, and the room there was.
+    revealed: std::cell::Cell<Option<(usize, i32)>>,
+}
+impl Column {
+    /// Brings a tile into view when the keyboard reaches it, and again when
+    /// the room changes, but doesn't hold it there against the wheel.
+    fn reveal<'a>(&self, tiles: impl IntoIterator<Item = &'a FocusHandle>, room: f32, w: &Window) {
+        let focused = tiles.into_iter().position(|tile| tile.is_focused(w));
+        let place = focused.map(|i| (i, room as i32));
+        if self.revealed.replace(place) != place
+            && let Some(i) = focused
+            && w.last_input_was_keyboard()
+        {
+            self.scroll.scroll_to_item(i);
+        }
+    }
+}
 fn selected_item(colors: Colors, item: Control) -> Control {
     item.bg(c(colors.surface_3))
         .text_color(c(colors.text))
@@ -387,19 +412,30 @@ impl Shell {
             .aria_selected(i == self.server)
             .aria_position_in_set(i + 1)
             .aria_size_of_set(self.profile.read(cx).servers.len())
+            .track_focus(&self.server_tiles[i])
+            .debug_selector(|| format!("server.{i}"))
             .size(s(10))
             .rounded(s(2))
             .child(tile)
             .when(i == self.server, |x| x.child(notch(colors)))
             .on_click(cx.listener(move |this, _, w, cx| this.switch_server(i, w, cx)))
     }
-    pub(super) fn servers(&self, cx: &Context<Self>) -> Control {
+    /// An account can have more servers than fit, and large text leaves room
+    /// for fewer.
+    pub(super) fn servers(&self, w: &Window, cx: &Context<Self>) -> Control {
         let colors = self.colors();
+        let count = self.profile.read(cx).servers.len();
+        let tiles = self.server_tiles.iter().take(count);
+        let tiles = tiles.chain([&self.join_server]);
+        self.server_column.reveal(tiles, room_below_title(w), w);
         tab_group("servers", "Servers")
+            .debug_selector(|| "servers".into())
             .w(d(t::SERVER_WIDTH))
             .h_full()
             .flex_none()
-            .pt_3()
+            .overflow_y_scroll()
+            .track_scroll(&self.server_column.scroll)
+            .py_3()
             .items_center()
             .gap_2()
             .bg(c(colors.rail))
@@ -415,6 +451,8 @@ impl Shell {
             )
             .child(
                 control(colors, "Join or create a server", "Join or create a server")
+                    .track_focus(&self.join_server)
+                    .debug_selector(|| "join-server".into())
                     .group("icon-button")
                     .hover(|x| x.bg(c(colors.surface_3)))
                     .size(s(10))
@@ -496,26 +534,14 @@ impl Shell {
                 cx.listener(move |this, _, w, cx| this.visit(route, true, true, false, w, cx)),
             )
     }
-    /// Brings a feature into view when the keyboard reaches it, and again
-    /// when the room changes, but doesn't hold it there against the wheel.
-    fn reveal_tile(&self, room: f32, w: &Window) {
-        let focused = self.tiles.iter().position(|tile| tile.is_focused(w));
-        let place = focused.map(|i| (i, room as i32));
-        if self.revealed_tile.replace(place) != place
-            && let Some(i) = focused
-            && w.last_input_was_keyboard()
-        {
-            self.rail_scroll.scroll_to_item(i);
-        }
-    }
     /// The call and the account stay in sight however large the text is. The
     /// features scroll in what is left.
     pub(super) fn rail(&self, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.colors();
-        let room = w.viewport_size().height.as_f32() / zoom() - t::space(12);
+        let room = room_below_title(w);
         let in_call = self.call_state(cx).active;
         let compact = in_call && room < RAIL_PINNED + t::space(3) + TILE;
-        self.reveal_tile(room, w);
+        self.rail_column.reveal(&self.tiles, room, w);
         let gap = if compact { s(2) } else { s(4) };
         col()
             .w(d(t::RAIL_WIDTH))
@@ -534,7 +560,7 @@ impl Shell {
                     .min_h_0()
                     .items_center()
                     .overflow_y_scroll()
-                    .track_scroll(&self.rail_scroll)
+                    .track_scroll(&self.rail_column.scroll)
                     .pt(if compact { s(1) } else { s(3) })
                     .gap_2()
                     .children(

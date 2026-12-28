@@ -106,6 +106,9 @@ enum Action {
     /// Splits the tab's pane, to the left if true.
     Split(Tab, bool),
     ToPane(Tab, bool),
+    /// What a tab strip has no room for.
+    NewTab,
+    ShowOther(Pane),
     Quit,
     Search,
     Jump,
@@ -376,6 +379,10 @@ impl Shell {
                         }
                     }
                 }
+                if navigation::tabs::compact_strip(self.pane_width(p, w)) {
+                    items.push(Item::new("New tab", NewTab));
+                    items.push(Item::new("Show in the other pane", ShowOther(p)));
+                }
                 items
             }
         }
@@ -489,15 +496,16 @@ impl Shell {
         let inside = |f: FocusHandle| f == p.origin || p.handles.contains(&f);
         if w.focused(cx).is_some_and(|f| !inside(f)) {
             self.set_popup(None, w);
-        } else if let Some(Menu::Tabs(_)) = p.menu {
-            // Crossing the split threshold changes the list and its focus handles.
+        } else if let Some(Menu::Tabs(pane)) = p.menu {
+            // Crossing either threshold changes the list and its focus handles.
             let width = self.width(w);
             let columns = self.columns(width);
-            let grouped = matches!(
-                p.items.last().map(|i| i.action),
-                Some(Action::Tab(_, Some(_)))
-            );
-            if grouped != (columns.count > 1 && columns.collapsed(width)) {
+            let has = |f: fn(Action) -> bool| p.items.iter().any(|item| f(item.action));
+            let grouped = has(|it| matches!(it, Action::Tab(_, Some(_))));
+            let compact = has(|it| matches!(it, Action::NewTab));
+            if grouped != (columns.count > 1 && columns.collapsed(width))
+                || compact != navigation::tabs::compact_strip(self.pane_width(pane, w))
+            {
                 self.dismiss(w, cx);
             }
         }
@@ -620,6 +628,8 @@ impl Shell {
             Action::CopyLink(tab) => self.copy_link(tab, cx),
             Action::Close(tab) => self.command(Command::Close(tab), w, cx),
             Action::Edit(edit) => edit.run(w, cx),
+            Action::NewTab => self.palette(true, w, cx),
+            Action::ShowOther(pane) => self.show_other(pane, w, cx),
             Action::Search => w.focus(&self.search.focus_handle(cx), cx),
             Action::Unread => {
                 if let Some(Menu::Message(tab, id)) = menu {

@@ -253,6 +253,9 @@ impl Shell {
         let count = count.max(self.views.closed.len());
         self.views.closed.resize_with(count, Vec::new);
         self.design_tail.resize_with(count, Vec::new);
+        while self.server_tiles.len() < count {
+            self.server_tiles.push(cx.focus_handle().tab_stop(true));
+        }
     }
 }
 
