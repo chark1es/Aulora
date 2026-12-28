@@ -15,7 +15,7 @@ use aulora_api::{
     },
 };
 use aulora_web_client::{
-    Reply,
+    Reply, decode,
     sign_in::{Effect as Todo, SignIn, Step, Ticket},
 };
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
@@ -88,8 +88,8 @@ thread_local! {
 /// from any answer, also from one that nobody waits for any more.
 fn opens(reply: Option<&Reply>) -> bool {
     reply.is_some_and(|reply| {
-        let progress = serde_json::from_str(&reply.body);
-        reply.status == 200 && matches!(progress, Ok(Progress::Session { .. }))
+        let progress = decode(reply.body.as_bytes());
+        reply.status == 200 && matches!(progress, Some(Progress::Session { .. }))
     })
 }
 

@@ -9,7 +9,6 @@ use aulora_web_shell::Shell;
 use aulora_web_ui::{Dialog, TextField, follow, set_back};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
 use serde_json::Value;
 use std::{cell::Cell, time::Duration};
 
@@ -124,7 +123,7 @@ fn run_as(shell: Shell, name: &'static str, args: Value, done: Box<dyn FnOnce(&V
 }
 
 fn read<C: Command>(shell: Shell, output: &Value) -> Option<C::Output> {
-    let output = C::Output::deserialize(output).ok();
+    let output = aulora_api::read::<C::Output>(output);
     if output.is_none() {
         shell.tell(UNREADABLE);
     }

@@ -4,6 +4,7 @@
 use aulora_api::{
     Code, Command, Failure, Query,
     access::{Cursor, Page},
+    read,
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{moment, run};
@@ -11,7 +12,7 @@ use aulora_web_shell::{Shell, pause};
 pub use aulora_web_ui::Text;
 use aulora_web_ui::{Choice, Dialog, Show, set_back};
 use leptos::{prelude::*, task::spawn_local};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{rc::Rc, time::Duration};
 
@@ -245,12 +246,15 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Asked<T> {
     fn asking(shell: Shell, question: (&'static str, String), goes_on: fn(&T) -> bool) -> Self {
         let found = RwSignal::new(None::<T>);
         let take: Take = Rc::new(move |answer: Option<&Value>| {
-            let new = answer.map(<T as Deserialize>::deserialize).transpose();
-            let new = new.map_err(|_| Failure {
-                code: Code::Unavailable,
-                message: UNREADABLE.into(),
-                retry_after_ms: None,
-            })?;
+            let new = answer.map(read::<T>);
+            if let Some(None) = new {
+                return Err(Failure {
+                    code: Code::Unavailable,
+                    message: UNREADABLE.into(),
+                    retry_after_ms: None,
+                });
+            }
+            let new = new.flatten();
             let more = new.as_ref().is_some_and(goes_on);
             found.try_set(new);
             Ok(more)
@@ -390,7 +394,7 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
                 return;
             }
             let page = answer.and_then(|answer| {
-                Page::<T>::deserialize(&answer).map_err(|_| Failure {
+                read::<Page<T>>(&answer).ok_or_else(|| Failure {
                     code: Code::Unavailable,
                     message: UNREADABLE.into(),
                     retry_after_ms: None,

@@ -3,6 +3,7 @@ use aulora_api::{
     Id,
     access::Permission,
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
+    read,
 };
 use aulora_client_chat::{
     ById,
@@ -12,7 +13,6 @@ use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_shell::Shared;
 use aulora_web_workspace::{Workspace, workspace};
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
 use std::{cell::Cell, collections::BTreeSet, time::Duration};
 
 /// The server allows 256 streams on one connection, and open channels need
@@ -69,7 +69,7 @@ pub(crate) fn begin() {
     // changes the counts without an event for them.
     workspace.hear(move |kind, data| match kind {
         "read" => {
-            if let Ok(mark) = ReadMark::deserialize(data) {
+            if let Some(mark) = read::<ReadMark>(data) {
                 counts.ask(vec![mark.id]);
             }
         }
@@ -187,7 +187,7 @@ impl Counts {
                 } => data,
                 _ => return,
             };
-            if let Ok(one) = Unread::deserialize(data) {
+            if let Some(one) = read::<Unread>(data) {
                 counts.unread.update(|unread| {
                     unread.insert(one.channel.clone(), one);
                 });

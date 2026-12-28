@@ -1,6 +1,6 @@
-use crate::{Call, Failure, Id};
+use crate::{Call, Failure, Id, read};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// What a client sends over the socket. The server handles these in order. The
 /// answers can come in another one, because a command that takes access away is
@@ -93,4 +93,163 @@ pub enum Server {
     Invalid,
     /// The session is over. The server closes the socket after this.
     SignInRequired,
+}
+
+/// Takes a text out of a frame.
+fn text(frame: &mut Map<String, Value>, name: &str) -> Option<String> {
+    match frame.remove(name)? {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+impl Server {
+    /// Reads one as its `Deserialize` does, in less code, and without a copy of its `data`,
+    /// which can have some megabytes. `None` for one of a newer server, too.
+    pub fn parse(frame: &[u8]) -> Option<Self> {
+        let Value::Object(mut frame) = serde_json::from_slice(frame).ok()? else {
+            return None;
+        };
+        let kind = text(&mut frame, "type")?;
+        let id = |frame: &mut Map<String, Value>, name: &str| Id::new(text(frame, name)?);
+        let number = |frame: &Map<String, Value>, name: &str| frame.get(name)?.as_i64();
+        let error = |frame: &Map<String, Value>| read::<Failure>(frame.get("error")?);
+        let frame = &mut frame;
+        Some(match kind.as_str() {
+            "welcome" => Self::Welcome {
+                epoch: number(frame, "epoch")?,
+                user: id(frame, "user")?,
+                session: id(frame, "session")?,
+            },
+            "done" => Self::Done {
+                op: id(frame, "op")?,
+                output: frame.remove("output")?,
+            },
+            "failed" => Self::Failed {
+                op: id(frame, "op")?,
+                error: error(frame)?,
+            },
+            "absent" => Self::Absent {
+                op: id(frame, "op")?,
+            },
+            "snapshot" => Self::Snapshot {
+                stream: text(frame, "stream")?,
+                head: number(frame, "head")?,
+                data: frame.remove("data")?,
+            },
+            "event" => Self::Event {
+                stream: text(frame, "stream")?,
+                seq: number(frame, "seq")?,
+                kind: text(frame, "kind")?,
+                data: frame.remove("data").filter(|data| !data.is_null()),
+            },
+            "ready" => Self::Ready {
+                stream: text(frame, "stream")?,
+                cursor: number(frame, "cursor")?,
+            },
+            "signal" => Self::Signal {
+                stream: text(frame, "stream")?,
+                kind: text(frame, "kind")?,
+                data: frame.remove("data")?,
+            },
+            "closed" => Self::Closed {
+                stream: text(frame, "stream")?,
+                error: error(frame)?,
+            },
+            "pong" => Self::Pong,
+            "invalid" => Self::Invalid,
+            "signInRequired" => Self::SignInRequired,
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Code;
+    use serde_json::json;
+
+    #[test]
+    fn a_frame_is_read_as_its_derived_reader_does() {
+        let (id, stream) = (|| Id::new("a1").unwrap(), || "chat:c".to_owned());
+        let error = || Failure {
+            code: Code::Denied,
+            message: "No.".into(),
+            retry_after_ms: Some(5),
+        };
+        let event = |data| Server::Event {
+            stream: stream(),
+            seq: 3,
+            kind: "message".into(),
+            data,
+        };
+        let data = json!({"a": [1, null, {"type": "b"}]});
+        let all = [
+            Server::Welcome {
+                epoch: 1,
+                user: id(),
+                session: id(),
+            },
+            Server::Done {
+                op: id(),
+                output: Value::Null,
+            },
+            Server::Failed {
+                op: id(),
+                error: error(),
+            },
+            Server::Absent { op: id() },
+            Server::Snapshot {
+                stream: stream(),
+                head: 2,
+                data: data.clone(),
+            },
+            event(Some(data.clone())),
+            event(None),
+            Server::Ready {
+                stream: stream(),
+                cursor: -1,
+            },
+            Server::Signal {
+                stream: stream(),
+                kind: "typing".into(),
+                data,
+            },
+            Server::Closed {
+                stream: stream(),
+                error: error(),
+            },
+            Server::Pong,
+            Server::Invalid,
+            Server::SignInRequired,
+        ];
+        let agrees = |frame: &Value| {
+            let frame = serde_json::to_vec(frame).unwrap();
+            let own = Server::parse(&frame);
+            assert_eq!(own, serde_json::from_slice(&frame).ok(), "{frame:?}");
+            own
+        };
+        for one in all {
+            let frame = serde_json::to_value(&one).unwrap();
+            assert_eq!(agrees(&frame), Some(one));
+            let fields = frame.as_object().unwrap();
+            for name in fields.keys() {
+                let mut less = fields.clone();
+                less.remove(name);
+                agrees(&less.into());
+                for other in [Value::Null, json!(1), json!(1.5), json!("b c"), json!({})] {
+                    let mut fields = fields.clone();
+                    fields.insert(name.clone(), other);
+                    agrees(&fields.into());
+                }
+            }
+            let mut more = fields.clone();
+            more.insert("newer".into(), json!(true));
+            agrees(&more.into());
+        }
+        for bad in [&b"[]"[..], b"{", b"\"pong\"", b"{\"type\":\"pong\"} x"] {
+            assert_eq!(Server::parse(bad), None);
+        }
+    }
 }

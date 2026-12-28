@@ -10,7 +10,6 @@ use aulora_web_identity::act;
 use aulora_web_shell::{Part, Shell};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
 
 /// It lives as long as its view.
 #[derive(Clone, Copy)]
@@ -54,7 +53,7 @@ impl Open {
         }
         match update {
             StreamUpdate::Snapshot { data, .. } => {
-                let Ok(found) = BoardSnapshot::deserialize(data) else {
+                let Some(found) = read::<BoardSnapshot>(data) else {
                     return;
                 };
                 self.live.update(|live| match live {
@@ -76,17 +75,17 @@ impl Open {
                 };
                 match kind.as_str() {
                     "board" => {
-                        if let Ok(board) = Board::deserialize(data) {
+                        if let Some(board) = read::<Board>(data) {
                             change(&|live| live.board_changed(board.clone()));
                         }
                     }
                     "card" => {
-                        if let Ok(card) = CardChange::deserialize(data) {
+                        if let Some(card) = read::<CardChange>(data) {
                             change(&|live| live.card_changed(card.clone()));
                         }
                     }
                     "column" => {
-                        if let Ok(order) = ColumnOrder::deserialize(data) {
+                        if let Some(order) = read::<ColumnOrder>(data) {
                             change(&|live| live.column_changed(order.clone()));
                         }
                     }

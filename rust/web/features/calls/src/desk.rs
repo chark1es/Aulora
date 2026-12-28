@@ -25,6 +25,7 @@ use aulora_api::{
         LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall, VideoCodec,
     },
     meetings::JoinMeeting,
+    read,
 };
 use aulora_client_calls::{
     Effect as Step, Line as Number, Off, Service, Session, Target,
@@ -43,7 +44,7 @@ use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
 use js_sys::Array;
 use leptos::{prelude::*, task::spawn_local};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -258,10 +259,6 @@ pub(crate) fn desk() -> Desk {
     DESK.set(Some(desk));
     rooms::own().begun.set(true);
     desk
-}
-
-fn read<T: DeserializeOwned>(data: &Value) -> Option<T> {
-    T::deserialize(data).ok()
 }
 
 /// Runs whenever something that it reads changes. An effect for each use would have

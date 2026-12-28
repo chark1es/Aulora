@@ -63,10 +63,10 @@ impl Desk {
     pub fn new(face: Face) -> Self {
         let draft = face.draft.text;
         // One from another version can't be read, and is of no use.
-        let kept = draft.with_untracked(|text| serde_json::from_str(text));
+        let kept = draft.with_untracked(|text| aulora_api::decode(text.as_bytes()));
         let desk = Self {
             face,
-            rough: RwSignal::new(kept.ok()),
+            rough: RwSignal::new(kept),
             open: RwSignal::new(false),
             problem: RwSignal::new(None),
             sending: RwSignal::new(false),

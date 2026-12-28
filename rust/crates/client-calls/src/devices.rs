@@ -1,5 +1,6 @@
 //! What a person has chosen for microphone, speaker and camera. It is kept in the browser.
 //! Fields that nothing here knows stay as they are: a newer version can have written them.
+use aulora_api::decode;
 use serde_json::{Map, Value, json};
 
 /// Where a browser keeps it.
@@ -179,7 +180,7 @@ impl Devices {
     /// Whatever can't be read is as if it had never been changed.
     #[must_use]
     pub fn read(kept: Option<&str>) -> Self {
-        let kept = kept.and_then(|text| serde_json::from_str(text).ok());
+        let kept = kept.and_then(|text| decode(text.as_bytes()));
         Self(kept.unwrap_or_default())
     }
 

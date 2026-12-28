@@ -4,7 +4,6 @@ use aulora_api::{
     Id,
     access::{Addon, AuditEntry, Permissions},
 };
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
@@ -177,7 +176,7 @@ fn text(key: &str, value: &Value, speaker: &impl Speaker) -> String {
             |at| speaker.time(at),
         )),
         "permissions" | "grants" => value.as_str().and_then(parse_rights).map(list),
-        "addon" => Addon::deserialize(value).ok().map(|one| addon(one).into()),
+        "addon" => aulora_api::read(value).map(|one| addon(one).into()),
         "auditDays" if value.as_i64() == Some(0) => Some("for ever".into()),
         _ => None,
     };

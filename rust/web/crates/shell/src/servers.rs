@@ -1,6 +1,7 @@
 //! Other servers that someone uses, as links. They are only names and addresses in
 //! this browser: this page never asks another server for anything, and its policy
 //! wouldn't let it.
+use aulora_web_client::decode;
 use serde_json::{Value, json};
 
 /// Enough for a tip and a list.
@@ -42,7 +43,7 @@ pub fn initials(name: &str) -> String {
 /// no address of a server. `own` stays out.
 pub fn read(stored: &str, own: &str, tidy: impl Fn(&str) -> Option<String>) -> Vec<Server> {
     let mut servers: Vec<Server> = vec![];
-    let stored: Value = serde_json::from_str(stored).unwrap_or_default();
+    let stored: Value = decode(stored.as_bytes()).unwrap_or_default();
     for one in stored.as_array().into_iter().flatten() {
         let text = |key: &str| one.get(key).and_then(Value::as_str);
         let address = text("address").and_then(&tidy);

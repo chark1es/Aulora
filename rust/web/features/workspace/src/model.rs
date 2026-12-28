@@ -11,6 +11,7 @@ use aulora_api::{
     },
     bots::BotNames,
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
+    read,
     webhooks::WebhookNames,
 };
 use aulora_client_chat::{
@@ -22,7 +23,6 @@ use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{account, moment};
 use aulora_web_shell::{Part, Shared, Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
 
@@ -137,10 +137,6 @@ pub(crate) fn begin(shell: Shell, dialogs: Part, join: Part) {
             shell.servers().call_own(&name);
         }
     });
-}
-
-fn read<T: DeserializeOwned>(data: &Value) -> Option<T> {
-    T::deserialize(data).ok()
 }
 
 /// By place, and in a fixed order where two have the same.

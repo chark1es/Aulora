@@ -11,7 +11,6 @@ use aulora_web_shell::Shell;
 use aulora_web_ui::set_back;
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
 
 /// The name of the setting that says what comes first in every list.
 const ORDER: &str = "notes.order";
@@ -64,7 +63,7 @@ impl Shelf {
         }
         match update {
             StreamUpdate::Snapshot { data, .. } => {
-                if let Ok(found) = Library::deserialize(data) {
+                if let Some(found) = read::<Library>(data) {
                     self.shelves.set(Some(Shelves::new(found)));
                     self.load_rest();
                 }
@@ -75,17 +74,17 @@ impl Shelf {
                 ..
             } => match kind.as_str() {
                 "note" => {
-                    if let Ok(change) = NoteChange::deserialize(data) {
+                    if let Some(change) = read::<NoteChange>(data) {
                         self.update(|shelves| shelves.note_changed(change));
                     }
                 }
                 "folder" => {
-                    if let Ok(change) = FolderChange::deserialize(data) {
+                    if let Some(change) = read::<FolderChange>(data) {
                         self.update(|shelves| shelves.folder_changed(change));
                     }
                 }
                 "tag" => {
-                    if let Ok(change) = TagChange::deserialize(data) {
+                    if let Some(change) = read::<TagChange>(data) {
                         self.update(|shelves| shelves.tag_changed(change));
                     }
                 }
