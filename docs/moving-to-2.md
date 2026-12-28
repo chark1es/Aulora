@@ -13,8 +13,10 @@ nobody can write (steps 5 to 9).
 
 - **A machine** with Docker, Compose 2.24 or newer, two processors, 4 GB of memory, and twice the space that
   your files take. For transcripts of calls add 2 GB of memory. These numbers are calculated and not measured yet.
-- **Room and time for the messages:** 2 GB of space, and 3 GB more for each million of them. Importing and comparing
-  a million took 3 minutes in our measurement. Stored files come on top.
+- **Room for the messages:** 2 GB of space, and 3 GB more for each million of them. Stored files come on top.
+- **Time for the messages:** importing and comparing took 3 minutes for one million and 18 minutes for five million, on
+  a machine with 4 processors and 16 GB of memory. More messages aren't measured, and with more of them each one takes
+  longer. Files and everything else come on top, so [go by your rehearsal](#4-rehearse).
 - **A mail relay.** 2.0 doesn't let anybody join before it could send a letter.
 - **The same public address** as now. Links of guests, invites and sign-in providers contain it. The address
   that 1.x had for its API must go on existing too.
