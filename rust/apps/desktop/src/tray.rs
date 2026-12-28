@@ -3,12 +3,16 @@
 //! it, because only then may the app go on without a window.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::Event;
+use aulora_client_chat::unread::label;
+use aulora_client_notices::Badge;
 use aulora_ui_gpui::CallState;
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::Tray;
+#[cfg(all(test, target_os = "linux"))]
+pub use linux::tests::Bus;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
@@ -94,6 +98,77 @@ pub fn items(call: CallState) -> Vec<Item> {
     items
 }
 
+/// What the icon stands for, in words. Its mark alone would say it only to those who see it.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn words(call: CallState, badge: Badge) -> String {
+    let mut words = "Aulora".to_owned();
+    if call.active {
+        words += match (call.deafened, call.muted) {
+            (true, _) => ", in a call, deafened",
+            (false, true) => ", in a call, muted",
+            (false, false) => ", in a call",
+        };
+    }
+    if let Some(waiting) = waiting(badge) {
+        words += ", ";
+        words += &waiting;
+    }
+    words
+}
+
+/// What waits, in words. Nothing if nothing does.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn waiting(badge: Badge) -> Option<String> {
+    if badge.count > 0 {
+        Some(format!("{} for you", label(badge.count)))
+    } else {
+        badge.dot.then(|| "new messages".into())
+    }
+}
+
+/// The mark alone in Aulora's color, as Windows wants its colors: blue first.
+#[cfg(target_os = "windows")]
+pub fn spot(size: u32, badge: Badge) -> Vec<u8> {
+    let half = size as f32 / 2.;
+    let points = (0..size * size).flat_map(|at| {
+        let (x, y) = (
+            (at % size) as f32 + 0.5 - half,
+            (at / size) as f32 + 0.5 - half,
+        );
+        let from_middle = x.hypot(y) / half;
+        let filled = from_middle < 0.95 && (badge.count > 0 || from_middle > 0.5);
+        if filled {
+            [0x68, 0x9b, 0xff, 0xff]
+        } else {
+            [0; 4]
+        }
+    });
+    points.collect()
+}
+
+/// How the icon is marked: a filled circle for what is meant for this person, and a ring for
+/// anything else that is new.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn marked(size: u32, badge: Badge) -> Vec<u8> {
+    let mut pixels = icon(size);
+    if badge == Badge::default() {
+        return pixels;
+    }
+    let radius = size as f32 * 0.24;
+    let middle = (size as f32 - radius, radius);
+    for (at, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (at as u32 % size, at as u32 / size);
+        let (x, y) = (x as f32 + 0.5 - middle.0, y as f32 + 0.5 - middle.1);
+        let from_middle = x.hypot(y) / radius;
+        // A gap around it, so that it stands apart from the peak.
+        if from_middle < 1.3 {
+            let filled = from_middle < 1. && (badge.count > 0 || from_middle > 0.55);
+            *pixel = if filled { [0xff; 4] } else { [0; 4] };
+        }
+    }
+    pixels
+}
+
 /// Aulora's peak as RGBA, drawn here so the app needs no image decoder.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn icon(size: u32) -> Vec<u8> {
@@ -150,6 +225,35 @@ mod tests {
         );
         let checks: Vec<_> = items(call).iter().map(|it| it.checked).collect();
         assert_eq!(checks, [Some(true), Some(false), None, None, None]);
+    }
+
+    #[test]
+    fn the_icon_says_in_words_what_its_mark_means() {
+        let badge = |count, dot| Badge { count, dot };
+        let quiet = CallState::default();
+        assert_eq!(words(quiet, badge(0, false)), "Aulora");
+        assert_eq!(words(quiet, badge(0, true)), "Aulora, new messages");
+        assert_eq!(words(quiet, badge(3, true)), "Aulora, 3 for you");
+        assert_eq!(words(quiet, badge(250, true)), "Aulora, 99+ for you");
+        let call = CallState {
+            active: true,
+            muted: true,
+            deafened: false,
+        };
+        let both = words(call, badge(1, false));
+        assert_eq!(both, "Aulora, in a call, muted, 1 for you");
+    }
+
+    #[test]
+    fn the_two_marks_look_different() {
+        let badge = |count, dot| marked(32, Badge { count, dot });
+        assert_eq!(badge(0, false), icon(32));
+        let white = |pixels: Vec<u8>| {
+            let all = pixels.chunks(4);
+            all.filter(|pixel| *pixel == [0xff; 4]).count()
+        };
+        let (count, dot) = (white(badge(1, true)), white(badge(0, true)));
+        assert!(dot > 20 && count > dot + 20, "{count} {dot}");
     }
 
     #[test]

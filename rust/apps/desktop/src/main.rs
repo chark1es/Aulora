@@ -5,6 +5,7 @@ mod desktop;
 mod disk;
 mod instance;
 mod motion;
+mod notices;
 mod people;
 mod picture;
 mod session;
@@ -52,6 +53,8 @@ pub enum Event {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Tray(tray::Choice),
     ReducedMotion(bool),
+    /// Someone clicked on a notice, by its ID.
+    Notice(String),
     /// The system wants the app to end, and something would be lost.
     Quit,
     /// Someone logs out, and the desktop waits for an answer.

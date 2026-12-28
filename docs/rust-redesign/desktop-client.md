@@ -64,25 +64,28 @@ calls start after 3 as well.
 ## What a feature gets
 
 This is the contract for other packages. A feature is a crate on top of `aulora-ui-gpui`, as
-[its README](../../rust/crates/ui-gpui/README.md#adding-a-feature) says, and slice 3 adds this to `Host`:
+[its README](../../rust/crates/ui-gpui/README.md#adding-a-feature) says, and of
+[`aulora-feature`](../../rust/crates/feature/README.md), which gives a `Host` its account. That README has
+the whole of it, with examples:
 
 | | |
 | --- | --- |
-| `host.server(cx)` | Which account the tab belongs to. It exists today, and stays the ID in links and layouts |
+| `host.server(cx)` | Which account the tab belongs to. It stays the ID in links and layouts |
 | `host.account(cx)` | That account, or `None` once it has gone. Everything below hangs from it |
 | `follow(stream, from)` | A stream of the live connection, as events in the interface's thread. Dropping the handle ends it. Tabs on one stream share it |
-| `ask(query)` | One question, as a task. Dropping it cancels it |
+| `ask(query)` | One question, as a task. Dropping it drops the answer |
 | `change(command)` | A change with an ID of its own, sent again until there is an answer. Lost if the app ends |
-| `post(command, draft)` | The same through the outbox, for what has to survive a crash |
+| `post(stream, command, draft)` | The same through the outbox, for what has to survive a crash |
 | `store(work)` | Runs `work` on the account's store in its own thread, and brings the result back. Never wait for it while drawing |
 | `workspace(cx)` | Channels, roles and names, and what the person may do |
-| `upload` and `download` | Files, with progress and a way to stop. Written with the files package in slice 3 |
+| `upload`, `put` and `fetch` | Files, with progress and a way to stop |
+| `run` and `hear` | `Accounts` itself, for the crates that all native apps share |
 
 Three duties come with it:
 
-1. **Share the model.** Two tabs on one object use one model. Keep it by account and object, and let it go
-   with its last tab.
-2. **Forget at once.** `host.account` tells when access to a stream is gone. Close the content in the same
+1. **Share the model.** Two tabs on one object use one model. `share` keeps it by account and object, and
+   lets it go with its last tab.
+2. **Forget at once.** `follow` tells when access to a stream is gone. Close the content in the same
    update, and offer what the person wrote for copying.
 3. **Say what isn't saved,** with `Screen::unsaved` and `Screen::draft`. The shell asks before a tab, a
    window, the app or the account goes.

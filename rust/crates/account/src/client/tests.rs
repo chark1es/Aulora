@@ -699,6 +699,101 @@ fn unread_messages_are_counted_and_followed() {
     assert_eq!(count(&all), (None, 0, false));
 }
 
+/// All windows close, and the app goes on in the tray or not at all.
+#[test]
+fn without_a_window_only_an_app_that_keeps_hearing_hears_everything() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    for hears in [true, false] {
+        let (mut all, number, socket) = online();
+        all.keep_hearing(hears);
+        let snapshot = |stream: &str, data| Server::Snapshot {
+            stream: stream.into(),
+            head: 1,
+            data,
+        };
+        let member = snapshot("user:mira", user(true, &[], false));
+        hear(&mut all, socket, member);
+        let channels = [readable("c1")];
+        let lists = snapshot("workspace", workspace(&[], &channels));
+        let ticket = sent(&hear(&mut all, socket, lists), UNREAD);
+        all.handle(reply(ticket, json!([unread("c1", 0, 0, 4, 7)])), NOW);
+        let frames = frames(&all.shown(false, NOW));
+        // Nobody is at this device either way.
+        let away = json!({"type": "activity", "active": false});
+        assert!(frames.contains(&away));
+        let rests = frames.iter().filter(|one| one["type"] == "unsubscribe");
+        let rests: Vec<&str> = rests.map(|one| one["stream"].as_str().unwrap()).collect();
+        let rest: &[&str] = if hears {
+            &[]
+        } else {
+            &["activity:c1", "people", "workspace"]
+        };
+        assert_eq!(rests, rest);
+        // The counts that no stream brings.
+        let read = Server::Event {
+            stream: "user:mira".into(),
+            seq: 2,
+            kind: "threads".into(),
+            data: Some(json!({})),
+        };
+        hear(&mut all, socket, read);
+        let out = all.handle(Event::Woke(Timer::Counts(number)), NOW);
+        assert_eq!(!out.is_empty(), hears);
+        if !hears {
+            continue;
+        }
+        let count = Server::Event {
+            stream: "activity:c1".into(),
+            seq: 8,
+            kind: "activity".into(),
+            data: Some(unread("c1", 2, 1, 4, 8)),
+        };
+        hear(&mut all, socket, count);
+        let mut renamed = workspace(&[], &channels)["workspace"].clone();
+        renamed["name"] = json!("Harbor");
+        let renamed = Server::Event {
+            stream: "workspace".into(),
+            seq: 2,
+            kind: "workspace".into(),
+            data: Some(renamed),
+        };
+        hear(&mut all, socket, renamed);
+        let account = all.account(number).unwrap();
+        assert_eq!(account.waiting().for_you, 1);
+        assert_eq!(account.name(), "Harbor");
+    }
+}
+
+/// The app starts straight into the tray, or someone signs in from another program.
+#[test]
+fn an_account_that_comes_without_a_window_keeps_hearing_too() {
+    let (mut all, _) = Accounts::new(Device::default(), chance());
+    all.keep_hearing(true);
+    let saved = Saved {
+        accounts: vec![kept("https://chat.example.org", "mira")],
+        visit: None,
+    };
+    let out = all.handle(Event::Recalled(Ok(saved)), NOW);
+    let socket = sockets(&out)[0];
+    let welcome = Server::Welcome {
+        epoch: NOW.unix,
+        user: id("mira"),
+        session: id("s1"),
+    };
+    let away = json!({"type": "activity", "active": false});
+    assert!(frames(&hear(&mut all, socket, welcome)).contains(&away));
+    let member = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: user(true, &[], false),
+    };
+    let streams: Vec<String> = subscribed(&hear(&mut all, socket, member))
+        .into_iter()
+        .map(|(stream, _)| stream)
+        .collect();
+    assert_eq!(streams, ["people", "workspace"]);
+}
+
 #[test]
 fn another_stream_never_changes_the_lists() {
     let (mut all, number, socket) = online();
@@ -794,4 +889,52 @@ fn a_link_from_anywhere_leaves_the_page_as_it_is() {
     let link = "aulora://auth/callback?code=x&tx=y&server=https%3A%2F%2Fchat.example.org";
     assert!(all.returned(link, NOW).is_empty());
     assert_eq!(said(&all), before);
+}
+
+#[test]
+fn what_no_sign_in_waits_for_is_passed_on_and_never_printed() {
+    let link = "aulora://auth/callback?code=x&tx=y&server=https%3A%2F%2Fchat.example.org";
+    let returned = Told::Returned {
+        address: Secret::new(link),
+    };
+    let (mut all, _) = started(vec![]);
+    told(&mut all);
+    assert!(all.returned(link, NOW).is_empty());
+    assert_eq!(told(&mut all), std::slice::from_ref(&returned));
+    assert!(!format!("{returned:?}").contains("code"));
+
+    // The app was started by it, so the saved sign-ins come later.
+    let (mut all, _) = Accounts::new(Device::default(), chance());
+    assert!(all.returned(link, NOW).is_empty());
+    assert!(told(&mut all).is_empty());
+    all.handle(Event::Recalled(Ok(Saved::default())), NOW);
+    assert_eq!(told(&mut all), [Told::Ready { lost: false }, returned]);
+}
+
+#[test]
+fn a_password_goes_to_its_own_path_and_only_once() {
+    let (mut all, _) = started(vec![kept("https://chat.example.org", "mira")]);
+    let number = all.all()[0].number;
+    let request = || Request::post("/v2/auth/confirm", &json!({"password": "owner-owner"}));
+    let (ticket, out) = all.call(number, request()).unwrap();
+    let [Do::Send { token, ask, .. }] = &out[..] else {
+        panic!("{out:?}");
+    };
+    assert!(token.is_some());
+    assert_eq!(ask.path, "/v2/auth/confirm");
+    assert!(!format!("{out:?}").contains("owner-owner"));
+
+    // Nobody answered, so it may have worked. That is for the app to find out.
+    let nobody = Event::Replied {
+        ticket,
+        reply: None,
+        refused: None,
+    };
+    assert!(all.handle(nobody, NOW).is_empty());
+    let said = told(&mut all);
+    let [Told::Answer { answer, .. }] = &said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(answer.as_ref().unwrap_err().code, Code::Unavailable);
+    assert!(all.call(number + 9, request()).is_none());
 }

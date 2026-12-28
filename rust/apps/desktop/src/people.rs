@@ -1,5 +1,6 @@
 //! Everyone who is signed in, as one model that all windows share. `aulora-account` decides
 //! and does the work. This turns it into what the shell shows.
+mod features;
 mod transfers;
 
 pub use self::transfers::{NO_DIALOG, Picture, Saving};
@@ -13,7 +14,7 @@ use aulora_api::{
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
-use aulora_client_chat::{Names, text::Unsendable};
+use aulora_client_chat::{Names, text::Unsendable, unread::Total};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
 };
@@ -29,6 +30,7 @@ use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -94,6 +96,8 @@ pub struct People {
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
+    /// What waits in each account, from whoever knows more than its lists do.
+    waiting: BTreeMap<u64, Total>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
@@ -238,7 +242,18 @@ impl People {
             said: vec![],
             spare: false,
             talking: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             backs,
+        });
+        aulora_feature::install(features::Behind(people.downgrade()), cx);
+        cx.observe(&people, |_, cx| aulora_feature::touch(cx))
+            .detach();
+        // From the tray it still tells about new messages and calls.
+        people.update(cx, |people, _| {
+            people.desk.act(|accounts, _| {
+                accounts.keep_hearing(true);
+                vec![]
+            });
         });
         let this = people.downgrade();
         cx.spawn(async move |cx| {
@@ -312,12 +327,13 @@ impl People {
             } else {
                 Presence::Offline
             };
+            let waiting = self.waiting(account);
             Some(Server {
                 id: id_of(account)?,
                 name: account.name().to_owned().into(),
                 monogram: monogram(account.name()),
-                for_you: account.waiting().for_you,
-                unread: account.waiting().activity,
+                for_you: waiting.for_you,
+                unread: waiting.activity,
                 live: true,
                 account: Some(profile::Account {
                     name: me
@@ -331,6 +347,21 @@ impl People {
         let mut profile = Profile::nobody();
         profile.servers = self.accounts().all().iter().filter_map(server).collect();
         profile
+    }
+
+    /// What waits for the person in this account. The same numbers wherever they are shown.
+    pub fn waiting(&self, account: &Account) -> Total {
+        let waiting = self.waiting.get(&account.number).copied();
+        waiting.unwrap_or_else(|| account.waiting())
+    }
+
+    /// What waits for the person in this account, from now on instead of what its lists say:
+    /// with their levels and mutes, and also what isn't a message.
+    pub fn set_waiting(&mut self, number: u64, total: Total, cx: &mut Context<Self>) {
+        let is_here = self.accounts().account(number).is_some();
+        if is_here && self.waiting.insert(number, total) != Some(total) {
+            cx.notify();
+        }
     }
 
     fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
@@ -412,7 +443,11 @@ impl People {
             })
         });
         for say in says {
-            cx.emit(Heard { number, say });
+            if let Say::Written { id, result } = say {
+                aulora_feature::written(id, result, cx);
+            } else {
+                cx.emit(Heard { number, say });
+            }
         }
         self.read_files(number, reads, cx);
         self.take_parts(number, parts, cx);
@@ -453,15 +488,17 @@ impl People {
         self.talking.get(&number)?.talks.get(channel)
     }
 
-    /// Stands for the messages of an account that the server doesn't have. Nothing if it has
-    /// all of them.
+    /// Stands for the messages and changes of an account that the server doesn't have. Nothing
+    /// if it has all of them.
     pub fn unsent_mark(&self, number: u64) -> Option<u64> {
-        let unsent = self.talking.get(&number)?.talks.unsent();
+        let talks = &self.talking.get(&number)?.talks;
+        let (unsent, posted) = (talks.unsent(), talks.posted());
         let mut mark = DefaultHasher::new();
-        for one in unsent {
-            one.id.hash(&mut mark);
+        let ids = unsent.iter().map(|one| &one.id);
+        for id in ids.chain(posted.iter().map(|one| &one.id)) {
+            id.hash(&mut mark);
         }
-        (!unsent.is_empty()).then(|| mark.finish())
+        (!unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
     }
 
     /// A tab shows this conversation. Call [`Self::close`] when it no longer does.
@@ -660,13 +697,15 @@ impl People {
     }
 
     fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
-        for told in step.told {
+        let all: Rc<[Told]> = step.told.into();
+        aulora_feature::tell(all.clone(), cx);
+        for told in all.iter() {
             if let Told::News { number, .. }
             | Told::Answer { number, .. }
-            | Told::Fetched { number, .. } = &told
+            | Told::Fetched { number, .. } = told
             {
                 self.talk(*number, cx, |talks, accounts, now| {
-                    talks.told(accounts, &told, now)
+                    talks.told(accounts, told, now)
                 });
             }
             self.take(told, cx);
@@ -686,20 +725,20 @@ impl People {
         }
     }
 
-    fn take(&mut self, told: Told, cx: &mut Context<Self>) {
+    fn take(&mut self, told: &Told, cx: &mut Context<Self>) {
         match told {
             Told::Ready { lost } => {
                 self.begin_talking(cx);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
-                if lost {
+                if *lost {
                     self.say(LOST, cx);
                 }
             }
             Told::SignedIn { number, removed } => {
                 self.begin_talking(cx);
-                let account = self.accounts().account(number);
+                let account = self.accounts().account(*number);
                 let id = account.and_then(id_of);
                 self.arrived = self.adding.take().zip(id);
                 self.lifted.clear();
@@ -712,12 +751,13 @@ impl People {
                 name,
                 by_server,
             } => {
-                self.names.remove(&number);
-                self.talking.remove(&number);
+                self.names.remove(number);
+                self.waiting.remove(number);
+                self.talking.remove(number);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
-                if by_server {
+                if *by_server {
                     let told = format!("You were signed out of {name}. Sign in again to go on.");
                     self.say(&told, cx);
                 }
@@ -727,6 +767,7 @@ impl People {
                 number,
                 news: News::Welcome { .. },
             } => {
+                let number = *number;
                 let asks = |accounts: &mut Accounts, _| match accounts.ask(number, &GetMe {}) {
                     Some((ticket, out)) => (Some(ticket), out),
                     None => (None, vec![]),
@@ -741,9 +782,9 @@ impl People {
             }
             Told::Answer { ticket, answer, .. } => {
                 // It is asked again with the next connection.
-                if let Some(number) = self.asked.remove(&ticket)
+                if let Some(number) = self.asked.remove(ticket)
                     && let Ok(answer) = answer
-                    && let Some(me) = read::<GetMe>(&answer)
+                    && let Some(me) = read::<GetMe>(answer)
                     && self.accounts().account(number).is_some()
                 {
                     self.names.insert(number, me);
@@ -751,12 +792,13 @@ impl People {
             }
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
-            Told::News { .. } | Told::Fetched { .. } => {}
+            // Features hear of these themselves.
+            Told::News { .. } | Told::Fetched { .. } | Told::Returned { .. } => {}
         }
     }
 
     /// On the page for signing in if that is open, and otherwise in a notice.
-    fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let alone = self.accounts().all().is_empty();
         if !alone || !self.say_there(text) {
             self.said.push(text.to_owned());

@@ -4,7 +4,7 @@ mod find;
 mod lane;
 mod naming;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod viewer;
 
 pub use self::find::FindView;
@@ -136,6 +136,18 @@ impl ChatView {
         cx.notify();
     }
 
+    /// The thread that is open beside the messages. Nothing at all while a picture is in the
+    /// place of both.
+    pub fn within(&self) -> Option<Vec<String>> {
+        if self.viewing.is_some() {
+            return None;
+        }
+        Some(match &self.side {
+            Some(Side::Thread(root, _)) => vec![root.to_string()],
+            Some(Side::Pins(_)) | None => vec![],
+        })
+    }
+
     fn open_thread(&mut self, root: Id, cx: &mut Context<Self>) {
         self.enters = true;
         let open = matches!(&self.side, Some(Side::Thread(shown, _)) if *shown == root);
@@ -225,13 +237,13 @@ impl ChatView {
                 .py_3()
                 .border_b_1()
                 .border_color(kit::color(colors.border))
-                .child(kit::muted(colors, name))
+                .child(kit::note(colors, self.id("root.name"), name))
                 .child(
                     div()
                         .id(self.id("root"))
                         .max_h(kit::space(40))
                         .overflow_y_scroll()
-                        .child(shown),
+                        .child(kit::paragraph(self.id("root.text"), shown)),
                 ),
         )
     }
@@ -386,7 +398,9 @@ impl ChatView {
                     .flex_1()
                     .min_w_0()
                     .child(kit::title(self.id("title"), title.unwrap_or_default()))
-                    .children(topic.map(|topic| kit::muted(colors, topic).truncate())),
+                    .children(
+                        topic.map(|topic| kit::note(colors, self.id("topic"), topic).truncate()),
+                    ),
             )
             .child(
                 kit::button(colors, self.id("pinned"), "Pinned", Kind::Other, true)

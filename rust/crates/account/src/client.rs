@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_api_client::{
     Connection, Effect, Reader, Reply, Secret,
-    sign_in::{Method, PendingVisit, Session},
+    sign_in::{Method, PendingVisit, Request, Session},
 };
 
 use crate::{
@@ -39,6 +39,8 @@ pub struct Accounts {
     stuck: bool,
     /// Whether a window is shown.
     visible: bool,
+    /// Whether everything is heard without one. See [`Accounts::keep_hearing`].
+    hears: bool,
     /// The way back from the browser, if it came before they were.
     arrived: Option<(String, i64)>,
     told: Vec<Told>,
@@ -57,6 +59,7 @@ impl Accounts {
             ready: false,
             stuck: false,
             visible: false,
+            hears: false,
             arrived: None,
             told: vec![],
         };
@@ -278,7 +281,7 @@ impl Accounts {
         let mut out = account.start(now.ticks, &mut self.tickets);
         if !self.visible {
             // The app was left before the sign-ins were here.
-            out.extend(account.background(now.ticks, &mut self.tickets));
+            out.extend(account.background(self.hears, now.ticks, &mut self.tickets));
         }
         self.accounts.push(account);
         self.pass_on();
@@ -483,10 +486,19 @@ impl Accounts {
     }
 
     /// The system opened the app with this address. It isn't from this app, so it can
-    /// be anything.
+    /// be anything. [`Told::Returned`] passes on what no sign-in waits for.
     pub fn returned(&mut self, address: &str, now: Now) -> Vec<Do> {
         if !self.ready {
             self.arrived = Some((address.to_owned(), now.unix));
+            return vec![];
+        }
+        if !self
+            .enter
+            .as_ref()
+            .is_some_and(|enter| enter.awaits(address))
+        {
+            let address = Secret::new(address);
+            self.told.push(Told::Returned { address });
             return vec![];
         }
         self.entering(now, |enter, tickets| {
@@ -511,14 +523,23 @@ impl Accounts {
         out
     }
 
+    /// For an app that goes on without a window and tells its person about new messages, such
+    /// as from the tray of a computer. Then no stream rests while no window is shown, and the
+    /// counts go on. Call it once, before the first [`Accounts::shown`]. A phone never does:
+    /// there a push says that something is new.
+    pub fn keep_hearing(&mut self, on: bool) {
+        self.hears = on;
+    }
+
     /// A window is shown, or none is any more.
     pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
         self.visible = shown;
+        let hears = self.hears;
         self.everyone(|account, tickets| {
             if shown {
                 account.foreground(now.ticks, tickets)
             } else {
-                account.background(now.ticks, tickets)
+                account.background(hears, now.ticks, tickets)
             }
         })
     }
@@ -570,6 +591,12 @@ impl Accounts {
     pub fn new_id(&self) -> Option<Id> {
         let bytes = (self.chance.bytes)()?;
         Id::new(hex(&bytes[..16]))
+    }
+
+    /// Fit for a secret that this device makes, such as the code of an invite. Nothing if the
+    /// system has no chance to give.
+    pub fn random(&self) -> Option<[u8; 64]> {
+        (self.chance.bytes)()
     }
 
     /// Finds out what these people are called, if nobody has asked yet. Afterwards
@@ -627,6 +654,19 @@ impl Accounts {
         let at = self.accounts.iter().position(|a| a.number == number)?;
         let asked = Asked::App(number);
         let send = self.accounts[at].send(query(question), asked, &mut self.tickets);
+        let Do::Send { ticket, .. } = send else {
+            return None;
+        };
+        Some((ticket, vec![send]))
+    }
+
+    /// Sends a request that is no command because it carries something secret, such as a
+    /// password. The answer comes as for [`Accounts::ask`]. Nobody sends it again: without an
+    /// answer it may have worked, so ask the server how things are.
+    pub fn call(&mut self, number: u64, request: Request) -> Option<(u64, Vec<Do>)> {
+        let at = self.accounts.iter().position(|a| a.number == number)?;
+        let asked = Asked::App(number);
+        let send = self.accounts[at].send(request.into(), asked, &mut self.tickets);
         let Do::Send { ticket, .. } = send else {
             return None;
         };
