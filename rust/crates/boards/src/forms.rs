@@ -34,6 +34,9 @@ pub struct Form {
 #[derive(Debug)]
 pub(crate) struct Forms<S> {
     all: BTreeMap<S, Form>,
+    /// What is on its way to take the place of a text, while nobody knows whether the server has
+    /// it. Then the text from before is a change, too.
+    going: BTreeMap<S, String>,
     /// As the store has it.
     kept: String,
     /// When to write it down.
@@ -44,15 +47,11 @@ impl<S> Default for Forms<S> {
     fn default() -> Self {
         Self {
             all: BTreeMap::new(),
+            going: BTreeMap::new(),
             kept: String::new(),
             due: None,
         }
     }
-}
-
-/// Whether there is something in it to lose.
-fn is_worth(form: &Form) -> bool {
-    form.writing.text != form.writing.base
 }
 
 /// How the store keeps one.
@@ -62,9 +61,29 @@ struct Line<S> {
     writing: Writing,
     #[serde(default)]
     sent: bool,
+    /// What was on its way, if something else was typed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    going: Option<String>,
 }
 
 impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
+    /// What is on its way, if it is another text than this.
+    fn other(&self, spot: &S, text: &str) -> Option<&String> {
+        self.going.get(spot).filter(|going| *going != text)
+    }
+
+    /// An earlier start sent something else than this text, and nobody knows what became of it.
+    pub(crate) fn is_open(&self, spot: &S) -> bool {
+        let is_saving = |form: &Form| form.state == FormState::Saving;
+        self.going.contains_key(spot) && !self.all.get(spot).is_some_and(is_saving)
+    }
+
+    /// Whether there is something in it to lose.
+    fn is_worth(&self, spot: &S, form: &Form) -> bool {
+        let writing = &form.writing;
+        writing.text != writing.base || self.other(spot, &writing.text).is_some()
+    }
+
     pub(crate) fn get(&self, spot: &S) -> Option<&Form> {
         self.all.get(spot)
     }
@@ -84,7 +103,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         if !matches!(form.state, FormState::Saving | FormState::Contested) {
             form.state = FormState::Writing;
             // As it was. Then there is nothing to save, and nothing to lose.
-            if form.writing.text == form.writing.base {
+            if form.writing.text == form.writing.base && !self.going.contains_key(&spot) {
                 self.all.remove(&spot);
             }
         }
@@ -93,16 +112,25 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
 
     /// The texts that are others than what everybody has.
     pub(crate) fn unsaved(&self) -> impl Iterator<Item = (&S, &str)> {
-        let all = self.all.iter().map(|(spot, form)| (spot, &form.writing));
-        all.filter(|(_, writing)| writing.text != writing.base)
-            .map(|(spot, writing)| (spot, writing.text.as_str()))
+        let all = self.all.iter();
+        all.filter(move |(spot, form)| self.is_worth(spot, form))
+            .map(|(spot, form)| (spot, form.writing.text.as_str()))
     }
 
     fn touch(&mut self, now: u64) {
         self.due.get_or_insert(now + PAUSE);
     }
 
+    /// It is on its way, and takes the place of the text from before.
+    pub(crate) fn sends(&mut self, spot: &S, now: u64) {
+        self.set(spot, FormState::Saving, now);
+        if let Some(form) = self.all.get(spot) {
+            self.going.insert(spot.clone(), form.writing.text.clone());
+        }
+    }
+
     pub(crate) fn set(&mut self, spot: &S, state: FormState, now: u64) {
+        self.going.remove(spot);
         if let Some(form) = self.all.get_mut(spot) {
             form.state = state;
             self.touch(now);
@@ -110,6 +138,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
     }
 
     pub(crate) fn remove(&mut self, spot: &S, now: u64) -> Option<Form> {
+        self.going.remove(spot);
         let gone = self.all.remove(spot);
         if gone.is_some() {
             self.touch(now);
@@ -119,6 +148,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
 
     /// Goes on over what is there now.
     pub(crate) fn accept(&mut self, spot: &S, theirs: &str, now: u64) {
+        self.going.remove(spot);
         if let Some(form) = self.all.get_mut(spot) {
             form.writing.accept(theirs);
             form.state = FormState::Writing;
@@ -128,6 +158,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
 
     /// The server has this text now. Someone can have written on.
     pub(crate) fn saved(&mut self, spot: &S, text: &str, now: u64) {
+        self.going.remove(spot);
         let Some(form) = self.all.get_mut(spot) else {
             return;
         };
@@ -153,8 +184,36 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         self.touch(now);
     }
 
-    /// The text that others see is this now. True if a view looks different for it.
-    pub(crate) fn meet(&mut self, spot: &S, theirs: &str, now: u64) -> bool {
+    /// An earlier start sent something, and something else was typed after that. Nothing if this
+    /// says no more about it.
+    fn meet_own(&mut self, spot: &S, theirs: &str, is_fresh: bool, now: u64) -> Option<bool> {
+        let form = self.all.get(spot)?;
+        let going = self.going.get(spot)?;
+        if form.state == FormState::Saving {
+            return None;
+        }
+        let got_there = going == theirs;
+        if !got_there && !is_fresh {
+            // What this device has can be from before.
+            return Some(false);
+        }
+        if form.writing.text == theirs {
+            self.remove(spot, now);
+        } else if got_there || form.writing.base == theirs {
+            self.accept(spot, theirs, now);
+        } else {
+            self.going.remove(spot);
+            return None;
+        }
+        Some(true)
+    }
+
+    /// The text that others see is this now. True if a view looks different for it. `is_fresh`
+    /// says that it is from the server, and not what this device had last.
+    pub(crate) fn meet(&mut self, spot: &S, theirs: &str, is_fresh: bool, now: u64) -> bool {
+        if let Some(is_other) = self.meet_own(spot, theirs, is_fresh, now) {
+            return is_other;
+        }
         let Some(form) = self.all.get_mut(spot) else {
             return false;
         };
@@ -191,7 +250,13 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
                 FormState::Writing
             };
             let writing = line.writing;
-            self.all.entry(line.spot).or_insert(Form { writing, state });
+            if self.all.contains_key(&line.spot) {
+                continue;
+            }
+            if let Some(going) = line.going {
+                self.going.insert(line.spot.clone(), going);
+            }
+            self.all.insert(line.spot, Form { writing, state });
         }
         self.kept = kept;
     }
@@ -205,16 +270,18 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
 
     /// Whether anything here is another text than the one that everybody has.
     pub(crate) fn has_unsaved(&self) -> bool {
-        self.all.values().any(is_worth)
+        self.unsaved().next().is_some()
     }
 
     fn text(&self) -> String {
-        let lines = self.all.iter().filter(|(_, form)| is_worth(form));
+        let lines = self.all.iter();
+        let lines = lines.filter(|(spot, form)| self.is_worth(spot, form));
         let lines: Vec<Line<S>> = lines
             .map(|(spot, form)| Line {
                 spot: spot.clone(),
                 writing: form.writing.clone(),
                 sent: matches!(form.state, FormState::Saving | FormState::Unsure),
+                going: self.other(spot, &form.writing.text).cloned(),
             })
             .collect();
         if lines.is_empty() {
@@ -253,6 +320,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
     pub(crate) fn rescue(&mut self) -> Vec<(S, String)> {
         self.due = None;
         self.kept.clear();
+        self.going.clear();
         std::mem::take(&mut self.all)
             .into_iter()
             .filter(|(_, form)| {
@@ -313,14 +381,14 @@ mod tests {
     fn a_text_of_somebody_else_is_never_written_over_unseen() {
         let mut forms = forms();
         forms.write(spot(), "old", "mine".into(), 0);
-        assert!(!forms.meet(&spot(), "old", 0));
-        assert!(forms.meet(&spot(), "theirs", 0));
+        assert!(!forms.meet(&spot(), "old", true, 0));
+        assert!(forms.meet(&spot(), "theirs", true, 0));
         assert_eq!(forms.get(&spot()).unwrap().state, FormState::Contested);
         // Typing doesn't make that go away.
         forms.write(spot(), "theirs", "mine too".into(), 0);
         assert_eq!(forms.get(&spot()).unwrap().state, FormState::Contested);
         forms.accept(&spot(), "theirs", 0);
-        assert!(!forms.meet(&spot(), "theirs", 0));
+        assert!(!forms.meet(&spot(), "theirs", true, 0));
         assert_eq!(forms.get(&spot()).unwrap().state, FormState::Writing);
     }
 
@@ -333,14 +401,65 @@ mod tests {
         let mut again = self::forms();
         again.found(kept.clone());
         assert_eq!(again.get(&spot()).unwrap().state, FormState::Unsure);
-        assert!(again.meet(&spot(), "mine", 0), "the server has it");
+        assert!(again.meet(&spot(), "mine", true, 0), "the server has it");
         assert_eq!(again.get(&spot()), None);
         assert_eq!(again.keep(0, true), Some(String::new()));
         // Otherwise it can be sent again.
         let mut other = self::forms();
         other.found(kept);
-        assert!(!other.meet(&spot(), "old", 0));
+        assert!(!other.meet(&spot(), "old", true, 0));
         assert_eq!(other.get(&spot()).unwrap().state, FormState::Unsure);
+    }
+
+    #[test]
+    fn a_change_that_is_undone_during_its_save_is_still_one() {
+        for typed in ["old", "newer"] {
+            let mut forms = forms();
+            forms.write(spot(), "old", "new".into(), 0);
+            forms.sends(&spot(), 0);
+            forms.write(spot(), "old", typed.into(), 1);
+            assert!(forms.has_unsaved());
+            let kept = forms.keep(1, true).unwrap();
+            // The answer says that the server has the other text.
+            forms.saved(&spot(), "new", 2);
+            let form = forms.get(&spot()).unwrap();
+            assert_eq!(form.writing.base, "new");
+            assert_eq!(form.writing.text, typed);
+
+            // The app ended before the answer. This device still has the text from before.
+            let again = || {
+                let mut again = self::forms();
+                again.found(kept.clone());
+                assert!(!again.meet(&spot(), "old", false, 0));
+                assert!(again.has_unsaved());
+                again
+            };
+            let mut there = again();
+            assert!(there.meet(&spot(), "new", true, 0));
+            let form = there.get(&spot()).unwrap();
+            assert_eq!(form.state, FormState::Writing);
+            assert_eq!(form.writing.base, "new");
+            assert_eq!(form.writing.text, typed);
+            // Or it never got there.
+            let mut lost = again();
+            assert!(lost.meet(&spot(), "old", true, 0));
+            assert_eq!(lost.has_unsaved(), typed == "newer");
+            // Or somebody else was faster.
+            let mut beaten = again();
+            assert!(beaten.meet(&spot(), "theirs", true, 0));
+            let state = &beaten.get(&spot()).unwrap().state;
+            assert_eq!(*state, FormState::Contested);
+        }
+    }
+
+    /// An empty field after a new line or column was sent is only ready for the next one.
+    #[test]
+    fn what_is_added_cannot_be_undone_in_its_field() {
+        let mut forms = forms();
+        forms.write(spot(), "", "new".into(), 0);
+        forms.set(&spot(), FormState::Saving, 0);
+        forms.write(spot(), "", String::new(), 1);
+        assert!(!forms.has_unsaved());
     }
 
     #[test]

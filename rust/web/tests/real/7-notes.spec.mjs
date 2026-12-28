@@ -234,6 +234,58 @@ withNotes("the same note in two tabs of one person loses nothing of either", asy
   }
 });
 
+withNotes("a change that is undone during its save is undone for everybody", async ({
+  owner,
+  write,
+}) => {
+  const { id, title } = await write("Undone", "one");
+  const page = await owner.open(`/notes/${id}`);
+  await expect(heading(page)).toHaveText(title);
+  await press(view(page), "Edit");
+  await stage(owner.context, "slow", { ms: 3_000 });
+  await words(page).fill("one two");
+  // It saves itself after 1.5 seconds, and the server hears of that 3 seconds later.
+  await page.waitForTimeout(2_500);
+  await words(page).fill("one");
+  await press(view(page), "Done");
+  await expect(words(page)).toBeVisible();
+  await expect.poll(() => text(owner, id), { timeout: 15_000 }).toBe("one two");
+  await expect.poll(() => text(owner, id), { timeout: 15_000 }).toBe("one");
+  await expect(words(page)).toHaveCount(0, { timeout: 15_000 });
+  await stage(owner.context, "slow");
+  await page.reload();
+  await expect(view(page).getByText("one", { exact: true })).toBeVisible();
+  await press(view(page), "Edit");
+  await expect(words(page)).toHaveValue("one");
+});
+
+withNotes("half a word of a Japanese keyboard stays in this browser", async ({ owner, write }) => {
+  const { id, title } = await write("Kana", "one");
+  const page = await owner.open(`/notes/${id}`);
+  await expect(heading(page)).toHaveText(title);
+  await press(view(page), "Edit");
+  // As a keyboard does it that composes. No browser lets a test use a real one.
+  const compose = (kind, value) =>
+    words(page).evaluate(
+      (area, [kind, value]) => {
+        const event = (name) => new CompositionEvent(name, { bubbles: true, data: "" });
+        if (kind === "compositionstart") area.dispatchEvent(event(kind));
+        if (area.value !== value) {
+          area.value = value;
+          area.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+        }
+        if (kind === "compositionend") area.dispatchEvent(event(kind));
+      },
+      [kind, value],
+    );
+  await compose("compositionstart", "one か");
+  await page.waitForTimeout(3_000);
+  expect(await text(owner, id)).toBe("one");
+  // The word is done as it was, without another letter.
+  await compose("compositionend", "one か");
+  await expect.poll(() => text(owner, id)).toBe("one か");
+});
+
 withNotes("what is open in the history stays open when something changes", async ({ owner, write }) => {
   const { id, title } = await write("Ledger", "ten\ntwenty");
   await owner.run("notes.update", { note: id, revision: 0, body: "ten\nthirty" });

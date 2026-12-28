@@ -189,8 +189,12 @@ impl SettingsView {
             let now = written(now);
             if let Some(own) = self.limits.get_mut(&column) {
                 if own.saved != now {
-                    (own.saved, own.problem) = (now.clone(), false);
-                    own.field.set_value(now, cx);
+                    let before = std::mem::replace(&mut own.saved, now.clone());
+                    // What someone has typed since they saved stays.
+                    if own.field.value(cx).trim() == before.as_ref() {
+                        own.problem = false;
+                        own.field.set_value(now, cx);
+                    }
                 }
                 continue;
             }
