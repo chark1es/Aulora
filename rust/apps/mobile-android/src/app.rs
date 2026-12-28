@@ -724,6 +724,14 @@ impl App {
         self.run(env, |client, now| client.share(text, count, now))
     }
 
+    /// Whether a reply in a thread goes to its channel as well.
+    pub fn also(self: &Rc<Self>, env: &mut Env, room: &Room, on: bool) -> Result<()> {
+        self.run(env, |client, _| {
+            client.also(room, on);
+            Vec::new()
+        })
+    }
+
     pub fn take_out(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
         self.run(env, |client, now| client.take_out(room.account, file, now))
     }

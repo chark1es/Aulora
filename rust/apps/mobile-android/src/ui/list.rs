@@ -226,7 +226,6 @@ impl Screen for Rows {
     }
 
     fn row_leaves(&self, env: &mut Env, id: jlong, row: &View) -> Result<()> {
-        self.faces.forget(id);
         self.list.row_leaves(env, id, row)
     }
 
