@@ -36,15 +36,6 @@ pub(crate) enum Asked {
         file: Id,
         revision: i64,
     },
-    Pages {
-        file: Id,
-        revision: i64,
-    },
-    PageText {
-        file: Id,
-        revision: i64,
-        page: u32,
-    },
     Edit(Id),
     Link {
         file: Id,
@@ -95,12 +86,18 @@ pub(crate) enum Asked {
         round: u32,
     },
     EditDoc(Id),
+    /// Something else leads to this file, and shows what it is called.
+    Referred(Id),
+    /// What a picture says, before others can read it.
+    Tells(u64),
 }
 
 /// What a command was for.
 #[derive(Clone, Debug)]
 pub(crate) enum Acted {
     Change {
+        /// The number that somebody knows it by.
+        own: u64,
         file: Id,
         change: Change,
     },

@@ -17,6 +17,8 @@ mod keeper;
 mod keeps;
 mod lists;
 mod loads;
+mod passing;
+mod refers;
 mod runner;
 mod saves;
 mod search;
@@ -49,6 +51,7 @@ pub use self::{
     keeper::{Back, Job, Keeper},
     lists::List,
     loads::{Going as Leaving, To},
+    refers::Referred,
     runner::{Disk, Runner, Step},
     search::Search,
     telling::{Ask, Finding, Take, Telling, others_read},
@@ -168,6 +171,8 @@ pub enum Say {
     Google,
     /// Anything of this Google document.
     Doc(Id),
+    /// [`Drive::referred`] of this file. It may have to be needed again.
+    Referred(Id),
     /// What the device keeps for reading without a connection.
     Kept,
     /// What came of [`Drive::change`] and the like. If it didn't work, this says why.
@@ -175,6 +180,9 @@ pub enum Say {
         act: u64,
         result: Result<(), String>,
     },
+    /// [`Drive::change`] with this number would show a picture to others that can say where it was
+    /// taken. Nothing happens until somebody has answered [`Drive::asks`].
+    Asks(u64),
     /// New content is on the server. `file` is the one that it is in.
     Saved { act: u64, file: Id, saved: Saved },
     /// Say why something didn't work.

@@ -1012,6 +1012,238 @@ fn words_in_steps_are_only_those_that_were_typed() {
     assert_eq!(typed(&edits), "Hello there");
 }
 
+// Pictures that are here already, before others can read them.
+
+/// A photo of Mira's in their own files.
+fn photo(revision: i64) -> Value {
+    let mut file = file("boat", revision);
+    (file["name"], file["format"]) = (json!("boat.jpg"), json!("jpeg"));
+    file
+}
+
+fn told(revision: i64, current: &str, older: &str) -> Value {
+    let finding = |says: &str| match says {
+        "" => json!({}),
+        says => json!({says: true}),
+    };
+    json!({"revision": revision, "current": finding(current), "older": finding(older)})
+}
+
+fn open_channel() -> Change {
+    Change::Move(FilePlace::Channel(id("open")))
+}
+
+impl App {
+    fn with_photo() -> Self {
+        let mut app = Self::online();
+        app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+        let page = json!({"files": [photo(3), file("words", 1)], "next": null});
+        app.snapshot("files:user:mira", page);
+        app
+    }
+
+    fn change(&mut self, name: &str, change: Change) -> u64 {
+        self.with(|drive, now| drive.change(&id(name), change, now))
+    }
+
+    fn decide(&mut self, act: u64, take: Take) {
+        self.call(|drive, now| drive.answer(act, take, now));
+    }
+
+    fn copies(&self) -> Vec<aulora_api::files::CopyClean> {
+        let sent = self.wants.iter().filter_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::CopyClean(copy) => Some(copy.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        sent.collect()
+    }
+}
+
+#[test]
+fn nobody_gets_to_read_a_picture_before_it_was_looked_at() {
+    let mut app = App::with_photo();
+    let act = app.change("boat", open_channel());
+    assert!(app.drive.is_looking(act) && app.drive.has_changes());
+    assert_eq!((app.has("GetTells"), app.has("Move")), (1, 0));
+    app.answer("GetTells", Ok(told(3, "place", "")));
+    // Nothing goes before the answer, and whoever closes the app is asked.
+    assert!(app.says.contains(&Say::Asks(act)) && app.drive.has_changes());
+    assert_eq!(app.has("Move"), 0);
+    let ask = app.drive.asks(act).unwrap();
+    assert!(ask.text.starts_with("This picture says where"), "{ask:?}");
+    // Somebody else's answer changes nothing here.
+    app.decide(act + 100, Take::AsItIs);
+    assert_eq!(app.has("Move"), 0);
+    app.decide(act, Take::AsItIs);
+    assert_eq!(app.has("Move"), 1);
+    app.done("Move", Ok(Value::Null));
+    // It is the same number from the beginning to the end.
+    let result = Ok(());
+    assert!(app.says.contains(&Say::Acted { act, result }));
+    assert!(!app.drive.has_changes());
+}
+
+#[test]
+fn what_says_nothing_or_goes_to_nobody_new_is_not_asked_about() {
+    let mut app = App::with_photo();
+    app.change("words", open_channel());
+    app.change("boat", Change::Rename("lake.jpg".into()));
+    app.change("boat", Change::Share(vec![]));
+    assert_eq!(app.has("GetTells"), 0);
+    assert_eq!(
+        (app.has("Move"), app.has("Rename"), app.has("Share")),
+        (1, 1, 1)
+    );
+    let act = app.change("boat", open_channel());
+    app.answer("GetTells", Ok(told(3, "", "")));
+    assert!(!app.says.contains(&Say::Asks(act)));
+    assert_eq!(app.has("Move"), 2);
+}
+
+#[test]
+fn others_get_a_copy_and_the_picture_stays_where_it_is() {
+    let mut app = App::with_photo();
+    let act = app.change("boat", open_channel());
+    app.answer("GetTells", Ok(told(3, "", "place")));
+    app.decide(act, Take::Clean);
+    let copy = app.copies().remove(0);
+    assert_eq!((copy.file, copy.revision), (id("boat"), 3));
+    assert_eq!(copy.place, FilePlace::Channel(id("open")));
+    assert_eq!(copy.name, "boat.jpg");
+    assert_eq!(app.has("Move"), 0);
+    let saved = json!({"revision": 1, "head": 1, "conflict": null, "fork": null});
+    app.answer("CopyClean", Ok(saved));
+    let made = |say: &Say| matches!(say, Say::Saved { act: own, file, .. } if *own == act && *file == copy.copy);
+    assert!(app.says.iter().any(made));
+
+    // For somebody by name it lies beside the first one, and only they get to read it.
+    let theo = aulora_api::files::Person {
+        user: id("theo"),
+        edit: false,
+    };
+    let act = app.change("boat", Change::Share(vec![theo.clone()]));
+    app.answer("GetTells", Ok(told(3, "camera", "")));
+    app.decide(act, Take::Clean);
+    let copy = app.copies().remove(0);
+    assert_eq!((copy.place, copy.people), (FilePlace::Private, vec![theo]));
+    assert_eq!(copy.name, "boat (copy).jpg");
+    assert_eq!(app.has("Share"), 0);
+}
+
+#[test]
+fn a_copy_that_got_no_answer_is_not_made_twice() {
+    let mut app = App::with_photo();
+    let act = app.change("boat", open_channel());
+    app.answer("GetTells", Ok(told(3, "place", "")));
+    app.decide(act, Take::Clean);
+    let first = app.copies().remove(0);
+    app.cut();
+    let mut app = app.restart();
+    app.welcome(2);
+    let again = app.copies().remove(0);
+    assert_eq!((again.copy, again.once.save), (first.copy, first.once.save));
+}
+
+#[test]
+fn a_picture_that_nobody_could_look_at_stays_where_it_is() {
+    let mut app = App::with_photo();
+    let act = app.change("boat", open_channel());
+    app.answer("GetTells", no(Code::RateLimited));
+    let why = "Nothing was shared, because nobody could look at this picture. No.";
+    let result = Err(why.to_owned());
+    assert!(app.says.contains(&Say::Acted { act, result }));
+    assert_eq!(app.has("Move"), 0);
+    // One that can't be cleaned goes as it is, or not at all.
+    let act = app.change("boat", open_channel());
+    app.answer("GetTells", Ok(told(3, "unsure", "")));
+    app.decide(act, Take::Clean);
+    assert!(app.copies().is_empty() && app.drive.asks(act).is_some());
+    app.decide(act, Take::Leave);
+    assert!(app.drive.asks(act).is_none() && !app.drive.has_changes());
+    assert_eq!(app.has("Move"), 0);
+}
+
+#[test]
+fn an_answer_does_not_count_for_a_version_that_came_after_the_question() {
+    let mut app = App::with_photo();
+    let act = app.change("boat", open_channel());
+    app.answer("GetTells", Ok(told(3, "camera", "")));
+    let page = json!({"files": [photo(4)], "next": null});
+    app.snapshot("files:user:mira", page);
+    app.decide(act, Take::AsItIs);
+    assert_eq!((app.has("Move"), app.has("GetTells")), (0, 1));
+    assert!(app.drive.is_looking(act));
+    app.answer("GetTells", Ok(told(4, "place", "camera")));
+    assert!(app.drive.asks(act).unwrap().text.contains("says where"));
+    // Without a connection the question waits, and nothing is lost.
+    app.cut();
+    app.decide(act, Take::AsItIs);
+    assert!(app.drive.asks(act).is_some());
+    app.welcome(2);
+    app.decide(act, Take::AsItIs);
+    assert_eq!(app.has("Move"), 1);
+}
+
+#[test]
+fn a_question_goes_when_the_access_does() {
+    let mut app = App::with_photo();
+    let act = app.change("boat", open_channel());
+    app.answer("GetTells", Ok(told(3, "place", "")));
+    app.close_stream("files:user:mira");
+    assert!(app.drive.asks(act).is_none());
+    app.decide(act, Take::AsItIs);
+    assert_eq!(app.has("Move"), 0);
+}
+
+#[test]
+fn a_card_can_say_what_the_file_is_called_that_it_leads_to() {
+    let mut app = App::online();
+    let both = [id("a"), id("b")];
+    app.call(|drive, now| drive.need(&both, now));
+    app.call(|drive, now| drive.need(&both, now));
+    assert_eq!(app.has("Open"), 2, "once for each");
+    assert_eq!(app.drive.referred(&both[0]), Some(&Referred::Loading));
+    app.answer("Open", Ok(opened(file("a", 1))));
+    app.answer("Open", no(Code::NotFound));
+    let name = |app: &App| match app.drive.referred(&both[0]) {
+        Some(Referred::Here(file)) => file.name.clone().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(name(&app), "a.txt");
+    assert_eq!(app.drive.referred(&both[1]), Some(&Referred::Gone));
+    // Without a connection it is still called that. With the next one, it is looked at again.
+    app.cut();
+    assert_eq!(name(&app), "a.txt");
+    app.says.clear();
+    app.welcome(2);
+    assert!(app.says.contains(&Say::Referred(both[0].clone())));
+    assert_eq!(app.has("Open"), 0);
+    app.call(|drive, now| drive.need(&both[..1], now));
+    app.answer("Open", no(Code::Denied));
+    assert_eq!(app.drive.referred(&both[0]), Some(&Referred::Gone));
+}
+
+#[test]
+fn what_the_sync_tells_somebody_changes_an_open_file() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    assert_eq!(app.has("Open"), 0);
+    let other = json!({"id": "n1", "file": "b"});
+    app.event("user:mira", "file_notice", other);
+    assert_eq!(app.has("Open"), 0);
+    let news = json!({"id": "n2", "file": "a"});
+    app.event("user:mira", "file_notice", news);
+    // Its links are asked for with the answer.
+    assert_eq!(app.has("Open"), 1);
+    let mut linked = opened(file("a", 1));
+    linked["links"] = json!(["l1"]);
+    app.answer("Open", Ok(linked));
+    assert_eq!(app.has("GetLink"), 1);
+}
+
 // Google documents.
 
 fn opened_google(kind: &str, modified: i64) -> Value {

@@ -1,5 +1,5 @@
 //! New content that has to arrive exactly once: a file that is made, a new version, an old one
-//! that is brought back, a decision between two, and copies from Google. Each is written down
+//! that is brought back, a decision between two, and copies. Each is written down
 //! before it leaves, and goes on after a restart.
 
 use aulora_api::{
@@ -46,6 +46,7 @@ fn file(work: &Work) -> &Id {
         Work::Resolve(it) => &it.file,
         Work::Import(it) => &it.file,
         Work::CopyGoogle(it) => &it.file,
+        Work::CopyClean(it) => &it.copy,
         Work::RefreshCopy(it) => &it.file,
     }
 }
@@ -58,13 +59,18 @@ pub(crate) struct Saves {
 impl Saves {
     pub fn start(&mut self, hub: &mut Hub, work: Work) -> u64 {
         let number = hub.number();
+        self.start_as(number, work);
+        number
+    }
+
+    /// Under a number that somebody has already.
+    pub fn start_as(&mut self, number: u64, work: Work) {
         self.all.push(Save {
             number,
             file: file(&work).clone(),
             saving: Saving::new(work),
             due: None,
         });
-        number
     }
 
     /// Something is on its way for this file.
