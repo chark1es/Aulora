@@ -110,7 +110,7 @@ fn write(from: &mut File, plan: &Plan, path: &Path) -> io::Result<()> {
     for piece in plan.pieces() {
         if let Piece::Keep(range) = piece {
             from.seek(SeekFrom::Start(range.start))?;
-            let copied = io::copy(&mut from.by_ref().take(piece.size()), &mut to)?;
+            let copied = io::copy(&mut io::Read::by_ref(from).take(piece.size()), &mut to)?;
             if copied != piece.size() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
