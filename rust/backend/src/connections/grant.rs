@@ -89,11 +89,14 @@ impl From<Trouble> for Error {
             Trouble::NotConnected => denied("Connect your account first."),
             Trouble::Lost => denied("The connection has ended. Connect your account again."),
             Trouble::NeedsAccess => denied("Allow Aulora to make changes first."),
-            Trouble::Resting(ms) => Self::Failure(Failure {
-                code: Code::RateLimited,
-                message: "The service wants a pause. Try again later.".into(),
-                retry_after_ms: Some(ms.max(0).unsigned_abs()),
-            }),
+            Trouble::Resting(ms) => {
+                let failure = Failure {
+                    code: Code::RateLimited,
+                    message: "The service wants a pause. Try again later.".into(),
+                    retry_after_ms: Some(ms.max(0).unsigned_abs()),
+                };
+                Self::Failure(failure.into())
+            }
             Trouble::Unavailable | Trouble::Unanswered => Self::new(
                 Code::Unavailable,
                 "The service doesn't answer. Try again later.",

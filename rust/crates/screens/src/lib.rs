@@ -699,6 +699,12 @@ impl Client {
                     }
                 }
             }
+            Told::Lapsed { number, name, why } => {
+                self.rested(number);
+                self.saved.take_if(|(own, _)| *own == number);
+                self.notice = Some(format!("{name}: {}", why.message()));
+                self.forget();
+            }
             Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
             // Both are for `arriving`.
             Told::Returned { .. } | Told::Version { .. } => {}

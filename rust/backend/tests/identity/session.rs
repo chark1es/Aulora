@@ -1,9 +1,10 @@
 use crate::{
+    account::forgot,
     support::{Fixture, ORIGIN, Socket},
     world::{Answer, DAY, MINUTE, OWNER, PASSWORD, World, pair},
 };
 use aulora_api::{
-    Client, Id, SYNC, Server,
+    Client, Id, SYNC, Server, SessionOver,
     access::UpdateWorkspace,
     identity::{Confirm, DeleteAccount, RevokeOthers, RevokeSession, Sessions, path},
 };
@@ -457,6 +458,153 @@ async fn a_leftover_cookie_is_like_none() {
     world.server.close().await;
 }
 
+fn over(reason: SessionOver) -> Server {
+    let reason = Some(reason);
+    Server::SignInRequired { reason }
+}
+
+/// What a device hears if it asks with this token, which has to be over.
+async fn told(world: &World, token: &str) -> Option<SessionOver> {
+    let answer = world.query(token, &Sessions {}).await;
+    assert_eq!(answer.status, 401);
+    answer.refused("sign_in_required");
+    // Nothing about anybody or anything else.
+    let known = ["code", "message", "reason"];
+    let mut fields = answer.body.as_object().unwrap().keys();
+    assert!(
+        fields.all(|name| known.contains(&name.as_str())),
+        "{answer:?}"
+    );
+    assert_eq!(answer.body["message"], "Sign in again to continue.");
+    SessionOver::of(&answer.body)
+}
+
+/// A device that is signed in, with an open socket.
+struct Phone {
+    token: String,
+    session: Id,
+    socket: Socket,
+}
+
+impl Phone {
+    async fn of(world: &World, email: &str) -> Self {
+        let answer = world.sign_in(email, PASSWORD).await.ok();
+        let token = answer.token();
+        Self {
+            session: Id::new(answer.text("session")).unwrap(),
+            socket: world.server.connect(&token).await,
+            token,
+        }
+    }
+
+    /// What it hears, which has to be the same on its socket and over HTTP.
+    async fn hears(&mut self, world: &World) -> Option<SessionOver> {
+        let last = loop {
+            match self.socket.next().await {
+                Some(Server::SignInRequired { reason }) => break reason,
+                Some(_) => {}
+                None => panic!("the socket closed without a word"),
+            }
+        };
+        assert_eq!(self.socket.next().await, None);
+        assert_eq!(told(world, &self.token).await, last);
+        last
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_learns_why_its_session_is_over() {
+    use SessionOver::{Ended, PasswordChanged};
+    let Some((world, laptop)) = World::new(&[]).await else {
+        return;
+    };
+    world.drain().await;
+    world.take_letters();
+    // Signed out from elsewhere, by itself, and with all others.
+    let mut phone = Phone::of(&world, OWNER).await;
+    let revoke = RevokeSession {
+        session: phone.session.clone(),
+    };
+    world.command(&laptop, &revoke).await.ok();
+    assert_eq!(phone.hears(&world).await, Some(Ended));
+    let mut phone = Phone::of(&world, OWNER).await;
+    let out = world.post_as(path::SIGN_OUT, &phone.token, json!({}));
+    out.await.ok();
+    assert_eq!(phone.hears(&world).await, Some(Ended));
+    let mut phone = Phone::of(&world, OWNER).await;
+    world.command(&laptop, &RevokeOthers {}).await.ok();
+    assert_eq!(phone.hears(&world).await, Some(Ended));
+
+    // By a password that was changed, and one that was reset. Then the laptop hears it too.
+    let mut phone = Phone::of(&world, OWNER).await;
+    let change = json!({"current": PASSWORD, "password": "Second-pass-2"});
+    world.post_as(path::PASSWORD, &laptop, change).await.ok();
+    assert_eq!(phone.hears(&world).await, Some(PasswordChanged));
+    world.letter(OWNER).await;
+    let mut socket = world.server.connect(&laptop).await;
+    let link = forgot(&world, OWNER).await;
+    let reset = json!({"token": link, "password": PASSWORD});
+    world.post(path::RESET_FINISH, reset).await.ok();
+    assert_eq!(socket.next().await, Some(over(PasswordChanged)));
+    assert_eq!(told(&world, &laptop).await, Some(PasswordChanged));
+
+    // With the whole account, also for a device that was signed out before.
+    let mira = world.account(MIRA).await;
+    let mut phone = Phone::of(&world, MIRA).await;
+    world.command(&mira, &DeleteAccount {}).await.ok();
+    assert_eq!(phone.hears(&world).await, Some(Ended));
+    assert_eq!(told(&world, &mira).await, Some(Ended));
+
+    // Whoever loses their place after that has nothing to come back to, and an old reason
+    // doesn't hide it.
+    world.sql("DELETE FROM members").await.unwrap();
+    assert_eq!(told(&world, &laptop).await, Some(Ended));
+
+    // Nobody knows a token that somebody made up, and it tells them nothing.
+    assert_eq!(told(&world, "made-up").await, None);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reason_stays_for_a_season_after_a_session_ran_out() {
+    use SessionOver::{Ended, RanOut};
+    let Some((world, laptop)) = World::new(&[]).await else {
+        return;
+    };
+    let mut phone = Phone::of(&world, OWNER).await;
+    let lost = world.sign_in(OWNER, PASSWORD).await.ok();
+    let revoke = RevokeSession {
+        session: Id::new(lost.text("session")).unwrap(),
+    };
+    world.command(&laptop, &revoke).await.ok();
+    let lost = lost.token();
+    let left = "SELECT 1 FROM sessions WHERE revoked_at IS NOT NULL AND (device IS NOT NULL
+        OR platform IS NOT NULL)";
+    assert_eq!(world.sql(left).await, Ok(0), "it says which device it was");
+
+    // Nobody tells a socket that time has passed. The next request finds out.
+    world.server.advance(30 * DAY);
+    phone.socket.subscribe("workspace", None).await;
+    assert_eq!(phone.hears(&world).await, Some(RanOut));
+    world.drain().await;
+    assert_eq!(told(&world, &phone.token).await, Some(RanOut));
+    assert_eq!(told(&world, &lost).await, Some(Ended));
+
+    world.server.advance(59 * DAY);
+    world.drain().await;
+    assert_eq!(told(&world, &lost).await, Some(Ended));
+    world.server.advance(DAY);
+    world.drain().await;
+    // It was signed out a month before the phone.
+    assert_eq!(told(&world, &lost).await, None);
+    assert_eq!(told(&world, &phone.token).await, Some(RanOut));
+    world.server.advance(30 * DAY);
+    world.drain().await;
+    assert_eq!(told(&world, &phone.token).await, None);
+    assert_eq!(world.count("sessions").await, 0);
+    world.server.close().await;
+}
+
 /// Follows the workspace, from now on.
 async fn follow(socket: &mut Socket) {
     socket.subscribe("workspace", None).await;
@@ -503,7 +651,7 @@ async fn signing_out_answers_at_once_and_ends_every_socket_soon() {
     let end = answered + Duration::from_secs(2);
     let (one, two) = tokio::join!(rest(&mut one, end), rest(&mut two, end));
     for frames in [one, two] {
-        assert_eq!(frames, [Server::SignInRequired]);
+        assert_eq!(frames, [over(SessionOver::Ended)]);
     }
     // The change did go out, to whoever may see it.
     let Some(Server::Event { data, .. }) = other.next().await else {
@@ -547,7 +695,7 @@ async fn a_socket_that_ends_its_own_session_hears_of_that_and_nothing_else() {
     let output = Value::Null;
     assert_eq!(socket.next().await, Some(Server::Done { op, output }));
     assert!(started.elapsed() >= SETTLE);
-    assert_eq!(socket.next().await, Some(Server::SignInRequired));
+    assert_eq!(socket.next().await, Some(over(SessionOver::Ended)));
     assert_eq!(socket.next().await, None);
     world.server.close().await;
 }

@@ -101,7 +101,7 @@ impl Job for Outgoing {
         let mut ctx = run.begin().await?;
         access::invite_mailed(&mut ctx, invite, &mail).await?;
         ctx.commit().await?;
-        failure.map_or(Ok(()), |failure| Err(Error::Failure(failure)))
+        failure.map_or(Ok(()), |failure| Err(Error::Failure(failure.into())))
     }
 }
 

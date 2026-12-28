@@ -422,7 +422,7 @@ fn a_film_opens_in_another_app_once_it_is_saved() {
 }
 
 #[test]
-fn copies_go_when_someone_signs_out_and_stay_when_the_server_says_so() {
+fn copies_go_with_the_account_and_stay_for_the_next_sign_in() {
     let mut phone = Phone::new();
     let account = phone.account;
     let owner = phone.client.owner(account).unwrap().to_owned();
@@ -438,12 +438,21 @@ fn copies_go_when_someone_signs_out_and_stay_when_the_server_says_so() {
     assert_eq!(phone.client.chores(), [keep, drives]);
     // This one takes both.
     phone.act(&Action::SignOut(account));
-    assert_eq!(phone.client.chores(), [Chore::Clear { owner }]);
+    let clear = || Chore::Clear {
+        owner: owner.clone(),
+    };
+    assert_eq!(phone.client.chores(), [clear()]);
 
-    let mut phone = Phone::new();
-    phone.client.chores();
-    phone.hear(Server::SignInRequired);
-    assert!(phone.client.chores().is_empty());
+    for (reason, chores) in [
+        (Some(SessionOver::Ended), vec![clear()]),
+        (Some(SessionOver::PasswordChanged), vec![]),
+        (None, vec![]),
+    ] {
+        let mut phone = Phone::new();
+        phone.client.chores();
+        phone.hear(Server::SignInRequired { reason });
+        assert_eq!(phone.client.chores(), chores, "{reason:?}");
+    }
 }
 
 #[test]

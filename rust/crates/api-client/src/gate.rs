@@ -1,5 +1,5 @@
 //! Discovery and the version gate. Nothing else may run before it opens.
-use aulora_api::{API_VERSION, CONFIG, Config, DISCOVERY, Discovery, SYNC, decode};
+use aulora_api::{API_VERSION, CONFIG, Config, DISCOVERY, Discovery, SYNC, SessionOver, decode};
 use serde::Deserialize;
 
 const LEGACY: &str = "/.well-known/aulora.json";
@@ -24,6 +24,16 @@ pub enum Gate {
 pub struct Reply {
     pub status: u16,
     pub body: String,
+}
+
+impl Reply {
+    /// Why the session is over, if this refuses it and says why.
+    pub fn over(&self) -> Option<SessionOver> {
+        if self.status != 401 {
+            return None;
+        }
+        SessionOver::of(&serde_json::from_str(&self.body).ok()?)
+    }
 }
 
 /// `GET` of a path on one server, which a page came from or someone typed as an

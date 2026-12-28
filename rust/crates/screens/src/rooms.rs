@@ -102,20 +102,19 @@ impl Rooms {
                 self.settle(accounts, now);
                 vec![]
             }
-            Told::Left { number, why, .. } => {
+            Told::Left { number, .. } => {
                 if let Some(Room { owner, .. }) = self.rooms.remove(number) {
                     // Another sign-in to the same account goes on with them.
-                    if why.clears() && self.rooms.values().all(|room| room.owner != owner) {
+                    if self.rooms.values().all(|room| room.owner != owner) {
                         self.chores.push(Chore::Clear { owner });
                     }
-                    self.errands.push(if why.clears() {
-                        Errand::Clear(*number)
-                    } else {
-                        Errand::Close(*number)
-                    });
+                    self.errands.push(Errand::Clear(*number));
                 }
                 vec![]
             }
+            // Its store stays open, with what waits to be sent, for the next sign-in or to be
+            // cleared. Its connection has said already that it is over.
+            Told::Lapsed { .. } => vec![],
             Told::Returned { .. } | Told::Version { .. } | Told::Unsaved | Told::Untold => vec![],
         }
     }

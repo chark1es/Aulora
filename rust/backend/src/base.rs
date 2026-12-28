@@ -75,6 +75,11 @@ pub fn module() -> Module {
             "sealing again",
             include_str!("../migrations/0113_sealing_again.sql"),
         )
+        .migration(
+            114,
+            "session reasons",
+            include_str!("../migrations/0114_session_reasons.sql"),
+        )
         .migration(300, "core", include_str!("../migrations/0300_core.sql"))
         .migration(
             301,

@@ -223,14 +223,15 @@ fn what_1x_has_of_an_account_goes_only_after_a_deletion() {
     assert_eq!((forgets(&mut phone), left.count()), (None, 4));
     let left = Left::new("ended");
     let mut phone = at_home(&left);
-    phone.hear(Server::SignInRequired);
+    let reason = Some(SessionOver::Ended);
+    phone.hear(Server::SignInRequired { reason });
     assert_eq!((forgets(&mut phone), left.count()), (None, 4));
 
     let left = Left::new("deleted");
     let mut phone = at_home(&left);
     phone.press("Delete account");
     phone.press("Delete account");
-    phone.hear(Server::SignInRequired);
+    phone.hear(Server::SignInRequired { reason: None });
     let forget = Hint::Forget1x {
         user: id("mira"),
         address: SERVER.into(),
@@ -251,7 +252,7 @@ fn the_session_can_end_before_the_answer_to_a_deletion() {
     let account = phone.account;
     phone.press("Delete account");
     phone.press("Delete account");
-    phone.hear(Server::SignInRequired);
+    phone.hear(Server::SignInRequired { reason: None });
     assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
     assert!(status(&mut phone.client).contains("while your account there was being deleted"));
 
@@ -277,15 +278,19 @@ fn the_session_can_end_before_the_answer_to_a_deletion() {
     phone.out.clear();
     phone.call(|client, now| client.handle(Event::Woke(timer), now));
     let socket = socket(&phone.out);
-    phone.call(|client, now| client.handle(Event::Unauthorized { socket }, now));
+    phone.call(|client, now| {
+        let reason = None;
+        client.handle(Event::Unauthorized { socket, reason }, now)
+    });
     assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
 
     // While the question for the password is open, nothing was deleted.
     let mut phone = Phone::at_home();
     let account = phone.account;
     deleting(&mut phone);
-    phone.hear(Server::SignInRequired);
-    assert_eq!(phone.errands.last(), Some(&format!("close {account}")));
+    phone.hear(Server::SignInRequired { reason: None });
+    // So its store stays for the next sign-in.
+    assert_eq!(phone.errands, [format!("open {account}")]);
     assert!(!status(&mut phone.client).contains("deleted"));
 }
 

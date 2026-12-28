@@ -382,7 +382,9 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                     match server.live(&token, waiting, received).await {
                         End::Asked => owed.cancel(),
                         End::Closed(refused) => owed.pay(Event::Closed { socket, refused }),
-                        End::Unauthorized => owed.pay(Event::Unauthorized { socket }),
+                        End::Unauthorized(reason) => {
+                            owed.pay(Event::Unauthorized { socket, reason });
+                        }
                     }
                 });
             }
@@ -629,9 +631,13 @@ mod tests {
             told.try_recv(),
             Ok((Event::Closed { socket: 1, .. }, _))
         ));
-        owe(2).pay(Event::Unauthorized { socket: 2 });
+        let reason = None;
+        owe(2).pay(Event::Unauthorized { socket: 2, reason });
         let paid = told.try_recv();
-        assert!(matches!(paid, Ok((Event::Unauthorized { socket: 2 }, _))));
+        assert!(matches!(
+            paid,
+            Ok((Event::Unauthorized { socket: 2, .. }, _))
+        ));
         owe(3).cancel();
         assert!(told.try_recv().is_err());
     }

@@ -75,6 +75,7 @@ impl Notices {
                 Told::Ready { .. }
                 | Told::SignedIn { .. }
                 | Told::Left { .. }
+                | Told::Lapsed { .. }
                 | Told::Fetched { .. }
                 | Told::Returned { .. }
                 | Told::Version { .. }
