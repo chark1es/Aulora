@@ -80,6 +80,9 @@ impl Render for BoardView {
     }
 }
 impl Screen for BoardScreen {
+    fn revision(&self, _: &App) -> u64 {
+        u64::from(self.dirty.get())
+    }
     fn view(&self) -> AnyView {
         self.view.clone().into()
     }
@@ -659,4 +662,49 @@ fn a_registered_chat_moves_between_conversations_in_one_tab() {
     assert_ne!(rig.active(), tab);
     rig.v
         .update(|_, cx| assert!(s.read(cx).workspace.root().owner(tab).is_some()));
+}
+
+/// Closing the last tab leaves an empty window, and the tab's place in it.
+#[test]
+fn an_answer_for_the_last_closed_tab_finds_nothing() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let host = rig.host();
+    let s = rig.s.clone();
+    let tabs = rig.v.update(|_, cx| s.read(cx).open_tabs());
+    rig.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            for (_, tab) in tabs {
+                s.command(Command::Discard(tab), w, cx);
+            }
+            assert!(s.detached);
+        })
+    });
+    rig.v.run_until_parked();
+    let snapshot = |rig: &mut Rig| {
+        let s = rig.s.clone();
+        rig.v.update(|_, cx| {
+            let s = s.read(cx);
+            (
+                s.detached,
+                s.open_tabs(),
+                s.snapshot(cx),
+                s.views.titles.len(),
+            )
+        })
+    };
+    let before = snapshot(&mut rig);
+    rig.v.update(|w, cx| {
+        host.set_title("Too late", cx);
+        host.open(&"board/card/9".parse().unwrap(), Place::NewTab, w, cx);
+        host.close(w, cx);
+    });
+    rig.v.run_until_parked();
+    assert_eq!(snapshot(&mut rig), before);
+    // The window still works, with a screen of its own.
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let host = rig.host();
+    rig.v.update(|_, cx| host.set_title("In time", cx));
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "In time");
 }

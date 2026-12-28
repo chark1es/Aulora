@@ -164,6 +164,9 @@ impl Shell {
         }
         if !self.workspace.close(tab) {
             self.views.finds.remove(&tab);
+            // It is only the place of an empty window now. An answer that its
+            // screen still waits for has nothing to change here.
+            self.views.mounts.remove(&tab);
             self.detached = true;
             return self.open_button.clone();
         }
@@ -493,3 +496,4 @@ mod keys;
 mod leave;
 pub use keys::{CloseRequested, QuitRequested};
 use leave::Leaving;
+pub use leave::Work;

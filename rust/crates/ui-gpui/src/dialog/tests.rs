@@ -93,4 +93,7 @@ fn the_question_keeps_the_keyboard_when_the_shell_moves_focus() {
     v.update(|w, cx| s.update(cx, |s, cx| s.run_command("close-tab", w, cx)));
     v.run_until_parked();
     v.update(|_, cx| assert_eq!(tabs(cx), before));
+    // Except for the microphone.
+    v.update(|w, cx| s.update(cx, |s, cx| s.run_command("mute", w, cx)));
+    v.update(|_, cx| assert!(s.read(cx).call_state(cx).muted));
 }

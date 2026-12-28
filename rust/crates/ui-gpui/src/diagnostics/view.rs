@@ -49,6 +49,9 @@ impl Feature for DiagnosticsFeature {
 
 struct DiagnosticsScreen(Entity<DiagnosticsView>);
 impl Screen for DiagnosticsScreen {
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }

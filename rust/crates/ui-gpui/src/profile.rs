@@ -172,6 +172,7 @@ impl Shell {
     pub(super) fn follow_profile(&mut self, cx: &mut Context<Self>) {
         let count = self.profile.read(cx).servers.len();
         self.fit_servers(count, cx);
+        self.open_absent(cx);
         self.leave_samples(cx);
         // A server that went live has other things to find.
         self.lookup.dirty = true;

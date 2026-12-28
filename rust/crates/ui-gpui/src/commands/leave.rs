@@ -3,6 +3,19 @@
 use super::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// The unsaved work of one tab at one moment. Two of these are equal only if it
+/// is the same screen, with nothing changed since. Every question about work and
+/// every move of a tab compares them, so nobody loses what they weren't asked
+/// about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Work {
+    server: usize,
+    tab: Tab,
+    route: Tab,
+    mount: Option<u64>,
+    revision: u64,
+}
+
 /// What would take a tab's screen away.
 #[derive(Clone, Copy)]
 pub(super) enum Leaving {
@@ -45,22 +58,34 @@ impl Shell {
         tabs.any(|(_, tab)| self.stuck_in(tab, cx))
     }
 
-    /// Changes with whatever [`Self::unsaved`] is about, so that nobody agrees
-    /// to lose something they were not asked about.
-    pub fn unsaved_mark(&self, cx: &App) -> u64 {
-        let mut mark = DefaultHasher::new();
-        for (server, tab) in self.open_tabs() {
-            if self.unsaved_in(tab, cx) {
-                (server, tab).hash(&mut mark);
-                if let Some(form) = self.form(tab, cx) {
-                    form.mark(&mut mark);
-                }
-            }
-        }
-        mark.finish()
+    /// Everything that [`Self::unsaved`] is about. Without `stuck`, only what the
+    /// next window can go on with: whoever closed this one agreed to lose the
+    /// rest.
+    pub fn work(&self, stuck: bool, cx: &App) -> Vec<Work> {
+        let tabs = self.open_tabs().into_iter();
+        let unsaved = tabs
+            .filter(|(_, tab)| self.unsaved_in(*tab, cx) && (stuck || !self.stuck_in(*tab, cx)));
+        unsaved
+            .map(|(server, tab)| self.work_in(server, tab, cx))
+            .collect()
     }
 
-    /// The same for [`Self::unsent`].
+    /// What a tab holds now, also if it is nothing.
+    pub(crate) fn work_in(&self, server: usize, tab: Tab, cx: &App) -> Work {
+        let mut revision = DefaultHasher::new();
+        self.form(tab, cx).hash(&mut revision);
+        let screen = self.views.screens.get(&tab);
+        screen.map(|screen| screen.revision(cx)).hash(&mut revision);
+        Work {
+            server,
+            tab,
+            route: self.views.routes[&tab],
+            mount: self.views.mounts.get(&tab).copied(),
+            revision: revision.finish(),
+        }
+    }
+
+    /// Changes with what [`Self::unsent`] is about.
     pub fn unsent_mark(&self) -> u64 {
         let drafts = self.views.drafts.iter();
         let mut drafts: Vec<_> = drafts.filter(|it| !it.1.trim().is_empty()).collect();
@@ -75,14 +100,6 @@ impl Shell {
     pub fn unsent(&self) -> bool {
         let mut drafts = self.views.drafts.values();
         drafts.any(|draft| !draft.trim().is_empty())
-    }
-
-    /// Says that a window which closed still has work this one couldn't take.
-    pub fn say_left_behind(&mut self, cx: &mut Context<Self>) {
-        self.announce(
-            "Some unsaved work couldn’t come along. Aulora still has it",
-            cx,
-        );
     }
 
     /// Whether closing the tab loses work that is nowhere else.
