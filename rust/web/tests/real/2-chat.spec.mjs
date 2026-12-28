@@ -455,6 +455,34 @@ test("a channel, a person and a message are found by keys alone", async ({
   await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("larch");
 });
 
+test("the keys for going somewhere work as soon as their button is there", async ({ owner }) => {
+  // From the first state of a stream on, everything waits: what somebody may do comes with it.
+  const held = [];
+  let isOpen = false;
+  await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    server.onMessage((message) => {
+      const waits = !isOpen && (held.length || String(message).includes('"type":"snapshot"'));
+      if (waits) held.push(() => page.send(message));
+      else page.send(message);
+    });
+  });
+  const page = await owner.open("/chat");
+  // On a phone the button comes with the list of channels, and the keys are the same.
+  const button = page.locator('button[aria-haspopup="dialog"][aria-keyshortcuts]').first();
+  const keys = await button.getAttribute("aria-keyshortcuts");
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await page.keyboard.press(keys);
+  const dialog = page.getByRole("dialog", { name: "Go to" });
+  await expect(dialog.getByRole("combobox")).toBeFocused();
+  await page.keyboard.type("Settings");
+  isOpen = true;
+  for (const send of held) send();
+  await expect(dialog.getByRole("option", { selected: true })).toContainText("Settings");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/settings$/);
+});
+
 test.describe("a slow answer about people", () => {
   // The browser may keep what goes through a service worker from the test.
   test.use({ serviceWorkers: "block" });

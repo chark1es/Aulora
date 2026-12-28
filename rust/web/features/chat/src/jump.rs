@@ -5,7 +5,7 @@ use aulora_api::{Id, access::ChannelKind};
 use aulora_client_chat::mentions::suggest;
 use aulora_web_shell::{Route, Section, Shell, piece};
 use aulora_web_ui::{Dialog, For, Icon, fresh_id, icon, icons};
-use aulora_web_workspace::{Finder, talk_to, workspace};
+use aulora_web_workspace::{Finder, Standing, talk_to, workspace};
 use leptos::{ev::KeyboardEvent, prelude::*, task::spawn_local};
 use std::{cell::Cell, cmp::Reverse};
 use wasm_bindgen::JsCast;
@@ -83,8 +83,12 @@ pub(crate) fn begin() {
         if !plain || !key.key().eq_ignore_ascii_case("k") || event.default_prevented() {
             return;
         }
-        // Only for people who are signed in, and never over another dialog.
-        if workspace().me().with_untracked(Option::is_none) {
+        // As soon as the button is there, which can be before the page knows what someone may
+        // do. Only for people who are signed in, and never over another dialog.
+        let account = workspace().shell().account();
+        if account.with_untracked(Option::is_none)
+            || workspace().standing().get_untracked() == Standing::Outside
+        {
             return;
         }
         event.prevent_default();
