@@ -163,6 +163,48 @@ both!(
     }
 );
 
+both!(
+    the_report_of_windows_tells_a_lost_answer_from_a_time,
+    |shared| {
+        let world = World::single(shared).await;
+        let clock = world.clock.clone();
+        world.fake.set_hook(move |_, kind, side| {
+            if (kind, side) == (Kind::Final, Side::Before) {
+                clock.advance(700);
+            }
+        });
+        world
+            .fake
+            .fault(Kind::Final, 0, Effect::Fail(Failure::Transport));
+        world.push(U).await;
+        assert_eq!(world.fake.calls(Kind::Final), 2);
+        type Line = (
+            String,
+            Option<i32>,
+            i64,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            Option<Vec<i64>>,
+        );
+        let lines: Vec<Line> = sqlx::query_as(include_str!("../upload-windows.sql"))
+            .fetch_all(&world.base.pool)
+            .await
+            .unwrap();
+        let [(drive, up_to, sent, missing, median, longest, every)] = &lines[..] else {
+            panic!("{lines:?}");
+        };
+        let expected = if shared { "shared drive" } else { "My Drive" };
+        assert_eq!((drive.as_str(), up_to), (expected, &Some(1)));
+        assert_eq!((sent, missing), (&2, &1), "the first answer was lost");
+        let every = every.as_ref().unwrap();
+        assert_eq!(every.len(), 1);
+        assert!(every[0] >= 700, "{every:?}");
+        assert_eq!((median, longest), (&Some(every[0]), &Some(every[0])));
+        committed(&world).await;
+    }
+);
+
 both!(k5_a_partial_308_resumes_from_the_stated_offset, |shared| {
     let world = World::single(shared).await;
     world.fake.fault(Kind::Final, 0, Effect::Accept(16));

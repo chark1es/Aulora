@@ -139,6 +139,9 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - **Pictures in a Google presentation** are boxes with their names. Google gives only addresses to them that end soon, so
   the server would have to fetch each one and pass it on.
 - **Drawings of Windows (EMF, WMF), GIFs and turned pictures** on a slide are boxes with their names too.
+- **Merging two versions by hand.** Someone can keep one of the two, or both as two files, and nothing gets lost by that.
+  The server also takes a third version that somebody made of both (`Decision::Merged`), and no client offers it. That
+  needs both versions side by side first.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 

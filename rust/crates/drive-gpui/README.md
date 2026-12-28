@@ -24,6 +24,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
 | [`cells`](src/cells.rs) | How the chosen cells look, and changing that: bold and the like, number formats, colours, sizes, and showing them as one |
 | [`open/undo`](src/open/undo.rs) | Taking back one's own last change of an Office file or a table, and making it again |
+| [`open/zoom`](src/open/zoom.rs) | How large a picture is shown, and scrolling it |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
 | Route | Screen |

@@ -105,7 +105,7 @@ Where the tests are:
 | --- | --- |
 | PNG, JPEG and WebP at a bounded size | Proved: `a_picture_too_large_is_refused_before_it_is_decoded`, `damaged_pictures_do_not_panic` |
 | Turn, cut, and save as a version | Proved: `a_turned_and_cropped_picture_is_saved_in_its_own_format`; `window`, `a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster` |
-| **Zoom** | **Missing.** A picture is fitted into its tab |
+| **Zoom** | Proved: `window`, `a_picture_is_made_larger_and_scrolled_with_the_keyboard_alone` ◦ |
 
 ## Text, Markdown, CSV and code
 
@@ -150,8 +150,8 @@ the HTTP API. **Nothing here has ever talked to Google.** What only Google can s
 | The same through the server. Whoever has the file open hears of the new head and the conflict | Proved: `files/tests.rs`, `a_stale_save_waits_beside_the_file_for_a_decision` |
 | A decision counts only for the versions that were compared | Proved: `races`, `resolution_is_guarded_by_both_tips`, and `a_conflict_is_decided_for_what_was_seen` in `crates/drive` |
 | Keeping both makes a new file with its own readers and without a link | Proved: `races`, `keep_both_forks_the_other_version`, and `cases_diverged`, `keeping_both_forks_a_file_with_no_link` |
-| Putting both together by hand | Proved in the log (`races`). **Nothing** in the server's interface (`Decision::Merged`), and **no client offers it** |
-| Looking at the other version and deciding on the desktop | Proved: `window`, `two_versions_are_decided_between_with_the_keyboard_alone` ◦ |
+| Putting both together by hand | Not in 2.0, and in [the backlog](../../rust/BACKLOG.md#files-section-of-the-native-apps). The server takes such a version: `a_version_made_of_both_ends_the_conflict` ◦ |
+| Looking at the other version and deciding on the desktop | Proved: `window`, `two_versions_are_decided_between_with_the_keyboard_alone` ◦, `nobody_decides_over_a_version_that_they_have_not_seen` ◦, `both_versions_are_kept_as_two_files` ◦ |
 | A lost answer, or an end before or after the commit, saves once | Proved: `crash`, `death_before_commit` and `death_after_commit_replays_the_receipt`; `receipts` |
 | Another content under a save ID that was used | Proved: `receipts`, `a_reused_save_id_with_another_payload_is_rejected` |
 | Rights are asked again at the commit | Proved: `authorization`, `access_revoked_between_staging_and_publishing_stops_the_save` and `a_revocation_during_a_commit_waits_or_wins` |
@@ -175,7 +175,7 @@ the HTTP API. **Nothing here has ever talked to Google.** What only Google can s
 | A save and a decision about one file go one after the other | Proved: `races`, `a_save_and_a_resolution_serialize_per_file` |
 | Two workers on one link send a push once | Proved: `crash` (sync), `two_workers_send_one_push`; `interleaved`, with seeded histories |
 | An end at every step of a push or a pull leaves exactly one import, receipt and pair | Proved: `crash` (sync), `death_at_every_point_of_a_push` and `…_of_a_pull` |
-| **Pulls on two links to one Aulora file at once**, together with a save, a receipt and a decision | **Nothing.** `interleaved` has two links, but to two files |
+| **Pulls on two links to one Aulora file at once**, together with a save, a receipt and a decision | Proved: `both_links_of_a_file_take_in_an_edit_at_once` ◦ |
 | The order of the locks, traced | By code: `files/README.md`, "Lock order" |
 
 ### Sync fixture 1: ordinary sync
@@ -192,15 +192,15 @@ the HTTP API. **Nothing here has ever talked to Google.** What only Google can s
 
 | What | State |
 | --- | --- |
-| **(a)** Ten races, ten exact versions recovered by Aulora alone, on both kinds of drive | Proved: `cases_head`, `a_ten_races_recover_ten_exact_revisions`, with uploads in several chunks. **Not with a single chunk** |
-| **(b)** F1 to F8 end in the right gap, and sync goes on | Proved: `cases_capture` (F1, F2, F4, F6, F7), `cases_pins` (F3, F5), and the G8 cases in `cases_commit` |
+| **(a)** Ten races, ten exact versions recovered by Aulora alone, on both kinds of drive | Proved: `cases_head`, `a_ten_races_recover_ten_exact_revisions`, with uploads in several chunks, and `a_ten_races_with_a_single_chunk` ◦ |
+| **(b)** F1 to F8 end in the right gap, and sync goes on | Proved: `cases_capture` (F1, F2, F4, F6, F7), `cases_pins` (F3, F5), and the G8 cases in `cases_commit`; through the server `a_person_decides_about_what_is_missing_or_in_doubt` ◦ |
 | **(d)** A later head is imported off U | Proved: `cases_head`, `ex3_d_a_later_head_is_imported_off_u` |
 | **(e)** Consecutive pushes have a branch each | Proved: `cases_head`, `e_consecutive_pushes_have_a_branch_each` |
 | **(f)** 179, 180 and 200 pins, foreign pins, lost answers. Nothing is unpinned or deleted | Proved: `cases_pins`, `rt1_…` to `rt7_…` |
 | **(f)** The warning at 100 unpinned versions | Proved in the engine: `cases_pins`, `f_the_hundredth_unpinned_revision_warns_of_a_purge`. The desktop shows it by code |
-| **(f)** History depth, unpinned versions, pins and what is left, before linking and during sync | **Missing.** Before linking there are only the general terms. Afterwards the server sends pins and headroom, and the desktop doesn't show them |
+| **(f)** History depth, unpinned versions, pins and what is left, before linking and during sync | Proved: `window`, `a_file_of_google_drive_is_linked_with_the_keyboard_alone`. Its part about these numbers is new and hasn't run yet. Nobody can link before they are there |
 | **(g)** Editor and author are told once, or somebody else in their place, also after a restart | Proved: `cases_notices`, the six `g_…` tests |
-| The time between the last check and the end of the upload, by size | **Nothing.** The engine stores the times (`drive_windows`), and no run reports them |
+| The time between the last check and the end of the upload, by size | [`upload-windows.sql`](../../rust/files/sync/upload-windows.sql) reports them, with a test ◦. **Real numbers need Google** |
 | Uncertain uploads are never sent again by themselves | Proved: `cases_commit`, `k0_…` to `k14_…`. `simulation` finds the planted mistake (`catches_resending_after_a_lost_reply`) |
 
 ### Sync fixtures 3 to 5
@@ -273,14 +273,8 @@ and the steps in [the checks with real accounts](google-account-checks.md).
 | What | How much |
 | --- | --- |
 | **Missing in the app** | |
-| Zoom for pictures | Small |
 | Formats for a part of a line in Word files and Google Docs, and links | Medium. The server can do all but links |
 | A PDF with its marks drawn into the pages | Small: the engine has it, and the server doesn't ask it |
-| Pins, headroom and unpinned versions of a linked file, and the numbers before linking | A small change on the server, and a line on the desktop |
-| Merging two versions by hand, or dropping it from 2.0 | Needs a decision: 1.x has no such thing for files |
 | **Without a test** | |
-| Merging, and the three decisions about gaps, through the server | Small |
-| Ten races with a single chunk, and a report of the window by size | Small: the times are stored already |
 | The large set of public Office files and PDFs, as a run by hand | Small: the program is there, and the list of files isn't in the repository |
-| Pulls on two links to one Aulora file at once | Medium |
 | 1,000 linked files and 20 quota errors | Medium |

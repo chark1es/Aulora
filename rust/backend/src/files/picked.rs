@@ -12,7 +12,7 @@ use super::{
 use crate::{Caller, Error, Result, State, access as policy, connections, stored_id};
 use aulora_api::{
     Id,
-    files::{self as api, Format, Picked, PickedFile, PickedUse, Saved},
+    files::{self as api, DriveHistory, Format, Picked, PickedFile, PickedUse, Saved},
 };
 use aulora_drive_sync::{DriveError, Metadata};
 use futures_util::future::join_all;
@@ -150,6 +150,33 @@ impl Act for api::GetPicked {
             seen,
         });
         Ok(picked.collect())
+    }
+}
+
+impl Act for api::GetDriveHistory {
+    async fn act(self, state: &State, caller: &Caller) -> Result<DriveHistory> {
+        throttle(state, caller).await?;
+        {
+            let mut db = state.pool().acquire().await?;
+            let (user, now) = (&caller.user, state.now());
+            policy::member(&mut db, user, false, now).await?;
+            connections::require_pick(&mut db, user, &self.connection, &self.drive_file, now)
+                .await?;
+        }
+        let engine = sync(state).await?;
+        let found = engine.depth(self.connection.as_str(), &self.drive_file);
+        Ok(history(&found.await.map_err(from_sync)?))
+    }
+}
+
+pub(super) fn history(pins: &aulora_drive_sync::Pins) -> DriveHistory {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    DriveHistory {
+        versions: count(pins.listed),
+        pinned: count(pins.pinned),
+        unpinned: count(pins.unpinned),
+        headroom: count(pins.headroom),
+        early_purge: pins.early_purge,
     }
 }
 

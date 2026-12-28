@@ -1,5 +1,7 @@
 //! An open file: what it is, whether what was typed is saved, its versions, and what it holds.
 
+use std::collections::BTreeMap;
+
 use aulora_account::Account;
 use aulora_api::{
     Id,
@@ -12,6 +14,7 @@ use aulora_client_edit::{
     told::{did, fits_anywhere},
 };
 use aulora_client_files::{
+    conflict::{Compared, Standing},
     history,
     rights::Rights,
     session::{State, Stop},
@@ -26,12 +29,12 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, ObjectFit, PathPromptOptions, Role, ScrollStrategy, SharedString, Stateful,
-    Subscription, Window, div, img, prelude::*, px, rgba, uniform_list,
+    Modifiers, PathPromptOptions, Role, ScrollStrategy, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px, rgba, uniform_list,
 };
 use jiff::tz::TimeZone;
 
-use self::{frame::Frame, link::Supplying, marks::Sheets};
+use self::{frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
 use crate::{
     adding::{Adding, LEFT},
     album::Album,
@@ -48,6 +51,7 @@ mod frame;
 mod link;
 mod marks;
 mod undo;
+mod zoom;
 
 /// Longer texts are shown, and changed elsewhere.
 const MOST_TYPED: usize = 200_000;
@@ -68,6 +72,8 @@ pub const UNKEPT: &str = "This computer can’t keep your changes right now, so 
                           Aulora tries again by itself.";
 /// So many changes are named that aren't saved. Copying takes the words of all.
 const MOST_NAMED: usize = 10;
+const MOVED: &str =
+    "Somebody has saved since you opened this. Look at the versions again before you decide.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
 
 /// What somebody has changed while this computer can't keep it. It is nowhere but here, and a line
@@ -126,6 +132,9 @@ struct Writing {
 
 pub struct FileView {
     files: Entity<Files>,
+    /// The two versions of each conflict as somebody has them before them. Others can save while
+    /// they decide.
+    compared: BTreeMap<i64, Compared>,
     host: Host,
     id: Id,
     /// The title that the tab has.
@@ -144,6 +153,7 @@ pub struct FileView {
     picture: Option<(i64, u64)>,
     /// The pictures of a presentation.
     album: Option<(Entity<Album>, Subscription)>,
+    zoom: Zoom,
     /// The pages of a PDF, and what is marked on them.
     pdf: Option<Sheets>,
     /// A new version that waits for an answer.
@@ -199,6 +209,7 @@ impl FileView {
         });
         Self {
             files,
+            compared: BTreeMap::new(),
             host,
             id,
             named: SharedString::default(),
@@ -211,6 +222,7 @@ impl FileView {
             frame: None,
             picture: None,
             album: None,
+            zoom: Zoom::default(),
             pdf: None,
             asking: None,
             supplying: None,
@@ -370,10 +382,12 @@ impl FileView {
                 files.open_picture(&id, revision, cx)
             });
             self.picture = Some((revision, view));
+            self.zoom = Zoom::default();
         }
         self.look_at_slide(cx);
         self.follow_frame(cx);
         self.follow_pdf(cx);
+        self.follow_conflicts(cx);
         let name: SharedString = self.name(cx).into();
         if name != self.named {
             self.named = name.clone();
@@ -401,6 +415,23 @@ impl FileView {
         }
         if let Some((album, _)) = &self.album {
             album.update(cx, |album, cx| album.look(revision, &images, cx));
+        }
+    }
+
+    /// Remembers which versions are shown for each conflict. It doesn't follow when one of them moves
+    /// on: a decision counts only for what somebody saw.
+    fn follow_conflicts(&mut self, cx: &App) {
+        let mut open = vec![];
+        if self.beside == Some(Beside::Conflicts)
+            && let Some(sheet) = self.sheet(cx)
+        {
+            let all = sheet.conflicts().iter();
+            open.extend(all.filter_map(|one| sheet.compare(one.id)));
+        }
+        let is_open = |id: &i64| open.iter().any(|one: &Compared| one.conflict.id == *id);
+        self.compared.retain(|id, _| is_open(id));
+        for one in open {
+            self.compared.entry(one.conflict.id).or_insert(one);
         }
     }
 
@@ -596,6 +627,8 @@ impl FileView {
             // It was for a mark.
         } else if self.is_looking(w, cx) {
             return;
+        } else if !self.managing.has_form() && self.zoom_key(event, cx) {
+            // It was for a picture.
         } else {
             // The field of a text has its own way of scrolling.
             let writes = self.writing.is_some() && self.looking.is_none();
@@ -607,8 +640,8 @@ impl FileView {
     }
 
     fn decide(&mut self, conflict: i64, keep: Option<Side>, cx: &mut Context<Self>) {
-        let Some(sheet) = self.sheet(cx) else { return };
-        let (Some(compared), Some(file)) = (sheet.compare(conflict), sheet.file().cloned()) else {
+        let file = self.sheet(cx).and_then(|sheet| sheet.file().cloned());
+        let (Some(compared), Some(file)) = (self.compared.get(&conflict).cloned(), file) else {
             return;
         };
         self.act(cx, |drive, now| {
@@ -792,6 +825,7 @@ impl FileView {
                             this.open_side(Beside::History, cx);
                         }),
                     )
+                    .children(self.zoom_buttons(cx))
                     .children(turns)
                     .children(comments)
                     .children(conflicts)
@@ -1019,8 +1053,16 @@ impl FileView {
     fn conflicts(&self, sheet: &Sheet, cx: &Context<Self>) -> Vec<Div> {
         let colors = self.host.colors(cx);
         let may = sheet.file().is_some_and(|file| file.can_edit);
-        let row = |conflict: &aulora_api::files::Conflict| {
+        let head = sheet.file().map_or(0, |file| file.revision);
+        let row = |own: &Compared| {
+            let conflict = &own.conflict;
             let (id, tip) = (conflict.id, conflict.tip);
+            // Another version is there now than the one that they may have looked at.
+            let moved = match own.standing(head, sheet.conflicts()) {
+                Standing::Moved(now) => Some(now),
+                Standing::Same | Standing::Decided => None,
+            };
+            let may = may && moved.is_none();
             let from = if conflict.from_drive {
                 "It comes from Google Drive."
             } else {
@@ -1037,7 +1079,10 @@ impl FileView {
                 .gap_2()
                 .child(kit::paragraph(
                     self.id(&format!("waits.{id}")),
-                    format!("Version {tip} waits beside the current one."),
+                    format!(
+                        "Version {tip} waits beside version {}, the current one.",
+                        own.head
+                    ),
                 ))
                 .child(kit::note(colors, self.id(&format!("from.{id}")), from))
                 .child(self.button(
@@ -1052,8 +1097,32 @@ impl FileView {
                 .child(keep("current", "Keep the current one", Some(Side::Current)))
                 .child(keep("tip", "Keep the other one", Some(Side::Other)))
                 .child(keep("both", "Keep both, as two files", None))
+                .children(moved.map(|now| {
+                    let again = self.button(
+                        &format!("again.{id}"),
+                        "Decide between the newest ones",
+                        true,
+                        cx,
+                        move |this, cx| {
+                            this.compared.insert(id, now.clone());
+                            this.look_at(None, cx);
+                        },
+                    );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_2()
+                        .child(kit::status(
+                            colors,
+                            self.id(&format!("moved.{id}")),
+                            MOVED,
+                            true,
+                        ))
+                        .child(again)
+                }))
         };
-        sheet.conflicts().iter().map(row).collect()
+        self.compared.values().map(row).collect()
     }
 
     // The content.
@@ -1106,18 +1175,9 @@ impl FileView {
             .picture
             .and_then(|(_, view)| self.files.read(cx).picture(view));
         match picture {
-            Some(Picture::Here(picture)) => div()
-                .id(self.id("picture"))
-                .role(Role::Image)
-                .aria_label(format!("Picture {}", self.name(cx)))
-                .size_full()
-                .p_4()
-                .child(
-                    img(picture.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::ScaleDown),
-                )
-                .into_any_element(),
+            Some(Picture::Here(picture)) => {
+                self.zoomed(picture, format!("Picture {}", self.name(cx)))
+            }
             Some(Picture::Loading) => say("Loading…".into(), false),
             Some(Picture::Failed) => say(BROKEN.into(), true),
             None => say(

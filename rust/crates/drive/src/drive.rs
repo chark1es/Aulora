@@ -754,13 +754,15 @@ impl Drive {
     }
 
     /// Asks for what has to be shown before a file is linked.
-    pub fn ask_terms(&mut self, now: Now) -> Out {
+    /// [`Google::terms`] and [`Google::history`] have it then.
+    pub fn ask_terms(&mut self, pick: &aulora_api::files::Picked, now: Now) -> Out {
         self.google.ask_terms(&mut self.hub);
+        self.google.ask_history(&mut self.hub, pick);
         self.finish(now)
     }
 
-    /// Keeps a picked file the same here and there. [`Google::terms`] were shown in full, and
-    /// the person has agreed.
+    /// Keeps a picked file the same here and there. [`Google::terms`] and [`Google::history`] were
+    /// shown in full, and the person has agreed.
     pub fn link_pick(
         &mut self,
         pick: &Picked,
@@ -1426,6 +1428,7 @@ impl Drive {
             Asked::GoogleFiles => self.google.listed(hub, parsed(answer)),
             Asked::Picked => self.google.picked(hub, parsed(answer)),
             Asked::Terms => self.google.said_terms(hub, parsed(answer)),
+            Asked::DriveHistory(file) => self.google.said_history(hub, file, parsed(answer)),
             Asked::Affected => self.google.previewed(hub, parsed(answer)),
             Asked::Notices => self.google.noticed(hub, parsed(answer)),
             Asked::AddGoogle(act) => {
