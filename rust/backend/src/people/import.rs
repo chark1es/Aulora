@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 const FEATURE: &str = "people";
 
-/// The personal part of a membership.
+/// The personal part of a membership. `files` takes the picture.
 pub(super) struct Profiles;
 
 #[derive(Deserialize)]
@@ -21,37 +21,29 @@ pub(super) struct Profiles;
 pub(super) struct ProfileRow {
     user_id: String,
     bio_ciphertext: Option<String>,
-    avatar_storage_id: Option<String>,
 }
 
 impl Import for Profiles {
     const FEATURE: &'static str = FEATURE;
     const TABLE: &'static str = "members";
-    const REFERENCES: &'static [Reference] = &[
-        Reference::needs_person("userId"),
-        Reference::may("avatarStorageId", "files", "_storage"),
-    ];
+    const REFERENCES: &'static [Reference] = &[Reference::needs_person("userId")];
     type Row = ProfileRow;
 
     async fn store(to: &mut Target, rows: Vec<Old<ProfileRow>>) -> Result<()> {
         for Old { id, row, .. } in rows {
-            if row.bio_ciphertext.is_none() && row.avatar_storage_id.is_none() {
+            let Some(bio) = row.bio_ciphertext else {
                 to.pass(&id);
                 continue;
-            }
-            let bio = row
-                .bio_ciphertext
-                .map(|bio| to.sealed(&id, "the bio", &bio_context(), bio))
-                .transpose()?;
+            };
+            let bio = to.sealed(&id, "the bio", &bio_context(), bio)?;
             let done = sqlx::query(
-                // The name of a bot may be there already.
-                "INSERT INTO profiles (user_id, bio, avatar) VALUES ($1, $2, $3)
-                 ON CONFLICT (user_id) DO UPDATE SET bio = excluded.bio, avatar = excluded.avatar
-                 WHERE profiles.bio IS NULL AND profiles.avatar IS NULL",
+                // The picture, or the name of a bot, may be there already.
+                "INSERT INTO profiles (user_id, bio) VALUES ($1, $2)
+                 ON CONFLICT (user_id) DO UPDATE SET bio = excluded.bio
+                 WHERE profiles.bio IS NULL",
             )
             .bind(&row.user_id)
             .bind(bio)
-            .bind(row.avatar_storage_id)
             .execute(to.db())
             .await?;
             if done.rows_affected() == 0 {
@@ -63,18 +55,14 @@ impl Import for Profiles {
 
     async fn compare(to: &mut Target, rows: Vec<Old<ProfileRow>>) -> Result<()> {
         for Old { id, row, .. } in rows {
-            let stored: Option<(Option<String>, Option<String>)> =
-                sqlx::query_as("SELECT bio, avatar FROM profiles WHERE user_id = $1")
+            let stored: Option<Option<String>> =
+                sqlx::query_scalar("SELECT bio FROM profiles WHERE user_id = $1")
                     .bind(&row.user_id)
                     .fetch_optional(to.db())
                     .await?;
             let old = row.bio_ciphertext.as_deref();
-            let same = stored.is_some_and(|(bio, avatar)| {
-                to.same_sealed(&bio_context(), old, bio.as_deref())
-                    && avatar == row.avatar_storage_id
-            });
-            if !same {
-                to.differs(&id, "the profile isn't the same");
+            if !stored.is_some_and(|bio| to.same_sealed(&bio_context(), old, bio.as_deref())) {
+                to.differs(&id, "the bio isn't the same");
             }
         }
         Ok(())

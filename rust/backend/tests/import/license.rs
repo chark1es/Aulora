@@ -1,5 +1,6 @@
 //! The commercial license, its reports and the server's settings after the move.
 use crate::{
+    bucket::Bucket,
     content::{license_key, workspace},
     export::{FROZEN, sha256},
     support::authority::{Authority, LICENSES, public_pem},
@@ -9,19 +10,37 @@ use aulora_api::{
     administration::{GetEnvironment, GetOverview, Overview},
     licensing::{GetLicense, GetUsage, License, LicenseState, Month},
 };
-use aulora_backend::{Outbound, import::Report, query, run_next};
+use aulora_backend::{HttpClient, Outbound, Request, Sending, import::Report, query, run_next};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 const HOUR: i64 = 60 * 60 * 1000;
 
-/// A world whose every request ends at a fake licensing server.
+/// The world's storage, and a fake licensing server for every other request.
+struct Network {
+    bucket: Arc<Bucket>,
+    others: Arc<Authority>,
+}
+
+impl HttpClient for Network {
+    fn send(&self, request: Request) -> Sending<'_> {
+        if Bucket::serves(&request.url) {
+            self.bucket.send(request)
+        } else {
+            self.others.send(request)
+        }
+    }
+}
+
 async fn world() -> Option<(World, Arc<Authority>)> {
     let mut world = World::new().await?;
     let net = Arc::new(Authority::default());
     net.clock.set(world.settings.clock.clone()).unwrap();
-    world.settings.outbound = Outbound::new(net.clone());
+    world.settings.outbound = Outbound::new(Arc::new(Network {
+        bucket: world.bucket.clone(),
+        others: net.clone(),
+    }));
     world.set("AULORA_LICENSE_SERVER_URL", LICENSES);
     world.set("AULORA_LICENSE_PUBLIC_KEY", &public_pem());
     Some((world, net))

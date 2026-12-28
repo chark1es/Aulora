@@ -82,7 +82,7 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("joinCodes", Behind("codes that have expired")),
     ("rateLimits", Behind("counters")),
     // Members, roles and channels.
-    ("members", Parts(&["access", "people"])),
+    ("members", Parts(&["access", "people", "files"])),
     ("memberRoles", Behind("a copy of what members already say")),
     ("roles", Parts(&["access"])),
     ("categories", Parts(&["access"])),
@@ -94,7 +94,7 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("inviteAllowlist", Parts(&["access"])),
     ("auditLog", Parts(&["access"])),
     // Conversations.
-    ("messages", Parts(&["chat"])),
+    ("messages", Parts(&["chat", "files"])),
     ("threadParticipants", Parts(&["chat"])),
     ("reactions", Parts(&["chat"])),
     ("readStates", Parts(&["chat"])),
@@ -290,17 +290,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(plan.steps.len() + plan.missing.len(), planned().count());
-        // These have nothing left to do.
-        for (feature, table) in &plan.missing {
-            assert!(
-                ![
-                    "identity", "access", "admin", "board", "bots", "chat", "github", "import",
-                    "meetings", "notes", "people",
-                ]
-                .contains(feature),
-                "{table}"
-            );
-        }
+        assert!(plan.missing.is_empty(), "{:?}", plan.missing);
+        assert_eq!(plan.steps.len(), planned().count());
     }
 }

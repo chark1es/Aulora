@@ -292,7 +292,7 @@ impl Answer for api::GetTerms {
 }
 
 /// Every request here can make several to Google.
-async fn throttle(state: &State, caller: &Caller) -> Result<()> {
+pub(super) async fn throttle(state: &State, caller: &Caller) -> Result<()> {
     let mut db = state.pool().acquire().await?;
     let key = format!("files.drive:{}", caller.user);
     limit::take(&mut db, state.now(), &key, 30, 30).await
@@ -330,6 +330,7 @@ impl Act for api::Link {
         let sync = sync(state).await?;
         let grants = state.files().grants.get().ok_or_else(Error::not_found)?;
         grants.owns(state, &caller.user, &self.connection).await?;
+        super::picked::may_link(state, caller, &self).await?;
         let person = actor(caller, 0);
         let grant = sync.connect(&person, self.connection.as_str()).await;
         let grant = grant.map_err(from_sync)?;

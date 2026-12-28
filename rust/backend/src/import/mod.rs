@@ -10,6 +10,7 @@ mod check;
 mod decisions;
 mod fields;
 mod identity;
+mod meter;
 mod push;
 mod report;
 mod run;

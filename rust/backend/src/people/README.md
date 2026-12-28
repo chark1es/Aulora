@@ -47,6 +47,6 @@ picture within a day.
 
 | 1.x | 2.0 |
 | --- | --- |
-| `members.bioCiphertext`, `avatarStorageId` | `profiles`. The envelope moves as it is. |
+| `members.bioCiphertext` | `profiles`. The envelope moves as it is. The files importer sets `avatar`, before or after, so update the row if it is there. |
 | `userNotes` | `member_notes`, with its ID, time and envelope |
 | `presence` | `presence`, for whoever chose a status (`manual`) or has a status text. `offline` becomes `invisible`. The envelope moves as it is. Automatic statuses and heartbeats start again when people connect. |

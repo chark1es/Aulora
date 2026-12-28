@@ -1,8 +1,8 @@
 //! An empty database, an export beside it, and the server that comes of both.
-use crate::{export::FROZEN, support::KEY};
+use crate::{bucket::Bucket, export::FROZEN, support::KEY};
 use aulora_backend::{
     Caller, Clock, Env, Module, Settings, State,
-    import::{self, Import, Old, Options, Release, Report, Target},
+    import::{self, Options, Release, Report},
     modules, new_id, start, token_hash,
 };
 use serde_json::Value;
@@ -17,47 +17,9 @@ use std::{
     },
 };
 
-macro_rules! stubs {
-    ($($name:ident = $feature:literal, $table:literal;)*) => {
-        $(
-            struct $name;
-            impl Import for $name {
-                const FEATURE: &'static str = $feature;
-                const TABLE: &'static str = $table;
-                type Row = Value;
-                async fn store(_: &mut Target, _: Vec<Old<Value>>) -> aulora_backend::Result<()> {
-                    Ok(())
-                }
-                async fn compare(_: &mut Target, _: Vec<Old<Value>>) -> aulora_backend::Result<()> {
-                    Ok(())
-                }
-            }
-        )*
-        fn stubs(missing: &[(&str, &str)]) -> Module {
-            let mut module = Module::new();
-            $(
-                if missing.contains(&($feature, $table)) {
-                    module = module.import::<$name>();
-                }
-            )*
-            module
-        }
-    };
-}
-
-// Each stands in only until the real feature has an importer.
-stubs! {
-    Storage = "files", "_storage";
-    ServerFiles = "files", "server";
-    Files = "files", "files";
-}
-
-/// Every feature of the server, with a stand-in for each importer that is
-/// still missing.
+/// Every feature of the server, and none without its importer.
 pub fn everything() -> Vec<Module> {
-    let mut all = modules();
-    let missing = import::missing(&all).unwrap();
-    all.push(stubs(&missing));
+    let all = modules();
     assert!(import::missing(&all).unwrap().is_empty());
     all
 }
@@ -88,6 +50,8 @@ pub struct World {
     pub pool: PgPool,
     pub settings: Settings,
     pub directory: PathBuf,
+    /// The new server's storage, and its only network.
+    pub bucket: Arc<Bucket>,
     clock: Arc<AtomicI64>,
     admin: PgPool,
     database: String,
@@ -118,7 +82,7 @@ impl World {
             .unwrap();
         let clock = Arc::new(AtomicI64::new(FROZEN + 60_000));
         let recorded = crate::content::fixtures();
-        let settings = Settings {
+        let mut settings = Settings {
             clock: Clock::Manual(clock.clone()),
             env: Env::new([
                 ("AULORA_ENCRYPTION_KEY", KEY),
@@ -135,7 +99,10 @@ impl World {
             ]),
             ..Settings::new(crate::support::ORIGIN)
         };
+        let bucket = Arc::new(Bucket::default());
+        bucket.install(&mut settings);
         Some(Self {
+            bucket,
             pool,
             settings,
             directory: std::env::temp_dir().join(&database),
@@ -215,6 +182,10 @@ impl World {
                 "factors" => "- 'totp_secret' - 'backup_codes'",
                 "encryption_keys" => "- 'key_check'",
                 "channels" => "- 'name'",
+                "attachments" => "- 'mime' - 'detected'",
+                "attachment_objects" => "- 'key' - 'sha256'",
+                "attachment_parts" => "- 'key'",
+                "attachment_import_name" => "- 'salt'",
                 "invites" => "- 'code_mac'",
                 "invite_secret" => "- 'sealed'",
                 // A sequence goes on after a batch that was thrown away.
