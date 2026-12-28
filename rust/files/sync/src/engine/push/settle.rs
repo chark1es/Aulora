@@ -91,7 +91,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     self.on_reply(claim, &push, &session, reply, via).await?
                 }
                 Next::Query => self.query(claim, &push, &session).await?,
-                Next::Resume(received) => self.resume(claim, &push, &session, received).await?,
+                Next::Resume(received) => {
+                    self.resume_session(claim, &push, &session, received)
+                        .await?
+                }
             };
             match flow {
                 Flow::Go(step) => next = step,
@@ -221,7 +224,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// R5: the same P and m_P, at most twice, from the server's offset.
-    async fn resume(
+    async fn resume_session(
         &self,
         claim: &Claim,
         push: &Push,
@@ -420,12 +423,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(super) async fn g8(&self, claim: &Claim, push: &Push, detail: &str) -> Result<(), Error> {
         let at = self.now();
         let (mut db, _) = self.fenced(claim).await?;
-        let gap = Gap {
-            link: &claim.link.id,
-            operation: Some(&push.operation),
-            reason: "G8",
-            detail,
-        };
+        let gap = Gap::of(&claim.link.id, Some(&push.operation), "G8", detail);
         store::record_gap(&mut db, gap, at).await?;
         if let Some(session) = &push.session {
             let row = store::load_session(&mut db, session).await?;

@@ -2,9 +2,9 @@
 //! decides nothing here: a listing carries no version and a head read may be
 //! stale, so "recorded earlier" never means "older".
 
-/// A revision that is neither imported, nor one of our own pushes', nor the
-/// original, nor from the history that was there at linking, nor a candidate of
-/// a push interval.
+/// A revision whose bytes are not in the log: neither imported nor captured, nor
+/// one of our own pushes', nor the original, nor from the history that was there
+/// at linking.
 #[derive(Clone, Debug, Default)]
 pub struct Unheld {
     pub id: String,
@@ -13,6 +13,41 @@ pub struct Unheld {
     pub modified: Option<String>,
     /// Its own open item, if it has one.
     pub item: Option<Item>,
+    /// The push whose interval it is a candidate of, and whether that interval
+    /// is still open, which then names it.
+    pub candidate_of: Option<String>,
+    pub in_interval: bool,
+    /// The gap that ended the attempts to capture it.
+    pub lost: Option<String>,
+    /// It matches a session's digest, so it may be our own.
+    pub matched: bool,
+}
+
+/// Whether something still has to be done about a revision, and whether that
+/// something is a person's or Drive's rather than a capture's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Nothing is owed: E2 shows it older, or a gap says for good why its bytes
+    /// are not here.
+    Closed,
+    /// Owed. No gap has ended the attempts.
+    Owed,
+    /// A gap ended the attempts, and it may be newer than the pair. The gap does
+    /// not make it safe to go over, so it stays owed.
+    Doubted,
+}
+
+/// What a durable gap leaves of a revision. G2 says Drive no longer has it, and
+/// Drive never deletes a head, so nothing can be gone over any more. Every other
+/// reason leaves the revision where it was.
+pub fn standing(explained: bool, lost: Option<&str>, doubtful: bool) -> Standing {
+    match lost {
+        _ if explained => Standing::Closed,
+        None => Standing::Owed,
+        Some("G2") => Standing::Closed,
+        Some(_) if doubtful => Standing::Doubted,
+        Some(_) => Standing::Closed,
+    }
 }
 
 /// An owed item of a revision's own.
@@ -71,6 +106,38 @@ pub fn doubtful(revision: &Unheld, base: &Base, newest: Option<(i64, &str)>) -> 
 /// Whether one RFC 3339 time is known to come before another.
 pub fn before(a: Option<&str>, b: Option<&str>) -> bool {
     matches!((a.and_then(instant), b.and_then(instant)), (Some(a), Some(b)) if a < b)
+}
+
+/// Whether two times are the same instant, however each is written.
+pub fn same_time(a: &str, b: &str) -> bool {
+    matches!((instant(a), instant(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// Milliseconds since 1970.
+pub fn millis(text: &str) -> Option<i64> {
+    instant(text).map(|(seconds, nanos)| seconds * 1000 + i64::from(nanos / 1_000_000))
+}
+
+/// The other way, as Drive writes times.
+pub fn rfc3339(at: i64) -> String {
+    let (day, of_day) = (at.div_euclid(86_400_000), at.rem_euclid(86_400_000));
+    // Civil date from days, by eras of 400 years that start on 1 March.
+    let since = day + 719_468;
+    let era = since.div_euclid(146_097);
+    let of_era = since.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 {
+        (month + 3, 0)
+    } else {
+        (month - 9, 1)
+    };
+    let year = year_of_era + era * 400 + next;
+    let (seconds, ms) = (of_day / 1000, of_day % 1000);
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
 }
 
 /// Whether a time can be compared at all.

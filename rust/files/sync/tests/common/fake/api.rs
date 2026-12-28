@@ -1,12 +1,13 @@
 //! The read side of Drive: metadata, content, revisions and Changes.
 
 use super::{
-    Effect, Failure, Fake, Kind, Side,
-    state::{Entry, File, Grant, State},
+    Effect, Failure, Fake, Kind, Sender, Side,
+    state::{self, Entry, File, Rev, State},
 };
 use aulora_sync::{
-    Call, Change, ChangePage, ChangesQuery, Chunk, Drive, DriveError, Head, Metadata, Reply,
-    RevisionMeta, RevisionPage, SessionUri, UploadReply,
+    Account, Call, Change, ChangePage, ChangesQuery, Chunk, Drive, DriveError, Grant, Head,
+    Metadata, NewFile, Permission, PermissionPage, Reply, RevisionMeta, RevisionPage, SessionUri,
+    UploadReply,
 };
 
 impl Fake {
@@ -30,9 +31,11 @@ impl Fake {
         }
     }
 
-    /// The file, if the grant reaches it. Asking for one it never held is a
-    /// call outside the plan.
-    fn reach(&self, call: &Call, file: &str) -> Result<File, DriveError> {
+    /// The file, if the grant reaches it: one picked with it, or one that the app
+    /// made with it, from the moment its last byte arrived, whether or not the
+    /// answer did. Asking for one it never held is a call outside the plan, and so
+    /// is asking for a file that another grant made or that nobody has made.
+    pub(super) fn reach(&self, call: &Call, file: &str) -> Result<File, DriveError> {
         let state = self.state();
         let Some(grant) = state.grants.get(&call.grant) else {
             drop(state);
@@ -43,8 +46,10 @@ impl Fake {
             return Err(DriveError::Denied);
         }
         if !grant.files.contains(file) {
-            if !state.files.contains_key(file) {
-                drop(state);
+            let theirs = |f: &File| f.made_by.as_ref().is_some_and(|by| *by != call.grant);
+            let outside = state.files.get(file).is_none_or(theirs);
+            drop(state);
+            if outside {
                 self.violate(format!("a call for a file never picked: {file}"));
             }
             return Err(DriveError::NotFound);
@@ -79,12 +84,15 @@ impl Fake {
         }
     }
 
-    fn disclose(&self, revision: &str) {
+    pub(super) fn disclose(&self, revision: &str) {
         self.state().disclosed.insert(revision.into());
     }
 
     fn metadata_now(&self, call: &Call, file: &str, all_drives: bool) -> Reply<Metadata> {
         let effect = self.enter(Kind::Metadata)?;
+        if self.is_free(call, file) {
+            return Err(DriveError::NotFound);
+        }
         // Linking asks with the parameter before it knows where the file is.
         let found = self.reach(call, file)?;
         if found.drive.is_some() && !all_drives {
@@ -97,6 +105,7 @@ impl Fake {
             trashed: found.trashed,
             can_modify: found.can_modify,
             google_native: found.google,
+            can_share: found.can_share,
         };
         self.leave(Kind::Metadata, effect, reply)
     }
@@ -118,13 +127,23 @@ impl Fake {
         };
         let head = self.leave(Kind::Head, effect, head)?;
         self.disclose(&head.revision);
+        self.state().shown_heads.insert(head.revision.clone());
         Ok(head)
     }
 
     fn download_now(&self, call: &Call, file: &str, all: bool, max: usize) -> Reply<Vec<u8>> {
         let effect = self.enter(Kind::Download)?;
         let found = self.files_call(call, file, all)?;
-        let bytes = found.head_rev().bytes.clone();
+        // The copy that serves the bytes need not be the one that answered before.
+        let lagging = found.stale_left > 0 && self.state().stale_downloads;
+        let back = match effect {
+            Some(Effect::Stale(back)) => Some(found.past.len().saturating_sub(back + 1)),
+            _ => lagging.then_some(found.stale_at),
+        };
+        let bytes = match back.map(|at| &found.past[at]) {
+            Some((revision, _)) => found.rev(revision).bytes.clone(),
+            None => found.head_rev().bytes.clone(),
+        };
         if bytes.len() > max {
             return Err(DriveError::Unreadable);
         }
@@ -139,25 +158,24 @@ impl Fake {
             self.violate(format!("the wrong shared-drive context listing {file}"));
         }
         let now = self.clock.now();
-        let state = self.state();
+        let mut state = self.state();
+        let shown = |s: &State, r: &Rev| !s.hidden.contains(&r.id) && r.listed_from <= now;
+        for left_out in found.revisions.iter().filter(|r| !r.gone) {
+            if !shown(&state, left_out) {
+                state.note("left out", &left_out.id);
+            }
+        }
         let mut entries: Vec<RevisionMeta> = found
             .revisions
             .iter()
-            .filter(|r| !r.gone && !state.hidden.contains(&r.id) && r.listed_from <= now)
-            .map(|r| RevisionMeta {
-                id: r.id.clone(),
-                modified_time: r.modified.clone(),
-                md5: super::state::md5_hex(&r.bytes),
-                size: r.bytes.len() as u64,
-                keep_forever: false,
-                last_user: r.user.clone(),
-            })
+            .filter(|r| !r.gone && shown(&state, r))
+            .map(|r| r.entry(now))
             .collect();
         let (order, size) = (state.order, state.page_size.max(1));
         drop(state);
         match order {
             1 => entries.reverse(),
-            2 => entries.sort_by_key(|r| super::state::md5_hex(r.id.as_bytes())),
+            2 => entries.sort_by_key(|r| state::md5_hex(r.id.as_bytes())),
             _ => {}
         }
         let from: usize = page.map_or(0, |p| p.parse().unwrap());
@@ -202,6 +220,9 @@ impl Fake {
             .filter(|e| e.seq >= from && (e.removed || seen(&e.file)))
             .collect();
         let (changes, next, new_start) = page_of(&state, grant, log, &entries, after);
+        let page_size = state.page_size.max(1);
+        let shows = entries.iter().take(page_size);
+        let shows: Vec<(String, i64)> = shows.map(|e| (e.file.clone(), e.at)).collect();
         drop(state);
         let page = ChangePage {
             changes,
@@ -209,6 +230,9 @@ impl Fake {
             new_start,
         };
         let page = self.leave(Kind::Changes, effect, page)?;
+        for (file, at) in shows {
+            self.shown_until(&file, at);
+        }
         for change in &page.changes {
             if let Some(head) = &change.head {
                 self.disclose(&head.revision);
@@ -230,7 +254,7 @@ impl Fake {
 }
 
 /// One page of a log's entries, with the token that continues it.
-fn page_of(state: &State, grant: &Grant, log: &str, entries: &[&Entry], after: u64) -> Page {
+fn page_of(state: &State, grant: &state::Grant, log: &str, entries: &[&Entry], after: u64) -> Page {
     let size = state.page_size.max(1);
     let changes: Vec<Change> = entries
         .iter()
@@ -259,6 +283,51 @@ impl Drive for Fake {
         self.state().chunk_multiple
     }
 
+    async fn about(&self, call: &Call) -> Reply<Account> {
+        self.about_now(call)
+    }
+
+    async fn generate_id(&self, call: &Call) -> Reply<String> {
+        self.id_now(call)
+    }
+
+    async fn start_create(
+        &self,
+        call: &Call,
+        file: &NewFile<'_>,
+        length: u64,
+    ) -> Reply<SessionUri> {
+        self.create_now(call, file, length)
+    }
+
+    async fn rename(&self, call: &Call, file: &str, all_drives: bool, name: &str) -> Reply<()> {
+        self.rename_now(call, file, all_drives, name)
+    }
+
+    async fn list_permissions(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        page: Option<&str>,
+    ) -> Reply<PermissionPage> {
+        self.permissions_now(call, file, all_drives, page)
+    }
+
+    async fn grant(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        grant: &Grant<'_>,
+    ) -> Reply<Permission> {
+        self.give_now(call, file, all_drives, grant)
+    }
+
+    async fn revoke(&self, call: &Call, file: &str, all: bool, permission: &str) -> Reply<()> {
+        self.take_now(call, file, all, permission)
+    }
+
     async fn metadata(&self, call: &Call, file: &str, all_drives: bool) -> Reply<Metadata> {
         self.metadata_now(call, file, all_drives)
     }
@@ -284,6 +353,24 @@ impl Drive for Fake {
         page: Option<&str>,
     ) -> Reply<RevisionPage> {
         self.list_now(call, file, page)
+    }
+
+    async fn revision(&self, call: &Call, file: &str, revision: &str) -> Reply<RevisionMeta> {
+        self.revision_now(call, file, revision)
+    }
+
+    async fn download_revision(
+        &self,
+        call: &Call,
+        file: &str,
+        revision: &str,
+        max: usize,
+    ) -> Reply<Vec<u8>> {
+        self.media_now(call, file, revision, max)
+    }
+
+    async fn pin_revision(&self, call: &Call, file: &str, revision: &str) -> Reply<RevisionMeta> {
+        self.pin_now(call, file, revision)
     }
 
     async fn start_page_token(
@@ -318,7 +405,16 @@ impl Drive for Fake {
     ) -> Reply<UploadReply> {
         // The request leaves now, whatever the fake's own bookkeeping takes.
         let start = self.clock.now();
+        if self
+            .state()
+            .sessions
+            .get(&uri.0)
+            .is_some_and(|s| s.creates.is_some())
+        {
+            return self.chunk_now(call, session, uri, &chunk, Sender::default());
+        }
         let sender = self.audit(session, true).await;
+        self.no_content_before_removal(uri);
         let last = chunk.offset + chunk.bytes.len() as u64 == chunk.total;
         if last {
             let latency = self.state().final_latency_ms;

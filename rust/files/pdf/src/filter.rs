@@ -51,7 +51,7 @@ pub(crate) fn decode(
 }
 
 /// At most `room` bytes and one more, however much the stream would give.
-fn inflate(raw: &[u8], room: u64) -> Result<Vec<u8>, Refusal> {
+pub(crate) fn inflate(raw: &[u8], room: u64) -> Result<Vec<u8>, Refusal> {
     let mut data = Vec::new();
     let decoder = flate2::read::ZlibDecoder::new(raw);
     let read = decoder.take(room.saturating_add(1)).read_to_end(&mut data);
@@ -70,7 +70,7 @@ fn inflate(raw: &[u8], room: u64) -> Result<Vec<u8>, Refusal> {
     Ok(data)
 }
 
-fn unpredict(parms: &Dict, data: Vec<u8>) -> Result<Vec<u8>, Refusal> {
+pub(crate) fn unpredict(parms: &Dict, data: Vec<u8>) -> Result<Vec<u8>, Refusal> {
     let setting = |key: &[u8], default| match parms.get(key) {
         None => Ok(default),
         Some(_) => parms.count(key).ok_or(UNSUPPORTED),

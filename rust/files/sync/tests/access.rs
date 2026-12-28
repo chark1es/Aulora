@@ -233,7 +233,9 @@ async fn read_by_vera(world: &World) {
 both!(an_approved_audience_does_not_lift_another_block, |shared| {
     let world = World::single(shared).await;
     world.edit_when(Kind::Final, Side::Before, "synthetic-B");
-    world.push(U).await;
+    world.save(&pdf(U)).await;
+    world.engine.schedule().await.unwrap();
+    world.engine.run_next("worker-a").await.unwrap();
     let why = world.status().await.reasons;
     assert_eq!(world.status().await.state, LinkState::Blocked, "{why:?}");
     read_by_vera(&world).await;
