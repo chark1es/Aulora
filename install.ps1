@@ -287,7 +287,7 @@ if ($DryRun) {
     Write-Log "DRY RUN: docker compose up -d --build (local images; this checkout is not a release tag)"
   }
   Write-Log "DRY RUN: docker compose wait setup"
-  if ($Backups) { Write-Log "DRY RUN: docker compose --profile backups up -d" }
+  if ($Backups) { Write-Log "DRY RUN: docker compose --profile backups up -d --no-deps backup" }
   Write-Log "DRY RUN: done; no changes made"
   exit 0
 }
@@ -344,6 +344,10 @@ Write-Log "waiting for first-run setup (idempotent)..."
 $SetupContainer = @(Invoke-ComposeCommand @("ps", "-a", "-q", "setup"))[0]
 $SetupResult = if ($SetupContainer) { (& docker wait $SetupContainer | Out-String).Trim() } else { "" }
 if ($SetupResult -ne "0") { Stop-FailedStart "setup failed." }
+# The mail gateway's token is INSTANCE_SECRET, which `setup` has only now written
+# to the env file. With the empty one of its first start it refuses every mail.
+Write-Log "starting the mail gateway..."
+Invoke-Compose @("up", "-d", "--no-deps", "--force-recreate", "smtp-gateway")
 # A fresh install already has BOT_RUNNER_TOKEN in the env file. An older env file
 # may not, and `setup` writes one then, but Compose resolved the token when the
 # stack was created. Recreate the runner so it reads the current value; it idles
@@ -359,7 +363,9 @@ if ($Backups) {
     Invoke-Download @("--profile", "backups", "pull", "backup")
     if ($LASTEXITCODE -ne 0) { Write-InstallError "could not download the backup runner; run the installer again later" }
   }
-  Invoke-Compose @("--profile", "backups", "up", "-d", $UpFlag)
+  # Only the runner: all it depends on is up. Without --no-deps Compose would see
+  # the secrets that setup wrote, and start the engine and setup once more.
+  Invoke-Compose @("--profile", "backups", "up", "-d", "--no-deps", $UpFlag, "backup")
 }
 
 if ($Email) {

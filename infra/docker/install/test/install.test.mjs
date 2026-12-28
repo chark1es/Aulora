@@ -327,6 +327,10 @@ exit 0
         line.includes("--env-file"),
     );
     assert.ok(transcriber > setup, `transcriber should start after setup: ${commands.join(" | ")}`);
+    const gateway = commands.findIndex((line) =>
+      line.endsWith("up -d --no-deps --force-recreate smtp-gateway"),
+    );
+    assert.ok(gateway > setup, `the mail gateway needs setup's secret: ${commands.join(" | ")}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -771,7 +775,8 @@ test("a setup that ended before Compose looks for it counts by its result", { sk
       // Compose before 5.6: "no containers for project".
       const env = { CALLS: calls, SETUP_LOG: "/dev/null", FAIL_WAIT: "1", SETUP_ENDED: ended };
       const result = runFrom(f.clone, f.dir, [...OWNER, "--backups"], env, RECORDING_DOCKER);
-      const backups = / --profile backups up -d /.test(readFileSync(calls, "utf8"));
+      const last = " --profile backups up -d --no-deps --no-build backup | release\n";
+      const backups = readFileSync(calls, "utf8").includes(last);
       assert.equal(result.status, Number(ended), result.stderr);
       assert.equal(backups, ended === "0", "what follows setup only runs after a good one");
       assert.equal(/ready\. Open/.test(result.stdout), ended === "0");

@@ -74,8 +74,12 @@ cd infra/docker
 cp .env.example .env      # edit INSTANCE_NAME, WORKSPACE_NAME and origins
 docker compose pull       # a release checkout; on `main` use AULORA_IMAGE_TAG=local ... up -d --build
 docker compose up -d --no-build
-docker compose logs -f setup
+# Hands these three the secrets that setup has just written to .env.
+docker compose up -d --no-deps --force-recreate smtp-gateway bot-runner transcriber
+docker compose logs setup
 ```
+
+Without the third command the mail gateway has no token and refuses every mail.
 
 `setup` mints the admin key with the Convex backend's own `generate_key`,
 generates the missing secrets (`INSTANCE_SECRET`, `BETTER_AUTH_SECRET`, VAPID

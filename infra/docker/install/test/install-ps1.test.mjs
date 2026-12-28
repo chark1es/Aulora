@@ -150,7 +150,9 @@ test("install.ps1 repeats a download that fails twice and builds nothing", { ski
   assert.deepEqual(run.pauses, ["5", "15"]);
   assert.ok(ran(run, " up -d --no-build | release"), run.calls.join("\n"));
   assert.ok(ran(run, " --force-recreate transcriber | release"), run.calls.join("\n"));
+  assert.ok(ran(run, " --force-recreate smtp-gateway | release"), run.calls.join("\n"));
   assert.ok(ran(run, " --profile backups pull backup | release"), run.calls.join("\n"));
+  assert.ok(ran(run, " up -d --no-deps --no-build backup | release"), run.calls.join("\n"));
   assert.ok(!run.calls.some((call) => call.includes("--build")));
   assert.match(run.output, new RegExp(`sign in as ${EMAIL.replace("+", "\\+")}`));
 });

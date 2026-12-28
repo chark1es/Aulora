@@ -261,7 +261,7 @@ if [ "$DRY_RUN" = "1" ]; then
   fi
   log "DRY RUN: docker compose wait setup"
   if [ "$WITH_BACKUPS" = "1" ]; then
-    log "DRY RUN: docker compose --profile backups up -d"
+    log "DRY RUN: docker compose --profile backups up -d --no-deps backup"
   fi
   if [ "$AUTO_UPDATE" = "1" ]; then
     log "DRY RUN: would set AULORA_AUTO_UPDATE=true"
@@ -319,6 +319,11 @@ if ! setup_succeeded; then
   start_failed "setup failed."
 fi
 
+# The mail gateway's token is INSTANCE_SECRET, which `setup` has only now written
+# to the env file. With the empty one of its first start it refuses every mail.
+log "starting the mail gateway…"
+compose up -d --no-deps --force-recreate smtp-gateway
+
 # A fresh install already has BOT_RUNNER_TOKEN in the env file. An older env file
 # may not, and `setup` writes one then, but Compose resolved the token when the
 # stack was created. Recreate the runner so it reads the current value; it idles
@@ -335,7 +340,9 @@ if [ "$WITH_BACKUPS" = "1" ]; then
   if [ "${BUILD_FLAG[0]}" = "--no-build" ]; then
     try_download compose --profile backups pull backup
   fi
-  compose --profile backups up -d "${BUILD_FLAG[@]}"
+  # Only the runner: all it depends on is up. Without --no-deps Compose would see
+  # the secrets that setup wrote, and start the engine and setup once more.
+  compose --profile backups up -d --no-deps "${BUILD_FLAG[@]}" backup
 fi
 
 log "enable update controls in settings with: infra/docker/update.sh --watch"

@@ -34,9 +34,13 @@ Copy-Item .env.example .env
 docker compose pull
 docker compose up -d --no-build
 
-# 3. Wait for first-run setup to finish, then copy the one-time setup token
-#    from its logs. Re-run step 4 with SETUP_TOKEN_ROTATE=true if you lost it.
-docker compose wait setup
+# 3. `up` returns after first-run setup, which wrote new secrets to .env. Hand
+#    them to the services that started before that. Until then the mail gateway
+#    refuses every mail.
+docker compose up -d --no-deps --force-recreate smtp-gateway bot-runner transcriber
+
+#    Then copy the one-time setup token from setup's logs. Re-run step 4 with
+#    SETUP_TOKEN_ROTATE=true if you lost it.
 docker compose logs --tail=100 setup | grep "setup token"
 
 # 4. Optional: re-run setup explicitly at any time (idempotent). Before the

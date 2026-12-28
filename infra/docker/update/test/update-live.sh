@@ -225,9 +225,35 @@ sign_in() {
       http://127.0.0.1:3211/api/auth/sign-in/email
 }
 
+# What the mail gateway answers to an empty mail with the server's secret: 400 if
+# it knows the secret, and 401 if not.
+gateway_answer() {
+  local secret
+  # shellcheck source=../../helpers.sh
+  secret="$(. "$SERVER/infra/docker/helpers.sh" && env_get INSTANCE_SECRET "$SERVER/infra/docker/.env")"
+  compose exec -T -e GIVEN="$secret" smtp-gateway python -c '
+import os, urllib.error, urllib.request
+given = {"Authorization": "Bearer " + os.environ["GIVEN"]}
+try:
+    print(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8787/send", b"{}", given)).status)
+except urllib.error.HTTPError as error:
+    print(error.code)
+'
+}
+
+# The runner is the last thing that install.sh starts. It saves its token first,
+# which must not meet the next run of setup.
+runner_ready() {
+  for _ in $(seq 60); do
+    [[ "$(compose logs --no-color backup)" != *"backup runner ready"* ]] || return 0
+    sleep 2
+  done
+  bad "the backup runner did not get ready"
+}
+
 # The owner given to install.sh can sign in, also after it runs a second time.
 installed() {
-  local words team attempt started expected
+  local words team attempt started
   # Everything that .env treats in its own way.
   words=' two $words, ${ONE} #more "quoted" and '"'single'"' \ at the end\'
   team='Theo "T" #1 $team'
@@ -245,16 +271,17 @@ installed() {
     jq -e '.user.email == "first@example.test"' "$WORK/sign-in.json" > /dev/null ||
       bad "someone else signed in"
     grep 'sign in as first@example.test' "$WORK/new-$attempt.log" || bad "it names another owner"
+    runner_ready
+    [ "$(gateway_answer)" = 400 ] || bad "the mail gateway refuses the server after the $attempt time"
     # Only this run: Compose may keep the container of the one before.
     compose logs --no-color --since "$started" setup > "$WORK/setup-$attempt.log" 2>&1
-    expected='workspace initialized'
-    [ "$attempt" = first ] || expected='already initialized; skipping owner'
-    grep "$expected" "$WORK/setup-$attempt.log" || bad "setup did something else the $attempt time"
   done
+  # The sign-in proves the first run, whose log goes away with its container.
+  grep 'already initialized; skipping owner' "$WORK/setup-second.log" ||
+    bad "setup did something else the second time"
   [ "$(sign_in "${words% *}")" = 401 ] || bad "another password was not refused"
   [ "$(version)" = "$TO" ] || bad "the new server reports $(version)"
-  # The last thing that install.sh starts.
-  [ "$(state backup .State.Status)" = running ] || bad "the backup runner was not started"
+  [ "$(state backup .State.Status)" = running ] || bad "the backup runner has stopped again"
   curl -fsS http://127.0.0.1:3210/api/query -H 'content-type: application/json' \
     -d '{"path":"server:publicConfig","args":{},"format":"json"}' |
     jq -e --arg team "$team" '.value.name == $team' > /dev/null || bad "the workspace has another name"
