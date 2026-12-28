@@ -4,7 +4,10 @@
 use aulora_api::Id;
 use aulora_api_client::Secret;
 
-use crate::chat::{Does, Room};
+use crate::{
+    chat::{Does, Room},
+    reacting::in_words,
+};
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +148,8 @@ pub struct Shape {
     pub room: Option<Room>,
     /// The app loads and draws this picture, by its account, and lets someone make it larger.
     pub picture: Option<(u64, Id)>,
+    /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
+    pub emojis: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,7 +196,13 @@ impl Row {
     pub fn spoken(&self) -> String {
         let waits = self.badge.as_ref().map(|badge| badge.spoken.as_str());
         let filled = |text| Some(text).filter(|text: &&str| !text.is_empty());
-        let parts = [filled(&self.title), waits, filled(&self.detail)];
+        let title = match &self.tap {
+            Some((Action::Message(_, _, Does::React(emoji, _)), _)) => {
+                in_words(&self.title, &[emoji])
+            }
+            _ => self.title.clone(),
+        };
+        let parts = [filled(&title), waits, filled(&self.detail)];
         parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }

@@ -217,6 +217,7 @@ pub(crate) fn view(
             spot: Some(Spot::Search(account.number)),
             room: None,
             picture: None,
+            emojis: false,
         },
         status: None,
         busy: false,

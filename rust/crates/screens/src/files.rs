@@ -487,6 +487,7 @@ impl Client {
                 spot: None,
                 room: None,
                 picture: (file.kind == Some(Kind::Picture)).then(|| (account, id.clone())),
+                emojis: false,
             },
             status: notice,
             busy: false,

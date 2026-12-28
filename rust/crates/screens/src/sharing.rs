@@ -176,6 +176,7 @@ impl Client {
                 spot: Some(Spot::Sharing),
                 room: None,
                 picture: None,
+                emojis: false,
             },
             status: notice.or(status.map(str::to_owned)),
             busy: false,

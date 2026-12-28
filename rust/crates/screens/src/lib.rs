@@ -15,6 +15,7 @@ mod licences;
 pub mod naming;
 pub mod panes;
 pub mod pictures;
+pub mod reacting;
 mod rooms;
 mod sharing;
 pub mod stores;
@@ -42,6 +43,7 @@ use self::{
     files::Fetching,
     finding::{Ahead, Finding},
     panes::Panes,
+    reacting::Emojis,
     rooms::Rooms,
     sharing::Sharing,
     stores::Stored,
@@ -74,6 +76,8 @@ enum Pane {
     Message(Room, Id),
     /// Whether to delete it.
     Delete(Room, Id),
+    /// All emojis, to react to it with one.
+    Emoji(Room, Id),
     /// A file of a message, by its account.
     File(u64, Id),
     /// Words that couldn't be sent any more.
@@ -168,6 +172,7 @@ pub struct Client {
     naming: BTreeSet<Room>,
     /// Where someone was in each room. Nothing means at its end.
     readings: BTreeMap<Room, Option<(i64, f32)>>,
+    emojis: Emojis,
     /// How far the app is with files that it doesn't have yet.
     fetching: Fetching,
     /// Something from another app, until someone has chosen where it goes.
@@ -212,6 +217,7 @@ impl Client {
             carets: BTreeMap::new(),
             naming: BTreeSet::new(),
             readings: BTreeMap::new(),
+            emojis: Emojis::default(),
             fetching: BTreeMap::new(),
             sharing: None,
             resting: BTreeSet::new(),
@@ -266,13 +272,14 @@ impl Client {
     /// Call [`Client::tick`] when the clock that goes on is there. It is another one after
     /// every call.
     pub fn wake(&self) -> Option<u64> {
-        let wakes = [self.rooms.wake(), self.finding_wake()];
+        let wakes = [self.rooms.wake(), self.finding_wake(), self.emojis.wake()];
         wakes.into_iter().flatten().min()
     }
 
     pub fn tick(&mut self, now: Now) -> Vec<Do> {
         let mut out = self.rooms.tick(&mut self.accounts, now);
         out.extend(self.find_due(now));
+        self.say_found(now);
         self.settled(&mut out, now);
         out
     }
@@ -760,6 +767,7 @@ impl Client {
                 licences::page(notices, *at)
             }
             Pane::Delete(..) => chat::deleting(),
+            Pane::Emoji(..) => reacting::view(notice),
             Pane::Rescued => {
                 let own = self
                     .rescued
@@ -797,6 +805,7 @@ impl Client {
                 spot: Some(Spot::Workspaces),
                 room: None,
                 picture: None,
+                emojis: false,
             },
             status: notice,
             busy: false,
@@ -921,6 +930,7 @@ fn channels(
             spot: Some(Spot::Channels(account.number)),
             room: None,
             picture: None,
+            emojis: false,
         },
         status: notice.or(status).or(empty),
         busy: false,
@@ -983,6 +993,7 @@ fn joining(account: &Account, authority: &'static str) -> View {
             spot: None,
             room: None,
             picture: None,
+            emojis: false,
         },
         status,
         busy,
@@ -1005,6 +1016,7 @@ fn stuck() -> View {
             spot: None,
             room: None,
             picture: None,
+            emojis: false,
         },
         status: None,
         busy: false,
@@ -1065,6 +1077,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             spot: Some(Spot::Devices(account.number)),
             room: None,
             picture: None,
+            emojis: false,
         },
         status: account.problem.clone().or(loading),
         busy: false,
@@ -1090,6 +1103,7 @@ fn ending(account: &Account, session: &str) -> View {
             spot: None,
             room: None,
             picture: None,
+            emojis: false,
         },
         status: None,
         busy: false,
