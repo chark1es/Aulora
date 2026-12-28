@@ -86,7 +86,9 @@ fn both(a: Finding, b: Finding) -> Finding {
 fn to_look_at(mut versions: Vec<Revision>, head: &Revision) -> (Vec<Revision>, bool) {
     versions.retain(|own| own.retained && !own.lost);
     versions.sort_by_key(|own| std::cmp::Reverse(own.id));
-    let mut known = BTreeSet::from([head.digest.clone()]);
+    // Unless it is gone, the current one was looked at already.
+    let seen = (head.retained && !head.lost).then(|| head.digest.clone());
+    let mut known: BTreeSet<Vec<u8>> = seen.into_iter().collect();
     versions.retain(|own| known.insert(own.digest.clone()));
     let mut bytes = 0;
     let fits = |own: &Revision| {
@@ -253,6 +255,15 @@ mod tests {
             gone,
         ];
         assert_eq!(ids(to_look_at(all, &head)), (vec![3], true));
+        // If the content of the current one is lost, nobody has looked at the same one yet.
+        let lost = Revision {
+            lost: true,
+            ..revision(9, 1, 5)
+        };
+        assert_eq!(
+            ids(to_look_at(vec![revision(2, 1, 5)], &lost)),
+            (vec![2], true)
+        );
         // Too large together, or too many: the latest are looked at, and it says that some aren't.
         let large = vec![revision(1, 2, 5), revision(2, 3, MOST_BYTES)];
         assert_eq!(ids(to_look_at(large, &head)), (vec![2], false));
