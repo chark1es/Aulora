@@ -5,21 +5,27 @@
 //! loopback interface. Every message carries a random token from a file that
 //! only this person can read, so other people on the computer and web pages
 //! can't send any. All a message can do is show the app or open a link.
-use crate::Event;
+use crate::{Event, report};
 use async_channel::Sender;
+use aulora_workspace::MAX_LINK;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     hash::{BuildHasher, Hasher, RandomState},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::Path,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Longer than a token and any valid link.
-const MAX_MESSAGE: u64 = 2048;
+const MAX_MESSAGE: usize = MAX_LINK + 64;
+/// How long one message may take, however slowly it comes in.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// How long to wait for the answer. A stuck sender can be before this one.
+const ANSWER: Duration = Duration::from_millis(1500);
+/// How long to try before going on without the first app.
+const GIVE_UP: Duration = Duration::from_secs(3);
 
 pub enum Start {
     /// This is the first app. Keep the lock until it ends.
@@ -39,7 +45,8 @@ impl Drop for Lock {
     }
 }
 
-/// Becomes the first app, or hands `link` to the one that is.
+/// Becomes the first app, or hands `link` to the one that is. After an error
+/// another app has the lock, so this one must not write any files.
 pub fn start(dir: &Path, link: Option<&str>, events: Sender<Event>) -> io::Result<Start> {
     fs::create_dir_all(dir)?;
     let lock = OpenOptions::new()
@@ -49,29 +56,34 @@ pub fn start(dir: &Path, link: Option<&str>, events: Sender<Event>) -> io::Resul
         .open(dir.join("instance.lock"))?;
     let address = dir.join("instance");
     match lock.try_lock() {
-        Ok(()) => {
-            let lock = Lock(lock);
-            listen(&address, events)?;
-            return Ok(Start::First(lock));
-        }
+        Ok(()) => return Ok(first(Lock(lock), &address, events)),
         Err(TryLockError::WouldBlock) => {}
         Err(TryLockError::Error(error)) => return Err(error),
     }
     // The first app can still be starting, or just be ending.
-    let mut last = io::Error::from(io::ErrorKind::TimedOut);
-    for _ in 0..20 {
-        match hand_over(&address, link) {
+    let started = Instant::now();
+    loop {
+        let error = match hand_over(&address, link) {
             Ok(()) => return Ok(Start::HandedOver),
-            Err(error) => last = error,
+            Err(error) => error,
+        };
+        if started.elapsed() > GIVE_UP {
+            return Err(error);
         }
         thread::sleep(Duration::from_millis(100));
         if lock.try_lock().is_ok() {
-            let lock = Lock(lock);
-            listen(&address, events)?;
-            return Ok(Start::First(lock));
+            return Ok(first(Lock(lock), &address, events));
         }
     }
-    Err(last)
+}
+
+/// The lock is what counts. Without a listener, a later start can't hand
+/// anything over, but it still leaves the files alone.
+fn first(lock: Lock, address: &Path, events: Sender<Event>) -> Start {
+    if let Err(error) = listen(address, events) {
+        report("instance", format!("Could not listen for links: {error}"));
+    }
+    Start::First(lock)
 }
 
 /// 128 bits that nobody can guess. The standard library seeds each
@@ -113,18 +125,40 @@ fn listen(address: &Path, events: Sender<Event>) -> io::Result<()> {
     Ok(())
 }
 
+/// The first line, without its end. `None` if it is too long or not complete
+/// within [`PATIENCE`], also if it comes in one byte at a time.
+fn read_line(mut stream: &TcpStream) -> io::Result<Option<String>> {
+    let deadline = Instant::now() + PATIENCE;
+    let mut line = Vec::new();
+    let mut part = [0; 512];
+    while line.len() <= MAX_MESSAGE {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        stream.set_read_timeout(Some(left))?;
+        let count = stream.read(&mut part)?;
+        if count == 0 {
+            break;
+        }
+        line.extend_from_slice(&part[..count]);
+        if let Some(end) = line.iter().position(|byte| *byte == b'\n') {
+            line.truncate(end);
+            return Ok(String::from_utf8(line).ok());
+        }
+    }
+    Ok(None)
+}
+
 /// Reads `token link\n` or `token\n`, passes the event on and answers `ok`. In
 /// this order, because the sender ends once it has the answer: an app that is
 /// closing must not say `ok` to a link that it won't open.
 fn receive(mut stream: TcpStream, token: &str, events: &Sender<Event>) -> io::Result<()> {
-    stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
-    let mut line = String::new();
-    BufReader::new((&stream).take(MAX_MESSAGE)).read_line(&mut line)?;
-    let Some(line) = line.strip_suffix('\n') else {
+    let Some(line) = read_line(&stream)? else {
         return Ok(());
     };
-    let (sent, link) = line.split_once(' ').unwrap_or((line, ""));
+    let (sent, link) = line.split_once(' ').unwrap_or((&line, ""));
     if !same(sent, token) {
         return Ok(());
     }
@@ -151,9 +185,10 @@ fn hand_over(address: &Path, link: Option<&str>) -> io::Result<()> {
     let port = port.parse().map_err(|_| bad())?;
     let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&to, PATIENCE)?;
-    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.set_read_timeout(Some(ANSWER))?;
     stream.set_write_timeout(Some(PATIENCE))?;
-    let link = link.filter(|link| !link.contains(['\n', '\r']));
+    // The app would refuse any other link anyway, so just show it.
+    let link = link.filter(|link| link.len() <= MAX_LINK && !link.contains(['\n', '\r']));
     let message = match link {
         Some(link) => format!("{token} {link}\n"),
         None => format!("{token}\n"),
@@ -209,6 +244,68 @@ mod tests {
         // The file it left behind doesn't stop the next one.
         drop(lock);
         scratch.first();
+    }
+
+    #[test]
+    fn a_link_that_is_no_use_still_shows_the_first_app() {
+        let scratch = Scratch::new("useless");
+        let (_lock, received) = scratch.first();
+        let long = format!("aulora://open/RS/{}", "x".repeat(5000));
+        for link in [long.as_str(), "aulora://open/RS/a\nb"] {
+            let (events, _) = unbounded();
+            let second = start(&scratch.0, Some(link), events).unwrap();
+            assert!(matches!(second, Start::HandedOver));
+            assert_eq!(received.recv_blocking().unwrap(), Event::Show);
+        }
+        // The longest useful one arrives as it is.
+        let link = format!("aulora://open/RS/{}", "x".repeat(MAX_LINK - 17));
+        let (events, _) = unbounded();
+        start(&scratch.0, Some(&link), events).unwrap();
+        assert_eq!(received.recv_blocking().unwrap(), Event::Open(link));
+    }
+
+    #[test]
+    fn a_sender_that_never_finishes_holds_up_others_only_briefly() {
+        let scratch = Scratch::new("slow");
+        let (_lock, received) = scratch.first();
+        let saved = fs::read_to_string(scratch.0.join("instance")).unwrap();
+        let port: u16 = saved.split_once(' ').unwrap().0.parse().unwrap();
+        let mut slow = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let sending = thread::spawn(move || {
+            for _ in 0..60 {
+                // Fails once the listener has had enough.
+                if slow.write_all(b"x").is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let link = Some("aulora://open/RS/drive");
+        assert!(hand_over(&scratch.0.join("instance"), link).is_ok());
+        assert_eq!(
+            received.recv_blocking().unwrap(),
+            Event::Open(link.unwrap().into())
+        );
+        sending.join().unwrap();
+        assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn without_an_answer_the_lock_still_has_one_owner() {
+        let scratch = Scratch::new("deaf");
+        fs::create_dir_all(&scratch.0).unwrap();
+        // An app that has the files, and doesn't hear.
+        let deaf = File::create(scratch.0.join("instance.lock")).unwrap();
+        deaf.try_lock().unwrap();
+        let (events, _received) = unbounded();
+        assert!(start(&scratch.0, None, events).is_err());
+        drop(deaf);
+        // One that can't listen keeps the lock all the same.
+        fs::create_dir_all(scratch.0.join("instance/blocker")).unwrap();
+        let (lock, _received) = scratch.first();
+        let (events, _received) = unbounded();
+        assert!(start(&scratch.0, None, events).is_err());
+        drop(lock);
     }
 
     #[test]

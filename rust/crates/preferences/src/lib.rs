@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 /// Matches the iOS preview, and stays apart from 1.x's `dev.spwnd.aulora`.
@@ -356,10 +357,18 @@ pub fn is_link(argument: &OsStr) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case(START))
 }
 
+static IN_MEMORY: AtomicBool = AtomicBool::new(false);
+
+/// Leaves the files alone for the rest of this run. Two apps that write the
+/// same ones would undo each other's changes.
+pub fn run_in_memory() {
+    IN_MEMORY.store(true, Ordering::Relaxed);
+}
+
 /// Where this run keeps its files, or `None` in the same cases as
-/// [`ThemeFile::for_this_run`].
+/// [`ThemeFile::for_this_run`] and after [`run_in_memory`].
 pub fn run_dir() -> Option<PathBuf> {
-    if diagnostic_run() {
+    if diagnostic_run() || IN_MEMORY.load(Ordering::Relaxed) {
         return None;
     }
     config_dir(|name| std::env::var_os(name))
@@ -701,6 +710,16 @@ mod tests {
         assert!(run(1, &["HOME"]));
         assert!(run(0, &["HOME", "M0B_ORIGIN"]));
         assert!(run(0, &["AULORA_X11_SMOKE"]));
+    }
+
+    /// No other test here asks for the real directory.
+    #[test]
+    fn a_run_in_memory_has_no_files() {
+        run_in_memory();
+        assert!(run_dir().is_none());
+        assert!(ThemeFile::for_this_run().is_none());
+        assert!(SettingsFile::for_this_run().is_none());
+        assert!(WindowFile::for_this_run().is_none());
     }
 
     #[test]

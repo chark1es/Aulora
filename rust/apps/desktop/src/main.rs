@@ -6,6 +6,7 @@ mod window;
 
 use aulora_preferences::{
     MAX_WINDOWS, SavedWindow, ThemeFile, WindowFile, diagnostic_run, is_link, run_dir,
+    run_in_memory,
 };
 use aulora_ui_gpui::{
     MoveToWindow, Shell, ThemeChosen,
@@ -253,11 +254,15 @@ fn main() {
         match instance::start(&dir, link.as_deref(), events.clone()) {
             Ok(instance::Start::HandedOver) => return,
             Ok(first) => _instance = Some(first),
-            // Better a second app than none.
-            Err(error) => report(
-                "instance",
-                format!("Could not reach the running app: {error}"),
-            ),
+            // Better a second app than none, but the files belong to the one
+            // that has the lock.
+            Err(error) => {
+                run_in_memory();
+                report(
+                    "instance",
+                    format!("Could not reach the running app, so this one saves nothing: {error}"),
+                );
+            }
         }
     }
     keep_crashes();

@@ -3,7 +3,7 @@
 pub mod commands;
 mod route;
 mod snapshot;
-pub use route::{Invalid, Link, Restore, Route, SCHEME, valid_id};
+pub use route::{Invalid, Link, MAX_LINK, Restore, Route, SCHEME, valid_id};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LeafId(pub u64);
