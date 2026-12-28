@@ -54,8 +54,8 @@ impl Coming {
     /// If the copy can't be opened.
     pub fn new(copy: LocalCopy, size: u64, part: u64) -> io::Result<Self> {
         let part = part.max(1);
-        let file = OpenOptions::new().read(true).write(true);
-        let file = file.open(copy.path())?;
+        let mut options = OpenOptions::new();
+        let file = options.read(true).write(true).open(copy.path())?;
         let count = usize::try_from(size.div_ceil(part)).map_err(|_| bad("too large"))?;
         let parts = Parts {
             here: vec![false; count],

@@ -6,7 +6,7 @@ use aulora_api::{
     administration::{KeyHealth, Level},
     bots,
     licensing::LicenseState,
-    operations::{BackupState, UpdatePhase},
+    operations::{BackupState, UpdatePhase, UpdateProvider, Updates},
     people::Choice,
 };
 
@@ -267,6 +267,23 @@ pub fn update(phase: UpdatePhase) -> &'static str {
     }
 }
 
+/// Whether anybody can ask for a download of its own. Coolify downloads a version when it
+/// installs it, and the server refuses anything else.
+pub fn downloads(found: &Updates) -> bool {
+    match found.provider {
+        UpdateProvider::Host => true,
+        UpdateProvider::Coolify => false,
+    }
+}
+
+/// What the server does without being asked. It never installs a version by itself, so whoever
+/// believed that would stay on an old one.
+pub fn automatic(found: &Updates) -> Option<&'static str> {
+    (found.automatic && downloads(found)).then_some(
+        "New versions are downloaded by themselves. Somebody still has to install each of them.",
+    )
+}
+
 pub fn license(state: LicenseState) -> &'static str {
     match state {
         LicenseState::Unlicensed => "No license key",
@@ -354,5 +371,35 @@ pub fn action(action: &str) -> &str {
         "webhook.token.rotate" => "Replaced a webhook’s address",
         "webhook.update" => "Changed a webhook",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_reads_that_a_new_version_installs_itself() {
+        let found = |provider, automatic| Updates {
+            provider,
+            current_version: "2.0.0".into(),
+            latest_version: Some("2.0.1".into()),
+            notes: None,
+            phase: UpdatePhase::Ready,
+            step: None,
+            error: None,
+            automatic,
+            checked_at: Some(1),
+            connected: true,
+            held: None,
+        };
+        let host = found(UpdateProvider::Host, true);
+        assert!(downloads(&host));
+        assert!(automatic(&host).unwrap().contains("still has to install"));
+        assert_eq!(automatic(&found(UpdateProvider::Host, false)), None);
+        // The setting can be left from a time before Coolify.
+        let coolify = found(UpdateProvider::Coolify, true);
+        assert!(!downloads(&coolify));
+        assert_eq!(automatic(&coolify), None);
     }
 }

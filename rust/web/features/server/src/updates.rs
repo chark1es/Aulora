@@ -12,6 +12,7 @@ fn busy(found: &Updates) -> bool {
 }
 
 fn draw(found: Updates) -> AnyView {
+    let automatic = words::automatic(&found);
     let latest = match found.latest_version {
         Some(latest) if latest != found.current_version => format!("{latest} is there."),
         Some(_) => "It is the newest one.".into(),
@@ -27,11 +28,8 @@ fn draw(found: Updates) -> AnyView {
         fact("Now", step),
         fact("Last looked", looked),
     ];
-    if found.automatic {
-        facts.push(fact(
-            "Automatic",
-            "New versions are installed by themselves.",
-        ));
+    if let Some(words) = automatic {
+        facts.push(fact("Automatic", words));
     }
     let nobody = "Nothing on this server carries out updates. Whoever runs it has to do that.";
     let problems = [
@@ -73,6 +71,7 @@ pub fn page(shell: Shell) -> AnyView {
         ready.and_then(|(can, phase)| can.then_some(phase))
     });
     let idle = move || matches!(phase.get(), Some(UpdatePhase::Idle | UpdatePhase::Ready));
+    let downloads = move || found.with(words::downloads) == Some(true);
     let ready = move || phase.get() == Some(UpdatePhase::Ready);
     let install = move |_| {
         sure.ask(
@@ -90,9 +89,15 @@ pub fn page(shell: Shell) -> AnyView {
                 <button class="button" type="button" on:click=move |_| ask(UpdateAction::Check)>
                     "Look for a new version"
                 </button>
-                <button class="button" type="button" on:click=move |_| ask(UpdateAction::Download)>
-                    "Download it"
-                </button>
+                <Show when=downloads>
+                    <button
+                        class="button"
+                        type="button"
+                        on:click=move |_| ask(UpdateAction::Download)
+                    >
+                        "Download it"
+                    </button>
+                </Show>
                 <Show when=ready>
                     <button class="button primary" type="button" on:click=install>
                         "Install…"

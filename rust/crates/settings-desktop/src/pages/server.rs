@@ -585,8 +585,8 @@ pub fn updates(view: &mut View, form: &mut Form) {
     if let Some(at) = found.checked_at {
         form.muted(format!("Last looked {}", moment(at)));
     }
-    if found.automatic {
-        form.muted("New versions are installed by themselves.");
+    if let Some(words) = words::automatic(&found) {
+        form.muted(words);
     }
     let rests = matches!(found.phase, UpdatePhase::Idle | UpdatePhase::Ready);
     if found.connected && found.held.is_none() && rests {
@@ -595,20 +595,20 @@ pub fn updates(view: &mut View, form: &mut Form) {
                 change(view, RequestUpdate { action }, cx);
             }
         };
-        let mut buttons = vec![
-            button(
-                "look",
-                "Look for a new version",
-                Ok(()),
-                ask(UpdateAction::Check),
-            ),
-            button(
+        let mut buttons = vec![button(
+            "look",
+            "Look for a new version",
+            Ok(()),
+            ask(UpdateAction::Check),
+        )];
+        if words::downloads(&found) {
+            buttons.push(button(
                 "download",
                 "Download it",
                 Ok(()),
                 ask(UpdateAction::Download),
-            ),
-        ];
+            ));
+        }
         if found.phase == UpdatePhase::Ready {
             buttons.push(button("install", "Install…", Ok(()), |view, w, cx| {
                 let install: Act = Rc::new(|view, _, cx| {
