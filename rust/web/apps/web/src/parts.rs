@@ -36,12 +36,7 @@ part!(
     RECOVERY,
     feature!(aulora_web_identity::Recovery)
 );
-part!(
-    settings,
-    draw_preferences,
-    PREFERENCES,
-    feature!(aulora_web_identity::Preferences)
-);
+part!(settings, draw_preferences, PREFERENCES, feature!(SETTINGS));
 part!(settings, end_visit, VISIT, |shell, _| {
     aulora_web_identity::finish_visit(shell);
     ().into_any()
@@ -64,6 +59,9 @@ part!(
     ADMIN,
     feature!(aulora_web_workspace::Admin)
 );
+/// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
+pub const SETTINGS: aulora_web_identity::Preferences =
+    aulora_web_identity::Preferences { groups: &[] };
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
     card: CARD,
     settings: BOARD_SETTINGS,

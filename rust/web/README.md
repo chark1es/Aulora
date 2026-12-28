@@ -121,6 +121,23 @@ The server's rights decide what is offered. When it takes a channel away, the op
 messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
 the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
+## Other servers
+
+The rail and the settings have links to [other servers](crates/shell/src/servers.rs) that someone uses. They are names
+and addresses in this browser, taken over once from 1.x. The page never asks another server for anything. `Options`
+also has `rail_end`, a place at the end of the rail for something like the controls of a call.
+
+## Icons and tips
+
+[`aulora_web_ui::icons`](crates/theme/src/icons.rs) names every icon, and `icon(icons::HASH)` draws one in the size
+and color of the text beside it. Most are the desktop's files, and the rest are in [`crates/theme/icons`](crates/theme/icons/shield.svg).
+The page has all of them in one hidden drawing, so an icon costs a view only its name. A new one is a file and a line
+in that list.
+
+Screen readers skip icons. A button that shows only one is an `IconButton`, whose label is read out and is its tip. Any
+other control gets a tip with `data-tip`, besides its own label. `empty(icon, text)` stands in for a list without
+anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by the name of the feature.
+
 ## Signing in
 
 [`aulora-api-client`](../crates/api-client/README.md) decides each step.
@@ -197,7 +214,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
-| Later: settings | 43 kB (now 38 kB) |
+| Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: administration | 73 kB (now 69 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
@@ -229,6 +246,23 @@ change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
 
 The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
 names, because the browser has written such a name in ASCII before the client sees it.
+
+## Browsers
+
+The client needs **Safari 16, Chrome or Edge 108, or Firefox 102**. [`boot.js`](crates/bundle/src/boot.js) looks before it
+loads anything, and says so in words. By MDN's compatibility data of 17 December 2026, these decide:
+
+| What | Safari | Chrome | Firefox |
+| --- | --- | --- | --- |
+| Wasm under a policy without `unsafe-eval` | 16 | 97 | 102 |
+| `AbortSignal.timeout` | 16 | 103, complete in 124 | 100 |
+| `dvh`, for the height of the page | 15.4 | 108 | 101 |
+| Web Locks, one tab at a time in the store | 15.4 | 69 | 96 |
+| `inert` | 15.5 | 102 | 112, but hidden views can't be reached before that either |
+| References in Wasm | 15.1 | 96 | 79 |
+
+Older ones than Safari 17, Chrome 114 and Firefox 125 draw tips below dialogs. CI runs only current engines, so nobody has
+tried the oldest ones.
 
 ## When the client fails
 

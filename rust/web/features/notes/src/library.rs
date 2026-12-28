@@ -13,7 +13,7 @@ use aulora_api::{
 use aulora_client_notes::{Branch, Which};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{For, Show, fresh_id};
+use aulora_web_ui::{For, Show, empty, fresh_id, icon, icons};
 use aulora_web_workspace::workspace;
 use leptos::{ev::DragEvent, prelude::*};
 
@@ -111,7 +111,7 @@ pub fn library(shell: Shell) -> AnyView {
                     <section aria-labelledby=heading.clone()>
                         <h2 id=heading.clone()>{here_name}</h2>
                         <Show when=move || notes.with(Vec::is_empty) && !coming()>
-                            <p class="hint">"There is no note here."</p>
+                            {empty(icons::NOTES, "There is no note here.")}
                         </Show>
                         <ul role="list" class="note-list" aria-labelledby=heading.clone()>
                             <For
@@ -200,7 +200,7 @@ fn Row(
                 aria-label=format!("Actions for {named}")
                 on:click=move |_| chosen.set(Some(id.get_value()))
             >
-                "⋯"
+                {icon(icons::MORE)}
             </button>
         </li>
     }
@@ -283,7 +283,7 @@ fn Places(
                         aria-label=label.clone()
                         on:click=move |_| folder.set(Some(own.get_value()))
                     >
-                        "⋯"
+                        {icon(icons::MORE)}
                     </button>
                 </Show>
             </li>
@@ -307,7 +307,7 @@ fn Places(
                         aria-label=label.clone()
                         on:click=move |_| tag.set(Some(own.get_value()))
                     >
-                        "⋯"
+                        {icon(icons::MORE)}
                     </button>
                 </Show>
             </li>

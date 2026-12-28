@@ -18,7 +18,7 @@ use aulora_client_notes::{
     folded, lines, mark,
 };
 use aulora_web_shell::{Draft, Storage, pause};
-use aulora_web_ui::{Show, TextField, focus_when_drawn, fresh_id};
+use aulora_web_ui::{Icon, Show, TextField, focus_when_drawn, fresh_id, icon, icons};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;
@@ -284,14 +284,14 @@ impl Writer {
     }
 }
 
-const MARKS: [(&str, &str, Mark); 7] = [
-    ("B", "Bold", Mark::Bold),
-    ("I", "Italic", Mark::Italic),
-    ("H", "Heading", Mark::Heading),
-    ("•", "List", Mark::List),
-    ("☑", "Checklist", Mark::Ticks),
-    ("❝", "Quote", Mark::Quote),
-    ("<>", "Code", Mark::Code),
+const MARKS: [(Icon, &str, Mark); 7] = [
+    (icons::BOLD, "Bold", Mark::Bold),
+    (icons::ITALIC, "Italic", Mark::Italic),
+    (icons::TYPE, "Heading", Mark::Heading),
+    (icons::LIST, "List", Mark::List),
+    (icons::CHECK, "Checklist", Mark::Ticks),
+    (icons::QUOTE, "Quote", Mark::Quote),
+    (icons::CODE, "Code", Mark::Code),
 ];
 
 /// Changes the text in the field as if it had been typed, so that the browser's
@@ -406,17 +406,17 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         .map(|(face, name, sign)| {
             view! {
                 <button
-                    class="button"
+                    class="icon-button"
                     type="button"
                     aria-label=name
-                    title=name
+                    data-tip=name
                     on:click=move |_| {
                         if let Some(area) = node.get_untracked() {
                             put(&area, sign);
                         }
                     }
                 >
-                    {face}
+                    {icon(face)}
                 </button>
             }
         })
