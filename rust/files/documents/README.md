@@ -58,6 +58,7 @@ itself; a style's own is told with the style.
 
 | `WordEdit` | Does |
 | --- | --- |
+| `Link` | Lets a range lead to a page or an address for mail, changes the link that it is in, or takes links away with their address |
 | `FormatText` | Bold, italic, underline, strike, size, colour and font for a range, cutting runs where it starts and ends; or clears them |
 | `FormatParagraph` | Style, alignment, bulleted or numbered list and its level |
 | `SplitParagraph`, `JoinParagraphs`, `RemoveParagraph` | What Enter, Backspace at the start and deleting a line need |
@@ -191,6 +192,10 @@ As for [the other edits](../README.md#independent-checks), in the same run.
 `compare.py` also checks that every relationship leads somewhere and every new
 part has a type, and reads the paragraphs against a list written by hand.
 `looks.py` asks LibreOffice how the text, paragraphs and tables look.
+
+**For the real Word, Excel and PowerPoint,** which no workflow has, `tests/owner.rs`
+makes a folder of files, each edited in one way, with a page that says what to
+see in them. The workflow keeps it as `files-for-word-excel-powerpoint`.
 
 **The acceptance corpus** is whole synthetic files: a letter with styles, a
 header, a table in a table, a comment, a note, a picture, a field and an unknown

@@ -74,7 +74,7 @@ Where the tests are:
 | Bold and the like, colours, sizes and links for a part of a line, in Word files and Google Docs | Proved: `engines`, `a_link_is_made_changed_and_taken_away` ◦, `a_link_leads_only_to_a_page_or_a_person` ◦; `server`, `a_link_in_a_google_doc_is_made_changed_and_taken_away` ◦; `rules`, `a_part_of_a_line_gets_its_own_look` ◦, `letters_lead_to_a_page_or_to_a_person` ◦; `window`, `a_part_of_a_line_is_changed_with_the_keyboard_alone` ◦ |
 | What the app offers less than the engine can | Fonts can't be chosen in 2.0 |
 | Undo, and making it again | Proved for Word, Excel, PowerPoint and CSV files: `rules`, `several_steps_go_back_and_forth_again` ◦, `nothing_of_somebody_else_is_taken_away` ◦; `window`, `a_change_is_taken_back_and_nothing_of_others_with_it` ◦. A step is what was saved at once. Not for Google documents, which have their own history |
-| **Opened in Word, Excel and PowerPoint without a repair** | **Nothing.** Owner evidence. LibreOffice is the only program that has opened an edited file |
+| **Opened in Word, Excel and PowerPoint without a repair** | **Nothing.** Owner evidence. [`tests/owner.rs`](../../rust/files/documents/tests/owner.rs) ◦ makes a folder of files for it, with a page that says what to see in each. Every run of “Rust files” keeps it for 30 days as `files-for-word-excel-powerpoint`. LibreOffice reads each of them first |
 
 ## The fidelity corpus
 
