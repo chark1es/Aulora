@@ -76,6 +76,7 @@ These were checked because they may look like changes.
 | The app sent a heartbeat every few seconds, and lost its seat after 45 without one. | LiveKit says who is there. A lost app keeps its seat for 75 seconds, because apps try to come back for a minute. | Others see someone who crashed for up to two minutes | Nothing |
 | Signing out left the call running. | It ends the seat, also when the session is ended from another device. | People who sign out during a call | Nothing |
 | `disablePipVideo` and `disableAutoDegrade` could only be set through the API. | The workspace settings have a switch for each: pictures in the small call window, and lowering video on a poor connection. The import takes both along. `disableNewCallTransport` is gone with direct calls. | Whoever manages the workspace | Turn one off only if that part has a fault. The apps follow at once |
+| One could make others' devices ring as often as one liked. | 10 calls in a row ring, and then 3 more each minute. Beyond that a call still starts and people can join it, but it rings nobody, and the person who started it is told so. Calls in voice channels ring nobody and don't count. | People who call very often | Nothing |
 | Whoever started a ringing call and opened it again had answered it. | It goes on ringing. | People whose app restarts while it rings | Nothing |
 | A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
 | Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
@@ -337,7 +338,11 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| Only mentions and threads were in a list, and each device knew for itself what it had announced. | Missed calls, meetings, cards, reviews and lost connections are in it, too. What was seen is the same on every device. | Everyone | Nothing |
+| Only mentions and threads were in a list, and each device knew for itself what it had announced. | Missed calls, meetings, cards, reviews, lost connections and notices about files are in it, too. What was seen is the same on every device. | Everyone | Nothing |
+| | Several missed calls of one person in one conversation are one entry with their number. | People who are called | Nothing |
+| | Reviews on GitHub are new only if someone was asked for that review. The rest of their queue is in the list, and is never new. | People who connected GitHub | Nothing |
+| | Someone at the door of a meeting stays new until a host lets them in or refuses. Nobody can mark that as seen. | Hosts of meetings | Nothing |
+| The list ended with the threads that the app had loaded. | Older ones can be loaded. Without a connection the last list is there and says how old it is, also after a restart. | Everyone | Nothing |
 | There was no list of missed calls or of cards. | It has the newest 200 entries for up to 90 days. After an import it is empty and fills with what happens from then on. Mentions and threads come from their own marks, so what was unread before the move still is. | Everyone, on the first day | Nothing |
 
 ### Preferences
@@ -358,6 +363,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | The search looked only at the first 500 members. | It looks at all of them. | Larger workspaces | Nothing |
 | Someone in a timeout could change their bio, avatar and status text. | They can't. The choice between online, idle, Do Not Disturb and invisible still works. | People in a timeout | Nothing |
 | The apps couldn't change the account's name. | They can. It needs `ChangeOwnNickname`, like the nickname. | People who want another name | Nothing |
+| If someone changed the same private note on two devices, the last one won, and the other words were gone. | The second device sees both and chooses. | People who write notes on several devices | Nothing |
 | A private note had no limit on the server. | New ones have at most 10,000 characters. Imported ones stay. | Nobody. The apps stopped at 1,000. | Nothing |
 | One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
 

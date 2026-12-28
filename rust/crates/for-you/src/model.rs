@@ -399,6 +399,13 @@ impl Model {
         });
     }
 
+    /// Loads older threads, which stay until the list is closed.
+    pub(crate) fn older(&mut self, account: u64, cx: &mut Context<Self>) {
+        self.drive(cx, |notices, accounts, now| {
+            notices.older(accounts, account, now)
+        });
+    }
+
     pub(crate) fn see_all(&mut self, account: u64, cx: &mut Context<Self>) {
         self.drive(cx, |notices, accounts, now| {
             notices.see_all(accounts, account, now)

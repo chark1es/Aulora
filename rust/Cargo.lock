@@ -1125,6 +1125,7 @@ dependencies = [
  "aulora-api",
  "aulora-client-chat",
  "aulora-client-notices",
+ "aulora-desktop-people",
  "aulora-feature",
  "aulora-ui-gpui",
  "aulora-workspace",

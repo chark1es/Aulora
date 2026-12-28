@@ -79,6 +79,7 @@ pub(super) fn kind_name(kind: NoticeKind) -> &'static str {
         NoticeKind::Card => "card",
         NoticeKind::Review => "review",
         NoticeKind::Connection => "connection",
+        NoticeKind::File => "file",
     }
 }
 
@@ -91,6 +92,7 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
         "card" => NoticeKind::Card,
         "review" => NoticeKind::Review,
         "connection" => NoticeKind::Connection,
+        "file" => NoticeKind::File,
         _ => return Err(anyhow::anyhow!("a stored notice is of an unknown kind").into()),
     })
 }

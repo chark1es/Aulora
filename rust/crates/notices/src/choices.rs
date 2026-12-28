@@ -213,6 +213,14 @@ impl Choices {
         self.current().effective(channel, now)
     }
 
+    /// The channels that someone chose to hear everything of, each by itself.
+    pub(crate) fn whole(&self) -> Vec<Id> {
+        let all = self.current().channels.into_iter();
+        all.filter(|(_, own)| own.level == Some(Level::All))
+            .map(|(channel, _)| channel)
+            .collect()
+    }
+
     /// Whether Do Not Disturb keeps this silent.
     pub(crate) fn disturbs(&self, reason: Reason) -> bool {
         self.status() == Some(Choice::Dnd) && self.dnd().silences(reason)

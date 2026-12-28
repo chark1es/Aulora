@@ -8,15 +8,20 @@ use super::{
 use crate::{
     Ctx, Error, Handle, Result,
     access::{self, Permission, Scope},
+    limit,
 };
 use aulora_api::{
-    Id,
+    Code, Id,
     access::ChannelKind,
     calls::{CallKind, CallStatus, Entry, JoinCall, Media, Rights, StartCall, VideoCodec},
 };
 use std::collections::HashSet;
 
 const TRIES: usize = 5;
+/// Calls that ring: so many at once, and then so many in a minute. Beyond that a call still
+/// starts, and rings nobody.
+const RINGS: u32 = 10;
+const RINGS_PER_MINUTE: u32 = 3;
 
 /// Who enters, and with what.
 pub(super) struct Arriving {
@@ -228,8 +233,8 @@ async fn entered(
 }
 
 /// Whom a new call in a conversation rings: those of its people who were asked
-/// for and who could answer.
-async fn ring(ctx: &mut Ctx, call: &Row, asked: Option<&[Id]>) -> Result<Vec<Id>> {
+/// for and who could answer. Nobody if its initiator has called too often.
+async fn ring(ctx: &mut Ctx, call: &mut Row, asked: Option<&[Id]>) -> Result<Vec<Id>> {
     let Some(channel) = &call.channel else {
         return Ok(Vec::new());
     };
@@ -246,6 +251,10 @@ async fn ring(ctx: &mut Ctx, call: &Row, asked: Option<&[Id]>) -> Result<Vec<Id>
             Err(e) => return Err(e),
         }
     }
+    if !rung.is_empty() && !may_ring(ctx, &call.initiator).await? {
+        call.unrung = true;
+        return Ok(Vec::new());
+    }
     for user in &rung {
         sqlx::query("INSERT INTO call_rings (call_id, user_id, state) VALUES ($1, $2, 'ringing')")
             .bind(call.id.as_str())
@@ -254,6 +263,17 @@ async fn ring(ctx: &mut Ctx, call: &Row, asked: Option<&[Id]>) -> Result<Vec<Id>
             .await?;
     }
     Ok(rung)
+}
+
+/// Nobody can make other people's phones ring without an end. A call that rings nobody isn't
+/// counted.
+async fn may_ring(ctx: &mut Ctx, user: &Id) -> Result<bool> {
+    let (now, key) = (ctx.now, format!("calls.ring:{user}"));
+    match limit::take(ctx.db(), now, &key, RINGS, RINGS_PER_MINUTE).await {
+        Ok(()) => Ok(true),
+        Err(Error::Failure(failure)) if failure.code == Code::RateLimited => Ok(false),
+        Err(other) => Err(other),
+    }
 }
 
 /// Starts a call where there is none. `None` if someone else was faster.
@@ -288,7 +308,7 @@ pub(super) async fn create(
     watch::tell(ctx, &call, CallMoment::Started).await?;
     let generation = sit(ctx, &mut call, who, None, rights).await?;
     if let Some(asked) = opening.ring {
-        let rung = ring(ctx, &call, asked).await?;
+        let rung = ring(ctx, &mut call, asked).await?;
         if !rung.is_empty() {
             call.status = CallStatus::Ringing;
             watch::tell(ctx, &call, CallMoment::Ringing(rung)).await?;

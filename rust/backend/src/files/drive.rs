@@ -11,12 +11,16 @@ use super::{
 };
 use crate::{
     Answer, Caller, Ctx, Error, Inner, Job, Result, Run, State, View, access as policy,
-    attachments::take, jobs, limit, stored_id,
+    attachments::take,
+    jobs, limit,
+    notifications::{Entry, wait_for},
+    stored_id,
 };
 use aulora_api::{
     Code, Id,
     access::Addon,
     files::{self as api, FilePlace, LinkStep, Notice, Terms},
+    notifications::{Deed, NoticeKind},
 };
 use aulora_drive_sync::{
     Delivery, DriveError, Engine, Ids, Inbox, LinkState, Pick, Setup, Time, Unreached,
@@ -25,7 +29,9 @@ use aulora_google_drive::{AccessToken, Endpoint, GoogleDrive, NoTrace, Quota, To
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
 use std::{
+    collections::HashSet,
     pin::Pin,
     sync::{Arc, Weak},
     time::Duration,
@@ -92,10 +98,13 @@ impl Post {
         let user = stored_id(member.to_owned())?;
         let mut ctx = Ctx::begin(&state, None).await?;
         let now = ctx.now;
-        sqlx::query(
-            "INSERT INTO file_notices (member, id, kind, file_id, lines, at)
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (member, id) DO UPDATE SET
-                kind = excluded.kind, lines = excluded.lines, at = excluded.at",
+        let entry = ctx.new_id();
+        let entry: String = sqlx::query_scalar(
+            "INSERT INTO file_notices AS n (member, id, kind, file_id, lines, at, entry)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (member, id) DO UPDATE SET
+                kind = excluded.kind, lines = excluded.lines, at = excluded.at,
+                entry = coalesce(n.entry, excluded.entry)
+             RETURNING entry",
         )
         .bind(user.as_str())
         .bind(&notice.id)
@@ -103,8 +112,17 @@ impl Post {
         .bind(&notice.file)
         .bind(json!(notice.lines))
         .bind(now)
-        .execute(ctx.db())
+        .bind(entry.as_str())
+        .fetch_one(ctx.db())
         .await?;
+        let waits = Entry {
+            kind: NoticeKind::File,
+            subject: &stored_id(entry)?,
+            channel: None,
+            deed: Deed::Told,
+            by: None,
+        };
+        wait_for(&mut ctx, &waits, std::slice::from_ref(&user)).await?;
         let news = json!({"id": notice.id, "file": notice.file});
         ctx.emit(format!("user:{user}"), "file_notice", news);
         ctx.commit().await
@@ -483,24 +501,68 @@ impl Act for api::GetLink {
     }
 }
 
-type NoticeRow = (String, String, String, serde_json::Value, i64);
+/// Those of these entries of "For you" that are about a file which this person can still read.
+pub(crate) async fn told(
+    db: &mut PgConnection,
+    user: &Id,
+    entries: &[Id],
+    now: i64,
+) -> Result<HashSet<Id>> {
+    let entries: Vec<&str> = entries.iter().map(Id::as_str).collect();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT file_id, entry FROM file_notices WHERE member = $1 AND entry = ANY($2)
+         ORDER BY file_id",
+    )
+    .bind(user.as_str())
+    .bind(entries)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut found = HashSet::new();
+    let mut last: Option<(String, bool)> = None;
+    for (file, entry) in rows {
+        let known = last.as_ref().filter(|(own, _)| *own == file);
+        let reads = match known {
+            Some((_, reads)) => *reads,
+            None => match rights::reads(db, user, &file, Hold::No, now).await {
+                Ok(_) => true,
+                Err(Error::Failure(_)) => false,
+                Err(e) => return Err(e),
+            },
+        };
+        if reads {
+            found.insert(stored_id(entry)?);
+        }
+        last = Some((file, reads));
+    }
+    Ok(found)
+}
+
+type NoticeRow = (
+    String,
+    String,
+    String,
+    serde_json::Value,
+    i64,
+    Option<String>,
+);
 
 impl Answer for api::GetNotices {
     async fn run(self, view: &mut View) -> Result<Vec<Notice>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         let rows: Vec<NoticeRow> = sqlx::query_as(
-            "SELECT id, kind, file_id, lines, at FROM file_notices WHERE member = $1
+            "SELECT id, kind, file_id, lines, at, entry FROM file_notices WHERE member = $1
              ORDER BY at DESC, id LIMIT 100",
         )
         .bind(user.as_str())
         .fetch_all(view.db())
         .await?;
         let mut notices = Vec::new();
-        for (id, kind, file, lines, at) in rows {
+        for (id, kind, file, lines, at, entry) in rows {
             // Whoever lost the file hears no more about it.
             match rights::reads(view.db(), &user, &file, Hold::No, now).await {
                 Ok(_) => notices.push(Notice {
                     id,
+                    entry: entry.map(stored_id).transpose()?,
                     kind,
                     file: stored_id(file)?,
                     lines: serde_json::from_value(lines)?,

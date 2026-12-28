@@ -45,6 +45,11 @@ pub fn module() -> Module {
             include_str!("../../migrations/0613_silent_push.sql"),
         )
         .migration(
+            614,
+            "calls and files in for you",
+            include_str!("../../migrations/0614_for_you_calls_and_files.sql"),
+        )
+        .migration(
             620,
             "silent addresses",
             include_str!("../../migrations/0620_silent_addresses.sql"),

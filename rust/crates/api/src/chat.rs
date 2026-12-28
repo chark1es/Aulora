@@ -252,6 +252,16 @@ pub struct Head {
     pub head: i64,
 }
 
+/// Replies in threads that the caller has nothing to do with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LooseReplies {
+    /// Oldest first, by others.
+    pub messages: Vec<Message>,
+    /// Ask again from here.
+    pub seq: i64,
+}
+
 /// Newest first, with the replies of threads and with deleted messages.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -397,6 +407,15 @@ requests! { Query:
     Threads("chat.threads") -> ThreadPage {
         #[serde(default)]
         before: Option<ThreadCursor>,
+    }
+    /// What is new in the threads of a channel that the caller neither follows nor left. It is
+    /// for whoever chose [`Level::All`](crate::notifications::Level::All) for this channel, and
+    /// has the newest fifty of the last thousand messages. Without `after` it only says where
+    /// to begin.
+    GetLooseReplies("chat.loose_replies") -> LooseReplies {
+        channel: Id,
+        #[serde(default)]
+        after: Option<i64>,
     }
 }
 
