@@ -886,6 +886,11 @@ pub fn call() -> Option<Call> {
     running()?.client.borrow().call()
 }
 
+/// Whether its workspace lets a small window show pictures of it.
+pub fn may_float() -> bool {
+    running().is_some_and(|app| app.client.borrow().may_float())
+}
+
 /// The screen of that call, if it is in front.
 pub fn call_screen() -> Option<Retained<CallScreen>> {
     let window = running()?.window.borrow().clone();

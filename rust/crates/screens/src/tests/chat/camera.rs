@@ -410,6 +410,18 @@ fn a_small_window_keeps_its_one_picture_in_the_background() {
     assert_eq!(loaded(), [true, false]);
     look(&mut phone);
     assert_eq!(loaded(), [true, false]);
+    // The workspace turns such windows off, because something is wrong with them.
+    let mut about = workspace(&[], &[])["workspace"].take();
+    about["pipVideoEnabled"] = false.into();
+    phone.tell("workspace", "workspace", about.clone());
+    assert!(!phone.client.may_float() && !has_button(&phone));
+    look(&mut phone);
+    assert_eq!(loaded(), [false, false]);
+    about["pipVideoEnabled"] = true.into();
+    phone.tell("workspace", "workspace", about);
+    assert!(phone.client.may_float() && has_button(&phone));
+    look(&mut phone);
+    assert_eq!(loaded(), [true, false]);
     // Somebody closes it while they are in another app.
     phone.client.floats(false);
     assert_eq!(loaded(), [false, false]);

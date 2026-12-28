@@ -167,7 +167,8 @@ pub struct Call {
     pub is_deafened: bool,
     /// Nothing if this app has none.
     pub camera: Option<Camera>,
-    /// Whether there is a picture for a small window, and this app can show one.
+    /// Whether there is a picture for a small window, this app can show one, and the workspace
+    /// lets it.
     pub can_float: bool,
     /// Something else has the sound. Nobody hears them, and what they chose stays.
     pub is_interrupted: bool,
@@ -450,7 +451,7 @@ impl Client {
             },
             since: live.map(|live| live.started_at),
             people: people(account, &view),
-            can_float: calling.can_float && main(&stage).is_some(),
+            can_float: calling.can_float && self.may_float() && main(&stage).is_some(),
             stage,
             is_muted: view.media.muted,
             is_deafened: view.media.deafened,

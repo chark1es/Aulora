@@ -347,7 +347,7 @@ impl CallScreen {
             self.land();
             return;
         };
-        if !call.is_on() {
+        if !call.is_on() || !app::may_float() {
             self.land();
         }
         let state = call.question.map(str::to_owned).or(call.ended.clone());

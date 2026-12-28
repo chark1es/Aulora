@@ -303,8 +303,18 @@ impl Client {
 
     /// The picture of the small window, if there is one.
     fn small(&self) -> Option<TileKey> {
-        let call = self.call().filter(|_| self.calling.floats)?;
+        let call = self.call();
+        let call = call.filter(|_| self.calling.floats && self.may_float())?;
         main(&call.stage)?.picture.clone()
+    }
+
+    /// Whether the workspace lets apps show pictures of its call outside their own window. That
+    /// can change during a call, because it is for emergencies. Close the small window then.
+    pub fn may_float(&self) -> bool {
+        let view = self.calling.calls.as_ref().and_then(|calls| calls.view());
+        let account = view.and_then(|(number, _)| self.accounts.account(number));
+        let about = account.and_then(|account| account.lists.workspace());
+        about.is_none_or(|about| about.pip_video_enabled)
     }
 
     /// This app can show one picture of a call in a small window over other apps. Without this
