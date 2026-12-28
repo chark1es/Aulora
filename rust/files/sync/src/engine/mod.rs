@@ -13,6 +13,7 @@ mod inspect;
 mod link;
 mod notice;
 mod observe;
+mod picked;
 mod pin;
 mod planted;
 mod pull;

@@ -1,7 +1,9 @@
 //! Files with a history on a real server: the log over this server's members, roles and
 //! channels, with a store in memory.
 mod drive;
+mod picked;
 mod restore;
+mod search;
 
 use super::{
     edit::{Change, Changed, Editor, Refusal, use_editors},

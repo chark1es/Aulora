@@ -1,7 +1,7 @@
 //! Drive over the server: the engine's jobs, the seam for connections and what people
 //! ask of a link, with a stand-in for Google's API.
 #[path = "../../../../files/sync/google/tests/google/mod.rs"]
-mod google;
+pub(super) mod google;
 
 use super::*;
 use crate::{
@@ -16,7 +16,7 @@ use google::Google;
 use std::time::Duration;
 
 /// The connections package, with one connection of Mira's.
-struct OneConnection;
+pub(super) struct OneConnection;
 
 impl Grants for OneConnection {
     fn owns<'a>(&'a self, _: &'a State, user: &'a Id, connection: &'a Id) -> Asked<'a, ()> {
@@ -41,6 +41,30 @@ impl Grants for OneConnection {
             }
         })
     }
+}
+
+/// The row of Mira's connection, for what was picked with it.
+pub(super) async fn connected(world: &World) {
+    world
+        .sql(
+            "INSERT INTO connections (id, user_id, service, account_id, tokens, client_id,
+                created_at, updated_at)
+             VALUES ('connection', 'mira', 'google_drive', 'account', 'none', 'client', 0, 0)",
+        )
+        .await;
+}
+
+/// Mira picks these files, now.
+pub(super) async fn picks(world: &World, files: &[&str]) {
+    sqlx::query(
+        "INSERT INTO connection_picks SELECT 'connection', unnest($1::text[]), $2
+         ON CONFLICT (connection_id, file_id) DO UPDATE SET picked_at = $2",
+    )
+    .bind(files)
+    .bind(world.server.now())
+    .execute(world.server.state.pool())
+    .await
+    .unwrap();
 }
 
 /// Runs the engine until nothing is due, moving the clock on as it waits.
@@ -91,6 +115,10 @@ async fn linked(google: &Google) -> Option<(World, Id)> {
         "a channel needs who manages the workspace"
     );
     link.place = FilePlace::Private;
+    connected(&world).await;
+    let unpicked = world.act("mira", &link).await.unwrap_err();
+    assert_eq!(unpicked.code, Code::Invalid, "nobody picked it");
+    picks(&world, &["drive-file"]).await;
     let made = world.act("mira", &link).await.unwrap();
     assert_eq!(world.act("mira", &link).await.unwrap(), made, "asked twice");
     Some((world, made))

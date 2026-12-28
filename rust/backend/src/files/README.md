@@ -12,7 +12,8 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`act.rs`](act.rs) | Create, save, view, edit, restore, resolve, and downloads |
 | [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
-| [`list.rs`](list.rs), [`stream.rs`](stream.rs) | Queries and live news |
+| [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
+| [`picked.rs`](picked.rs) | What somebody picked in Drive, and copies of it |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
 | [`restore.rs`](restore.rs) | What a restore calls |
@@ -135,6 +136,11 @@ Before a file is linked, a client shows the text of `files.driveTerms` in full: 
 for good, what can't be detected, and that a conflicted copy can stay visible for up to 90 minutes to
 somebody who lost access. The link carries the ID of that text, and an old one is refused.
 
+What somebody picked is theirs alone. `GetPicked` asks Drive for each name and says whether the file can be
+linked, copied or neither. A pick ends after a day, and `Link` and `Import` refuse a file without one.
+`Import` makes a copy that has nothing to do with Drive afterwards. A repeat of it gets the first answer, also
+if the file in Drive is another one by then. Google Docs, Sheets and Slides are neither linked nor copied.
+
 The engine's jobs run in the server's queue: `files.drive` once a minute, and `files.drive.now` after a
 save or a decision. The engine has claims and a journal of its own, so two turns at once do no harm.
 
@@ -146,6 +152,11 @@ The adapter has HTTP connections of its own. An upload to Drive must never be se
 and the server's shared client can't promise that.
 
 `AULORA_DRIVE_ENDPOINT` names a stand-in for Google in tests. It works only for `http://127.0.0.1:`.
+
+## Search
+
+Names are sealed, so there is no index of them. `files.search` opens up to 2,000 names a request, latest
+files first, and says where the next one goes on. Nothing opened is kept.
 
 ## What goes away
 
