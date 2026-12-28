@@ -3,6 +3,7 @@
 
 mod adding;
 mod browser;
+mod doc;
 mod look;
 mod model;
 mod open;
@@ -25,7 +26,9 @@ use gpui::{
     div, prelude::*,
 };
 
-use crate::{browser::Browser, model::files, open::FileView, paper::Works, section::Section};
+use crate::{
+    browser::Browser, doc::DocView, model::files, open::FileView, paper::Works, section::Section,
+};
 
 /// The first part of every route here.
 const ID: &str = "drive";
@@ -49,6 +52,7 @@ impl Feature for DriveFeature {
             None => Some(NAME.into()),
             Some("channel") => Some("Files of a channel".into()),
             Some("file") => Some("File".into()),
+            Some("google") => Some("Google document".into()),
             Some(_) => None,
         }
     }
@@ -65,6 +69,9 @@ impl Feature for DriveFeature {
         let files = files(&access, cx);
         if let Some(file) = object("file").and_then(Id::new) {
             return Rc::new(Shown(cx.new(|cx| FileView::new(files, host, file, cx))));
+        }
+        if let Some(google) = object("google").and_then(Id::new) {
+            return Rc::new(Shown(cx.new(|cx| DocView::new(files, host, google, cx))));
         }
         let section = object("channel").and_then(Id::new);
         let section = section.map_or(Section::Recent, Section::Channel);

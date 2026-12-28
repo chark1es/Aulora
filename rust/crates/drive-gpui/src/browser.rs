@@ -9,7 +9,8 @@ use std::{
 use aulora_account::Account;
 use aulora_api::{
     Id,
-    files::{File, FilePlace, Format, Person},
+    connections::State,
+    files::{File, FilePlace, Format, Person, Picked},
 };
 use aulora_client_files::{
     making,
@@ -38,6 +39,8 @@ use crate::{
     section::{Section, age, detail},
 };
 
+mod google;
+
 const NO_DIALOG: &str = "The window for choosing a file couldn’t be opened.";
 const LOOKING: &str = "Looking at the files…";
 const SEARCH: &str = "Search files by name";
@@ -52,6 +55,8 @@ enum Form {
     Move(Id),
     Share(Id, Vec<Person>, Field),
     New(Format, Field),
+    /// A file that was picked in Google Drive, and where it goes once that is chosen.
+    Link(Picked, Option<FilePlace>),
 }
 
 /// A file under the pointer, on its way to another place.
@@ -96,6 +101,10 @@ pub struct Browser {
     deleted: Option<Id>,
     /// A file that is being made here. It opens once it is there.
     making: Option<u64>,
+    /// A file of Google Drive that is being linked.
+    linking: Option<u64>,
+    /// What was picked in Google Drive has been asked for.
+    has_picks: bool,
     /// Changes that were made here.
     acts: Vec<u64>,
     /// Names that were asked for.
@@ -117,6 +126,7 @@ impl Browser {
         let follows = [
             cx.observe(&files, |this, _, cx| {
                 this.meet(cx);
+                this.look_for_picks(cx);
                 cx.notify();
             }),
             cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
@@ -146,6 +156,8 @@ impl Browser {
             said: None,
             deleted: None,
             making: None,
+            linking: None,
+            has_picks: false,
             acts: vec![],
             met: HashSet::new(),
             zone: TimeZone::system(),
@@ -172,6 +184,8 @@ impl Browser {
             leave(files, &old, cx);
         });
         (self.chosen, self.form, self.said) = (None, None, None);
+        self.has_picks = false;
+        self.look_for_picks(cx);
         cx.notify();
     }
 
@@ -214,6 +228,13 @@ impl Browser {
                 self.acts.retain(|own| own != act);
                 if let Err(why) = result {
                     self.say(why.clone(), true);
+                }
+            }
+            Say::Acted { act, result } if self.linking == Some(*act) => {
+                self.linking = None;
+                match result {
+                    Ok(()) => self.say("Linked. Both sides are kept the same from now on.", false),
+                    Err(why) => self.say(why.clone(), true),
                 }
             }
             Say::Saved { act, file, .. } if self.making == Some(*act) => {
@@ -425,7 +446,7 @@ impl Browser {
                 self.say("Making the file…", false);
                 cx.notify();
             }
-            Some(Form::Move(_)) | None => {}
+            Some(Form::Move(_) | Form::Link(..)) | None => {}
         }
     }
 
@@ -470,12 +491,15 @@ impl Browser {
             Section::Google,
             Section::Deleted,
         ];
-        let connected = self
-            .drive(cx)
-            .is_some_and(|drive| drive.google().is_connected());
+        // Also before it is connected, or nobody would find out that it can be.
+        let google = self.drive(cx).is_some_and(|drive| {
+            let google = drive.google();
+            let state = google.connection().map(|it| it.state);
+            state.is_some_and(|it| it != State::Unavailable) || !google.files().is_empty()
+        });
         let fixed = fixed
             .into_iter()
-            .filter(|section| *section != Section::Google || connected);
+            .filter(|section| *section != Section::Google || google);
         let entry = |section: Section, words: String| {
             let look = Row {
                 chosen: section == self.section && self.looked.is_empty(),
@@ -723,15 +747,7 @@ impl Browser {
                     file: of,
                     user: &account.kept.user,
                 };
-                let groups = account.lists.groups().into_iter();
-                let channels = groups.flat_map(|group| group.channels);
-                let channels = channels.filter(|one| {
-                    let channel = account.lists.channel(&one.id);
-                    channel.is_some_and(|it| !it.kind.is_direct() && !it.archived)
-                });
-                let places = channels.map(|one| (FilePlace::Channel(one.id), one.title));
-                let private = (FilePlace::Private, "Private".to_owned());
-                let places = std::iter::once(private).chain(places);
+                let places = places(account).into_iter();
                 let places = places.filter(|(place, _)| *place != of.place);
                 let places: Vec<_> = places
                     .map(|(place, words)| {
@@ -761,6 +777,10 @@ impl Browser {
                     .child(ends(None))
                     .into_any_element()
             }
+            Form::Link(pick, to) => frame()
+                .child(self.link_form(pick, to.as_ref(), account, cx))
+                .child(ends(None))
+                .into_any_element(),
             Form::Share(_, people, field) => {
                 let words = field.value(cx).trim().to_lowercase();
                 let me = &account.kept.user;
@@ -990,27 +1010,19 @@ impl Browser {
         }
         (words, list.has_more(), list.is_paging())
     }
+}
 
-    /// They can't be opened here yet, so they are only listed.
-    fn google(&self, drive: &Drive, cx: &Context<Self>) -> Vec<Div> {
-        let colors = self.host.colors(cx);
-        let now = self.files.read(cx).server_time(cx);
-        let row = |one: &aulora_api::files::GoogleFile| {
-            let name = one.name.clone().unwrap_or_else(|| "Unreadable name".into());
-            let changed = crate::section::moment(one.modified_at, now, &self.zone);
-            let words = if one.connected {
-                format!("Changed {changed}")
-            } else {
-                "Pick it in Google Drive again to open it".into()
-            };
-            div()
-                .px_2()
-                .py_2()
-                .child(kit::text(name))
-                .child(kit::muted(colors, words))
-        };
-        drive.google().files().iter().map(row).collect()
-    }
+/// Where a file can go: to the person's own ones, or into a channel.
+pub fn places(account: &Account) -> Vec<(FilePlace, String)> {
+    let groups = account.lists.groups().into_iter();
+    let channels = groups.flat_map(|group| group.channels);
+    let channels = channels.filter(|one| {
+        let channel = account.lists.channel(&one.id);
+        channel.is_some_and(|it| !it.kind.is_direct() && !it.archived)
+    });
+    let places = channels.map(|one| (FilePlace::Channel(one.id), one.title));
+    let private = (FilePlace::Private, "Private".to_owned());
+    std::iter::once(private).chain(places).collect()
 }
 
 fn enter(files: &mut Files, section: &Section, cx: &mut Context<Files>) {
@@ -1138,8 +1150,7 @@ impl Render for Browser {
         let (words, has_more, busy) = self.standing(drive, cx);
         let is_google = self.section == Section::Google && self.looked.is_empty();
         let rows: Vec<AnyElement> = if is_google {
-            let rows = self.google(drive, cx).into_iter();
-            rows.map(IntoElement::into_any_element).collect()
+            self.google(drive, cx)
         } else {
             let rows = self.shown(cx).map(|file| self.row(file, account, cx));
             rows.map(IntoElement::into_any_element).collect()

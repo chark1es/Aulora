@@ -12,12 +12,12 @@ use std::{
 use aulora_account::{Account, Accounts, Now as Clock};
 use aulora_api::{
     Id,
-    attachments::Variant,
+    attachments::{Place, Start, Variant},
     files::{FilePlace, Person},
 };
 use aulora_client_files::viewer::{Can, Pdf};
 use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, others_read};
-use aulora_feature::Access;
+use aulora_feature::{Access, Sending};
 use aulora_local_files::{disk, download, picture};
 use gpui::{App, Context, Entity, EventEmitter, RenderImage, Subscription, Task};
 
@@ -34,6 +34,7 @@ const MOST_SIDE: u32 = 4096;
 pub const MOST_SHOWN: i64 = 60 * 1024 * 1024;
 /// Of a picture of a page. Hardly one is larger.
 const MOST_PAGE: u64 = 16 * 1024 * 1024;
+const CLOSED: &str = "You aren’t signed in here any more.";
 const NOT_WRITTEN: &str = "This file couldn’t be saved here. Is there enough space?";
 
 /// Something that a view may have to follow.
@@ -461,6 +462,34 @@ impl Files {
             Err(why) => (vec![], Some(why)),
         };
         self.bring(look, Goal::Over(file), cx)
+    }
+
+    /// Uploads a file that becomes no file of its own here.
+    pub fn send_alone(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Sending>, String>> {
+        let executor = cx.background_executor();
+        let found = executor.spawn(async move { disk::look(&path) });
+        cx.spawn(async move |this, cx| {
+            let picked = found.await?;
+            let sending = this.update(cx, |this, cx| {
+                let start = Start {
+                    place: Place::Own,
+                    name: picked.name,
+                    mime: picked.mime,
+                    size: picked.size,
+                    dimensions: None,
+                    blurhash: None,
+                    thumbnail_size: None,
+                };
+                let source = picked.source;
+                let read = move |variant, bytes| disk::read(&source, variant, bytes);
+                this.access.upload(start, read, cx)
+            });
+            sending.map_err(|_| CLOSED.to_owned())
+        })
     }
 
     fn bring(

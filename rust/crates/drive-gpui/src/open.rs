@@ -18,7 +18,7 @@ use aulora_client_files::{
 use aulora_drive::{Drive, Fresh, Say, Sheet, Take, typed};
 use aulora_ui_gpui::{
     Field,
-    features::Host,
+    features::{Host, Place},
     kit::{self, Kind},
 };
 use gpui::{
@@ -28,14 +28,18 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
+use self::link::Supplying;
 use crate::{
     adding::{Adding, LEFT},
     browser::save_as,
     look::{text_change, with_steps},
     model::{Files, Heard, MOST_SHOWN, Picture},
     paper::{Held, Paper, Shows, Works},
+    route_to,
     section::{age, moment},
 };
+
+mod link;
 
 /// Longer texts are shown, and changed elsewhere.
 const MOST_TYPED: usize = 200_000;
@@ -89,6 +93,8 @@ pub struct FileView {
     texts: (Option<i64>, HashSet<u32>),
     /// A new version that waits for an answer.
     asking: Option<Adding>,
+    /// The bytes of a version that Google Drive has lost.
+    supplying: Option<Supplying>,
     /// Where the question is.
     asks: FocusHandle,
     /// What gets the keyboard once it is drawn.
@@ -140,6 +146,7 @@ impl FileView {
             page: 0,
             texts: (None, HashSet::new()),
             asking: None,
+            supplying: None,
             asks: cx.focus_handle(),
             next: None,
             said: None,
@@ -538,7 +545,7 @@ impl FileView {
 const WIDE: u32 = 960;
 
 /// What stands beside the name, about what was typed.
-fn state_words(state: State, online: bool) -> (&'static str, bool) {
+pub fn state_words(state: State, online: bool) -> (&'static str, bool) {
     match state {
         State::Saved => ("Saved", false),
         State::Unsaved | State::Saving if online => ("Saving…", false),
@@ -665,6 +672,7 @@ impl FileView {
                     )
                     .children(conflicts),
             )
+            .children(self.links(sheet, account, cx))
     }
 
     /// Why nothing is saved, and what can be done about it.
