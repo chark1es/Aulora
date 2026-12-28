@@ -90,6 +90,15 @@ test case that no compiler has listed, and reports its failure. An app that is o
 the keychain (-34018). It works with made-up entitlements in a section of the program, which is what Xcode does
 for the simulator too. `simulator.sh` adds them.
 
+**What the job checks today:** the keychain, that a check can fail, that the app opens and goes on, the keyboard of
+the address field, typing while the phone is turned, a server that is away, and Apple's accessibility audit in both
+directions. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
+seven days. The other rows of the table are still to come.
+
+**A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
+about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
+those messages.
+
 ## What only the owner can provide
 
 | What | For | When |
