@@ -48,15 +48,23 @@ of work, and during a large one it prints every ten seconds how many of its mess
 number starts after they are sorted, and at 100% they are still checked and their mentions stored.
 
 **A long history** is first read and stored, and then connected: each message gets its place, its thread and
-its quote. Connecting takes one to one and a half minutes for each million messages. On a machine of GitHub's
-with 5,000,000 messages, half of them in one channel, that took 6.5 minutes. How long reading and storing them
-takes, and comparing them afterwards, isn't measured yet. The workflow
-[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures all of it with sealed messages.
+its quote. Verification reads all of it again and compares it. For 1,000,000 sealed messages, half of them in
+one channel, two machines of GitHub's needed:
 
-**Leave room on the disk of Postgres:** 3 GB for each million messages, and 2 GB for its log. About 1 GB for
-each million is only for temporary files, which are gone after the import: 5,000,000 messages needed 4 GB of
-them. The rest holds the messages twice while they are connected. A full disk stops the import. Make room,
-and run the same command again.
+| Step | Time |
+| --- | --- |
+| Checking the export | 3 to 4 seconds |
+| Reading and storing | 40 to 48 seconds |
+| Connecting | 64 seconds |
+| Verification | 52 to 76 seconds |
+
+The import itself took 33 MiB of memory, and Postgres 196 MiB. Connecting 5,000,000 messages took 6.5 minutes,
+which is a little more for each. The other steps aren't measured for so many yet. The workflow
+[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures all of it.
+
+**Leave room on the disk of Postgres:** 3 GB for each million messages, and 2 GB for its log. A million needed
+1.9 GB and 1.1 GB at most. While messages are connected, the disk holds them twice, and up to 0.5 GB of
+temporary files for a million of them. A full disk stops the import. Make room, and run the same command again.
 
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
