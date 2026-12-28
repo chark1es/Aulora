@@ -715,7 +715,8 @@ impl People {
                 number,
                 move |store| aulora_conversation::has_unsent_words(store, &own, &channels),
                 move |has| {
-                    if has || whole {
+                    // If the store can't be read, nobody knows either.
+                    if let Some(has) = has.ok().filter(|has| *has || whole) {
                         let _ = sender.try_send(has);
                     }
                 },

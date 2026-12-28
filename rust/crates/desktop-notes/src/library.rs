@@ -631,7 +631,7 @@ impl Library {
                     return None;
                 };
                 let name = named(&now.name, "tag");
-                let known = COLORS.iter().find(|(_, code)| *code == now.color);
+                let known = words::COLORS.iter().find(|(_, code)| *code == now.color);
                 let color = known.map_or(now.color.as_str(), |(color, _)| *color);
                 Some(format!(
                     "Someone else has changed this tag meanwhile. Its name is “{name}” now, and \
