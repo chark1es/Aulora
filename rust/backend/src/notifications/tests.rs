@@ -1298,6 +1298,285 @@ async fn a_wake_about_a_card_opens_it_only_while_one_may_see_it() {
     world.server.close().await;
 }
 
+/// Mira and theo have a private board with one card, and nobody else sees it.
+async fn with_a_card(world: &World) -> (Id, Id) {
+    let rights: i64 = (1 << 30) | (1 << 31) | (1 << 32);
+    world
+        .sql(&format!(
+            "UPDATE roles SET permissions = permissions | {rights};
+             UPDATE workspace SET settings = '{{\"addons\":[\"kanban\"]}}'"
+        ))
+        .await;
+    let new = board::CreateBoard {
+        name: "Launch".into(),
+        private: true,
+        members: vec![id("mira"), id("theo")],
+    };
+    let on = world.run("owner", new).await.unwrap();
+    let new = board::CreateCard {
+        board: on.clone(),
+        column: "todo".into(),
+        title: "Secret".into(),
+        github_link: None,
+    };
+    let card = world.run("owner", new).await.unwrap();
+    (on, card)
+}
+
+fn comment(card: &Id, mentions: &[&str]) -> board::AddComment {
+    board::AddComment {
+        card: card.clone(),
+        body: "Secret".into(),
+        mentions: mentions.iter().map(|user| id(user)).collect(),
+    }
+}
+
+impl World {
+    async fn list(&self, token: &str) -> Vec<Waits> {
+        self.ask(token, GetForYou {}).await.unwrap().entries
+    }
+
+    /// What someone did to each thing, and whether it was seen.
+    async fn deeds(&self, token: &str) -> Vec<(Deed, bool)> {
+        let all = self.list(token).await.into_iter();
+        all.map(|entry| (entry.deed, entry.seen)).collect()
+    }
+}
+
+/// It works without any push settings, and without a device that can be woken.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_is_the_same_on_every_device() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let (_, card) = with_a_card(&world).await;
+    let (_, phone) = world.server.sign_in("mira").await;
+    let (_, laptop) = world.server.sign_in("mira").await;
+    assert!(world.list(&phone).await.is_empty());
+    world
+        .run("owner", comment(&card, &["mira", "zoe"]))
+        .await
+        .unwrap();
+    for token in [&phone, &laptop] {
+        let all = world.list(token).await;
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            (all[0].kind, all[0].deed),
+            (NoticeKind::Card, Deed::Mentioned)
+        );
+        assert_eq!((&all[0].subject, &all[0].by), (&card, &Some(id("owner"))));
+        assert!(!all[0].seen);
+    }
+    // Whoever did it hasn't it on their own list, and neither has who can't see the board.
+    for user in ["owner", "zoe"] {
+        let (_, token) = world.server.sign_in(user).await;
+        assert!(world.list(&token).await.is_empty(), "{user}");
+    }
+
+    // Seen on one device is seen on the other. Something new came while it was on the way.
+    let first = world.list(&phone).await.remove(0);
+    let see = |entries, until| SeeForYou { entries, until };
+    world.server.advance(1);
+    world.run("owner", comment(&card, &["mira"])).await.unwrap();
+    let late = see(Some(vec![first.id.clone()]), first.at);
+    world.run("mira", late).await.unwrap();
+    assert_eq!(world.deeds(&laptop).await, [(Deed::Mentioned, false)]);
+    let again = world.list(&phone).await.remove(0);
+    assert_eq!(again.id, first.id, "one entry for one card");
+    let now = see(Some(vec![again.id.clone()]), again.at);
+    world.run("mira", now).await.unwrap();
+    assert_eq!(world.deeds(&laptop).await, [(Deed::Mentioned, true)]);
+
+    // All of them, up to a time.
+    world.server.advance(1);
+    world.run("owner", comment(&card, &["mira"])).await.unwrap();
+    world.run("mira", see(None, again.at)).await.unwrap();
+    assert_eq!(world.deeds(&phone).await, [(Deed::Mentioned, false)]);
+    world.run("mira", see(None, again.at + 1)).await.unwrap();
+    assert_eq!(world.deeds(&phone).await, [(Deed::Mentioned, true)]);
+    // Nobody marks what is another person's.
+    world.server.advance(1);
+    world.run("owner", comment(&card, &["mira"])).await.unwrap();
+    let foreign = see(Some(vec![again.id.clone()]), i64::MAX);
+    world.run("theo", foreign).await.unwrap();
+    assert_eq!(world.deeds(&phone).await, [(Deed::Mentioned, false)]);
+    let many = see(Some(vec![again.id; MAX_FOR_YOU + 1]), 1);
+    assert_eq!(code(world.run("mira", many).await), Code::Invalid);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_has_only_what_someone_may_see_now() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let (on, card) = with_a_card(&world).await;
+    let (_, token) = world.server.sign_in("mira").await;
+    world.run("owner", comment(&card, &["mira"])).await.unwrap();
+    // A call that she missed, in a channel that is private.
+    let call = async |channel: &str| {
+        let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+        let entry = super::Entry {
+            kind: NoticeKind::MissedCall,
+            subject: &id("call-1"),
+            channel: Some(&id(channel)),
+            deed: Deed::Missed,
+            by: Some(&id("theo")),
+        };
+        let people = [id("mira"), id("theo"), id("nobody")];
+        super::wait_for(&mut ctx, &entry, &people).await.unwrap();
+        ctx.commit().await.unwrap();
+    };
+    world.server.advance(1);
+    call("vault").await;
+    let both = [(Deed::Missed, false), (Deed::Mentioned, false)];
+    assert_eq!(world.deeds(&token).await, both);
+
+    // First she leaves the channel, and then she loses the board.
+    let mut socket = world.server.connect(&token).await;
+    let stream = "for_you:mira".to_owned();
+    let subscribe = Client::Subscribe {
+        stream: stream.clone(),
+        cursor: None,
+    };
+    socket.send(&subscribe).await;
+    let Some(Server::Snapshot { data, .. }) = socket.next().await else {
+        panic!("no snapshot");
+    };
+    assert_eq!(data["entries"].as_array().unwrap().len(), 2);
+    assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
+    let leave = rights::LeaveChannel {
+        channel: id("vault"),
+    };
+    world.run("mira", leave).await.unwrap();
+    assert_eq!(world.deeds(&token).await, [(Deed::Mentioned, false)]);
+    let share = |members| board::ShareBoard {
+        board: on.clone(),
+        revision: 0,
+        private: true,
+        members,
+    };
+    world.run("owner", share(vec![id("theo")])).await.unwrap();
+    assert!(world.list(&token).await.is_empty());
+    // Her open list hears of it at once.
+    let empty = json!({"entries": []});
+    loop {
+        match socket.next().await {
+            Some(Server::Event { kind, data, .. })
+                if kind == "list" && data == Some(empty.clone()) =>
+            {
+                break;
+            }
+            Some(_) => {}
+            None => panic!("the list never became empty"),
+        }
+    }
+
+    // Another person's list isn't there, whoever asks.
+    let foreign = Client::Subscribe {
+        stream: "for_you:theo".into(),
+        cursor: None,
+    };
+    socket.send(&foreign).await;
+    loop {
+        match socket.next().await {
+            Some(Server::Closed { stream, error }) if stream == "for_you:theo" => {
+                assert_eq!(error.code, Code::NotFound);
+                break;
+            }
+            Some(Server::Snapshot { stream, .. }) => panic!("{stream}"),
+            Some(_) => {}
+            None => panic!("no answer"),
+        }
+    }
+    // Whoever isn't in the workspace has no list.
+    let (_, stranger) = world.server.sign_in("stranger").await;
+    assert!(world.ask(&stranger, GetForYou {}).await.is_err());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_arrives_alone_and_a_deleted_card_goes() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let (_, card) = with_a_card(&world).await;
+    let (_, token) = world.server.sign_in("mira").await;
+    let mut socket = world.server.connect(&token).await;
+    let subscribe = Client::Subscribe {
+        stream: "for_you:mira".into(),
+        cursor: None,
+    };
+    socket.send(&subscribe).await;
+    let mut event = async || loop {
+        match socket.next().await {
+            Some(Server::Event { kind, data, .. }) => break (kind, data.unwrap()),
+            Some(_) => {}
+            None => panic!("the connection ended"),
+        }
+    };
+    world.run("owner", comment(&card, &["mira"])).await.unwrap();
+    let (kind, data) = event().await;
+    assert_eq!(kind, "entry");
+    let change: WaitsChange = serde_json::from_value(data).unwrap();
+    let entry = change.entry.unwrap();
+    assert_eq!((&entry.subject, entry.seen), (&card, false));
+    // The title is the board's to tell.
+    assert!(!serde_json::to_string(&entry).unwrap().contains("Secret"));
+    let see = SeeForYou {
+        entries: None,
+        until: entry.at,
+    };
+    world.run("mira", see).await.unwrap();
+    let (kind, data) = event().await;
+    assert_eq!((kind.as_str(), &data["until"]), ("seen", &json!(entry.at)));
+    world
+        .run("owner", board::DeleteCard { card })
+        .await
+        .unwrap();
+    let (kind, data) = event().await;
+    assert_eq!(kind, "entry");
+    let change: WaitsChange = serde_json::from_value(data).unwrap();
+    assert_eq!((change.id, change.entry), (entry.id, None));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_keeps_the_newest_and_not_forever() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let now = world.server.now();
+    let fill = |user: &str, count: usize| {
+        format!(
+            "INSERT INTO for_you (id, user_id, kind, subject, channel_id, deed, at)
+             SELECT '{user}-' || n, '{user}', 'missed_call', 'call-' || n, 'general', 'missed',
+                {now} + n FROM generate_series(1, {count}) n"
+        )
+    };
+    let most = MAX_FOR_YOU;
+    world.sql(&fill("mira", most + 3)).await;
+    world.sql(&fill("theo", 2)).await;
+    let (_, token) = world.server.sign_in("mira").await;
+    assert_eq!(world.list(&token).await.len(), most);
+    let count = async |user: &str| {
+        let sql = format!("SELECT count(*) FROM for_you WHERE user_id = '{user}'");
+        world.count(&sql).await
+    };
+    world.server.advance(60 * MINUTE);
+    drain(&world.server.state).await;
+    assert_eq!((count("mira").await, count("theo").await), (most as i64, 2));
+    // The oldest went.
+    let gone = "SELECT count(*) FROM for_you WHERE id IN ('mira-1', 'mira-3')";
+    assert_eq!(world.count(gone).await, 0);
+    world.server.advance(90 * DAY);
+    let (_, token) = world.server.sign_in("mira").await;
+    assert!(world.list(&token).await.is_empty());
+    drain(&world.server.state).await;
+    assert_eq!((count("mira").await, count("theo").await), (0, 0));
+    world.server.close().await;
+}
+
 fn say(channel: &str, body: &str, mentions: chat::Mentions) -> chat::SendMessage {
     chat::SendMessage {
         channel: id(channel),
@@ -1375,7 +1654,8 @@ async fn a_real_message_wakes_and_a_deleted_one_does_not() {
         ..say("general", "a reply", nobody())
     };
     world.run("theo", reply).await.unwrap();
-    assert_eq!(woken().await, ["mira", "zoe"]);
+    // Mira began the thread. Zoe doesn't follow it, and hears only of what is in the channel.
+    assert_eq!(woken().await, ["mira"]);
     // The line about a pin and an edit are quiet.
     let pin = chat::Pin {
         message: first.clone(),
@@ -1442,11 +1722,61 @@ async fn a_real_call_rings_and_is_missed() {
     assert_eq!(world.services.take(), ["theo"]);
     let missed = (NoticeKind::MissedCall, call, Some(channel.clone()));
     assert_eq!(about().await, Some(missed));
+    assert_eq!(world.deeds(&theo).await, [(Deed::Missed, false)]);
+    let (_, zoe) = world.server.sign_in("zoe").await;
+    assert!(world.list(&zoe).await.is_empty());
     world.server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn whoever_unfollowed_a_thread_hears_only_of_their_own_name() {
+async fn whoever_wants_all_messages_of_a_channel_hears_of_its_replies_too() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira", "theo", "zoe"]).await;
+    let post = say("general", "root", chat::Mentions::default());
+    let thread = world.run("mira", post).await.unwrap().id;
+    drain(&world.server.state).await;
+    world.services.take();
+    let woken = async || {
+        let reply = chat::SendMessage {
+            thread: Some(thread.clone()),
+            ..say("general", "a reply", chat::Mentions::default())
+        };
+        world.run("theo", reply).await.unwrap();
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let level = async |channel: Option<&str>, level: Option<Level>| {
+        let channel = channel.map(id);
+        let set = SetLevel { channel, level };
+        world.run("zoe", set).await.unwrap();
+    };
+    // What applies everywhere isn't a choice for this channel.
+    level(None, Some(Level::All)).await;
+    assert_eq!(woken().await, ["mira"]);
+    level(Some("general"), Some(Level::All)).await;
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    // Of this one thread she has had enough.
+    let leave = chat::FollowThread {
+        thread: thread.clone(),
+        following: false,
+    };
+    world.run("zoe", leave).await.unwrap();
+    assert_eq!(woken().await, ["mira"]);
+    let back = chat::FollowThread {
+        thread: thread.clone(),
+        following: true,
+    };
+    world.run("zoe", back).await.unwrap();
+    level(Some("general"), Some(Level::Mentions)).await;
+    assert_eq!(woken().await, ["mira"]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_wakes_whom_it_names_and_whoever_follows_the_thread() {
     let Some(world) = world().await else {
         return;
     };
@@ -1482,6 +1812,10 @@ async fn whoever_unfollowed_a_thread_hears_only_of_their_own_name() {
         };
         world.run("zoe", follow).await.unwrap();
     };
+    // Mira began it. Zoe has only joined the channel, and hears of its other messages.
+    reply(nobody()).await;
+    assert_eq!(woken().await, ["mira"]);
+    follow(true).await;
     reply(nobody()).await;
     assert_eq!(woken().await, ["mira", "zoe"]);
     // It counts what she chose when the wake would leave.

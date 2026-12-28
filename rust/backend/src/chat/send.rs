@@ -284,7 +284,8 @@ async fn write(ctx: &mut Ctx, draft: Draft) -> Result<Sent> {
 
 /// Counts a reply on the first message, and puts its author and everyone it
 /// names on the thread's list. The first reply also brings those whom the first
-/// message names, because before it there was no thread.
+/// message names, because before it there was no thread. An account that has been
+/// deleted since then never comes back this way.
 async fn extend_thread(
     db: &mut PgConnection,
     root: &Id,
@@ -311,7 +312,8 @@ async fn extend_thread(
             UNION ALL
             SELECT user_id, false, seq FROM message_mentions
             WHERE message_id = $4 OR (message_id = $1 AND $5)
-         ) who GROUP BY who.user_id ORDER BY who.user_id
+         ) who JOIN users u ON u.id = who.user_id AND u.disabled_at IS NULL
+         GROUP BY who.user_id ORDER BY who.user_id
          ON CONFLICT (thread_id, user_id) DO UPDATE SET following = true,
             replied = p.replied OR excluded.replied,
             mentioned_seq = greatest(p.mentioned_seq, excluded.mentioned_seq)",
@@ -321,6 +323,18 @@ async fn extend_thread(
     .bind(author.as_str())
     .bind(reply.as_str())
     .bind(count == 1)
+    .execute(&mut *db)
+    .await?;
+    // Whoever began the thread wants to know who answers. It is asked with every reply,
+    // because one from 1.x doesn't have them. If they stopped following, that stays.
+    sqlx::query(
+        "INSERT INTO thread_participants (thread_id, user_id, channel_id)
+         SELECT m.id, m.author_id, m.channel_id FROM messages m
+         JOIN users u ON u.id = m.author_id AND u.disabled_at IS NULL
+         WHERE m.id = $1 AND m.system_kind IS NULL
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(root.as_str())
     .execute(db)
     .await?;
     Ok(())

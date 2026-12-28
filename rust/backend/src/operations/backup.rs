@@ -86,7 +86,7 @@ impl Settings {
             Ok(value)
         };
         Ok(Self {
-            enabled: env.get("BACKUP_ENABLED") != Some("false"),
+            enabled: super::nights_allowed(env),
             hour: number("BACKUP_HOUR_UTC", 3, 0..=23)?,
             keep: number("BACKUP_RETENTION", 7, 1..=3650)? as usize,
             separate_disk: env.get("BACKUP_SEPARATE_DISK") == Some("true"),
@@ -170,9 +170,7 @@ impl Runner {
 
     async fn turn(&self) -> anyhow::Result<()> {
         self.bury_silent().await?;
-        if self.settings.enabled {
-            self.schedule().await?;
-        }
+        self.schedule().await?;
         let claimed: Option<String> = sqlx::query_scalar(
             "UPDATE backup_runs SET state = 'running', beat_at = $1 WHERE id = (
                 SELECT id FROM backup_runs WHERE state = 'requested' FOR UPDATE SKIP LOCKED)
@@ -189,13 +187,19 @@ impl Runner {
     }
 
     /// Asks for the nightly backup if none has started since it was due. A
-    /// machine that was off at night makes up for it.
-    async fn schedule(&self) -> anyhow::Result<()> {
+    /// machine that was off at night makes up for it. The deployment or an owner can have
+    /// turned these off.
+    pub async fn schedule(&self) -> anyhow::Result<()> {
+        if !self.settings.enabled {
+            return Ok(());
+        }
         let now = now();
         sqlx::query(
             "INSERT INTO backup_runs (id, trigger, state, requested_at)
              SELECT $1, 'scheduled', 'requested', $2 WHERE NOT EXISTS (
                 SELECT 1 FROM backup_runs WHERE trigger = 'scheduled' AND requested_at >= $3)
+                AND NOT EXISTS (
+                    SELECT 1 FROM installation WHERE nights_off_since IS NOT NULL)
              ON CONFLICT DO NOTHING",
         )
         .bind(new_id(now).as_str())

@@ -1,16 +1,26 @@
 //! The phone as a check sees it: apps, what is on their screens, and how it is held. All of it
 //! goes through XCUIAutomation, which sees the names that VoiceOver says.
 
-use block2::DynBlock;
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+use block2::RcBlock;
 use objc2::{
     class, msg_send,
     rc::{Allocated, Retained},
-    runtime::AnyObject,
+    runtime::{AnyObject, Bool},
 };
-use objc2_foundation::{NSError, NSInteger, NSString};
+use objc2_core_foundation::CGVector;
+use objc2_foundation::{NSArray, NSError, NSInteger, NSRect, NSString, NSUInteger};
 
 /// How long something may take to appear, in seconds.
-const PATIENCE: f64 = 20.;
+pub const PATIENCE: f64 = 20.;
+/// Between two looks at something that moves.
+pub const PAUSE: Duration = Duration::from_millis(250);
 
 pub struct App(Retained<AnyObject>);
 
@@ -23,13 +33,24 @@ pub struct Element {
 pub enum Kind {
     Text,
     Field,
+    /// With several lines.
+    Area,
+    /// Whose text nobody sees.
+    Secret,
     Button,
+    /// Of a list.
+    Row,
     /// Of the keyboard on the screen.
     Key,
+    /// A field above a list, which then shows what is found.
+    Search,
+    Image,
+    /// All of its rows, also those that nobody sees now.
+    List,
 }
 
 /// Values of `UIDeviceOrientation`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Held {
     Upright = 1,
     Sideways = 3,
@@ -48,18 +69,102 @@ impl App {
         }
     }
 
-    pub fn element(&self, kind: Kind, name: &str) -> Element {
+    /// From a check that has failed: what is on the screen now, as a picture, and as the app
+    /// describes it, beside the other evidence. Says where, or what went wrong.
+    pub fn keep(id: &str, pictures: &str) -> String {
+        /// `XCUIApplicationStateRunningForeground`.
+        const IN_FRONT: NSUInteger = 4;
+        let picture = photographed(&format!("{pictures}-failed.png"));
+        // SAFETY: XCUIApplication's initializer, and a property. Neither starts the app.
+        let (app, state): (Retained<AnyObject>, NSUInteger) = unsafe {
+            let new: Allocated<AnyObject> = msg_send![class!(XCUIApplication), alloc];
+            let app: Retained<AnyObject> =
+                msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)];
+            let state = msg_send![&*app, state];
+            (app, state)
+        };
+        if state != IN_FRONT {
+            return format!("{picture}. The app isn't in front, its state is {state}");
+        }
+        // SAFETY: a property that every object has. This one has every element in it.
+        let tree: Retained<NSString> = unsafe { msg_send![&*app, debugDescription] };
+        let path = format!("{pictures}-failed.txt");
+        match std::fs::write(&path, tree.to_string()) {
+            Ok(()) => format!("{picture}, and described in {path}"),
+            Err(why) => format!("{picture}. No description could be written to {path}: {why}"),
+        }
+    }
+
+    fn all(&self, kind: Kind) -> Retained<AnyObject> {
         let app = &*self.0;
-        // SAFETY: queries that every app has, and one of them by a name.
-        let object = unsafe {
-            let all: Retained<AnyObject> = match kind {
+        // SAFETY: queries that every app has.
+        unsafe {
+            match kind {
                 Kind::Text => msg_send![app, staticTexts],
                 Kind::Field => msg_send![app, textFields],
+                Kind::Area => msg_send![app, textViews],
+                Kind::Secret => msg_send![app, secureTextFields],
                 Kind::Button => msg_send![app, buttons],
+                Kind::Row => msg_send![app, cells],
                 Kind::Key => msg_send![app, keys],
-            };
-            msg_send![&*all, objectForKeyedSubscript: &*NSString::from_str(name)]
+                Kind::Search => msg_send![app, searchFields],
+                Kind::Image => msg_send![app, images],
+                Kind::List => msg_send![app, tables],
+            }
+        }
+    }
+
+    /// The first whose name begins like this, for one that says more, such as how much is new
+    /// in it.
+    pub fn begins(&self, kind: Kind, name: &str) -> Element {
+        self.first(kind, "label BEGINSWITH %@", name)
+    }
+
+    pub fn contains(&self, kind: Kind, name: &str) -> Element {
+        self.first(kind, "label CONTAINS %@", name)
+    }
+
+    pub fn ends(&self, kind: Kind, name: &str) -> Element {
+        self.first(kind, "label ENDSWITH %@", name)
+    }
+
+    /// In `name`, a `*` stands for anything.
+    pub fn like(&self, kind: Kind, name: &str) -> Element {
+        self.first(kind, "label LIKE %@", name)
+    }
+
+    /// A photo in the sheet that iOS has for picking one, but none of those that come with a
+    /// simulator. These are from 2009 to 2018, and iOS says so.
+    pub fn own_photo(&self) -> Element {
+        const FORMAT: &str = "label BEGINSWITH %@ AND NOT label MATCHES '.*20[01][0-9].*'";
+        self.first(Kind::Image, FORMAT, "Photo")
+    }
+
+    fn first(&self, kind: Kind, format: &str, name: &str) -> Element {
+        let all = self.all(kind);
+        let format = NSString::from_str(format);
+        let names = NSArray::from_retained_slice(&[NSString::from_str(name)]);
+        // SAFETY: a predicate with the one value that its format wants, and a query for it.
+        let object = unsafe {
+            let wanted: Retained<AnyObject> = msg_send![
+                class!(NSPredicate),
+                predicateWithFormat: &*format,
+                argumentArray: &*names
+            ];
+            let found: Retained<AnyObject> = msg_send![&*all, matchingPredicate: &*wanted];
+            msg_send![&*found, firstMatch]
         };
+        Element {
+            object,
+            name: name.into(),
+        }
+    }
+
+    pub fn element(&self, kind: Kind, name: &str) -> Element {
+        let all = self.all(kind);
+        // SAFETY: a query can be asked for one by its name.
+        let object =
+            unsafe { msg_send![&*all, objectForKeyedSubscript: &*NSString::from_str(name)] };
         Element {
             object,
             name: name.into(),
@@ -76,26 +181,188 @@ impl App {
         let () = unsafe { msg_send![&*self.0, typeText: &*NSString::from_str(text)] };
     }
 
-    /// Apple's own look at names, sizes, contrast and cut-off text. It records what it finds
-    /// as failures of the running check.
-    pub fn audit(&self) {
+    /// Holds the phone like this, and waits until the turning is over: the window has its new
+    /// shape, and neither it nor this title has moved between two looks.
+    pub fn turn(&self, held: Held, title: &str) {
+        hold(held);
+        let title = self.element(Kind::Text, title);
+        title.wait();
+        // SAFETY: a query that every app has, and the first of what it finds.
+        let window = unsafe {
+            let windows: Retained<AnyObject> = msg_send![&*self.0, windows];
+            let object = msg_send![&*windows, firstMatch];
+            Element {
+                object,
+                name: "the window".into(),
+            }
+        };
+        window.wait();
+        let start = Instant::now();
+        let mut before = None;
+        loop {
+            let now = (window.frame(), title.frame());
+            let size = now.0.size;
+            let has_turned = (size.width > size.height) == (held == Held::Sideways);
+            if has_turned && before == Some(now) {
+                return;
+            }
+            assert!(
+                start.elapsed().as_secs_f64() < PATIENCE,
+                "the screen still moves, or hasn't turned: {now:?}"
+            );
+            before = Some(now);
+            sleep(PAUSE);
+        }
+    }
+
+    /// Apple's own look at names, sizes, contrast and cut-off text. What it finds fails the
+    /// check, and is described there, with a picture among the evidence. There is no second try
+    /// for that. Only an audit that ran out of time says nothing about the app, and gets one.
+    pub fn audit(&self, pictures: &str) {
+        const TOO_SLOW: &str = "Audit failed to complete in time";
+        let found = Rc::new(RefCell::new(vec![]));
+        let mut ran = self.audit_once(pictures, &found);
+        if ran.as_ref().is_err_and(|why| why == TOO_SLOW) {
+            eprintln!("checks: the audit ran out of time, and gets one more try");
+            ran = self.audit_once(pictures, &found);
+        }
+        // Whatever else came of it.
+        let found = found.take();
+        assert!(found.is_empty(), "the audit found: {}", found.join("; "));
+        if let Err(why) = ran {
+            panic!("the audit didn't pass: {why}");
+        }
+    }
+
+    fn audit_once(&self, pictures: &str, found: &Rc<RefCell<Vec<String>>>) -> Result<(), String> {
         const EVERYTHING: u64 = u64::MAX;
-        // SAFETY: takes the kinds of problems, no block, and a place for an error.
+        let (pictures, found) = (pictures.to_owned(), found.clone());
+        let heard = RcBlock::new(move |issue: *mut AnyObject| {
+            // SAFETY: an XCUIAccessibilityAuditIssue, or nil, for as long as this runs.
+            if let Some(issue) = unsafe { issue.as_ref() } {
+                if is_apples(issue) {
+                    eprintln!("checks: the audit passes over {}", described(issue));
+                    return Bool::YES;
+                }
+                let picture = format!("{pictures}-finding-{}.png", found.borrow().len() + 1);
+                let words = format!("{}, {}", described(issue), photographed(&picture));
+                eprintln!("checks: the audit found {words}");
+                found.borrow_mut().push(words);
+            }
+            // Yes would mean that it is no problem.
+            Bool::NO
+        });
+        // SAFETY: takes the kinds of problems, a block that says whether to pass over one, and a
+        // place for an error. It calls the block before it returns.
         let ran: Result<(), Retained<NSError>> = unsafe {
             msg_send![
                 &*self.0,
                 performAccessibilityAuditWithAuditTypes: EVERYTHING,
-                issueHandler: None::<&DynBlock<dyn Fn(*mut AnyObject)>>,
+                issueHandler: &*heard,
                 error: _
             ]
         };
-        if let Err(why) = ran {
-            panic!("the audit didn't pass: {}", why.localizedDescription());
-        }
+        ran.map_err(|why| why.localizedDescription().to_string())
+    }
+}
+
+/// The button that empties a search field is too small for the audit in every app. It is Apple's
+/// own, and so is its place. Nothing else is passed over.
+fn is_apples(issue: &AnyObject) -> bool {
+    /// `XCUIAccessibilityAuditTypeHitRegion`
+    const TOO_SMALL: u64 = 1 << 2;
+    // SAFETY: two properties of an XCUIAccessibilityAuditIssue.
+    let (kind, element): (u64, Option<Retained<AnyObject>>) =
+        unsafe { (msg_send![issue, auditType], msg_send![issue, element]) };
+    let name = "Clear text".to_owned();
+    let element = element.map(|object| Element { object, name });
+    kind == TOO_SMALL && element.is_some_and(|own| own.is_there() && own.label() == own.name)
+}
+
+/// What the audit says about one of its findings, and what it is about.
+fn described(issue: &AnyObject) -> String {
+    // SAFETY: the properties of an XCUIAccessibilityAuditIssue.
+    let (short, long, kind, element) = unsafe {
+        let short: Option<Retained<NSString>> = msg_send![issue, compactDescription];
+        let long: Option<Retained<NSString>> = msg_send![issue, detailedDescription];
+        let kind: u64 = msg_send![issue, auditType];
+        let element: Option<Retained<AnyObject>> = msg_send![issue, element];
+        (short, long, kind, element)
+    };
+    let words = |text: Option<Retained<NSString>>| text.map_or_else(String::new, |t| t.to_string());
+    let about = element.map_or_else(
+        || "no element".to_owned(),
+        |object| {
+            let name = String::new();
+            Element { object, name }.described()
+        },
+    );
+    let (short, long) = (words(short), words(long));
+    format!("“{short}” ({long}), audit type {kind:#x}, about {about}")
+}
+
+/// Puts a picture of the screen there, and says so. A file on the Mac, because the
+/// simulator's programs are the Mac's own.
+fn photographed(path: &str) -> String {
+    // SAFETY: the one screen, a picture of it, its bytes, and a method that writes them.
+    let is_there: bool = unsafe {
+        let screen: Retained<AnyObject> = msg_send![class!(XCUIScreen), mainScreen];
+        let picture: Retained<AnyObject> = msg_send![&*screen, screenshot];
+        let bytes: Retained<AnyObject> = msg_send![&*picture, PNGRepresentation];
+        msg_send![&*bytes, writeToFile: &*NSString::from_str(path), atomically: true]
+    };
+    if is_there {
+        format!("seen in {path}")
+    } else {
+        format!("and no picture could be written to {path}")
     }
 }
 
 impl Element {
+    /// In points of the screen.
+    pub fn frame(&self) -> NSRect {
+        // SAFETY: a property that every element has.
+        unsafe { msg_send![&*self.object, frame] }
+    }
+
+    /// Of one that is there.
+    fn label(&self) -> String {
+        // SAFETY: a property that every element has.
+        let label: Retained<NSString> = unsafe { msg_send![&*self.object, label] };
+        label.to_string()
+    }
+
+    /// Whether somebody sees all of it in this list, or at least a part of it.
+    pub fn is_seen_in(&self, list: &Self, whole: bool) -> bool {
+        if !self.is_there() {
+            return false;
+        }
+        let ends = |rect: NSRect| (rect.origin.y, rect.origin.y + rect.size.height);
+        let ((top, bottom), (first, last)) = (ends(self.frame()), ends(list.frame()));
+        if whole {
+            // What the two say can differ by less than a point.
+            top > first - 1. && bottom < last + 1.
+        } else {
+            top < last && bottom > first
+        }
+    }
+
+    /// Its type, as a number of `XCUIElementType`, its name and its place.
+    fn described(&self) -> String {
+        // The other properties fail the check without one.
+        if !self.is_there() {
+            return "an element that isn't there any more".into();
+        }
+        // SAFETY: a property that every element has.
+        let kind: NSUInteger = unsafe { msg_send![&*self.object, elementType] };
+        let label = self.label();
+        let (at, size) = (self.frame().origin, self.frame().size);
+        format!(
+            "“{label}”, element type {kind}, {} × {} at {}, {}",
+            size.width, size.height, at.x, at.y
+        )
+    }
+
     pub fn wait(&self) {
         // SAFETY: takes seconds.
         let found: bool =
@@ -109,6 +376,31 @@ impl Element {
         let () = unsafe { msg_send![&*self.object, tap] };
     }
 
+    /// Where it is on the screen, for what XCTest takes for covered although a finger reaches it.
+    /// That is so with the photos in Apple's own sheet.
+    pub fn touch(&self) {
+        self.wait();
+        let middle = CGVector { dx: 0.5, dy: 0.5 };
+        // SAFETY: a place in the element, in parts of its size, and a gesture there.
+        unsafe {
+            let place: Retained<AnyObject> =
+                msg_send![&*self.object, coordinateWithNormalizedOffset: middle];
+            let () = msg_send![&*place, tap];
+        }
+    }
+
+    /// Without waiting for it.
+    pub fn is_there(&self) -> bool {
+        // SAFETY: a property that every element has.
+        unsafe { msg_send![&*self.object, exists] }
+    }
+
+    /// Whether a tap does something.
+    pub fn is_enabled(&self) -> bool {
+        // SAFETY: the getter of a property that every element has.
+        self.is_there() && unsafe { msg_send![&*self.object, isEnabled] }
+    }
+
     /// What a field holds.
     pub fn text(&self) -> String {
         self.wait();
@@ -116,6 +408,18 @@ impl Element {
         let value: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.object, value] };
         let text = value.and_then(|value| value.downcast::<NSString>().ok());
         text.map_or_else(String::new, |text| text.to_string())
+    }
+}
+
+/// Looks until it `is_so`, as long as something may take to appear.
+pub fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(
+            start.elapsed().as_secs_f64() < PATIENCE,
+            "it takes too long until {what}"
+        );
+        sleep(PAUSE);
     }
 }
 

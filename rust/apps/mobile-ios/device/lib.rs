@@ -2,9 +2,13 @@
 //! loaded: XCTest and XCUIAutomation. Nothing here is linked against them, so every class is
 //! found by its name.
 //!
-//! `prove.sh` runs them.
+//! `prove.sh` runs them. Those in `server` and `talk` need the real one, from `server.sh`.
 
 #[cfg(target_os = "ios")]
 mod check;
 #[cfg(target_os = "ios")]
 mod phone;
+#[cfg(target_os = "ios")]
+mod server;
+#[cfg(target_os = "ios")]
+mod talk;

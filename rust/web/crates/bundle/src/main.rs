@@ -1,6 +1,7 @@
 //! Assembles what a server hands to browsers: content-addressed assets, the
 //! two pages, the service worker and `headers.json`, which says what to send
 //! with each. Whoever serves the client applies that file.
+use aulora_web_theme::icons::sprite;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -220,8 +221,9 @@ fn replaced(text: &str, from: &str, to: &str) -> io::Result<String> {
 }
 
 /// The style sheet shows `late` after a while, so that it also works if no
-/// script could be loaded. An empty link leads to the page itself.
-fn page(title: &str, style: &str, boot: &str, head: &str) -> String {
+/// script could be loaded. An empty link leads to the page itself. `icons` is the
+/// drawing that every icon points into.
+fn page(title: &str, style: &str, boot: &str, head: &str, icons: &str) -> String {
     format!(
         r#"<!doctype html>
 <html lang="en" data-theme="dark">
@@ -236,6 +238,7 @@ fn page(title: &str, style: &str, boot: &str, head: &str) -> String {
     <script type="module" src="/assets/{boot}"></script>
   </head>
   <body>
+    {icons}
     <main class="starting" id="starting">
       <p role="status">Starting Aulora…</p>
       <div class="late">
@@ -265,7 +268,7 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
     let style = out.asset("style", "css", style.as_bytes())?;
     let (boot, head) = out.entry("app", app)?;
     let head = format!("{head}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />");
-    let index = page("Aulora", &style, &boot, &head);
+    let index = page("Aulora", &style, &boot, &head, &sprite());
     fs::write(root.join("index.html"), &index)?;
     // The worker keeps only what the signed-in client needs.
     let kept: Vec<String> = out.assets.iter().map(|a| format!("/assets/{a}")).collect();
@@ -275,7 +278,7 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
         .replace("__ASSETS__", &serde_json::to_string(&kept)?);
     fs::write(root.join("sw.js"), worker)?;
     let (boot, head) = out.entry("guest", guest)?;
-    let guest = page("Join a call · Aulora", &style, &boot, &head);
+    let guest = page("Join a call · Aulora", &style, &boot, &head, "");
     fs::write(root.join("guest.html"), guest)?;
     fs::write(root.join("icon.svg"), ICON)?;
     let manifest = serde_json::json!({
@@ -416,6 +419,8 @@ mod tests {
         let wasm = format!("/assets/app.{}.wasm", digest(&kept));
         assert!(read("index.html").contains(&wasm));
         assert!(out.join(&wasm[1..]).exists());
+        assert!(read("index.html").contains("id=\"icon-chat\""));
+        assert!(!read("guest.html").contains("<symbol"), "it uses none");
         let worker = read("sw.js");
         assert!(worker.contains(&wasm) && !worker.contains("/assets/guest"));
         assert!(!worker.contains("__"), "a placeholder is left");

@@ -23,7 +23,7 @@ use aulora_media::{
 use serde_json::{Value, json};
 
 use crate::{
-    fixtures::{Room, call, hosts},
+    fixtures::{Limit, Room, call, hosts},
     *,
 };
 
@@ -55,10 +55,12 @@ struct Stage {
     frames: Vec<(u64, Value)>,
     /// Questions that wait for an answer: ticket and path.
     asked: Vec<(u64, String)>,
+    limit: Limit,
 }
 
 impl Stage {
     fn new() -> Self {
+        let limit = Limit::new(Duration::from_secs(180));
         let room = Room::default();
         let device = Device {
             name: "Test".into(),
@@ -76,6 +78,7 @@ impl Stage {
             sockets: vec![],
             frames: vec![],
             asked: vec![],
+            limit,
         };
         let kept = |host: &str| Kept {
             origin: Origin::parse(host).unwrap(),
@@ -164,6 +167,7 @@ impl Stage {
 
     /// Goes on until `find` has something. The engine has threads of its own.
     fn until<T>(&mut self, what: &str, mut find: impl FnMut(&mut Self) -> Option<T>) -> T {
+        self.limit.waits_for(what);
         let end = Instant::now() + Duration::from_secs(20);
         while Instant::now() < end {
             let out = self.calls.work(&mut self.accounts, now());

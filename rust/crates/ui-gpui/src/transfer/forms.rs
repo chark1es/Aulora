@@ -208,6 +208,8 @@ impl Shell {
             }
             Form::Screen(draft) => {
                 if let Some(screen) = self.views.screens.get(&tab).cloned() {
+                    let route = self.views.routes[&tab];
+                    let _lent = self.lend(route, "Screen::restore_draft", cx);
                     screen.restore_draft(draft, cx);
                 }
             }

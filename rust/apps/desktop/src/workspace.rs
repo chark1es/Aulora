@@ -3,17 +3,19 @@
 //! one conversation.
 use crate::{
     chat::{ChatView, FindView},
+    past::{On, PastView, TITLE as PAST},
     people::{People, trouble},
 };
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
 use aulora_api::{Id, chat::Unread};
 use aulora_client_chat::unread::label;
+use aulora_desktop_people::{begin, home};
 use aulora_ui_gpui::{
     Field,
     features::{Feature, Host, Manifest, Place, Screen},
     kit::{self, Kind},
 };
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, Modifiers, SharedString, Stateful, Subscription, Window, div, prelude::*,
@@ -40,8 +42,13 @@ impl Feature for WorkspaceFeature {
             None => Some("Chat".into()),
             Some("channel") => Some("Conversation".into()),
             Some("search") => Some(SEARCH.into()),
+            Some("earlier") => Some(PAST.into()),
             Some(_) => None,
         }
+    }
+    /// The IDs are those of channels, or words that everybody has.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
         let account = self.0.read(cx).account(server);
@@ -72,7 +79,11 @@ impl Feature for WorkspaceFeature {
             let (people, host) = (people.clone(), host.clone());
             cx.new(|cx| FindView::new(people, host, cx))
         });
-        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, find, cx));
+        let past = object("earlier").map(|_| {
+            let (people, on) = (people.clone(), On::Tab(host.clone()));
+            cx.new(|cx| PastView::new(people, on, cx))
+        });
+        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, (find, past), cx));
         Rc::new(WorkspaceScreen(view))
     }
 }
@@ -91,7 +102,10 @@ impl Screen for WorkspaceScreen {
         let view = self.0.read(cx);
         let chat = view.chat.as_ref().map(|chat| chat.focus_handle(cx));
         let find = || view.find.as_ref().map(|find| find.focus_handle(cx));
-        chat.or_else(find).unwrap_or_else(|| view.focus.clone())
+        let past = || view.past.as_ref().map(|past| past.focus_handle(cx));
+        chat.or_else(find)
+            .or_else(past)
+            .unwrap_or_else(|| view.focus.clone())
     }
     fn within(&self, cx: &App) -> Option<Vec<String>> {
         match &self.0.read(cx).chat {
@@ -121,6 +135,8 @@ struct WorkspaceView {
     wanted: Option<Id>,
     /// The page for searching, instead of a conversation.
     find: Option<Entity<FindView>>,
+    /// The same for what the 1.x app has left.
+    past: Option<Entity<PastView>>,
     /// The title that the tab has.
     named: SharedString,
     focus: FocusHandle,
@@ -218,7 +234,7 @@ impl WorkspaceView {
         people: Entity<People>,
         host: Host,
         channel: Option<Id>,
-        find: Option<Entity<FindView>>,
+        (find, past): (Option<Entity<FindView>>, Option<Entity<PastView>>),
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = Field::line(
@@ -247,6 +263,7 @@ impl WorkspaceView {
             chat: None,
             wanted: None,
             find,
+            past,
             named: SharedString::default(),
             focus: cx.focus_handle().tab_stop(true),
             filter,
@@ -311,6 +328,7 @@ impl WorkspaceView {
             // Its name is no longer this person's to see.
             (Some(_), None) => "Conversation".into(),
             (None, _) if self.find.is_some() => SEARCH.into(),
+            (None, _) if self.past.is_some() => PAST.into(),
             (None, _) => "Chat".into(),
         };
         if title != self.named {
@@ -357,6 +375,24 @@ impl WorkspaceView {
         kit::row(colors, id, entry.title, spoken, look).on_click(
             cx.listener(move |this, event: &ClickEvent, w, cx| this.go(&channel, event, w, cx)),
         )
+    }
+
+    /// A button to one of the pages about people.
+    fn way(
+        &self,
+        name: &str,
+        words: &'static str,
+        route: fn() -> Option<Route>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = self.host.control_id(&format!("workspace.{name}"));
+        kit::button(self.host.colors(cx), id, words, Kind::Other, true)
+            .px_2()
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if let Some(route) = route() {
+                    this.host.open(&route, place_of(event, cx), w, cx);
+                }
+            }))
     }
 
     /// The way to everything that waits. It is always there, so that the list doesn't jump.
@@ -420,9 +456,29 @@ impl WorkspaceView {
             div().flex().flex_col().child(head).children(rows)
         });
         let groups: Vec<_> = groups.collect();
+        let past = self.people.read(cx).past_work(Some(account.number)).len();
+        let past = (past > 0).then(|| {
+            let words = format!("{PAST} ({past})");
+            kit::button(colors, id("earlier"), words, Kind::Other, true)
+                .whitespace_normal()
+                .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                    if let Ok(route) = Route::object("chat", "earlier", "unsent") {
+                        this.host.open(&route, place_of(event, cx), w, cx);
+                    }
+                }))
+        });
         kit::side_list(colors, id("list"), "Conversations")
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .mb_2()
+                    .child(self.way("new", "New conversation", begin, cx))
+                    .child(self.way("people", "People", home, cx)),
+            )
             .child(self.filter.show_bare(colors, w, cx))
             .children(for_you)
+            .children(past)
             .children(nothing)
             .children(groups)
     }
@@ -487,6 +543,9 @@ impl WorkspaceView {
         }
         if let Some(find) = &self.find {
             return find.clone().into_any_element();
+        }
+        if let Some(past) = &self.past {
+            return past.clone().into_any_element();
         }
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));

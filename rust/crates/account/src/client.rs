@@ -15,7 +15,7 @@ use aulora_api_client::{
 use crate::{
     Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Kept, Now, Refusal, Saved, Tickets,
     Timer, Told, Unopened,
-    account::{Work, query},
+    account::{Work, query, query_by_name},
     enter::Outcome,
 };
 
@@ -599,6 +599,11 @@ impl Accounts {
         (self.chance.bytes)()
     }
 
+    /// Where these accounts take their chance from, for a crate that makes its own IDs.
+    pub fn chance(&self) -> Chance {
+        self.chance
+    }
+
     /// Finds out what these people are called, if nobody has asked yet. Afterwards
     /// [`Lists::called`](crate::Lists::called) knows.
     pub fn ask_names(&mut self, number: u64, people: Vec<Id>) -> Vec<Do> {
@@ -651,9 +656,23 @@ impl Accounts {
     /// Asks a question for an account. [`Told::Answer`] brings the answer, with this
     /// ticket. Nobody asks it again: a failure with [`Code::Unavailable`] may pass.
     pub fn ask<Q: Query>(&mut self, number: u64, question: &Q) -> Option<(u64, Vec<Do>)> {
+        self.put_question(number, query(question))
+    }
+
+    /// The same for a caller that has the query only as its name and its JSON.
+    pub fn ask_by_name(
+        &mut self,
+        number: u64,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Option<(u64, Vec<Do>)> {
+        self.put_question(number, query_by_name(name, args))
+    }
+
+    fn put_question(&mut self, number: u64, ask: Ask) -> Option<(u64, Vec<Do>)> {
         let at = self.accounts.iter().position(|a| a.number == number)?;
         let asked = Asked::App(number);
-        let send = self.accounts[at].send(query(question), asked, &mut self.tickets);
+        let send = self.accounts[at].send(ask, asked, &mut self.tickets);
         let Do::Send { ticket, .. } = send else {
             return None;
         };
@@ -723,15 +742,38 @@ impl Accounts {
         command: &C,
         now: Now,
     ) -> Option<(Id, Vec<Do>)> {
+        let args = serde_json::to_value(command).ok()?;
+        self.put_change(number, C::NAME, args, C::LARGE, now)
+    }
+
+    /// The same for a caller that has the command only as its name and its JSON. Not for a large
+    /// one, see [`Command::LARGE`].
+    pub fn change_by_name(
+        &mut self,
+        number: u64,
+        name: &str,
+        args: serde_json::Value,
+        now: Now,
+    ) -> Option<(Id, Vec<Do>)> {
+        self.put_change(number, name, args, false, now)
+    }
+
+    fn put_change(
+        &mut self,
+        number: u64,
+        name: &str,
+        args: serde_json::Value,
+        large: bool,
+        now: Now,
+    ) -> Option<(Id, Vec<Do>)> {
         self.account(number)?;
         let op = self.new_id()?;
-        let args = serde_json::to_value(command).ok()?;
         let own = op.clone();
         let out = self.live(number, now, |live, now| {
-            if C::LARGE {
-                live.large_command(own, C::NAME, args, now)
+            if large {
+                live.large_command(own, name, args, now)
             } else {
-                live.command(own, C::NAME, args, now)
+                live.command(own, name, args, now)
             }
         });
         Some((op, out))

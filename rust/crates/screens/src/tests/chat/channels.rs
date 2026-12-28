@@ -257,3 +257,27 @@ fn a_role_gets_a_colour_that_can_be_read() {
     phone.button(&paper, "Save");
     assert_eq!(phone.args("access.update_role")["color"], "#0e9f8e");
 }
+
+#[test]
+fn a_channel_is_muted_for_a_while_and_heard_again() {
+    // Without notices there is nothing to mute.
+    let mut phone = Phone::new();
+    phone.long_press("general");
+    assert!(!titles(&mut phone.client).contains(&"Mute".to_owned()));
+
+    let mut phone = Phone::noticing(false, None);
+    phone.long_press("general");
+    phone.press("Mute");
+    phone.press("For 8 hours");
+    assert_eq!(phone.title(), "Ridgeline");
+    let args = phone.args("notifications.set_mute");
+    assert_eq!(args["channel"], "general");
+    // It counts at once, and says that the server doesn't know yet.
+    phone.long_press("general");
+    let row = phone.row("Unmute");
+    assert_eq!(row.at, Some(NOW.unix + 8 * 3_600_000));
+    assert_eq!(row.detail, "Saving…");
+    phone.press("Unmute");
+    phone.long_press("general");
+    assert_eq!(phone.row("Mute").at, None);
+}

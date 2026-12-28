@@ -1,8 +1,10 @@
 """Makes the server work as hard as a team of about fifty at a bad moment: everybody
-signs in, several people save and open files of 90 MB, and others read documents."""
+opens the web client and signs in, several people save and open files of 90 MB, and
+others read documents."""
 import concurrent.futures
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -12,11 +14,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from client import Client, Refused  # noqa: E402
 
 site = sys.argv[1]
+# measure.py reads here what goes on when a service needs the most.
+STEP = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
 PART = 4 * 1024 * 1024
 PDF = b"%PDF-1.7\n" + os.urandom(90 * 1024 * 1024) + b"\n%%EOF\n"
 
 
 def together(name, threads, jobs):
+    if STEP:
+        STEP.write_text(name)
     start, refused = time.monotonic(), 0
     with concurrent.futures.ThreadPoolExecutor(threads) as pool:
         results = []
@@ -32,8 +38,27 @@ def together(name, threads, jobs):
     return results
 
 
+def visit():
+    """A first visit, after which the service worker fetches every file of the client."""
+    with send(f"{site}/", 60) as page, send(f"{site}/sw.js", 60) as worker:
+        named = re.findall(r"/assets/[\w.-]+", page.read().decode() + worker.read().decode())
+    assert any("/part-" in name for name in named), "this isn't the web client"
+    for name in sorted(set(named)):
+        with send(urllib.request.Request(site + name, headers={"accept-encoding": "br"}), 60) as answer:
+            assert answer.headers["content-encoding"] == "br", name
+            answer.read()
+
+
 def once(name):
     return {"save": name, "epoch": int(time.time() * 1000)}
+
+
+def send(request, timeout):
+    """An answer such as "later" is one here too, and no server that has gone."""
+    try:
+        return urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        raise Refused(error.code, error.read().decode(errors="replace")) from None
 
 
 def upload(client, name, content):
@@ -46,7 +71,7 @@ def upload(client, name, content):
             {"authorization": f"Bearer {client.token}"},
             method="PUT",
         )
-        urllib.request.urlopen(request, timeout=120).close()
+        send(request, 120).close()
     return client.command("attachments.finish", {"id": made["id"]})
 
 
@@ -60,7 +85,7 @@ def save(client, number, stored):
 
 def read(client, file):
     opened = client.query("files.open", {"file": file})
-    with urllib.request.urlopen(site + opened["url"], timeout=300) as answer:
+    with send(site + opened["url"], 300) as answer:
         size = 0
         while chunk := answer.read(1 << 20):
             size += len(chunk)
@@ -79,12 +104,15 @@ def document(client, number):
 
 
 def main():
+    together("50 first visits", 50, [(visit,) for _ in range(50)])
     client = Client(site)
     client.sign_in()
     together("40 sign-ins", 40, [(Client(site).sign_in,) for _ in range(40)])
     stored = together("4 uploads of 90 MB", 4, [(upload, client, "Large.pdf", PDF) for _ in range(4)])
     files = together("4 saves of 90 MB at once", 4,
                      [(save, client, 100 + n, one) for n, one in enumerate(stored)])
+    if not files:
+        sys.exit("no large file was saved, so this measures nothing")
     together("16 slow downloads of 90 MB at once", 16, [(read, client, files[n % len(files)]) for n in range(16)])
     together("12 documents that are read", 12, [(document, client, 200 + n) for n in range(12)])
 

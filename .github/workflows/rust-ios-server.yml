@@ -1,0 +1,68 @@
+name: Rust iPhone app with a server
+
+# The app in a simulator, against the real server. It takes long and Macs are few, so it runs
+# when the checks or what starts the server change, on main, and by hand. rust-ios.yml is the
+# quick one, for each change of the app.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/apps/mobile-ios/**"
+      - "rust/crates/screens/**"
+      - "rust/crates/ui-uikit/**"
+      - ".github/workflows/rust-ios-server.yml"
+  pull_request:
+    paths:
+      - "rust/apps/mobile-ios/device/**"
+      - "rust/apps/mobile-android/device/server/people.mjs"
+      - "rust/apps/mobile-android/device/server/photo.mjs"
+      - "rust/web/tests/certificate.sh"
+      - "rust/web/tests/real/stage.mjs"
+      - ".github/workflows/rust-ios-server.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-ios-server-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: macos-15
+    # A net, not a goal. prove.sh prints how long each start of the runner took.
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: ios-server-v1
+          # Building it cold takes longest, also if a check fails afterwards.
+          cache-on-failure: true
+      - run: cargo build --locked -p aulora-backend --bin aulora
+      - name: Start the server
+        run: apps/mobile-ios/device/server.sh target/debug/aulora "$RUNNER_TEMP/ios-server"
+      - name: Every check that needs the server
+        run: apps/mobile-ios/device/prove.sh 26.2
+        env:
+          AULORA_SERVER: https://localhost:38443
+          AULORA_AUTHORITY: ${{ runner.temp }}/ios-server/ca.pem
+          AULORA_EVIDENCE: ${{ runner.temp }}/ios-server/evidence
+      # Everyone and everything on this server is made up.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-server-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-server
+          retention-days: 7
+          if-no-files-found: warn
