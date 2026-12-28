@@ -1,6 +1,6 @@
 name: Rust iPhone app with calls
 
-# Compiles and links the app with LiveKit for real phones, and says how large it is. Nothing
+# Lints, compiles and links the app with LiveKit for real phones, and says how large it is. Nothing
 # runs here, and nothing is kept: only a libwebrtc without H.264 may be handed out.
 #
 # Macs are few, and rust-ios.yml checks the app without LiveKit. So this is only for what calls
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-apple-ios
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
@@ -63,10 +63,18 @@ jobs:
         run: |
           directory=$(python crates/media/webrtc.py ios-device-arm64 "$RUNNER_TEMP/webrtc")
           echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
-      - name: Build the app
+      - name: Note the oldest iOS that the app is for
         run: |
           oldest=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' apps/mobile-ios/ios/Info.plist)
-          export IPHONEOS_DEPLOYMENT_TARGET=$oldest
+          echo "IPHONEOS_DEPLOYMENT_TARGET=$oldest" >> "$GITHUB_ENV"
+      # rust-ios.yml doesn't have the code that needs LiveKit, and rust-media.yml lints the engine for
+      # phones. In release, so that the build below takes over the C++ parts.
+      - name: Lint the app with calls
+        run: |
+          cargo clippy --release --locked -p aulora-mobile-ios --lib --bins \
+            --features calls --target aarch64-apple-ios -- -D warnings
+      - name: Build the app
+        run: |
           cargo build --release --locked -p aulora-mobile-ios --bin aulora-mobile-ios \
             --features calls --target aarch64-apple-ios
       - name: Is LiveKit in it, and how large is it?
