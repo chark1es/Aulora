@@ -1,5 +1,9 @@
 //! Which cards someone wants to see.
-use crate::{model::Open, tile::priority_name};
+use crate::{
+    model::Open,
+    tile::priority_name,
+    tools::{Tool, dialog},
+};
 use aulora_api::{Id, board::Priority};
 use aulora_client_board::Filter;
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle};
@@ -64,8 +68,24 @@ pub fn FilterBar(open: Open, filter: RwSignal<Filter>) -> impl IntoView {
                 </button>
             </Show>
         </div>
-        <Dialog open=choosing title="Show only cards with">
-            <Choices open filter />
+        {dialog(
+            open,
+            choosing,
+            Tool::Filter {
+                board: open,
+                filter,
+                open: choosing,
+            },
+        )}
+    }
+}
+
+/// Loaded with the first use: see `tools.rs`.
+#[component]
+pub fn FilterDialog(board: Open, filter: RwSignal<Filter>, open: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <Dialog open title="Show only cards with">
+            <Choices open=board filter />
         </Dialog>
     }
 }

@@ -8,6 +8,7 @@ publish.workspace = true
 aulora-api.workspace = true
 aulora-client-chat.workspace = true
 aulora-storage.workspace = true
+aulora-web-attachments.workspace = true
 aulora-web-client.workspace = true
 aulora-web-identity.workspace = true
 aulora-web-shell.workspace = true
@@ -22,4 +23,18 @@ wasm-bindgen.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
-features = ["Document", "HtmlTextAreaElement", "VisibilityState", "Window"]
+features = [
+    "Document",
+    "DomRect",
+    "Element",
+    "HtmlElement",
+    "HtmlTextAreaElement",
+    "KeyboardEvent",
+    "MouseEvent",
+    "Navigator",
+    "Node",
+    "NodeList",
+    "PointerEvent",
+    "VisibilityState",
+    "Window",
+]
