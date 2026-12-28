@@ -545,6 +545,10 @@ write the function that the build then asks for.
   with the message. `aulora-screens` decides it ([aim.rs](../../crates/screens/src/aim.rs)) and has the tests, and
   [touches.rs](src/ui/touches.rs) tells it where the rows are. Android's own text opens links, so a touch that isn't
   for one gets a mark on its way there.
+- A page with fields does the same for its rows and its buttons ([page.rs](src/ui/page.rs)), because "Saved" or another
+  line of text moves them, and one of the buttons can replace what somebody else wrote. A tap where a field was right
+  before counts for no button. While a finger is on the page, its rows and buttons also stay the same ones, and the
+  fields go on. So do questions before something is deleted, and the other forms.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
   claim any height, so each screen says how much it needs at least: 56 dp for a field, and more
   for a bar above it. When there is no room for the title as well, it goes until the keyboard closes.

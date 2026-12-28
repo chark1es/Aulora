@@ -1,4 +1,4 @@
-//! The RecyclerView adapter and its scroll listener.
+//! The RecyclerView adapter and its listeners, and a page that scrolls.
 
 use jni::{
     Env,
@@ -132,8 +132,48 @@ pub fn on_intercept_touch_event<'local>(
     screen: jint,
     touch: MotionEvent<'local>,
 ) -> Result<jboolean> {
+    pass_on(env, (id, screen), &touch).map(|goes| goes == Goes::Nowhere)
+}
+
+pub fn dispatch_touch_event<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    touch: MotionEvent<'local>,
+) -> Result<()> {
+    pass_on(env, (id, screen), &touch).map(drop)
+}
+
+/// The wheel of a mouse, and whatever else isn't a finger.
+pub fn on_generic_motion_event<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    touch: MotionEvent<'local>,
+) -> Result<()> {
+    pass_on(env, (id, screen), &touch).map(drop)
+}
+
+pub fn on_scroll_changed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    top: jint,
+    old_top: jint,
+) -> Result<()> {
+    match host::current(id, screen) {
+        Some((_, shown)) => shown.page_scrolled(env, old_top - top),
+        None => Ok(()),
+    }
+}
+
+/// Has the screen see a touch before its rows do.
+fn pass_on(env: &mut Env, (id, screen): (jlong, jint), touch: &MotionEvent) -> Result<Goes> {
     let Some((host, shown)) = host::current(id, screen) else {
-        return Ok(false);
+        return Ok(Goes::ToRows);
     };
     let place = (touch.get_x(env)?, touch.get_y(env)?);
     let action = touch.get_action_masked(env)?;
@@ -142,7 +182,7 @@ pub fn on_intercept_touch_event<'local>(
         // The same touch goes on to the text, which looks for it. See `MessageText`.
         touch.set_edge_flags(env, PAST_LINKS)?;
     }
-    Ok(goes == Goes::Nowhere)
+    Ok(goes)
 }
 
 #[cfg(test)]

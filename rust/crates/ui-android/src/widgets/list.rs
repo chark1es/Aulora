@@ -231,11 +231,7 @@ impl List {
 
     /// How far the list is below the top of the window.
     pub fn top(&self, env: &mut Env) -> Result<jint> {
-        let place = JIntArray::new(env, 2)?;
-        self.view().get_location_in_window(env, &place)?;
-        let mut from_left_and_top = [0; 2];
-        place.get_region(env, 0, &mut from_left_and_top)?;
-        Ok(from_left_and_top[1])
+        place_of(env, self.view()).map(|(_, top)| top)
     }
 
     /// The rows that are laid out: their places in the list, and where each begins and ends, from

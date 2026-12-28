@@ -8,6 +8,7 @@ mod emoji;
 mod form;
 mod list;
 mod message;
+mod page;
 mod paper;
 mod parts;
 mod ring;
