@@ -18,7 +18,14 @@ use gpui::{
     prelude::*,
 };
 
-use crate::{ACCOUNT, form::Form, listed, model::Model, page_at, pages};
+use crate::{
+    ACCOUNT,
+    form::Form,
+    listed,
+    model::Model,
+    page_at,
+    pages::{self, Compared},
+};
 
 const NOBODY: &str = "Nobody is signed in here.";
 /// The field of the dialog that asks whether it's really this person.
@@ -52,6 +59,8 @@ pub(crate) struct View {
     typed: BTreeMap<String, Typed>,
     /// Choices of this tab, such as the kind of a new channel.
     picked: BTreeMap<&'static str, String>,
+    /// What a revision of a bot changes.
+    pub compared: Option<Rc<Compared>>,
     /// Words that nobody can save any more.
     lost: Vec<Rescued>,
     /// What came of the last change, if there is more to say than that it's saved.
@@ -94,6 +103,7 @@ impl View {
             scroll: ScrollHandle::new(),
             typed: BTreeMap::new(),
             picked: BTreeMap::new(),
+            compared: None,
             lost: vec![],
             notice: None,
             spoken: "".into(),
@@ -211,6 +221,7 @@ impl View {
         self.behind = behind;
         self.typed.clear();
         self.picked.clear();
+        self.compared = None;
         self.lost.clear();
         self.notice = None;
         self.scroll.set_offset(gpui::Point::default());

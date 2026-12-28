@@ -19,8 +19,10 @@ pub const TIMEOUTS: [(&str, i64); 8] = [
 ];
 
 /// The same for a ban. Nothing is for good.
-pub const BANS: [(&str, Option<i64>); 6] = [
+pub const BANS: [(&str, Option<i64>); 8] = [
     ("For good", None),
+    ("A minute", Some(MINUTE)),
+    ("An hour", Some(HOUR)),
     ("A day", Some(DAY)),
     ("A week", Some(7 * DAY)),
     ("30 days", Some(30 * DAY)),

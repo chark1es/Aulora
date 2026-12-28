@@ -508,9 +508,11 @@ impl Client {
         // A long list comes in pages, and none is kept on the phone. A channel that is missing
         // can have something too.
         let has_none = has_words == Some(false) && own.lists.has_all_channels();
+        let unsaved =
+            !settings.changed_pages().is_empty() || self.sections.people.has_words(account);
         if writes || files.any(|(number, _)| *number == account) || has_words == Some(true) {
             Loss::Messages
-        } else if !has_none || !settings.changed_pages().is_empty() {
+        } else if !has_none || unsaved {
             Loss::Perhaps
         } else {
             Loss::Nothing
@@ -607,11 +609,10 @@ impl Client {
                     settings.change(accounts, &Page::Devices, RevokeDevice { device }, now)
                 })
             }
-            Act::Delete => {
-                let desks = &mut self.sections.setting;
-                let outcome = desks.delete_account(&mut self.accounts, account, now);
-                self.take(outcome)
-            }
+            // `aulora-account` knows it when it sees it, and the account leaves with everything.
+            Act::Delete => self.with_settings(account, now, |settings, accounts, now| {
+                settings.change(accounts, &security, DeleteAccount {}, now)
+            }),
             Act::Turn(turn) => self.turn_notices(*turn, now),
             Act::Wish(wish) => self.choose_notices(account, &(*wish).into(), now),
             Act::CopyLog => {

@@ -234,6 +234,13 @@ impl Desks {
         self.0.get_mut(&account)
     }
 
+    /// Whether something is written on these screens and not saved, such as a note about
+    /// someone. It goes with the account.
+    pub fn has_words(&self, account: u64) -> bool {
+        self.of(account)
+            .is_some_and(|desk| !desk.words().is_empty())
+    }
+
     pub fn accounts(&self) -> Vec<u64> {
         self.0.keys().copied().collect()
     }
