@@ -62,6 +62,7 @@ if ! put "$app"; then
     put "$app" --no-streaming || { explain app-copied-first; exit 1; }
 fi
 adb push "$here/settle.sh" /data/local/tmp/settle.sh
+adb push "$here/left.sh" /data/local/tmp/left.sh
 # Gestures for Back, which is what a new phone has.
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural ||
     echo "run.sh: no gesture navigation, so the check of Back will fail" >&2

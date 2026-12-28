@@ -13,7 +13,7 @@ use std::{
     io::{self, Read as _},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -25,7 +25,7 @@ use aulora_screens::{
     chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source, Whose},
     drive::Copied,
     files::{Chore, Fetched, File as Shown, Lost, Picked, Read},
-    pictures::{What, shrink},
+    pictures::{Reading, What, shrink},
     playing::Came,
     standing,
 };
@@ -40,12 +40,17 @@ use jni::{
 
 use crate::{
     android::*,
-    callbacks::pictures::measured,
+    callbacks::pictures::{code, measured},
     net::{NEWS, waker, with_env},
 };
 
 /// How often somebody hears how far a copy is, in bytes.
 const OFTEN: u64 = 4 << 20;
+/// The longest side of a picture that someone opens.
+pub const LARGE: jint = 2048;
+/// Pictures are read one at a time, because several large ones are more than Android lets an app
+/// have. The main thread never waits for it.
+static TURN: Mutex<()> = Mutex::new(());
 const DOWNLOADS: &str = "content://media/external/downloads";
 const UNSAVED: &str = "Couldn’t save the file. This phone may have no room for it.";
 
@@ -472,7 +477,8 @@ impl Desk {
         let source = Source::Stream(Box::new(io::Cursor::new(bytes.clone())));
         chores::portrait(&name, source, || {
             with_env(|env| {
-                let picture = decode(env, &bytes, PORTRAIT, true)?;
+                let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+                let picture = decode(env, &bytes, PORTRAIT, Reading::Own)?;
                 let format = CompressFormat::jpeg(env)?;
                 compress(env, &picture, &format, 85)
             })
@@ -627,25 +633,26 @@ fn as_jpeg(name: &str) -> String {
 }
 
 /// Android's own reader of pictures. None of its sides is longer than `side`: the listener
-/// says so before anything is in memory. For `reading` its pixels stay where they can be read,
-/// and otherwise where they are drawn from.
+/// says so before anything is in memory. The pixels of someone's own stay where they can be read,
+/// and those of the others where they are drawn from.
 fn decode<'local>(
     env: &mut Env<'local>,
     bytes: &[u8],
     side: jint,
-    reading: bool,
+    reading: Reading,
 ) -> Result<Bitmap<'local>> {
     let bytes = env.byte_array_from_slice(bytes)?;
     let bytes = ByteBuffer::wrap(env, &bytes)?;
     let source = ImageDecoder::create_source(env, &bytes)?;
-    let listener = PictureListener::new(env, side.into(), reading.into())?;
+    let listener = PictureListener::new(env, side.into(), code(reading))?;
     ImageDecoder::decode_bitmap(env, &source, &listener)
 }
 
-/// What stands in for a picture until it is there. It is so small that nobody waits for it.
+/// What stands in for a picture until it is there. This phone has made it, and it is so small that
+/// the main thread draws it, without waiting for a turn.
 pub fn stand_in<'local>(env: &mut Env<'local>, file: &Shown) -> Option<Bitmap<'local>> {
     let small = standing::stand_in(file.blurhash.as_deref()?, file.shape)?;
-    let drawn = decode(env, &small, 32, false);
+    let drawn = decode(env, &small, 32, Reading::Preview);
     if drawn.is_err() {
         env.exception_clear();
     }
@@ -653,7 +660,13 @@ pub fn stand_in<'local>(env: &mut Env<'local>, file: &Shown) -> Option<Bitmap<'l
 }
 
 fn picture(env: &mut Env, bytes: &[u8], side: jint) -> Result<Picture> {
-    let picture = decode(env, bytes, side, false)?;
+    let reading = if side >= LARGE {
+        Reading::Whole
+    } else {
+        Reading::Preview
+    };
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let picture = decode(env, bytes, side, reading)?;
     let size = picture.get_allocation_byte_count(env)?;
     let size = usize::try_from(size).unwrap_or_default();
     Ok((env.new_global_ref(&picture)?, size))
@@ -670,11 +683,12 @@ struct Photo {
 }
 
 fn photo(env: &mut Env, bytes: &[u8], turns: bool) -> Result<Photo> {
-    let small = decode(env, bytes, SMALL, true)?;
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let small = decode(env, bytes, SMALL, Reading::Own)?;
     let mut size = measured().ok_or(Error::NullPtr("the size of a picture"))?;
     let mut jpeg = None;
     if turns {
-        let whole = decode(env, bytes, JPEG, true)?;
+        let whole = decode(env, bytes, JPEG, Reading::Own)?;
         size = shrink(size, JPEG).unwrap_or(size);
         let format = CompressFormat::jpeg(env)?;
         jpeg = Some(compress(env, &whole, &format, 90)?);

@@ -6,6 +6,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{Arc, mpsc},
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -136,10 +137,20 @@ impl<K: KeyProvider + 'static> Desk<K> {
         let (accounts, first) = Accounts::new(setup.device, chance());
         let keys = setup.keys;
         let place = setup.folder.map(|folder| Place::new(folder, keys));
+        let place = place.map(Arc::new);
+        if let Some(place) = place.clone() {
+            let tell = tell.clone();
+            // Without this thread, the next start tries again.
+            let _ = thread::Builder::new().name("store".into()).spawn(move || {
+                if !place.finish() {
+                    tell(Happened(What::Cleared(false)));
+                }
+            });
+        }
         let this = Self {
             accounts,
             hands,
-            place: place.map(Arc::new),
+            place,
             tell,
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
@@ -286,6 +297,8 @@ impl<K: KeyProvider + 'static> Desk<K> {
     /// and the data. Ask before this if anything isn't saved or sent.
     pub fn sign_out(&mut self, number: u64) -> Step {
         let owner = self.owners.remove(&number);
+        // Before the sign-in is forgotten, because nobody looks for the store after that.
+        self.mark(owner.as_ref());
         let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
         let ends = |one: &Do| matches!(one, Do::Send { ask, .. } if ask.path == path::SIGN_OUT);
         let mut revoke = None;
@@ -318,6 +331,12 @@ impl<K: KeyProvider + 'static> Desk<K> {
         step
     }
 
+    fn mark(&self, owner: Option<&Owner>) {
+        if let (Some(place), Some(owner)) = (&self.place, owner) {
+            place.mark(owner);
+        }
+    }
+
     fn follow(&mut self, told: &Told) {
         match told {
             Told::Ready { .. } => {
@@ -330,6 +349,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             // After `Self::sign_out` neither is here any more.
             Told::Left { number, .. } => {
                 let owner = self.owners.remove(number);
+                self.mark(owner.as_ref());
                 let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
                 if let Some(shelf) = shelf {
                     let tell = self.tell.clone();
@@ -439,7 +459,7 @@ mod tests {
 
     use aulora_api::{Id, Server, SessionOver, identity::DeleteAccount};
     use aulora_api_client::{Origin, Secret};
-    use aulora_storage::{KeyError, VaultKeys};
+    use aulora_storage::{KeyError, SqliteBackend, VaultKeys};
     use zeroize::Zeroizing;
 
     use super::*;
@@ -602,13 +622,72 @@ mod tests {
         }
     }
 
+    /// The app can end at any moment, also right after someone signed out.
+    #[test]
+    fn an_app_that_ends_while_someone_signs_out_finishes_it_at_the_next_start() {
+        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let first = target.join(format!("desk-{}", std::process::id()));
+        let next = target.join(format!("desk-next-{}", std::process::id()));
+        let owner = |user| Owner::new("https://chat.example.org", user).unwrap();
+        let names = ["dora", "emil"].map(|user| owner(user).storage_name());
+        let (mut desk, _happened, number, _) = online("dora");
+        let (other, _also, others, _) = online("emil");
+        for (desk, number) in [(&desk, number), (&other, others)] {
+            let write = |store: &mut Store| {
+                store.authorize().unwrap();
+                let _ = store.save_draft("chat:general", "", 0, "half a thought");
+            };
+            desk.store(number, write, |()| {});
+            assert_eq!(draft(desk, number), "half a thought");
+        }
+
+        // The store has something else to do for as long as this waits.
+        let (told, tells) = mpsc::channel();
+        let (go_on, waits) = mpsc::channel::<()>();
+        let slow = move |_: &mut Store| {
+            told.send(()).unwrap();
+            let _ = waits.recv_timeout(SOON);
+        };
+        desk.store(number, slow, |()| {});
+        tells.recv_timeout(SOON).unwrap();
+        desk.sign_out(number);
+
+        // This is what the disk has if the app ends now.
+        for name in &names {
+            std::fs::create_dir_all(next.join(name)).unwrap();
+            for file in std::fs::read_dir(first.join(name)).unwrap() {
+                let file = file.unwrap();
+                // Nobody has the next one open, and some systems don't let others read it.
+                if file.file_name() != "lock" {
+                    let to = next.join(name).join(file.file_name());
+                    std::fs::copy(file.path(), to).unwrap();
+                }
+            }
+        }
+        let has_key = |name: &String| KEYS.lock().unwrap().contains_key(name);
+        assert!(names.iter().all(has_key), "nothing is cleared yet");
+        assert_eq!(SqliteBackend::marked(&next), names[..1]);
+
+        // The next run knows nobody of that name.
+        assert!(Place::new(next.clone(), || VaultKeys(Plain)).finish());
+        let there = std::fs::read_dir(next.join(&names[0])).unwrap().flatten();
+        let left: Vec<_> = there.map(|file| file.file_name()).collect();
+        assert_eq!(left, ["lock"]);
+        assert!(!has_key(&names[0]));
+        assert!(SqliteBackend::holds(&next, &names[1]) && has_key(&names[1]));
+
+        drop(go_on);
+        drop((desk, other));
+        let _ = std::fs::remove_dir_all(&next);
+    }
+
     #[test]
     fn removing_an_account_that_lapsed_deletes_its_store() {
-        let (mut desk, happened, number, socket) = online("emil");
+        let (mut desk, happened, number, socket) = online("finn");
         let reason = Some(SessionOver::RanOut);
         let frame = Server::SignInRequired { reason };
         desk.hear_of(Event::Received { socket, frame });
-        let owner = Owner::new("https://chat.example.org", "emil").unwrap();
+        let owner = Owner::new("https://chat.example.org", "finn").unwrap();
         let has_key = || KEYS.lock().unwrap().contains_key(&owner.storage_name());
         assert_eq!(draft(&desk, number), "");
         assert!(has_key());

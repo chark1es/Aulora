@@ -149,7 +149,11 @@ impl Drop for Bell {
             // SAFETY: a method without anything to it.
             let () = unsafe { msg_send![&**player, stop] };
         }
-        // Whoever answers needs the microphone next.
+        // Whoever answers needs the microphone next. If nobody is in a call, the music that iOS
+        // may have stopped for this goes on.
+        if crate::app::call().is_none_or(|call| !call.is_on()) {
+            let_others();
+        }
         prepare();
     }
 }

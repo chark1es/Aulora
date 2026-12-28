@@ -5,6 +5,7 @@
 //! [`Client::alerts`] says, after every call.
 
 mod ahead;
+mod kept;
 
 use std::{collections::BTreeMap, mem};
 
@@ -15,21 +16,21 @@ use aulora_client_notices::{
     Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Sounds,
     Step, View as Front,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use self::ahead::Given;
+pub use self::kept::KeptFile;
+use self::{ahead::Given, kept::Memory};
 pub use crate::reach::Allowed;
 use crate::{
     Client, Pane, board,
     calling::Act,
     chat::Room,
     drive, lasting,
-    reach::{Known, Reach},
+    reach::Reach,
     rooms::Errand,
     sections::is_there,
     services,
-    unified::{self, Registration, Waking},
+    unified::{Registration, Waking},
     view::{Action, Row},
 };
 
@@ -47,6 +48,10 @@ pub enum Alert {
     Later(i64, Box<Notice>),
     /// Forget what [`Alert::Later`] gave with this [`Notice::id`], and hide it if it is there.
     TakeBack(String),
+    /// An account is gone from this phone. Hide every notice whose ID begins with this, also
+    /// those from an earlier run or from the process for pushes, and delete the files of accounts
+    /// that aren't in [`Client::owners`].
+    HideAll(String),
     /// What came of [`Client::woken`]. If it was shown, that is an [`Alert::Show`] too. If the
     /// system insists on something for every push, say only that there is something.
     Done(Option<Id>, Outcome),
@@ -65,33 +70,23 @@ pub enum Alert {
     Register(Registration),
     /// Tell it that nothing should come any more.
     Unregister(Registration),
-    /// Write this into a plain file of the app, for [`Client::use_notices`] at the next start.
-    /// On an iPhone the process for pushes reads it too. It has nothing that somebody wrote.
+    /// Write this into the [`KeptFile`], for [`Client::use_notices`] at the next start, and tell
+    /// [`Client::kept_notices`] whether that worked. On an iPhone the process for pushes reads it
+    /// too. It has nothing that somebody wrote.
     Keep(String),
     /// Only on an iPhone: put this into the file for that process, in place of what was there.
     /// The name is the account's own.
     Ledger { owner: String, text: String },
+    /// Only on an iPhone: what the app gave to [`Client::reopened`] for this account is in its
+    /// store now. Delete the file, unless there is something newer in it.
+    TookIn { owner: String },
 }
 
 const TRIAL: &str = "trial";
 /// How long a phone tries to get into a call that someone answered, or to decline one.
 const PATIENCE: u64 = 20_000;
-
-/// What this phone keeps, for all accounts.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct Memory {
-    settings: Settings,
-    /// Someone doesn't want to be asked about notices in the list of channels.
-    later: bool,
-    known: Known,
-    /// Who wakes this phone if it isn't the system.
-    unified: unified::Kept,
-    /// The sounds of 1.x were looked at. That happens once.
-    has_sounds_of_1x: bool,
-    /// The reminders that the system has, by the IDs of their notices.
-    reminders: BTreeMap<String, Given>,
-}
+/// When to try again to write down what someone chose.
+const WRITE_AGAIN: u64 = 30_000;
 
 /// Something that someone touched before the accounts were here.
 enum Touch {
@@ -148,6 +143,11 @@ pub(crate) struct Alerts {
     /// The same when the app started, so it is on the disk.
     had_sounds_of_1x: bool,
     kept: Memory,
+    /// It couldn't be written. When to try again.
+    unkept: Option<u64>,
+    /// What someone chose can't be read any more, so everything shows the least until they choose
+    /// again.
+    is_lost: bool,
     /// As in [`Memory`], and what the system got of them since the start.
     reminders: BTreeMap<String, Given>,
     given: BTreeMap<String, (i64, Notice)>,
@@ -188,10 +188,7 @@ impl Client {
     /// Switches notices on, before anything has happened. `kept` is what [`Alert::Keep`] had
     /// last, and `zone` is how many minutes the local time is ahead of UTC.
     pub fn use_notices(&mut self, kept: Option<&str>, zone: i32) {
-        // One that this version can't read counts as none.
-        let kept: Memory = kept
-            .and_then(|text| serde_json::from_str(text).ok())
-            .unwrap_or_default();
+        let (kept, is_lost) = Memory::read(kept);
         self.alerts = Some(Alerts {
             notices: Notices::new(kept.settings.clone(), zone),
             rings: vec![],
@@ -203,6 +200,8 @@ impl Client {
             given: BTreeMap::new(),
             looks: true,
             kept,
+            unkept: None,
+            is_lost,
             out: vec![],
             front: vec![],
             lists: vec![],
@@ -344,7 +343,7 @@ impl Client {
     }
 
     /// On an iPhone, when the app comes to the front: what the process for pushes left in the
-    /// file of this account. Delete that once the errands of this call are done.
+    /// file of this account. Keep the file until [`Alert::TookIn`].
     pub fn reopened(&mut self, owner: &str, ledger: &str, now: Now) -> Vec<Do> {
         let numbers = self.rooms.accounts().into_iter();
         let own = numbers.filter(|number| self.rooms.owner(*number) == Some(owner));
@@ -365,11 +364,44 @@ impl Client {
         self.accounts.is_ready().then(|| names.collect())
     }
 
+    /// How the IDs of all notices of those who are signed in begin, for [`is_left_over`]. Nothing
+    /// until they are here.
+    pub fn begins(&self) -> Option<Vec<String>> {
+        let is_ready = self.accounts.is_ready();
+        is_ready.then(|| Notices::begins(&self.accounts))
+    }
+
+    /// Whether the text of [`Alert::Keep`] was written. If not, it comes again after a while, and
+    /// the settings say so until then.
+    pub fn kept_notices(&mut self, is_written: bool, now: Now) {
+        if let Some(alerts) = &mut self.alerts {
+            alerts.unkept = (!is_written).then_some(now.ticks + WRITE_AGAIN);
+        }
+    }
+
+    pub(crate) fn has_unkept_notices(&self) -> bool {
+        self.alerts.as_ref().is_some_and(|own| own.unkept.is_some())
+    }
+
+    pub(crate) fn has_lost_notices(&self) -> bool {
+        self.alerts.as_ref().is_some_and(|own| own.is_lost)
+    }
+
     // What someone does.
 
     /// What is chosen for this phone. Nothing before [`Client::use_notices`].
     pub fn notice_settings(&self) -> Option<&Settings> {
         self.alerts.as_ref().map(|own| own.notices.settings())
+    }
+
+    /// The same when someone chose it by hand. What they had chosen may be lost.
+    pub(crate) fn settle_notices(&mut self, settings: Settings, now: Now) -> Vec<Do> {
+        if let Some(alerts) = self.alerts.as_mut().filter(|own| own.is_lost) {
+            alerts.is_lost = false;
+            // Also written if it is what was taken in its place.
+            alerts.unkept = Some(now.ticks);
+        }
+        self.set_notices(settings, now)
     }
 
     pub fn set_notices(&mut self, settings: Settings, now: Now) -> Vec<Do> {
@@ -539,6 +571,14 @@ impl Client {
         let step = decide(&mut alerts.notices, &mut self.accounts);
         for id in step.hides {
             alerts.hide(id);
+        }
+        for begins in step.leaves {
+            alerts.out.push(Alert::HideAll(begins));
+        }
+        for number in step.taken {
+            if let Some(owner) = self.rooms.owner(number).map(str::to_owned) {
+                alerts.out.push(Alert::TookIn { owner });
+            }
         }
         for notice in step.shows {
             if let (Kind::Ring, Place::Call { call, .. }) = (notice.kind, &notice.place) {
@@ -792,7 +832,11 @@ impl Client {
             has_sounds_of_1x: alerts.has_sounds_of_1x,
             reminders: alerts.reminders.clone(),
         };
-        if memory != alerts.kept {
+        let again = alerts.unkept.is_some_and(|at| at <= now.ticks);
+        if again || memory != alerts.kept {
+            if again {
+                alerts.unkept = Some(now.ticks + WRITE_AGAIN);
+            }
             if let Ok(text) = serde_json::to_string(&memory) {
                 alerts.out.push(Alert::Keep(text));
             }
@@ -805,6 +849,7 @@ impl Client {
         let alerts = self.alerts.as_ref()?;
         let wakes = [
             alerts.wake,
+            alerts.unkept,
             alerts.reach.wake(),
             alerts.lingers.as_ref().map(|(_, until)| *until),
             alerts.joins.as_ref().map(|(.., until)| *until),
@@ -985,6 +1030,12 @@ impl Client {
         }
         vec![]
     }
+}
+
+/// Whether the system shows this notice for an account that isn't on this phone any more, with
+/// what [`Client::begins`] says. The other notices of the app name no account.
+pub fn is_left_over(id: &str, begins: &[String]) -> bool {
+    id.contains('/') && !begins.iter().any(|own| id.starts_with(own))
 }
 
 /// What someone sees and hears who tries it out. It belongs to no account, so a touch on it

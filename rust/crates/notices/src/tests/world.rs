@@ -602,6 +602,10 @@ impl App {
         self.pass(1_000);
     }
 
+    pub fn store(&mut self, origin: &str) -> &mut Store {
+        self.stores.get_mut(origin).unwrap()
+    }
+
     pub fn number(&self) -> u64 {
         self.accounts.all()[0].number
     }

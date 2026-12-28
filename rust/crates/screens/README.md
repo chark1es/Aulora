@@ -487,7 +487,15 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 | `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
 | `tapped_push` | They touched a text that the system showed for a push by itself |
 | `reopened` | Only on an iPhone: what the process for pushes left, when the app comes to the front |
+| `kept_notices` | `Alert::Keep` was carried out, or it failed |
 | `zone` | The local time is another one |
+
+**What someone chose counts once it is written.** `KeptFile` writes what `Alert::Keep` has. If that fails, the settings
+say so, it comes again every half minute, and the file is emptied if it allows something else than what was chosen. A
+file that can't be read shows the least: only that there is something. No file at all is a phone where nobody has chosen.
+
+**An account that is gone** has its notices hidden by how their IDs begin, with `Alert::HideAll`. Whenever the app comes to
+the front, `begins` and `is_left_over` say what the system still shows of someone who isn't on this phone any more.
 
 **Nobody is asked at the start.** If a server can wake this phone, two lines above the channels offer it: one brings the
 system's question, the other ends the offer. Without a relay on any server nobody is asked for anything, and Google
@@ -503,3 +511,4 @@ it the registration. When nobody is left, `Alert::DropAddress` says so to Apple 
 
 **On an iPhone** a push starts a process beside the app. [`apart`](src/apart.rs) is the client for it: hand it what
 `Alert::Keep` had, the push and the files of `Alert::Ledger`, and carry out what it returns until `outcome` has something.
+What it leaves goes to `reopened`, and its file goes with `Alert::TookIn`, once the store has it.

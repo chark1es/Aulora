@@ -64,9 +64,7 @@ pub fn pin(view: &UIView, into: &UIView, gap: f64, mtm: MainThreadMarker) {
 }
 
 fn colors(file: &File) -> Option<Retained<UIImage>> {
-    let small = stand_in(file.blurhash.as_deref()?, file.shape)?;
-    // As large as it is.
-    pictures::of_bytes(&small, 32).map(|(image, _)| image)
+    pictures::stand_in(&stand_in(file.blurhash.as_deref()?, file.shape)?)
 }
 
 impl Tile {
