@@ -198,16 +198,12 @@ impl Job for Deliver {
 
     async fn run(self, run: &Run) -> Result<()> {
         write_page(run, &self.notice).await?;
-        let push = {
-            let mut db = run.state.pool().acquire().await?;
-            Arc::new(Push::load(&run.state, &mut db).await?)
-        };
         for _ in 0..ROUNDS {
-            let batch = claim(run, &self.notice, &push).await?;
+            let batch = claim(run, &self.notice).await?;
             if batch.found == 0 {
                 break;
             }
-            send(run, &push, batch.wakes).await?;
+            send(run, batch).await?;
         }
         self.go_on(run).await
     }
@@ -275,18 +271,23 @@ struct Batch {
     /// How many were due, also those that turned out to be unwanted.
     found: usize,
     wakes: Vec<Claimed>,
+    /// The settings of this moment. They can change while the server runs, so
+    /// every batch reads them again.
+    push: Arc<Push>,
 }
 
 type Due = (String, String, String, String, String, Option<String>, i32);
 
 /// Takes the wakes that are due, and decides for each person at this moment
 /// whether they may see it and want to hear of it.
-async fn claim(run: &Run, id: &Id, push: &Push) -> Result<Batch> {
+async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     let mut ctx = run.begin().await?;
     let now = ctx.now;
+    let push = Arc::new(Push::load(&run.state, ctx.db()).await?);
     let nothing = Batch {
         found: 0,
         wakes: Vec::new(),
+        push: push.clone(),
     };
     let Some(notice) = open(ctx.db(), id, now).await? else {
         return Ok(nothing);
@@ -351,7 +352,7 @@ async fn claim(run: &Run, id: &Id, push: &Push) -> Result<Batch> {
     .execute(ctx.db())
     .await?;
     ctx.commit().await?;
-    Ok(Batch { found, wakes })
+    Ok(Batch { found, wakes, push })
 }
 
 fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
@@ -366,10 +367,10 @@ fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
 }
 
 /// Holds no transaction, because the other side may take its time.
-async fn send(run: &Run, push: &Arc<Push>, wakes: Vec<Claimed>) -> Result<()> {
+async fn send(run: &Run, batch: Batch) -> Result<()> {
     let mut sending = JoinSet::new();
-    for claimed in wakes {
-        let (state, push) = (run.state.clone(), push.clone());
+    for claimed in batch.wakes {
+        let (state, push) = (run.state.clone(), batch.push.clone());
         sending.spawn(async move {
             let outcome = push.send(&state, &claimed.wake).await;
             (claimed, outcome)

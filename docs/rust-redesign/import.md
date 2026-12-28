@@ -156,7 +156,7 @@ notification preferences, and the statuses that people chose.
 | Feature | Still has to import |
 | --- | --- |
 | chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
-| files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
+| files | `_storage`, `files`, the logo in `server` |
 | meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
 | board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
 | github | `kanbanGithub` |

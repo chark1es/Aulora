@@ -50,7 +50,6 @@ stubs! {
     Storage = "files", "_storage";
     ServerFiles = "files", "server";
     ServerAdmin = "admin", "server";
-    InstanceFiles = "files", "instanceSettings";
     InstanceAdmin = "admin", "instanceSettings";
     Overrides = "admin", "envOverrides";
     Backups = "admin", "backups";
