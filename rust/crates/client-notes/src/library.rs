@@ -25,6 +25,19 @@ pub enum Which {
     Archived,
 }
 
+/// What comes first in a list of notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Order {
+    /// Whatever was changed last.
+    #[default]
+    Updated,
+    /// Whatever was made last.
+    Created,
+    /// By the title, from A to Z.
+    Title,
+}
+
 /// A folder with its place in the tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Branch {
@@ -215,6 +228,17 @@ impl Shelves {
             .filter(|note| self.is_in(which, note))
             .collect();
         found.sort_by_key(|note| (Reverse(note.updated_at), Reverse(&note.id)));
+        found
+    }
+
+    /// The same notes in this order. Those that are equal in it stay last changed first.
+    pub fn sorted(&self, which: &Which, order: Order) -> Vec<&NoteSummary> {
+        let mut found = self.notes(which);
+        match order {
+            Order::Updated => {}
+            Order::Created => found.sort_by_key(|note| Reverse(note.created_at)),
+            Order::Title => found.sort_by_cached_key(|note| note.title.trim().to_lowercase()),
+        }
         found
     }
 
@@ -440,6 +464,33 @@ pub(crate) mod tests {
         assert!(own.can_hold(&id("x"), &id("a")));
         assert!(own.is_empty(&id("deep")) && own.is_empty(&id("b")));
         assert!(!own.is_empty(&id("a1")) && !own.is_empty(&id("a")));
+    }
+
+    #[test]
+    fn a_list_has_the_order_that_someone_chose() {
+        let note = |name: &str, title: &str, created_at, updated_at| {
+            let mut note = summary(name, None, updated_at);
+            note.title = title.into();
+            note.created_at = created_at;
+            note
+        };
+        let own = shelves(
+            vec![],
+            vec![
+                note("n1", "Rope", 3, 5),
+                note("n2", "maps", 1, 9),
+                note("n3", "Huts", 2, 7),
+                note("n4", "rope", 2, 8),
+            ],
+        );
+        for (order, expected) in [
+            (Order::Updated, ["n2", "n4", "n3", "n1"]),
+            (Order::Created, ["n1", "n4", "n3", "n2"]),
+            // Capital letters count for nothing.
+            (Order::Title, ["n3", "n2", "n4", "n1"]),
+        ] {
+            assert_eq!(names(own.sorted(&Which::All, order)), expected);
+        }
     }
 
     #[test]
