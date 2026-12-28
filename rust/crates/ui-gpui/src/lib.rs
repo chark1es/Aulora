@@ -205,6 +205,9 @@ struct Views {
     /// What screens have named their tabs. See [`Shell::tab_title`].
     titles: HashMap<Tab, SharedString>,
     screens: HashMap<Tab, std::rc::Rc<dyn features::Screen>>,
+    /// Which screen each tab has now, by a number that is never used again.
+    mounts: HashMap<Tab, u64>,
+    mounted: u64,
     editors: HashMap<Tab, drafts::Editor>,
     drafts: HashMap<drafts::DraftKey, SharedString>,
     replies: HashMap<drafts::DraftKey, SharedString>,

@@ -125,6 +125,7 @@ impl Shell {
         self.views.reviews.remove(&tab);
         self.views.screens.remove(&tab);
         self.views.titles.remove(&tab);
+        self.views.mounts.remove(&tab);
         if tab.0 > 10 {
             self.views.tabs.remove(&tab);
             self.views.closes.remove(&tab);

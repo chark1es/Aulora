@@ -634,7 +634,9 @@ mod tests {
         }
         fn windows(&self, cx: &mut TestAppContext) -> Rc<Windows<View>> {
             cx.update(|cx| {
-                let layout = |view: &View, _: &App| (view.0 != "broken").then(|| view.0.into());
+                let layout = |view: &View, _: &App| -> Option<String> {
+                    (view.0 != "broken").then(|| view.0.into())
+                };
                 Windows::new(Some(self.file()), layout, cx)
             })
         }

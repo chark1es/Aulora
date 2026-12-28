@@ -151,7 +151,7 @@ impl Rig {
                 shell: s.downgrade(),
                 server: shell.server,
                 tab,
-                route: shell.views.routes[&tab],
+                mount: shell.views.mounts[&tab],
             }
         })
     }
@@ -529,6 +529,54 @@ fn a_title_stays_with_its_own_tab_and_server() {
         assert!(views.routes.contains_key(&left.tab));
         assert_eq!(views.titles.len(), 2);
     });
+}
+
+/// Away and back shows the same object in the same tab, but on a new screen.
+#[test]
+fn a_screen_that_was_left_cannot_touch_the_one_that_came_back() {
+    let mut rig = rig();
+    register(Boards {
+        id: "chat",
+        opened: rig.opened.clone(),
+        dirty: rig.dirty.clone(),
+    });
+    rig.follow("aulora://open/RS/chat/channel/one").unwrap();
+    let old = rig.host();
+    rig.follow("aulora://open/RS/chat/channel/two").unwrap();
+    let s = rig.s.clone();
+    rig.v
+        .update(|w, cx| s.update(cx, |s, cx| s.history(false, w, cx)));
+    rig.v.run_until_parked();
+    let new = rig.host();
+    assert_eq!(
+        (new.tab, rig.screen()),
+        (old.tab, "chat/channel/one".into())
+    );
+    let (tabs, elsewhere) = (rig.v.update(|_, cx| s.read(cx).open_tabs()), "board/card/7");
+    rig.v.update(|w, cx| {
+        let screen = s.read(cx).views.screens[&new.tab].clone();
+        screen.restore_draft(&"half a thought".into(), cx);
+        // Answers to what the first screen had asked for.
+        old.set_title("one", cx);
+        old.open(&elsewhere.parse().unwrap(), Place::NewTab, w, cx);
+        old.close(w, cx);
+    });
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "Loading…");
+    rig.v.update(|_, cx| {
+        let s = s.read(cx);
+        assert_eq!(s.open_tabs(), tabs);
+        let draft = s.views.screens[&new.tab].draft(cx);
+        assert_eq!(draft.as_deref(), Some("half a thought"));
+    });
+    // Its own screen still can.
+    rig.v.update(|w, cx| {
+        new.set_title("one", cx);
+        new.close(w, cx);
+    });
+    rig.v.run_until_parked();
+    rig.v
+        .update(|_, cx| assert!(s.read(cx).workspace.root().owner(new.tab).is_none()));
 }
 
 #[test]

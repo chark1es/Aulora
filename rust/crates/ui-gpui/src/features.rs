@@ -96,9 +96,10 @@ pub struct Host {
     shell: WeakEntity<Shell>,
     server: usize,
     tab: Tab,
-    /// What the tab showed when this screen opened. An answer can come after
-    /// the tab has moved on, and then it is no business of this one.
-    route: Tab,
+    /// Tells this screen from any other that its tab has had, also on the same
+    /// route. An answer can come after the tab has moved on, or gone away and
+    /// back, and then it is no business of this one.
+    mount: u64,
 }
 
 impl Host {
@@ -138,7 +139,7 @@ impl Host {
 
     /// Whether the tab still shows this screen.
     fn has_tab(&self, shell: &Shell) -> bool {
-        shell.views.routes.get(&self.tab) == Some(&self.route)
+        shell.views.mounts.get(&self.tab) == Some(&self.mount)
     }
 
     /// Names the tab, also for readers. Another tab on the same object, here or
@@ -160,7 +161,8 @@ impl Host {
         cx.defer(move |cx| {
             let _ = w.update(cx, |_, w, cx| {
                 host.shell.update(cx, |shell, cx| {
-                    if shell.server == host.server {
+                    // Someone who has gone on doesn't want to be taken elsewhere.
+                    if shell.server == host.server && host.has_tab(shell) {
                         let (new, across) = (place == Place::NewTab, place == Place::OtherPane);
                         shell.visit(route, false, new, across, w, cx);
                     }
@@ -183,7 +185,8 @@ impl Host {
         });
     }
 
-    /// Says `message` once through the status region, with a toast.
+    /// Says `message` once through the status region, with a toast. Also after
+    /// the screen has gone, for the end of something that it had begun.
     pub fn announce(&self, message: &'static str, cx: &mut App) {
         let _ = self
             .shell
@@ -377,6 +380,7 @@ pub(super) fn open(
     route: Tab,
     tab: Tab,
     server: usize,
+    mount: u64,
     cx: &mut Context<Shell>,
 ) -> Option<Rc<dyn Screen>> {
     let entry = typed(route)?;
@@ -385,7 +389,7 @@ pub(super) fn open(
         shell: cx.weak_entity(),
         server,
         tab,
-        route,
+        mount,
     };
     Some(feature.open(&entry, host, cx))
 }
@@ -406,12 +410,15 @@ impl Shell {
     /// The screen for a tab, or `None` for a sample screen. A live server has
     /// no sample screens, so what isn't registered yet says so.
     pub(super) fn open_screen(
-        &self,
+        &mut self,
         route: Tab,
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> Option<Rc<dyn Screen>> {
-        if let Some(screen) = open(route, tab, self.server, cx) {
+        self.views.mounted += 1;
+        let mount = self.views.mounted;
+        self.views.mounts.insert(tab, mount);
+        if let Some(screen) = open(route, tab, self.server, mount, cx) {
             return Some(screen);
         }
         self.server_info(cx).live.then(|| {
@@ -419,7 +426,7 @@ impl Shell {
                 shell: cx.weak_entity(),
                 server: self.server,
                 tab,
-                route,
+                mount,
             };
             let focus = cx.focus_handle().tab_stop(true);
             Rc::new(Unavailable(cx.new(|_| UnavailableView { host, focus }))) as Rc<dyn Screen>
