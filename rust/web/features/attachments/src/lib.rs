@@ -19,6 +19,7 @@ use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
 };
+use wasm_bindgen::JsCast;
 use web_sys::{ClipboardEvent, DataTransfer, DragEvent, File, FileList, HtmlInputElement};
 
 #[derive(Clone, Copy)]
@@ -159,6 +160,7 @@ impl Tray {
     }
 
     pub fn load(&self) -> Load {
+        self.news.track();
         self.held.with(|held| {
             if held.iter().any(|one| one.failed) {
                 return Load::Stuck;
@@ -239,4 +241,21 @@ pub fn Pick(tray: Tray, #[prop(default = "Attach files")] label: &'static str) -
             />
         </label>
     }
+}
+
+/// `2.4 MB`, as file managers write it.
+fn size_text(bytes: u64) -> String {
+    let mut unit = 1;
+    for name in ["kB", "MB", "GB"] {
+        unit *= 1000;
+        if bytes < unit * 1000 || name == "GB" {
+            let tenths = bytes / (unit / 10);
+            return match tenths {
+                // One place is enough, and none for larger numbers.
+                0..100 => format!("{}.{} {name}", tenths / 10, tenths % 10),
+                _ => format!("{} {name}", tenths / 10),
+            };
+        }
+    }
+    String::new()
 }

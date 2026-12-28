@@ -6,6 +6,7 @@ use aulora_api::{
     chat::{Message, Quote, React, System},
 };
 use aulora_client_chat::unread::label;
+use aulora_web_attachments::attached;
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{For, Show};
@@ -44,7 +45,8 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
     let quote = Memo::new(move |_| message.with(|m| m.reply_to.clone()));
     let system = first.system.clone();
     let text = Memo::new(move |_| message.with(|m| (m.body.clone(), m.mentions.clone())));
-    let files = Memo::new(move |_| message.with(|m| m.attachments.len()));
+    let files = Memo::new(move |_| message.with(|m| m.attachments.clone()));
+    let has_files = Memo::new(move |_| files.with(|files| !files.is_empty()));
     let (author, at) = (first.author.clone(), first.at);
     let named = author.clone();
     let is_thread = line.thread().is_some();
@@ -61,13 +63,7 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
             <div class="text">
                 {move || text.with(|(text, mentions)| body(text.as_deref().unwrap_or(""), mentions))}
             </div>
-            {move || match files.get() {
-                0 => None,
-                count => {
-                    let what = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
-                    Some(view! { <p class="hint">{what} ", which this version can't show yet"</p> })
-                }
-            }}
+            {move || has_files.get().then(|| attached(files.into(), None))}
             <Show when=move || edited.get()>
                 <span class="hint">"(edited)"</span>
             </Show>

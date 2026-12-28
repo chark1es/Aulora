@@ -11,8 +11,10 @@ use crate::{
 use aulora_api::{
     Id,
     access::{Cursor, HideChannel, JoinChannel, LeaveChannel, Permission, PinDirect, channel_link},
-    chat::{Message, Pins},
+    attachments,
+    chat::{MAX_ATTACHMENTS, Message, Pins},
 };
+use aulora_web_attachments::Tray;
 use aulora_web_identity::run;
 use aulora_web_shell::{Place, Route, Shell};
 use aulora_web_ui::{Dialog, Show, Timeline};
@@ -44,6 +46,15 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
     });
     let actions = Actions::new();
     let node = NodeRef::<Textarea>::new();
+    let tray = Tray::new(
+        attachments::Place::Channel(room.id()),
+        MAX_ATTACHMENTS,
+        None,
+    );
+    let attaches = Memo::new(move |_| {
+        let channel = room.channel();
+        channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
+    });
     // Closed by the server, or gone from the list of what one may see.
     let known = StoredValue::new(false);
     let gone = Memo::new(move |_| {
@@ -64,9 +75,16 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
         }
         view! {
             <div class="room" class:split=move || thread.get().is_some()>
-                <div class="conversation">
+                <div
+                    class="conversation"
+                    on:drop=move |event| {
+                        if attaches.get_untracked() {
+                            tray.dropped(&event);
+                        }
+                    }
+                >
                     {header(room, title)} {timeline(room, actions)}
-                    <Writer room thread=None actions node />
+                    <Writer room thread=None actions node tray />
                 </div>
                 {move || thread.get().map(|root| view! { <ThreadPanel room root /> })}
             </div>

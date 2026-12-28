@@ -24,6 +24,7 @@ fn features() -> Vec<Box<dyn View>> {
 fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell);
+    aulora_web_attachments::begin(shell, parts::ATTACHMENTS);
     aulora_web_chat::begin(shell);
 }
 
@@ -53,6 +54,8 @@ pub fn start() {
             parts::NOTE,
             parts::NOTES,
             parts::BOARD,
+            parts::TRAY,
+            parts::ATTACHED,
         ],
         ..Options::new(features(), sign_in)
     });

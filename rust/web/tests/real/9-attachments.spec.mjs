@@ -1,0 +1,139 @@
+// Files on messages and cards: sending, seeing and saving them.
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { crc32, deflateSync } from "node:zlib";
+import { composer, expect, row, stage, test, view, write } from "./people.mjs";
+
+/** A picture of one color. */
+function png(width, height) {
+  const chunk = (name, data) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const [length, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2], 8);
+  const line = Buffer.concat([Buffer.alloc(1), Buffer.alloc(width * 3, 120)]);
+  const lines = Buffer.concat(Array.from({ length: height }, () => line));
+  return Buffer.concat([
+    Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
+    chunk("IHDR", head),
+    chunk("IDAT", deflateSync(lines)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+const picture = (name = "lake.png") => ({ name, mimeType: "image/png", buffer: png(1200, 800) });
+const text = (name, body) => ({ name, mimeType: "text/plain", buffer: Buffer.from(body) });
+const pick = (within, files) => within.getByLabel("Attach files").setInputFiles(files);
+const tray = (page) => view(page).getByRole("list", { name: "Files to send" });
+
+/** Clicks and reads what the browser saves. */
+async function saved(page, button) {
+  const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
+  return { name: download.suggestedFilename(), body: readFileSync(await download.path()) };
+}
+
+test("a picture and a text are sent, seen, opened and saved", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("pictures");
+  const [mine, theirs] = [await owner.open(`/chat/${id}`), await theo.open(`/chat/${id}`)];
+  await pick(view(mine), [picture(), text("notes & more.txt", "Bring tar")]);
+  await expect(tray(mine).getByRole("listitem")).toHaveCount(2);
+  await expect(tray(mine).getByText("Ready")).toHaveCount(2);
+  await write(mine, "From the lake");
+  await expect(tray(mine)).toHaveCount(0);
+  for (const page of [mine, theirs]) {
+    const files = row(page, "From the lake").getByRole("list", { name: "Files" });
+    const image = files.getByRole("button", { name: "Open lake.png" }).locator("img");
+    // The browser has really drawn it, from the small one.
+    await expect.poll(() => image.evaluate((one) => one.naturalWidth)).toBe(640);
+    await expect(files).toContainText("notes & more.txt");
+  }
+  const files = row(theirs, "From the lake").getByRole("list", { name: "Files" });
+  const file = await saved(theirs, files.getByRole("button", { name: "Save notes & more.txt" }));
+  expect([file.name, file.body.toString()]).toEqual(["notes & more.txt", "Bring tar"]);
+  await files.getByRole("button", { name: "Open lake.png" }).click();
+  const large = theirs.getByRole("dialog").getByRole("img", { name: "lake.png" });
+  await expect.poll(() => large.evaluate((one) => one.naturalWidth)).toBe(1200);
+  await theirs.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+});
+
+test("a message waits for its files, also over an interruption", async ({ owner, newChannel }) => {
+  const id = await newChannel("large-files");
+  const page = await owner.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  // Three parts.
+  const body = randomBytes(9 * 1024 * 1024);
+  await stage(owner.context, "outage", { on: true });
+  await pick(view(page), [{ name: "film.bin", mimeType: "application/octet-stream", buffer: body }]);
+  await expect(tray(page).getByRole("listitem")).toHaveCount(1);
+  // No words are needed.
+  await view(page).getByRole("button", { name: "Send", exact: true }).click();
+  await expect(view(page).getByText(/^It is sent as soon as the files have arrived/)).toBeVisible();
+  await stage(owner.context, "outage", { on: false });
+  const files = view(page).getByRole("list", { name: "Files", exact: true });
+  await expect(files).toContainText("film.bin", { timeout: 60_000 });
+  await expect(tray(page)).toHaveCount(0);
+  const file = await saved(page, files.getByRole("button", { name: "Save film.bin" }));
+  expect(file.body.equals(body)).toBe(true);
+});
+
+test("files are dropped and pasted, and removed before they are sent", async ({
+  owner,
+  newChannel,
+}) => {
+  const id = await newChannel("dropped");
+  const page = await owner.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  const give = (selector, type, name) =>
+    page.evaluate(
+      ({ selector, type, name }) => {
+        const data = new DataTransfer();
+        data.items.add(new File(["Bring rope"], name, { type: "text/plain" }));
+        const event =
+          type === "drop"
+            ? new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data })
+            : new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: data });
+        document.querySelector(selector).dispatchEvent(event);
+        return event.defaultPrevented;
+      },
+      { selector, type, name },
+    );
+  expect(await give("[data-view]:not([inert]) .messages", "drop", "dropped.txt")).toBe(true);
+  expect(await give("[data-view]:not([inert]) .composer textarea", "paste", "pasted.txt")).toBe(true);
+  await expect(tray(page).getByText("Ready")).toHaveCount(2);
+  await tray(page).getByRole("button", { name: "Remove dropped.txt" }).click();
+  await expect(tray(page).getByRole("listitem")).toHaveCount(1);
+  await write(page, "Only one");
+  const files = row(page, "Only one").getByRole("list", { name: "Files" });
+  await expect(files.getByRole("listitem")).toHaveCount(1);
+  await expect(files).toContainText("pasted.txt");
+  // Beside its place, a file doesn't open instead of the client.
+  expect(await give("nav", "drop", "missed.txt")).toBe(true);
+});
+
+test("a card takes files and gives them back", async ({ owner }) => {
+  await owner.run("access.set_addon", { addon: "kanban", enabled: true });
+  const board = await owner.run("board.create", { name: "Paperwork" });
+  const card = await owner.run("board.create_card", { board, column: "todo", title: "Permits" });
+  const page = await owner.open(`/board/${board}/card/${card}`);
+  const sheet = view(page).getByRole("region", { name: "Permits" });
+  await pick(sheet, [text("permit.txt", "Granted")]);
+  const files = sheet.getByRole("list", { name: "Files", exact: true });
+  await expect(files).toContainText("permit.txt");
+  await expect(tray(page)).toHaveCount(0);
+  const file = await saved(page, files.getByRole("button", { name: "Save permit.txt" }));
+  expect(file.body.toString()).toBe("Granted");
+  await files.getByRole("button", { name: "Remove permit.txt" }).click();
+  await expect(files).toHaveCount(0);
+  expect((await owner.ask("board.card", { card })).files).toEqual([]);
+  await owner.run("board.delete", { board });
+});

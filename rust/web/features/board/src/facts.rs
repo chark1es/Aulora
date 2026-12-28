@@ -5,13 +5,18 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    board::{Card, GithubTarget, Link, LinkKind, Priority, StartTimer, StopTimer, github_link},
+    attachments::Place,
+    board::{
+        AttachFile, Card, DetachFile, GithubTarget, Link, LinkKind, MAX_FILES, Priority,
+        StartTimer, StopTimer, github_link,
+    },
 };
 use aulora_client_board::{
     Change,
     day::{day_of, due_on, start_of},
     tracked_ms,
 };
+use aulora_web_attachments::{Pick, Tray, attached};
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
@@ -483,7 +488,6 @@ fn target(link: &Link) -> (String, Option<Route>) {
 pub fn Links(whole: Whole) -> impl IntoView {
     let github = part(whole, |card| card.github_links.clone());
     let links = part(whole, |card| card.links.clone());
-    let files = part(whole, |card| card.files.len());
     let may = Memo::new(move |_| whole.may_edit());
     let address = RwSignal::new(String::new());
     let problem = RwSignal::new(None::<&'static str>);
@@ -539,9 +543,7 @@ pub fn Links(whole: Whole) -> impl IntoView {
             </li>
         }
     };
-    let none = move || {
-        !may.get() && github.with(Vec::is_empty) && links.with(Vec::is_empty) && files.get() == 0
-    };
+    let none = move || !may.get() && github.with(Vec::is_empty) && links.with(Vec::is_empty);
     let heading = fresh_id("links");
     view! {
         <Show when=move || !none()>
@@ -551,11 +553,6 @@ pub fn Links(whole: Whole) -> impl IntoView {
                     {move || github.get().into_iter().map(on_github).collect_view()}
                     {move || links.get().into_iter().map(inside).collect_view()}
                 </ul>
-                <Show when=move || { files.get() > 0 }>
-                    <p class="hint">
-                        {move || format!("Files on this card: {}. They can't be opened here yet.", files.get())}
-                    </p>
-                </Show>
                 <Show when=move || may.get()>
                     <form class="inline" on:submit=add>
                         <TextField label="Address on GitHub" value=address required=false />
@@ -566,6 +563,47 @@ pub fn Links(whole: Whole) -> impl IntoView {
                     <p class="problem" role="alert">
                         {move || problem.get()}
                     </p>
+                </Show>
+            </section>
+        </Show>
+    }
+}
+
+/// The files on a card. Each is on it as soon as it has arrived.
+#[component]
+pub fn Files(whole: Whole) -> impl IntoView {
+    let shell = whole.open.shell;
+    let ids = part(whole, |card| card.files.clone());
+    let any = Memo::new(move |_| ids.with(|ids| !ids.is_empty()));
+    let may = Memo::new(move |_| whole.may_edit());
+    let adds = Memo::new(move |_| whole.may(|rights, card| rights.attach(card).is_ok()));
+    let add = Callback::new(move |file: Id| {
+        let card = whole.id.get_value();
+        run(shell, AttachFile { card, file }, |()| {});
+    });
+    let remove = Callback::new(move |file: Id| {
+        let card = whole.id.get_value();
+        run(shell, DetachFile { card, file }, |()| {});
+    });
+    let board = whole
+        .card
+        .with_untracked(|card| card.as_ref().map(|card| card.board.clone()));
+    let tray = Tray::new(board.map_or(Place::Own, Place::Board), MAX_FILES, Some(add));
+    let heading = fresh_id("files");
+    view! {
+        <Show when=move || any.get() || adds.get()>
+            <section
+                aria-labelledby=heading.clone()
+                on:drop=move |event| {
+                    if adds.get_untracked() {
+                        tray.dropped(&event);
+                    }
+                }
+            >
+                <h3 id=heading.clone()>"Files"</h3>
+                {move || any.get().then(|| attached(ids.into(), may.get().then_some(remove)))}
+                {tray.draw()} <Show when=move || adds.get()>
+                    <Pick tray />
                 </Show>
             </section>
         </Show>

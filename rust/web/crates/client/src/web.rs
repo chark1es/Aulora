@@ -16,13 +16,15 @@ use std::{
 use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortSignal, Document, Headers, MessageEvent, RequestCache, RequestCredentials, RequestInit,
-    RequestRedirect, Response, VisibilityState, WebSocket, Window,
+    AbortSignal, Blob, Document, Headers, MessageEvent, RequestCache, RequestCredentials,
+    RequestInit, RequestRedirect, Response, VisibilityState, WebSocket, Window,
 };
 
 const REQUEST_LIMIT: u32 = 20_000;
 /// The server tries a mail relay for up to 45 seconds, for example.
 const CALL_LIMIT: u32 = 60_000;
+/// Four megabytes over a slow connection.
+const PART_LIMIT: u32 = 600_000;
 
 fn window() -> Window {
     web_sys::window().expect("the client runs in a page")
@@ -56,25 +58,48 @@ impl Http {
         body: Option<&str>,
         limit: u32,
     ) -> Option<Reply> {
-        let options = RequestInit::new();
-        options.set_method(method);
-        options.set_credentials(self.credentials);
-        options.set_redirect(RequestRedirect::Error);
-        options.set_cache(RequestCache::NoStore);
-        options.set_signal(Some(&AbortSignal::timeout_with_u32(limit)));
+        let options = self.options(method, limit);
         if let Some(body) = body {
             let headers = Headers::new().ok()?;
             headers.set("content-type", "application/json").ok()?;
             options.set_headers_headers(&headers);
             options.set_body_opt_str(Some(body));
         }
-        let asked = window().fetch_with_str_and_init(path, &options);
+        Self::fetch(path, &options).await
+    }
+
+    fn options(&self, method: &str, limit: u32) -> RequestInit {
+        let options = RequestInit::new();
+        options.set_method(method);
+        options.set_credentials(self.credentials);
+        options.set_redirect(RequestRedirect::Error);
+        options.set_cache(RequestCache::NoStore);
+        options.set_signal(Some(&AbortSignal::timeout_with_u32(limit)));
+        options
+    }
+
+    async fn fetch(path: &str, options: &RequestInit) -> Option<Reply> {
+        let asked = window().fetch_with_str_and_init(path, options);
         let response: Response = JsFuture::from(asked).await.ok()?.dyn_into().ok()?;
         let text = JsFuture::from(response.text().ok()?).await.ok()?;
         Some(Reply {
             status: response.status(),
             body: text.as_string()?,
         })
+    }
+
+    /// Sends one part of a file as it is. `Err(None)` means that nothing
+    /// answered.
+    pub async fn put(&self, path: &str, body: &Blob) -> Result<(), Option<Failure>> {
+        let options = self.options("PUT", PART_LIMIT);
+        options.set_body_opt_blob(Some(body));
+        match Self::fetch(path, &options).await {
+            Some(reply) if (200..300).contains(&reply.status) => Ok(()),
+            Some(reply) => Err(Some(
+                decode(reply.body.as_bytes()).unwrap_or_else(unreadable),
+            )),
+            None => Err(None),
+        }
     }
 
     pub async fn post(&self, path: &str, body: &str) -> Option<Reply> {

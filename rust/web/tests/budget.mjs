@@ -26,6 +26,8 @@ const limits = [
   ["Later: administration", /^part-admin\./, 65_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
+  ["Later: showing attachments", /^part-attached\./, 30_000],
+  ["Later: uploading", /^part-attach\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 70_000],
   ["Later: one note", /^part-note\./, 70_000],
 ];

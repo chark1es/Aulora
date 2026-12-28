@@ -3,7 +3,7 @@
 use crate::{actions::Actions, outbox::outbox, room::Room, when};
 use aulora_api::{
     Id,
-    access::{EVERYONE, Readers},
+    access::{EVERYONE, Permission, Readers},
     chat::SendMessage,
 };
 use aulora_client_chat::{
@@ -11,11 +11,14 @@ use aulora_client_chat::{
     text::{Unsendable, check},
     typing::line,
 };
+use aulora_web_attachments::{Load, Pick, Tray};
 use aulora_web_shell::Draft;
 use aulora_web_ui::{Composer, Show};
 use aulora_web_workspace::{Naming, Suggestions, chat_stream, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;
+
+const STUCK: &str = "One of the files can't be sent. Try it again, or remove it.";
 
 /// Everyone and everything that can be named in this room. Tracks them.
 fn names(room: Room, readers: &[Id], in_thread: bool) -> Names {
@@ -57,6 +60,7 @@ pub fn Writer(
     thread: Option<Id>,
     actions: Actions,
     node: NodeRef<Textarea>,
+    tray: Tray,
 ) -> impl IntoView {
     let shell = room.shell;
     let root = StoredValue::new(thread);
@@ -151,9 +155,24 @@ pub fn Writer(
         }
     });
 
+    // Someone has sent it, and its files are still on their way.
+    let waiting = RwSignal::new(false);
     let send = move |()| {
         let body = draft.text.get_untracked();
+        let files = match untrack(move || tray.load()) {
+            Load::Ready(files) => files,
+            Load::Coming => {
+                waiting.set(true);
+                return;
+            }
+            Load::Stuck => {
+                problem.set(Some(STUCK.into()));
+                return;
+            }
+        };
         match check(&body) {
+            // Files need no words.
+            Err(Unsendable::Empty) if !files.is_empty() => {}
             Err(Unsendable::Empty) => return,
             Err(Unsendable::TooLong(over)) => {
                 problem.set(Some(format!("This is {over} characters too long.")));
@@ -170,11 +189,15 @@ pub fn Writer(
             body,
             thread: thread_id(),
             reply_to: quoting.with_untracked(|q| q.as_ref().map(|q| q.id.clone())),
-            attachments: vec![],
+            attachments: files,
         };
-        let copy = (also.get_untracked() && message.thread.is_some()).then(|| SendMessage {
+        // A file belongs to one message, so the copy has only the words.
+        let copied = also.get_untracked() && message.thread.is_some();
+        let copied = copied && check(&message.body).is_ok();
+        let copy = copied.then(|| SendMessage {
             thread: None,
             reply_to: None,
+            attachments: vec![],
             ..message.clone()
         });
         let sent = draft.with_source(|source| outbox().send(message, source));
@@ -187,6 +210,7 @@ pub fn Writer(
         quoting.set(None);
         also.set(false);
         draft.text.set(String::new());
+        tray.take();
         // No draft has this revision, so none is cleared for the copy.
         if let Some(copy) = copy
             && let Err(text) = outbox().send(copy, ("", u64::MAX))
@@ -205,6 +229,18 @@ pub fn Writer(
             room.main.newest();
         }
     };
+    Effect::new(move |_| {
+        let load = tray.load();
+        if !waiting.get() || load == Load::Coming {
+            return;
+        }
+        waiting.set(false);
+        untrack(|| send(()));
+    });
+    let attaches = Memo::new(move |_| {
+        let channel = room.channel();
+        channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
+    });
     let label = Signal::derive(move || {
         let title = room
             .channel()
@@ -229,7 +265,15 @@ pub fn Writer(
     };
     view! {
         <Waiting room thread=thread_id() />
-        <div class="write" on:focusin=move |_| ask_readers()>
+        <div
+            class="write"
+            on:focusin=move |_| ask_readers()
+            on:paste=move |event| {
+                if attaches.get_untracked() {
+                    tray.pasted(&event);
+                }
+            }
+        >
             <p class="typing" aria-live="polite">
                 {typing}
             </p>
@@ -251,6 +295,15 @@ pub fn Writer(
                 )
             }}
             <Suggestions naming />
+            {tray.draw()}
+            <Show when=move || waiting.get()>
+                <p class="hint" role="status">
+                    "It is sent as soon as the files have arrived. "
+                    <button class="link" type="button" on:click=move |_| waiting.set(false)>
+                        "Don't send it yet"
+                    </button>
+                </p>
+            </Show>
             {move || match refusal.get() {
                 Some(refusal) => {
                     view! { <p class="refused">{refusal.message()}</p> }.into_any()
@@ -264,6 +317,9 @@ pub fn Writer(
                             node
                             assist=naming.assist()
                         />
+                        <Show when=move || attaches.get()>
+                            <Pick tray />
+                        </Show>
                         <Show when=move || thread_id().is_some()>
                             <label class="toggle">
                                 <input
@@ -308,6 +364,11 @@ fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl In
         view! {
             <li class="unsent" class:failed=is_failed>
                 <p dir="auto">{unsent.message.body}</p>
+                {match unsent.message.attachments.len() {
+                    0 => None,
+                    1 => Some(view! { <p class="hint">"With one file"</p> }.into_any()),
+                    n => Some(view! { <p class="hint">{format!("With {n} files")}</p> }.into_any()),
+                }}
                 {match failed {
                     None => view! { <p class="hint">"Sending…"</p> }.into_any(),
                     Some(reason) => {
