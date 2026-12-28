@@ -287,7 +287,8 @@ impl CallScreen {
         let Some(call) = new else {
             return;
         };
-        let state = call.question.map(str::to_owned).or(call.ended.clone());
+        let state = call.question.as_ref().map(|one| one.text.clone());
+        let state = state.or(call.ended.clone());
         let state = state.or_else(|| {
             let interrupted = call
                 .is_interrupted

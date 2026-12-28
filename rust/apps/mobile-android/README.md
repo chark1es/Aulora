@@ -17,7 +17,7 @@ M7](#the-trial-of-m7) showed. The preview installs as
 ### Before a release
 
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
-- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
+- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background and sharing the screen, with three videos.
 - Notices, and what [the packages for phones](../../../docs/rust-redesign/phone-packages.md) still wait for.
 
 ## Servers and certificates
@@ -301,19 +301,34 @@ once calls are in the app,** because Google compares them with the app and with 
 > The person stops hearing the call as soon as the screen turns off or another app is in front, and misses what is said
 > to them.
 
+**Media projection.** Use case: *Screen sharing in a call*
+
+> Someone in a call can show the others the screen of their phone. They press a button, and Android asks each time what
+> may be seen. The service has this type only from their answer until they stop, and its notification then says that
+> others see the screen, with a button to stop. It also ends with the call. Nothing is stored.
+
+*If it is deferred or interrupted:*
+
+> The others see nothing of what the person is explaining to them at that moment, or go on seeing it after they stopped.
+
 **Videos,** one for each type, from a workspace with invented people and content:
 
 1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
    mute, leave.
 2. Playback: join without the microphone, hear somebody, turn the screen off and on again, leave from the notification.
+3. Media projection: in a call, press **Share screen**. Android's own question has to be readable, with what someone
+   chooses in it. Go to another app, and show on a second device in the same picture that the others see it. Open the
+   notification, which says "Others see your screen.", and press **Stop sharing** there. The second device shows that
+   the screen is gone, and Android's own sign for recording goes too. Nothing private may be on the phone's home
+   screen or in its notifications.
 
 The type for phone calls isn't used. It is for apps that hand their calls to Android's own calling, which 2.0 doesn't
-do. The camera has no type either: it pauses in the background.
+do. The camera has no type either: it goes off in the background, and stays on only while the call can be seen in the
+small window.
 
-**More comes with later parts of calls,** each with its own answers and video:
-
-- Sharing the phone's screen needs the type `mediaProjection`. Android asks the person before every start.
-- Picture-in-picture belongs to media playback, with the use case *Show Picture in Picture*.
+**The small window** belongs to media playback, which has a use case of its own for it: *Show Picture in Picture*. Choose
+that one as well, if the form allows several, and show the window in the second video: somebody else has their camera on,
+and it appears after going to the home screen.
 
 [play-services]: https://support.google.com/googleplay/android-developer/answer/13392821
 
@@ -400,7 +415,9 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
 - Somebody else changes the title that this person is writing, and both titles are there to choose from.
 - Somebody takes a board away while this person writes on it. The board goes, and the words stay for copying.
 - In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one
-  frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved".
+  frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved". The log says
+  what a letter is made of: the way between the test and the app, the app's own work, and for each picture its layout,
+  recording and drawing. The wait for the next picture is in the whole time too.
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
@@ -421,10 +438,15 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - Sound arrives there, stops being offered when the phone mutes, and comes again. Android plays the call's sound.
 - It goes on for ten seconds behind the home screen, where Android takes the microphone from other apps.
 - After leaving, the other person is alone, and the app holds neither the sound nor its service.
-- The color of the other person's camera is on the screen, also after someone has turned the phone.
+- The very color of the other person's camera is on the screen, also after someone has turned the phone, and in the
+  small window that stays over other apps.
 - The phone's own camera stays off until Android's question is answered. The other person sees it from either side, the
   right way up however the phone is held, and it goes off when someone leaves the app.
+- Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android
+  itself says that nothing is recorded before or afterwards.
 - A call that comes in is answered on its card.
+- A tab and a whole screen that somebody shares from a browser are on the phone, in full, and black, white, a green
+  and a gray are what they were there.
 
 Every one of these is also looked at in its opposite state, so a check that always says yes would fail. Whether a tone
 can really be heard is only noted: the emulator's microphone has never heard anything, so that needs two phones.
@@ -474,6 +496,8 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | `src/screens` | One module for each screen |
 | `src/voice` | The foreground audio service and its audio thread |
 | `src/camera.rs` | The phone's two cameras for a call, through the NDK and without any Java |
+| `src/screen.rs` | Recording the phone's screen for a call, on a thread of its own |
+| `src/small.rs` | The small window that keeps a call over other apps |
 | `src/canvas.rs` | The pictures of others in a call, on their way from the engine to the screen. Neither the engine nor the main thread ever waits for a window |
 | `device` | The device tests, in an APK of their own |
 | `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |
