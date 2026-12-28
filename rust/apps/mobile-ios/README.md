@@ -113,7 +113,10 @@ rustup.
 
 The app is signed ad hoc, so it needs no Apple account, certificate or profile. Its
 bundle ID is `dev.spwnd.aulora.rust-preview`, so it installs beside the released
-app and never replaces it. Device builds and store signing aren't set up.
+app and never replaces it.
+
+[package.sh](package.sh) builds the app for real phones, as it replaces 1.x. [The packages for
+phones](../../../docs/rust-redesign/phone-packages.md) says how, and who signs it.
 
 To type-check what the screens stand on without a Mac, run this from `rust/`. The app itself needs one,
 because its libraries for TLS have C code:
