@@ -205,6 +205,8 @@ test("whoever disconnects Drive sees first what ends", async ({ page, server }) 
   await start(page, "/settings/connections");
   await button(page, "Disconnect: Google Drive").click();
   const drive = section(page, "Google Drive");
+  const files = drive.getByRole("link", { name: "Your files from Google Drive" });
+  await expect(files).toHaveAttribute("href", "/drive");
   await expect(drive).toContainText("2 files in Aulora will no longer be linked");
   await expect(drive).toContainText("1 file has changes that Drive may not have yet.");
 
@@ -220,6 +222,7 @@ test("whoever disconnects Drive sees first what ends", async ({ page, server }) 
   await answer("connections.list", [connection("googleDrive", "notConnected")]);
   await button(page, "Disconnect Google Drive now").click();
   await expect(drive).toContainText("Not connected");
+  await expect(files).toHaveCount(0);
 });
 
 test("an owner registers a GitHub App", async ({ page, server }) => {

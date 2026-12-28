@@ -13,7 +13,7 @@ use aulora_client_connections::{
     words::count,
 };
 use aulora_web_identity::act;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Show, once_drawn};
 use aulora_web_workspace::workspace;
 use leptos::{html, prelude::*, task::spawn_local};
@@ -180,10 +180,19 @@ fn service(visit: Visit, gone: Leaving, one: Connection) -> AnyView {
     let there = one.id.is_some();
     let ends = move || there && gone.service.get() == Some(service);
     let title = id.clone();
+    // Whoever has picked files wants to use them now.
+    let files = (service == Service::GoogleDrive && one.state == State::Active).then(|| {
+        view! {
+            <p>
+                <a href=Route::Drive.to_string()>"Your files from Google Drive"</a>
+            </p>
+        }
+    });
     view! {
         <section aria-labelledby=id>
             <h2 id=title>{name(service)}</h2>
             <p>{stand(&one, now, &offset)}</p>
+            {files}
             {wants.map(|access| view! { <p class="hint">{about(service, access)}</p> })}
             {move || {
                 if ends() {
