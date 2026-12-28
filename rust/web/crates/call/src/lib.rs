@@ -5,6 +5,7 @@
 //! a loss. The first modules know no browser and have their tests beside them.
 //! `Call` is the interface that the pages use, with `Page` for the way back, and
 //! `livekit-client` could fill them too.
+pub mod hearing;
 pub mod layers;
 pub mod plan;
 pub mod room;
@@ -30,6 +31,7 @@ mod socket;
 #[cfg(target_family = "wasm")]
 pub use call::{Call, Mine, Page, Status, Track};
 pub use {
+    hearing::Sound,
     plan::{Over, State},
     signal::Source,
 };
