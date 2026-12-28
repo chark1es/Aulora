@@ -645,6 +645,43 @@ impl Phone {
         Ok(out)
     }
 
+    /// Whether the app finds an app that can wake it. Android would end the checks if the shell
+    /// did this.
+    pub fn stands_in(&self, on: bool) -> Outcome {
+        const ENABLED: jint = 1;
+        const DISABLED: jint = 2;
+        const DONT_KILL_APP: jint = 1;
+        android(|env| {
+            let package = env.new_string("dev.spwnd.aulora.device")?;
+            let class = env.new_string("dev.spwnd.aulora.device.Distributor")?;
+            let part = ComponentName::new(env, &package, &class)?;
+            let state = if on { ENABLED } else { DISABLED };
+            self.context
+                .get_package_manager(env)?
+                .set_component_enabled_setting(env, &part, state, DONT_KILL_APP)
+        })
+    }
+
+    /// Sends this to the app, as any other app on the phone can.
+    pub fn send(&self, action: &str, texts: &[(&str, &str)], bytes: Option<&[u8]>) -> Outcome {
+        android(|env| {
+            let (action, app) = (env.new_string(action)?, env.new_string(APP)?);
+            let mut intent = Intent::new(env)?
+                .set_action(env, &action)?
+                .set_package(env, &app)?;
+            for (name, value) in texts {
+                let (name, value) = (env.new_string(name)?, env.new_string(value)?);
+                intent = intent.put_text(env, &name, &value)?;
+            }
+            if let Some(bytes) = bytes {
+                let name = env.new_string("bytesMessage")?;
+                let bytes = env.byte_array_from_slice(bytes)?;
+                intent = intent.put_bytes(env, &name, &bytes)?;
+            }
+            self.context.send_broadcast(env, &intent)
+        })
+    }
+
     /// Leaves a line in the device's log, which the run keeps as evidence.
     pub fn note(&self, line: &str) -> Outcome {
         // The log cuts a line off after about 4,000 bytes.

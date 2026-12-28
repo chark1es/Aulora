@@ -68,4 +68,20 @@ const STUBS: &[Stub] = &[
         module: "keyboard",
         ..LISTENER
     },
+    // Stands in for an app that wakes others on phones without Google's services.
+    Stub {
+        class: "Distributor",
+        parent: Type("android.content.BroadcastReceiver", "BroadcastReceiver"),
+        interface: false,
+        system: true,
+        methods: &[event(
+            "onReceive",
+            &[
+                pass(Type("android.content.Context", "Context"), "context"),
+                pass(Type("android.content.Intent", "Intent"), "intent"),
+            ],
+        )],
+        module: "distributor",
+        ..LISTENER
+    },
 ];

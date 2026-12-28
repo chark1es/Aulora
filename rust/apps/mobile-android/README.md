@@ -398,8 +398,22 @@ the checks refuse a package that has it.
   the rest of the app nor a network. They are in a file for that, sealed with a key from Android's key store.
 - After a "Force stop" there are none until someone opens Aulora. That is what Android means by it.
 
-**Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
-checks with the real server switch those services off first.
+**Phones without Google's services** run the app like any other. The checks with the real server switch those services
+off first. While the app is closed, another app on the phone wakes it, such as ntfy, with
+[UnifiedPush](https://unifiedpush.org/developers/spec/android/) in version 3. It needs no library: a receiver and a few
+broadcasts in [`unified.rs`](src/unified.rs). `aulora-screens` decides everything else
+([unified.rs](../../crates/screens/src/unified.rs), [reach.rs](../../crates/screens/src/reach.rs)) and has the tests.
+
+- **Which app:** with Google's services nothing changes, but somebody can choose another app in the settings of
+  notifications. Without them the only one there is does it, and of several somebody chooses one. If there is none, the
+  settings say in one sentence what to install.
+- **At every start** the app registers again with the same token. It gives the server a new address if it has another
+  one, and takes the next app if that one is gone.
+- **Who can send it something:** every app on the phone, so the receiver only listens to whoever knows the token. That is
+  made by chance, and the app gives it to nobody else. Without it the app doesn't even start.
+- **A push** has only IDs, as from Google, and goes the same way from there: the app asks its own server what it is about.
+- **`WakeService`** does nothing. The other app holds on to it for a moment, so that Android gives this one the network
+  while the phone sleeps. Neither needs a permission, but the manifest names what the app looks for on the phone.
 
 **Firebase Cloud Messaging** brings notices while the app is closed, in [`notices.rs`](src/notices.rs) and
 [`push.rs`](src/callbacks/push.rs). A push has only IDs: the app asks its own server what it is about. Google hears of a phone
@@ -441,6 +455,9 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
   there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
   owner makes a private channel, which nobody else sees.
+- [A push without Google](device/checks/push.rs): the test APK stands in for an app such as ntfy, and
+  [push.mjs](device/server/push.mjs) for its push server. Someone gets a message while the app is closed, and its words
+  are in a notice. The push doesn't have them, and one without the token wakes nobody.
 - [Drive](device/checks/drive.rs), with the files of [files.mjs](device/server/files.mjs): someone finds a table by its name,
   and reads a few columns at a time and a whole row. A photo for a channel stays on the phone until they answer, and
   what others get says nothing of its place. A file gets another name, opens without a connection after a restart, is

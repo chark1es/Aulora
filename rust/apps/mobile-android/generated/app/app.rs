@@ -417,3 +417,29 @@ jni::bind_java_type! {
         },
     },
 }
+
+jni::bind_java_type! {
+    pub UnifiedReceiver => "dev.spwnd.aulora.UnifiedReceiver",
+    type_map = {
+        Context => "android.content.Context",
+        Intent => "android.content.Intent",
+        BroadcastReceiver => "android.content.BroadcastReceiver",
+    },
+    is_instance_of = { BroadcastReceiver },
+    native_methods {
+        static extern fn on_receive {
+            sig = (session: jlong, owner: UnifiedReceiver, context: Context, intent: Intent),
+            name = "nativeOnReceive",
+            fn = callbacks::unified::on_receive,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub WakeService => "dev.spwnd.aulora.WakeService",
+    type_map = {
+        Service => "android.app.Service",
+    },
+    is_instance_of = { Service },
+    constructors { fn new() },
+}

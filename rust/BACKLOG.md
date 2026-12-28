@@ -295,21 +295,18 @@ After 2.0. A signed-in account can hold 64 MiB with half-sent messages on 64 soc
 up to 1 MiB. Taking large commands only over HTTP would close it, where a request needs a place before it is taken in,
 but that changes the protocol.
 
-## The Android app can't use UnifiedPush
+## What UnifiedPush leaves open
 
-The server wakes phones through UnifiedPush without a relay: see
-[notifications](backend/src/notifications/README.md#what-leaves-the-server). No app registers for it yet, neither 1.x's
-nor ours, so a phone without Google's services gets notices only while the app is open. What the app needs:
+A phone without Google's services is woken by another app on it: see [the Android app](apps/mobile-android/README.md)
+and [what the server sends](backend/src/notifications/README.md#what-leaves-the-server).
 
-- **find a distributor,** such as the ntfy app, and ask the person if there are several. Google's services come first
-  if the phone has them
-- **register there and take its address:** broadcasts of the UnifiedPush specification for Android, with a receiver
-  for a new address, a message and the end of the registration
-- `Client::reachable_at` with `PushTarget::UnifiedPush`, only at servers whose `PushSettings::unified_push` is true.
-  [`reach.rs`](crates/screens/src/reach.rs) asks only `relay` today
-- **a message is JSON** with `serverId`, `messageId` and `kind`, as in the data of a push from Google. The rest can go
-  the same way, through `notices::hear`
-- a test with a stand-in for the distributor on the emulator without Google's services, and one on a real phone.
+- **Only push servers that take a plain body.** ntfy does. The protocol wants the body encrypted as for a browser, and
+  some push servers refuse anything else, or want a VAPID key. Our server sends plain JSON, which has only IDs in it.
+  A distributor that says so when the app registers is explained in the settings. One that says nothing gets no pushes
+  through. For both, the app would have to make keys and `PushTarget::UnifiedPush` would need them
+- **No real phone and no real distributor have tried it.** On the emulator a stand-in does what the protocol says
+- **A phone that sleeps deeply** lets the app use the network only while the distributor holds on to `WakeService`. The
+  stand-in doesn't, because the emulator doesn't sleep.
 
 ## Colors of a call that aren't BT.601
 
