@@ -67,6 +67,9 @@ part!(emoji, draw_emoji, EMOJI, |shell, _| {
 part!(emoji, begin_emoji, EMOJI_LIST, |shell, _| {
     aulora_web_workspace::emoji_list(shell)
 });
+part!(dialogs, draw_message_dialog, MESSAGE_DIALOGS, |_, _| {
+    aulora_web_chat::dialog()
+});
 pub const EMOJIS: aulora_web_workspace::EmojiParts = aulora_web_workspace::EmojiParts {
     picker: EMOJI,
     list: EMOJI_LIST,
@@ -74,6 +77,7 @@ pub const EMOJIS: aulora_web_workspace::EmojiParts = aulora_web_workspace::Emoji
 pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
     jump: JUMP,
     here: HERE,
+    dialogs: MESSAGE_DIALOGS,
 };
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences =

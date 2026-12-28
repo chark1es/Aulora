@@ -66,6 +66,42 @@ test.describe("without a service worker", () => {
     await expect(failed(page)).toHaveCount(0);
   });
 
+  test("nothing that is typed gets lost while a part is on its way", async ({ owner }) => {
+    // What the searches show stays away until the test lets it through.
+    const letThrough = {};
+    for (const part of ["dialogs", "jump"]) {
+      const gate = new Promise((open) => (letThrough[part] = open));
+      await owner.context.route(new RegExp(`/assets/part-${part}\\.`), async (route) => {
+        await gate;
+        await route.continue();
+      });
+    }
+    const page = await owner.open("/chat");
+    const button = (name) => page.getByRole("button", { name }).filter({ visible: true });
+    await button("Search messages").click();
+    const search = page.getByRole("dialog", { name: "Search messages" });
+    await expect(search.getByRole("textbox", { name: "Words" })).toBeFocused();
+    await page.keyboard.type("nobody wrote this");
+    await page.keyboard.press("Enter");
+    await expect(search.getByText("Loading…")).toBeVisible();
+    letThrough.dialogs();
+    // It was asked for before anything could show it.
+    await expect(search.getByText("Nothing found.")).toBeVisible();
+    await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("nobody wrote this");
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveCount(0);
+
+    await page.keyboard.press(await button(/^Go to/).getAttribute("aria-keyshortcuts"));
+    const jump = page.getByRole("dialog", { name: "Go to" });
+    await expect(jump.getByRole("combobox")).toBeFocused();
+    await page.keyboard.type("setti");
+    letThrough.jump();
+    await expect(jump.getByRole("option", { selected: true })).toContainText("Settings");
+    await expect(jump.getByRole("combobox")).toHaveValue("setti");
+    await page.keyboard.press("Enter");
+    await expect(heading(page)).toHaveText("Settings");
+  });
+
   test("a dialog that can't be loaded says so, and the next click opens it", async ({ owner }) => {
     await stage(owner.context, "lose", { file: "part-dialogs" });
     const page = await owner.open("/chat");

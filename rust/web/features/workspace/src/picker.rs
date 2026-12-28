@@ -29,11 +29,16 @@ impl Default for Finder {
 
 impl Finder {
     pub fn new() -> Self {
+        Self::of(RwSignal::new(String::new()))
+    }
+
+    /// Finds whatever is in this field.
+    pub fn of(search: RwSignal<String>) -> Self {
         let finder = Self {
             people: RwSignal::new(vec![]),
             next: RwSignal::new(None),
             problem: RwSignal::new(None),
-            search: RwSignal::new(String::new()),
+            search,
             round: StoredValue::new(0),
         };
         Effect::new(move |_| {

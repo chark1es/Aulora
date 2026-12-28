@@ -6,6 +6,7 @@ mod arrange;
 mod channel_menu;
 mod conversation;
 mod counts;
+mod dialogs;
 mod directory;
 mod here;
 mod jump;
@@ -19,6 +20,7 @@ mod thread;
 mod when;
 mod write;
 
+pub use dialogs::dialog;
 pub use here::here;
 pub use jump::{above, jump};
 
@@ -36,6 +38,8 @@ pub struct Parts {
     pub jump: Part,
     /// Draws [`here`](here()).
     pub here: Part,
+    /// Draws [`dialog`].
+    pub dialogs: Part,
 }
 
 thread_local! {

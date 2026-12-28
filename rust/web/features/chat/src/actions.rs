@@ -1,6 +1,10 @@
 //! What can be done with one message, in one dialog. It works the same with a
 //! mouse, a keyboard and a finger. The menu of a right click offers the same.
-use crate::{line::Line, room::Room};
+use crate::{
+    dialogs::{Late, late},
+    line::Line,
+    room::Room,
+};
 use aulora_api::{
     Id,
     chat::{Delete, Edit, Message, Pin, React},
@@ -202,8 +206,20 @@ impl Actions {
     }
 }
 
+/// The menu is here at once, and the dialogs come with the first one that is opened.
 #[component]
 pub fn ActionDialogs(actions: Actions) -> impl IntoView {
+    let opens = vec![actions.choosing, actions.editing, actions.deleting];
+    let dialogs = late(actions.room.shell, opens, Late::Message(actions));
+    view! {
+        {actions.menu.draw()}
+        {dialogs}
+    }
+}
+
+/// Only for the part: see `dialogs.rs`.
+#[component]
+pub(crate) fn MessageDialogs(actions: Actions) -> impl IntoView {
     let Actions {
         room,
         message,
@@ -278,7 +294,6 @@ pub fn ActionDialogs(actions: Actions) -> impl IntoView {
     });
     shell.protect(unsaved);
     view! {
-        {actions.menu.draw()}
         <Dialog open=choosing title="Message">
             <Show when=move || actions.may(|r, m| r.react(m).is_ok())>
                 <div class="emojis" role="group" aria-label="Add a reaction">

@@ -284,7 +284,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
 | Later: lists of files | 30 kB (now 24 kB) |
 | Later: one file | 35 kB (now 29 kB) |
-| Later: dialogs of channels | 40 kB (not measured yet) |
+| Later: dialogs of channels and messages | 40 kB (not measured yet) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |
@@ -304,7 +304,9 @@ what someone waits for who opens a page first: the first screen, its part, and w
 first screen doesn't need into a part instead of raising it.
 
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
-administration, and more. `on_first_use` draws a dialog that is in one when somebody opens it. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+administration, and more. `on_first_use` draws a dialog that is in one when somebody
+opens it. If one can type into it at once, as in a search, only what stands below the field comes later: see
+[`dialogs.rs`](features/chat/src/dialogs.rs). `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
 loaded, its page says so and offers another try.

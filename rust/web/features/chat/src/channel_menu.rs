@@ -1,6 +1,11 @@
 //! What can be done with a whole channel: in the dialog of the open one, and in
 //! the menu of a right click on any of the list.
-use crate::{room::Room, row::card, search::Search};
+use crate::{
+    dialogs::{Late, late as late_message},
+    room::Room,
+    row::card,
+    search::Search,
+};
 use aulora_api::{
     Id,
     access::{Cursor, HideChannel, JoinChannel, LeaveChannel, Permission, PinDirect, channel_link},
@@ -259,11 +264,20 @@ impl ChannelMenu {
                 (None, None) => {}
             }
         });
+        let shell = workspace().shell();
         (move || {
             self.about.get().map(|id| {
                 view! {
                     <Search open=self.searching channel=Some(id.clone()) />
-                    <PinList open=self.pins channel=id.clone() show />
+                    {late_message(
+                        shell,
+                        vec![self.pins],
+                        Late::Pins {
+                            open: self.pins,
+                            channel: id.clone(),
+                            show,
+                        },
+                    )}
                     {late(LateDialog::ChannelPeople {
                         open: self.people,
                         channel: id.clone(),
@@ -279,8 +293,9 @@ impl ChannelMenu {
     }
 }
 
+/// Only for the part: see `dialogs.rs`.
 #[component]
-fn PinList(open: RwSignal<bool>, channel: Id, show: Callback<Id>) -> impl IntoView {
+pub(crate) fn PinList(open: RwSignal<bool>, channel: Id, show: Callback<Id>) -> impl IntoView {
     let shell = workspace().shell();
     let id = StoredValue::new(channel);
     let found = RwSignal::new(Vec::<Message>::new());

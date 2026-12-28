@@ -1,7 +1,7 @@
 //! Search in this browser. The server has no index of what people wrote, so
 //! this fills one here, a page at a time, and asks the server about each hit
 //! before it is shown.
-use crate::{counts::counts, row::card, shelf};
+use crate::{counts::counts, dialogs::Late, parts, row::card, shelf};
 use aulora_api::{
     Code, Id,
     access::Permission,
@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_storage::ArchivePage;
 use aulora_web_client::{Link, StreamUpdate};
-use aulora_web_shell::{Route, Shell, pause};
+use aulora_web_shell::{Route, Shell, pause, piece};
 use aulora_web_ui::{Dialog, TextField};
 use aulora_web_workspace::{Workspace, chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -250,7 +250,18 @@ struct Found {
     cut_short: bool,
 }
 
-/// Searches everywhere, or in one channel.
+/// What the dialog and its results have in common.
+#[derive(Clone, Copy)]
+pub(crate) struct Hunt {
+    open: RwSignal<bool>,
+    /// Without one, everywhere.
+    channel: StoredValue<Option<Id>>,
+    /// What to look for. Setting it looks again.
+    text: RwSignal<String>,
+}
+
+/// Searches everywhere, or in one channel. The field is here at once, so that nothing
+/// that is typed gets lost, and Enter counts before the results can be drawn.
 #[component]
 pub fn Search(
     open: RwSignal<bool>,
@@ -260,28 +271,68 @@ pub fn Search(
     words: RwSignal<String>,
 ) -> impl IntoView {
     let shell = workspace().shell();
-    let scope = StoredValue::new(channel);
+    let title = if channel.is_some() {
+        "Search in this channel"
+    } else {
+        "Search messages"
+    };
+    let hunt = Hunt {
+        open,
+        channel: StoredValue::new(channel),
+        text: RwSignal::new(String::new()),
+    };
+    Effect::new(move |_| {
+        if open.get() {
+            index().run();
+        }
+    });
+    let hits = move || {
+        hunt.text.set(words.get_untracked());
+        provide_context(Late::Hits(hunt));
+        piece(shell, parts().dialogs, "hits")
+    };
+    view! {
+        <Dialog open title>
+            <form
+                class="inline"
+                role="search"
+                on:submit=move |event| {
+                    event.prevent_default();
+                    hunt.text.set(words.get_untracked());
+                }
+            >
+                <TextField label="Words" value=words />
+                <button class="button primary" type="submit">
+                    "Search"
+                </button>
+            </form>
+            {hits}
+        </Dialog>
+    }
+}
+
+/// The results. Only for the part: see `dialogs.rs`.
+#[component]
+pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
+    let shell = workspace().shell();
     let found = RwSignal::new(None::<Result<Found, String>>);
     let round = StoredValue::new(0_u32);
-    let search = move || {
-        let text = words.get_untracked();
+    Effect::new(move |_| {
+        let text = hunt.text.get();
         if text.trim().is_empty() {
             return;
         }
         round.update_value(|r| *r += 1);
         let own = round.get_value();
         spawn_local(async move {
-            let result = index().find(&text, scope.get_value()).await;
+            let Some(channel) = hunt.channel.try_get_value() else {
+                return;
+            };
+            let result = index().find(&text, channel).await;
             if round.try_get_value() == Some(own) {
                 found.set(Some(result));
             }
         });
-    };
-    Effect::new(move |_| {
-        if open.get() {
-            index().run();
-            search();
-        }
     });
     let show = Callback::new(move |id: Id| {
         let place = found.with_untracked(|found| {
@@ -292,7 +343,7 @@ pub fn Search(
                 message: id.clone(),
             })
         });
-        open.set(false);
+        hunt.open.set(false);
         if let Some(route) = place {
             shell.go(&route);
         }
@@ -328,38 +379,18 @@ pub fn Search(
             }
         })
     };
-    let title = if scope.with_value(Option::is_some) {
-        "Search in this channel"
-    } else {
-        "Search messages"
-    };
     view! {
-        <Dialog open title>
-            <form
-                class="inline"
-                role="search"
-                on:submit=move |event| {
-                    event.prevent_default();
-                    search();
-                }
-            >
-                <TextField label="Words" value=words />
-                <button class="button primary" type="submit">
-                    "Search"
-                </button>
-            </form>
-            <p class="hint">
-                {move || {
-                    let (done, all) = index().progress.get();
-                    (done < all)
-                        .then(|| {
-                            format!(
-                                "This browser has read {done} of {all} channels in full. Older messages of the others may be missing.",
-                            )
-                        })
-                }}
-            </p>
-            <div role="status">{results}</div>
-        </Dialog>
+        <p class="hint">
+            {move || {
+                let (done, all) = index().progress.get();
+                (done < all)
+                    .then(|| {
+                        format!(
+                            "This browser has read {done} of {all} channels in full. Older messages of the others may be missing.",
+                        )
+                    })
+            }}
+        </p>
+        <div role="status">{results}</div>
     }
 }

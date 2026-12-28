@@ -14,13 +14,34 @@ const CHANNELS: usize = 8;
 const SECTIONS: usize = 4;
 const PEOPLE: usize = 5;
 
+/// What the field and the list have in common. The field is in the first screen, so that
+/// nothing that is typed gets lost, and the list is in a part.
+#[derive(Clone, Copy)]
+struct Jump {
+    open: RwSignal<bool>,
+    typed: RwSignal<String>,
+    /// The list hears of a key first, once it is here. `true` means that it was used up.
+    key: StoredValue<Option<Callback<KeyboardEvent, bool>>>,
+    /// The ID of the marked entry.
+    marked: RwSignal<Option<String>>,
+    /// The ID of the list.
+    list: StoredValue<String>,
+    /// The search in messages, where one can go too.
+    searching: RwSignal<bool>,
+    words: RwSignal<String>,
+}
+
 thread_local! {
-    static OPEN: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    static JUMP: Cell<Option<Jump>> = const { Cell::new(None) };
+}
+
+fn state() -> Jump {
+    JUMP.get().expect("begin ran first")
 }
 
 /// Whether the dialog is open. Set it to open it.
 pub(crate) fn opened() -> RwSignal<bool> {
-    OPEN.get().expect("begin ran first")
+    state().open
 }
 
 fn is_mac() -> bool {
@@ -39,7 +60,15 @@ pub(crate) fn keys() -> (&'static str, &'static str) {
 
 pub(crate) fn begin() {
     let open = RwSignal::new(false);
-    OPEN.set(Some(open));
+    JUMP.set(Some(Jump {
+        open,
+        typed: RwSignal::new(String::new()),
+        key: StoredValue::new(None),
+        marked: RwSignal::new(None),
+        list: StoredValue::new(fresh_id("places")),
+        searching: RwSignal::new(false),
+        words: RwSignal::new(String::new()),
+    }));
     let mac = is_mac();
     let _ = window_event_listener_untyped("keydown", move |event| {
         let key: &KeyboardEvent = event.unchecked_ref();
@@ -68,11 +97,52 @@ pub(crate) fn begin() {
     });
 }
 
-/// Above every view. The dialog is a part, which is drawn once it is wanted.
+/// Above every view.
 pub fn above(shell: Shell) -> AnyView {
-    let open = opened();
-    let wanted = Memo::new(move |before: Option<&bool>| before == Some(&true) || open.get());
-    (move || wanted.get().then(|| piece(shell, parts().jump, "told"))).into_any()
+    let Jump {
+        open,
+        searching,
+        words,
+        ..
+    } = state();
+    view! {
+        <Dialog open title="Go to">
+            <Field shell />
+        </Dialog>
+        <Search open=searching channel=None words />
+    }
+    .into_any()
+}
+
+#[component]
+fn Field(shell: Shell) -> impl IntoView {
+    let jump = state();
+    // Each time it begins with an empty field.
+    jump.typed.set(String::new());
+    view! {
+        <div class="field">
+            <input
+                type="text"
+                role="combobox"
+                autocomplete="off"
+                aria-label="Channel, person or section"
+                placeholder="Channel, person or section"
+                aria-expanded="true"
+                aria-autocomplete="list"
+                aria-controls=jump.list.get_value()
+                aria-activedescendant=move || jump.marked.get()
+                prop:value=move || jump.typed.get()
+                on:input=move |event| jump.typed.set(event_target_value(&event))
+                on:keydown=move |event| {
+                    let key = jump.key.get_value();
+                    if key.and_then(|key| key.try_run(event.clone())) == Some(true) {
+                        event.prevent_default();
+                    }
+                }
+            />
+        </div>
+        {piece(shell, parts().jump, "goals")}
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -143,25 +213,16 @@ fn best(query: &str, all: Vec<Entry>, most: usize) -> Vec<Entry> {
     places.into_iter().map(|at| all[at].clone()).collect()
 }
 
-/// Draws the dialog.
+/// The part: the list below the field.
 pub fn jump(shell: Shell) -> AnyView {
-    let open = opened();
-    let searching = RwSignal::new(false);
-    let words = RwSignal::new(String::new());
-    view! {
-        <Dialog open title="Go to">
-            <Choices shell searching words />
-        </Dialog>
-        <Search open=searching channel=None words />
-    }
-    .into_any()
+    view! { <Choices shell /> }.into_any()
 }
 
 #[component]
-fn Choices(shell: Shell, searching: RwSignal<bool>, words: RwSignal<String>) -> impl IntoView {
-    let open = opened();
-    let finder = Finder::new();
-    let typed = finder.search;
+fn Choices(shell: Shell) -> impl IntoView {
+    let jump = state();
+    let (open, typed) = (jump.open, jump.typed);
+    let finder = Finder::of(typed);
     let sections = StoredValue::new(shell.sections());
     let all = Memo::new(move |_| {
         let query = typed.with(|typed| typed.trim().to_owned());
@@ -209,31 +270,36 @@ fn Choices(shell: Shell, searching: RwSignal<bool>, words: RwSignal<String>) -> 
                 talk_to(vec![person]).await;
             }),
             Goal::Messages(text) => {
-                words.set(text);
-                searching.set(true);
+                jump.words.set(text);
+                jump.searching.set(true);
             }
         }
     };
-    let list = StoredValue::new(fresh_id("places"));
-    let option = move |at: usize| list.with_value(|list| format!("{list}-{at}"));
+    let option = move |at: usize| jump.list.with_value(|list| format!("{list}-{at}"));
     let key = move |event: KeyboardEvent| {
         let count = all.with_untracked(Vec::len);
         if count == 0 || event.is_composing() {
-            return;
+            return false;
         }
         let now = at.get_untracked();
         match event.key().as_str() {
             "ArrowDown" => chosen.set((now + 1) % count),
             "ArrowUp" => chosen.set((now + count - 1) % count),
             "Enter" => go(now),
-            _ => return,
+            _ => return false,
         }
-        event.prevent_default();
         let place = format!("#{}", option(at.get_untracked()));
         if let Ok(Some(row)) = document().query_selector(&place) {
             row.scroll_into_view_with_bool(false);
         }
+        true
     };
+    jump.key.set_value(Some(Callback::new(key)));
+    Effect::new(move |_| jump.marked.set(Some(option(at.get()))));
+    on_cleanup(move || {
+        jump.key.set_value(None);
+        jump.marked.set(None);
+    });
     let row = move |(own, entry): (usize, Entry)| {
         view! {
             <li
@@ -253,23 +319,7 @@ fn Choices(shell: Shell, searching: RwSignal<bool>, words: RwSignal<String>) -> 
         }
     };
     view! {
-        <div class="field">
-            <input
-                type="text"
-                role="combobox"
-                autocomplete="off"
-                aria-label="Channel, person or section"
-                placeholder="Channel, person or section"
-                aria-expanded="true"
-                aria-autocomplete="list"
-                aria-controls=list.get_value()
-                aria-activedescendant=move || option(at.get())
-                prop:value=move || typed.get()
-                on:input=move |event| typed.set(event_target_value(&event))
-                on:keydown=key
-            />
-        </div>
-        <ul role="listbox" class="names goals" aria-label="Where to go" id=list.get_value()>
+        <ul role="listbox" class="names goals" aria-label="Where to go" id=jump.list.get_value()>
             <For
                 each=move || all.get().into_iter().enumerate()
                 key=|(at, entry)| (*at, entry.name.clone(), entry.kind)
