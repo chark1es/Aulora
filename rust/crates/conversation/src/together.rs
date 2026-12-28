@@ -1075,32 +1075,33 @@ fn a_message_waits_for_the_answer_about_its_photo_also_after_a_restart() {
 }
 
 #[test]
-fn a_message_leaves_with_its_last_words_unless_someone_takes_that_back() {
-    // They only change the text, press Send again, or press Escape on the question.
-    for (again, escape) in [(false, false), (true, false), (false, true)] {
+fn a_message_stays_if_someone_goes_on_writing_or_takes_it_back() {
+    // They change the text, press Send again, or press Escape on the question.
+    for how in ["writes", "presses", "escapes"] {
         let mut app = App::in_c();
         let file = app.asks();
         app.write("c", "the lake");
         assert_eq!(app.press_send(), Pressed::Asks(file));
-        app.write("c", "the lake at noon");
         assert!(app.is_wanted());
-        if again {
-            assert_eq!(app.press_send(), Pressed::TakenBack);
-        }
-        if escape {
-            app.call(|talks, accounts, now| {
+        match how {
+            "writes" => app.write("c", "the lake at"),
+            "presses" => assert_eq!(app.press_send(), Pressed::TakenBack),
+            _ => app.call(|talks, accounts, now| {
                 talks.take_back(accounts, &id("c"), &Slot::Channel, now)
-            });
+            }),
         }
-        let stays = again || escape;
-        assert_eq!(app.is_wanted(), !stays);
+        assert!(!app.is_wanted(), "{how}");
         assert_eq!(
             app.added()[0].going,
             Going::Asks,
             "the question is still there"
         );
+        // The next press is a first one again, with the text as it is now.
+        assert_eq!(app.press_send(), Pressed::Asks(file));
+        assert!(app.is_wanted());
+        app.write("c", "the lake at noon");
         app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
-        assert_eq!(app.has_to_send(), !stays);
+        assert!(!app.has_to_send(), "{how}");
         assert_eq!(app.talk("c").draft(&Slot::Channel), "the lake at noon");
         assert_eq!(app.press_send(), Pressed::Send);
     }
