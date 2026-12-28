@@ -84,7 +84,10 @@ part!(meetings, draw_doors, DOORS, |shell, _| {
     aulora_web_meetings::everywhere(shell)
 });
 part!(calls, draw_calls, CALLS, |shell, _| {
-    aulora_web_calls::everywhere(shell)
+    aulora_web_calls::everywhere(shell, DEVICES)
+});
+part!(devices, draw_devices, DEVICES, |_, _| {
+    aulora_web_calls::devices()
 });
 pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls { stage: STAGE };
 part!(calls, draw_call, CALL, feature!(CALL_PAGE));

@@ -263,9 +263,10 @@ fn film(desk: Desk, picture: StoredValue<Picture>, is_mine: bool) -> AnyView {
             node.set_src_object(stream.as_ref());
         }
     });
+    let mirrored = move || is_mine && desk.has(Switch::Mirror);
     // Its owner is named beside it.
     view! {
-        <video node_ref=node class:mirror=is_mine autoplay playsinline aria-hidden="true"></video>
+        <video node_ref=node class:mirror=mirrored autoplay playsinline aria-hidden="true"></video>
     }
     .into_any()
 }

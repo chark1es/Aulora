@@ -8,6 +8,7 @@
 #![cfg(target_family = "wasm")]
 mod bar;
 mod desk;
+mod devices;
 mod join;
 mod line;
 mod page;
@@ -20,13 +21,15 @@ mod tone;
 
 pub use aulora_client_calls::moderate::Powers;
 pub use desk::{Facts, Place as Room, begin};
+pub use devices::devices;
 pub use line::{Engine, Kit, Line, Opening, engine};
 pub use rooms::occupants;
 pub use stage::stage;
 
 use aulora_api::Id;
 use aulora_client_calls::{Off, Target};
-use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead, piece};
+use aulora_web_ui::Dialog;
 use leptos::prelude::*;
 
 /// `stage` is the part that draws [`stage`](stage()). It is for whoever is in a
@@ -88,8 +91,9 @@ pub fn no_calls() -> Option<&'static str> {
     desk::desk().off().map(Off::sentence)
 }
 
-/// What [`above`] draws. Reach it only from its part.
-pub fn everywhere(_: Shell) -> AnyView {
+/// What [`above`] draws. Reach it only from its part. `devices` is the part that draws
+/// [`devices`](devices()), for whoever opens it.
+pub fn everywhere(shell: Shell, devices: Part) -> AnyView {
     let desk = desk::desk();
     view! {
         {ring::incoming(desk)}
@@ -97,6 +101,9 @@ pub fn everywhere(_: Shell) -> AnyView {
         {bar::bar(desk)}
         {join::strip(desk)}
         {join::question(desk)}
+        <Dialog open=desk.arranging title="Sound and camera">
+            {piece(shell, devices, "stack")}
+        </Dialog>
     }
     .into_any()
 }

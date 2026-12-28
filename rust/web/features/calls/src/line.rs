@@ -1,5 +1,6 @@
 //! One connection to a call, behind an interface that a test can fill too.
 use aulora_web_call::{Call, Clerk, Page, Source, Voice, Writer};
+use aulora_client_calls::devices::Filter;
 use js_sys::Array;
 use std::{pin::Pin, rc::Rc};
 use wasm_bindgen::JsValue;
@@ -14,7 +15,8 @@ pub trait Line {
     fn refuse(&self);
     fn leave(&self);
     fn allow(&self, identities: Vec<String>);
-    fn microphone(&self, constraints: JsValue) -> Opening;
+    fn microphone(&self, constraints: JsValue, filter: Option<Filter>) -> Opening;
+    fn filter(&self, filter: Filter);
     fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening;
     fn share(&self, options: JsValue, rate: u32) -> Opening;
     fn show(&self, who: String, picture: Source, width: u32, height: u32);
@@ -22,6 +24,8 @@ pub trait Line {
     fn stop(&self, source: Source);
     fn mute(&self, source: Source, muted: bool);
     fn deafen(&self, deaf: bool);
+    fn speaker(&self, id: String);
+    fn loudness(&self, loudness: f64);
     fn listen(&self);
 }
 
@@ -54,9 +58,17 @@ impl Line for Real {
     fn allow(&self, identities: Vec<String>) {
         self.0.allow(identities);
     }
-    fn microphone(&self, constraints: JsValue) -> Opening {
+    fn microphone(&self, constraints: JsValue, filter: Option<Filter>) -> Opening {
         let call = self.0.clone();
-        Box::pin(async move { call.microphone(&constraints).await })
+        Box::pin(async move {
+            match filter {
+                Some(filter) => call.filtered(&constraints, filter).await,
+                None => call.microphone(&constraints).await,
+            }
+        })
+    }
+    fn filter(&self, filter: Filter) {
+        self.0.filter(filter);
     }
     fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening {
         let call = self.0.clone();
@@ -80,6 +92,12 @@ impl Line for Real {
     }
     fn deafen(&self, deaf: bool) {
         self.0.deafen(deaf);
+    }
+    fn speaker(&self, id: String) {
+        self.0.speaker(id);
+    }
+    fn loudness(&self, loudness: f64) {
+        self.0.loudness(loudness);
     }
     fn listen(&self) {
         self.0.listen();

@@ -1,9 +1,11 @@
 //! The one place that knows about calls on this page. It outlives every view,
 //! because a call belongs to the page and not to what is on screen.
+mod devices;
 mod pictures;
 mod powers;
 mod views;
 mod writer;
+pub(crate) use devices::plain as constraints;
 pub use {
     pictures::can_share,
     views::{Picture, Pictures, Size},
@@ -23,7 +25,7 @@ use aulora_api::{
 };
 use aulora_client_calls::{
     Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted, meeting_entry,
-    moderate::Powers, scribe::Scribing,
+    devices::Devices, moderate::Powers, scribe::Scribing,
 };
 use aulora_web_call::{
     Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
@@ -99,8 +101,16 @@ pub struct Desk {
     connections: StoredValue<Vec<Connection>, LocalStorage>,
     /// Which line the microphone was opened for.
     microphone: StoredValue<Option<Number>>,
-    /// The camera that this person changed to. Otherwise the browser chooses.
-    camera: StoredValue<Option<String>>,
+    /// What this person has chosen.
+    pub devices: RwSignal<Devices>,
+    /// The dialog for it.
+    pub arranging: RwSignal<bool>,
+    /// The microphone is sent as it is, although something was to be done to it.
+    pub unshaped: RwSignal<bool>,
+    /// What is held to talk.
+    pub held: RwSignal<bool>,
+    /// The call that this person came into. A new line in it is no new arrival.
+    arrived: StoredValue<Option<Id>>,
     /// This person's voice on its way into a transcript.
     writer: StoredValue<Option<Rc<dyn Writer>>, LocalStorage>,
     pub scribing: RwSignal<Scribing>,
@@ -219,7 +229,11 @@ impl Desk {
             session: StoredValue::new_local(None),
             connections: StoredValue::new_local(vec![]),
             microphone: StoredValue::new(None),
-            camera: StoredValue::new(None),
+            devices: RwSignal::new(devices::kept()),
+            arranging: RwSignal::new(false),
+            unshaped: RwSignal::new(false),
+            held: RwSignal::new(false),
+            arrived: StoredValue::new(None),
             writer: StoredValue::new_local(None),
             scribing: RwSignal::new(Scribing::Off),
             own_voice: StoredValue::new_local(None),
@@ -272,6 +286,7 @@ impl Desk {
             let voices = desk.voices.with(|all| all.keys().cloned().collect());
             rooms::speak(voices);
         });
+        desk.follow_keys();
         set_interval(move || desk.tick(), TICK);
         // LiveKit then frees the seat at once and not after a while.
         let _ = window_event_listener_untyped("pagehide", move |_| {
@@ -384,6 +399,7 @@ impl Desk {
         for effect in effects.flatten().unwrap_or_default() {
             self.carry_out(effect);
         }
+        self.forget_arrival();
         self.fit_microphone();
         self.fit_share();
         self.fit_writer();
@@ -496,9 +512,10 @@ impl Desk {
         let state = self
             .session
             .with_value(|session| session.as_ref().map(|s| (s.is_quiet(), s.media().deafened)));
+        let waits = self.waits_to_talk();
         if let Some((quiet, deaf)) = state {
             self.each(|line| {
-                line.mute(Source::Microphone, quiet);
+                line.mute(Source::Microphone, quiet || waits);
                 line.deafen(deaf);
             });
         }
@@ -517,14 +534,21 @@ impl Desk {
         else {
             return;
         };
+        let chosen = self.devices.get_untracked();
         let mut opening = None;
         self.with_line(number, |connection| {
-            opening = Some(connection.line.microphone(JsValue::TRUE));
+            let wanted = constraints(&chosen.microphone());
+            opening = Some(connection.line.microphone(wanted, chosen.filter()));
         });
         let Some(opening) = opening else { return };
         self.microphone.set_value(Some(number));
         spawn_local(async move {
             let opened = opening.await;
+            // It can have been moved while the microphone opened.
+            let filter = self.devices.with_untracked(Devices::filter);
+            if let Some(filter) = filter {
+                self.with_line(number, |one| one.line.filter(filter));
+            }
             // Only what is said about the present line is of interest.
             if self.microphone.get_value() == Some(number) {
                 let found = opened.err().map(|error| Trouble::of(&error));
@@ -703,6 +727,8 @@ impl Desk {
         };
         let line = (kit.line)(Rc::new(Listener { desk: self, number }));
         line.join();
+        self.tune(&*line);
+        let arrived = call.clone();
         let connection = Connection {
             number,
             call,
@@ -714,6 +740,7 @@ impl Desk {
         self.follow_media();
         self.show_again(number);
         self.carry_pictures();
+        self.arrive(&arrived);
     }
 
     /// Every connection gets a grant of its own, so the server decides each time.
@@ -831,6 +858,13 @@ impl Page for Listener {
     fn own(&self, source: Source, stream: Option<&MediaStream>) {
         let picture = (String::new(), source == Source::Share);
         self.desk.picture_came(self.number, picture, stream);
+    }
+
+    fn shaped(&self, is: bool) {
+        if self.desk.is_present(self.number) {
+            let wanted = self.desk.devices.with_untracked(Devices::filter);
+            self.desk.unshaped.set(wanted.is_some() && !is);
+        }
     }
 
     fn voice(&self, stream: Option<&MediaStream>) {

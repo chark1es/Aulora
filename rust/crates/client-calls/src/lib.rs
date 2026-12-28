@@ -13,6 +13,7 @@ use aulora_api::{
 use std::collections::BTreeMap;
 
 mod answer;
+pub mod devices;
 pub mod guest;
 pub mod invite;
 pub mod moderate;

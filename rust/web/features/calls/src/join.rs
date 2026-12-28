@@ -125,6 +125,9 @@ fn of_open_channel(desk: Desk) -> AnyView {
                     String::from(if is_busy(desk) { "Joining…" } else { button })
                 }}
             </button>
+            <button class="button" type="button" on:click=move |_| desk.arranging.set(true)>
+                "Devices"
+            </button>
             // For whoever hears the page and only comes past the button.
             <span id=why hidden>
                 {move || sentence()}

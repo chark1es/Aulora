@@ -14,12 +14,15 @@ wasm-bindgen-futures = "0.4"
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
 features = [
+    "AnalyserNode",
     "AudioContext",
+    "AudioContextState",
     "AudioDestinationNode",
     "AudioNode",
     "AudioParam",
     "AudioWorklet",
     "AudioWorkletNode",
+    "AudioWorkletNodeOptions",
     "BaseAudioContext",
     "BinaryType",
     "CloseEvent",
@@ -33,6 +36,7 @@ features = [
     "MediaDevices",
     "MediaStream",
     "Location",
+    "MediaStreamAudioDestinationNode",
     "MediaStreamAudioSourceNode",
     "MediaStreamConstraints",
     "MediaStreamTrack",

@@ -61,3 +61,55 @@ registerProcessor(
     }
   },
 );
+
+// Makes a microphone louder or quieter, and sends nothing while it hears less than
+// `open`, the height of a wave from 0 to 1. At 0 it always sends.
+const HOLD = 0.25;
+const OPENS = 0.005;
+const CLOSES = 0.05;
+
+registerProcessor(
+  "filter",
+  class extends AudioWorkletProcessor {
+    constructor({ processorOptions }) {
+      super();
+      this.set(processorOptions);
+      this.factor = 0;
+      this.left = 0;
+      this.port.onmessage = ({ data }) => this.set(data);
+    }
+
+    set({ gain, open }) {
+      this.gain = gain;
+      this.open = open;
+    }
+
+    /** Whether this much is sent. It closes later and lower than it opens, or it would flutter. */
+    lets(loudest, length) {
+      if (loudest >= this.open || (this.left > 0 && loudest >= this.open / 2)) {
+        this.left = HOLD * sampleRate;
+      } else {
+        this.left -= length;
+      }
+      return this.left > 0;
+    }
+
+    process([channels], [[out]]) {
+      if (!channels?.length || !out) return true;
+      let loudest = 0;
+      for (let at = 0; at < out.length; at++) {
+        let sample = 0;
+        for (const channel of channels) sample += channel[at] / channels.length;
+        out[at] = sample;
+        loudest = Math.max(loudest, Math.abs(sample));
+      }
+      const wanted = this.lets(loudest, out.length) ? this.gain : 0;
+      const step = Math.max(this.gain, 1) / ((wanted > this.factor ? OPENS : CLOSES) * sampleRate);
+      for (let at = 0; at < out.length; at++) {
+        this.factor += Math.max(-step, Math.min(step, wanted - this.factor));
+        out[at] = Math.max(-1, Math.min(1, out[at] * this.factor));
+      }
+      return true;
+    }
+  },
+);

@@ -116,7 +116,7 @@ impl Drop for Tap {
 }
 
 /// The page names the file, because its name says what is in it.
-fn module() -> Option<String> {
+pub fn module() -> Option<String> {
     let document = web_sys::window()?.document()?;
     let named = document.query_selector("meta[name=voice]").ok()??;
     named.get_attribute("content")
@@ -173,7 +173,7 @@ pub struct Voice {
 }
 
 /// The track itself. Each stream around it is a new one.
-fn track(stream: &MediaStream) -> Option<MediaStreamTrack> {
+pub fn only(stream: &MediaStream) -> Option<MediaStreamTrack> {
     let track = stream.get_tracks().get(0);
     (!track.is_undefined()).then(|| track.unchecked_into())
 }
@@ -366,14 +366,14 @@ impl Writer for Voice {
     }
 
     fn microphone(&self, stream: Option<&MediaStream>) {
-        let id = |stream: &MediaStream| track(stream).map(|track| track.id());
+        let id = |stream: &MediaStream| only(stream).map(|track| track.id());
         {
             let mut held = self.held.borrow_mut();
             if held.stream.as_ref().and_then(id) == stream.and_then(id) {
                 return;
             }
             // A stream of its own around the same track, which nobody else changes.
-            let own = stream.and_then(track);
+            let own = stream.and_then(only);
             let own = own.map(|track| MediaStream::new_with_tracks(&Array::of1(&track)));
             held.stream = own.and_then(Result::ok);
             held.turn += 1;
