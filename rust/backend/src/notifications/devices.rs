@@ -1,8 +1,7 @@
 //! The devices that can be woken. Each belongs to one session and goes with it.
-use super::push::Kind;
+use super::push::{Kind, Push};
 use crate::{
-    Answer, Caller, Ctx, Error, Handle, Result, State, View, http::Body, limit,
-    outbound::public_url, stored_id,
+    Answer, Caller, Ctx, Error, Handle, Result, State, View, http::Body, limit, stored_id,
 };
 use aulora_api::{
     Id,
@@ -34,8 +33,8 @@ fn token(token: String, kind: Kind) -> Result<(Kind, String)> {
     }
 }
 
-fn endpoint(url: String, kind: Kind, max: usize) -> Result<(Kind, String)> {
-    if url.len() <= max && public_url(&url).is_some() {
+fn endpoint(push: &Push, url: String, kind: Kind, max: usize) -> Result<(Kind, String)> {
+    if url.len() <= max && push.takes(kind, &url) {
         Ok((kind, url))
     } else {
         Err(Error::invalid(
@@ -44,14 +43,21 @@ fn endpoint(url: String, kind: Kind, max: usize) -> Result<(Kind, String)> {
     }
 }
 
+/// Finds an address without opening the others.
+pub(super) fn digest(kind: Kind, address: &str) -> Vec<u8> {
+    Sha256::digest(format!("{}:{address}", kind.name())).to_vec()
+}
+
 /// How to wake it, and where. A browser's keys aren't kept, because nothing is
 /// ever sent that would have to be encrypted with them.
-fn target(target: PushTarget) -> Result<(Kind, String)> {
+fn target(push: &Push, target: PushTarget) -> Result<(Kind, String)> {
     match target {
-        PushTarget::Web { endpoint: url, .. } => endpoint(url, Kind::Web, MAX_ENDPOINT),
+        PushTarget::Web { endpoint: url, .. } => endpoint(push, url, Kind::Web, MAX_ENDPOINT),
         PushTarget::Ios { token: text } => token(text, Kind::Ios),
         PushTarget::Android { token: text } => token(text, Kind::Android),
-        PushTarget::UnifiedPush { endpoint: url } => endpoint(url, Kind::UnifiedPush, MAX_TOKEN),
+        PushTarget::UnifiedPush { endpoint: url } => {
+            endpoint(push, url, Kind::UnifiedPush, MAX_TOKEN)
+        }
     }
 }
 
@@ -60,11 +66,12 @@ pub(super) async fn register(
     caller: Caller,
     Body(wire): Body<RegisterDevice>,
 ) -> Result<Json<Registered>> {
-    {
+    let push = {
         let mut db = state.pool().acquire().await?;
         let key = format!("push.device:{}", caller.user);
         limit::take(&mut db, state.now(), &key, 30, 10).await?;
-    }
+        Push::load(&state, &mut db).await?
+    };
     let platform = wire.platform.trim().to_owned();
     if platform.is_empty()
         || platform.len() > MAX_PLATFORM
@@ -72,13 +79,13 @@ pub(super) async fn register(
     {
         return Err(Error::invalid("That isn't a platform."));
     }
-    let (kind, address) = target(wire.target)?;
+    let (kind, address) = target(&push, wire.target)?;
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
     // Holds the session, so that signing out can't miss a device that is just
     // being added.
     caller.again(ctx.db(), now, true).await?;
-    let hash = Sha256::digest(format!("{}:{address}", kind.name())).to_vec();
+    let hash = digest(kind, &address);
     let device = save(&mut ctx, &caller, &platform, kind, &address, hash).await?;
     ctx.commit().await?;
     Ok(Json(Registered { device }))
@@ -204,9 +211,12 @@ impl Answer for Devices {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Env;
 
     #[test]
     fn an_address_from_a_client_cannot_lead_inside() {
+        let push = Push::of(&Env::default(), "https://team.example");
+        let target = |target| super::target(&push, target);
         let web = |endpoint: &str| PushTarget::Web {
             endpoint: endpoint.into(),
             keys: None,
@@ -232,6 +242,13 @@ mod tests {
             let ios = PushTarget::Ios { token: bad.into() };
             assert!(target(ios).is_err(), "{bad}");
         }
+        // Only what the operator listed may be at home, and only for UnifiedPush.
+        let env = Env::new([("UNIFIEDPUSH_ALLOWED_HOSTS", "ntfy.home:8080")]);
+        let listed = Push::of(&env, "https://team.example");
+        let home = "http://ntfy.home:8080/up";
+        assert!(super::target(&listed, unified(home)).is_ok());
+        assert!(super::target(&listed, web(home)).is_err());
+        assert!(target(unified(home)).is_err());
         let android = PushTarget::Android {
             token: "abc:DEF-1_2".into(),
         };

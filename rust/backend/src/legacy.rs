@@ -3,7 +3,7 @@
 //! itself can't reach the database: see its README.
 use crate::{Result, State, access, hub::Wake, identity};
 use anyhow::Context;
-use aulora_legacy::{Encryption, Limits, PublicConfig, Settings};
+use aulora_legacy::{Encryption, Limits, MIN_CLIENT_VERSION, PublicConfig, Settings};
 use axum::Router;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{broadcast, watch};
@@ -35,6 +35,17 @@ pub(crate) async fn router(state: &State) -> anyhow::Result<Option<Router>> {
     Ok(Some(aulora_legacy::router(&config, Limits::default())))
 }
 
+/// 1.9.2 leads people to the new app only if the server says that it is a 2.x. Of an
+/// older one it says that it is still moving, and a build without a version would
+/// say that forever.
+fn reported(version: &str) -> &str {
+    let major = version.split('.').next().map(str::parse::<u64>);
+    match major {
+        Some(Ok(2..)) => version,
+        _ => MIN_CLIENT_VERSION,
+    }
+}
+
 async fn read(state: &State) -> Result<Settings> {
     let mut db = state.pool().acquire().await?;
     let front = access::for_legacy(&mut db).await?;
@@ -51,7 +62,7 @@ async fn read(state: &State) -> Result<Settings> {
             provider: key.provider.as_str().into(),
         });
     Ok(Settings {
-        version: state.settings().version.clone(),
+        version: reported(&state.settings().version).into(),
         name: front.name,
         icon_seed: front.icon_seed,
         description: front.description,
@@ -119,6 +130,16 @@ mod tests {
     use crate::{Ctx, modules, support::server_with};
     use serde_json::{Value, json};
     use std::time::Duration;
+
+    #[test]
+    fn a_build_without_a_version_is_no_server_that_still_moves() {
+        for own in ["0.1.0", "0.0.0-dev", "development", ""] {
+            assert_eq!(super::reported(own), "2.0.0", "{own}");
+        }
+        for released in ["2.0.0-rc.1", "2.0.0", "2.10.3", "10.0.0"] {
+            assert_eq!(super::reported(released), released);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn old_clients_learn_what_visitors_may_see_and_nothing_else() {

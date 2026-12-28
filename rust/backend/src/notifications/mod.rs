@@ -1,6 +1,9 @@
 //! Waking people's devices when something happens. See the README beside this
 //! file for how other features send a notice.
 mod devices;
+mod hooks;
+mod import;
+mod meetings;
 mod preferences;
 mod push;
 mod spread;
@@ -8,8 +11,8 @@ mod spread;
 mod tests;
 mod wakes;
 
-#[allow(unused_imports)] // For chat, calls, meetings, the board and bots.
-pub(crate) use spread::{Audience, Notice, notify, withdraw};
+#[allow(unused_imports)] // For the board and connected accounts.
+pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};
 
 use crate::{Cleanup, Ctx, Module, Result};
 use aulora_api::{Id, notifications as api};
@@ -22,13 +25,25 @@ pub fn module() -> Module {
             "notifications",
             include_str!("../../migrations/0610_notifications.sql"),
         )
+        .migration(
+            611,
+            "notifications of services",
+            include_str!("../../migrations/0611_notification_services.sql"),
+        )
         .job::<spread::Deliver>()
         .job::<spread::Sweep>()
         .cleanup::<Personal>()
+        .watch_meetings::<meetings::Reminders>()
+        .message_hook::<hooks::Messages>()
+        .watch_calls::<hooks::Rings>()
+        .import::<import::Preferences>()
+        .import::<import::Devices>()
         .command::<api::SetLevel>()
         .command::<api::SetMute>()
         .command::<api::SetBroadcasts>()
         .command::<api::SetDnd>()
+        .command::<api::SetReviews>()
+        .command::<api::SetConnections>()
         .command::<api::RevokeDevice>()
         .query::<api::GetPreferences>()
         .query::<api::Devices>()

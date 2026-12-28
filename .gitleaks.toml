@@ -162,3 +162,11 @@ condition = "AND"
 paths = ['rust/backend/migrations/1310_files_server\.sql$']
 regexTarget = "line"
 regexes = ['SELECT o\.key, o\.stored_sha256 AS sha256, o\.stored_length AS bytes FROM file_objects o']
+
+[[allowlists]]
+description = "Made-up password of a test account that exists only while the test runs, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/backend/tests/identity/session\.rs$']
+regexTarget = "line"
+regexes = ['json!\(\{"(current": PASSWORD|email": MIRA), "password": "Synthetic-pass-2"\}\);']

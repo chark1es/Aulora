@@ -175,8 +175,17 @@ async fn nobody_gives_a_bot_more_than_they_hold() {
     let strong = TALKS.with(Permissions::of(&[Permission::ManageMessages]));
     let refused = grant(&server, "admin", &bot, strong, None).await;
     assert_eq!(code(refused), Code::Denied);
+    // What a moderator calls it stays when its permissions are saved.
+    sql(
+        &server,
+        "UPDATE members SET nickname = 'Robo' WHERE bot_grants IS NOT NULL",
+    )
+    .await;
     grant(&server, "admin", &bot, TALKS, None).await.unwrap();
     assert_eq!(look(&server, &bot).await.grants, TALKS);
+    let robo = "SELECT count(*) FROM members m JOIN profiles p ON p.user_id = m.user_id
+        WHERE m.nickname = 'Robo' AND p.bot_name = 'Helper'";
+    assert_eq!(count(&server, robo).await, 1);
 
     // A channel that one can't see can't be found out or handed over.
     for hidden in ["secret", "missing"] {
