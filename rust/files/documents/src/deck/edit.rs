@@ -225,6 +225,7 @@ fn expect(model: &mut DeckModel, edit: &SlideEdit) -> Result<Option<usize>, Refu
                 hidden: false,
                 layout: Some(*layout),
                 notes: false,
+                background: None,
                 shapes: Vec::new(),
             };
             model.slides.insert(*at, made);
@@ -259,6 +260,11 @@ fn expect(model: &mut DeckModel, edit: &SlideEdit) -> Result<Option<usize>, Refu
             let found = shape(model, *slide, *id)?;
             if let Some(fill) = fill {
                 found.fill = Some(painted(fill)?);
+                // It takes the place of whatever the shape was filled with.
+                found.shade = None;
+                if found.kind != ShapeKind::Picture {
+                    found.image = None;
+                }
             }
             if let Some(line) = line {
                 let paint = line.paint.as_ref().map(painted).transpose()?;

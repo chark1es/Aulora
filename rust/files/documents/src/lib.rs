@@ -27,8 +27,8 @@ mod xml;
 pub use blank::blank;
 pub use check::Format;
 pub use deck::{
-    DeckModel, Geometry, LayoutModel, Line, Paint, ShapeKind, ShapeModel, SlideEdit, SlideModel,
-    SlideParagraph,
+    Background, DeckModel, Geometry, Image, LayoutModel, Line, Paint, ShapeKind, ShapeModel,
+    SlideEdit, SlideModel, SlideParagraph,
 };
 pub use loss::Loss;
 pub use session::{Done, Session};
@@ -205,6 +205,16 @@ impl<'a> Document<'a> {
             return Err(Refusal("not a presentation"));
         }
         deck::read(&self.parts, self.main)
+    }
+
+    /// The bytes of a picture in a presentation, by [`Image::part`]: a PNG, a JPEG or a WebP.
+    /// Whether it can be decoded isn't looked at.
+    pub fn image(&self, part: &str) -> Result<Vec<u8>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Pptx {
+            return Err(Refusal("not a presentation"));
+        }
+        deck::image(&self.parts, part)
     }
 
     /// A workbook's sheets, rows, columns and formats, for a client to show

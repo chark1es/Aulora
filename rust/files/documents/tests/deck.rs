@@ -44,6 +44,109 @@ fn place([x, y, width, height]: [i64; 4]) -> Geometry {
 
 const BOX: [i64; 4] = [500_000, 3_000_000, 2_000_000, 1_000_000];
 
+/// The presentation with other text in some of its parts.
+fn changed(changes: &[(&str, &str, &str)]) -> Vec<u8> {
+    let mut parts = unzip(&show());
+    for (name, from, to) in changes {
+        let (_, bytes) = parts.iter_mut().find(|part| part.0 == *name).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains(from), "{from} in {name}");
+        *bytes = text.replacen(from, to, 1).into_bytes();
+    }
+    let parts: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    fixtures::zip(&parts)
+}
+
+const FLAT: &str = "<a:srgbClr val=\"3366CC\"/>";
+
+#[test]
+fn a_slide_says_what_is_behind_it() {
+    let behind = |bytes: &[u8]| model(bytes).slides[0].background.clone();
+    let color = |bytes: &[u8]| behind(bytes).and_then(|own| own.color);
+    let with = |own: &str| format!("<p:cSld><p:bg>{own}</p:bg>");
+    // By the name that the master gives to a colour of the theme, a little darker.
+    let named = with(
+        "<p:bgRef idx=\"1001\"><a:schemeClr val=\"accent1\"><a:lumMod val=\"50000\"/></a:schemeClr></p:bgRef>",
+    );
+    let bytes = changed(&[(FIRST, "<p:cSld>", &named)]);
+    let dark = color(&bytes).unwrap();
+    assert_ne!(dark, "2563EB");
+    assert!(dark.ends_with(|last: char| last.is_ascii_hexdigit()) && dark.len() == 6);
+    // A picture, of which a part is cut off.
+    let picture = with(
+        "<p:bgPr><a:blipFill><a:blip r:embed=\"rId3\"/><a:srcRect l=\"10000\" b=\"-5\"/></a:blipFill></p:bgPr>",
+    );
+    let bytes = changed(&[(FIRST, "<p:cSld>", &picture)]);
+    let image = behind(&bytes).unwrap().image.unwrap();
+    assert_eq!(image.crop, Some([10_000, 0, 0, -5]));
+    // Whatever makes no sense is left out, and the file can still be read.
+    for odd in [
+        "<p:bgPr><a:solidFill><a:schemeClr val=\"nobody\"/></a:solidFill></p:bgPr>",
+        "<p:bgPr><a:blipFill><a:blip r:embed=\"rId99\"/></a:blipFill></p:bgPr>",
+        "<p:bgRef idx=\"x\"/>",
+    ] {
+        let found = behind(&changed(&[(FIRST, "<p:cSld>", &with(odd))])).unwrap();
+        assert_eq!((found.color, found.image), (None, None), "{odd}");
+    }
+}
+
+#[test]
+fn a_shape_is_shaded_as_its_design_says() {
+    let named = "<a:schemeClr val=\"accent2\"/>";
+    let bytes = changed(&[(FIRST, FLAT, named)]);
+    let shape = |bytes: &[u8]| {
+        let shapes = model(bytes).slides[0].shapes.clone();
+        shapes.into_iter().find(|own| own.id == 10).unwrap()
+    };
+    let own = shape(&bytes);
+    assert_eq!((own.fill, own.shade.as_deref()), (None, Some("DC2626")));
+    // One that is written out needs nothing else, and an edit writes it out.
+    assert_eq!(shape(&show()).shade, None);
+    let green = Paint::Solid {
+        color: "00AA00".into(),
+    };
+    let style = SlideEdit::StyleShape {
+        slide: 0,
+        shape: 10,
+        fill: Some(green.clone()),
+        line: None,
+    };
+    let own = shape(&done(&bytes, style).unwrap());
+    assert_eq!((own.fill, own.shade), (Some(green), None));
+}
+
+#[test]
+fn only_pictures_of_the_file_are_given_out() {
+    let bytes = show();
+    let found = model(&bytes);
+    let mut shapes = found.slides[0].shapes.iter();
+    let picture = shapes.find(|own| own.kind == ShapeKind::Picture).unwrap();
+    let part = &picture.image.as_ref().unwrap().part;
+    // The one in the fixture says that it is a PNG only by its name.
+    let missing = "there is no such picture in the file";
+    assert_eq!(
+        open(Format::Pptx, &bytes).image(part).unwrap_err().0,
+        missing
+    );
+    let real = b"\x89PNG\r\n\x1a\nand so on";
+    let mut parts = unzip(&bytes);
+    let (_, own) = parts.iter_mut().find(|own| own.0 == *part).unwrap();
+    *own = real.to_vec();
+    let parts: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let bytes = fixtures::zip(&parts);
+    let document = open(Format::Pptx, &bytes);
+    assert_eq!(document.image(part).unwrap(), real);
+    for other in [FIRST, "ppt/media/image9.png", "../../etc/passwd", ""] {
+        assert_eq!(document.image(other).unwrap_err().0, missing, "{other}");
+    }
+}
+
 #[test]
 fn a_presentation_reads_as_shapes() {
     let found = model(&show());

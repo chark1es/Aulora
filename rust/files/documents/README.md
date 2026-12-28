@@ -86,7 +86,10 @@ and otherwise starts one of its own.
 `Document::deck` gives the slides in the order shown, with each one's layout,
 and every shape from back to front: its kind, geometry, fill, line and text. A
 placeholder that says nothing of where it is gets the place its layout or master
-gives it, marked `inherited`. A colour from the theme isn't told as a colour.
+gives it, marked `inherited`. A colour from the theme isn't told as `fill`, since an
+edit would write it out. `shade` says how it looks, as `background` does for what is
+behind the slide, and both are only for showing. `Document::image` gives the bytes of
+a picture by the name of its part.
 
 | `SlideEdit` | Does |
 | --- | --- |
