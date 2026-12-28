@@ -170,6 +170,28 @@ withNotes("two people write in one note, and nothing is lost", async ({ owner, m
   await expect(words(theirs)).toHaveCount(0);
 });
 
+withNotes("the same note in two tabs of one person keeps what was written in both", async ({ owner, write }) => {
+  const { id, title } = await write("Two tabs", "one\ntwo\nthree");
+  const [first, second] = [await owner.open(`/notes/${id}`), await owner.open(`/notes/${id}`)];
+  for (const page of [first, second]) {
+    await expect(heading(page)).toHaveText(title);
+    await press(view(page), "Edit");
+  }
+  // Different lines, without waiting for each other.
+  await words(first).fill("ONE\ntwo\nthree");
+  await words(second).fill("one\ntwo\nTHREE");
+  await expect.poll(() => text(owner, id)).toBe("ONE\ntwo\nTHREE");
+  for (const page of [first, second]) await expect(words(page)).toHaveValue("ONE\ntwo\nTHREE");
+  // The same line: one of them is asked, and nothing goes without an answer.
+  await words(first).fill("ONE\nfrom the first\nTHREE");
+  await words(second).fill("ONE\nfrom the second\nTHREE");
+  const asks = (page) => view(page).getByText(/^Someone else has changed this meanwhile/);
+  await expect.poll(async () => (await asks(first).count()) + (await asks(second).count())).toBe(1);
+  const asked = (await asks(first).count()) === 1 ? first : second;
+  const own = asked === first ? "from the first" : "from the second";
+  await expect(words(asked)).toHaveValue(new RegExp(own));
+});
+
 withNotes("what is open in the history stays open when something changes", async ({ owner, write }) => {
   const { id, title } = await write("Ledger", "ten\ntwenty");
   await owner.run("notes.update", { note: id, revision: 0, body: "ten\nthirty" });
