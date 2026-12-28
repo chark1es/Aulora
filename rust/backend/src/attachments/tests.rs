@@ -1052,6 +1052,122 @@ async fn a_picture_stays_while_somebody_or_the_workspace_shows_it() {
     world.server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_stop_at_the_quota_also_two_at_once() {
+    let Some(world) = world().await else { return };
+    let used = async || {
+        let mut db = world.server.state.pool().acquire().await.unwrap();
+        room::stored(&mut db).await.unwrap().used
+    };
+    let limit = async |quota: i64| {
+        world
+            .sql(&format!(
+                "UPDATE storage_limits SET quota_bytes = {quota}, max_upload_bytes = 1024"
+            ))
+            .await;
+    };
+    let start = |size: u64, preview: Option<u64>| Start {
+        place: Place::Own,
+        name: "a.png".into(),
+        mime: "image/png".into(),
+        size,
+        dimensions: None,
+        blurhash: None,
+        thumbnail_size: preview,
+    };
+    limit(2048).await;
+    // The whole size counts before the first byte is there, and so does the preview.
+    let open = world.run("mira", start(1000, Some(100))).await.unwrap();
+    assert_eq!(used().await, 1100);
+    let refused = world.run("theo", start(949, None)).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Conflict);
+    assert_eq!(refused.into_failure().message, room::FULL);
+    let refused = world.run("theo", start(900, Some(49))).await;
+    assert_eq!(code(refused), Code::Conflict);
+    // Either of the two fits, and both don't.
+    for _ in 0..5 {
+        let (one, two) = tokio::join!(
+            world.run("mira", start(600, None)),
+            world.run("theo", start(600, None))
+        );
+        assert_ne!(one.is_ok(), two.is_ok());
+        assert_eq!(used().await, 1700);
+        let (user, made) = match one {
+            Ok(made) => ("mira", made),
+            Err(_) => ("theo", two.unwrap()),
+        };
+        world.run(user, Discard { id: made.id }).await.unwrap();
+    }
+    world.run("mira", Discard { id: open.id }).await.unwrap();
+    assert_eq!(used().await, 0);
+
+    // What is complete counts once, a copy shares its bytes, and a part that came
+    // twice isn't counted twice.
+    let bytes = [PNG, &[0; 500]].concat();
+    let size = bytes.len() as i64;
+    let open = world.start("mira", Place::Own, "image/png", &bytes).await;
+    let id = open.unwrap().id;
+    let (caller, token) = world.server.sign_in("mira").await;
+    for _ in 0..2 {
+        let path = part(&id, Variant::Original, 0);
+        assert_eq!(world.put(&token, &path, &bytes).await, 204);
+        assert_eq!(used().await, size);
+    }
+    let id = world.run("mira", Finish { id }).await.unwrap();
+    assert_eq!(used().await, size);
+    let mut ctx = Ctx::begin(&world.server.state, Some(caller)).await.unwrap();
+    copy(&mut ctx, std::slice::from_ref(&id)).await.unwrap();
+    ctx.commit().await.unwrap();
+    assert_eq!(used().await, size);
+    // Without a quota nobody counts.
+    limit(0).await;
+    world.run("theo", start(1024, None)).await.unwrap();
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploading_and_deleting_again_and_again_ends_too() {
+    let Some(world) = world().await else { return };
+    world
+        .sql("UPDATE storage_limits SET quota_bytes = 2048, max_upload_bytes = 1024")
+        .await;
+    let stored = async || {
+        let mut db = world.server.state.pool().acquire().await.unwrap();
+        let stored = room::stored(&mut db).await.unwrap();
+        (stored.used, stored.deleted)
+    };
+    let bytes = [PNG, &[0; 600]].concat();
+    let size = bytes.len() as i64;
+    let mut deleted = 0;
+    while deleted <= 2048 {
+        let id = world.upload("mira", Place::Own, "image/png", &bytes).await;
+        assert_eq!(stored().await, (size, deleted));
+        world.run("mira", Discard { id }).await.unwrap();
+        deleted += size;
+        // It made room at once.
+        assert_eq!(stored().await, (0, deleted));
+    }
+    // Nothing is in use, and still nobody gets in, also not two at once.
+    let (one, two) = tokio::join!(
+        world.start("mira", Place::Own, "image/png", &bytes),
+        world.start("theo", Place::Own, "image/png", PNG)
+    );
+    for refused in [one, two] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code(), Code::Conflict);
+        let why = refused.into_failure().message;
+        assert!(why.contains("becomes free in about 7 days"), "{why}");
+    }
+    // Once the bytes are gone from the bucket there is room again.
+    world.server.advance(7 * DAY + HOUR);
+    world.sweep().await;
+    assert_eq!(stored().await, (0, 0));
+    assert!(world.bucket.keys().is_empty());
+    let start = world.start("mira", Place::Own, "image/png", &bytes).await;
+    start.unwrap();
+    world.server.close().await;
+}
+
 /// The board keeps its own list of what its cards show, and answers for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_of_a_board_lives_as_long_as_a_card_shows_it() {

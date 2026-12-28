@@ -153,6 +153,31 @@ impl Fixture {
         socket
     }
 
+    /// Which of these words can be read in which column of these tables, as
+    /// `word in table.column`. It says nothing else of what is stored. Take words of
+    /// at least 16 letters: a short one turns up by chance in a long sealed text.
+    pub async fn readable(&self, tables: &[&str], words: &[&str]) -> Vec<String> {
+        assert!(words.iter().all(|word| word.len() >= 16), "too short");
+        let mut found = Vec::new();
+        for table in tables {
+            // Bytes come out as hexadecimal digits, so they are looked for as well.
+            // The names of the tables are the test's own.
+            let sql = format!(
+                "SELECT DISTINCT w || ' in {table}.' || c.key
+                 FROM {table} t, jsonb_each_text(to_jsonb(t)) c, unnest($1::text[]) w
+                 WHERE strpos(lower(c.value), lower(w)) > 0
+                    OR strpos(c.value, encode(convert_to(w, 'UTF8'), 'hex')) > 0"
+            );
+            let hits: Vec<String> = sqlx::query_scalar(&sql)
+                .bind(words)
+                .fetch_all(self.state.pool())
+                .await
+                .unwrap();
+            found.extend(hits);
+        }
+        found
+    }
+
     pub async fn close(self) {
         self.state.pool().close().await;
         sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))

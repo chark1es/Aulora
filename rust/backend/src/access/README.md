@@ -21,7 +21,6 @@ Who may do what in the workspace. The rules are those of 1.x
 | `enter(db, user, scope, now)`, or `look` in a query | What needs no permission, only that they see the place. `participates` also refuses a timeout. |
 | `browse(view)` | A list that every member may read. |
 | `change(db)` | A command that changes policy. Call it first, then `allowed`. |
-| `browse(view)` | What any member may read. |
 | `settings(db)` | The workspace's switches and limits. |
 
 `require` returns a `Member`. Ask `member.has(..)` for a second permission in the same place and

@@ -60,6 +60,9 @@ pub struct Counts {
 #[serde(rename_all = "camelCase")]
 pub struct Storage {
     pub used_bytes: Option<Count>,
+    /// Deleted for everybody, and still stored for some days. While this is more
+    /// than the quota, nobody can upload.
+    pub deleted_bytes: Option<Count>,
     /// 0 means no limit.
     pub quota_bytes: i64,
     pub max_upload_bytes: i64,

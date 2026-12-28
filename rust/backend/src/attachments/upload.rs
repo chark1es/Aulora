@@ -3,6 +3,7 @@
 use super::{
     content,
     places::{self, Want},
+    room,
     storage::{Fault, Storage},
     store::{self, BLURHASH, DIMENSIONS, MIME, NAME, Row, lock, seal},
 };
@@ -25,19 +26,15 @@ use axum::{
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
-/// The most that anybody can allow. A file's parts are counted in 32 bits, and a
-/// larger one would keep a backup busy for hours.
-const MOST: u64 = 16 * 1024 * 1024 * 1024;
-
 fn mebibytes(bytes: u64) -> String {
     format!("{} MB", bytes.div_ceil(1024 * 1024))
 }
 
 /// The largest file that this server takes: what an owner saved, or else the
-/// deployment's setting, and never more than the proxy lets through.
+/// deployment's setting.
 pub(crate) async fn max_bytes(state: &State, db: &mut PgConnection) -> Result<u64> {
     let limits = administration::limits(state, db).await?;
-    Ok(limits.max_upload_bytes.unsigned_abs().min(MOST))
+    Ok(limits.max_upload_bytes.unsigned_abs())
 }
 
 /// The variables of 1.x: this many uploads in each window.
@@ -95,6 +92,13 @@ impl Handle for Start {
         }
         // Without storage it is better to say so now than after the first part.
         Storage::of(&state)?;
+        let whole = self
+            .size
+            .saturating_add(self.thumbnail_size.unwrap_or_default());
+        let whole = i64::try_from(whole).unwrap_or(i64::MAX);
+        if let Some(why) = room::refusal(ctx.db(), whole, now).await? {
+            return Err(Error::conflict(why));
+        }
         let id = ctx.new_id();
         let (kind, key) = places::columns(&self.place, &user);
         let sealed = |scope, text: Option<&String>| -> Result<Option<String>> {

@@ -295,6 +295,7 @@ impl<S: ObjectStore> Files<S> {
             _ => Some(command.file()),
         };
         self.authorize(&mut db, actor, needs).await?;
+        self.host.reserve(&mut db, staged.length).await?;
         sqlx::query(
             "INSERT INTO file_objects(key,file_id,member,save_id,access_file,payload,digest,length,
              state,lease_until) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'staged',$9)",

@@ -358,7 +358,7 @@ impl Answer for GetMailSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mail::send;
+    use crate::mail::send::{self, Seen};
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
@@ -384,28 +384,43 @@ mod tests {
             write.write_all(b"220 relay.example\r\n").await.unwrap();
             let mut words = Vec::new();
             while let Ok(Some(line)) = read.next_line().await {
-                let word = line.split(' ').next().unwrap_or_default().to_owned();
-                let reply: &[u8] = match word.as_str() {
+                let word = line.split(' ').next().unwrap_or_default();
+                let reply: &[u8] = match word {
                     "EHLO" => b"250-relay.example\r\n250 AUTH PLAIN\r\n",
                     "AUTH" => b"235 welcome\r\n",
-                    "QUIT" => b"221 bye\r\n",
+                    // Some hang up without a goodbye.
+                    "QUIT" => b"",
                     _ => b"250 ok\r\n",
                 };
-                words.push(word);
-                write.write_all(reply).await.unwrap();
-                if words.last().is_some_and(|word| word == "QUIT") {
+                // Never the password.
+                words.push(if word == "AUTH" {
+                    word.into()
+                } else {
+                    line.clone()
+                });
+                if reply.is_empty() {
                     break;
                 }
+                write.write_all(reply).await.unwrap();
             }
             words
         });
-        assert_eq!(send::reach(&config, sign_in).await, Ok(()));
+        let seen = if sign_in {
+            Seen::SignedIn
+        } else {
+            Seen::Greets
+        };
+        let looked = send::reach(&config, "team.example", sign_in).await;
+        assert_eq!(looked, Ok(seen));
         relay.await.unwrap()
     }
 
     #[tokio::test]
     async fn a_look_at_the_relay_signs_in_only_if_asked() {
-        assert_eq!(heard(false).await, ["EHLO", "NOOP", "QUIT"]);
-        assert_eq!(heard(true).await, ["EHLO", "AUTH", "NOOP", "QUIT"]);
+        assert_eq!(heard(false).await, ["EHLO team.example", "NOOP", "QUIT"]);
+        assert_eq!(
+            heard(true).await,
+            ["EHLO team.example", "AUTH", "NOOP", "QUIT"]
+        );
     }
 }

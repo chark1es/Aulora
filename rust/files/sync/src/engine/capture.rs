@@ -324,7 +324,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 }
                 // Something it rests on changed. The next round says what.
                 Err(aulora_files::Error::Moved) => {}
-                Err(aulora_files::Error::Denied) => break,
+                Err(aulora_files::Error::Denied | aulora_files::Error::Full(_)) => break,
                 Err(aulora_files::Error::Invalid(why)) => {
                     let (mut db, link) = self.fenced_fetch(fetch, 0).await?;
                     let (id, seen) = (&fetch.revision, json!({ "refused": why }));
@@ -336,7 +336,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 Err(error) => return Err(error.into()),
             }
         }
-        // Access went, or the ground keeps moving: look again later.
+        // Access went, there is no room, or the ground keeps moving: look again later.
         let (mut db, link) = self.fenced_fetch(fetch, 0).await?;
         let later = match barred(self.files.host(), &mut db, &link).await? {
             Some(_) => BARRED_MS,

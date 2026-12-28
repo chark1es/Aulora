@@ -21,6 +21,9 @@ pub enum Error {
     /// A restore found these, and they were not all accepted. Nothing changed.
     #[error("{} stored objects are missing or altered", .0.len())]
     Losses(Vec<Loss>),
+    /// The host has no room for these bytes, and says why.
+    #[error("{0}")]
+    Full(String),
     #[error("writes, sync and collection are disabled")]
     Closed,
     #[error("invalid input: {0}")]
@@ -52,6 +55,7 @@ impl Error {
         matches!(
             self,
             Self::StageLost
+                | Self::Full(_)
                 | Self::Missing
                 | Self::Altered
                 | Self::NoKey(_)

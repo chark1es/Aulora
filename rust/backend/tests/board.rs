@@ -89,7 +89,7 @@ async fn drain(server: &Fixture) {
 
 async fn board(server: &Fixture, private: bool, members: &[&str]) -> Id {
     let command = CreateBoard {
-        name: "Launch".into(),
+        name: "LaunchOfTheNewProduct".into(),
         private,
         members: ids(members),
     };
@@ -564,13 +564,13 @@ async fn a_card_keeps_every_field_and_nobody_overwrites_another() {
     run(&server, "boss", labels).await.unwrap();
     let new = CreateCard {
         github_link: Some("https://github.com/acme/app".into()),
-        ..new_card(&board, "todo", " CANARY-TITLE ")
+        ..new_card(&board, "todo", " TitleOfTheSecretCard ")
     };
     let card = run(&server, "mira", new).await.unwrap();
     let edit = |revision| UpdateCard::new(card.clone(), revision);
     let item = ChecklistItem {
         id: "a".into(),
-        text: "CANARY-ITEM".into(),
+        text: "ItemOfTheSecretCards".into(),
         done: true,
     };
     let link = Link {
@@ -579,7 +579,7 @@ async fn a_card_keeps_every_field_and_nobody_overwrites_another() {
         within: Some(id("c")),
     };
     let full = UpdateCard {
-        notes: Some("CANARY-NOTES".into()),
+        notes: Some("NotesOfTheSecretCard".into()),
         checklist: Some(vec![item.clone()]),
         github_links: Some(vec!["https://github.com/acme/app/issues/1".into()]),
         links: Some(vec![link.clone()]),
@@ -593,8 +593,8 @@ async fn a_card_keeps_every_field_and_nobody_overwrites_another() {
     };
     assert_eq!(run(&server, "mira", full).await.unwrap(), 1);
     let stored = read(&server, &card).await;
-    assert_eq!(stored.summary.title, "CANARY-TITLE");
-    assert_eq!(stored.notes, "CANARY-NOTES");
+    assert_eq!(stored.summary.title, "TitleOfTheSecretCard");
+    assert_eq!(stored.notes, "NotesOfTheSecretCard");
     assert_eq!(stored.checklist, [item]);
     assert_eq!(stored.links, [link]);
     assert_eq!(stored.summary.links, 2);
@@ -616,10 +616,14 @@ async fn a_card_keeps_every_field_and_nobody_overwrites_another() {
         ..edit(1)
     };
     let (a, b) = tokio::join!(
-        run(&server, "mira", write("from mira")),
-        run(&server, "theo", write("from theo"))
+        run(&server, "mira", write("words that mira wrote")),
+        run(&server, "theo", write("words that theo wrote"))
     );
-    let expected = if a.is_ok() { "from mira" } else { "from theo" };
+    let expected = if a.is_ok() {
+        "words that mira wrote"
+    } else {
+        "words that theo wrote"
+    };
     let refused = if a.is_ok() { b } else { a };
     assert_eq!(code(refused), Code::Conflict);
     assert_eq!(read(&server, &card).await.notes, expected);
@@ -687,7 +691,7 @@ async fn a_card_keeps_every_field_and_nobody_overwrites_another() {
     assert_eq!(code(run(&server, "mira", gone).await), Code::Conflict);
 
     // Nothing that people wrote is readable in the database.
-    for table in [
+    let tables = [
         "boards",
         "cards",
         "card_comments",
@@ -695,11 +699,20 @@ async fn a_card_keeps_every_field_and_nobody_overwrites_another() {
         "stream_events",
         "receipts",
         "audit_log",
-    ] {
-        let hits = format!(
-            "SELECT count(*) FROM {table} t WHERE t::text LIKE '%CANARY%' OR t::text LIKE '%Launch%'
-             OR t::text LIKE '%from mira%' OR t::text LIKE '%Created card%'"
-        );
+        "jobs",
+    ];
+    let words = [
+        "LaunchOfTheNewProduct",
+        "TitleOfTheSecretCard",
+        "ItemOfTheSecretCards",
+        "NotesOfTheSecretCard",
+        "words that mira wrote",
+        "words that theo wrote",
+    ];
+    let readable = server.readable(&tables, &words).await;
+    assert!(readable.is_empty(), "{readable:?}");
+    for table in tables {
+        let hits = format!("SELECT count(*) FROM {table} t WHERE t::text LIKE '%Created card%'");
         assert_eq!(count(&server, &hits).await, 0, "{table}");
     }
 

@@ -8,8 +8,8 @@ use lettre::{
     AsyncSmtpTransport, AsyncTransport, Tokio1Executor,
     address::Envelope,
     transport::smtp::{
-        authentication::Credentials,
-        client::{Tls, TlsParameters},
+        authentication::{Credentials, DEFAULT_MECHANISMS},
+        client::{AsyncSmtpConnection, Tls, TlsParameters},
         extension::ClientId,
     },
 };
@@ -58,10 +58,7 @@ pub(super) async fn deliver(
     if state.held().is_some() {
         return Err(Undelivered::Held);
     }
-    let host = state.settings().origin.split_once("://");
-    let host = host.map_or("localhost", |(_, host)| {
-        host.split(':').next().unwrap_or(host)
-    });
+    let host = own_name(state);
     let to: lettre::Address = letter.to.parse().map_err(|_| Undelivered::Letter)?;
     match &config.relay {
         Relay::Smtp {
@@ -137,27 +134,80 @@ fn connect(
     Ok(transport.build::<Tokio1Executor>())
 }
 
+/// What a look at the relay has shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    /// It answers, and needs no sign-in.
+    Answers,
+    /// It answers. The sign-in wasn't tried this time.
+    Greets,
+    SignedIn,
+    /// Resend has no question that sends nothing, so nobody was asked.
+    Unasked,
+}
+
 /// Connects as for a letter and sends none. Without `sign_in` the relay only
-/// greets, because some take frequent sign-ins for an attack. Resend has no
-/// such question.
-pub(super) async fn reach(config: &Config, sign_in: bool) -> Result<(), Undelivered> {
+/// greets, because some take frequent sign-ins for an attack.
+pub(super) async fn reach(config: &Config, host: &str, sign_in: bool) -> Result<Seen, Undelivered> {
     let Relay::Smtp {
-        host,
+        host: relay,
         port,
         tls,
         credentials,
     } = &config.relay
     else {
-        return Ok(());
+        return Ok(Seen::Unasked);
     };
-    let credentials = credentials.as_ref().filter(|_| sign_in);
-    let transport = connect(host, *port, tls, credentials, "localhost")?;
-    match tokio::time::timeout(WHOLE, transport.test_connection()).await {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Ok(false)) => Err(Undelivered::Later),
-        Ok(Err(e)) => Err(reason(&e)),
-        Err(_) => Err(Undelivered::Connection),
-    }
+    let parameters = || TlsParameters::new(relay.clone()).map_err(|_| Undelivered::Encryption);
+    let (at_once, later) = match tls {
+        Encryption::Implicit => (Some(parameters()?), None),
+        Encryption::Starttls => (None, Some(parameters()?)),
+        Encryption::None => (None, None),
+    };
+    // Under the same name as a letter, because some relays refuse others.
+    let name = ClientId::Domain(host.into());
+    let look = async {
+        let address = (relay.as_str(), *port);
+        let connected =
+            AsyncSmtpConnection::connect_tokio1(address, Some(STEP), &name, at_once, None);
+        let mut open = connected.await.map_err(|e| reason(&e))?;
+        if let Some(parameters) = later {
+            let secured = open.starttls(parameters, &name).await;
+            secured.map_err(|e| reason(&e))?;
+        }
+        let seen = match credentials {
+            None => Seen::Answers,
+            Some(_) if !sign_in => Seen::Greets,
+            Some((user, password)) => {
+                let credentials = Credentials::new(user.clone(), password.clone());
+                let signed_in = open.auth(DEFAULT_MECHANISMS, &credentials).await;
+                // The client itself fails if the relay offers no way to sign in.
+                signed_in.map_err(|e| match reason(&e) {
+                    Undelivered::Encryption => Undelivered::SignIn,
+                    other => other,
+                })?;
+                Seen::SignedIn
+            }
+        };
+        let ready = open.test_connected().await;
+        // However it says goodbye, the relay works. Letters don't care either.
+        open.abort().await;
+        if ready {
+            Ok(seen)
+        } else {
+            Err(Undelivered::Later)
+        }
+    };
+    let looked = tokio::time::timeout(WHOLE, look).await;
+    looked.unwrap_or(Err(Undelivered::Connection))
+}
+
+/// Our name, as relays hear it.
+pub(super) fn own_name(state: &State) -> &str {
+    let host = state.settings().origin.split_once("://");
+    host.map_or("localhost", |(_, host)| {
+        host.split(':').next().unwrap_or(host)
+    })
 }
 
 fn reason(e: &lettre::transport::smtp::Error) -> Undelivered {

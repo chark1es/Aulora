@@ -4,6 +4,7 @@ mod content;
 pub(crate) mod link;
 mod messages;
 mod places;
+pub(crate) mod room;
 pub(crate) mod serve;
 pub(crate) mod storage;
 mod store;

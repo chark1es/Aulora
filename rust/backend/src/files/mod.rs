@@ -21,8 +21,7 @@ mod tests;
 
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
-#[allow(unused_imports)] // For the connections package.
-pub(crate) use grants::{Grants, TokenError, disconnecting, picked, use_grants};
+pub(crate) use grants::{Asked, Grants, TokenError, disconnecting, picked, use_grants};
 #[allow(unused_imports)] // For the installer's restore.
 pub(crate) use restore::{Checked, mark_restored, verify_restore};
 
@@ -132,6 +131,11 @@ fn busy() -> Error {
 }
 
 impl Cache {
+    /// Who gives tokens for Drive, for the tests of the connections package.
+    #[cfg(test)]
+    pub(crate) fn grants(&self) -> Option<&Arc<dyn Grants>> {
+        self.grants.get()
+    }
     /// A place among the changes that hold a whole file.
     async fn room(&self) -> Result<OwnedSemaphorePermit> {
         place(&self.changes, AT_ONCE).await
@@ -362,6 +366,7 @@ fn from_log(e: aulora_files::Error) -> Error {
         Log::Gone => Error::invalid("The content of that version is no longer kept."),
         Log::Lost => Error::invalid(LOST),
         Log::StageLost | Log::Unknown => later("That took too long. Try again."),
+        Log::Full(why) => Error::conflict(why),
         Log::Closed => later("Files can't be changed while the server is being restored."),
         Log::Store(_) => later("The file storage didn't answer. Try again."),
         Log::Invalid(why) => Error::invalid(format!("That doesn't work: {why}.")),

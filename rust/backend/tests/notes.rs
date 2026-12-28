@@ -248,15 +248,15 @@ async fn a_note_keeps_its_history_and_nobody_overwrites_another() {
     let Some(server) = workspace().await else {
         return;
     };
-    let home = folder(&server, "CANARY-FOLDER", None).await;
-    let label = run(&server, "mira", tag("CANARY-TAG", "#AABBCC"))
+    let home = folder(&server, "FolderBesideTheRiver", None).await;
+    let label = run(&server, "mira", tag("TagThatNobodyElseHas", "#AABBCC"))
         .await
         .unwrap();
-    let page = note(&server, " CANARY-TITLE ", "CANARY-BODY\n").await;
+    let page = note(&server, " TitleOfTheSecretNote ", "BodyWithPrivateWords\n").await;
     let edit = |revision| UpdateNote::new(page.clone(), revision);
     let steps = [
         UpdateNote {
-            title: Some("Plan".into()),
+            title: Some("SecondTitleOfTheNote".into()),
             ..edit(0)
         },
         UpdateNote {
@@ -272,7 +272,7 @@ async fn a_note_keeps_its_history_and_nobody_overwrites_another() {
             ..edit(3)
         },
         UpdateNote {
-            title: Some("Plan 2".into()),
+            title: Some("ThirdTitleOfTheNotes".into()),
             folder: Some(None),
             ..edit(4)
         },
@@ -282,7 +282,7 @@ async fn a_note_keeps_its_history_and_nobody_overwrites_another() {
     }
     // Saving what is there already isn't a change.
     let same = UpdateNote {
-        title: Some("Plan 2".into()),
+        title: Some("ThirdTitleOfTheNotes".into()),
         ..edit(5)
     };
     assert_eq!(run(&server, "editor", same).await.unwrap(), 5);
@@ -307,7 +307,7 @@ async fn a_note_keeps_its_history_and_nobody_overwrites_another() {
     let stored = read(&server, &page).await;
     assert_eq!(
         (stored.summary.title.as_str(), stored.body.as_str()),
-        ("Plan 2", "one\n")
+        ("ThirdTitleOfTheNotes", "one\n")
     );
     assert_eq!(
         (stored.summary.preview.as_str(), stored.summary.folder),
@@ -327,7 +327,7 @@ async fn a_note_keeps_its_history_and_nobody_overwrites_another() {
         ask(&server, "viewer", GetRevision { note, number }).await
     };
     let fourth = revision(4).await.unwrap();
-    assert_eq!(fourth.before.unwrap().body, "CANARY-BODY\n");
+    assert_eq!(fourth.before.unwrap().body, "BodyWithPrivateWords\n");
     let after = fourth.after.unwrap();
     assert_eq!(
         (after.body.as_str(), after.folder_id),
@@ -370,7 +370,8 @@ async fn a_note_keeps_its_history_and_nobody_overwrites_another() {
     let long_note: Id = serde_json::from_value(output).unwrap();
     assert!(read(&server, &long_note).await.body == long);
 
-    for table in [
+    // The long note is there too, so only long words say anything.
+    let tables = [
         "notes",
         "note_folders",
         "note_tags",
@@ -378,12 +379,32 @@ async fn a_note_keeps_its_history_and_nobody_overwrites_another() {
         "stream_events",
         "receipts",
         "audit_log",
-    ] {
-        let hits = format!(
-            "SELECT count(*) FROM {table} t WHERE t::text LIKE '%CANARY%' OR t::text LIKE '%Plan%'"
-        );
-        assert_eq!(count(&server, &hits).await, 0, "{table}");
-    }
+        "jobs",
+    ];
+    let words = [
+        "FolderBesideTheRiver",
+        "TagThatNobodyElseHas",
+        "TitleOfTheSecretNote",
+        "SecondTitleOfTheNote",
+        "ThirdTitleOfTheNotes",
+        "BodyWithPrivateWords",
+    ];
+    let readable = server.readable(&tables, &words).await;
+    assert!(readable.is_empty(), "{readable:?}");
+    // The search finds what is there: a folder's name in the clear.
+    sql(
+        &server,
+        "CREATE TABLE open_words (word text, bytes bytea);
+         INSERT INTO open_words VALUES ('x FolderBesideTheRiver', 'BodyWithPrivateWords')",
+    )
+    .await;
+    let mut readable = server.readable(&["open_words"], &words).await;
+    readable.sort();
+    let expected = [
+        "BodyWithPrivateWords in open_words.bytes",
+        "FolderBesideTheRiver in open_words.word",
+    ];
+    assert_eq!(readable, expected);
     // What can't be opened is shown as damaged, and isn't overwritten.
     sql(
         &server,
