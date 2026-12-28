@@ -40,6 +40,11 @@ impl ThemeFile {
         }
     }
 
+    /// Whether somebody has chosen one, also if it can't be read now.
+    pub fn is_saved(&self) -> bool {
+        self.dir.join("theme").exists()
+    }
+
     pub fn save(&self, theme: Theme) -> io::Result<()> {
         let name = match theme {
             Theme::Dark => "dark",

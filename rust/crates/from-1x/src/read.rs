@@ -112,7 +112,12 @@ fn bytes(path: &Path, most: u64) -> Found<Vec<u8>> {
 
 /// 1.x writes `<name>.new` in full and then moves it. An iPhone removes the old one first, so
 /// for a moment only the new one is there.
-fn file<T>(folder: &Path, name: &str, most: u64, read: impl Fn(&Value) -> Option<T>) -> Found<T> {
+pub(crate) fn file<T>(
+    folder: &Path,
+    name: &str,
+    most: u64,
+    read: impl Fn(&Value) -> Option<T>,
+) -> Found<T> {
     let mut unreadable = false;
     for name in [name.to_owned(), format!("{name}.new")] {
         match bytes(&folder.join(name), most) {
@@ -134,7 +139,7 @@ fn file<T>(folder: &Path, name: &str, most: u64, read: impl Fn(&Value) -> Option
     }
 }
 
-fn is(value: &Value, format: &str) -> bool {
+pub(crate) fn is(value: &Value, format: &str) -> bool {
     value["format"] == format && value["version"] == 1
 }
 

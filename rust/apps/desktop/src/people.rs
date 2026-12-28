@@ -19,7 +19,8 @@ use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Shelf, Slot, Talks,
 };
-use aulora_from_1x::{Past, Places, Work};
+use aulora_from_1x::{Part, Past, Places, Work};
+use aulora_preferences::ThemeFile;
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, Store, SystemVault, VaultKeys,
 };
@@ -214,7 +215,13 @@ impl People {
         let people = Self::with_desk(Desk::new(setup, tell)?, happened, cx);
         if let Some(own) = own {
             let executor = cx.background_executor();
-            let opens = executor.spawn(async move { Past::open(&own, &Places::of_this_person()) });
+            let opens = executor.spawn(async move {
+                let mut past = Past::open(&own, &Places::of_this_person())?;
+                if ThemeFile::for_this_run().is_some_and(|theme| theme.is_saved()) {
+                    past.chosen(Part::Theme)?;
+                }
+                Ok::<_, std::io::Error>(past)
+            });
             people.update(cx, |_, cx| {
                 cx.spawn(async move |this, cx| match opens.await {
                     Ok(past) => {
@@ -551,6 +558,20 @@ impl People {
         self.past = Some(past);
         self.meet_past();
         cx.notify();
+    }
+
+    /// How 1.x looked, once, if nobody has chosen anything here yet.
+    pub fn take_past_theme(&mut self) -> Option<aulora_tokens::Theme> {
+        let past = self.past.as_mut()?;
+        let theme = past.theme()?;
+        if let Err(error) = past.chosen(Part::Theme) {
+            record(Level::Warning, "from 1.x", error.kind().to_string());
+        }
+        Some(match theme {
+            aulora_from_1x::Theme::System => aulora_tokens::Theme::System,
+            aulora_from_1x::Theme::Dark => aulora_tokens::Theme::Dark,
+            aulora_from_1x::Theme::Light => aulora_tokens::Theme::Light,
+        })
     }
 
     pub fn past(&self) -> Option<&Past> {

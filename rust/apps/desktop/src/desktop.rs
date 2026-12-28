@@ -17,8 +17,8 @@ use async_channel::Sender;
 use aulora_conversation::Say;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
-    AccountRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, Which,
-    Work, bind_menu_keys,
+    AccountRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell,
+    ThemeChosen, Which, Work, bind_menu_keys,
     diagnostics::{Level, record},
     dock_menu, features, menu_bar,
     profile::{Profile, Server},
@@ -577,6 +577,15 @@ impl Desktop {
             if let Some(gone) = gone.filter(|gone| !gone.is_empty()) {
                 self.windows.forget(&gone, cx);
             }
+        }
+        // How 1.x looked. From here on it is a choice like any other.
+        if let Some(peer) = self.peer()
+            && let Some(theme) = people.update(cx, |people, _| people.take_past_theme())
+        {
+            peer.update(cx, |shell, cx| {
+                shell.restore_theme(theme, cx);
+                cx.emit(ThemeChosen(theme));
+            });
         }
         let arrived = people.update(cx, |people, _| people.take_arrived());
         for window in self.windows.handles() {

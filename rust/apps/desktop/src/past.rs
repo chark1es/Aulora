@@ -397,6 +397,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_app_looks_as_the_earlier_one_did_until_somebody_changes_that(cx: &mut TestAppContext) {
+        let left = Left::new("theme");
+        let choices = json!({"format": "aulora-choices-handoff", "version": 1, "theme": "light",
+            "messageAlignment": null, "voice": null, "sounds": null});
+        let file = left.0.join("theirs/migration/v1/choices.json");
+        std::fs::write(file, choices.to_string()).unwrap();
+        let stage = Stage::new(cx);
+        let is_light = |cx: &mut TestAppContext| {
+            let colors = stage.window.update(cx, |shell, _, _| shell.cover_colors());
+            colors.unwrap().chat == aulora_tokens::Scheme::Light.palette().chat
+        };
+        assert!(!is_light(cx));
+        let past = left.open();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        cx.run_until_parked();
+        assert!(is_light(cx));
+        // At the next start it is over.
+        assert_eq!(left.open().theme(), None);
+    }
+
+    #[gpui::test]
     fn without_anybody_signed_in_the_workspaces_are_named_and_texts_can_be_copied(
         cx: &mut TestAppContext,
     ) {

@@ -1,5 +1,5 @@
-//! What the 1.x app has left for 2.0: the workspaces that somebody had, and what they wrote
-//! and never sent. `docs/rust-redesign/client-handoff.md` is the contract.
+//! What the 1.x app has left for 2.0: the workspaces that somebody had, what they wrote and
+//! never sent, and what they chose for this device. `docs/rust-redesign/client-handoff.md` is the contract.
 //!
 //! **The files of 1.x are only read,** so somebody who goes back finds everything as it was.
 //! What is done with is written down in a file of our own, which never has a word of a message.
@@ -13,11 +13,14 @@ use std::{
 use aulora_api::Id;
 use serde::{Deserialize, Serialize};
 
+mod choices;
 mod places;
 mod read;
 
+use choices::Choices;
 use read::Found;
 pub use {
+    choices::{Part, Sounds, Theme},
     places::Places,
     read::{State, Work, Workspace},
 };
@@ -38,6 +41,9 @@ struct Kept {
     /// The keys of what somebody has taken over, or doesn't want to see any more.
     #[serde(default)]
     done: BTreeSet<String>,
+    /// The parts of the choices that 2.0 has taken over, or doesn't need.
+    #[serde(default)]
+    chosen: BTreeSet<String>,
 }
 
 pub struct Past {
@@ -45,6 +51,7 @@ pub struct Past {
     kept: Kept,
     work: Vec<Work>,
     unreadable: bool,
+    choices: Choices,
 }
 
 impl Past {
@@ -67,6 +74,7 @@ impl Past {
                 vec![]
             },
             unreadable,
+            choices: theirs.as_deref().map(choices::choices).unwrap_or_default(),
         };
         let known = fs::read(&past.file).ok();
         let known: Option<Kept> = known.and_then(|text| serde_json::from_slice(&text).ok());
@@ -131,6 +139,41 @@ impl Past {
     /// let people only copy it.
     pub fn unowned(&self) -> impl Iterator<Item = &Work> {
         self.work().filter(|work| work.user.is_none())
+    }
+
+    fn waits(&self, part: Part) -> bool {
+        !self.kept.chosen.contains(part.name())
+    }
+
+    /// How 1.x looked. This and the next two are nothing if nobody changed them there, and
+    /// after [`Past::chosen`].
+    pub fn theme(&self) -> Option<Theme> {
+        self.choices.theme.filter(|_| self.waits(Part::Theme))
+    }
+
+    /// The settings for calls, as the JSON that 1.x kept, without its devices. Whoever reads
+    /// it checks every value.
+    pub fn voice(&self) -> Option<&str> {
+        let voice = self.choices.voice.as_deref();
+        voice.filter(|_| self.waits(Part::Voice))
+    }
+
+    pub fn sounds(&self) -> Option<&Sounds> {
+        let sounds = self.choices.sounds.as_ref();
+        sounds.filter(|_| self.waits(Part::Sounds))
+    }
+
+    /// 2.0 has taken this over, or somebody has chosen something in 2.0 already, which always
+    /// counts more. It is never offered again.
+    ///
+    /// # Errors
+    ///
+    /// If this can't be written down. It counts until the app ends.
+    pub fn chosen(&mut self, part: Part) -> io::Result<()> {
+        if self.kept.chosen.insert(part.name().to_owned()) {
+            self.save()?;
+        }
+        Ok(())
     }
 
     /// Somebody is signed in there now. True if anything is different.

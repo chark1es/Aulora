@@ -190,3 +190,51 @@ fn an_older_app_without_files_is_noticed() {
     room.leave("profiles.json", none.to_string());
     assert!(!room.open().is_unlisted());
 }
+
+#[test]
+fn what_somebody_chose_is_offered_once() {
+    let room = Room::new("choices");
+    assert_eq!(room.open().theme(), None, "an older 1.x wrote no such file");
+    // The full example that the tests of 1.x compare with has the same form.
+    let mut chose = json!({"format": "aulora-choices-handoff", "version": 1, "theme": "light",
+        "messageAlignment": "right",
+        "voice": {"inputVolume": 1.4, "pushToTalk": true, "videoResolution": "1080p"},
+        "sounds": {"enabled": true, "volume": 0.5,
+            "events": {"message": true, "call-ring": false, "odd": "yes"}}});
+    room.leave("choices.json", chose.to_string());
+    let mut past = room.open();
+    assert_eq!(past.theme(), Some(Theme::Light));
+    let voice: Value = serde_json::from_str(past.voice().unwrap()).unwrap();
+    assert_eq!(voice, chose["voice"]);
+    let sounds = past.sounds().unwrap();
+    assert!(sounds.enabled && (sounds.volume - 0.5).abs() < f32::EPSILON);
+    let events: Vec<_> = sounds
+        .events
+        .iter()
+        .map(|(name, on)| (&**name, *on))
+        .collect();
+    assert_eq!(events, [("call-ring", false), ("message", true)]);
+    // Taken over, one part is over, and the others wait for whoever has them.
+    past.chosen(Part::Theme).unwrap();
+    let mut past = room.open();
+    assert!(past.theme().is_none() && past.voice().is_some() && past.sounds().is_some());
+    past.chosen(Part::Voice).unwrap();
+    past.chosen(Part::Sounds).unwrap();
+    let past = room.open();
+    assert!(past.voice().is_none() && past.sounds().is_none());
+
+    // What nobody changed is null, and what makes no sense counts as that.
+    let _ = fs::remove_dir_all(room.0.join("ours"));
+    chose["theme"] = json!("purple");
+    chose["voice"] = Value::Null;
+    chose["sounds"]["volume"] = json!(40);
+    room.leave("choices.json", chose.to_string());
+    let past = room.open();
+    assert!(past.theme().is_none() && past.voice().is_none());
+    assert!((past.sounds().unwrap().volume - 2.).abs() < f32::EPSILON);
+    chose["sounds"] = json!("loud");
+    room.leave("choices.json", chose.to_string());
+    assert!(room.open().sounds().is_none());
+    room.leave("choices.json", "{");
+    assert!(room.open().sounds().is_none() && !room.open().is_unreadable());
+}
