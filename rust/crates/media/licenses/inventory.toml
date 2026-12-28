@@ -608,7 +608,7 @@ source = "https://hub.docker.com/r/livekit/livekit-server"
 version = "v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c"
 license = "Apache-2.0"
 notices = "LICENSE and NOTICE in the source repository"
-obligations = "Runs only in CI. The record that rust/licenses keeps for the shipped server stays planned."
+obligations = "Runs only in CI. rust/licenses has the entry for the one that operators run."
 review = "reviewed"
 included = false
 

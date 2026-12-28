@@ -35,6 +35,8 @@ jobs:
         working-directory: rust/pdf-pages
     env:
       AULORA_PDFIUM: ${{ github.workspace }}/rust/pdf-pages/pdfium/${{ matrix.library }}
+      AULORA_FALLBACK: ${{ github.workspace }}/rust/pdf-pages/pdfium/DroidSansFallback.ttf
+      AULORA_LETTERS: ${{ github.workspace }}/rust/pdf-pages/pdfium/LiberationSans-Regular.ttf
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
