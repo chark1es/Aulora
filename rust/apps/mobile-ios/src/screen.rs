@@ -82,6 +82,7 @@ pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
         && old.call == new.call
         && old.emojis == new.emojis
         && old.fields == new.fields
+        && old.filled == new.filled
         && (!title_counts || old.title == new.title)
 }
 

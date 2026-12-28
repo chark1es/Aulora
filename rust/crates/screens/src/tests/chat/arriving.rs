@@ -300,8 +300,12 @@ fn a_link_fills_in_a_server_and_goes_nowhere_by_itself() {
     let link = "aulora://connect?server=chat.example.org";
     assert!(client.returned(link.into(), NOW).is_empty());
     assert_eq!(client.typed(Kind::Address), SERVER);
-    // The field is built again, or what is in it wouldn't be seen.
-    assert_ne!(view(&mut client).shape, before);
+    // The field is built again, or what is in it wouldn't be seen. Also by a second link.
+    let filled = view(&mut client).shape.filled;
+    assert_ne!(filled, before.filled);
+    client.returned("aulora://connect?server=other.example.org".into(), NOW);
+    assert_ne!(view(&mut client).shape.filled, filled);
+    assert_eq!(client.typed(Kind::Address), "https://other.example.org");
     assert!(text(&mut client).contains("Go on only if you know it"));
 
     // Whoever is at a later step stays there.
@@ -336,7 +340,7 @@ fn an_invite_waits_for_one_account_and_goes_to_no_other() {
     assert_eq!(client.typed(Kind::Invite), "");
     assert!(client.returned(link(), NOW).is_empty());
     assert_eq!(client.typed(Kind::Invite), "ABCDEFGH");
-    assert_ne!(view(&mut client).shape, before);
+    assert_ne!(view(&mut client).shape.filled, before.filled);
     // She is in, so it is over.
     frame(
         &mut client,

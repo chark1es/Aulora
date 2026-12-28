@@ -149,6 +149,8 @@ pub(crate) struct Arriving {
     invite: Option<Invite>,
     /// The server that a link has put into the field.
     linked: Option<String>,
+    /// How often a link has filled in a field.
+    fills: u64,
     is_hidden: bool,
     /// What the app was already told to do, for the sign-ins of 1.x and for its messages.
     left: (bool, bool),
@@ -280,6 +282,7 @@ impl Arriving {
             text.push_str(more);
         };
         if let Some(linked) = &self.linked {
+            view.shape.filled = self.fills;
             add(&format!(
                 "A link has filled in {}. Go on only if you know it.",
                 host(linked)
@@ -382,7 +385,7 @@ impl Arriving {
         }
         let is_invited = self.invite_of(account.number).is_some();
         if is_invited && view.shape.fields.contains(&Kind::Invite) {
-            // Another text is another screen, so the field is built again with the code in it.
+            view.shape.filled = self.fills;
             let text = view.shape.text.get_or_insert_default();
             text.push_str("\n\n");
             text.push_str(FILLED_IN);
@@ -996,6 +999,7 @@ impl Client {
                     let address = origin.as_str().to_owned();
                     self.typed.put(Kind::Address, address.clone());
                     self.arriving.linked = Some(address);
+                    self.arriving.fills += 1;
                 }
             }
             Some(Link::Invite(code)) => self.invited(code),
@@ -1017,6 +1021,7 @@ impl Client {
         let owner = here.filter(outside).or_else(any);
         let owner = owner.map(|account| account.number);
         self.arriving.invite = Some(Invite { code, owner });
+        self.arriving.fills += 1;
         if self.is_signing_in() {
             // It waits for the end of that.
             return;

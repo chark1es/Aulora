@@ -204,6 +204,10 @@ pub struct Shape {
     pub paper: Option<(u64, Paper)>,
     /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
     pub emojis: bool,
+    /// Another number once the client itself has put something into a field, such as from a link.
+    /// It is another screen then, and its fields begin with
+    /// [`Client::typed`](crate::Client::typed) again.
+    pub filled: u64,
     /// The call that someone is in. The app draws it from [`Client::call`](crate::Client::call).
     pub call: bool,
 }
