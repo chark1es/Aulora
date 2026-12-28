@@ -9,7 +9,6 @@
 use aulora_account::{Do, Now};
 use aulora_calls::words;
 use aulora_media::{
-    control::CallId,
     engine::{CallView, Command, Phase, Problem},
     settings::{BackgroundEffect, Settings},
     video::{I420Frame, Rotation},
@@ -68,9 +67,8 @@ pub(crate) struct Own {
     is_back: bool,
     /// They want to be seen, and the system has to be asked first.
     wants: bool,
-    /// They come into a call of this account with it on, once they are in. The call that they
-    /// leave for that may go on for a moment, and has this ID.
-    joins: Option<(u64, Option<CallId>)>,
+    /// The engine was told to turn it on, and hasn't said yet what came of that.
+    starts: bool,
 }
 
 impl Own {
@@ -87,7 +85,7 @@ impl Own {
 
     /// The next call begins with the front camera, and without a wish from the last one.
     pub fn forget(&mut self) {
-        (self.is_back, self.wants, self.joins) = (false, false, None);
+        (self.is_back, self.wants, self.starts) = (false, false, false);
     }
 }
 
@@ -170,7 +168,7 @@ impl Client {
         Settings {
             // Everybody comes in muted. Whoever wants to be heard has to be asked first.
             join_muted: true,
-            // Whoever wants that is asked by the system first: see `follow_joining`.
+            // Whoever wants that is asked by the system first: see `follow_coming`.
             join_with_camera: false,
             camera_device_id: Some(if camera.is_back { BACK } else { FRONT }.into()),
             // Only like a mirror where someone looks at themselves.
@@ -192,39 +190,16 @@ impl Client {
         }
     }
 
-    /// They are on their way into a call, and may have chosen to be seen there. `left` is the one
-    /// that ends for it.
-    pub(crate) fn joins_seen(&mut self, account: u64, left: Option<CallId>) {
-        let joins = self.calling.tuning.joins_seen && self.calling.camera.is_there;
-        self.calling.camera.joins = joins.then_some((account, left));
-    }
-
-    /// Turns the camera on for whoever has just come in and has chosen that.
-    pub(crate) fn follow_joining(&mut self) {
-        // A phone shows one question at a time, and the one for the microphone came first.
-        if self.calling.wants || !self.is_shown {
-            return;
-        }
-        let Some((account, left)) = &self.calling.camera.joins else {
-            return;
-        };
-        let account = *account;
-        let view = self.calling.calls.as_ref().and_then(|calls| calls.view());
-        let is_in = view.is_some_and(|(number, view)| {
-            let call = view.call.as_ref().map(|call| &call.id);
-            number == account
-                && view.phase == Phase::Connected
-                && call.is_some()
-                && call != left.as_ref()
-        });
-        if is_in {
-            self.turn_camera(account, true);
-        }
-    }
-
     pub(crate) fn turn_camera(&mut self, account: u64, on: bool) {
-        (self.calling.camera.wants, self.calling.camera.joins) = (false, None);
+        self.calling.camera.wants = false;
+        // In the call that they come into, this says it anew.
+        if let Some(coming) = &mut self.calling.coming
+            && (!on || coming.left.is_none())
+        {
+            coming.seen = false;
+        }
         if !on {
+            self.calling.camera.starts = false;
             self.order(account, Command::Camera(false));
             return;
         }
@@ -265,7 +240,7 @@ impl Client {
             && let Some((account, _)) = view.filter(|_| can)
         {
             if allowed {
-                self.order(account, Command::Camera(true));
+                self.calling.camera.starts = self.order(account, Command::Camera(true));
             } else {
                 self.tell(NOT_ALLOWED);
             }
@@ -276,14 +251,28 @@ impl Client {
     /// Nobody looks at the app any more, so nobody would know what others see.
     pub(crate) fn close_camera(&mut self) {
         // Nor does it go on when they come back, perhaps much later.
-        (self.calling.camera.wants, self.calling.camera.joins) = (false, None);
+        self.calling.camera.wants = false;
+        if let Some(coming) = &mut self.calling.coming {
+            coming.seen = false;
+        }
+        let starts = std::mem::take(&mut self.calling.camera.starts);
         let view = self.calling.calls.as_ref().and_then(|calls| calls.view());
-        if let Some((account, view)) = view
-            && view.media.camera
-        {
-            self.order(account, Command::Camera(false));
+        let Some((account, view)) = view.filter(|(_, view)| view.phase != Phase::Idle) else {
+            return;
+        };
+        // Always: the engine can be about to turn it on, and what it said last is older.
+        self.order(account, Command::Camera(false));
+        if view.media.camera || starts {
             self.tell(LEFT);
         }
+    }
+
+    /// The engine has answered to the camera that was asked for.
+    pub(crate) fn follow_camera(&mut self) {
+        let view = self.calling.calls.as_ref().and_then(|calls| calls.view());
+        let is_answered =
+            view.is_none_or(|(_, view)| view.media.camera || !view.problems.is_empty());
+        self.calling.camera.starts &= !is_answered;
     }
 
     pub(crate) fn reveal_view(&self, account: u64) -> View {

@@ -19,7 +19,7 @@ use aulora_client_notices::Cue as Bell;
 /// A short sound in a call, which the app computes and plays.
 pub use aulora_media::audio::Cue;
 use aulora_media::{
-    control::{CallKind, JoinTarget, Refusal},
+    control::{CallId, CallKind, CallSnapshot, JoinTarget, Refusal},
     engine::{CallView, Command, Engine, ParticipantView, Phase, TileKey},
     quality::Stage as Reduction,
     session::TranscriptNotice,
@@ -315,6 +315,32 @@ impl Call {
     }
 }
 
+/// A call that somebody is on their way into, while they are still in another one or were just
+/// now. What they want there may not reach the one that they leave.
+pub(crate) struct Coming {
+    account: u64,
+    target: JoinTarget,
+    /// The call that ends for it, if the server lets them into the new one.
+    pub left: Option<CallId>,
+    /// They want to be heard there, and to be seen.
+    pub heard: bool,
+    pub seen: bool,
+}
+
+impl Coming {
+    fn leads_to(&self, call: &CallSnapshot) -> bool {
+        self.left.as_ref() != Some(&call.id)
+            && match &self.target {
+                JoinTarget::Call(id) => *id == call.id,
+                JoinTarget::Channel { channel, .. } => call.channel.as_ref() == Some(channel),
+                // Its first guest starts the call, so nobody knows the ID yet.
+                JoinTarget::Meeting { call: known, .. } => {
+                    known.as_ref().is_none_or(|known| *known == call.id)
+                }
+            }
+    }
+}
+
 /// The part of the client that is about calls.
 #[derive(Default)]
 pub(crate) struct Calling {
@@ -347,6 +373,7 @@ pub(crate) struct Calling {
     pub meeting: Option<(u64, Id)>,
     outputs: Vec<Output>,
     output: Option<i32>,
+    pub coming: Option<Coming>,
     /// The account whose call comes after the one that is being left.
     next: Option<u64>,
     /// Whether this person was connected at the last look, and who else was there.
@@ -505,7 +532,8 @@ impl Client {
         self.look_at_stage();
         self.follow_seats();
         self.follow_hushed();
-        self.follow_joining();
+        self.follow_coming();
+        self.follow_camera();
         self.follow_notice();
         self.settled(&mut out, now);
         out
@@ -703,6 +731,10 @@ impl Client {
             Act::Float => self.hints.push(Hint::Float),
             Act::Mute(true) => {
                 self.calling.wants = false;
+                // Whoever mutes themselves doesn't want to be heard in the next one either.
+                if let Some(coming) = &mut self.calling.coming {
+                    coming.heard = false;
+                }
                 // Its button goes, and nobody may be heard later because a finger was on it.
                 self.hold_to_talk(false);
                 self.order(account, Command::Mute(true));
@@ -730,6 +762,7 @@ impl Client {
             Act::Mirror(on) => self.mirror(*on),
             Act::Leave => {
                 self.calling.wants = false;
+                self.calling.coming = None;
                 self.calling.camera.forget();
                 self.calling.screen.forget();
                 self.order(account, Command::Leave);
@@ -743,6 +776,7 @@ impl Client {
                 if self.calling.unsent.take().is_none() {
                     self.order(account, Command::Dismiss);
                 }
+                self.calling.coming = None;
                 if self.call().is_some_and(|call| call.goes_on) {
                     // They stay in the one that they were in.
                     self.calling.meeting = None;
@@ -789,7 +823,10 @@ impl Client {
             JoinTarget::Channel { .. } | JoinTarget::Call(_) => None,
         };
         self.calling.camera.forget();
+        // An answer about the microphone is for the call before.
+        self.calling.wants = false;
         let joins_muted = self.calling.tuning.settings.join_muted;
+        let joins_seen = self.calling.tuning.joins_seen && self.calling.camera.is_there();
         let settings = self.engine_settings();
         let Some(calls) = &mut self.calling.calls else {
             return;
@@ -797,9 +834,10 @@ impl Client {
         let own = calls.view();
         let own = own.filter(|(_, view)| view.phase != Phase::Idle);
         let is_switch = own.as_ref().is_some_and(|(number, _)| *number != account);
+        let is_free = own.is_none();
         let left = own.and_then(|(_, view)| Some(view.call.as_ref()?.id.clone()));
         calls.set_settings(settings);
-        let sent = calls.switch(account, target, &self.accounts);
+        let sent = calls.switch(account, target.clone(), &self.accounts);
         self.calling.unsent = sent.err().map(words::unsent);
         if sent.is_ok() {
             self.calling.next = is_switch.then_some(account);
@@ -808,13 +846,53 @@ impl Client {
             self.panes
                 .cut_in(&account, |pane| matches!(pane, Pane::Before(_)));
             self.panes.push(account, Pane::Call(account));
-            self.joins_seen(account, left);
-            // The other call would hear them, as long as it isn't over.
-            if !joins_muted && !is_switch {
+            // On the way into one call and then into a meeting without one yet, nobody could tell
+            // the two apart. Then they come in quiet.
+            let is_unknown = matches!(target, JoinTarget::Meeting { call: None, .. });
+            let is_certain = is_free || left.is_some() || !is_unknown;
+            self.calling.coming = Some(Coming {
+                account,
+                target,
+                left,
+                // The call that they are in would hear them, as long as it isn't over.
+                heard: !joins_muted && !is_free && is_certain,
+                seen: joins_seen && is_certain,
+            });
+            if !joins_muted && is_free {
                 self.speak(account);
             }
         } else if let Some(why) = self.calling.unsent.take() {
             self.tell(why);
+        }
+    }
+
+    /// Whoever has just come in is heard and seen as they have chosen, and not a moment before.
+    fn follow_coming(&mut self) {
+        let Some(coming) = &mut self.calling.coming else {
+            return;
+        };
+        let account = coming.account;
+        let view = self.calling.calls.as_ref().and_then(Calls::view);
+        let is_in = view.is_some_and(|(number, view)| {
+            let call = view.call.as_ref();
+            number == account
+                && view.phase == Phase::Connected
+                && call.is_some_and(|call| coming.leads_to(call))
+        });
+        if !is_in {
+            return;
+        }
+        if std::mem::take(&mut coming.heard) {
+            self.speak(account);
+        }
+        // A phone shows one question at a time, and the one for the microphone came first.
+        let waits = self.calling.wants || !self.is_shown;
+        let seen = |coming: &Coming| coming.seen;
+        if self.calling.coming.as_ref().is_some_and(seen) && waits {
+            return;
+        }
+        if self.calling.coming.take().is_some_and(|coming| coming.seen) {
+            self.turn_camera(account, true);
         }
     }
 
@@ -952,6 +1030,7 @@ impl Client {
                     self.order(account, Command::Interrupted(true));
                 }
                 Sound::Ended => {
+                    self.calling.coming = None;
                     self.order(account, Command::Leave);
                     self.close_call(account);
                     self.tell(TAKEN);
@@ -1041,6 +1120,10 @@ impl Client {
         self.panes
             .cut(|pane| matches!(pane, Pane::Call(own) if Some(*own) != on && Some(*own) != next));
         if on.is_none() {
+            // The call of the other account is still on its way.
+            if next.is_none() {
+                self.calling.coming = None;
+            }
             self.calling.wants = false;
             self.calling.camera.forget();
             self.calling.screen.forget();
