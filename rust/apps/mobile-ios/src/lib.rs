@@ -29,6 +29,8 @@ mod face;
 #[cfg(target_os = "ios")]
 mod files;
 #[cfg(target_os = "ios")]
+mod float;
+#[cfg(target_os = "ios")]
 mod form;
 #[cfg(target_os = "ios")]
 mod going;
