@@ -7,12 +7,14 @@ use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class};
 use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UINavigationBarAppearance, UINavigationController,
-    UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
-    UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIApplication, UIApplicationDelegate, UINavigationController, UIResponder, UIScene,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIViewController, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 
-use crate::{chat::ChatController, directory::DirectoryController, session, theme::color};
+use aulora_ui_uikit::theme::{self, color};
+
+use crate::{chat::ChatController, directory::DirectoryController, session};
 
 thread_local! {
     /// Lives on the main thread, outside the scene, so drafts survive iOS
@@ -117,13 +119,7 @@ pub fn navigation(
     mtm: MainThreadMarker,
 ) -> Retained<UINavigationController> {
     let navigation = UINavigationController::initWithRootViewController(mtm.alloc(), root);
-    let appearance = UINavigationBarAppearance::new(mtm);
-    appearance.configureWithOpaqueBackground();
-    appearance.setBackgroundColor(Some(&color(|p| p.rail)));
-    let bar = navigation.navigationBar();
-    bar.setStandardAppearance(&appearance);
-    bar.setCompactAppearance(Some(&appearance));
-    bar.setScrollEdgeAppearance(Some(&appearance));
+    theme::paint(&navigation.navigationBar(), mtm);
     navigation
 }
 

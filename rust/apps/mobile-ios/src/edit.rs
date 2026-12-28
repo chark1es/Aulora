@@ -18,7 +18,7 @@ use objc2_ui_kit::{
 use crate::app::navigation;
 use crate::chat::ChatController;
 use crate::header;
-use crate::theme::{color, string};
+use aulora_ui_uikit::theme::{color, string};
 
 /// The longest message you can type, in UTF-16 units.
 pub const LIMIT: usize = 4000;

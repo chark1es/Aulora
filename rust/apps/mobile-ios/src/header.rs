@@ -8,7 +8,7 @@ use objc2_ui_kit::{
     UILayoutConstraintAxis, UINavigationItem, UIStackView, UIStackViewAlignment, UIView,
 };
 
-use crate::theme::{label, string};
+use aulora_ui_uikit::theme::{label, string};
 
 /// Shows `title` with "Offline" under it. VoiceOver reads them as one heading,
 /// with the full explanation.
