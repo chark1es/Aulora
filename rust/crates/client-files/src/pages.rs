@@ -1,0 +1,217 @@
+//! The pages of a PDF that the server draws: where each is in a long column, which are in
+//! view, and which pictures to load for that.
+use aulora_api::{
+    Id,
+    files::{GetPageText, GetPages, MOST_WIDE, Pages},
+};
+use std::ops::Range;
+
+/// An address is given up this long after it came. The server's own ends a little later.
+const FRESH_MS: i64 = 4 * 60 * 1000;
+/// Pictures are asked for in these widths, so that a window that is made a little wider
+/// doesn't load everything again.
+const WIDTHS: [u32; 7] = [160, 320, 640, 960, 1280, 1600, MOST_WIDE];
+/// What stands for a page that can't be read, in points: a sheet of A4.
+const BLANK: (f32, f32) = (595.0, 842.0);
+
+/// One version of a PDF.
+#[derive(Clone, Debug)]
+pub struct Column {
+    file: Id,
+    revision: i64,
+    pages: Pages,
+    since: i64,
+    asked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub page: u32,
+    /// In pixels.
+    pub width: u32,
+    /// On this server. It needs no session.
+    pub path: String,
+}
+
+/// The first question about a PDF.
+pub fn ask(file: Id, revision: i64) -> GetPages {
+    GetPages { file, revision }
+}
+
+impl Column {
+    pub fn new(file: Id, revision: i64, pages: Pages, now: i64) -> Self {
+        Self {
+            file,
+            revision,
+            pages,
+            since: now,
+            asked: false,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.pages.sizes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pages.sizes.is_empty()
+    }
+
+    /// False for a page that the server couldn't read. Say so in its place.
+    pub fn readable(&self, page: usize) -> bool {
+        let size = self.pages.sizes.get(page);
+        size.is_some_and(|(width, height)| *width > 0.0 && *height > 0.0)
+    }
+
+    /// Height for each unit of width.
+    fn shape(&self, page: usize) -> f32 {
+        let size = self.pages.sizes.get(page).copied();
+        let (width, height) = size.filter(|_| self.readable(page)).unwrap_or(BLANK);
+        height / width
+    }
+
+    /// How high a page is that is so wide, in the same unit.
+    pub fn height(&self, page: usize, width: f32) -> f32 {
+        self.shape(page) * width
+    }
+
+    /// The pages of which something is between `top` and `bottom`, if all are `width` wide
+    /// and `gap` apart, and how far down the first of them begins.
+    pub fn visible(&self, (top, bottom): (f32, f32), width: f32, gap: f32) -> (Range<usize>, f32) {
+        let (mut from, mut at) = (None, 0.0);
+        let mut to = 0;
+        for page in 0..self.len() {
+            let end = at + self.height(page, width);
+            if end >= top && at <= bottom {
+                from.get_or_insert((page, at));
+                to = page + 1;
+            }
+            at = end + gap;
+            if at > bottom {
+                break;
+            }
+        }
+        let (from, start) = from.unwrap_or((0, 0.0));
+        (from..to.max(from), start)
+    }
+
+    /// How far down a page begins.
+    pub fn top(&self, page: usize, width: f32, gap: f32) -> f32 {
+        let before = 0..page.min(self.len());
+        before.map(|page| self.height(page, width) + gap).sum()
+    }
+
+    /// The pictures for these pages, and one more at either end. `width` is in pixels of the
+    /// screen. Those in view come first. Empty while there is no address that works.
+    pub fn pictures(&self, view: Range<usize>, width: u32, now: i64) -> Vec<Picture> {
+        if self.stale(now) {
+            return Vec::new();
+        }
+        let wide = WIDTHS.into_iter().find(|wide| *wide >= width);
+        let width = wide.unwrap_or(MOST_WIDE);
+        let ends = [Some(view.end), view.start.checked_sub(1)];
+        let near = ends.into_iter().flatten();
+        let all = view.clone().chain(near).filter(|page| self.readable(*page));
+        let pictures = all.filter_map(|page| {
+            let page = u32::try_from(page).ok()?;
+            Some(Picture {
+                page,
+                width,
+                path: format!("{}/{page}/{width}", self.pages.url),
+            })
+        });
+        pictures.collect()
+    }
+
+    fn stale(&self, now: i64) -> bool {
+        now >= self.since + FRESH_MS
+    }
+
+    /// Asks for a new address, once, if the old one has ended or `refused` a picture.
+    pub fn renew(&mut self, refused: bool, now: i64) -> Option<GetPages> {
+        if self.asked || !(refused || self.stale(now)) {
+            return None;
+        }
+        self.asked = true;
+        Some(ask(self.file.clone(), self.revision))
+    }
+
+    /// The answer to [`renew`](Self::renew), or `None` if there was none.
+    pub fn renewed(&mut self, pages: Option<Pages>, now: i64) {
+        self.asked = false;
+        if let Some(pages) = pages {
+            (self.pages, self.since) = (pages, now);
+        }
+    }
+
+    /// Asks what a page says, to select, search and read aloud.
+    pub fn text(&self, page: u32) -> GetPageText {
+        GetPageText {
+            file: self.file.clone(),
+            revision: self.revision,
+            page,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(sizes: &[(f32, f32)]) -> Column {
+        let pages = Pages {
+            sizes: sizes.to_vec(),
+            url: "/v2/files/content/t".into(),
+        };
+        Column::new(Id::new("f").unwrap(), 3, pages, 0)
+    }
+
+    #[test]
+    fn pages_stand_below_each_other() {
+        // 100, 200 and 50 high if they are 100 wide.
+        let column = column(&[(10.0, 10.0), (10.0, 20.0), (20.0, 10.0)]);
+        let at = |top, bottom| column.visible((top, bottom), 100.0, 10.0);
+        assert_eq!(at(0.0, 50.0), (0..1, 0.0));
+        assert_eq!(at(90.0, 115.0), (0..2, 0.0));
+        assert_eq!(at(105.0, 200.0), (1..2, 110.0));
+        assert_eq!(at(300.0, 9000.0), (1..3, 110.0));
+        assert_eq!(at(315.0, 330.0), (2..3, 320.0));
+        assert!(at(9000.0, 9100.0).0.is_empty());
+        assert_eq!(column.top(2, 100.0, 10.0), 320.0);
+    }
+
+    #[test]
+    fn pictures_come_in_a_few_widths_and_those_in_view_first() {
+        let column = column(&[(10.0, 10.0), (10.0, 10.0), (0.0, 0.0), (10.0, 10.0)]);
+        let of = |view, width| {
+            let pictures = column.pictures(view, width, 0);
+            let each = pictures.iter().map(|it| (it.page, it.width));
+            each.collect::<Vec<_>>()
+        };
+        assert_eq!(of(1..2, 700), [(1, 960), (0, 960)]);
+        assert_eq!(of(0..4, 9000), [(0, 2048), (1, 2048), (3, 2048)]);
+        let first = &column.pictures(0..1, 1, 0)[0];
+        assert_eq!(first.path, "/v2/files/content/t/0/160");
+        // One that can't be read has a place all the same.
+        assert!(!column.readable(2) && (column.height(2, 595.0) - 842.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn an_address_that_has_ended_is_asked_for_once() {
+        let mut column = column(&[(10.0, 10.0)]);
+        assert!(column.renew(false, FRESH_MS - 1).is_none());
+        assert!(column.pictures(0..1, 100, FRESH_MS).is_empty());
+        assert_eq!(column.renew(false, FRESH_MS).unwrap().revision, 3);
+        assert!(column.renew(true, FRESH_MS).is_none());
+        // Without an answer it is asked for again.
+        column.renewed(None, FRESH_MS);
+        assert!(column.renew(false, FRESH_MS).is_some());
+        let pages = column.pages.clone();
+        column.renewed(Some(pages), FRESH_MS);
+        assert_eq!(column.pictures(0..1, 100, FRESH_MS).len(), 1);
+        assert!(
+            column.renew(true, FRESH_MS).is_some(),
+            "a picture was refused"
+        );
+    }
+}
