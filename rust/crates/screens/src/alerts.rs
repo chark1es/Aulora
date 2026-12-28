@@ -123,10 +123,7 @@ impl Client {
             .unwrap_or_default();
         self.alerts = Some(Alerts {
             notices: Notices::new(kept.settings.clone(), zone),
-            reach: Reach {
-                known: kept.known.clone(),
-                ..Reach::default()
-            },
+            reach: Reach::new(kept.known.clone()),
             later: kept.later,
             kept,
             out: vec![],

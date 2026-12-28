@@ -87,6 +87,14 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
+    /// `known` is what [`Self::known`] was in the last run.
+    pub fn new(known: Known) -> Self {
+        Self {
+            known,
+            ..Self::default()
+        }
+    }
+
     pub fn found(&mut self, address: Option<PushTarget>, now: Now) {
         self.finding = false;
         if address.is_some() {
