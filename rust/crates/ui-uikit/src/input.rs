@@ -170,14 +170,19 @@ pub fn replace(field: &UITextView, place: Range<usize>, with: &NSString) {
 }
 
 /// The text is another one, so what was changed before can't be taken back any more. It could
-/// be about words that somebody else wrote since.
-pub fn forget_changes(field: &UITextView) {
-    // SAFETY: what every responder has, an NSUndoManager or nothing, and its method.
+/// be about words that somebody else wrote since. False in the middle of a change, when UIKit
+/// still notes it down: do it again later then.
+pub fn forget_changes(field: &UITextView) -> bool {
+    // SAFETY: what every responder has, an NSUndoManager or nothing, a number of it, and its
+    // method.
     unsafe {
         let manager: Option<Retained<AnyObject>> = msg_send![field, undoManager];
-        if let Some(manager) = manager {
+        let Some(manager) = manager else { return true };
+        let level: NSInteger = msg_send![&*manager, groupingLevel];
+        if level == 0 {
             let () = msg_send![&*manager, removeAllActions];
         }
+        level == 0
     }
 }
 

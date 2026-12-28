@@ -24,10 +24,10 @@ use objc2_ui_kit::{
     NSIndexPathUIKitAdditions, NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonType,
     UIContentSizeCategoryAdjusting, UIContextMenuConfiguration, UIFontTextStyleBody,
     UIFontTextStyleSubheadline, UIKeyboardType, UILabel, UILayoutConstraintAxis, UIReturnKeyType,
-    UIScrollView, UIScrollViewDelegate, UIStackView, UITableView, UITableViewCell,
-    UITableViewCellSelectionStyle, UITableViewController, UITableViewDataSource,
-    UITableViewDelegate, UITableViewRowAnimation, UITableViewStyle, UITextView, UITextViewDelegate,
-    UIView,
+    UIScrollView, UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDelegate, UIStackView,
+    UITableView, UITableViewCell, UITableViewCellSelectionStyle, UITableViewController,
+    UITableViewDataSource, UITableViewDelegate, UITableViewRowAnimation, UITableViewStyle,
+    UITextView, UITextViewDelegate, UIView,
 };
 
 use crate::app;
@@ -45,6 +45,8 @@ const ROWS: NSInteger = 1;
 /// then only lays out what is in view. Otherwise it would lay out all of it with every letter,
 /// which takes a quarter of a second in a note of 500 paragraphs.
 const LONG: usize = 2_000;
+/// It stops with fewer than these, so that nobody who writes around the border meets both.
+const SHORT: usize = 1_500;
 
 struct Field {
     text: Retained<UITextView>,
@@ -62,6 +64,8 @@ struct Field {
     /// Whether it scrolls by itself, and how high it is then.
     scrolls: Cell<bool>,
     room: Retained<NSLayoutConstraint>,
+    /// It has another text, and UIKit was too busy to forget what was changed in the old one.
+    remembers: Cell<bool>,
 }
 
 struct Parts {
@@ -85,6 +89,8 @@ pub struct PageIvars {
     /// Whether the keyboard came by itself. It does that once, and not again when someone comes
     /// back.
     has_begun: Cell<bool>,
+    /// How much of the page is in view, at the last look.
+    seen: Cell<f64>,
 }
 
 define_class!(
@@ -129,6 +135,11 @@ define_class!(
                     field.height.set(field.wanted());
                 }
             }
+            // This also runs while someone scrolls.
+            let seen = self.seen();
+            if self.ivars().seen.replace(seen) != seen {
+                turn::wake(app::draw);
+            }
         }
     }
 
@@ -137,8 +148,11 @@ define_class!(
         /// The keyboard came or went, or the phone was turned. This can be in the middle of
         /// UIKit's own work, so the fields get their new height soon.
         #[unsafe(method(scrollViewDidChangeAdjustedContentInset:))]
-        fn room_changed(&self, _: &UIScrollView) {
-            turn::wake(app::draw);
+        fn room_changed(&self, scrolls: &UIScrollView) {
+            // A long text reports here too.
+            if self.tableView().is_some_and(|table| table.isEqual(Some(scrolls))) {
+                turn::wake(app::draw);
+            }
         }
     }
 
@@ -268,6 +282,10 @@ impl Field {
             .constraintGreaterThanOrEqualToConstant(TARGET)
             .setActive(true);
         let room = text.heightAnchor().constraintEqualToConstant(TARGET);
+        // The cell keeps its old height until the table asks for the new one, and that comes first.
+        room.setPriority(999.);
+        // The page keeps clear of the bars. The text would jump if it did that too.
+        text.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
         let state = label(ns_string!(""), small, 0, |p| p.text_muted, mtm);
         state.setHidden(true);
         let theirs = Line::new(|p| p.text, 0, mtm);
@@ -289,6 +307,7 @@ impl Field {
             height: Cell::new(0.),
             scrolls: Cell::new(false),
             room,
+            remembers: Cell::new(false),
         }
     }
 
@@ -299,7 +318,8 @@ impl Field {
 
     /// How high it is now, if there is so much `room` for a long text.
     fn measure(&self, room: f64) -> f64 {
-        let scrolls = self.is_long && self.text.text().len_utf16() > LONG;
+        let most = if self.scrolls.get() { SHORT } else { LONG };
+        let scrolls = self.is_long && self.text.text().len_utf16() > most;
         if scrolls && self.room.constant() != room {
             self.room.setConstant(room);
         }
@@ -310,9 +330,18 @@ impl Field {
         if scrolls { room } else { self.wanted() }
     }
 
+    /// Nobody takes back what somebody else wrote. False if UIKit is still too busy for that.
+    fn forget(&self) -> bool {
+        if self.remembers.get() && input::forget_changes(&self.text) {
+            self.remembers.set(false);
+        }
+        !self.remembers.get()
+    }
+
     fn put(&self, fill: &Fill) {
         self.text.setText(Some(&string(&fill.text)));
-        input::forget_changes(&self.text);
+        self.remembers.set(true);
+        self.forget();
         // Whoever comes here first goes on at the end, where UIKit puts the caret.
         if let Some(chosen) = &fill.chosen {
             input::choose(&self.text, chosen.clone());
@@ -365,6 +394,7 @@ impl PageScreen {
             parts: RefCell::new(None),
             was_seen: Cell::new(false),
             has_begun: Cell::new(false),
+            seen: Cell::new(0.),
         });
         // SAFETY: UITableViewController's designated initializer.
         let this: Retained<Self> =
@@ -539,24 +569,30 @@ impl PageScreen {
         let Some(parts) = parts else { return };
         let status = ivars.view.borrow().status.clone();
         let mut says = vec![];
+        let mut are_others = false;
         if parts.status.say(status.as_deref()) {
             says.extend(status);
         }
         for (at, (field, new)) in parts.fields.iter().zip(&page.fields).enumerate() {
+            field.forget();
             if let Some(fill) = &new.fill {
                 field.put(fill);
                 app::filled_page((ivars.account, &ivars.paper, at), typing(&field.text));
             }
             says.extend(field.show(new));
-            self.offer(at, field, &new.offers, &mut says);
+            are_others |= self.offer(at, field, &new.offers, &mut says);
         }
         if let Some(last) = parts.fields.last() {
             self.show_marks(last, page.has_marks);
         }
-        self.show_buttons(&parts, &page.buttons);
+        are_others |= self.show_buttons(&parts, &page.buttons);
         self.fit();
         self.begin(&page);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
+        if are_others && is_seen {
+            // First, because it can cut off what is being said.
+            speech::parts_changed(self.mtm());
+        }
         for words in says.iter().filter(|_| is_seen) {
             speech::say(words, self.mtm());
         }
@@ -579,10 +615,10 @@ impl PageScreen {
     }
 
     /// Shows the names that fit what someone types.
-    fn offer(&self, at: usize, field: &Field, new: &[Offer], says: &mut Vec<String>) {
+    fn offer(&self, at: usize, field: &Field, new: &[Offer], says: &mut Vec<String>) -> bool {
         let old = field.offers.replace(new.to_vec());
         if old == new {
-            return;
+            return false;
         }
         let mtm = self.mtm();
         for button in field.names_row.arrangedSubviews().to_vec() {
@@ -610,7 +646,6 @@ impl PageScreen {
             field.names_row.addArrangedSubview(&button);
         }
         field.names.setHidden(new.is_empty());
-        speech::parts_changed(mtm);
         if let Some(best) = new.first().filter(|_| old.is_empty()) {
             // Someone who can't see them has to know that they are there.
             let count = new.len();
@@ -619,6 +654,7 @@ impl PageScreen {
                 best.name
             ));
         }
+        true
     }
 
     /// Puts the buttons for Markdown above the keyboard, or takes them away.
@@ -680,7 +716,7 @@ impl PageScreen {
         let Some((last, field)) = parts.fields.iter().enumerate().next_back() else {
             return;
         };
-        if !input::undo(&field.text, again) {
+        if !(field.forget() && input::undo(&field.text, again)) {
             let words = if again {
                 "There is nothing to do again"
             } else {
@@ -713,7 +749,9 @@ impl PageScreen {
         self.follow(&field.text);
     }
 
-    fn show_buttons(&self, parts: &Parts, new: &[Button]) {
+    /// Says whether they are others than before.
+    fn show_buttons(&self, parts: &Parts, new: &[Button]) -> bool {
+        let mut is_other = false;
         let have = parts.buttons.borrow().clone();
         if !have.iter().map(|(own, _)| own).eq(new) {
             for (_, old) in have {
@@ -729,13 +767,22 @@ impl PageScreen {
                 parts.bar.addArrangedSubview(button);
             }
             parts.buttons.replace(made);
-            speech::parts_changed(self.mtm());
+            is_other = true;
         }
         let busy = self.ivars().view.borrow().busy;
         for (own, button) in parts.buttons.borrow().clone() {
             // Nobody should have to wait for a way out.
             button.setEnabled(!busy || own.action == Action::Back);
         }
+        is_other
+    }
+
+    /// How much of the page is in view, between the bars and above the keyboard.
+    fn seen(&self) -> f64 {
+        self.tableView().map_or(0., |table| {
+            let edges = table.adjustedContentInset();
+            table.bounds().size.height - edges.top - edges.bottom
+        })
     }
 
     /// Lets the cell grow or shrink with its texts. The keyboard stays.
@@ -743,8 +790,8 @@ impl PageScreen {
         let (Some(parts), Some(table)) = (self.parts(), self.tableView()) else {
             return;
         };
-        let edges = table.adjustedContentInset();
-        let seen = table.bounds().size.height - edges.top - edges.bottom;
+        let seen = self.seen();
+        self.ivars().seen.set(seen);
         // A strip of the page stays beside it, where a finger scrolls that.
         let room = (seen - TARGET).max(3. * TARGET);
         let mut is_other = false;

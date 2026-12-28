@@ -146,6 +146,25 @@ pub fn stays() {
     holds(&app.element(Kind::Area, TEXT), "one two");
 }
 
+/// A text grows so long that it scrolls by itself, while Theo types. The focus and the cursor
+/// stay, without another tap.
+pub fn grows() {
+    allow();
+    let title = once("Way");
+    let body = "along the ridge ".repeat(124);
+    let args = format!(r#"{{"title": "{title}", "body": "{body}"}}"#);
+    does("mira", "notes.create", &args);
+    let app = read("All notes", &title);
+    begin(&app);
+    if !leaves_out("type") {
+        // The border is at 2,000.
+        app.types("and down to the lake");
+    }
+    app.types(" and back");
+    let field = app.element(Kind::Area, TEXT);
+    holds(&field, &format!("{body}and down to the lake and back"));
+}
+
 /// Somebody takes the right to see notes away while Theo writes. Only Theo's own words are
 /// left, and nothing says that there are notes.
 pub fn loses_them() {

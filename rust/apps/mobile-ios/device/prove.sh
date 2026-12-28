@@ -230,6 +230,9 @@ check_server() {
   step "two write in a note, and the cursor stays" "${run[@]}" testNoteTwoWrite 1/0 || true
   step "no draft is made up" "${run[@]}" testNoteStays 0/1 type || true
   step "a draft is there after the app was ended" "${run[@]}" testNoteStays 1/0 || true
+  step "a text doesn't grow by itself" "${run[@]}" testNoteGrows 0/1 type || true
+  step "a text grows while someone types, and the cursor stays" \
+    "${run[@]}" testNoteGrows 1/0 || true
   step "notes that nobody takes away stay" \
     "${run[@]}" testNoteLost 0/1 access.unassign_role || true
   step "lost notes go, and the words for them stay" "${run[@]}" testNoteLost 1/0 || true
