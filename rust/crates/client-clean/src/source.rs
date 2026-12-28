@@ -1,6 +1,6 @@
 //! The file, as the parsers see it. They are written as if they could read it at once.
 //! In truth each read that isn't at hand stops them, until somebody hands in the bytes.
-use crate::Why;
+use crate::{Tells, Why};
 use std::{
     future::poll_fn,
     ops::Range,
@@ -25,6 +25,8 @@ pub fn lock(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
 
 pub struct Source {
     pub size: u64,
+    /// What the parsers have found so far among what goes.
+    pub tells: Tells,
     slot: Arc<Mutex<Slot>>,
     start: u64,
     block: Vec<u8>,
@@ -34,6 +36,7 @@ impl Source {
     pub fn new(size: u64, slot: Arc<Mutex<Slot>>) -> Self {
         Self {
             size,
+            tells: Tells::default(),
             slot,
             start: 0,
             block: Vec::new(),
@@ -115,6 +118,20 @@ impl Source {
             all.extend_from_slice(&some[..some.len().min(left)]);
         }
         Ok(all)
+    }
+
+    /// Looks for a place and a camera in something that goes.
+    pub async fn listen(&mut self, range: Range<u64>) -> Result<(), Why> {
+        let length = range.end.saturating_sub(range.start);
+        if self.is_blank(range.start, length).await? {
+            return Ok(());
+        }
+        match self.load(range).await {
+            Ok(text) => self.tells.words(&text),
+            Err(Why::Unread) => return Err(Why::Unread),
+            Err(_) => self.tells.unsure(),
+        }
+        Ok(())
     }
 
     /// Whether the file has these bytes there.
