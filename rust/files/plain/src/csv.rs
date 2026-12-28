@@ -1,0 +1,376 @@
+//! The grid a CSV file's text holds. It keeps where each field stands, so that
+//! setting one leaves every other byte alone. A value is only ever text: one
+//! that starts with `=` is shown and stored, never worked out.
+
+use crate::{Refusal, TextEdit};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug)]
+pub struct CsvLimits {
+    pub rows: usize,
+    pub columns: usize,
+    /// Fields in all rows together.
+    pub fields: usize,
+}
+
+impl Default for CsvLimits {
+    fn default() -> Self {
+        Self {
+            rows: 1_000_000,
+            columns: 16_384,
+            fields: 5_000_000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Field {
+    /// Without its quotes.
+    pub value: String,
+    /// Where it stands in the text, quotes included.
+    pub start: usize,
+    pub end: usize,
+    pub quoted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Row {
+    fields: Vec<Field>,
+    /// The first byte after the row's ending.
+    next: usize,
+}
+
+impl Row {
+    fn start(&self) -> usize {
+        self.fields[0].start
+    }
+
+    fn end(&self) -> usize {
+        self.fields[self.fields.len() - 1].end
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Grid {
+    pub delimiter: char,
+    rows: Vec<Row>,
+}
+
+/// Rows and columns count from zero.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "edit", rename_all = "snake_case")]
+pub enum CsvEdit {
+    /// Set a field that held `seen`. A field past the row's last holds "".
+    Set {
+        row: usize,
+        column: usize,
+        seen: String,
+        value: String,
+    },
+    /// Put a row in front of row `row`, or after the last.
+    InsertRow {
+        row: usize,
+        values: Vec<String>,
+    },
+    RemoveRow {
+        row: usize,
+    },
+    /// Put an empty column in front of column `column`, or after a row's last.
+    InsertColumn {
+        column: usize,
+    },
+    RemoveColumn {
+        column: usize,
+    },
+}
+
+const DELIMITERS: [u8; 4] = [b',', b';', b'\t', b'|'];
+const BIG: Refusal = Refusal("the table is too large to show as a grid");
+const QUOTES: Refusal = Refusal("the table's quotes don't match, so it can only be edited as text");
+/// Rows read to tell which delimiter a file uses.
+const SAMPLE: usize = 20;
+
+struct Reading<'a> {
+    text: &'a str,
+    delimiter: u8,
+    at: usize,
+}
+
+impl Reading<'_> {
+    fn byte(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.at).copied()
+    }
+
+    fn quoted(&mut self) -> Result<Field, Refusal> {
+        let start = self.at;
+        self.at += 1;
+        let mut value = String::new();
+        loop {
+            let rest = &self.text[self.at..];
+            let quote = rest.find('"').ok_or(QUOTES)?;
+            value.push_str(&rest[..quote]);
+            self.at += quote + 1;
+            if self.byte() != Some(b'"') {
+                break;
+            }
+            value.push('"');
+            self.at += 1;
+        }
+        let ends = |b| b == self.delimiter || matches!(b, b'\r' | b'\n');
+        if !self.byte().is_none_or(ends) {
+            return Err(QUOTES);
+        }
+        Ok(Field {
+            value,
+            start,
+            end: self.at,
+            quoted: true,
+        })
+    }
+
+    fn field(&mut self) -> Result<Field, Refusal> {
+        if self.byte() == Some(b'"') {
+            return self.quoted();
+        }
+        let start = self.at;
+        let ends = [char::from(self.delimiter), '\r', '\n'];
+        let rest = &self.text[start..];
+        self.at += rest.find(ends).unwrap_or(rest.len());
+        Ok(Field {
+            value: self.text[start..self.at].to_owned(),
+            start,
+            end: self.at,
+            quoted: false,
+        })
+    }
+
+    fn row(&mut self, most: usize) -> Result<Row, Refusal> {
+        let mut fields = vec![self.field()?];
+        while self.byte() == Some(self.delimiter) {
+            if fields.len() == most {
+                return Err(BIG);
+            }
+            self.at += 1;
+            fields.push(self.field()?);
+        }
+        if self.byte() == Some(b'\r') {
+            self.at += 1;
+        }
+        if self.byte() == Some(b'\n') {
+            self.at += 1;
+        }
+        Ok(Row {
+            fields,
+            next: self.at,
+        })
+    }
+}
+
+fn read(text: &str, delimiter: u8, most: usize, limits: &CsvLimits) -> Result<Vec<Row>, Refusal> {
+    let mut reading = Reading {
+        text,
+        delimiter,
+        at: 0,
+    };
+    let (mut rows, mut fields) = (Vec::new(), 0);
+    while reading.at < text.len() && rows.len() < most {
+        let row = reading.row(limits.columns)?;
+        fields += row.fields.len();
+        if rows.len() == limits.rows || fields > limits.fields {
+            return Err(BIG);
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// The delimiter that splits the first rows into the most columns, all rows
+/// alike if any does that.
+fn delimiter(text: &str, limits: &CsvLimits) -> u8 {
+    let judged = DELIMITERS.map(|delimiter| {
+        let rows = read(text, delimiter, SAMPLE, limits).unwrap_or_default();
+        let widths: Vec<usize> = rows.iter().map(|r| r.fields.len()).collect();
+        let first = widths.first().copied().unwrap_or(0);
+        let even = first > 1 && widths.iter().all(|&w| w == first);
+        (even, first)
+    });
+    let (mut best, mut found) = ((false, 1), b',');
+    for (judged, delimiter) in judged.into_iter().zip(DELIMITERS) {
+        if judged > best {
+            (best, found) = (judged, delimiter);
+        }
+    }
+    found
+}
+
+impl Grid {
+    /// Reads the text as a table. Without a delimiter the likeliest is taken.
+    pub fn read(text: &str, given: Option<char>, limits: CsvLimits) -> Result<Self, Refusal> {
+        let given = given.map(|c| {
+            let byte = u8::try_from(c).ok().filter(|b| DELIMITERS.contains(b));
+            byte.ok_or(Refusal("that character can't separate columns"))
+        });
+        let delimiter = match given {
+            Some(delimiter) => delimiter?,
+            None => delimiter(text, &limits),
+        };
+        Ok(Self {
+            delimiter: char::from(delimiter),
+            rows: read(text, delimiter, usize::MAX, &limits)?,
+        })
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The widest row's.
+    pub fn column_count(&self) -> usize {
+        self.rows.iter().map(|r| r.fields.len()).max().unwrap_or(0)
+    }
+
+    /// A row's fields; rows may differ in how many they have.
+    pub fn row(&self, row: usize) -> Option<&[Field]> {
+        self.rows.get(row).map(|r| r.fields.as_slice())
+    }
+
+    pub fn value(&self, row: usize, column: usize) -> &str {
+        let field = self.row(row).and_then(|r| r.get(column));
+        field.map_or("", |f| f.value.as_str())
+    }
+
+    /// A value as the file writes it. It stays in quotes if it was in them.
+    fn written(&self, value: &str, quoted: bool) -> String {
+        let special = value.contains([self.delimiter, '"', '\r', '\n']);
+        if special || quoted {
+            format!("\"{}\"", value.replace('"', "\"\""))
+        } else {
+            value.to_owned()
+        }
+    }
+
+    fn set(
+        &self,
+        text: &str,
+        at: (usize, usize),
+        seen: &str,
+        value: &str,
+    ) -> Result<Vec<TextEdit>, Refusal> {
+        let row = self.rows.get(at.0).ok_or(Refusal("no such row"))?;
+        if at.1 >= CsvLimits::default().columns {
+            return Err(BIG);
+        }
+        if self.value(at.0, at.1) != seen {
+            return Err(Refusal("the field changed since it was read"));
+        }
+        if seen == value {
+            return Ok(Vec::new());
+        }
+        let Some(field) = row.fields.get(at.1) else {
+            let missing = at.1 + 1 - row.fields.len();
+            let between = self.delimiter.to_string().repeat(missing);
+            let written = between + &self.written(value, false);
+            return Ok(vec![over(text, row.end(), row.end(), written)]);
+        };
+        // Alone on its line, nothing at all would be no row.
+        let only = value.is_empty() && row.fields.len() == 1;
+        let written = self.written(value, field.quoted || only);
+        Ok(vec![over(text, field.start, field.end, written)])
+    }
+
+    fn insert_row(&self, text: &str, row: usize, values: &[String]) -> Result<TextEdit, Refusal> {
+        if values.is_empty() || values.len() > CsvLimits::default().columns {
+            return Err(Refusal("a row needs at least one field and not too many"));
+        }
+        let only = values.len() == 1 && values[0].is_empty();
+        let written: Vec<String> = values.iter().map(|v| self.written(v, only)).collect();
+        let line = written.join(&self.delimiter.to_string());
+        if let Some(next) = self.rows.get(row) {
+            return Ok(over(text, next.start(), next.start(), line + "\n"));
+        }
+        if row != self.rows.len() {
+            return Err(Refusal("no such row"));
+        }
+        // A file whose last line isn't ended stays one.
+        let open = self.rows.last().is_some_and(|last| last.end() == last.next);
+        let line = if open {
+            format!("\n{line}")
+        } else {
+            line + "\n"
+        };
+        Ok(over(text, text.len(), text.len(), line))
+    }
+
+    fn remove_row(&self, text: &str, row: usize) -> Result<TextEdit, Refusal> {
+        let gone = self.rows.get(row).ok_or(Refusal("no such row"))?;
+        let open = gone.end() == gone.next;
+        let before = row.checked_sub(1).filter(|_| open);
+        let start = before.map_or(gone.start(), |r| self.rows[r].end());
+        Ok(over(text, start, gone.next, String::new()))
+    }
+
+    fn insert_column(&self, text: &str, column: usize) -> Result<Vec<TextEdit>, Refusal> {
+        let widest = self.column_count();
+        if column > widest || widest >= CsvLimits::default().columns {
+            return Err(Refusal("no such column"));
+        }
+        let rows = self.rows.iter().filter(|r| column <= r.fields.len());
+        let edits = rows.map(|row| {
+            let at = row.fields.get(column).map_or(row.end(), |f| f.start);
+            over(text, at, at, self.delimiter.to_string())
+        });
+        Ok(edits.collect())
+    }
+
+    fn remove_column(&self, text: &str, column: usize) -> Result<Vec<TextEdit>, Refusal> {
+        if column >= self.column_count() {
+            return Err(Refusal("no such column"));
+        }
+        if self.column_count() == 1 {
+            return Err(Refusal("the only column can't be removed"));
+        }
+        let rows = self.rows.iter().filter(|r| column < r.fields.len());
+        let edits = rows.map(|row| {
+            let field = &row.fields[column];
+            let (start, end) = match (row.fields.get(column + 1), column) {
+                (Some(next), _) => (field.start, next.start),
+                (None, 0) => (field.start, field.end),
+                (None, _) => (row.fields[column - 1].end, field.end),
+            };
+            // A row of one field keeps its place, empty.
+            let alone = row.fields.len() == 1;
+            over(text, start, end, if alone { "\"\"" } else { "" }.to_owned())
+        });
+        Ok(edits.collect())
+    }
+
+    /// The edits to `text`, which this grid was read from, that `edit` takes.
+    pub fn plan(&self, text: &str, edit: &CsvEdit) -> Result<Vec<TextEdit>, Refusal> {
+        if self.rows.last().map_or(0, |r| r.next) != text.len() {
+            return Err(Refusal("the text changed since it was read"));
+        }
+        match edit {
+            CsvEdit::Set {
+                row,
+                column,
+                seen,
+                value,
+            } => self.set(text, (*row, *column), seen, value),
+            CsvEdit::InsertRow { row, values } => Ok(vec![self.insert_row(text, *row, values)?]),
+            CsvEdit::RemoveRow { row } => Ok(vec![self.remove_row(text, *row)?]),
+            CsvEdit::InsertColumn { column } => self.insert_column(text, *column),
+            CsvEdit::RemoveColumn { column } => self.remove_column(text, *column),
+        }
+    }
+}
+
+/// An edit of the text as it stands. A place the text doesn't have, as when it
+/// isn't the one the grid was read from, is found out when the edit is made.
+fn over(text: &str, start: usize, end: usize, new: String) -> TextEdit {
+    TextEdit {
+        start,
+        end,
+        seen: text.get(start..end).unwrap_or_default().to_owned(),
+        text: new,
+    }
+}
