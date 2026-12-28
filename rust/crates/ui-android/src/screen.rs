@@ -17,6 +17,17 @@ use crate::{
     widgets::{Back, Frame, Style, empty_row, set_text, show_if},
 };
 
+/// Who gets a touch on a list, once its screen has seen it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    /// The rows, with everything in them.
+    ToRows,
+    /// The rows, but no link in their texts.
+    PastLinks,
+    /// Nobody. The rows get nothing more of it.
+    Nowhere,
+}
+
 /// Android's callbacks, for the screen whose views they come from. The defaults suit
 /// a screen without the control in question.
 pub trait Screen {
@@ -101,12 +112,11 @@ pub trait Screen {
     }
 
     /// A finger on a list that asked for this, with [`List::watch_touches`]. `action` is a
-    /// value of `MotionEvent.ACTION_*`, and the place is in pixels. True if the rows should
-    /// get nothing more of this touch.
+    /// value of `MotionEvent.ACTION_*`, and the place is in pixels.
     ///
     /// [`List::watch_touches`]: crate::widgets::List::watch_touches
-    fn touched(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<bool> {
-        Ok(false)
+    fn touched(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<Goes> {
+        Ok(Goes::ToRows)
     }
 
     fn laid_out(&self, _: &mut Env, _: &Host) -> Result<()> {

@@ -29,6 +29,13 @@ pub enum Meant {
 }
 
 impl Meant {
+    /// Whether what is in the row counts for itself, such as a link, a reaction or a quote.
+    /// Whoever hits one in a row that has just moved aimed at the row and not at that, so the
+    /// touch is one on the row.
+    pub fn counts_parts(self) -> bool {
+        self == Self::Now
+    }
+
     /// The row that a touch on `hit` counts for, also one on the button at its end. Nothing if
     /// the one that somebody meant is gone, because no other one takes its place.
     pub fn row(self, hit: Option<&Row>, rows: &[Row]) -> Option<Row> {
@@ -215,10 +222,13 @@ mod tests {
         let mut taller = stand(&[1, 2, 3], 0.);
         taller[2].bottom += 20.;
         aim.laid_out(taller, after(2_000));
+        // Its links lie elsewhere too, and none of them opens.
         aim.touched(120., after(2_100));
-        assert_eq!(aim.take(), Meant::Row(3));
+        assert_eq!(aim.meant(), Meant::Row(3));
+        assert!(!aim.take().counts_parts());
         aim.touched(60., after(2_100));
-        assert_eq!(aim.take(), Meant::Now);
+        assert_eq!(aim.meant(), Meant::Now);
+        assert!(aim.take().counts_parts());
     }
 
     #[test]

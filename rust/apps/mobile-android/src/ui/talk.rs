@@ -13,7 +13,7 @@ use aulora_screens::{
     view::{self, Action, Typed},
 };
 use aulora_tokens::{Color, Size};
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
@@ -734,7 +734,7 @@ impl Screen for Talk {
             CANCEL_BUTTON => self.app.cancel(env, &self.room),
             // Whoever hits a part of a message that has just moved didn't aim at that part. What
             // they can do with the message is never wrong, and nothing happens yet.
-            _ if id == ROW || (is_part && meant != Meant::Now) => {
+            _ if id == ROW || (is_part && !meant.counts_parts()) => {
                 match self.meant(env, view, meant)? {
                     Some(said) => self.does(env, &said, Does::Choose),
                     None => Ok(()),
@@ -797,9 +797,8 @@ impl Screen for Talk {
         _: &Host,
         action: jint,
         (_, y): (jfloat, jfloat),
-    ) -> Result<bool> {
-        self.touches.touched(env, &self.list, action, y)?;
-        Ok(false)
+    ) -> Result<Goes> {
+        self.touches.touched(env, &self.list, action, y)
     }
 
     fn text_changed(&self, env: &mut Env, _: &Host, text: String) -> Result<()> {

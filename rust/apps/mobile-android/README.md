@@ -538,13 +538,13 @@ write the function that the build then asks for.
 - Rows have ids that stay theirs. Older messages go in above without moving the page. If a
   row with keyboard focus scrolls away, the list holds the focus and gives it back when the
   row returns.
-- A tap counts for the row that somebody aimed at, in lists, conversations and boards. If rows moved in the 0.4 seconds
-  before the finger came down, such as when a message comes, somebody types, or the line about the connection goes, it
-  is the row that lay there before, and none if that one is gone. The button of a row and a long press do the same. On a
-  message that has moved, a tap on a reaction or on what it answers shows what one can do with the message.
-  `aulora-screens` decides it ([aim.rs](../../crates/screens/src/aim.rs)) and has the tests, and
-  [touches.rs](src/ui/touches.rs) tells it where the rows are. Links in a message open what is under the finger, because
-  Android's own text opens them. The emojis to react with don't have it either.
+- A tap counts for the row that somebody aimed at, in lists, conversations, boards and among the emojis. If rows moved
+  in the 0.4 seconds before the finger came down, such as when a message comes, somebody types, or the line about the
+  connection goes, it is the row that lay there before, and none if that one is gone. The button of a row and a long
+  press do the same. On a message that has moved, a tap on a link, a reaction or what it answers shows what one can do
+  with the message. `aulora-screens` decides it ([aim.rs](../../crates/screens/src/aim.rs)) and has the tests, and
+  [touches.rs](src/ui/touches.rs) tells it where the rows are. Android's own text opens links, so a touch that isn't
+  for one gets a mark on its way there.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
   claim any height, so each screen says how much it needs at least: 56 dp for a field, and more
   for a bar above it. When there is no room for the title as well, it goes until the keyboard closes.

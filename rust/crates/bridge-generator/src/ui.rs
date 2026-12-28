@@ -190,13 +190,15 @@ const STUBS: &[Stub] = &[
     },
     // Android's own way to follow a link has the text take every touch, and then nothing of
     // the row around it can be tapped. This takes only those on a link, which opens in the
-    // browser. A screen reader finds the links in the list of what to do with a message.
+    // browser. A screen reader finds the links in the list of what to do with a message. A touch
+    // with a mark from `on_intercept_touch_event` is for the row, because that has just moved.
     Stub {
         class: "MessageText",
         parent: Type("android.widget.TextView", "TextView"),
         interface: false,
         takes: &[pass(CONTEXT, "context")],
         fixed: "    @Override public boolean onTouchEvent(android.view.MotionEvent event) {\n        \
+                if ((event.getEdgeFlags() & 0x40000000) != 0) return false;\n        \
                 int action = event.getActionMasked();\n        \
                 android.text.Layout layout = getLayout();\n        \
                 if (!(getText() instanceof android.text.Spanned) || layout == null) return false;\n        \
