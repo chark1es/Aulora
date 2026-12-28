@@ -3,7 +3,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use aulora_screens::view::{self, Action, Row, Spot, Typed};
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
@@ -276,9 +276,8 @@ impl Screen for Rows {
         _: &Host,
         action: jint,
         (_, y): (jfloat, jfloat),
-    ) -> Result<bool> {
-        self.touches.touched(env, &self.list, action, y)?;
-        Ok(false)
+    ) -> Result<Goes> {
+        self.touches.touched(env, &self.list, action, y)
     }
 
     fn laid_out(&self, env: &mut Env, host: &Host) -> Result<()> {

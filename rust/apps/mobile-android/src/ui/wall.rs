@@ -14,7 +14,7 @@ use aulora_screens::{
     view::{self, Action, Typed},
 };
 use aulora_tokens::{Color, Size};
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
@@ -280,8 +280,8 @@ impl Screen for Wall {
         host: &Host,
         action: jint,
         (x, y): (jfloat, jfloat),
-    ) -> Result<bool> {
-        self.touches.touched(env, &self.list, action, y)?;
+    ) -> Result<Goes> {
+        let goes = self.touches.touched(env, &self.list, action, y)?;
         match (action, self.touch.get()) {
             (DOWN, _) => self.touch.set(Some((x, y))),
             (MOVE, Some((from_x, from_y))) => {
@@ -295,12 +295,12 @@ impl Screen for Wall {
                     if let Some(to) = to {
                         self.go_to(env, to)?;
                     }
-                    return Ok(true);
+                    return Ok(Goes::Nowhere);
                 }
             }
             _ => {}
         }
-        Ok(false)
+        Ok(goes)
     }
 
     fn rows(&self) -> usize {

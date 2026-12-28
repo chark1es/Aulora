@@ -8,7 +8,7 @@ use std::{
 };
 
 use aulora_screens::aim::{Aim, Meant, Place};
-use aulora_ui_android::{Host, widgets::List};
+use aulora_ui_android::{Goes, Host, widgets::List};
 use jni::{
     Env,
     errors::Result,
@@ -45,12 +45,18 @@ impl Touches {
     }
 
     /// `y` is from the top of the list, as Android says it.
-    pub fn touched(&self, env: &mut Env, list: &List, action: jint, y: jfloat) -> Result<()> {
-        if action == ACTION_DOWN {
-            let height = f64::from(list.top(env)?) + f64::from(y);
-            self.aim.borrow_mut().touched(height, Instant::now());
+    pub fn touched(&self, env: &mut Env, list: &List, action: jint, y: jfloat) -> Result<Goes> {
+        if action != ACTION_DOWN {
+            return Ok(Goes::ToRows);
         }
-        Ok(())
+        let height = f64::from(list.top(env)?) + f64::from(y);
+        self.aim.borrow_mut().touched(height, Instant::now());
+        // A link hears of the rest of a touch only if it took the beginning.
+        Ok(if self.meant().counts_parts() {
+            Goes::ToRows
+        } else {
+            Goes::PastLinks
+        })
     }
 
     /// At the end of `Screen::laid_out`. `id` names the row at a place.

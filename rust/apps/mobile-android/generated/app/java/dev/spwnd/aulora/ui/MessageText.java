@@ -6,6 +6,7 @@ public final class MessageText extends android.widget.TextView {
         super(context);
     }
     @Override public boolean onTouchEvent(android.view.MotionEvent event) {
+        if ((event.getEdgeFlags() & 0x40000000) != 0) return false;
         int action = event.getActionMasked();
         android.text.Layout layout = getLayout();
         if (!(getText() instanceof android.text.Spanned) || layout == null) return false;

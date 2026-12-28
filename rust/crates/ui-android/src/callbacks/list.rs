@@ -10,8 +10,13 @@ use jni::{
 use crate::{
     android::{MotionEvent, RowHolder, ViewGroup, ViewHolder},
     diagnostics, host,
+    screen::Goes,
     widgets::empty_row,
 };
+
+/// Marks a touch that isn't for a link. Android has this field for the edges of a screen that a
+/// finger touches, leaves it empty, and keeps it with the touch on its way through the views.
+const PAST_LINKS: jint = 0x4000_0000;
 
 pub fn get_item_count<'local>(
     _: &mut Env<'local>,
@@ -132,5 +137,22 @@ pub fn on_intercept_touch_event<'local>(
     };
     let place = (touch.get_x(env)?, touch.get_y(env)?);
     let action = touch.get_action_masked(env)?;
-    shown.touched(env, &host, action, place)
+    let goes = shown.touched(env, &host, action, place)?;
+    if goes == Goes::PastLinks {
+        // The same touch goes on to the text, which looks for it. See `MessageText`.
+        touch.set_edge_flags(env, PAST_LINKS)?;
+    }
+    Ok(goes == Goes::Nowhere)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_looks_for_the_same_mark() {
+        let java = include_str!("../../../bridge-generator/src/ui.rs");
+        let looks = format!("(event.getEdgeFlags() & {PAST_LINKS:#x}) != 0");
+        assert!(java.contains(&looks), "{looks}");
+    }
 }

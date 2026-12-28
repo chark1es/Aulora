@@ -68,6 +68,7 @@ bind! { MotionEvent => "android.view.MotionEvent",
         fn get_action_masked() -> jint,
         fn get_x() -> jfloat,
         fn get_y() -> jfloat,
+        fn set_edge_flags(flags: jint),
     },
 }
 bind! { ViewConfiguration => "android.view.ViewConfiguration",
