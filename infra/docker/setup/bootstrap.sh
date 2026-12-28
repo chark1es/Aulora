@@ -46,8 +46,9 @@ if [ "$(id -u)" = 0 ]; then
     export LIVEKIT_API_KEY LIVEKIT_API_SECRET
   fi
 
-  exec setpriv --reuid=aulora --regid=aulora --init-groups \
-    --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"
+  # shellcheck source=drop-root.sh
+  . "$(dirname "${BASH_SOURCE[0]}")/drop-root.sh"
+  drop_root "$@"
 fi
 
 exec "$@"

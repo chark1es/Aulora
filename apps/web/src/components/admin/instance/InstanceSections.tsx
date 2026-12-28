@@ -4,6 +4,7 @@ import type { FunctionReturnType } from "convex/server";
 import { useState } from "react";
 import { api } from "../../../../../../packages/convex/convex/_generated/api";
 import {
+  backupProblemText,
   backupStatusLabel,
   backupStatusTone,
   formatBytes,
@@ -16,9 +17,20 @@ import { UpdatesCard } from "./UpdatesCard";
 
 export type Overview = FunctionReturnType<typeof api.instance.overview>;
 
+/** `null` when all is well, and on an older server, which doesn't send the field. */
+function backupProblemOf(backups: Overview["backups"]): string | null {
+  const problem = backups.problem ?? null;
+  return problem === null ? null : backupProblemText(problem);
+}
+
+function lastRunText({ lastRun }: Overview["backups"]): string {
+  if (lastRun === null) return "No runs recorded yet.";
+  return `Last run ${backupStatusLabel(lastRun.status)} at ${formatTimestamp(lastRun.startedAt)}.`;
+}
+
 /** At-a-glance server status: version, counts, storage, license and backups. */
 export function OverviewSection({ overview }: { readonly overview: Overview }) {
-  const lastRun = overview.backups.lastRun;
+  const backupProblem = backupProblemOf(overview.backups);
   return (
     <div className="flex flex-col gap-6" data-testid="instance-overview">
       <UpdatesCard />
@@ -51,15 +63,17 @@ export function OverviewSection({ overview }: { readonly overview: Overview }) {
         </SettingsGroupRow>
         <SettingsGroupRow
           label="Backups"
-          description={
-            lastRun === null
-              ? "No runs recorded yet."
-              : `Last run ${backupStatusLabel(lastRun.status)} at ${formatTimestamp(lastRun.startedAt)}.`
-          }
+          description={backupProblem ?? lastRunText(overview.backups)}
         >
-          <span className="text-[13px] text-text">
-            {overview.backups.enabled ? "Enabled" : "Disabled"}
-          </span>
+          {backupProblem === null ? (
+            <span className="text-[13px] text-text">
+              {overview.backups.enabled ? "Enabled" : "Disabled"}
+            </span>
+          ) : (
+            <Text tone="danger" size="sm">
+              Needs attention
+            </Text>
+          )}
         </SettingsGroupRow>
       </SettingsGroup>
     </div>
@@ -72,6 +86,7 @@ export function BackupsSection({ overview }: { readonly overview: Overview }) {
   const requestBackup = useMutation(api.backups.request);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const problem = backupProblemOf(overview.backups);
 
   async function run(task: () => Promise<unknown>): Promise<void> {
     setError(null);
@@ -96,6 +111,11 @@ export function BackupsSection({ overview }: { readonly overview: Overview }) {
             ? "Backup runner token is configured."
             : "No BACKUP_TOKEN set: the runner cannot record results yet."}
         </Text>
+        {problem !== null && (
+          <Text size="sm" tone="danger" role="alert" data-testid="instance-backup-problem">
+            {problem}
+          </Text>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="secondary"
@@ -135,6 +155,11 @@ export function BackupsSection({ overview }: { readonly overview: Overview }) {
                   {entry.sizeBytes !== null ? ` · ${formatBytes(entry.sizeBytes)}` : ""}
                   {entry.location !== null ? ` · ${entry.location}` : ""}
                 </Text>
+                {entry.status === "failed" && entry.message !== null && (
+                  <Text size="xs" tone="danger">
+                    {entry.message}
+                  </Text>
+                )}
               </div>
             </li>
           ))}

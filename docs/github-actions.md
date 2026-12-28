@@ -12,12 +12,13 @@ jobs are skipped when nothing they cover changed:
 | Infrastructure tests | `infra`, `install.sh`, `install.ps1`, `packages/core` | `test:infra` |
 | Workflow validation | `.github` | actionlint (pinned Docker image) with shellcheck |
 | Image build | `infra`, `.dockerignore`, `bun.lock`, `package.json` | each image builds for amd64, without pushing |
+| Backup runner on real volumes | the same as Image build | published 1.9.1 fails to write to a new volume and a private `.env`; the PR's image works |
 | Desktop, Android, iOS | their native project paths, the `build-native` label | native compile |
 | Secret scan | always | gitleaks over the PR's commits only |
 
 Pushes to `main`, merge groups, manual runs and workflow calls (releases, mobile
-OTA) ignore the filters and run every check except the image build, so `main` and
-every release commit are fully verified. The native builds for Windows, macOS,
+OTA) ignore the filters and run every check except the image build and the backup
+runner check, so `main` and every release commit are fully verified. The native builds for Windows, macOS,
 Linux, Android and the iOS simulator are slow, so they run on a PR only when it
 has the `build-native` label or touches the matching native paths, when you start
 CI manually from the Actions tab (`native` input), or when another workflow calls

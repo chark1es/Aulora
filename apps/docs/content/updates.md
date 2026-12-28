@@ -40,7 +40,7 @@ After reviewing the intended commit and confirming your backup, update the check
 ```sh
 cd infra/docker
 ./deploy.sh
-# Include --profile backups if you use the backup runner.
+# A backup runner that is running is updated too. Add --profile backups to start one.
 ```
 
 Running setup alone reuses its current image and can deploy old code. `deploy.sh` rebuilds the source-containing images, deploys the backend first, and recreates the web container only after `setup` succeeds. The release's schema and functions must accept the previous web build during that window.

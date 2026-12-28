@@ -128,6 +128,22 @@ export function backupStatusTone(status: BackupStatus): TextTone {
   }
 }
 
+export interface BackupProblem {
+  readonly kind: "failed" | "missed";
+  readonly since: number;
+  readonly message?: string | null;
+}
+
+/** Says what is wrong with the backups and where an owner should look. */
+export function backupProblemText(problem: BackupProblem): string {
+  const since = formatTimestamp(problem.since);
+  if (problem.kind === "missed") {
+    return `No result from the backup runner since the night of ${since}. There may be no backup from then on. On the server, run "docker compose --profile backups up -d --no-deps backup", which also updates an old runner, and check "docker compose logs backup".`;
+  }
+  const reason = problem.message ?? "the runner gave no reason; see docker compose logs backup";
+  return `The backup of ${since} failed: ${reason}`;
+}
+
 /** Deterministic UTC timestamp for display and tests. */
 export function formatTimestamp(ms: number): string {
   const iso = new Date(ms).toISOString();

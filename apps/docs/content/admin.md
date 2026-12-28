@@ -173,7 +173,9 @@ concerns live:
   the provider in `infra/docker/.env` and re-run `setup` to change it; the
   external providers are optional and advanced.
 - **Backups** — enable or disable the nightly intent, request a backup now, and
-  see recent runs with their status, size and S3 location.
+  see recent runs with their status, size and S3 location. An error appears here
+  and in **Overview** when the last backup failed or the runner stopped
+  reporting; see [If a backup fails](backups.md#if-a-backup-fails).
 - **Push relay** — enable the optional mobile push relay and set its URL and
   opaque server id. The shared relay token stays in the deployment environment.
 - **License** — the license status screen: tier, licensee, expiry and a masked

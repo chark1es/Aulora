@@ -31,8 +31,10 @@ function fixture(options = {}) {
     autoUpdate: false,
     checkedAt: new Date().toISOString(),
   };
-  const execute = async (command, args, cwd, env) => {
-    calls.push([command, args, cwd, env]);
+  const execute = async (command, given, cwd, env) => {
+    calls.push([command, given, cwd, env]);
+    // The answer is the same with a profile.
+    const args = given[1] === "--profile" ? [given[0], ...given.slice(3)] : given;
     if (command === "git") {
       const operation = args[2];
       if (operation === "describe")
@@ -54,6 +56,7 @@ function fixture(options = {}) {
       if (args[1] === "version") return options.composeVersion ?? "2.24.0";
       if (args[0] === "image") return imageId;
       if (args[0] === "inspect") return options.engineChanged ? "sha256:old-engine" : imageId;
+      if (args[1] === "ps" && args.includes("backup")) return options.backups ? "runner" : "";
       if (args[1] === "ps") return options.missingEngine ? "" : "engine-container";
       if (
         args.includes("--wait") &&
@@ -73,6 +76,7 @@ function fixture(options = {}) {
             "smtp-gateway": { image: "smtp:local" },
             "bot-runner": { image: "bot-runner:local" },
             transcriber: { image: "transcriber:local" },
+            backup: { image: "backup:local" },
           },
         });
       if (args[1] === "pull" && args.includes("web") && options.failPull)
@@ -271,6 +275,27 @@ describe("published images", () => {
     expect(f.updater.ready()?.imageTag).toBe("local");
     await f.updater.restart();
     for (const [, , , env] of compose(f, "up")) expect(env).toEqual({ AULORA_IMAGE_TAG: "local" });
+  });
+
+  it("updates the backup runner where one runs, and starts none elsewhere", async () => {
+    const lines = (f) => f.calls.map(([, args]) => args.join(" "));
+    const recreate = "compose --profile backups up -d --no-deps --no-build --force-recreate backup";
+    const f = fixture({ releaseTag: true, backups: true });
+    await f.updater.download();
+    expect(lines(f)).toContain(
+      "compose --profile backups pull web setup smtp-gateway bot-runner transcriber backup",
+    );
+    expect(f.updater.ready()?.imageIds.backup.name).toBe("backup:local");
+    expect(lines(f)).not.toContain(recreate);
+    await f.updater.restart();
+    expect(lines(f).indexOf(recreate)).toBeGreaterThan(
+      lines(f).indexOf("compose run --rm setup"),
+    );
+    const other = fixture({ releaseTag: true });
+    await other.updater.download();
+    await other.updater.restart();
+    expect(other.updater.ready()).toBeNull();
+    expect(lines(other)).not.toContain(recreate);
   });
 
   it("falls back to a local build when the pull fails", async () => {

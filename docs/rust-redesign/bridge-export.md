@@ -34,9 +34,20 @@ Skip `livekit` in the `stop` command if the streaming profile is off. Also put
 `AULORA_MIN_CLIENT_VERSION=2.0.0` in `.env`, so that a later `setup` run keeps it. Don't
 redeploy or run `setup` while the server is frozen: its migrations would be refused.
 
-The export is in the `backup-data` volume under `/backup/bridge/<time>`. Copy it to the new
-host with `docker compose --profile backups cp` or a bind mount. It holds private data and
-password hashes. Keep it off shared storage.
+The export is in the `backup-data` volume under `/backup/bridge/<time>`. It holds private data
+and password hashes, so keep it off shared storage. To copy it out, with `aulora` as the
+Compose project name:
+
+```sh
+docker run --rm --entrypoint cp -v aulora_backup-data:/from:ro -v "$PWD/export:/to" \
+  postgres:17-alpine -a "/from/bridge/<time>/." /to/
+```
+
+The runner takes over a `backup-data` volume that an older release made. With your own Compose
+file, see [If a backup fails](../../apps/docs/content/backups.md#if-a-backup-fails).
+
+**A 1.x server restored from `convex.zip` starts frozen,** because the snapshot contains the
+freeze. Run `bridge unfreeze` on it before `setup` or any sign-in.
 
 To go back before traffic has switched, run `bridge gate off`, `bridge unfreeze` and
 `docker compose up -d`. Writes reopen and held jobs return with their original time.

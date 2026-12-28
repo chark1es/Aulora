@@ -61,15 +61,29 @@ export function createStagedUpdater({
     return execute("docker", ["compose", ...args], cwd, imageEnv);
   };
   const buildable = ["web", "setup", "smtp-gateway", "bot-runner", "transcriber"];
-  const recreate = (service) =>
-    compose(dockerDir, "up", "-d", "--no-deps", "--no-build", "--force-recreate", service);
+  const recreate = (service, profile = []) =>
+    compose(
+      dockerDir,
+      ...profile,
+      "up",
+      "-d",
+      "--no-deps",
+      "--no-build",
+      "--force-recreate",
+      service,
+    );
+  // The backup runner is optional: update it only where it runs. This also lists
+  // one that keeps restarting, but not one that the operator stopped.
+  const backups = ["--profile", "backups"];
+  const runsBackups = async () =>
+    (await compose(dockerDir, ...backups, "ps", "-q", "backup")).trim() !== "";
   const fingerprint = () => createHash("sha256").update(readFileSync(envFile)).digest("hex");
   const read = (path) => JSON.parse(readFileSync(path, "utf8"));
   const write = (path, value) =>
     writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  async function inspectImages(images) {
+  async function inspectImages(images, services) {
     const entries = [];
-    for (const service of [...buildable, "convex-backend"]) {
+    for (const service of [...services, "convex-backend"]) {
       const serviceConfig = Object.getOwnPropertyDescriptor(images.services, service)?.value;
       const name = serviceConfig?.image ?? `${images.name}-${service}`;
       const id = await execute(
@@ -154,6 +168,8 @@ export function createStagedUpdater({
       await pinCurrentWebImage({ dockerDir, execute }).catch(() => null);
       // Pull the published images only for a checkout of the release tag itself.
       let pulled = false;
+      const services = (await runsBackups()) ? [...buildable, "backup"] : buildable;
+      const profile = services.includes("backup") ? backups : [];
       const tag = await execute(
         "git",
         ["-C", stage, "describe", "--tags", "--exact-match", "--match", `v${version}`, "HEAD"],
@@ -161,19 +177,21 @@ export function createStagedUpdater({
       ).catch(() => "");
       if (tag === `v${version}`) {
         imageEnv = {};
-        pulled = await compose(stageDocker, "pull", ...buildable).then(
+        pulled = await compose(stageDocker, ...profile, "pull", ...services).then(
           () => true,
           () => false,
         );
       }
       if (!pulled) {
         imageEnv = { AULORA_IMAGE_TAG: "local" };
-        await compose(stageDocker, "build", ...buildable);
+        await compose(stageDocker, ...profile, "build", ...services);
       }
       await compose(stageDocker, "pull", "convex-backend");
-      const images = JSON.parse(await compose(stageDocker, "config", "--format", "json"));
+      const images = JSON.parse(
+        await compose(stageDocker, ...profile, "config", "--format", "json"),
+      );
       // Record immutable image IDs so a later rebuild cannot substitute another release.
-      const imageIds = await inspectImages(images);
+      const imageIds = await inspectImages(images, services);
       const prepared = {
         plan,
         baseCommit,
@@ -256,6 +274,7 @@ export function createStagedUpdater({
       // Always start the transcription service with the current shared token.
       // The service only restores cached models; downloads need an owner request.
       await recreate("transcriber");
+      if (prepared.imageIds.backup && (await runsBackups())) await recreate("backup", backups);
       // Both services have healthchecks. Failure retains the ready marker and old stamp.
       await compose(
         dockerDir,

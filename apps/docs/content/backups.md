@@ -25,6 +25,33 @@ docker compose --profile backups run --rm -e BACKUP_RUN_ONCE=1 backup
 
 Pass container settings with `-e`. Prefixing a Compose command with a shell variable does not automatically pass that variable to the container.
 
+A one-off backup exits with an error when it fails.
+
+## If a backup fails
+
+The workspace owner sees failed backups in **Instance admin → Backups**, with the reason. The panel also shows an error when a whole night passes without any result, for example because the runner is stopped or keeps restarting. For details, run `docker compose logs --tail=100 backup`.
+
+**No result from the runner after an update.** Releases 1.1.0 to 1.9.1 can't make a backup on most Linux servers, because the runner can't read `.env`. Newer releases can, and they also take over a `backup-data` volume that an older release left to root or to another user. Update Aulora, then check that the runner was updated too:
+
+- `./update.sh --apply` and `./deploy.sh` update a runner that is running. So does Coolify.
+- **Restart** in the instance settings, or `./update.sh --restart`, doesn't when it installs the first release with this fix, because the previous release's updater does the work. Run `docker compose --profile backups up -d --no-deps backup` once. Later updates include the runner.
+
+Until you can update, make backups by hand as root:
+
+```sh
+docker compose --profile backups run --rm --no-deps --user 0 \
+  -e HOST_ENV_FILE=/dev/null -e BACKUP_RUN_ONCE=1 backup
+```
+
+**"cannot write to /backup"** appears if the disk is full, or if you use your own Compose file without `user: "0:0"` in the `backup` service. Add that line as in the shipped file: the container then starts as root for a moment, gives the volume to the runner, and drops all privileges. Or give the volume to the runner by hand:
+
+```sh
+docker compose --profile backups run --rm --no-deps --user 0 \
+  --entrypoint chown backup -R aulora:aulora /backup
+```
+
+Afterwards, make a one-off backup and check that its files exist.
+
 ## Configuration
 
 | Variable | Default | Meaning |
