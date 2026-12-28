@@ -1,9 +1,10 @@
 //! Uploading what someone has picked. The rules are in `aulora-client-files`.
-use crate::{Held, Tray, picture, size_text};
+use crate::{Held, Tray, clean::clean, picture, size_text};
 use aulora_api::{
     Id,
     attachments::{Discard, Start, Variant},
 };
+use aulora_client_clean::{REMOVE, SEND, WARNING};
 use aulora_client_files::{
     Trouble,
     upload::{Next, Record, State, Upload},
@@ -11,6 +12,7 @@ use aulora_client_files::{
 use aulora_web_client::Link;
 use aulora_web_shell::Shell;
 use aulora_web_ui::{For, Show};
+use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
 use wasm_bindgen_futures::JsFuture;
@@ -23,6 +25,8 @@ enum Stand {
     Going(u64, u64),
     /// It goes on by itself.
     Interrupted,
+    /// Only the person can decide about it.
+    Asking,
     Here,
     Failed(String),
 }
@@ -46,7 +50,24 @@ struct Job {
     upload: RefCell<Upload>,
 }
 
-type Jobs = StoredValue<BTreeMap<u32, Rc<Job>>, LocalStorage>;
+/// A file as it was picked.
+#[derive(Clone)]
+struct Picked {
+    file: File,
+    /// The person wants to send it, although it can say where it was taken.
+    allowed: bool,
+}
+
+/// What belongs to one tray. Everything is by the number of its row.
+#[derive(Clone, Copy)]
+struct Desk {
+    shell: Shell,
+    tray: Tray,
+    files: StoredValue<BTreeMap<u32, Picked>, LocalStorage>,
+    /// Each waits for an answer. Without a sender there is none to come.
+    questions: StoredValue<BTreeMap<u32, oneshot::Sender<()>>, LocalStorage>,
+    jobs: StoredValue<BTreeMap<u32, Rc<Job>>, LocalStorage>,
+}
 
 /// Draws the tray that is in the context, and uploads what comes into it.
 pub fn draw(shell: Shell) -> AnyView {
@@ -54,8 +75,19 @@ pub fn draw(shell: Shell) -> AnyView {
         return ().into_any();
     };
     let rows = RwSignal::new(Vec::<Row>::new());
-    let files = StoredValue::new_local(BTreeMap::<u32, File>::new());
-    let jobs: Jobs = StoredValue::new_local(BTreeMap::new());
+    let desk = Desk {
+        shell,
+        tray,
+        files: StoredValue::new_local(BTreeMap::new()),
+        questions: StoredValue::new_local(BTreeMap::new()),
+        jobs: StoredValue::new_local(BTreeMap::new()),
+    };
+    let Desk {
+        files,
+        questions,
+        jobs,
+        ..
+    } = desk;
     let last = StoredValue::new(0_u32);
     Effect::new(move |_| {
         tray.news.track();
@@ -80,13 +112,15 @@ pub fn draw(shell: Shell) -> AnyView {
                     number: row.number,
                     done: None,
                     failed: false,
+                    asks: false,
                 });
             });
             files.update_value(|files| {
-                files.insert(row.number, file.clone());
+                let allowed = false;
+                files.insert(row.number, Picked { file, allowed });
             });
             rows.update(|rows| rows.push(row.clone()));
-            spawn_local(begin(shell, tray, jobs, row, file));
+            spawn_local(begin(desk, row));
         }
     });
     // A message has taken them.
@@ -96,6 +130,7 @@ pub fn draw(shell: Shell) -> AnyView {
             .with(|held| held.iter().map(|one| one.number).collect());
         jobs.update_value(|jobs| jobs.retain(|number, _| held.contains(number)));
         files.update_value(|files| files.retain(|number, _| held.contains(number)));
+        questions.update_value(|all| all.retain(|number, _| held.contains(number)));
         rows.update(|rows| rows.retain(|row| held.contains(&row.number)));
     });
     let link = shell.link();
@@ -125,25 +160,31 @@ pub fn draw(shell: Shell) -> AnyView {
             .update(|held| held.retain(|one| one.number != number));
     };
     let again = move |row: Row| {
-        let Some(file) = files.with_value(|files| files.get(&row.number).cloned()) else {
-            return;
-        };
         tray.mark(row.number, None, false);
         row.stand.set(Stand::Beginning);
-        spawn_local(begin(shell, tray, jobs, row, file));
+        spawn_local(begin(desk, row));
+    };
+    let allow = move |number: u32| {
+        let asked = questions.try_update_value(|all| all.remove(&number));
+        if let Some(asked) = asked.flatten() {
+            let _ = asked.send(());
+        }
     };
     let line = move |row: Row| {
         let (stand, number) = (RwSignal::from(row.stand.clone()), row.number);
         let (name, size) = (row.name.clone(), row.size);
         let label = format!("Remove {name}");
+        let question = StoredValue::new(name.clone());
         let row = StoredValue::new(row);
         let failed = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Failed(_))));
+        let asks = Memo::new(move |_| stand.with(|s| *s == Stand::Asking));
         let text = move || match stand.get() {
             Stand::Beginning => "Starting…".to_owned(),
             Stand::Going(done, all) => {
                 format!("{} of {}", size_text(done), size_text(all))
             }
             Stand::Interrupted => "Interrupted. It goes on by itself.".into(),
+            Stand::Asking => "Not sent yet".into(),
             Stand::Here => "Ready".into(),
             Stand::Failed(why) => why,
         };
@@ -165,20 +206,40 @@ pub fn draw(shell: Shell) -> AnyView {
                         "Try again"
                     </button>
                 </Show>
-                <button
-                    class="link"
-                    type="button"
-                    aria-label=label
-                    on:click=move |_| remove(number)
-                >
-                    "Remove"
-                </button>
+                <Show when=move || !asks.get()>
+                    <button
+                        class="link"
+                        type="button"
+                        aria-label=label.clone()
+                        on:click=move |_| remove(number)
+                    >
+                        "Remove"
+                    </button>
+                </Show>
+                <Show when=move || asks.get()>
+                    <div
+                        class="question"
+                        role="group"
+                        tabindex="-1"
+                        aria-label=question.with_value(|name| format!("Question about {name}"))
+                    >
+                        <p>{WARNING}</p>
+                        <div class="actions">
+                            <button class="button" type="button" on:click=move |_| allow(number)>
+                                {SEND}
+                            </button>
+                            <button class="button" type="button" on:click=move |_| remove(number)>
+                                {REMOVE}
+                            </button>
+                        </div>
+                    </div>
+                </Show>
             </li>
         }
     };
     view! {
         <Show when=move || rows.with(|rows| !rows.is_empty())>
-            <ul role="list" class="tray" aria-label="Files to send">
+            <ul role="list" class="tray" id=tray.list.get_value() aria-label="Files to send">
                 <For each=move || rows.get() key=|row| row.number children=line />
             </ul>
         </Show>
@@ -189,20 +250,32 @@ pub fn draw(shell: Shell) -> AnyView {
     .into_any()
 }
 
-/// Opens the upload. From then on [`Job`] goes on with it.
-async fn begin(shell: Shell, tray: Tray, jobs: Jobs, row: Row, file: File) {
+/// Cleans the file and opens the upload. From then on [`Job`] goes on with it.
+async fn begin(desk: Desk, row: Row) {
+    let Desk {
+        shell, tray, jobs, ..
+    } = desk;
     let fail = |why: String| {
         row.stand.set(Stand::Failed(why));
         tray.mark(row.number, None, true);
+    };
+    let picked = desk
+        .files
+        .try_with_value(|files| files.get(&row.number).cloned());
+    let Some(Picked { file, allowed }) = picked.flatten() else {
+        return;
     };
     if !readable(&file).await {
         fail("This can't be read. A folder can't be attached.".into());
         return;
     }
-    // Every file enters here, picked, dropped or pasted. Before this leaves the
-    // branch, `client-clean` has to take the place and the like out of it, as
-    // 1.x does. Everything below is about what is left.
-    let body: Blob = file.clone().into();
+    // Every file enters here, picked, dropped or pasted. Everything below is
+    // about what is left of it.
+    let body = match clean(&file).await {
+        Some(body) => body,
+        None if allowed || desk.answer(&row).await => file.clone().into(),
+        None => return,
+    };
     let picture = picture::read(&body, &file.type_()).await;
     let Some(place) = tray.place.try_get_value() else {
         return;
@@ -257,7 +330,43 @@ async fn readable(file: &File) -> bool {
     JsFuture::from(first.array_buffer()).await.is_ok()
 }
 
+impl Desk {
+    /// Asks whether to send this file as it is. False if it was removed, or if
+    /// its view is gone.
+    async fn answer(self, row: &Row) -> bool {
+        let (sender, answer) = oneshot::channel();
+        let number = row.number;
+        let asked = self.questions.try_update_value(|all| {
+            all.insert(number, sender);
+        });
+        if asked.is_none() {
+            return false;
+        }
+        self.tray.asks(number, true);
+        row.stand.set(Stand::Asking);
+        if answer.await.is_err() {
+            return false;
+        }
+        self.files.try_update_value(|files| {
+            if let Some(own) = files.get_mut(&number) {
+                own.allowed = true;
+            }
+        });
+        self.tray.asks(number, false);
+        row.stand.set(Stand::Beginning);
+        true
+    }
+}
+
 impl Tray {
+    fn asks(&self, number: u32, asks: bool) {
+        self.held.try_update(|held| {
+            if let Some(own) = held.iter_mut().find(|own| own.number == number) {
+                own.asks = asks;
+            }
+        });
+    }
+
     fn mark(&self, number: u32, done: Option<Id>, failed: bool) {
         self.held.try_update(|held| {
             if let Some(own) = held.iter_mut().find(|own| own.number == number) {

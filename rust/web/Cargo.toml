@@ -14,6 +14,7 @@ publish = false
 aulora-api = { path = "../crates/api" }
 aulora-api-client = { path = "../crates/api-client" }
 aulora-client-board = { path = "../crates/client-board" }
+aulora-client-clean = { path = "../crates/client-clean" }
 aulora-client-files = { path = "../crates/client-files" }
 aulora-client-notes = { path = "../crates/client-notes" }
 aulora-client-chat = { path = "../crates/client-chat" }

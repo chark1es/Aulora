@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
 import { composer, expect, row, stage, test, view, write } from "./people.mjs";
 
-/** A picture of one color. */
-function png(width, height) {
+/** A picture of one color, with more chunks in front of its content. */
+function png(width, height, ...more) {
   const chunk = (name, data) => {
     const body = Buffer.concat([Buffer.from(name), data]);
     const [length, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
@@ -22,6 +22,7 @@ function png(width, height) {
   return Buffer.concat([
     Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
     chunk("IHDR", head),
+    ...more.map(([name, data]) => chunk(name, data)),
     chunk("IDAT", deflateSync(lines)),
     chunk("IEND", Buffer.alloc(0)),
   ]);
@@ -118,6 +119,50 @@ test("files are dropped and pasted, and removed before they are sent", async ({
   await expect(files).toContainText("pasted.txt");
   // Beside its place, a file doesn't open instead of the client.
   expect(await give("nav", "drop", "missed.txt")).toBe(true);
+});
+
+const PLACE = "61.2181N 149.9003W";
+
+test("a picture doesn't say where it was taken", async ({ owner, newChannel }) => {
+  const id = await newChannel("places");
+  const page = await owner.open(`/chat/${id}`);
+  const buffer = png(1200, 800, ["tEXt", Buffer.from(`Comment\0${PLACE}`)]);
+  expect(buffer.includes(PLACE)).toBe(true);
+  const sent = [];
+  page.on("request", (one) => one.method() === "PUT" && sent.push(one));
+  await pick(view(page), [{ name: "camp.png", mimeType: "image/png", buffer }]);
+  await expect(tray(page).getByText("Ready")).toHaveCount(1);
+  expect(sent.length).toBeGreaterThan(1);
+  await write(page, "Our camp");
+  const files = row(page, "Our camp").getByRole("list", { name: "Files" });
+  const file = await saved(page, files.getByRole("button", { name: "Save camp.png" }));
+  expect(file.body.includes(PLACE)).toBe(false);
+  // Only that is gone.
+  expect(file.body.subarray(0, 8)).toEqual(buffer.subarray(0, 8));
+  expect(file.body.includes("IDAT")).toBe(true);
+});
+
+test("a file that can't be cleaned waits for an answer", async ({ owner, newChannel }) => {
+  const id = await newChannel("raw-files");
+  const page = await owner.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  const raw = (name) => ({
+    name,
+    mimeType: "image/tiff",
+    buffer: Buffer.concat([Buffer.from("II*\0"), randomBytes(400)]),
+  });
+  await pick(view(page), [raw("one.tif"), raw("two.tif")]);
+  const question = (name) => tray(page).getByRole("group", { name: `Question about ${name}` });
+  await expect(question("one.tif")).toContainText("Whoever gets it may see where it was taken.");
+  await expect(question("two.tif")).toBeVisible();
+  await write(page, "Straight from the camera");
+  await expect(question("one.tif")).toBeFocused();
+  await expect(row(page, "Straight from the camera")).toHaveCount(0);
+  await question("one.tif").getByRole("button", { name: "Remove" }).click();
+  await question("two.tif").getByRole("button", { name: "Send anyway" }).click();
+  const files = row(page, "Straight from the camera").getByRole("list", { name: "Files" });
+  await expect(files.getByRole("listitem")).toHaveCount(1);
+  await expect(files).toContainText("two.tif");
 });
 
 test("a card takes files and gives them back", async ({ owner }) => {

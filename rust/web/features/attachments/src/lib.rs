@@ -2,6 +2,7 @@
 //! This file is all that the first screen has of it. What draws attachments and
 //! what uploads them are two parts, which come when somebody needs them.
 #![cfg(target_family = "wasm")]
+mod clean;
 mod picture;
 mod shown;
 mod tray;
@@ -14,13 +15,16 @@ use aulora_api::{
     attachments::{Attachment, Place},
 };
 use aulora_web_shell::{Part, Shell, piece};
+use aulora_web_ui::fresh_id;
 use leptos::prelude::*;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
 };
 use wasm_bindgen::JsCast;
-use web_sys::{ClipboardEvent, DataTransfer, DragEvent, File, FileList, HtmlInputElement};
+use web_sys::{
+    ClipboardEvent, DataTransfer, DragEvent, File, FileList, HtmlElement, HtmlInputElement,
+};
 
 #[derive(Clone, Copy)]
 pub struct Parts {
@@ -117,6 +121,8 @@ pub struct Tray {
     /// Those that are in the tray now, and whether they have arrived.
     held: RwSignal<Vec<Held>>,
     problem: RwSignal<Option<String>>,
+    /// The ID of its list in the page.
+    list: StoredValue<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +132,8 @@ struct Held {
     done: Option<Id>,
     /// It can't arrive any more.
     failed: bool,
+    /// It can say where it was taken, and only the person can decide.
+    asks: bool,
 }
 
 /// How far the files of a tray are.
@@ -134,6 +142,9 @@ pub enum Load {
     /// These can be sent. There can be none.
     Ready(Vec<Id>),
     Coming,
+    /// One of them waits for an answer of the person: see
+    /// [`Tray::focus_question`].
+    Asking,
     /// One of them can't arrive, and has to be removed first.
     Stuck,
 }
@@ -148,6 +159,7 @@ impl Tray {
             news: RwSignal::new(0),
             held: RwSignal::new(vec![]),
             problem: RwSignal::new(None),
+            list: StoredValue::new(fresh_id("tray")),
         };
         known()
             .shell
@@ -165,6 +177,9 @@ impl Tray {
             if held.iter().any(|one| one.failed) {
                 return Load::Stuck;
             }
+            if held.iter().any(|one| one.asks) {
+                return Load::Asking;
+            }
             let done: Option<Vec<Id>> = held.iter().map(|one| one.done.clone()).collect();
             // What was just picked isn't held yet.
             match done.filter(|_| self.picked.with_value(Vec::is_empty)) {
@@ -178,6 +193,17 @@ impl Tray {
     pub fn take(&self) {
         self.held.set(vec![]);
         self.problem.set(None);
+    }
+
+    /// Leads to the first question about a file.
+    pub fn focus_question(&self) {
+        let place = self.list.with_value(|list| format!("#{list} .question"));
+        request_animation_frame(move || {
+            let found = document().query_selector(&place).ok().flatten();
+            if let Some(found) = found.and_then(|one| one.dyn_into::<HtmlElement>().ok()) {
+                let _ = found.focus();
+            }
+        });
     }
 
     fn add(&self, files: Option<FileList>) -> bool {

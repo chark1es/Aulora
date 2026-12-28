@@ -395,6 +395,7 @@ dialog::backdrop { background: var(--scrim); }
 .file-name { overflow-wrap: anywhere; }
 .file progress { width: 8rem; accent-color: var(--accent); }
 .tray { display: grid; gap: 0.375rem; margin: 0.5rem 1rem; }
+.question { flex-basis: 100%; display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--control); border-radius: 0.375rem; }
 .pick { position: relative; display: inline-grid; place-items: center; }
 /* The browser's own field, over all of the label. It keeps keys and readers working. */
 .pick input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }

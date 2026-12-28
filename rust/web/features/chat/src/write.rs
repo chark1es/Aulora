@@ -165,6 +165,11 @@ pub fn Writer(
                 waiting.set(true);
                 return;
             }
+            Load::Asking => {
+                waiting.set(true);
+                tray.focus_question();
+                return;
+            }
             Load::Stuck => {
                 problem.set(Some(STUCK.into()));
                 return;
@@ -234,6 +239,10 @@ pub fn Writer(
         if !waiting.get() || load == Load::Coming {
             return;
         }
+        if load == Load::Asking {
+            tray.focus_question();
+            return;
+        }
         waiting.set(false);
         untrack(|| send(()));
     });
@@ -298,7 +307,13 @@ pub fn Writer(
             {tray.draw()}
             <Show when=move || waiting.get()>
                 <p class="hint" role="status">
-                    "It is sent as soon as the files have arrived. "
+                    {move || {
+                        if tray.load() == Load::Asking {
+                            "It is sent once you have answered the question about a file. "
+                        } else {
+                            "It is sent as soon as the files have arrived. "
+                        }
+                    }}
                     <button class="link" type="button" on:click=move |_| waiting.set(false)>
                         "Don't send it yet"
                     </button>

@@ -6,11 +6,13 @@ publish.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 aulora-api.workspace = true
+aulora-client-clean.workspace = true
 aulora-client-files.workspace = true
 aulora-web-client.workspace = true
 aulora-web-identity.workspace = true
 aulora-web-shell.workspace = true
 aulora-web-ui.workspace = true
+futures-channel = "0.3"
 js-sys.workspace = true
 leptos.workspace = true
 wasm-bindgen.workspace = true

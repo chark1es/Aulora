@@ -124,7 +124,7 @@ current one again. A conflict shows both versions with author and time, and poin
 resolves it.
 
 **Before anything is sent,** `client-clean` takes the place and other traces out of pictures and films, as 1.x did.
-Attachments don't ship without it.
+It works on pieces, so a large film is never in memory. If a file can't be cleaned for sure, the person decides.
 
 **5. Chat and cards** use the same uploads and the same viewer for pictures. With that, the client's oldest known gap
 closes: attachments in messages show only as a number today.
