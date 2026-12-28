@@ -1987,10 +1987,9 @@ pub(crate) mod tests {
                 member: *member,
                 ..sample.clone()
             });
-            Profile {
-                servers: servers.collect(),
-                ..Profile::nobody()
-            }
+            let mut profile = Profile::nobody();
+            profile.servers = servers.collect();
+            profile
         };
         let both = profile(&[("a", true), ("b", true)]);
         let lost = profile(&[("a", true), ("b", false)]);
