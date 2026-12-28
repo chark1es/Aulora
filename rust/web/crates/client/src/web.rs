@@ -1,9 +1,6 @@
 //! Carries out what [`Connection`] decides, in a page.
 use crate::{Connection, Effect, Fetch, Link, News, Reply, decode};
-use aulora_api::{
-    Call, Client, Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server,
-    identity::GetMe,
-};
+use aulora_api::{Call, Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
 use aulora_api_client::{
     Reader,
     sign_in::{Method, Request},
@@ -255,8 +252,24 @@ pub struct Subscription {
     reader: Option<Reader>,
 }
 
+/// Milliseconds that never go back, and go on while the device sleeps. No clock
+/// of a page does both: the time of day can be set, and the other one stops
+/// during sleep in some browsers. So the one that moved further counts.
 fn now() -> u64 {
-    js_sys::Date::now() as u64
+    thread_local! {
+        /// The two clocks at the last look, and the sum so far.
+        static LAST: Cell<(f64, f64, f64)> = const { Cell::new((0., 0., 0.)) };
+    }
+    let steady = window().performance().map_or(0., |clock| clock.now());
+    let day = js_sys::Date::now();
+    let (steady_before, day_before, sum) = LAST.get();
+    let passed = if day_before == 0. {
+        0.
+    } else {
+        (steady - steady_before).max(day - day_before).max(0.)
+    };
+    LAST.set((steady, day, sum + passed));
+    (sum + passed) as u64
 }
 
 impl Default for Live {
@@ -407,16 +420,6 @@ impl Live {
 
     /// For the outbox, which has its own IDs.
     pub async fn send(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
-        let frame = Client::Command(Call {
-            op: op.clone(),
-            epoch: i64::MAX,
-            name: name.into(),
-            args: args.clone(),
-        });
-        let fits = serde_json::to_string(&frame).is_ok_and(|f| f.len() <= MAX_CLIENT_FRAME);
-        if !fits {
-            return Err(failure(Code::Invalid, "This is too large to send."));
-        }
         let (answer, answered) = oneshot::channel();
         self.0.answers.borrow_mut().insert(op.clone(), answer);
         self.act(|c, now| c.command(op, name, args, now));
