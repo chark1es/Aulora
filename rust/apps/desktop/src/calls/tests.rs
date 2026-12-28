@@ -8,7 +8,7 @@ use crate::desktop::{
 use aulora_account::{Do, Event, Kept, Saved, fixtures};
 use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_calls::fixtures::{Room, call, hosts};
+use aulora_calls::fixtures::{Limit, Room, call, hosts};
 use aulora_client_notices::Cue;
 use aulora_from_1x::{Past, Places};
 use aulora_media::{
@@ -25,7 +25,11 @@ use gpui::{
     BorrowAppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
 };
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicU32, Ordering},
+    time::Instant,
+};
 
 /// For one test: what 1.x has left, and what 2.0 keeps.
 struct Folder(PathBuf);
@@ -58,6 +62,7 @@ impl Drop for Folder {
 }
 
 struct Stage {
+    limit: Limit,
     folder: Folder,
     desktop: Rc<Desktop>,
     people: Entity<People>,
@@ -96,6 +101,7 @@ impl Stage {
 
     /// The same, before it is known what 1.x has left.
     fn starts(cx: &mut TestAppContext) -> Self {
+        let limit = Limit::new(Duration::from_secs(180));
         let (desktop, events) = start(cx);
         // The store and the engine have threads of their own.
         cx.executor().allow_parking();
@@ -112,6 +118,7 @@ impl Stage {
         let file = folder.0.join("ours/calls.json");
         cx.update(|cx| calling.update(cx, |calling, _| calling.file = Some(file)));
         let mut this = Self {
+            limit,
             folder,
             calling,
             desktop,
@@ -169,7 +176,9 @@ impl Stage {
         cx: &mut TestAppContext,
         done: impl Fn(&Self, &mut TestAppContext) -> bool,
     ) {
-        for _ in 0..1_500 {
+        self.limit.waits_for(what);
+        let end = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < end {
             cx.run_until_parked();
             for order in cx.update(|cx| self.people.read(cx).orders()) {
                 match order {
@@ -329,6 +338,7 @@ impl Stage {
 
     /// Goes to a button with the keyboard, and presses it.
     fn choose(&self, name: &str, cx: &mut TestAppContext) {
+        self.limit.waits_for(name);
         let mut passed = vec![];
         for _ in 0..80 {
             let here = self.focused(cx);
@@ -725,6 +735,7 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     let own = |stage: &Stage, cx: &mut TestAppContext| {
         // The size of the picture is known once it is drawn.
         stage.page(cx);
+        cx.executor().advance_clock(pictures::PAUSE);
         cx.update(|cx| {
             let pictures = stage.calling.read(cx).pictures.read(cx);
             pictures.get(&TileKey::OwnCamera).is_some()
@@ -733,6 +744,30 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     stage.wait("the camera", cx, own);
     stage.choose("Back", cx);
     stage.wait("the camera's end", cx, move |stage, cx| !own(stage, cx));
+}
+
+/// On a slow computer the next picture is there before the last one is drawn, again and again.
+#[gpui::test]
+fn pictures_that_never_stop_coming_leave_the_window_its_turn(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let taken = Rc::new(Cell::new(0));
+    let (news, _next) = cx.update(|cx| {
+        let pictures = stage.calling.read(cx).pictures.clone();
+        let news = pictures.read(cx).news.clone();
+        let (count, more) = (taken.clone(), news.clone());
+        let next = cx.observe(&pictures, move |_, _| {
+            count.set(count.get() + 1);
+            assert!(count.get() < 100, "nothing else gets a turn");
+            more.came(&TileKey::OwnCamera);
+        });
+        (news, next)
+    });
+    news.came(&TileKey::OwnCamera);
+    cx.run_until_parked();
+    assert_eq!(taken.get(), 1);
+    cx.executor().advance_clock(pictures::PAUSE);
+    cx.run_until_parked();
+    assert_eq!(taken.get(), 2, "the next one comes too");
 }
 
 #[gpui::test]

@@ -521,8 +521,6 @@ impl Calling {
     }
 
     fn apply(&mut self, settings: Settings, cx: &mut Context<Self>) {
-        self.pictures
-            .update(cx, |pictures, _| pictures.mirror = settings.mirror_camera);
         self.people
             .update(cx, |people, _| people.calls_mut().set_settings(settings));
         cx.notify();

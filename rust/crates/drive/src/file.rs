@@ -7,8 +7,8 @@ use aulora_api::{
     Failure, Id,
     documents::{Content, Edits},
     files::{
-        Conflict, Conflicts, CopyOf, DriveLink, Edited, File, GetLink, Open, Opened, PageText,
-        Pages, Side, Version, Viewed,
+        Conflict, Conflicts, CopyOf, DriveLink, Edited, File, GetLink, Open, Opened, PageSource,
+        PageText, Pages, Side, Version, Viewed,
     },
 };
 use aulora_client_files::{
@@ -571,7 +571,11 @@ impl Sheets {
         } else {
             match answer {
                 Ok(new) => {
-                    sheet.pages = Some(Column::new(id.clone(), revision, new, now.server));
+                    let of = PageSource::File {
+                        file: id.clone(),
+                        revision,
+                    };
+                    sheet.pages = Some(Column::new(of, new, now.server));
                     (sheet.current, sheet.texts) = (Some(revision), BTreeMap::new());
                 }
                 Err(why) => sheet.fail(revision, refusal(&why)),
@@ -589,8 +593,9 @@ impl Sheets {
             .pages
             .as_mut()
             .and_then(|it| it.renew(refused, now.server));
-        if let Some(question) = question {
-            let revision = question.revision;
+        if let Some(question) = question
+            && let PageSource::File { revision, .. } = question.of
+        {
             let file = id.clone();
             hub.send(question, Asked::Pages { file, revision });
         }
@@ -924,7 +929,11 @@ impl Sheet {
         match viewer {
             Viewer::Pages(Pdf::Server) => {
                 let file = self.id.clone();
-                let question = pages::ask(file.clone(), revision);
+                let of = PageSource::File {
+                    file: file.clone(),
+                    revision,
+                };
+                let question = pages::ask(of);
                 hub.send(question, Asked::Pages { file, revision });
             }
             _ if self.has_content() => self.read(hub, revision),
