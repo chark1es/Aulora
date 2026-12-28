@@ -550,8 +550,11 @@ async fn an_older_key_in_a_sealed_vault_comes_back_without_a_restart() {
     place.remove().await;
 }
 
-async fn refused(pool: &PgPool, sql: &'static str) {
-    let error = sqlx::raw_sql(sql).execute(pool).await.expect_err(sql);
+async fn refused(pool: &PgPool, sql: &str) {
+    let error = sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .expect_err(sql);
     let sqlx::Error::Database(error) = error else {
         panic!("{sql}: {error}");
     };
