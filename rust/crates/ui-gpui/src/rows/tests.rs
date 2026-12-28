@@ -362,3 +362,28 @@ fn a_list_from_the_top_stays_there_when_rows_are_added() {
     assert!(same == id && (after - before).abs() < 0.02);
     assert_small(work, "rows were added below");
 }
+
+#[test]
+fn a_list_from_the_top_is_filled_from_its_beginning() {
+    // As a view does it: the rows arrive later than the list.
+    let mut rig = Rig::new(0, 0);
+    let _ = rig.list.clone().from_top();
+    rig.frame();
+    rig.insert(0, 0..500);
+    rig.frame();
+    let top = rig.list.viewport_bounds().top().as_f32();
+    assert_eq!(rig.shown()[0], (0, top));
+    assert_eq!(rig.list.in_view().start, 0);
+    // Whoever is at the top sees what is new there.
+    rig.insert(0, 500..501);
+    rig.frame();
+    assert_eq!(rig.shown()[0], (500, top));
+    // Further down, what someone looks at stays.
+    rig.scroll(3_000.);
+    rig.frame();
+    let before = rig.shown()[0];
+    rig.insert(0, 501..510);
+    rig.frame();
+    let after = rig.shown()[0];
+    assert!(after.0 == before.0 && (after.1 - before.1).abs() < 0.02);
+}

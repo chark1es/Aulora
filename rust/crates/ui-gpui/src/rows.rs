@@ -231,7 +231,8 @@ impl ListState {
     }
 
     /// Replaces the rows in `range`. A view above or below them stays where
-    /// it is, whatever the new rows turn out to measure.
+    /// it is, whatever the new rows turn out to measure. A list [`Self::from_top`]
+    /// that is at its top stays there, and shows what is new above.
     pub fn splice_rows(
         &self,
         range: Range<usize>,
@@ -267,7 +268,9 @@ impl ListState {
                 Some(index - range.len() + count)
             }
         };
-        if let Some(anchor) = &mut state.anchor {
+        let at_top = |anchor: &Anchor| anchor.position == ListOffset::default();
+        let stays = state.from_top && state.anchor.as_ref().is_some_and(at_top);
+        if let Some(anchor) = state.anchor.as_mut().filter(|_| !stays) {
             match shift(anchor.position.item_ix) {
                 Some(index) => anchor.position.item_ix = index,
                 None => {
