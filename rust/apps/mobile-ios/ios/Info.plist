@@ -50,6 +50,9 @@
 	<!-- iOS shows this once, when someone first takes a photo, and ends the app without it. -->
 	<key>NSCameraUsageDescription</key>
 	<string>Aulora uses the camera when you take a photo for a message.</string>
+	<!-- iOS shows this once, when someone first wants to be heard in a call. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Aulora uses the microphone so that others in a call can hear you.</string>
 	<!-- The sheet for saving a file offers the photo library, and iOS ends the app without this. -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Aulora adds a picture to your photos only when you choose to save it there.</string>
@@ -59,6 +62,12 @@
 		<string>dmsans-400.ttf</string>
 		<string>dmsans-600.ttf</string>
 		<string>spacegrotesk-600.ttf</string>
+	</array>
+	<!-- Only for a call: it goes on when the phone is locked or another app is in front. See
+	     docs/rust-redesign/ios-client.md for the conditions and the words for the review. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
 	</array>
 	<key>UIDeviceFamily</key>
 	<array>
