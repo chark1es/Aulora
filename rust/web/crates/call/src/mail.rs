@@ -71,7 +71,11 @@ pub enum Event {
     Deafen(bool),
     Speaker(String),
     Listen,
-    Blocked,
+    /// What the browser said about playing a track.
+    Started {
+        sid: String,
+        refused: bool,
+    },
     Tick,
     Look,
 }

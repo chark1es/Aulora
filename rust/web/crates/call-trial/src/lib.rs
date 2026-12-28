@@ -3,7 +3,7 @@
 //! [`aulora_web_call::Page`], where they are explained. Nothing is explained
 //! here, because wasm-bindgen writes that into the script.
 #![cfg(target_family = "wasm")]
-use aulora_web_call::{Mine, Over, Source, State, Status, Track};
+use aulora_web_call::{Mine, Over, Sound, Source, State, Status, Track};
 use js_sys::Array;
 use std::rc::Rc;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
@@ -29,7 +29,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn mine(this: &Page, source: &str, state: &str);
     #[wasm_bindgen(method)]
-    fn blocked(this: &Page);
+    fn sound(this: &Page, sound: &str);
 }
 
 struct Listener(Page);
@@ -82,8 +82,12 @@ impl aulora_web_call::Page for Listener {
         };
         self.0.mine(source.name(), state);
     }
-    fn blocked(&self) {
-        self.0.blocked();
+    fn sound(&self, sound: Sound) {
+        self.0.sound(match sound {
+            Sound::Plays => "plays",
+            Sound::Blocked => "blocked",
+            Sound::Nothing => "nothing",
+        });
     }
 }
 

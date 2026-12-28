@@ -1,6 +1,7 @@
 //! Does what the plan and the room say, one event after the other.
 use crate::{
     call::{Mine, Page, Status, Track},
+    hearing::Hearing,
     js,
     mail::{Event, Mail},
     peer::{Accepted, Peer, configuration},
@@ -110,6 +111,7 @@ pub struct Engine {
     sending: Vec<Sending>,
     muted: Vec<Source>,
     playing: Vec<Playing>,
+    hearing: Hearing,
     volumes: Vec<(String, f64)>,
     deaf: bool,
     speaker: String,
@@ -118,6 +120,25 @@ pub struct Engine {
 
 fn nothing() -> Vec<Do> {
     Vec::new()
+}
+
+/// Asks the browser to play a track, and waits for nothing. Some browsers never
+/// answer without a sound output.
+fn start(playing: &Playing, mail: &Rc<Mail>, hearing: &mut Hearing) {
+    let Some(Ok(started)) = playing.sound.as_ref().map(|sound| sound.play()) else {
+        return;
+    };
+    hearing.asked(&playing.sid, js::now());
+    let (mail, sid) = (Rc::clone(mail), playing.sid.clone());
+    spawn_local(async move {
+        let refused = match JsFuture::from(started).await {
+            Ok(_) => false,
+            Err(error) if js::text(&error, "name") == "NotAllowedError" => true,
+            // It was replaced before it began, and is asked for again.
+            Err(_) => return,
+        };
+        mail.push(Event::Started { sid, refused });
+    });
 }
 
 impl Engine {
@@ -148,6 +169,7 @@ impl Engine {
             sending: Vec::new(),
             muted: Vec::new(),
             playing: Vec::new(),
+            hearing: Hearing::default(),
             volumes: Vec::new(),
             deaf: false,
             speaker: String::new(),
@@ -270,11 +292,21 @@ impl Engine {
             }
             Event::Listen => {
                 for playing in &self.playing {
-                    self.start(playing);
+                    start(playing, &self.mail, &mut self.hearing);
                 }
             }
-            Event::Blocked => self.page.blocked(),
-            Event::Tick => return self.plan.tick(now),
+            Event::Started { sid, refused } => {
+                if refused {
+                    self.hearing.refused(&sid);
+                } else {
+                    self.hearing.plays(&sid);
+                }
+                self.tell_sound();
+            }
+            Event::Tick => {
+                self.tell_sound();
+                return self.plan.tick(now);
+            }
             Event::Look => return self.plan.look(now),
             // Of a connection that is gone, or only to look at the health.
             _ => {}
@@ -727,24 +759,18 @@ impl Engine {
             sound,
         };
         self.set_speaker(&playing);
-        self.start(&playing);
+        start(&playing, &self.mail, &mut self.hearing);
         self.playing.push(playing);
         self.set_sound();
     }
 
-    fn start(&self, playing: &Playing) {
-        let Some(Ok(started)) = playing.sound.as_ref().map(|sound| sound.play()) else {
-            return;
-        };
-        let mail = Rc::clone(&self.mail);
-        spawn_local(async move {
-            // Another name means that it was replaced before it began.
-            if let Err(error) = JsFuture::from(started).await
-                && js::text(&error, "name") == "NotAllowedError"
-            {
-                mail.push(Event::Blocked);
-            }
-        });
+    fn tell_sound(&mut self) {
+        let playing = &self.playing;
+        self.hearing
+            .keep(|sid| playing.iter().any(|playing| playing.sid == sid));
+        if let Some(sound) = self.hearing.news(js::now()) {
+            self.page.sound(sound);
+        }
     }
 
     fn set_sound(&self) {

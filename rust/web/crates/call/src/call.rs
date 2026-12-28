@@ -2,6 +2,7 @@
 //! engine, so a page may call it from within its own listener.
 use crate::{
     engine::Engine,
+    hearing::Sound,
     js,
     mail::{Event, Mail},
     plan::{Over, State},
@@ -59,8 +60,9 @@ pub trait Page {
     /// 0 poor, 1 good, 2 excellent, 3 lost.
     fn connection(&self, who: &str, quality: u8);
     fn mine(&self, source: Source, state: Mine);
-    /// The browser plays no sound before a click. Then call [`Call::listen`].
-    fn blocked(&self);
+    /// Whether what arrives is played. If it isn't, say so, and call
+    /// [`Call::listen`] after a click.
+    fn sound(&self, sound: Sound);
 }
 
 pub struct Call {

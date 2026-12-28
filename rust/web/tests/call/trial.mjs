@@ -12,6 +12,12 @@ import { Stage, pause } from "./stage.mjs";
 
 const [dist, binary, results, browsers] = process.argv.slice(2);
 const rounds = Number(process.env.ROUNDS ?? 3);
+/** Longer than the slowest scenario may take, and shorter than anyone waits. */
+const SCENARIO = 90_000;
+/** A page that doesn't answer for this long is broken. */
+const ANSWER = 45_000;
+/** After this no new scenario begins, so that the table is always written. */
+const ALL = 22 * 60_000;
 mkdirSync(results, { recursive: true });
 const label = browsers.replaceAll("+", "-");
 const log = join(results, `livekit-${label}.log`);
@@ -43,6 +49,19 @@ async function stays(what, ask, long = 1_500) {
     const answer = await ask();
     if (answer !== true) throw new Error(`${what}, but got ${JSON.stringify(answer)}`);
     await pause(100);
+  }
+}
+
+/** Fails if something takes too long, whatever becomes of it. */
+async function within(milliseconds, what, work) {
+  let timer;
+  const late = new Promise((_, fail) => {
+    timer = setTimeout(() => fail(new Error(`${what} took longer than ${milliseconds / 1000} s`)), milliseconds);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -549,6 +568,24 @@ const scenarios = {
     for (const [name, who] of [["a", "b"], ["b", "a"]]) await next.hears(name, [who]);
   },
 
+  async "a browser that never begins to play"(room) {
+    const tab = room.tabs[0];
+    await tab.run("sticks", true);
+    await room.enter(["a", "b"]);
+    await room.tone("b");
+    const is = (sound) =>
+      until(`a is told about the sound: ${sound}`, async () => {
+        const now = await room.do("a", "look");
+        return now.sound === sound || now.sound;
+      });
+    await is("nothing");
+    await room.state("a", "connected");
+    await tab.run("sticks", false);
+    await room.call("a", "listen");
+    await is("plays");
+    await room.hears("a", ["b"]);
+  },
+
   async "the right to speak, taken and given"(room) {
     await room.pair();
     const permit = (allowed) =>
@@ -566,6 +603,38 @@ const scenarios = {
     await room.tone("a");
     await room.color("a");
     await room.both();
+  },
+};
+
+/**
+ * On a computer without a sound output. The page's own tones need one, so
+ * these use the browser's false devices and count what arrives.
+ */
+const silent = {
+  async "a call without a sound output"(room) {
+    const began = Date.now();
+    await room.enter(["a", "b"]);
+    const took = Date.now() - began;
+    if (took > 10_000) throw new Error(`joining took ${took} ms`);
+    for (const [name, who] of [["a", "b"], ["b", "a"]]) {
+      await room.call(name, "microphone", true);
+      await room.call(name, "camera", true, 640, 360, 15);
+      await room.show(name, who, "camera", 640, 360);
+    }
+    for (const [name, who] of [["a", "b"], ["b", "a"]]) {
+      await until(`${name} gets sound and pictures`, async () => {
+        const got = await room.do(name, "receives");
+        return (got.audio > 0 && got.video > 0) || got;
+      });
+      await room.sees(name, who, { color: null });
+    }
+    // The browser either plays into nothing, or the reader is told.
+    await pause(7_000);
+    const { sound } = await room.do("a", "look");
+    if (!["plays", "nothing"].includes(sound)) throw new Error(`the sound is ${sound}`);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    return `joined in ${took} ms, and the page was told: ${sound}`;
   },
 };
 
@@ -594,15 +663,21 @@ const table = [];
 const failures = [];
 let failed = false;
 
+/** A browser with the page open, whose every answer has a limit. */
+async function start(name) {
+  const tab = await within(90_000, `starting ${name}`, open[name]());
+  const { run } = tab;
+  return {
+    ...tab,
+    run: (method, ...args) => within(ANSWER, `${name}'s answer to ${method}`, run(method, ...args)),
+  };
+}
+
 async function attempt(name, scenario, round) {
   const room = new Room(tabs);
   const began = Date.now();
-  let limit;
   try {
-    const late = new Promise((_, fail) => {
-      limit = setTimeout(() => fail(new Error("it took longer than two minutes")), 120_000);
-    });
-    const note = await Promise.race([scenario(room), late]);
+    const note = await within(SCENARIO, "it", scenario(room));
     const noise = tabs.flatMap((tab) => tab.noise()).filter((line) => /panic|unreachable|RuntimeError/.test(line));
     if (noise.length) throw new Error(noise.join("; "));
     return { ok: true, ms: Date.now() - began, note };
@@ -622,20 +697,26 @@ async function attempt(name, scenario, round) {
     for (const line of noise) console.log(`  page: ${line}`);
     return { ok: false, ms: Date.now() - began, note: error.message };
   } finally {
-    clearTimeout(limit);
     try {
       stage.media(true);
       if (stage.process.exitCode !== null || stage.process.signalCode !== null) await stage.livekit();
     } catch (error) {
       console.log(String(error));
     }
-    for (const tab of tabs) await tab.run("clear").catch(() => {});
+    for (const [at, tab] of tabs.entries()) {
+      await tab.run("clear").catch(async () => {
+        // It hangs, and the next scenario needs one that doesn't.
+        console.log(`${names[at]} is started again`);
+        await within(10_000, "closing", tab.close()).catch(() => {});
+        tabs[at] = await start(names[at]);
+      });
+    }
   }
 }
 
 try {
   for (const name of names) {
-    const tab = await open[name]();
+    const tab = await start(name);
     tabs.push(tab);
     console.log(`${name}: ${JSON.stringify(tab.about)}`);
     if (!tab.about.calls) throw new Error(`${name} has no calls at all`);
@@ -643,9 +724,17 @@ try {
   const wanted = process.env.ONLY ?? "";
   const list = names.includes("chromium-picker")
     ? Object.entries(extras)
+    : names.includes("firefox-silent")
+    ? Object.entries(silent)
     : [...Object.entries(scenarios), ...(names.length === 1 ? Object.entries(extras) : [])];
+  const began = Date.now();
   for (const [name, scenario] of list) {
     if (!name.includes(wanted)) continue;
+    if (Date.now() - began > ALL) {
+      failed = true;
+      table.push({ name, good: 0, runs: 0, slowest: 0, notes: "no time was left for it" });
+      continue;
+    }
     // Only a browser that was started for it promises a picker.
     const optional = name in extras && !names.includes("chromium-picker");
     const runs = [];
@@ -664,7 +753,7 @@ try {
   failures.push({ scenario: "the browser", error: String(error) });
   console.log(String(error?.stack ?? error));
 } finally {
-  for (const tab of tabs) await tab.close().catch(() => {});
+  for (const tab of tabs) await within(10_000, "closing", tab.close()).catch(() => {});
   await stage.stop();
 }
 
