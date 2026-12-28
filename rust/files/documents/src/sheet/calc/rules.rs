@@ -18,13 +18,23 @@ pub(crate) const WORD: &str = "TRUE and FALSE are words where text is expected";
 /// <https://support.microsoft.com/en-us/office/16753e75-9f68-4874-94ac-4d2145a2fd2e>
 pub(crate) const NO_NUMBER: &str = "TRUE and FALSE in cells aren't numbers";
 
-/// "When a formula expects a number, Excel converts text if it is in a format
-/// that would usually be accepted for a number", and "text representations of
-/// numbers that you type directly into the list of arguments are counted".
-/// LibreOffice takes only whole numbers, and none at all among those to add up.
-/// <https://support.microsoft.com/en-us/office/48be406d-4975-4d31-b2b8-7af9e0e2878a>
+/// `SUM(1,"3")` is 4: "text representations of numbers that you type directly
+/// into the list of arguments are counted", as the pages of SUM, MAX, MIN,
+/// PRODUCT, MEDIAN, VAR, STDEV and others have it. In LibreOffice text among
+/// such arguments is an error. Where one number is expected, as in `"12.5"*2`,
+/// both read the text as one, be it written out, in a cell or worked out.
 /// <https://learn.microsoft.com/en-us/office/vba/api/excel.worksheetfunction.sum>
-pub(crate) const NUMERAL: &str = "text that is a number counts as one";
+/// <https://support.microsoft.com/en-us/office/e0012414-9ac8-4b34-9a47-73e662c08098>
+pub(crate) const NUMERAL: &str = "text that is a number counts in SUM, MAX and the like";
+
+/// `AND({"x",TRUE})` is TRUE: "If an array or reference argument contains text
+/// or empty cells, those values are ignored", as the pages of AND, OR and XOR
+/// all have it. LibreOffice does so in cells, but text in an array is an error.
+/// NOT takes one value, and its page says nothing of text.
+/// <https://support.microsoft.com/en-us/office/5f19b2e8-e1df-4408-897a-ce285a19e9d9>
+/// <https://support.microsoft.com/en-us/office/7d17ad14-8700-4281-b308-00b131e22af0>
+/// <https://support.microsoft.com/en-us/office/1548d4c2-5e47-4f77-9a92-0533bba14f37>
+pub(crate) const PASSED: &str = "AND, OR and XOR pass over text in an array";
 
 /// Only the order in a sorted range is documented, not what `TRUE=1` or `1<TRUE`
 /// gives, nor which cells a condition or an exact lookup then finds.

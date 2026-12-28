@@ -27,6 +27,8 @@ def export(desktop, source, target, kind):
             document.calculateAll()
         url = uno.systemPathToFileUrl(str(target))
         document.storeToURL(url, office.properties(FilterName=FILTERS[kind]))
+        # Another user reads it next.
+        target.chmod(0o644)
     finally:
         document.close(True)
 

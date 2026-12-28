@@ -2,7 +2,7 @@
 //! walk over its tree.
 
 use super::parse::{Node, Op, parse};
-use super::rules::{NUMERAL, WORD};
+use super::rules::WORD;
 use super::value::{Area, Fault, Grid as Many, Known, Operand, Unknown, Value};
 use super::{Scope, dates, lookup, math, ops, stats, text};
 use crate::{
@@ -123,15 +123,6 @@ impl<'a> Engine<'a> {
         met.into_iter().flatten().copied().collect()
     }
 
-    /// A value where a number is expected.
-    fn number(&mut self, value: &Value) -> Out<f64> {
-        let number = value.number()??;
-        if matches!(value, Value::Text(text) if text.contains('.')) {
-            self.note(NUMERAL);
-        }
-        Ok(number)
-    }
-
     /// A value where text is expected.
     pub fn text(&mut self, value: &Value) -> Out<String> {
         if matches!(value, Value::Bool(_)) {
@@ -141,16 +132,11 @@ impl<'a> Engine<'a> {
     }
 
     fn binary(&mut self, op: Op, a: &Value, b: &Value) -> Out<Value> {
-        for value in [a, b] {
-            match op {
-                Op::Join => drop(self.text(value)?),
-                Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Power => {
-                    self.number(value)?;
-                }
-                _ => {}
-            }
+        let found = ops::binary(op, a, b)?;
+        if op == Op::Join && [a, b].iter().any(|v| matches!(v, Value::Bool(_))) {
+            self.note(WORD);
         }
-        ops::binary(op, a, b)
+        Ok(found)
     }
 
     pub fn spend(&mut self, steps: usize) -> Known<()> {
@@ -708,8 +694,7 @@ impl<'n> Given<'n> {
     }
 
     pub fn number(&self, engine: &mut Engine, at: usize) -> Out<f64> {
-        let value = self.value(engine, at)?;
-        engine.number(&value)
+        Ok(self.value(engine, at)?.number()??)
     }
 
     /// The number, or this where the argument isn't given at all.
@@ -727,7 +712,7 @@ impl<'n> Given<'n> {
     }
 
     pub fn truth(&self, engine: &mut Engine, at: usize) -> Out<bool> {
-        Ok(self.value(engine, at)?.truth()?)
+        Ok(self.value(engine, at)?.truth()??)
     }
 
     pub fn area(&self, engine: &mut Engine, at: usize) -> Out<Area> {

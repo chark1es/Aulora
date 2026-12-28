@@ -2,7 +2,7 @@
 
 use super::engine::{Engine, Given, Out, unknown};
 use super::parse::Op;
-use super::rules::{NO_NUMBER, UNTOLD};
+use super::rules::{NO_NUMBER, PASSED, UNTOLD};
 use super::value::{Fault, Operand, Value};
 use std::cmp::Ordering;
 
@@ -98,26 +98,34 @@ pub(crate) fn power(x: f64, y: f64) -> Out<Value> {
     Ok(Value::of(x.powf(y)))
 }
 
-/// The truth of every value the arguments hold. Text in a range is passed over.
+/// The truth of every value the arguments hold. Text in cells and arrays is
+/// passed over.
 fn truths(engine: &mut Engine, given: Given) -> Out<Vec<bool>> {
-    let mut found = Vec::new();
+    let (mut found, mut passed) = (Vec::new(), false);
     for at in 0..given.len() {
         let each = match given.operand(engine, at)? {
             Operand::One(value) => {
-                found.push(value.truth()?);
+                found.push(value.truth()??);
                 continue;
             }
             Operand::Area(area) => engine.listed(area)?,
-            Operand::Grid(grid) => grid.cells,
+            Operand::Grid(grid) => {
+                passed |= grid.cells.iter().any(|v| matches!(v, Value::Text(_)));
+                grid.cells
+            }
         };
         for value in each {
             if !matches!(value, Value::Text(_) | Value::Blank) {
-                found.push(value.truth()?);
+                found.push(value.truth()??);
             }
         }
     }
+    // With nothing else in them it is an error by either rule.
     if found.is_empty() {
         return Err(Fault::Value.into());
+    }
+    if passed {
+        engine.note(PASSED);
     }
     Ok(found)
 }

@@ -166,16 +166,23 @@ impl Value {
         })
     }
 
-    pub fn truth(&self) -> Plain<bool> {
-        match self {
+    /// Only of a word is it plain that it is neither TRUE nor FALSE: of `"1"` and
+    /// `"TRUE"` nothing is documented, and programs differ.
+    pub fn truth(&self) -> Known<Plain<bool>> {
+        const NAMES: [&str; 2] = ["true", "false"];
+        Ok(match self {
             Self::Blank => Ok(false),
             Self::Number(number) => Ok(*number != 0.0),
             Self::Bool(on) => Ok(*on),
-            Self::Text(text) if text.eq_ignore_ascii_case("true") => Ok(true),
-            Self::Text(text) if text.eq_ignore_ascii_case("false") => Ok(false),
-            Self::Text(_) => Err(Fault::Value),
+            Self::Text(text) => {
+                let named = NAMES.iter().any(|n| text.trim().eq_ignore_ascii_case(n));
+                if named || !matches!(number_in(text), Ok(Err(_))) {
+                    return Err(Unknown("programs differ on text for TRUE or FALSE"));
+                }
+                Err(Fault::Value)
+            }
             Self::Fault(fault) => Err(*fault),
-        }
+        })
     }
 
     /// A result that overflowed or isn't a number is an error.

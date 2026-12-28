@@ -83,6 +83,12 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("Z9+1", "1"),
     ("F2+1", "2"),
     ("F4*2", "25"),
+    ("\"12.5\"*2", "25"),
+    ("1/\"0.5\"", "2"),
+    ("-\"1.5\"", "-1.5"),
+    ("ABS(\"-12.5\")", "12.5"),
+    ("ROUND(F4,0)", "13"),
+    ("(1&\".5\")+1", "2.5"),
     ("A2+1", "#VALUE!"),
     ("F3+1", "#DIV/0!"),
     ("1/0", "#DIV/0!"),
@@ -97,6 +103,18 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("SUM(B2:B6,C2,\"3\",TRUE)", "109.5"),
     ("SUM(B2:B6,\"x\")", "#VALUE!"),
     ("SUM(F1:F2)", "0"),
+    ("SUM(F4,1)", "1"),
+    ("SUM(1,F4*2)", "26"),
+    ("SUM(1,\"2.5\")", "3.5"),
+    ("SUM(1,1&2)", "13"),
+    ("SUMSQ(\"3\",1)", "10"),
+    ("PRODUCT(\"3\",2)", "6"),
+    ("MAX(\"3\",1)", "3"),
+    ("MIN(\"3\",4)", "3"),
+    ("MEDIAN(\"3\",1)", "2"),
+    ("VARP(\"3\",1)", "1"),
+    ("VAR(\"3\",1)", "2"),
+    ("COUNT(\"12.5\",1)", "2"),
     ("SUM(A2:A6)", "0"),
     ("SUM(F1:F3)", "#DIV/0!"),
     ("AVERAGE(B2:B6)", "21"),
@@ -196,6 +214,17 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("AND(B2>5,C2<1)", "TRUE"),
     ("OR(B2>50,C2>1)", "FALSE"),
     ("NOT(TRUE)", "FALSE"),
+    ("AND(A2:B2)", "TRUE"),
+    ("AND({1,0})", "FALSE"),
+    ("AND({\"x\"})", "#VALUE!"),
+    ("AND({\"x\",TRUE})", "TRUE"),
+    ("OR({\"x\",FALSE})", "FALSE"),
+    ("_xlfn.XOR({\"x\",TRUE,TRUE})", "FALSE"),
+    ("NOT({\"x\",TRUE})", "~"),
+    ("NOT(\"x\")", "#VALUE!"),
+    ("NOT(F4)", "~"),
+    ("IF(\"1\",1,2)", "~"),
+    ("IF(\"TRUE\",1,2)", "~"),
     ("_xlfn.XOR(TRUE,TRUE,TRUE)", "TRUE"),
     ("CHOOSE(2,B2,B3,B4)", "20"),
     ("SUM(CHOOSE(2,B2,B3:B4))", "50"),
@@ -278,10 +307,22 @@ pub const RESULTS: &[(&str, &str)] = &[
 ];
 
 /// The formulas above that LibreOffice works out by another rule than the one
-/// Microsoft documents: what it gives, and the rule. See `calc/rules.rs`.
+/// Microsoft documents: what it gives, and the rule. See `calc/rules.rs`. Of an error only
+/// that there is one counts.
 pub const DIFFERENT: &[(&str, &str, &str)] = &[
-    ("F4*2", "#VALUE!", NUMERAL),
     ("SUM(B2:B6,C2,\"3\",TRUE)", "#VALUE!", NUMERAL),
+    ("SUM(1,\"2.5\")", "#VALUE!", NUMERAL),
+    ("SUM(1,1&2)", "#VALUE!", NUMERAL),
+    ("SUMSQ(\"3\",1)", "#VALUE!", NUMERAL),
+    ("PRODUCT(\"3\",2)", "#VALUE!", NUMERAL),
+    ("MAX(\"3\",1)", "#VALUE!", NUMERAL),
+    ("MIN(\"3\",4)", "#VALUE!", NUMERAL),
+    ("MEDIAN(\"3\",1)", "#VALUE!", NUMERAL),
+    ("VARP(\"3\",1)", "#VALUE!", NUMERAL),
+    ("VAR(\"3\",1)", "#VALUE!", NUMERAL),
+    ("AND({\"x\",TRUE})", "#VALUE!", PASSED),
+    ("OR({\"x\",FALSE})", "#VALUE!", PASSED),
+    ("_xlfn.XOR({\"x\",TRUE,TRUE})", "#VALUE!", PASSED),
     ("SUM(F1:F2)", "1", NO_NUMBER),
     ("COUNT(A1:F6)", "16", NO_NUMBER),
     ("SUMPRODUCT(F2:F2,B2:B2)", "10", NO_NUMBER),
@@ -289,7 +330,8 @@ pub const DIFFERENT: &[(&str, &str, &str)] = &[
     ("TRUE&A2", "\"1North\"", WORD),
     ("CONCATENATE(A2,1,TRUE)", "\"North11\"", WORD),
 ];
-const NUMERAL: &str = "text that is a number counts as one";
+const NUMERAL: &str = "text that is a number counts in SUM, MAX and the like";
+const PASSED: &str = "AND, OR and XOR pass over text in an array";
 const NO_NUMBER: &str = "TRUE and FALSE in cells aren't numbers";
 const WORD: &str = "TRUE and FALSE are words where text is expected";
 

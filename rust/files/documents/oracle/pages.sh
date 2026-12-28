@@ -18,6 +18,7 @@ trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$printed" "$copied"'
 chmod -R a+rX "$cases"
 # The container's user owns nothing here and must be able to write. The folders
 # are ours, so that what it leaves in them can be taken away again.
+chmod 755 "$printed"
 for case in "$cases"/*/; do
   mkdir -m 777 "$printed/$(basename "$case")"
 done

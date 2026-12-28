@@ -542,23 +542,25 @@ however long the chain. `Limits::steps` bounds the work.
 
 **Where Microsoft documents what Excel does and LibreOffice does something else,
 the result is Excel's** and `Calculated::differs` names the rule. There are
-three, each with its source in
+four, each with its source in
 [`calc/rules.rs`](documents/src/sheet/calc/rules.rs):
 
 | In Excel | Example | LibreOffice |
 | --- | --- | --- |
 | TRUE and FALSE are words where text is expected | `TRUE&"a"` is `TRUEa` | `1a` |
 | TRUE and FALSE in cells aren't numbers to `SUM`, `COUNT`, `ISNUMBER`, `SUMPRODUCT` and the like | `COUNT` passes over them | Counts them |
-| Text that is a number counts as one | `SUM(1,"3")` is 4, and `"12.5"*2` is 25 | An error |
+| Text that is a number counts in `SUM`, `MAX` and the like when given by itself | `SUM(1,"3")` is 4 | An error |
+| `AND`, `OR` and `XOR` pass over text in an array | `AND({"x",TRUE})` is TRUE | An error |
 
 Microsoft's pages don't say what `TRUE=1` or `1<TRUE` gives, so such a result
 can't be told. Nor can `AVERAGE(3,TRUE)`: the function's own page says the TRUE
-isn't counted, and the reference for developers says it is.
+isn't counted, and the reference for developers says it is. Nor can `IF("1",…)`
+and `NOT("TRUE")`, where text stands for TRUE or FALSE.
 
-`oracle/values.py` has LibreOffice work out the same formulas, some 180 chosen
+`oracle/values.py` has LibreOffice work out the same formulas, some 210 chosen
 ones and 3,000 random ones, and compares: numbers to one part in 10^12. Of an
 error only that there is one is compared, since LibreOffice has some of its own.
-For a chosen formula under one of the three rules, what LibreOffice gives instead
+For a chosen formula under one of the four rules, what LibreOffice gives instead
 is written down in `results.rs` and must be exactly what it shows. A random one
 is left out and counted, and the run fails if those are more than one in twenty
 of the results compared. Excel itself has not been used.

@@ -154,6 +154,27 @@ class Judgments(unittest.TestCase):
         ):
             self.assertIsNotNone(said(wanted, **made), (wanted, made))
         self.assertIsNotNone(looks.stands([], {"paragraph": "a", "align": "LEFT"}))
+        # A paragraph with no alignment of its own is read for its label alone.
+        self.assertIsNone(said({"label": "2."}, adjust=5, label="2."))
+        self.assertIsNotNone(said({"label": "2."}, adjust=5, label=""))
+        self.assertIsNotNone(said({"align": "LEFT"}, adjust=5))
+        self.assertIn("99", said({"align": "LEFT"}, adjust=99))
+
+    def test_a_fault_of_the_script_says_where(self):
+        def caught(work):
+            try:
+                work()
+            except Exception as error:
+                return judging.told(error)
+
+        def slip():
+            return ()[1]
+
+        def closed():
+            raise judging.CannotOpen("no")
+
+        self.assertRegex(caught(slip), r"^IndexError: .* \(selftest\.py:\d+, slip\)$")
+        self.assertEqual(caught(closed), "CannotOpen: no")
 
     def test_slides_out_of_order_are_reported(self):
         def said(wanted, *titles):

@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 import uno
 from com.sun.star.beans import PropertyValue
@@ -353,7 +354,9 @@ def main(root):
         try:
             line.update(office.within(lambda d, f: read(d, f, path.parent, case)))
         except Exception as error:
-            line["error"] = f"{type(error).__name__}: {error}"[:200]
+            line["error"] = judging.told(error)
+            if not judging.of_office(error):
+                traceback.print_exception(error, file=sys.stderr)
             # A failure can leave LibreOffice answering wrongly, so each of
             # the two readings after it gets a fresh one.
             office.close()

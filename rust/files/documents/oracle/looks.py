@@ -4,7 +4,8 @@ It runs inside the container `run.sh` starts."""
 
 
 # Writer gives a paragraph's `com.sun.star.style.ParagraphAdjust` as a number.
-ADJUST = ("LEFT", "RIGHT", "BLOCK", "CENTER", "STRETCH")
+# One that says nothing of its alignment has START.
+ADJUST = ("LEFT", "RIGHT", "BLOCK", "CENTER", "STRETCH", "START", "END")
 
 
 def elements(text):
@@ -51,6 +52,11 @@ def written(found, wanted):
     return f"{wanted['text']!r} looks {holds[0]}, not {wanted}"
 
 
+def aligned(paragraph):
+    number = paragraph.ParaAdjust
+    return ADJUST[number] if 0 <= number < len(ADJUST) else number
+
+
 def bullet(paragraph):
     """The mark before a paragraph of a bulleted list."""
     if paragraph.NumberingRules is None:
@@ -66,12 +72,12 @@ def stands(found, wanted):
     if not match:
         return f"no paragraph {wanted['paragraph']!r}"
     paragraph = match[0]
-    looks = {"align": ADJUST[paragraph.ParaAdjust], "label": paragraph.ListLabelString}
-    if "bullet" in wanted:
-        looks["bullet"] = bullet(paragraph)
+    # Only what is asked is read, so that nothing else can fail the case.
+    read = {"align": aligned, "bullet": bullet, "label": lambda p: p.ListLabelString}
     for key in wanted.keys() - {"paragraph"}:
-        if looks[key] != wanted[key]:
-            return f"{wanted['paragraph']!r} has {key} {looks[key]!r}, not {wanted[key]!r}"
+        look = read[key](paragraph)
+        if look != wanted[key]:
+            return f"{wanted['paragraph']!r} has {key} {look!r}, not {wanted[key]!r}"
     return None
 
 
