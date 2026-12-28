@@ -184,6 +184,10 @@ The tests use fakes made from the public documentation. These are still open:
 - **Google sign-in part:** PKCE for a web client, which Google's page doesn't mention; the consent
   screens for Calendar with and without write access; unticked scopes; that revoking Calendar
   leaves signing in alone; how long a revocation takes; the limit of 100 refresh tokens.
+- **Google Calendar, series and answers:** what Google does with single changed times when a series
+  ends earlier or moves; whether `originalStart` takes a date for whole days; whether an answer for one
+  time keeps the rest of the series; how a rule comes back after a change; how long a question to
+  `freeBusy` may be; the consent screen with the scope for busy times.
 - **Google Calendar:** `timeMin` on the first read with a sync token after it, which Google's sample
   does; the 410 of a real old token; `If-Match` on patch and delete; IDs chosen by the client after
   a deletion; `writerWithoutPrivateAccess`; notifications to a real certificate, their delay and

@@ -72,7 +72,7 @@ fn change(event: &Event, reach: Reach, draft: Draft) -> Update {
         draft,
         notify: false,
         reach,
-        at: Some(starts(event)),
+        at: Some(event.start.clone()),
     }
 }
 fn gone(event: &Event, reach: Reach) -> Delete {
@@ -82,7 +82,7 @@ fn gone(event: &Event, reach: Reach) -> Delete {
         version: event.version.clone(),
         notify: false,
         reach,
-        at: Some(starts(event)),
+        at: Some(event.start.clone()),
     }
 }
 
@@ -119,7 +119,7 @@ async fn a_guest_answers_and_nobody_elses_answer_changes() {
         event: event.event.clone(),
         version: event.version.clone(),
         reach: Reach::One,
-        at: Some(starts(event)),
+        at: Some(event.start.clone()),
         answer,
         note: note.into(),
         notify,
@@ -241,7 +241,10 @@ async fn one_time_of_a_series_changes_alone() {
     let old = world.command(&mira, &gone(times[4], Reach::One)).await;
     old.refused("conflict");
     let mut nowhere = gone(times[0], Reach::One);
-    nowhere.at = Some(starts(times[0]) + 1);
+    nowhere.at = Some(When::Time {
+        at: starts(times[0]) + 1,
+        zone: "Europe/Berlin".into(),
+    });
     let nowhere = world.command(&mira, &nowhere).await;
     nowhere.refused("conflict");
     let mut unsaid = gone(times[0], Reach::One);
@@ -424,7 +427,7 @@ async fn a_guest_answers_for_one_time_or_for_all() {
         event: event.event.clone(),
         version: event.version.clone(),
         reach,
-        at: Some(starts(event)),
+        at: Some(event.start.clone()),
         answer,
         note: String::new(),
         notify: false,

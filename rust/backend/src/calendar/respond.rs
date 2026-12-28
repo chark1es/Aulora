@@ -2,8 +2,8 @@
 //! replaces it. With `attendeesOmitted` it only takes what the person says of themselves.
 use super::{
     repeat::Series,
-    series::{has, instance},
-    wire::{Entry, Stored, entry},
+    series::{WHICH, has, instance},
+    wire::{Entry, Stored, entry, instant, zone},
     write::{CHANGED, Done, GONE, Target, Wish, current, failed, queue},
 };
 use crate::{Ctx, Error, Handle, Result, State, connections::Trouble};
@@ -65,19 +65,18 @@ impl Handle for Respond {
         let mut event = self.event.clone();
         let (mut one, mut times) = (None, (stored.start.clone(), stored.end.clone()));
         let mut lines = stored.recurrence.clone();
-        match (self.reach, self.at) {
-            (Reach::Later, _) => {
+        match self.reach {
+            Reach::Later => {
                 return Err(Error::invalid(
                     "Google takes an answer for one time or for all of them.",
                 ));
             }
-            (Reach::One, at) if is_series => {
+            Reach::One if is_series => {
+                let at = self.at.as_ref();
+                let at = at.and_then(|at| instant(at, &zone(&found.zone)));
                 let series = Series::new(&stored.start, &stored.end, &found.zone);
-                let time = at.zip(series);
-                let Some((at, series)) = time else {
-                    return Err(Error::invalid(
-                        "Say which time of the series this is about.",
-                    ));
+                let Some((at, series)) = at.zip(series) else {
+                    return Err(Error::invalid(WHICH));
                 };
                 let is_there = has(ctx, &self.calendar, &event, &series, &lines, at).await?;
                 let Some(shown) = series.time(at).filter(|_| is_there) else {
@@ -90,7 +89,7 @@ impl Handle for Respond {
                 lines.clear();
             }
             // The whole series is another event at Google.
-            (Reach::All, _) if !is_series => {
+            Reach::All if !is_series => {
                 let Some(series) = &found.series else {
                     return Err(Error::invalid("This event doesn't repeat."));
                 };
@@ -131,18 +130,18 @@ impl Handle for Respond {
 pub(super) async fn deliver(
     state: &State,
     target: &Target<'_>,
-    zone: &str,
+    calendar_zone: &str,
     reply: &Reply,
 ) -> Result<Done, Trouble> {
     for _ in 0..TRIES {
         let there = match reply.one {
-            Some(one) => instance(state, target, one, zone).await?,
+            Some(one) => instance(state, target, one, calendar_zone).await?,
             None => target.get(state).await?,
         };
         let Some(there) = there else {
             return failed(GONE);
         };
-        let Some(Entry::Event(found)) = entry(&there, zone) else {
+        let Some(Entry::Event(found)) = entry(&there, calendar_zone) else {
             return failed(GONE);
         };
         let stored = &found.stored;

@@ -236,9 +236,9 @@ pub struct Update {
     /// One of [`Event::reaches`].
     #[serde(default)]
     pub reach: Reach,
-    /// When the time began that the person changed, for one of a series.
+    /// The start of the time that the person changed, as it was, for one of a series.
     #[serde(default)]
-    pub at: Option<i64>,
+    pub at: Option<When>,
 }
 impl Command for Update {
     const NAME: &'static str = "calendar.update";
@@ -253,7 +253,7 @@ pub struct Delete {
     #[serde(default)]
     pub reach: Reach,
     #[serde(default)]
-    pub at: Option<i64>,
+    pub at: Option<When>,
 }
 impl Command for Delete {
     const NAME: &'static str = "calendar.delete";
@@ -270,9 +270,9 @@ pub struct Respond {
     /// For one time of a series, or for all of them.
     #[serde(default)]
     pub reach: Reach,
-    /// When that time begins, for one of a series.
+    /// The start of that time, for one of a series.
     #[serde(default)]
-    pub at: Option<i64>,
+    pub at: Option<When>,
     pub answer: Answer,
     /// At most [`MAX_NOTE`] characters. An empty one takes back the one from before.
     pub note: String,

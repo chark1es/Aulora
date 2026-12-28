@@ -35,6 +35,7 @@ const DAYS: &str = "The rule of this series names its days, so Aulora can't move
 const WHOLE: &str = "Whether it takes whole days can only be changed for one time of a series.";
 const ONLY_ONE: &str = "Aulora only knows this one time of the series. Change the others in \
      Google Calendar.";
+pub(super) const WHICH: &str = "Say which time of the series this is about.";
 /// More of them would make a rule that nobody can read.
 const MAX_CANCELLED: i64 = 500;
 /// Times that were changed on their own are removed in rounds of this many.
@@ -53,7 +54,7 @@ pub(super) struct Ask<'a> {
     pub event: &'a str,
     pub version: &'a str,
     pub reach: Reach,
-    pub at: Option<i64>,
+    pub at: Option<&'a When>,
     pub draft: Option<&'a Draft>,
 }
 
@@ -262,9 +263,8 @@ pub(super) async fn plan(ctx: &mut Ctx, ask: &Ask<'_>, found: &Found) -> Result<
     let series = Series::new(&stored.start, &stored.end, &found.zone).ok_or_else(unknown)?;
     let lines = &stored.recurrence;
     let original = if is_series {
-        let at = ask
-            .at
-            .ok_or_else(|| Error::invalid("Say which time of the series this is about."))?;
+        let at = ask.at.and_then(|at| instant(at, &zone(&found.zone)));
+        let at = at.ok_or_else(|| Error::invalid(WHICH))?;
         if !has(ctx, ask.calendar, &whole.id, &series, lines, at).await? {
             return Err(Error::conflict(
                 "This time of the series has changed meanwhile. Look at it again.",

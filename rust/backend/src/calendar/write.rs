@@ -225,7 +225,7 @@ impl Handle for Update {
             event: &self.event,
             version: &self.version,
             reach: self.reach,
-            at: self.at,
+            at: self.at.as_ref(),
             draft: Some(&self.draft),
         };
         change_one(ctx, ask, self.notify).await
@@ -239,7 +239,7 @@ impl Handle for Delete {
             event: &self.event,
             version: &self.version,
             reach: self.reach,
-            at: self.at,
+            at: self.at.as_ref(),
             draft: None,
         };
         change_one(ctx, ask, self.notify).await
