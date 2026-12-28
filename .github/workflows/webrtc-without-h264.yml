@@ -1,0 +1,146 @@
+name: Build libwebrtc without H.264
+
+# Started by hand, and rarely: once for each libwebrtc release that we take.
+# LiveKit's own builds of the same revision take 25 to 52 minutes a target.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Desktop target to build
+        type: choice
+        default: all
+        options: [all, linux-x64, linux-arm64, mac-arm64, mac-x64, win-x64, win-arm64]
+
+concurrency:
+  group: webrtc-without-h264
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - id: plan
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          jq -cn --arg target "$TARGET" '
+            [["linux-x64", "ubuntu-24.04"], ["linux-arm64", "ubuntu-24.04"],
+             ["mac-arm64", "macos-latest"], ["mac-x64", "macos-latest"],
+             ["win-x64", "windows-2022"], ["win-arm64", "windows-2022"]]
+            | map({name: .[0], os: .[1], arch: (.[0] | split("-")[1]), system: (.[0] | split("-")[0])})
+            | map(select($target == "all" or .name == $target))' |
+            sed 's/^/targets=/' >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: ${{ matrix.target.name }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    runs-on: ${{ matrix.target.os }}
+    env:
+      # depot_tools would otherwise replace the pinned copy with its newest.
+      DEPOT_TOOLS_UPDATE: 0
+      DEPOT_TOOLS_WIN_TOOLCHAIN: 0
+      SCRIPTS: ${{ github.workspace }}/sdk/webrtc-sys/libwebrtc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: aulora
+          sparse-checkout: rust/crates/media
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ninja==1.13.2 setuptools==84.2.1
+      - name: Test the checks before relying on them
+        working-directory: aulora/rust/crates/media
+        run: python -B -m unittest test_webrtc_build
+      - name: Read the pinned sources
+        run: |
+          python - >> "$GITHUB_ENV" <<'PY'
+          import tomllib
+          with open("aulora/rust/crates/media/licenses/inventory.toml", "rb") as file:
+              source = tomllib.load(file)["libwebrtc-without-h264"]["source"]
+          for name, commit in source.items():
+              print(f"{name.upper()}_COMMIT={commit}")
+          PY
+      - name: Make room
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift
+          sudo apt-get update
+          sudo apt-get install -y pkg-config
+          df -h /
+      - name: Select the Xcode that LiveKit builds with
+        if: runner.os == 'macOS'
+        run: sudo xcode-select --switch /Applications/Xcode_26.0.app/Contents/Developer
+      - name: Fetch the pinned sources
+        run: |
+          fetch() {
+            git init -q "$2"
+            git -C "$2" remote add origin "$1"
+            git -C "$2" fetch -q --depth 1 origin "$3"
+            git -C "$2" checkout -q --detach FETCH_HEAD
+          }
+          fetch https://github.com/livekit/rust-sdks.git sdk "$SDK_COMMIT"
+          cd "$SCRIPTS"
+          fetch https://chromium.googlesource.com/chromium/tools/depot_tools.git depot_tools "$DEPOT_TOOLS_COMMIT"
+          # The address in LiveKit's .gclient. It now redirects to livekit/libwebrtc.
+          fetch https://github.com/webrtc-sdk/webrtc.git src "$WEBRTC_COMMIT"
+          printf '\ntarget_os = ["%s"]\n' "${{ matrix.target.system }}" >> .gclient
+      # The scripts skip this when `src` exists, which is how it is pinned.
+      - name: Fetch what WebRTC needs
+        if: runner.os != 'Windows'
+        run: |
+          cd "$SCRIPTS"
+          export PATH="$PWD/depot_tools:$PATH"
+          depot_tools/ensure_bootstrap
+          gclient sync -D --no-history
+          gclient revinfo -a > dependencies.txt
+      - name: Fetch what WebRTC needs
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cd /d "%SCRIPTS%"
+          set "PATH=%CD%\depot_tools;%PATH%"
+          call depot_tools\bootstrap\win_tools.bat || exit /b 1
+          call gclient.bat sync -D --no-history || exit /b 1
+          call gclient.bat revinfo -a > dependencies.txt || exit /b 1
+      - name: Turn H.264 off
+        run: python aulora/rust/crates/media/webrtc_build.py prepare "$SCRIPTS"
+      - name: Build
+        if: runner.os != 'Windows'
+        run: |
+          cd "$SCRIPTS"
+          system=${{ matrix.target.system }}
+          if [[ "$system" == mac ]]; then system=macos; fi
+          "./build_$system.sh" --arch ${{ matrix.target.arch }} --profile release
+      - name: Build
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cd /d "%SCRIPTS%"
+          call build_windows.cmd --arch ${{ matrix.target.arch }} --profile release
+      # Refuses the build if anything of FFmpeg or OpenH264 is left in it.
+      - name: Check, pack and record
+        run: |
+          python aulora/rust/crates/media/webrtc_build.py finish "$SCRIPTS" \
+            ${{ matrix.target.name }} out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webrtc-${{ matrix.target.name }}-without-h264
+          path: out/
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
