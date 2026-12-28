@@ -1,10 +1,10 @@
 import { hasPermission, Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
-import { action, internalQuery } from "./_generated/server";
 import { requireAuth } from "./lib/auth";
 import { assertClientId, findParticipant, heldByOtherDevice, loadVoicePolicy } from "./lib/calls";
 import { requireChannelAccess } from "./lib/channels";
+import { action, internalQuery } from "./lib/functions";
 import { requireWorkspaceContext } from "./lib/permissions";
 import {
   readSfuConfig,

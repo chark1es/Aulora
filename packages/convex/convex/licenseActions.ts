@@ -1,6 +1,6 @@
 import { internal } from "./_generated/api";
-import { action, internalAction } from "./_generated/server";
 import { randomToken, sha256Hex } from "./lib/crypto";
+import { action, internalAction } from "./lib/functions";
 import { LICENSE_PUBLIC_KEY, LICENSE_SERVER_URL } from "./lib/licenseAuthority";
 import { verifyLicenseProof } from "./lib/licenseProof";
 export const refresh = internalAction({

@@ -1,7 +1,7 @@
-import { mutation } from "./_generated/server";
 import { requireAuth } from "./lib/auth";
 import { getTurnSettings } from "./lib/env";
 import { loadEffectiveEnv } from "./lib/envOverrides";
+import { mutation } from "./lib/functions";
 import { requireMember } from "./lib/permissions";
 import { buildTurnCredentials, type TurnCredentials } from "./lib/turn";
 

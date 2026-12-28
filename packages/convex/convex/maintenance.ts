@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx } from "./_generated/server";
+import { internalMutation, type MutationCtx } from "./lib/functions";
 import { DEFAULT_INSTANCE_SETTINGS } from "./lib/instance";
 import { syncMemberRoles } from "./lib/memberRoles";
 import { upsertThreadParticipant } from "./lib/threadParticipants";

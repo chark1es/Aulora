@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation, internalQuery, mutation } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
+import { internalMutation, internalQuery, mutation } from "./lib/functions";
 import { liveOwnerIdsAmong, liveOwnerIdsChecked, ownerLiveness } from "./lib/ownerLiveness";
 import {
   activeDeletionReservations,

@@ -20,10 +20,24 @@ import {
   resolveLocalAuthEnabled,
 } from "./lib/env";
 import { effectiveEnvFromSealed } from "./lib/envOverrides";
+import { authReadAllowedWhileFrozen, type FreezePhase, frozenResponse } from "./lib/freeze";
 import { extractGroups, roleNamesForGroups } from "./lib/oidc";
 
+/** The component's reads, with its writes replaced by the ones that check the freeze. */
+const gatedAuthApi: typeof components.betterAuth = {
+  adapter: {
+    findOne: components.betterAuth.adapter.findOne,
+    findMany: components.betterAuth.adapter.findMany,
+    create: internal.authWrites.create,
+    updateOne: internal.authWrites.updateOne,
+    updateMany: internal.authWrites.updateMany,
+    deleteOne: internal.authWrites.deleteOne,
+    deleteMany: internal.authWrites.deleteMany,
+  },
+} as unknown as typeof components.betterAuth;
+
 /** Component client mounted in `convex.config.ts`. */
-export const authComponent = createClient<DataModel>(components.betterAuth);
+export const authComponent = createClient<DataModel>(gatedAuthApi);
 
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 const SESSION_REFRESH_SECONDS = 60 * 60 * 24;
@@ -244,6 +258,29 @@ export const createAuthOptions = (
   } satisfies BetterAuthOptions;
 };
 
+async function isFrozen(ctx: GenericCtx<DataModel>): Promise<boolean> {
+  const phase: FreezePhase = await requireActionCtx(ctx).runQuery(internal.bridge.phase, {});
+  return phase === "frozen";
+}
+
+/**
+ * The freeze can begin while a request runs. `authWrites.ts` then refuses its
+ * next write, which Better Auth reports as one of its own errors. Say what
+ * really happened instead, so the person knows to try again later.
+ */
+async function answerAcrossFreeze(
+  ctx: GenericCtx<DataModel>,
+  answer: () => Promise<Response>,
+): Promise<Response> {
+  try {
+    const response = await answer();
+    return response.status >= 400 && (await isFrozen(ctx)) ? frozenResponse() : response;
+  } catch (error) {
+    if (await isFrozen(ctx)) return frozenResponse();
+    throw error;
+  }
+}
+
 /**
  * Builds the Better Auth instance for one request. The Better Auth component
  * requires a synchronous factory, so the deployment environment and instance
@@ -257,14 +294,24 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
   const base = betterAuth(createAuthOptions(ctx, pendingGroups, process.env, baseLocalEnabled));
   return {
     ...base,
-    handler: async (request: Request) => {
-      const { env, localEnabled } = await loadAuthOverrides(ctx);
-      if (env === null && localEnabled === baseLocalEnabled) {
-        return base.handler(request);
+    handler: async (request: Request): Promise<Response> => {
+      const frozen = await isFrozen(ctx);
+      if (frozen && !authReadAllowedWhileFrozen(request)) {
+        return frozenResponse();
       }
-      return betterAuth(
-        createAuthOptions(ctx, pendingGroups, env ?? process.env, localEnabled),
-      ).handler(request);
+      const { env, localEnabled } = await loadAuthOverrides(ctx);
+      if (frozen) {
+        const options = createAuthOptions(ctx, pendingGroups, env ?? process.env, localEnabled);
+        return await betterAuth({
+          ...options,
+          session: { ...options.session, disableSessionRefresh: true },
+        }).handler(request);
+      }
+      const auth =
+        env === null && localEnabled === baseLocalEnabled
+          ? base
+          : betterAuth(createAuthOptions(ctx, pendingGroups, env ?? process.env, localEnabled));
+      return await answerAcrossFreeze(ctx, () => auth.handler(request));
     },
   };
 };

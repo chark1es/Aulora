@@ -4,9 +4,9 @@
  */
 import type { HttpRouter } from "convex/server";
 import { internal } from "./_generated/api";
-import { httpAction } from "./_generated/server";
 import { registerRunnerRoutes } from "./botRunnerHttp";
 import { botJwtConfigured, hashBotToken, signBotJwt } from "./lib/botAuth";
+import { httpAction } from "./lib/functions";
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
