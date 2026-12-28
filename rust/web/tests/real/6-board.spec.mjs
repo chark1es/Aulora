@@ -291,7 +291,7 @@ withBoard("comments call people, and are changed and deleted", async ({ owner, m
   await dialog.getByRole("textbox", { name: "Comment" }).fill("Which green?");
   await press(dialog, "Save");
   await expect(other.getByText("Which green?")).toBeVisible();
-  await expect(other.getByText("edited")).toBeVisible();
+  await expect(other.getByText("edited", { exact: true })).toBeVisible();
   await own.getByRole("button", { name: /^Delete the comment/ }).click();
   await press(dialog, "Delete");
   await expect(other.getByText("Which green?")).toHaveCount(0);
