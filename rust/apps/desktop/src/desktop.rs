@@ -3,6 +3,7 @@
 use crate::{
     Event,
     account::AccountFeature,
+    calls::{Calling, CallsFeature, Float},
     instance::Handed,
     motion, notices, open,
     people::{Heard, People, id_of},
@@ -18,8 +19,8 @@ use aulora_client_notices::Badge;
 use aulora_conversation::Say;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
-    AccountRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, Which,
-    Work, bind_menu_keys,
+    AccountRequest, CallRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand,
+    Shell, Which, Work, bind_menu_keys,
     diagnostics::{Level, record},
     dock_menu, features, menu_bar,
     profile::Profile,
@@ -44,6 +45,8 @@ pub struct Desktop {
     diagnostic: bool,
     /// Who is signed in. Without it, windows show the sample.
     people: OnceCell<Entity<People>>,
+    /// The call that someone is in. The shells show it, and ask it for changes.
+    calling: OnceCell<Entity<Calling>>,
     /// The servers that the windows show.
     servers: RefCell<Option<Profile>>,
     /// The last window's shell after it closed to the background. It keeps
@@ -266,6 +269,7 @@ impl Desktop {
             windows,
             diagnostic,
             people: OnceCell::new(),
+            calling: OnceCell::new(),
             servers: RefCell::default(),
             parked: RefCell::default(),
             refused: RefCell::default(),
@@ -362,6 +366,11 @@ impl Desktop {
         self.diagnostic
     }
 
+    #[cfg(test)]
+    pub(crate) fn calling(&self) -> Entity<Calling> {
+        self.calling.get().unwrap().clone()
+    }
+
     fn shells(&self) -> Vec<Entity<Shell>> {
         let mut all = self.windows.views();
         all.extend(self.parked.borrow().clone());
@@ -413,6 +422,20 @@ impl Desktop {
         })
         .detach();
         self.attach_account(shell, window, cx);
+        if let Some(calling) = self.calling.get().cloned() {
+            // Not of the window: the tray asks a shell that has none.
+            cx.subscribe(shell, move |_, request: &CallRequest, cx| {
+                let request = *request;
+                calling.update(cx, |calling, cx| calling.asked(request, cx));
+            })
+            .detach();
+        }
+        if let Some((people, calling)) = self.people.get().zip(self.calling.get()) {
+            let (people, calling) = (people.clone(), calling.clone());
+            let own = shell.downgrade();
+            let float = cx.new(|cx| Float::new(people, calling, own, cx));
+            shell.update(cx, |shell, cx| shell.set_float(Some(float.into()), cx));
+        }
         let desktop = self.clone();
         window
             .subscribe(shell, cx, move |shell, _: &CloseRequested, window, cx| {
@@ -472,6 +495,18 @@ impl Desktop {
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
+        let calling = Calling::new(people.clone(), cx);
+        features::register(CallsFeature(people.clone(), calling.clone()));
+        let desktop = Rc::downgrade(self);
+        cx.observe(&calling, move |calling, cx| {
+            // One shell tells all the others.
+            if let Some(peer) = desktop.upgrade().and_then(|desktop| desktop.peer()) {
+                let call = calling.read(cx).shown(cx);
+                peer.update(cx, |shell, cx| shell.show_call(call, cx));
+            }
+        })
+        .detach();
+        let _ = self.calling.set(calling);
         let desktop = Rc::downgrade(self);
         cx.observe(&people, move |_, cx| {
             if let Some(desktop) = desktop.upgrade() {
@@ -779,11 +814,24 @@ impl Desktop {
 
     /// The reader knows what goes with the app.
     fn end(&self, cx: &mut App) {
-        session::agree();
         if let Some(alerts) = self.alerts() {
             alerts.update(cx, |alerts, cx| alerts.close(cx));
         }
-        cx.quit();
+        let calling = self.calling.get();
+        let left = calling
+            .and_then(|calling| calling.update(cx, |calling, cx| calling.leave_for_good(cx)));
+        let Some(left) = left else {
+            session::agree();
+            return cx.quit();
+        };
+        cx.spawn(async move |cx| {
+            left.await;
+            cx.update(|cx| {
+                session::agree();
+                cx.quit();
+            });
+        })
+        .detach();
     }
 
     /// Quits, after asking if that would end a call or lose work.

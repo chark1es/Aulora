@@ -1,0 +1,456 @@
+//! A screen on which someone writes a text that stays, while others may change the same one:
+//! its fields, its buttons, and the rows below them. `aulora-screens` puts both texts together.
+//! This says what each field has, and puts something else there only when it is told to.
+
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
+
+use aulora_screens::{
+    input::Fill,
+    paper::{self, Paper, Typing},
+    view::{self, Action, Row, Typed},
+};
+use aulora_tokens::Size;
+use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use jni::{Env, errors::Result, refs::Global, sys::jint};
+
+use super::{
+    FIRST_BUTTON,
+    parts::{Buttons, Line, NAMES, Names},
+    row::{self, Faces, Ids},
+    say_status, status_line,
+};
+use crate::{android::*, app::App};
+
+/// The names that are offered for the first field. Those for the next ones follow.
+const FIRST_NAME: jint = 200;
+/// The rows, and the buttons at their ends.
+const FIRST_ROW: jint = 1_000;
+const FIRST_MORE: jint = 1_000_000;
+
+// Values of `InputType`.
+const LINE: jint = 0x1 | 0x4000;
+const LINES: jint = LINE | 0x2_0000;
+const NUMBER: jint = 0x2;
+/// The keyboard's action key closes it, and in landscape no editor covers the rest.
+const ONE_LINE: jint = 0x1000_0000 | 0x0200_0000 | 6;
+const SEVERAL_LINES: jint = 0x1000_0000 | 0x0200_0000;
+
+/// Whose text it is, and which. It is only there because a screen may have none.
+pub type At = Option<(u64, Paper)>;
+
+struct Field {
+    edit: Global<EditText<'static>>,
+    /// In place of it when nobody may write any more. The text can still be copied.
+    locked: Global<TextView<'static>>,
+    is_locked: Cell<bool>,
+    state: Line,
+    theirs: Line,
+    names: Names,
+    /// What it had when that was said last. Nothing before it was filled.
+    said: RefCell<Option<Typing>>,
+}
+
+impl Field {
+    fn new(
+        env: &mut Env,
+        host: &Host,
+        column: &LinearLayout,
+        (at, field): (jint, &paper::Field),
+        click: &ButtonListener,
+    ) -> Result<Self> {
+        let style = &host.style;
+        let palette = style.palette;
+        let context: &Context = host.activity.as_ref();
+        // Above it, because the hint goes with the first letter. A screen reader has the hint.
+        let label = style.text(env, context, Size::Ui, palette.text_muted, &style.strong)?;
+        set_text(env, &label, field.label)?;
+        hide(env, &label)?;
+        add(env, column, &label, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let (input, options) = match (field.is_long, field.is_number) {
+            (true, _) => (LINES, SEVERAL_LINES),
+            (_, true) => (NUMBER, ONE_LINE),
+            _ => (LINE, ONE_LINE),
+        };
+        let edit = style.field(env, context, field.label, "", input, options)?;
+        add(env, column, &edit, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let locked = style.text(env, context, Size::Copy, palette.text, &style.body)?;
+        locked.set_text_is_selectable(env, true)?;
+        show_if(env, locked.as_ref(), false)?;
+        add(env, column, &locked, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let names = Names::new(env, host, column, FIRST_NAME + at * NAMES, click)?;
+        let state = style.text(env, context, Size::Ui, palette.text_muted, &style.body)?;
+        announce_changes(env, state.as_ref())?;
+        add(env, column, &state, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let theirs = style.text(env, context, Size::Copy, palette.text, &style.body)?;
+        theirs.set_text_is_selectable(env, true)?;
+        let view: &View = theirs.as_ref();
+        view.set_background_color(env, argb(palette.surface_1))?;
+        style.pad(env, view, 3, 2)?;
+        add(env, column, &theirs, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        style.gap_below(env, context, column)?;
+        Ok(Self {
+            edit: env.new_global_ref(&edit)?,
+            locked: env.new_global_ref(&locked)?,
+            is_locked: Cell::new(false),
+            state: Line::new(env, &state)?,
+            theirs: Line::new(env, &theirs)?,
+            names,
+            said: RefCell::new(None),
+        })
+    }
+
+    fn typing(&self, env: &mut Env) -> Result<Typing> {
+        let view: &TextView = self.edit.as_ref();
+        let content = view.get_text(env)?;
+        let text = to_string(env, &content)?;
+        let content = env.cast_local::<Spannable>(content)?;
+        // Android says -1 if there is no such word.
+        let is_composing = BaseInputConnection::get_composing_span_start(env, &content)? >= 0;
+        let (start, end) = (view.get_selection_start(env)?, view.get_selection_end(env)?);
+        Ok(Typing {
+            text,
+            chosen: chosen(start, end),
+            is_composing,
+        })
+    }
+
+    fn put(&self, env: &mut Env, fill: &Fill) -> Result<Typing> {
+        set_text(env, self.edit.as_ref(), &fill.text)?;
+        set_text(env, &self.locked, &fill.text)?;
+        let end = units(&fill.text);
+        // Whoever comes here first goes on at the end.
+        let (from, to) = fill.chosen.as_ref().map_or((end, end), |chosen| {
+            let place = |at: usize| jint::try_from(at).map_or(end, |at| at.min(end));
+            (place(chosen.start), place(chosen.end))
+        });
+        self.edit.select(env, from, to)?;
+        self.typing(env)
+    }
+
+    /// Everything but the text itself.
+    fn show(&self, env: &mut Env, host: &Host, new: paper::Field) -> Result<()> {
+        let palette = host.style.palette;
+        if self.is_locked.replace(new.is_locked) != new.is_locked {
+            show_if(env, self.edit.as_ref(), !new.is_locked)?;
+            show_if(env, self.locked.as_ref(), new.is_locked)?;
+        }
+        if let Some((_, needs)) = &new.state {
+            let color = if *needs {
+                palette.danger
+            } else {
+                palette.text_muted
+            };
+            self.state.view().set_text_color(env, argb(color))?;
+        }
+        let state = new.state.as_ref().map(|(words, _)| words.as_str());
+        self.state.say(env, state)?;
+        self.theirs.say(env, new.theirs.as_deref())?;
+        self.names
+            .show(env, self.edit.as_ref(), new.offers)
+            .map(drop)
+    }
+}
+
+/// What is selected, in the order of the text. There is nothing before Android has a caret.
+fn chosen(start: jint, end: jint) -> Range<usize> {
+    let place = |at: jint| usize::try_from(at).unwrap_or_default();
+    place(start.min(end))..place(start.max(end))
+}
+
+pub struct PaperScreen {
+    app: Rc<App>,
+    at: At,
+    number: jint,
+    base: Base,
+    status: Global<TextView<'static>>,
+    fields: Vec<Field>,
+    buttons: Buttons,
+    /// Below the fields, and in the same scroll. They aren't recycled, so that nothing takes a
+    /// field away from under the keyboard.
+    column: Global<LinearLayout<'static>>,
+    rows: RefCell<Vec<Row>>,
+    /// There are as many as there ever were rows.
+    views: RefCell<Vec<Global<View<'static>>>>,
+    faces: Faces,
+    later: Global<Later<'static>>,
+    waiting: Cell<bool>,
+}
+
+impl PaperScreen {
+    pub fn new(
+        env: &mut Env,
+        host: &Host,
+        app: Rc<App>,
+        view: &view::View,
+        number: jint,
+    ) -> Result<Self> {
+        let shape = &view.shape;
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
+        let heading = Heading {
+            title: &shape.title,
+            note: None,
+            goes_back: shape.goes_back,
+        };
+        let frame = Frame::new(env, host, number, &heading, style.palette.bg)?;
+        let scroll = ScrollView::new(env, context)?;
+        add(env, &frame.root, &scroll, MATCH_PARENT, 0, 1.)?;
+        let all = LinearLayout::new(env, context)?;
+        all.set_orientation(env, VERTICAL)?;
+        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
+        let group: &ViewGroup = scroll.as_ref();
+        let child: &View = all.as_ref();
+        group.add_view(env, child, &layout)?;
+
+        let written = LinearLayout::new(env, context)?;
+        written.set_orientation(env, VERTICAL)?;
+        style.pad(env, written.as_ref(), 4, 2)?;
+        add(env, &all, &written, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let status = status_line(env, host)?;
+        style.pad(env, status.as_ref(), 0, 2)?;
+        add(env, &written, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        // These fields are empty, whatever others had before a rotation.
+        app.page_is_new(&shape.paper);
+        let page = app.page(env, &shape.paper)?.unwrap_or_default();
+        let mut fields = Vec::new();
+        for (at, field) in (0..).zip(&page.fields) {
+            fields.push(Field::new(env, host, &written, (at, field), &frame.click)?);
+        }
+        let buttons = Buttons::new(env, host, number, &written, (FIRST_BUTTON, true))?;
+
+        let column = LinearLayout::new(env, context)?;
+        column.set_orientation(env, VERTICAL)?;
+        add(env, &all, &column, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let later = Later::new(env, host.id, number)?;
+        Ok(Self {
+            app,
+            at: shape.paper.clone(),
+            number,
+            status: env.new_global_ref(&status)?,
+            fields,
+            buttons,
+            column: env.new_global_ref(&column)?,
+            rows: RefCell::default(),
+            views: RefCell::default(),
+            faces: Faces::default(),
+            later: env.new_global_ref(&later)?,
+            waiting: Cell::new(false),
+            base: Base::new(env, frame)?,
+        })
+    }
+
+    /// Says what has changed in the fields since the last time.
+    fn tell(&self, env: &mut Env) -> Result<()> {
+        for (at, field) in self.fields.iter().enumerate() {
+            // An empty field that waits for its text would delete it for everybody.
+            let Some(was) = field.said.borrow().clone() else {
+                continue;
+            };
+            let now = field.typing(env)?;
+            if was == now {
+                continue;
+            }
+            field.said.replace(Some(now.clone()));
+            if was.text == now.text && was.is_composing == now.is_composing {
+                self.app.chose(&self.at, at, now.chosen);
+            } else {
+                self.app.wrote(env, &self.at, at, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The caret and the word that is being composed come after the text, so this waits for
+    /// them.
+    fn soon(&self, env: &mut Env) -> Result<()> {
+        if !self.waiting.replace(true) {
+            self.base.root.post(env, &self.later)?;
+        }
+        Ok(())
+    }
+
+    fn show_rows(&self, env: &mut Env, host: &Host, new: Vec<Row>) -> Result<()> {
+        while self.views.borrow().len() < new.len() {
+            let at = self.views.borrow().len() as jint;
+            let ids = Ids {
+                row: FIRST_ROW + at,
+                more: FIRST_MORE + at,
+            };
+            let view = row::build(env, host, self.number, ids)?;
+            add(env, &self.column, &view, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            let view = env.new_global_ref(&view)?;
+            self.views.borrow_mut().push(view);
+        }
+        let old = self.rows.replace(new.clone());
+        for (at, view) in self.views.borrow().iter().enumerate() {
+            let row = new.get(at);
+            if row == old.get(at) {
+                continue;
+            }
+            show_if(env, view, row.is_some())?;
+            // Several rows can be alike, but none has the place of another.
+            let id = at as i64;
+            match row {
+                Some(row) => {
+                    let content = (&**view, id, row);
+                    row::fill(env, host, &self.app, self.number, content, &self.faces)?;
+                }
+                None => self.faces.forget(id),
+            }
+        }
+        Ok(())
+    }
+
+    fn row(&self, at: jint) -> Option<Row> {
+        let at = usize::try_from(at).ok()?;
+        self.rows.borrow().get(at).cloned()
+    }
+
+    fn act(&self, env: &mut Env, action: &Action) -> Result<()> {
+        // What was typed last belongs to it.
+        self.tell(env)?;
+        self.app.act(env, action, &Typed::default())
+    }
+}
+
+impl Screen for PaperScreen {
+    fn root(&self) -> &View<'static> {
+        &self.base.root
+    }
+
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
+    }
+
+    fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
+        for field in &self.fields {
+            let listener = SearchListener::new(env, host.id, self.number)?;
+            let text: &TextView = field.edit.as_ref();
+            text.add_text_changed_listener(env, &listener)?;
+        }
+        // Before the texts come, because the focus moves the caret.
+        if let Some((at, keyboard)) = self.app.take_field(&self.at)
+            && let Some(field) = self.fields.get(at)
+        {
+            let view: &View = field.edit.as_ref();
+            view.request_focus(env)?;
+            host.open_keyboard_at_start(env, keyboard)?;
+        }
+        self.refresh(env, host)
+    }
+
+    fn collect(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.tell(env)?;
+        for (at, field) in self.fields.iter().enumerate() {
+            let view: &View = field.edit.as_ref();
+            if view.is_focused(env)? {
+                self.app.leave_field(&self.at, at, host.has_keyboard());
+            }
+        }
+        Ok(())
+    }
+
+    fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let told = self.tell(env);
+        self.base.root.remove_callbacks(env, &self.later)?;
+        self.base.close(env, host)?;
+        told
+    }
+
+    fn back(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.act(env, &Action::Back)
+    }
+
+    fn click(&self, env: &mut Env, _: &Host, id: jint, _: &View) -> Result<()> {
+        let action = match id {
+            FIRST_MORE.. => self.row(id - FIRST_MORE).and_then(|row| row.more),
+            FIRST_ROW..FIRST_MORE => {
+                let row = self.row(id - FIRST_ROW);
+                row.and_then(|row| row.tap).map(|(action, _)| action)
+            }
+            FIRST_NAME..FIRST_ROW => {
+                let place = id - FIRST_NAME;
+                let at = usize::try_from(place / NAMES).unwrap_or_default();
+                let nth = usize::try_from(place % NAMES).unwrap_or_default();
+                let field = self.fields.get(at);
+                let Some(name) = field.and_then(|field| field.names.name(nth)) else {
+                    return Ok(());
+                };
+                self.tell(env)?;
+                return self.app.take_offer(env, &self.at, at, &name);
+            }
+            _ => self.buttons.action(id),
+        };
+        match action {
+            Some(action) => self.act(env, &action),
+            None => Ok(()),
+        }
+    }
+
+    fn hold(&self, env: &mut Env, _: &Host, view: &View) -> Result<bool> {
+        let row = self.row(view.get_id(env)? - FIRST_ROW);
+        match row.and_then(|row| row.more) {
+            Some(action) => self.act(env, &action).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    fn text_changed(&self, env: &mut Env, _: &Host, _: String) -> Result<()> {
+        self.soon(env)
+    }
+
+    fn later(&self, env: &mut Env) -> Result<()> {
+        self.waiting.set(false);
+        self.tell(env)?;
+        self.app.load_pictures(env)
+    }
+
+    fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
+        // Others may only change a text of which everything is known.
+        self.tell(env)?;
+        let Some(page) = self.app.page(env, &self.at)? else {
+            return Ok(());
+        };
+        for (at, (field, new)) in self.fields.iter().zip(&page.fields).enumerate() {
+            if let Some(fill) = &new.fill {
+                let now = field.put(env, fill)?;
+                field.said.replace(Some(now.clone()));
+                // That draws everything again, with a newer page.
+                return self.app.wrote(env, &self.at, at, now);
+            }
+        }
+        for (field, new) in self.fields.iter().zip(page.fields) {
+            field.show(env, host, new)?;
+        }
+        self.buttons.show(env, host, &page.buttons)?;
+        let Some(view) = self.app.view() else {
+            return Ok(());
+        };
+        say_status(env, &self.status, view.status.as_deref())?;
+        self.buttons.wait(env, view.busy)?;
+        self.show_rows(env, host, view.rows)?;
+        self.faces.arrive(env, &self.app)?;
+        self.soon(env)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_is_in_the_order_of_the_text() {
+        assert_eq!(chosen(2, 5), 2..5);
+        // Someone dragged from the end to the start.
+        assert_eq!(chosen(5, 2), 2..5);
+        assert_eq!(chosen(-1, -1), 0..0);
+    }
+}

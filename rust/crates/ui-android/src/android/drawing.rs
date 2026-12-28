@@ -23,6 +23,18 @@ bind! { DisplayMetrics => "android.util.DisplayMetrics",
 bind! { Typeface => "android.graphics.Typeface",
     methods { static fn create_from_asset(assets: AssetManager, path: JString) -> Typeface },
 }
+bind! { Paint => "android.graphics.Paint",
+    constructors { fn new() },
+    methods {
+        fn has_glyph(text: JString) -> jboolean,
+        fn measure_text(text: JString) -> jfloat,
+        fn set_text_size(pixels: jfloat),
+    },
+}
+bind! { TextPaint => "android.text.TextPaint",
+    is_instance_of = { Paint },
+    methods { fn measure_text(text: JString) -> jfloat },
+}
 bind! { ForegroundColorSpan => "android.text.style.ForegroundColorSpan",
     constructors { fn new(color: jint) },
 }

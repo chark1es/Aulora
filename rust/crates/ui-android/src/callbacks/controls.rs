@@ -10,7 +10,7 @@ use jni::{
 use crate::{
     android::{View, WindowInsets},
     host, older,
-    widgets::{BACK_BUTTON, fit, to_string},
+    widgets::{BACK_BUTTON, LINE_BUTTON, fit, to_string},
 };
 
 pub fn on_click<'local>(
@@ -25,6 +25,7 @@ pub fn on_click<'local>(
     };
     match button.get_id(env)? {
         BACK_BUTTON => shown.back(env, &host),
+        LINE_BUTTON => shown.line_pressed(env, &host),
         control => shown.click(env, &host, control, &button),
     }
 }

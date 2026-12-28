@@ -198,7 +198,8 @@ const STUBS: &[Stub] = &[
                 }\n",
         ..LISTENER
     },
-    // Tells accessibility services what a row is and what its actions do.
+    // Tells accessibility services what a row is and what its actions do. `checked` is -1 for
+    // what can't be checked.
     Stub {
         class: "Labels",
         parent: Type(
@@ -206,11 +207,18 @@ const STUBS: &[Stub] = &[
             "AccessibilityDelegate",
         ),
         interface: false,
-        takes: &[skip(TEXT, "click"), skip(TEXT, "hold")],
+        takes: &[
+            skip(TEXT, "kind"),
+            skip(INT, "checked"),
+            skip(TEXT, "click"),
+            skip(TEXT, "hold"),
+        ],
         fixed: "    @Override public void onInitializeAccessibilityNodeInfo(android.view.View view, android.view.accessibility.AccessibilityNodeInfo info) {\n        \
                 super.onInitializeAccessibilityNodeInfo(view, info);\n        \
-                info.setClassName(\"android.widget.Button\");\n        \
-                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(\n            \
+                info.setClassName(kind);\n        \
+                info.setCheckable(checked >= 0);\n        \
+                info.setChecked(checked > 0);\n        \
+                if (click != null) info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(\n            \
                 android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK, click));\n        \
                 if (hold != null) info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(\n            \
                 android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK, hold));\n    \

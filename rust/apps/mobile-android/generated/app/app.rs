@@ -226,7 +226,7 @@ jni::bind_java_type! {
             fn = callbacks::main::on_activity_result,
         },
         static extern fn on_request_permissions_result {
-            sig = (session: jlong, owner: MainActivity, code: jint),
+            sig = (session: jlong, owner: MainActivity, code: jint, permissions: JString[], results: jint[]),
             name = "nativeOnRequestPermissionsResult",
             fn = callbacks::main::on_request_permissions_result,
         },

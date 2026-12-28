@@ -9,7 +9,8 @@ use std::mem;
 use aulora_account::{Accounts, Do, Now, Told};
 use aulora_api::{Id, notifications::PushTarget};
 use aulora_client_notices::{
-    Badge, Choices, Edit, Inbox, Notice, Notices, Outcome, Place, Settings, Step, View as Front,
+    Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Step,
+    View as Front,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,8 @@ pub enum Alert {
     /// The name is the account's own.
     Ledger { owner: String, text: String },
 }
+
+const TRIAL: &str = "trial";
 
 /// What this phone keeps, for all accounts.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -272,6 +275,7 @@ impl Client {
             }),
             Action::OpenNoticeSettings => alerts.out.push(Alert::OpenSettings),
             Action::NoNotices => alerts.later = true,
+            Action::TryNotice(cue) => alerts.out.push(Alert::Show(Box::new(trial(*cue)))),
             Action::OpenForYou(number) => {
                 self.notice = None;
                 self.panes.push(*number, Pane::ForYou);
@@ -602,6 +606,28 @@ impl Client {
             }
         }
         vec![]
+    }
+}
+
+/// What someone sees and hears who tries it out. It belongs to no account, so a touch on it
+/// only opens the app.
+fn trial(cue: Cue) -> Notice {
+    let (kind, title) = match cue {
+        Cue::Message => (Kind::Message, "A message"),
+        Cue::Mention => (Kind::Mention, "Someone mentions you"),
+        Cue::Ring => (Kind::Ring, "A call"),
+    };
+    Notice {
+        id: TRIAL.into(),
+        account: 0,
+        kind,
+        place: Place::ForYou,
+        title: title.into(),
+        body: "This is what it looks and sounds like.".into(),
+        when: None,
+        group: TRIAL.into(),
+        cue: Some(cue),
+        until: None,
     }
 }
 

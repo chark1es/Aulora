@@ -6,7 +6,7 @@ use aulora_ui_android::Host;
 use jni::{
     Env,
     errors::Result,
-    objects::JClass,
+    objects::{JClass, JIntArray, JObjectArray, JString},
     refs::Reference as _,
     sys::{jint, jlong},
 };
@@ -14,7 +14,7 @@ use jni::{
 use crate::{
     android::{Activity, Bundle, Intent, MainActivity, PrintWriter},
     app::{self, App},
-    notices,
+    call, notices,
 };
 
 // Values of `Intent`.
@@ -59,7 +59,15 @@ fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
         return Ok(());
     }
     let action = intent.get_action(env)?;
-    if !action.is_null() && matches!(&*action.try_to_string(env)?, SEND | SEND_MULTIPLE) {
+    let action = if action.is_null() {
+        String::new()
+    } else {
+        action.try_to_string(env)?
+    };
+    if action == call::OPEN {
+        return app.open_call(env);
+    }
+    if matches!(action.as_str(), SEND | SEND_MULTIPLE) {
         // Android gives the same intent again to someone who comes back from the list of apps,
         // and nobody has shared anything then.
         const FROM_HISTORY: jint = 0x10_0000;
@@ -141,16 +149,24 @@ pub fn on_activity_result<'local>(
     }
 }
 
-/// They have answered whether the app may show notices.
+/// Someone answered whether the app may do something, such as show notices.
 pub fn on_request_permissions_result<'local>(
     env: &mut Env<'local>,
     _: JClass<'local>,
     _: jlong,
     _: MainActivity<'local>,
-    _: jint,
+    code: jint,
+    _: JObjectArray<'local, JString<'local>>,
+    results: JIntArray<'local>,
 ) -> Result<()> {
+    let mut answers = vec![-1; results.len(env)?];
+    results.get_region(env, 0, &mut answers)?;
     match app::running() {
-        Some(app) => app.look_at_permission(env),
+        Some(app) => {
+            // A call asks for notices too, so that one can show that it goes on.
+            app.look_at_permission(env)?;
+            call::answered(env, &app, code, &answers)
+        }
         None => Ok(()),
     }
 }

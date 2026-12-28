@@ -1,7 +1,7 @@
 //! Notices, from the question whether someone wants them to the message that one leads to.
 
 use aulora_api::notifications::PushTarget;
-use aulora_client_notices::{Notice, Outcome, Place};
+use aulora_client_notices::{Cue, Notice, Outcome, Place};
 
 use super::*;
 use crate::{
@@ -270,6 +270,20 @@ fn a_text_that_the_system_showed_leads_there_too() {
     phone.serve(true);
     assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
     assert!(shown(&phone.client.alerts()).is_empty());
+}
+
+#[test]
+fn someone_can_try_what_a_notice_is_like() {
+    let mut phone = Phone::noticing(true, None);
+    phone.client.alerts();
+    phone.act(&Action::TryNotice(Cue::Mention));
+    let alerts = phone.client.alerts();
+    let own = shown(&alerts)[0].clone();
+    assert_eq!(own.cue, Some(Cue::Mention));
+    // A touch on it leads nowhere.
+    let before = view(&mut phone.client);
+    phone.call(|client, now| client.tapped(&own.id, Some(own.place), now));
+    assert_eq!(view(&mut phone.client), before);
 }
 
 #[test]

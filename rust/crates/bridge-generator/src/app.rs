@@ -144,8 +144,8 @@ const STUBS: &[Stub] = &[
                     "onRequestPermissionsResult",
                     &[
                         pass(INT, "code"),
-                        skip(Type("java.lang.String[]", ""), "permissions"),
-                        skip(Type("int[]", ""), "results"),
+                        pass(Type("java.lang.String[]", "JString[]"), "permissions"),
+                        pass(Type("int[]", "jint[]"), "results"),
                     ],
                 )
             },

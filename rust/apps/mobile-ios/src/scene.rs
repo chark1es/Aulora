@@ -1,18 +1,23 @@
 //! The delegates that iOS talks to, and the window with everything that is open in it.
-use aulora_screens::view::{Open, Typed, View};
+use std::cell::RefCell;
+
+use aulora_screens::view::{Action, Open, Typed, View};
+use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::deck::{Deck, Stack};
-use aulora_ui_uikit::theme::color;
+use aulora_ui_uikit::theme::{color, letter};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, ns_string};
 use objc2_ui_kit::{
-    UIApplicationDelegate, UIPopoverArrowDirection, UIResponder, UIScene, UISceneConnectionOptions,
-    UISceneDelegate, UISceneSession, UIViewController, UIWindow, UIWindowScene,
+    NSLayoutConstraint, NSObjectUIAccessibility, UIApplicationDelegate, UIButton,
+    UIButtonConfiguration, UIPopoverArrowDirection, UIResponder, UIScene, UISceneConnectionOptions,
+    UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow, UIWindowScene,
     UIWindowSceneDelegate,
 };
 
 use crate::app;
+use crate::call::CallScreen;
 use crate::form::Form;
 use crate::screen::{self, Place};
 use crate::talk::Talk;
@@ -84,6 +89,8 @@ const COVER: u64 = u64::MAX;
 pub struct Window {
     window: Retained<UIWindow>,
     deck: Retained<Deck>,
+    /// What the line above everything says, with the account of its call.
+    line: RefCell<Option<(u64, String)>>,
 }
 
 impl Window {
@@ -95,7 +102,11 @@ impl Window {
         unsafe { window.setTintColor(Some(&color(|p| p.accent))) };
         window.setRootViewController(Some(&deck));
         window.makeKeyAndVisible();
-        Self { window, deck }
+        Self {
+            window,
+            deck,
+            line: RefCell::new(None),
+        }
     }
 
     pub fn window(&self) -> &Retained<UIWindow> {
@@ -176,6 +187,51 @@ impl Window {
         let screens = self.deck.stack(COVER)?.screens();
         let form = screens.last()?.downcast_ref::<Form>()?;
         Some(form.typed())
+    }
+
+    /// Shows a line about a call above everything else, or takes it away. A tap opens the call.
+    pub fn show_line(&self, line: Option<(u64, String)>) {
+        if *self.line.borrow() == line {
+            return;
+        }
+        self.line.replace(line.clone());
+        let mtm = self.deck.mtm();
+        let bar = line.map(|(account, words)| {
+            let open = move || app::act(&Action::OpenCall(account), &Typed::default());
+            let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
+            look.setBaseForegroundColor(Some(&color(|p| p.on_accent)));
+            letter(&look);
+            let tap = action(&words, None, open, mtm);
+            let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
+            button.setAccessibilityHint(Some(ns_string!("Opens the call")), mtm);
+            button.setTranslatesAutoresizingMaskIntoConstraints(false);
+            let bar = UIView::new(mtm);
+            bar.setBackgroundColor(Some(&color(|p| p.accent)));
+            bar.addSubview(&button);
+            let limits = [
+                button
+                    .bottomAnchor()
+                    .constraintEqualToAnchor(&bar.bottomAnchor()),
+                button
+                    .topAnchor()
+                    .constraintEqualToAnchor(&bar.safeAreaLayoutGuide().topAnchor()),
+                button
+                    .leadingAnchor()
+                    .constraintEqualToAnchor(&bar.leadingAnchor()),
+                button
+                    .trailingAnchor()
+                    .constraintEqualToAnchor(&bar.trailingAnchor()),
+            ];
+            NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
+            bar
+        });
+        self.deck.set_bar(bar.as_deref());
+    }
+
+    /// Whether the call's own screen is in front.
+    pub fn shows_call(&self) -> bool {
+        let top = self.deck.front().and_then(|stack| stack.screens().pop());
+        top.is_some_and(|top| top.downcast_ref::<CallScreen>().is_some())
     }
 
     /// Shows a sheet that iOS has made over everything else.
