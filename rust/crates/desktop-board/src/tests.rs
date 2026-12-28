@@ -1,20 +1,13 @@
 //! The model with an account whose server is the test. Whole screens are tested in
 //! `apps/desktop`.
 
-use std::{
-    io,
-    ops::Range,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
-use aulora_account::Bytes;
 use aulora_api::{
     Code, Id,
     access::{Permission, Permissions},
-    attachments::Variant,
 };
-use aulora_boards::{BoardSpot, FileInfo, Fresh, Picked, Say};
+use aulora_boards::{BoardSpot, FileInfo, Fresh, Say};
 use aulora_client_board::{Filter, Step};
 use aulora_feature::{
     account,
@@ -23,36 +16,7 @@ use aulora_feature::{
 use gpui::{App, Entity, TestAppContext};
 use serde_json::{Value, json};
 
-use crate::model::{Disk, Model, Said, Save, Saving};
-
-/// Files that are only in memory.
-#[derive(Clone, Default)]
-struct Shelf(Arc<Mutex<Vec<u8>>>);
-
-struct Written(Shelf, Vec<u8>);
-
-impl Disk for Shelf {
-    fn pick(&self, _: &Path) -> Result<Picked, String> {
-        Err("This file can’t be read.".into())
-    }
-    fn read(&self, _: &str, _: Variant, _: &Range<u64>) -> Option<Bytes> {
-        None
-    }
-    fn save(&self, _: PathBuf) -> io::Result<Box<dyn Save>> {
-        Ok(Box::new(Written(self.clone(), vec![])))
-    }
-}
-
-impl Save for Written {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.1.extend_from_slice(bytes);
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> io::Result<()> {
-        *self.0.0.lock().unwrap() = self.1;
-        Ok(())
-    }
-}
+use crate::model::{Model, Said, Saving};
 
 fn card(name: &str, column: &str) -> Value {
     json!({
@@ -79,7 +43,6 @@ fn board(cards: &[Value]) -> Value {
 struct Stage {
     server: Entity<Played>,
     model: Entity<Model>,
-    shelf: Shelf,
     says: Arc<Mutex<Vec<Say>>>,
 }
 
@@ -92,9 +55,7 @@ impl Stage {
         here["access"]["me"]["permissions"] = json!(rights);
         server.update(cx, |server, cx| server.snapshot("workspace", 2, here, cx));
         cx.run_until_parked();
-        let shelf = Shelf::default();
-        let disk: Arc<dyn Disk> = Arc::new(shelf.clone());
-        let model = cx.update(|cx| Model::of(&account(SERVER, cx).unwrap(), &disk, cx));
+        let model = cx.update(|cx| Model::of(&account(SERVER, cx).unwrap(), cx));
         let says: Arc<Mutex<Vec<Say>>> = Arc::default();
         let heard = says.clone();
         cx.update(|cx| {
@@ -107,7 +68,6 @@ impl Stage {
         Self {
             server,
             model,
-            shelf,
             says,
         }
     }
@@ -235,9 +195,13 @@ fn a_file_is_saved_part_by_part(cx: &mut TestAppContext) {
         at: 1,
         has_preview: false,
     };
-    stage.model.update(cx, |model, cx| {
-        model.save(&file, PathBuf::from("plan.pdf"), cx);
-    });
+    let folder = std::env::temp_dir().join(format!("aulora-board-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let target = folder.join("plan.pdf");
+    let place = target.clone();
+    stage
+        .model
+        .update(cx, |model, cx| model.save(&file, place, cx));
     cx.run_until_parked();
     let about = json!([{
         "id": "f1", "uploader": "theo", "size": 4, "name": "plan.pdf", "mime": null,
@@ -257,7 +221,8 @@ fn a_file_is_saved_part_by_part(cx: &mut TestAppContext) {
     }
     let how = cx.update(|cx| stage.model.read(cx).saving(&id("f1")).cloned());
     assert_eq!(how, Some(Saving::Done));
-    assert_eq!(*stage.shelf.0.lock().unwrap(), b"plan");
+    assert_eq!(std::fs::read(&target).unwrap(), b"plan");
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

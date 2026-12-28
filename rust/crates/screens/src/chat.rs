@@ -6,6 +6,7 @@ use aulora_api::{
     Id,
     chat::{Message, System},
 };
+use aulora_boards::Post;
 use aulora_client_chat::{
     Rights, Unsent,
     text::{Unsendable, check},
@@ -570,8 +571,14 @@ impl Client {
             Say::Added | Say::Files(_) => {}
             Say::Sources => self.rooms.sources(account),
             Say::Rested => self.rested(account),
-            // Nothing on the phones posts anything but messages yet.
-            Say::Written { .. } | Say::Posted => {}
+            // The phones ask about a file before they hand it over.
+            Say::Send { .. } => {}
+            Say::Written { id, result } => {
+                let now = self.now;
+                return self
+                    .with_boards(account, now, |boards, now| boards.written(&id, result, now));
+            }
+            Say::Posted => return self.tell_posted(account),
             // The menu of a message asks for them, and the picker keeps its own.
             Say::Recent => {}
             Say::Show {
@@ -609,6 +616,40 @@ impl Client {
             }
         }
         vec![]
+    }
+
+    /// What isn't a message can go the way of messages, which survives the end of the app.
+    pub(crate) fn post(&mut self, account: u64, post: Post) -> Vec<Do> {
+        let now = self.now;
+        match post {
+            Post::New(posting) => {
+                let post = |talks: &mut Talks| talks.post(posting, now);
+                self.rooms.act(account, now, post)
+            }
+            Post::Again(failed) => {
+                let Some(new) = self.accounts.new_id() else {
+                    self.tell(NO_CHANCE);
+                    // It is still there as it was.
+                    return self.tell_posted(account);
+                };
+                let accounts = &mut self.accounts;
+                let retry = |talks: &mut Talks| talks.retry(accounts, failed, new, now);
+                self.rooms.act(account, now, retry)
+            }
+            Post::GiveUp(id) => {
+                let accounts = &mut self.accounts;
+                let discard = |talks: &mut Talks| talks.discard(accounts, id, now);
+                self.rooms.act(account, now, discard)
+            }
+        }
+    }
+
+    /// Tells the sections what of that is still on its way, or was refused.
+    fn tell_posted(&mut self, account: u64) -> Vec<Do> {
+        let talks = self.rooms.talks(account);
+        let posted = talks.map(|talks| talks.posted().to_vec());
+        let (posted, now) = (posted.unwrap_or_default(), self.now);
+        self.with_boards(account, now, |boards, now| boards.posted(&posted, now))
     }
 
     /// Finds out what these messages show beside their text: people, and files.

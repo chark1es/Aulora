@@ -226,7 +226,7 @@ impl Going {
                 let word = if *waits { "Waiting" } else { "Sending" };
                 (format!("{word}, {share}% of {}", size(*all)), Some(share))
             }
-            Way::There => (added.size.map(size).unwrap_or_default(), None),
+            Way::There | Way::Asks => (added.size.map(size).unwrap_or_default(), None),
             Way::Failed(why) => (why.clone(), None),
         };
         let asks = asks.filter(|_| added.going == Way::Preparing);
@@ -242,7 +242,8 @@ impl Going {
             done,
             is_stuck,
             can_retry: is_stuck && added.size.is_some(),
-            question: asks.map(|_| WARNING),
+            // The phone keeps the question itself. The shared state can have it too.
+            question: (asks.is_some() || added.going == Way::Asks).then_some(WARNING),
         }
     }
 
@@ -460,10 +461,12 @@ impl Client {
 
     /// Someone sends the file all the same.
     pub fn send_anyway(&mut self, account: u64, file: u64, now: Now) -> Vec<Do> {
-        let Some(picked) = self.coming.asking.remove(&(account, file)) else {
-            return vec![];
+        let mut out = match self.coming.asking.remove(&(account, file)) {
+            Some(picked) => self.picked(account, file, picked, now),
+            None => self.files(account, now, |talks, accounts| {
+                talks.send_anyway(accounts, file, now)
+            }),
         };
-        let mut out = self.picked(account, file, picked, now);
         out.extend(self.send_answered(account, now));
         out
     }
@@ -472,8 +475,11 @@ impl Client {
     pub(crate) fn question(&self, room: &Room) -> Option<u64> {
         let added = self.rooms.talks(room.account)?;
         let added = added.added(&room.channel, &self.slot(room));
-        let mut files = added.into_iter().map(|added| added.file);
-        files.find(|file| self.coming.asking.contains_key(&(room.account, *file)))
+        let asks = |added: &Added| {
+            let number = (room.account, added.file);
+            added.going == Way::Asks || self.coming.asking.contains_key(&number)
+        };
+        added.into_iter().find(asks).map(|added| added.file)
     }
 
     /// Someone wanted to send these messages before they had answered everything.
@@ -775,6 +781,11 @@ mod tests {
         let failed = going(Way::Failed("The server is full.".into()));
         assert_eq!(failed.detail, "The server is full.");
         assert!(failed.is_stuck && failed.can_retry);
+        // Nothing of it leaves before an answer, and it isn't stuck.
+        let asks = going(Way::Asks);
+        assert_eq!((asks.question, asks.done), (Some(WARNING), None));
+        assert_eq!(asks.spoken(), format!("a.pdf, 2 MB. {WARNING}"));
+        assert!(!asks.is_stuck && there.question.is_none());
         assert_ne!(look(&[half]), look(&[there]));
     }
 

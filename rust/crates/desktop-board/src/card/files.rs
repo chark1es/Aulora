@@ -6,6 +6,7 @@ use aulora_api::board::{Card, Link, LinkKind, github_link};
 use aulora_boards::{Added, FileInfo, Going, github_name};
 use aulora_client_board::Change;
 use aulora_client_files::words::{clean, size};
+use aulora_local_files::{REMOVE, SEND, WARNING};
 use aulora_ui_gpui::kit::{self, Kind};
 use aulora_workspace::Route;
 use gpui::{
@@ -26,6 +27,7 @@ const NOT_A_LINK: &str = "Use the address of a repository, an issue or a pull re
 fn state(one: &Added) -> (String, bool) {
     match &one.going {
         Going::Preparing => ("Getting ready…".into(), false),
+        Going::Asks => (WARNING.into(), true),
         Going::Sending { done, all, waits } => {
             let word = if *waits { "Waiting" } else { "Sending" };
             (format!("{word}, {} of {}", size(*done), size(*all)), false)
@@ -224,6 +226,12 @@ impl CardView {
     fn coming(&self, one: &Added, cx: &Context<Self>) -> Div {
         let colors = self.desk.colors(cx);
         let (words, problem) = state(one);
+        let asks = one.going == Going::Asks;
+        let stop = match (asks, problem) {
+            (true, _) => REMOVE,
+            (false, true) => "Discard",
+            (false, false) => "Stop",
+        };
         let (file, name) = (one.file, clean(&one.name));
         let id = |part: &str| self.desk.id(&format!("coming.{part}.{file}"));
         let button = |part: &str, words: &'static str| {
@@ -240,7 +248,15 @@ impl CardView {
                     .truncate(),
             )
             .child(kit::status(colors, id("state"), words, problem))
-            .when(problem, |x| {
+            .when(asks, |x| {
+                x.child(
+                    button("anyway", SEND).on_click(cx.listener(move |this, _, _, cx| {
+                        let desk = this.desk.clone();
+                        desk.with(cx, |boards, now| boards.send_anyway(file, now));
+                    })),
+                )
+            })
+            .when(problem && !asks, |x| {
                 x.child(button("again", "Try again").on_click(cx.listener(
                     move |this, _, _, cx| {
                         let desk = this.desk.clone();
@@ -249,12 +265,10 @@ impl CardView {
                 )))
             })
             .child(
-                button("stop", if problem { "Discard" } else { "Stop" }).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let desk = this.desk.clone();
-                        desk.with(cx, |boards, now| boards.stop(file, now));
-                    },
-                )),
+                button("stop", stop).on_click(cx.listener(move |this, _, _, cx| {
+                    let desk = this.desk.clone();
+                    desk.with(cx, |boards, now| boards.stop(file, now));
+                })),
             )
     }
 

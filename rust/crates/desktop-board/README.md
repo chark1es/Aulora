@@ -2,7 +2,8 @@
 
 `aulora-desktop-board` draws [`aulora-boards`](../boards/README.md) with [`aulora-ui-gpui`](../ui-gpui/README.md),
 over the account that [`aulora-feature`](../feature/README.md) gives. The app registers
-[`BoardFeature`](src/lib.rs) once, and lends it a [`Disk`](src/model.rs) for files.
+[`BoardFeature`](src/lib.rs) once. Files of a card go through [`aulora-local-files`](../local-files/README.md),
+which takes out where a photo, a film or a voice was recorded.
 
 **Owner:** the boards worker.
 

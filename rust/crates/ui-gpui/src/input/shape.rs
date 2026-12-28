@@ -16,14 +16,17 @@ pub(super) struct Shaped {
     /// frame, and then this no longer fits.
     pub content: SharedString,
     hidden: bool,
-    /// The room, the size and the color that it was made for.
-    made_for: (Option<Pixels>, Pixels, Hsla),
+    /// The room, the size, the color and the font that it was made for.
+    made_for: (Option<Pixels>, Pixels, Hsla, Font),
     /// Each line's part of the text, without the break after it.
     pub lines: Rc<Vec<(Range<usize>, ShapedLine)>>,
     /// The caret stops of the lines that an earlier text had too.
     known: Rc<Vec<Option<Rc<Model>>>>,
     /// Made once, however often a frame and the keys ask for it.
     order: Rc<OnceCell<Rc<Lines>>>,
+    /// How many paragraphs were shaped for it, and not taken from the text before.
+    #[cfg(test)]
+    pub made: usize,
 }
 
 /// What an earlier text and this one have in common, in whole paragraphs. Shaping takes
@@ -79,7 +82,7 @@ impl Shaped {
         let width = width
             .map(|width| width - CARET)
             .filter(|width| *width > Pixels::ZERO && input.rows > 1 && !input.hidden);
-        let made_for = (width, size, style.color);
+        let made_for = (width, size, style.color, style.font());
         if let Some(last) = &input.last_layout
             && !content.is_empty()
             && last.fits(input)
@@ -102,6 +105,8 @@ impl Shaped {
         let all = 0..content.len();
         let mut lines = vec![];
         let mut known = vec![];
+        #[cfg(test)]
+        let mut made = 1;
         if content.is_empty() {
             let hint = if input.id == "search" {
                 "Search".into()
@@ -131,6 +136,10 @@ impl Shaped {
                     Some((_, tail)) => &content[start..tail - 1],
                     None => &content[start..],
                 };
+            }
+            #[cfg(test)]
+            {
+                made = changed.split('\n').count();
             }
             for paragraph in changed.split('\n') {
                 let wraps = width.map(|width| wraps(paragraph, &style.font(), size, width, cx));
@@ -162,6 +171,8 @@ impl Shaped {
             lines: Rc::new(lines),
             known: Rc::new(known),
             order: Rc::default(),
+            #[cfg(test)]
+            made,
         }
     }
 

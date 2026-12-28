@@ -9,6 +9,7 @@
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
 use aulora_api::access::{Section, SectionState};
+use aulora_boards::Post;
 
 use crate::{
     Errand, Numbers, Pane,
@@ -44,6 +45,8 @@ pub(crate) struct Outcome {
     /// Opens something in this account after that, such as what someone has just made. It
     /// takes nobody out of another workspace.
     pub opens: Vec<(u64, Pane)>,
+    /// For the outbox that messages use, by their account.
+    pub posts: Vec<(u64, Post)>,
 }
 
 impl Outcome {
@@ -56,6 +59,7 @@ impl Outcome {
         self.rescued.extend(other.rescued);
         self.closes.extend(other.closes);
         self.opens.extend(other.opens);
+        self.posts.extend(other.posts);
     }
 }
 

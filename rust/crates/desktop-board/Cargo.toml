@@ -13,6 +13,7 @@ aulora-client-chat = { path = "../client-chat" }
 aulora-client-files = { path = "../client-files" }
 aulora-conversation = { path = "../conversation" }
 aulora-feature = { path = "../feature" }
+aulora-local-files = { path = "../local-files" }
 aulora-prose = { path = "../prose" }
 aulora-tokens = { path = "../tokens" }
 aulora-ui-gpui = { path = "../ui-gpui" }

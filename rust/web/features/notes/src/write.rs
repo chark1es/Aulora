@@ -18,7 +18,7 @@ use aulora_client_notes::{
     folded, lines, mark,
 };
 use aulora_web_shell::{Draft, Storage, pause};
-use aulora_web_ui::{Show, TextField, fresh_id};
+use aulora_web_ui::{Show, TextField, focus_when_drawn, fresh_id};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;
@@ -46,6 +46,8 @@ pub struct Writer {
     /// Grows with each change, so that only the last one's pause counts.
     typed: StoredValue<u32>,
     node: NodeRef<Textarea>,
+    /// The field gets the focus when it is drawn next.
+    focused: StoredValue<bool>,
 }
 
 impl Writer {
@@ -54,6 +56,7 @@ impl Writer {
         let slot = page.id.with_value(draft_slot);
         let draft = Draft::new(shell, "notes".into(), slot);
         let kept = Editing::restored(&draft.text.get_untracked());
+        let node = NodeRef::new();
         let writer = Self {
             page,
             state: RwSignal::new(if kept.is_some() {
@@ -64,7 +67,8 @@ impl Writer {
             editing: RwSignal::new(kept),
             saving: StoredValue::new(false),
             typed: StoredValue::new(0),
-            node: NodeRef::new(),
+            node,
+            focused: focus_when_drawn(node),
         };
         Effect::new(move |_| {
             let kept = writer.editing.with(|own| own.as_ref().map(Editing::stored));
@@ -119,12 +123,8 @@ impl Writer {
             return;
         }
         self.state.set(State::Saved);
+        self.focused.set_value(true);
         self.editing.set(own);
-        request_animation_frame(move || {
-            if let Some(area) = self.node.try_get_untracked().flatten() {
-                let _ = area.focus();
-            }
-        });
     }
 
     /// Ticks a box in the text without opening it. One goes after the other,

@@ -180,8 +180,8 @@ impl Client {
                 let act = |act| failed.then(|| action(account, act));
                 Walled {
                     tile: Tile::making(new),
-                    tap: act(Act::Retry(id.clone(), *number)),
-                    more: act(Act::GiveUp(id.clone(), *number)),
+                    tap: act(Act::Retry(*number)),
+                    more: act(Act::GiveUp(*number)),
                     card: None,
                 }
             }

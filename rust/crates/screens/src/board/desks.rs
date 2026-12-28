@@ -94,6 +94,8 @@ fn carried(account: u64, desk: &mut Desk, step: Step, now: Clock) -> Outcome {
             read: Read::from(read),
         });
     }
+    let posts = step.posts.into_iter();
+    out.posts = posts.map(|post| (account, post)).collect();
     for source in step.frees {
         let owner = desk.owner.clone();
         out.chores.push(Chore::Free { owner, source });
@@ -475,7 +477,7 @@ impl Client {
         Some(view)
     }
 
-    pub(super) fn with_boards(
+    pub(crate) fn with_boards(
         &mut self,
         account: u64,
         now: Clock,
@@ -861,7 +863,8 @@ impl Client {
         };
         let card = desk.coming.remove(at).card;
         self.with_boards(account, now, |boards, now| {
-            boards.attach(&card, picked, now).1
+            // Whatever needed an answer has one by now.
+            boards.attach(&card, picked, false, now).1
         })
     }
 
@@ -875,6 +878,9 @@ impl Client {
 
     /// Someone sends it, although it may say where it was taken.
     pub(crate) fn send_to_card_anyway(&mut self, account: u64, file: u64, now: Clock) -> Vec<Do> {
+        if !Self::is_for_card(file) {
+            return self.with_boards(account, now, |boards, now| boards.send_anyway(file, now));
+        }
         let desk = self.sections.board.get_mut(account);
         let own = desk.and_then(|desk| desk.coming.iter_mut().find(|own| own.file == file));
         match own.and_then(|own| own.asks.take()) {
@@ -950,8 +956,8 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
         Act::Older(card) => boards.load_older(&card, now),
         Act::Again(file) => boards.retry(file, now),
         Act::Stop(file) => boards.stop(file, now),
-        Act::Retry(board, card) => boards.retry_card(&board, card, now),
-        Act::GiveUp(board, card) => boards.drop_card(&board, card, now),
+        Act::Retry(number) => boards.send_again(number, now),
+        Act::GiveUp(number) => boards.give_up(number, now),
         Act::Replace(Text::Card(card, spot)) => boards.replace(&card, &spot, now),
         Act::Replace(Text::Board(board, spot)) => boards.replace_board(&board, &spot, now),
         Act::MoreHits => boards.find_more(VIEW, now),

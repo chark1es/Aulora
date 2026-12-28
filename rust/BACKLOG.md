@@ -21,6 +21,17 @@ The measurements above still decide whether it is enough.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 
+- **Typing in a very long note with a screen reader on, before 2.0.** Every frame describes the whole text to the
+  screen reader again: up to 100,000 characters, each with its place. **Not measured yet.** This prints the time of
+  a key with a screen reader and without one:
+
+  ```sh
+  cargo test --release --locked -p aulora-ui-gpui --lib how_long_a_key_takes -- --ignored --nocapture
+  ```
+
+  If a key takes more than about 50 ms with one, keep the description of the lines that didn't change, as
+  `input/shape.rs` does for shaping.
+
 ## Phones (M6 and M8)
 
 - **Cards can't be dragged on Android.** A long press or the button on a card opens a menu with the same moves, as

@@ -86,6 +86,13 @@ Nothing in here ever holds a whole file.
 3. `Step::frees` names sources that nobody needs any more. After a start wait for `Say::Sources`, and delete
    every copy that isn't in `Talks::sources`.
 
+**One that may say where it was taken.** Clean photos and films with `aulora-client-clean` before `picked`. If that
+can't be done, call `Talks::ask_about` instead. The file stays with `Going::Asks`, also after a restart, and nothing of it
+leaves before the person has answered: `Talks::send_anyway`, or `Talks::remove`. Whoever presses Send meanwhile keeps
+their text. So ask `Talks::press_send` first: it names the file that needs the focus, and remembers the wish. `Say::Send`
+comes after the last answer, and then the app sends as usual. Three things take the wish back: a change of the text, a
+second press on Send, and `Talks::take_back`, for Escape on the question. After that they press Send again.
+
 **Sending.** A message can be sent before its files are there. It waits for them, also after a restart, and
 stays at the end of `unsent`, while later messages go ahead. It only gets into the outbox with a connection and
 with all of its files. If a file failed, or was still being prepared when the app ended, the message says which.

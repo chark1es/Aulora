@@ -327,7 +327,7 @@ impl Client {
     /// Passes on what a section wants, and returns what is for the network.
     fn take(&mut self, outcome: Outcome) -> Vec<Do> {
         let Outcome {
-            dos,
+            mut dos,
             errands,
             chores,
             hints,
@@ -335,6 +335,7 @@ impl Client {
             rescued,
             closes,
             opens,
+            posts,
         } = outcome;
         self.rooms.errands.extend(errands);
         self.rooms.chores.extend(chores);
@@ -356,6 +357,9 @@ impl Client {
                 // Also behind whatever else is open now. Nobody is taken away from that.
                 self.panes.add(account, Pane::Rescued);
             }
+        }
+        for (account, post) in posts {
+            dos.extend(self.post(account, post));
         }
         dos
     }
@@ -738,8 +742,9 @@ impl Client {
             Action::CopyRescued => {
                 let here = self.panes.here();
                 let own = self.rescued.iter().filter(|(own, _)| Some(own) == here);
-                self.hints
-                    .extend(own.map(|(_, words)| Hint::Copy(words.clone())));
+                let words: Vec<&str> = own.map(|(_, words)| words.as_str()).collect();
+                // All at once, because each copy takes the place of the one before.
+                self.hints.push(Hint::Copy(words.join("\n\n")));
                 return vec![];
             }
             _ => {}

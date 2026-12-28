@@ -1,8 +1,6 @@
 //! What a tab of this feature shows, and what every one of its pages has: its name, why
 //! something didn't work, and words that can't be saved any more.
 
-use std::sync::Arc;
-
 use aulora_api::Id;
 use aulora_boards::Say;
 use aulora_feature::{Access, HostAccount as _};
@@ -21,7 +19,7 @@ use crate::{
     card::CardView,
     desk::{Desk, col, row},
     home::HomeView,
-    model::{Disk, Model, Said},
+    model::{Model, Said},
     settings::SettingsView,
 };
 
@@ -52,7 +50,6 @@ struct Open {
 pub(crate) struct Page {
     host: Host,
     target: Target,
-    disk: Arc<dyn Disk>,
     models: Models,
     open: Option<Open>,
     /// The title that the tab has.
@@ -70,13 +67,7 @@ pub(crate) struct Page {
 }
 
 impl Page {
-    pub fn new(
-        host: Host,
-        target: Target,
-        disk: Arc<dyn Disk>,
-        models: Models,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(host: Host, target: Target, models: Models, cx: &mut Context<Self>) -> Self {
         // The shell opens the screen, and can't be asked until it is done.
         let this = cx.weak_entity();
         cx.defer(move |cx| {
@@ -89,7 +80,6 @@ impl Page {
         Self {
             host,
             target,
-            disk,
             models,
             open: None,
             named: SharedString::default(),
@@ -121,7 +111,7 @@ impl Page {
     }
 
     fn enter(&mut self, access: &Access, cx: &mut Context<Self>) -> Open {
-        let model = Model::of(access, &self.disk, cx);
+        let model = Model::of(access, cx);
         if let Some(server) = self.host.server(cx) {
             // One of an earlier sign-in goes with this.
             self.models

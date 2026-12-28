@@ -483,6 +483,7 @@ impl Shell {
         };
         shell.fit_servers(SERVERS.len(), cx);
         shell.observe_work(cx);
+        cx.on_focus_lost(window, Self::focus_lost).detach();
         for i in 0..=10 {
             shell.allocate(Tab(i), cx);
         }

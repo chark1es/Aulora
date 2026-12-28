@@ -521,6 +521,41 @@ fn a_comment_calls_whom_it_names() {
 }
 
 #[test]
+fn a_comment_stands_there_until_the_server_has_it_or_someone_gives_it_up() {
+    let mut phone = Phone::at_card();
+    let text = Text::Card(id("c1"), Spot::Comment);
+    phone.opens(Pane::Write(text.clone()));
+    phone.types(&text, "Which nails?", false);
+    phone.does_board(Act::Save(text));
+    // The field is free for the next one at once.
+    phone.row("Write a comment");
+    let own = |phone: &mut Phone| {
+        let rows = view(&mut phone.client).rows;
+        let own = rows.into_iter().find(|row| row.detail == "Which nails?");
+        own.map(|row| row.title)
+    };
+    assert!(own(&mut phone).unwrap().ends_with(", not saved yet"));
+    let sent = phone.left("board.add_comment").remove(0);
+    phone.refuse(&sent, Code::Invalid, "Too many comments.");
+    let title = own(&mut phone).unwrap();
+    assert!(
+        title.ends_with(", not saved: Too many comments."),
+        "{title}"
+    );
+
+    phone.out.clear();
+    phone.tap("Try again");
+    let again = phone.left("board.add_comment").remove(0);
+    assert_eq!(again["args"], sent["args"]);
+    assert_ne!(again["op"], sent["op"]);
+    phone.refuse(&again, Code::Invalid, "Too many comments.");
+    phone.out.clear();
+    phone.tap("Throw it away");
+    assert_eq!(own(&mut phone), None);
+    assert!(phone.left("board.add_comment").is_empty());
+}
+
+#[test]
 fn a_new_card_stands_there_at_once_and_is_kept_if_the_server_refuses() {
     let mut phone = Phone::at_board();
     let text = Text::Board(id("b"), BoardSpot::NewCard("todo".into()));
@@ -623,6 +658,10 @@ fn lost_access_takes_the_board_and_leaves_the_own_words() {
     let mut phone = Phone::at_card();
     let text = Text::Card(id("c1"), Spot::Comment);
     phone.opens(Pane::Write(text.clone()));
+    phone.types(&text, "Which nails?", false);
+    // On its way, and nobody will take it any more.
+    phone.does_board(Act::Save(text.clone()));
+    phone.opens(Pane::Write(text.clone()));
     phone.types(&text, "The long one", false);
     phone.hear(Server::Closed {
         stream: "board:b".into(),
@@ -640,6 +679,14 @@ fn lost_access_takes_the_board_and_leaves_the_own_words() {
         "{words}"
     );
     assert!(words.contains("The long one"), "{words}");
+    assert!(words.contains("Which nails?"), "{words}");
+    phone.client.hints();
+    phone.act(&Action::CopyRescued);
+    let hints = phone.client.hints();
+    let [Hint::Copy(copied)] = &hints[..] else {
+        panic!("{hints:?}");
+    };
+    assert!(copied.contains("The long one") && copied.contains("Which nails?"));
     assert!(phone.client.wall(phone.account, &id("b")).is_none());
     let (_, screens) = phone.client.open().unwrap().stack.unwrap();
     for screen in &screens[1..screens.len() - 1] {
@@ -661,6 +708,11 @@ fn lost_access_takes_the_board_and_leaves_the_own_words() {
 #[test]
 fn what_someone_wrote_is_there_after_a_restart() {
     let mut phone = Phone::at_card();
+    // On its way, and the server hasn't answered.
+    let text = Text::Card(id("c1"), Spot::Comment);
+    phone.opens(Pane::Write(text.clone()));
+    phone.types(&text, "Which nails?", false);
+    phone.does_board(Act::Save(text));
     let text = Text::Card(id("c1"), Spot::Notes);
     phone.opens(Pane::Write(text.clone()));
     phone.types(&text, "Bring screws", false);
@@ -718,6 +770,9 @@ fn what_someone_wrote_is_there_after_a_restart() {
         rows.iter().any(|row| row.detail == "Bring screws"),
         "{rows:#?}"
     );
+    let comment = rows.iter().find(|row| row.detail == "Which nails?");
+    let comment = &comment.expect("a comment that waits").title;
+    assert!(comment.ends_with(", not saved yet"), "{comment}");
     next.row("Not saved yet");
 }
 

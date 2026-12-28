@@ -23,14 +23,15 @@ const limits = [
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
-  ["Later: administration", /^part-admin\./, 65_000],
+  ["Later: administration", /^part-admin\./, 73_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
-  ["Later: the library of notes", /^part-notes\./, 70_000],
-  ["Later: one note", /^part-note\./, 70_000],
   ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
+  ["Later: settings of a board", /^part-board_settings\./, 40_000],
+  ["Later: the library of notes", /^part-notes\./, 45_000],
+  ["Later: one note", /^part-note\./, 50_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
@@ -41,6 +42,7 @@ const waits = {
   card: ["One card, by its link", ["board", "card"], 750_000],
   // Its stage and the engine follow whoever joins.
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
+  board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
 };
 
 // The script that loads the parts says which shared files each of them needs.

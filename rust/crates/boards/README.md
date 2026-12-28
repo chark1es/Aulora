@@ -50,7 +50,7 @@ with the reason. Show the time of `Old`. With `Loading` and no connection (`is_o
 device.
 
 **Texts.** `write` on every keystroke, and show `text(spot)`. It is kept on the device after half a second. `save`
-sends it, `comment` a new comment. Then `form(spot)` is there until the server has it, with its state:
+sends it. Then `form(spot)` is there until the server has it, with its state:
 
 | State | Show |
 | --- | --- |
@@ -59,6 +59,12 @@ sends it, `comment` a new comment. Then `form(spot)` is there until the server h
 | `Contested` | What somebody else wrote (`saved(spot)`) beside it, with `replace` and `discard` |
 | `Refused` | The reason |
 | `Unsure` | That the app ended while it was sent, so it may be there already. Offer to send it, or `discard` |
+
+**New cards and comments** leave their field at once and go through the outbox that messages use, so neither a crash
+nor a day without a connection costs them. `Open::rows` and `Sheet::coming` have them until the server does, with the
+reason if it refused one: offer `send_again` and `give_up`. The app gives each of `Step::posts` to the `Talks` of the
+same account, and passes on what `Say::Written` and `Talks::posted` say, with `Carrier::written` and
+`Carrier::posted`. Call `posted` once after a start too.
 
 Texts of a board work the same with `write_board`, `save_board`, `replace_board` and `discard_board`.
 
@@ -70,6 +76,10 @@ and `Say::Tell` has the reason. `Say::Speak` is for a screen reader.
 call asks them again by itself. The server has the last word.
 
 **Before the app ends,** ask if `is_busy`. **When the system stops it,** call `pause`.
+
+**Adding a file.** Others on the board get it as the app hands it over. So take the place and the camera out of a
+photo, a film or a voice before `attach`, and say with `asks` if that couldn't be done. Then the file is
+`Going::Asks`: show the warning with `send_anyway` and `stop`, and nothing chosen beforehand.
 
 **Opening a file.** `Sheet::file` has its name and size. Its bytes come from `Talks::load`, which takes the ID of
 any attachment.
@@ -86,16 +96,17 @@ Each of these has a test:
 - A conflict that isn't about the revision gives the server's reason, and isn't tried forever.
 - One change of a card is on its way at a time. It goes on if its view closes.
 - What was typed is there after a restart, and what was typed while the last text was on its way isn't lost.
+- Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox.
 - An event that comes twice counts once, and the answer to an earlier search doesn't show.
 
 ## In the store
 
 The stream `boards` has the list, and `board:<id>` everything of a board, also whole cards that were open (the last
 40) and what someone wrote there. Collection 17 has boards, summaries and columns, 18 whole cards, and 19 the time
-at which a stream was last current. Drafts are in the slots `texts` and `<card>/texts`.
+at which a stream was last current. Drafts are in the slots `texts` and `<card>/texts`, and `places` of the stream
+`boards` says where there are some.
 
 ## Not in here
 
-- Changes by a click, new cards and files don't survive the end of the app. `is_busy` says that there are some.
-- The words of a card that isn't open go without being offered when access to its board ends.
+- Changes by a click and files don't survive the end of the app. `is_busy` says that there are some.
 - The search needs a connection, because a device only has the boards that were open on it.

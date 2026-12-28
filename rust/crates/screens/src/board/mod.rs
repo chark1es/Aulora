@@ -219,9 +219,9 @@ pub enum Act {
     Stop(u64),
     /// Sends a photo or a film to the card, although it may say where it was taken.
     Anyway(u64),
-    /// Makes a card again that the server didn't take, or gives it up.
-    Retry(Id, u64),
-    GiveUp(Id, u64),
+    /// Sends a new card or a comment again that the server didn't take, or gives it up.
+    Retry(u64),
+    GiveUp(u64),
     Copy(String),
     /// Opens this address in the browser.
     Browse(String),

@@ -10,7 +10,7 @@ use std::{
 };
 
 use aulora_account::{Accounts, Do, Now, Told};
-use aulora_api::{Code, Command as Change, Id, calls as api};
+use aulora_api::{Command as Change, Failure, Id, calls as api};
 use aulora_media::{
     control::{CallControl, JoinTarget},
     engine::{CallView, Command, Engine, Hosts, Phase, TileKey},
@@ -306,7 +306,7 @@ impl Calls {
     }
 
     /// Why the last [`Self::change`] with this account didn't work, once.
-    pub fn take_refused(&mut self, number: u64) -> Option<Code> {
+    pub fn take_refused(&mut self, number: u64) -> Option<Failure> {
         self.exchanges.get_mut(&number)?.take_refused()
     }
 

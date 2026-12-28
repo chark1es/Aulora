@@ -718,7 +718,9 @@ impl BoardView {
 
 impl Focusable for BoardView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        let current = self.current.as_ref().and_then(|key| self.focus.get(key));
+        // The columns aren't drawn while the archive is.
+        let current = self.current.as_ref().filter(|_| !self.archive);
+        let current = current.and_then(|key| self.focus.get(key));
         current.unwrap_or(&self.page).clone()
     }
 }

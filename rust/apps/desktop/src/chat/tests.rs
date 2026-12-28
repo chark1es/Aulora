@@ -464,7 +464,7 @@ fn everything_about_a_message_works_with_the_keyboard(cx: &mut TestAppContext) {
         stage.focused(cx).contains("Ready?"),
         "Tab goes on from there"
     );
-    stage.tab_to("Heart", cx);
+    stage.tab_to("red heart", cx);
     stage.press("enter", cx);
     stage.wait("the reaction", cx, |this, _| {
         !this.left("chat.react").is_empty()
@@ -753,6 +753,59 @@ fn other_features_use_the_account_of_their_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    // For a reaction.
+    stage.press("shift-tab", cx);
+    stage.tab_to("React with an emoji", cx);
+    stage.press("enter", cx);
+    stage.tab_to("More emojis", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Search emojis");
+    type_in(stage.window, "rocket", cx);
+    assert!(stage.page(cx).contains("found. rocket"));
+    stage.press("enter", cx);
+    stage.wait("the reaction", cx, |this, _| {
+        !this.left("chat.react").is_empty()
+    });
+    assert_eq!(stage.left("chat.react")[0]["args"]["emoji"], "🚀");
+    let there = stage.focused(cx);
+    assert!(there.contains("Ready?"), "{there}");
+    // It is among the few on a message now.
+    stage.tab_to("React with an emoji", cx);
+    stage.press("enter", cx);
+    stage.tab_to("rocket", cx);
+
+    // In the grid, for the composer. The one from before comes first.
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    stage.press("down", cx);
+    assert_eq!(stage.focused(cx), "Emojis");
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    // A code at its second colon, and one from the list.
+    type_in(stage.window, " :tada: :eye", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("🚀 🎉 :eye"), "{page}");
+    assert!(page.contains(":eye:, eye, 1 of "), "{page}");
+    stage.press("escape", cx);
+    stage.press("enter", cx);
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    assert_eq!(stage.left("chat.send")[0]["args"]["body"], "🚀 🎉 :eye");
+
+    // Escape leads back without a choice.
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
+}
+
+#[gpui::test]
 fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("aulora-chat-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -847,6 +900,52 @@ fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
     stage.wait("the saved file", cx, move |_, _| whole.exists());
     assert_eq!(std::fs::read(&target).unwrap(), b"slate");
     assert!(stage.page(cx).contains("Saved"));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui::test]
+fn someone_is_asked_before_a_place_can_leave(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("aulora-place-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // What cameras store without developing it can't be cleaned.
+    let source = folder.join("lake.tif");
+    let mut raw = b"II*\0\x08\0\0\0".to_vec();
+    raw.resize(64, 0);
+    std::fs::write(&source, raw).unwrap();
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "How was it?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add files", cx);
+    stage.press("enter", cx);
+    cx.simulate_path_prompt_response(move |_| Some(vec![source]));
+    stage.wait("the question", cx, |this, cx| {
+        this.page(cx).contains("Send anyway: lake.tif")
+    });
+    stage.tab_to("Message", cx);
+    type_in(stage.window, "At the lake", cx);
+    let asks = |stage: &Stage, cx: &mut TestAppContext| {
+        stage.press("enter", cx);
+        let there = stage.focused(cx);
+        assert!(there.starts_with("lake.tif. "), "{there}");
+        assert!(there.contains("leaves after your answer"), "{there}");
+        assert!(stage.left("attachments.start").is_empty());
+        assert!(!stage.page(cx).contains("Not sent yet"));
+    };
+    asks(&stage, cx);
+    // They change their mind, and everything is still there.
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(!stage.page(cx).contains("leaves after your answer"));
+    asks(&stage, cx);
+    stage.tab_to("Send anyway: lake.tif", cx);
+    stage.press("enter", cx);
+    stage.wait("the upload", cx, |this, _| {
+        !this.left("attachments.start").is_empty()
+    });
+    assert_eq!(stage.focused(cx), "Message");
+    let page = stage.page(cx);
+    assert!(page.contains("Not sent yet: At the lake"), "{page}");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

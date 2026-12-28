@@ -6,7 +6,7 @@ use crate::{
     calls::{Calling, CallsFeature, Float},
     instance::Handed,
     motion, open,
-    people::{Heard, People},
+    people::{Heard, People, id_of},
     session,
     sign_in::SignIn,
     tray,
@@ -468,7 +468,7 @@ impl Desktop {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
         // Every section of its own, one a line.
-        features::register(BoardFeature::new(crate::disk::Cards));
+        features::register(BoardFeature::default());
         let calling = Calling::new(people.clone(), cx);
         features::register(CallsFeature(people.clone(), calling.clone()));
         let desktop = Rc::downgrade(self);
@@ -481,8 +481,31 @@ impl Desktop {
         })
         .detach();
         let _ = self.calling.set(calling);
+        aulora_ui_connections::install();
         let desktop = Rc::downgrade(self);
-        cx.observe(&people, move |_, cx| {
+        let rescue = move |words: Vec<String>, cx: &mut App| {
+            if let Some(desktop) = desktop.upgrade() {
+                let words = words.into_iter().map(SharedString::from);
+                desktop.refused.borrow_mut().extend(words);
+                desktop.go_on(cx);
+            }
+        };
+        aulora_desktop_notes::register(rescue, cx);
+        let desktop = Rc::downgrade(self);
+        let mut kept: Vec<u64> = vec![];
+        cx.observe(&people, move |people, cx| {
+            // This runs often, and the accounts are mostly the same.
+            let all = people.read(cx).accounts().all();
+            if !all
+                .iter()
+                .map(|account| account.number)
+                .eq(kept.iter().copied())
+            {
+                kept = all.iter().map(|account| account.number).collect();
+                for server in all.iter().filter_map(id_of).collect::<Vec<_>>() {
+                    aulora_ui_connections::keep(&server, cx);
+                }
+            }
             if let Some(desktop) = desktop.upgrade() {
                 desktop.follow_people(cx);
             }
@@ -549,6 +572,10 @@ impl Desktop {
             return;
         };
         let profile = people.read(cx).profile();
+        for server in &profile.servers {
+            // Sends what an earlier start couldn't save, and loads nothing else.
+            aulora_desktop_notes::attend(&server.id, cx);
+        }
         let shown = self.servers.borrow().as_ref() == Some(&profile);
         if !shown && let Some(peer) = self.peer() {
             self.servers.replace(Some(profile.clone()));
