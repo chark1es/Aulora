@@ -5,7 +5,7 @@ use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, che
 use aulora_web_storage::Local;
 use leptos::{prelude::*, task::spawn_local};
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent};
 
 /// The version that a server's minimum is compared with.
@@ -422,6 +422,12 @@ impl Shell {
         let _ = window_event_listener_untyped("popstate", move |_| {
             shell.show(here());
         });
+        if let Some(visible) = window().visual_viewport() {
+            let fit = Closure::<dyn FnMut()>::new(fit);
+            let _ =
+                visible.add_event_listener_with_callback("resize", fit.as_ref().unchecked_ref());
+            fit.forget();
+        }
         let _ = window_event_listener_untyped("online", move |_| {
             shell.look();
         });
@@ -437,6 +443,28 @@ impl Shell {
             }
         });
     }
+}
+
+/// Keeps the page above an on-screen keyboard. Phones shrink only the visible
+/// part of the page for one, which no stylesheet can see.
+fn fit() {
+    let window = window();
+    let page = document()
+        .document_element()
+        .and_then(|root| root.dyn_into::<HtmlElement>().ok());
+    let (Some(visible), Some(page)) = (window.visual_viewport(), page) else {
+        return;
+    };
+    let whole = window.inner_height().ok().and_then(|h| h.as_f64());
+    // Someone who zooms in also sees less, and must get no smaller page.
+    let zoomed = (visible.scale() - 1.).abs() > 0.01;
+    let covered = whole.is_some_and(|whole| whole - visible.height() > 1.);
+    let style = page.style();
+    let _ = if covered && !zoomed {
+        style.set_property("--viewport", &format!("{}px", visible.height()))
+    } else {
+        style.remove_property("--viewport").map(drop)
+    };
 }
 
 /// The route of a plain click on a link inside this client. Every other click

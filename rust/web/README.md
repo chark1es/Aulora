@@ -109,12 +109,16 @@ replaces `sign_in` in `apps/web` and calls `shell.signed_in()` once the cookie i
 
 IndexedDB answers only later, so [`crates/storage`](crates/storage/src/lib.rs) holds the whole
 account in memory and stores its changes. Synthetic messages of about 80 characters, searchable, in
-channels of 500, in Firefox on a CI machine (run 52207788757):
+channels of 500, on CI machines (runs 52207788757 and 52209709123):
 
-| Messages | Open | Wasm memory | Newest page of a channel |
-| --- | --- | --- | --- |
-| 10,000 | 62 ms | 6.3 MB | 3 ms |
-| 100,000 | 531 ms | 48.9 MB | 2 ms |
+| Messages | Browser | Open | Wasm memory | JS memory | Newest page of a channel |
+| --- | --- | --- | --- | --- | --- |
+| 10,000 | Chromium | 91 ms | 6.3 MB | 16.1 MB | 1 ms |
+| 10,000 | Firefox | 62 ms | 6.3 MB | not reported | 3 ms |
+| 10,000 | WebKit | 107 ms | 6.3 MB | not reported | 3 ms |
+| 100,000 | Chromium | 953 ms | 48.9 MB | 53.5 MB | 1 ms |
+| 100,000 | Firefox | 531 ms | 48.9 MB | not reported | 2 ms |
+| 100,000 | WebKit | 922 ms | 48.9 MB | not reported | 2 ms |
 
 Every run of `rust-web.yml` prints these for each browser. Phones still need measuring.
 

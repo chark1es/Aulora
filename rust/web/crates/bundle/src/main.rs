@@ -130,7 +130,7 @@ fn page(title: &str, style: &str, boot: &str, head: &str) -> String {
 <html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
     <title>{title}</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />

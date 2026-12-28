@@ -9,10 +9,13 @@ const FIRST_DELAY: u64 = 500;
 const LONGEST_DELAY: u64 = 30_000;
 /// A connection that lasted this long starts the delays over.
 const STABLE: u64 = 10_000;
-/// The server's pings are invisible to a page. After this silence, ask for
-/// something that has an answer.
-const QUIET: u64 = 45_000;
-const ANSWER: u64 = 15_000;
+/// The server's pings are invisible to a page, and a browser can take minutes
+/// to notice that a socket is dead. After this silence, ask for something that
+/// has an answer.
+const QUIET: u64 = 25_000;
+/// Without any frame for this long after a question or a command, the
+/// connection counts as lost. Sending a command again is safe.
+const ANSWER: u64 = 10_000;
 /// How often an operation is sent again while the server says `Unavailable`.
 const TRIES: u32 = 5;
 
@@ -164,6 +167,16 @@ impl Connection {
             }
             _ => vec![],
         }
+    }
+
+    /// The browser says that the network is gone. Its sockets may not.
+    pub fn offline(&mut self, now: u64) -> Effects {
+        if !matches!(self.link, Link::Online | Link::Connecting) {
+            return vec![];
+        }
+        let mut out = vec![Effect::Close];
+        out.extend(self.closed(now));
+        out
     }
 
     /// The session's cookie was just set.
@@ -355,12 +368,14 @@ impl Connection {
         let mut out = vec![];
         if self.link == Link::Online {
             self.send_due(now, &mut out);
+            self.schedule(now, &mut out);
         }
         out
     }
 
     fn send_due(&mut self, now: u64, out: &mut Effects) {
         let epoch = self.epoch;
+        let before = out.len();
         self.pending.retain_mut(|p| {
             if p.after.is_none_or(|at| at > now) {
                 return true;
@@ -382,6 +397,10 @@ impl Connection {
             out.push(Effect::Send(Client::Command(p.call.clone())));
             true
         });
+        let sent = out[before..].iter().any(|e| matches!(e, Effect::Send(_)));
+        if sent && self.asked.is_none() {
+            self.asked = Some(now);
+        }
     }
 
     fn settle(&mut self, op: &Id) -> bool {
@@ -790,6 +809,40 @@ mod tests {
         let out = c.tick(asked + ANSWER);
         assert_eq!(out[0], Effect::Close);
         assert_eq!(c.link(), Link::Offline);
+    }
+
+    #[test]
+    fn a_command_into_a_dead_socket_is_noticed_and_sent_again() {
+        let mut c = online();
+        let out = c.command(id("op-1"), "a.b", json!({}), 1000);
+        assert_eq!(wake(&out), ANSWER);
+        assert_eq!(c.tick(1000 + ANSWER)[0], Effect::Close);
+        assert_eq!(c.link(), Link::Offline);
+        c.nudge(1000 + ANSWER);
+        assert_eq!(sent(&c.received(welcome(2), 1000 + ANSWER)).len(), 1);
+    }
+
+    #[test]
+    fn any_frame_proves_that_the_connection_works() {
+        let mut c = online();
+        c.subscribe("chat:a");
+        c.received(snapshot(4), 0);
+        c.command(id("op-1"), "a.b", json!({}), 1000);
+        c.received(event(5), 2000);
+        c.tick(1000 + ANSWER);
+        assert_eq!(c.link(), Link::Online);
+    }
+
+    #[test]
+    fn a_lost_network_is_believed_at_once() {
+        let mut c = online();
+        let out = c.offline(5);
+        assert_eq!(out[0], Effect::Close);
+        assert!(told(&out).contains(&News::Link(Link::Offline)));
+        assert!(c.offline(6).is_empty());
+        assert!(c.nudge(7).contains(&Effect::Open));
+        c.received(Server::SignInRequired, 8);
+        assert!(c.offline(9).is_empty());
     }
 
     #[test]

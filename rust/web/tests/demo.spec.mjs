@@ -90,8 +90,11 @@ test("views keep their text and place, and unsaved text holds the page", async (
   await expect(rows(page).last()).toBeInViewport();
   await rows(page).last().focus();
   for (let i = 0; i < 25; i++) await page.keyboard.press("ArrowUp");
-  const place = page.locator(":focus");
-  const row = await place.getAttribute("data-row");
+  // The first snapshot has the rows 0 to 99.
+  const place = page.locator('[data-row="74"]');
+  await expect(place).toBeFocused();
+  // The list settles a moment after it last moved.
+  await page.waitForTimeout(400);
   const before = await place.boundingBox();
 
   await rail(page).getByRole("link", { name: /Notes/ }).click();
@@ -109,7 +112,8 @@ test("views keep their text and place, and unsaved text holds the page", async (
   await expect(text).toHaveValue("unsaved");
 
   await rail(page).getByRole("link", { name: /Chat/ }).click();
-  const after = await page.locator(`[data-row="${row}"]`).boundingBox();
+  await expect(place).toBeInViewport();
+  const after = await place.boundingBox();
   expect(Math.abs(after.y - before.y)).toBeLessThan(2);
   // Hidden views are out of reach.
   await expect(page.getByRole("textbox")).toHaveCount(1);
@@ -141,11 +145,15 @@ test("older messages load above without moving what is read", async ({ page, ser
   await rows(page).last().focus();
   // To the first loaded message, which asks for the page before it.
   await page.keyboard.press("Home");
-  const focused = page.locator(":focus");
-  await expect(focused).toHaveAttribute("aria-posinset", /^(?!1$)\d+$/);
-  const size = Number(await focused.getAttribute("aria-setsize"));
-  expect(size).toBeGreaterThanOrEqual(200);
-  await expect(focused).toBeInViewport();
+  const first = page.locator('[data-row="0"]');
+  await expect(first).toBeFocused();
+  const text = await first.textContent();
+  await expect(first).toHaveAttribute("aria-setsize", /^[2-9]\d\d$/);
+  // The same message has the focus, now with others before it.
+  await expect(first).toHaveAttribute("aria-posinset", /^[1-9]\d\d$/);
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport();
+  expect(await first.textContent()).toBe(text);
   // Loading history says nothing.
   await expect(page.getByText(/^(Mira|Theo|Eli) \w+: /)).toHaveCount(0);
 });
@@ -173,6 +181,21 @@ test("a lost connection is said, and mended by itself", async ({ page, server, c
   await context.setOffline(false);
   await expect(rows(page).last()).toContainText("while away");
   await expect(page.getByText(/^Reconnecting/)).toHaveCount(0);
+});
+
+test("a message sent into a dead connection arrives once it is mended", async ({
+  page,
+  server,
+  context,
+}) => {
+  await enter(page, server, "/chat");
+  await expect(rows(page)).not.toHaveCount(0);
+  await context.setOffline(true);
+  await composer(page).fill("written offline");
+  await composer(page).press("Enter");
+  await context.setOffline(false);
+  await expect(rows(page).last()).toContainText("written offline");
+  expect((await server("log")).messages).toBe(10_001);
 });
 
 test("a second tab says that it can't keep unsent work", async ({ page, server, context }) => {

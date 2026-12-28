@@ -4,8 +4,10 @@ import { expect, start, test } from "./support.mjs";
 test("starts, asks for a sign-in and names what is missing", async ({ page, server }) => {
   const errors = [];
   page.on("console", (line) => {
-    // The question whether anyone is signed in is answered with 401.
-    if (line.type() === "error" && !/401/.test(line.text())) errors.push(line.text());
+    // The client asks this to learn whether anyone is signed in. The answer is
+    // 401 or, until the server has a query for it, that it doesn't know it.
+    const question = line.location().url.endsWith("/v2/query/session.probe");
+    if (line.type() === "error" && !question) errors.push(`${line.text()} ${line.location().url}`);
   });
   page.on("pageerror", (error) => errors.push(`${error}`));
   await start(page);

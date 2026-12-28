@@ -20,6 +20,7 @@ wasm-bindgen-futures = "0.4"
 workspace = true
 features = [
     "BeforeUnloadEvent",
+    "CssStyleDeclaration",
     "Document",
     "Element",
     "Event",
@@ -43,5 +44,6 @@ features = [
     "ServiceWorkerRegistration",
     "ServiceWorkerState",
     "Storage",
+    "VisualViewport",
     "Window",
 ]

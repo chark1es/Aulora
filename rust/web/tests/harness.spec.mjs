@@ -317,23 +317,27 @@ test.describe("service worker", () => {
       navigator.serviceWorker.addEventListener("message", (event) => window.wakes.push(event.data));
     });
     await expect.poll(() => registrations.length).toBeGreaterThan(0);
-    // The page is there but not focused, so the notification shows.
+    // The page learns that something happened, and nothing more.
     const other = await context.newPage();
     await other.bringToFront();
-    await session.send("ServiceWorker.deliverPushMessage", {
-      origin: "http://localhost:38300",
-      registrationId: registrations.at(-1).registrationId,
-      data: JSON.stringify({ title: "Mira", body: "private words" }),
-    });
+    const push = () =>
+      session.send("ServiceWorker.deliverPushMessage", {
+        origin: "http://localhost:38300",
+        registrationId: registrations.at(-1).registrationId,
+        data: JSON.stringify({ title: "Mira", body: "private words" }),
+      });
+    await push();
     await expect.poll(() => page.evaluate(() => window.wakes)).toEqual([{ type: "wake" }]);
-    const shown = await page.evaluate(async () => {
-      const registration = await navigator.serviceWorker.ready;
-      const all = await registration.getNotifications();
-      return all.map(({ title, body, data }) => ({ title, body, data }));
-    });
-    for (const one of shown) {
-      expect(one).toEqual({ title: "Aulora", body: "New activity", data: null });
-    }
-    measure("notifications", shown.length);
+    // Now without a page of the client, so that the notification has to show.
+    await other.close();
+    await page.goto(`${plain}call/guest`);
+    await push();
+    const shown = () =>
+      page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration("/");
+        const all = await registration.getNotifications();
+        return all.map(({ title, body, data }) => ({ title, body, data }));
+      });
+    await expect.poll(shown).toEqual([{ title: "Aulora", body: "New activity", data: null }]);
   });
 });

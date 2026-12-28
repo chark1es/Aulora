@@ -241,6 +241,11 @@ impl Live {
         let _ = window().add_event_listener_with_callback("online", callback);
         let _ = document().add_event_listener_with_callback("visibilitychange", callback);
         nudge.forget();
+        let lost = live.clone();
+        let offline = Closure::<dyn FnMut()>::new(move || lost.act(Connection::offline));
+        let _ =
+            window().add_event_listener_with_callback("offline", offline.as_ref().unchecked_ref());
+        offline.forget();
         live
     }
 
