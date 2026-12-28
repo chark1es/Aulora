@@ -95,6 +95,16 @@ the address field, typing while the phone is turned, a server that is away, and 
 directions. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
 seven days. The other rows of the table are still to come.
 
+**With a server** there is a job of its own, [Rust iPhone app with a server](../../.github/workflows/rust-ios-server.yml),
+because it takes long. [`server.sh`](../../rust/apps/mobile-ios/device/server.sh) starts the real server on the Mac, with
+the workspace of Android's checks. The job signs in, starts the app again, and answers a message. Before that it runs
+each check once where it has to fail: before the simulator knows the server's authority, or before anyone is signed in.
+A new check goes into [`server.rs`](../../rust/apps/mobile-ios/device/server.rs) and into `check_server` in `prove.sh`.
+[`sections.mjs`](../../rust/apps/mobile-ios/device/sections.mjs) adds a library of notes and a board, and
+[`act.mjs`](../../rust/apps/mobile-ios/device/act.mjs) does something there as somebody else, such as changing a note or
+taking a right away. It also listens on the Mac, so that a check can have somebody do that while the app is open, with
+`does` in `server.rs`. `prove.sh` can have a check leave such a step out, and then it has to fail. Files have no storage there yet, so those checks are only on Android.
+
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
 those messages.
