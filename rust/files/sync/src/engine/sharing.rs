@@ -5,7 +5,7 @@
 
 use super::{
     Engine,
-    access::unusable,
+    access::PICK_AGAIN,
     call::{point, request},
     worker::{Claim, Outcome},
 };
@@ -58,9 +58,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         store::put_off_copy(&mut db, &link.id, self.now() + LOOK_MS).await?;
         self.commit(db, "look at the copy's access").await?;
         let mut db = self.pool.acquire().await?;
-        let refused = unusable(&mut db, &link).await?;
+        // Whether the holder may still edit in Aulora changes nothing about who may
+        // see the copy: access that ended has to end there too.
+        let away = link.grant_revoked || store::has_halt(&mut db, &link.id, PICK_AGAIN).await?;
         drop(db);
-        if link.copy_of.is_none() || refused.is_some() {
+        if link.copy_of.is_none() || away {
             return Ok(Outcome::Done);
         }
         self.settle_access(claim).await?;
