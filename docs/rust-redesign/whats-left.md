@@ -53,7 +53,7 @@ or with real accounts at Google, GitHub or Apple yet.**
 `rust/phones-google`, `rust/web-end-link`, `rust/web-drive-history`, `rust/web-calendar-limited`, and two fixes in
 `rust/documents-gate`.
 
-## What 1.x has and 2.0 doesn't
+## What is still missing
 
 Sorted by how much people of 1.x would miss it. Small is a rule or a control, medium goes through several parts, and
 large needs a program or a decision of its own.
@@ -90,7 +90,7 @@ found missing. Not asked for, and there on the desktop and the web: the pages of
 | M3 · Chat and meetings | The reviews' findings. Two real devices in a call, and a forced relay on a real network |
 | M4 · Work screens | The reviews' findings. Google Drive and Microsoft Office for real |
 | M5 · Administration and rehearsal | The reviews' findings. Desktop packages with the owner's keys. The rehearsal with every client |
-| M6 · iOS, M8 · Android | [What they lack](#what-1x-has-and-20-doesnt), and Google Drive. Signed packages for the stores |
+| M6 · iOS, M8 · Android | [What they lack](#what-is-still-missing), and Google Drive. Signed packages for the stores |
 | M7 · Android spike | Passed on emulators. [Two real phones](../../rust/apps/mobile-android/README.md) are still to come |
 | M9 · Web and guests | Pictures of people (#325). Real browsers, phones and screen readers. [Its plan](web-work.md) |
 | M10 · Release 2.0 | 1.9.2 first, then [what a release needs](releasing-2.md#what-only-the-owner-can-provide). `desktop`, `android` and `ios` aren't ready in [`parts.json`](../../rust/deploy/release/parts.json), so nothing can go out yet |

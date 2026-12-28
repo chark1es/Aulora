@@ -1,7 +1,7 @@
 # What 2.0 has of every feature
 
 Written 28 December 2026. It goes through the 178 items of [the feature audit](feature-audit.md) and says for each
-client whether a person can reach it. [What's left](whats-left.md#what-1x-has-and-20-doesnt) sorts what is missing.
+client whether a person can reach it. [What's left](whats-left.md#what-is-still-missing) sorts what is missing.
 
 **What it describes:** `main` at 8e560196d with the open bundles for the server (#389), the phones (#390), the web
 (#391), the desktop (#385) and the documents (`rust/engine-gaps`), as they were then, and with this branch.
