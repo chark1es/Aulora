@@ -3,10 +3,17 @@
 use crate::{
     env_file::{EnvFile, check_private},
     host::{Folder, Machine},
-    import, settings,
+    import,
+    limits::{self, Usage},
+    settings, vault,
 };
 use anyhow::{Context, bail, ensure};
-use std::path::Path;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr},
+    path::Path,
+};
 use url::Url;
 
 /// Docker is there, runs, and its Compose plugin is new enough.
@@ -65,12 +72,95 @@ pub fn email(text: &str) -> anyhow::Result<String> {
     Ok(text.to_owned())
 }
 
+/// What the server asks of the first owner's password. It would refuse another
+/// one too, but only at its start, which then fails.
+pub fn owner_password(text: &str) -> anyhow::Result<String> {
+    let length = text.chars().count();
+    let has = |kind: fn(&char) -> bool| usize::from(text.chars().any(|c| kind(&c)));
+    let kinds = has(char::is_ascii_lowercase)
+        + has(char::is_ascii_uppercase)
+        + has(char::is_ascii_digit)
+        + has(|c| !c.is_ascii_alphanumeric());
+    ensure!(
+        (8..=128).contains(&length) && (length >= 16 || kinds >= 3),
+        "a password needs 8 characters with three of lower case, upper case, numbers and symbols, \
+         or 16 characters of any kind, and at most 128"
+    );
+    Ok(text.to_owned())
+}
+
 /// The setting with the root key of `local`. A server from 1.x can have the
 /// older one, and gets no other, because its data is sealed with it.
 pub fn root_key(env: &EnvFile) -> Option<&'static str> {
     ["AULORA_ENCRYPTION_KEY", "INSTANCE_SECRET"]
         .into_iter()
         .find(|name| env.get(name).is_some())
+}
+
+/// The host name in an address.
+fn host(address: &str) -> Option<String> {
+    Some(Url::parse(address).ok()?.host_str()?.to_owned())
+}
+
+/// Whether the proxy takes both for the same name.
+pub fn same_host(one: &str, other: &str) -> bool {
+    let plain = |name: &str| name.trim_end_matches('.').to_ascii_lowercase();
+    plain(one) == plain(other)
+}
+
+fn has_profile(env: &EnvFile, name: &str) -> bool {
+    let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default();
+    profiles.split(',').any(|profile| profile.trim() == name)
+}
+
+/// `LIVEKIT_VIDEO_CODECS` as Compose puts it into LiveKit's list, from that form or
+/// from short names. LiveKit doesn't start with a list that it can't read.
+pub fn video_codecs(text: &str) -> Result<String, &'static str> {
+    let mut names: Vec<String> = Vec::new();
+    for part in text.split(',') {
+        let name = part.trim().to_ascii_lowercase();
+        let name = name.strip_prefix("mime:").unwrap_or(&name).trim();
+        let name = name.strip_prefix("video/").unwrap_or(name);
+        if !["vp8", "vp9", "av1", "h264"].contains(&name) {
+            return Err("may only name vp8, vp9, av1 and h264, with commas between them");
+        }
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    if names.first().is_none_or(|name| name != "vp8") {
+        return Err("must begin with vp8, because every camera uses it");
+    }
+    let names: Vec<_> = names.iter().map(|n| format!("mime: video/{n}")).collect();
+    Ok(names.join(", "))
+}
+
+/// LiveKit asks the Internet for its address. In a private network that is the one of
+/// the router, and then calls connect and stay silent.
+pub fn private_address(machine: &dyn Machine, env: &EnvFile) -> Option<String> {
+    if !has_profile(env, "calls") || env.get("NODE_IP").is_some() {
+        return None;
+    }
+    let site = env.get("AULORA_SITE_URL").and_then(host)?;
+    let found: Vec<Ipv4Addr> = machine
+        .addresses(&site)
+        .into_iter()
+        .filter_map(|address| match address {
+            IpAddr::V4(address) => Some(address),
+            IpAddr::V6(_) => None,
+        })
+        .collect();
+    // As in the relay's command: these, and those that providers and VPNs share.
+    let private = |ip: &Ipv4Addr| {
+        let [a, b, ..] = ip.octets();
+        ip.is_private() || (a == 100 && (64..128).contains(&b))
+    };
+    let one = found.first().filter(|_| found.iter().all(private))?;
+    Some(format!(
+        "{site} leads to {one}, which is a private address, and NODE_IP isn't set. LiveKit would \
+         tell apps the address of your Internet connection instead, and calls would stay silent. \
+         Set NODE_IP to this machine's own address in that network"
+    ))
 }
 
 /// Every problem of the settings at once, in plain words.
@@ -81,6 +171,35 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         None => problems.push("AULORA_SITE_URL is missing. It is the public address".into()),
         Some(Err(e)) => problems.push(format!("AULORA_SITE_URL: {e:#}")),
         Some(Ok(_)) => {}
+    }
+    if let Some(Err(e)) = get("OWNER_EMAIL").map(email) {
+        problems.push(format!("OWNER_EMAIL: {e:#}"));
+    }
+    if let Some(password) = env.exact("OWNER_PASSWORD") {
+        if let Err(e) = owner_password(password) {
+            problems.push(format!("OWNER_PASSWORD: {e:#}"));
+        }
+        if get("OWNER_EMAIL").is_none() {
+            problems.push("OWNER_PASSWORD needs OWNER_EMAIL, the address of its account".into());
+        }
+    }
+    // These become a part of an address, or of another program's file. The
+    // installer makes up fitting ones, and people can bring others.
+    for (name, also) in [
+        ("POSTGRES_PASSWORD", "-_.~"),
+        ("AULORA_DB_OWNER_PASSWORD", "-_.~"),
+        ("AULORA_DB_SERVER_PASSWORD", "-_.~"),
+        ("AULORA_DB_BACKUP_PASSWORD", "-_.~"),
+        ("LIVEKIT_API_KEY", "-_.~+/="),
+        ("LIVEKIT_API_SECRET", "-_.~+/="),
+        ("TURN_SECRET", "-_.~+/="),
+    ] {
+        let fits = |c: char| c.is_ascii_alphanumeric() || also.contains(c);
+        if !env.exact(name).unwrap_or_default().chars().all(fits) {
+            problems.push(format!(
+                "{name} may only have letters without accents, digits and {also}"
+            ));
+        }
     }
     if get("AULORA_EMAIL_FROM").is_none() {
         problems.push("AULORA_EMAIL_FROM is missing. It is the sender of the server's mail".into());
@@ -110,18 +229,25 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         Some("on") => problems.push("AULORA_TLS is on, and AULORA_TLS_DIR is missing".into()),
         Some(_) => problems.push("AULORA_TLS must be on or off".into()),
     }
+    let old_hosts = get("AULORA_LEGACY_HOSTS").unwrap_or_default();
+    let is_old = |name: &str| old_hosts.split(' ').any(|old| same_host(old, name));
+    let own = get("AULORA_SITE_URL").and_then(host);
+    if own.as_deref().is_some_and(is_old) {
+        problems.push(
+            "AULORA_LEGACY_HOSTS has the host name of AULORA_SITE_URL. Take it out. Old apps are \
+             answered there anyway, and an old name serves nothing else"
+                .into(),
+        );
+    }
     if let Some(origin) = get("AULORA_LEGACY_ORIGIN") {
-        let host = |text: &str| Some(Url::parse(text).ok()?.host_str()?.to_owned());
         match host(origin) {
             None => problems.push(
                 "AULORA_LEGACY_ORIGIN must be the old Convex address, such as \
                  https://convex.example.com"
                     .into(),
             ),
-            old => {
-                let hosts = get("AULORA_LEGACY_HOSTS").unwrap_or_default();
-                let served = hosts.split(' ').any(|name| old.as_deref() == Some(name))
-                    || get("AULORA_SITE_URL").and_then(host) == old;
+            Some(old) => {
+                let served = is_old(&old) || own.is_some_and(|own| same_host(&own, &old));
                 if !served {
                     problems.push(
                         "AULORA_LEGACY_ORIGIN has a host name that isn't in AULORA_LEGACY_HOSTS, \
@@ -132,13 +258,37 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
             }
         }
     }
-    let profiles = get("COMPOSE_PROFILES").unwrap_or_default();
-    let on = |name: &str| profiles.split(',').any(|profile| profile.trim() == name);
+    problems.extend(crate::push::problems(env));
+    for name in env.names() {
+        let limit = name
+            .strip_suffix("_MEMORY_LIMIT")
+            .or(name.strip_suffix("_CPUS"));
+        let ours = limit.is_some_and(|start| limits::SERVICES.iter().any(|(_, s)| *s == start));
+        if let Some(value) = get(name).filter(|_| ours)
+            && let Some(why) = limits::malformed(name, value)
+        {
+            problems.push(format!("{name} {why}"));
+        }
+    }
+    match get("LIVEKIT_VIDEO_CODECS").map(|codecs| (codecs, video_codecs(codecs))) {
+        Some((_, Err(why))) => problems.push(format!("LIVEKIT_VIDEO_CODECS {why}")),
+        Some((codecs, Ok(form))) if form != codecs => problems.push(format!(
+            "LIVEKIT_VIDEO_CODECS has to be written as `{form}`. auloractl install does that"
+        )),
+        _ => {}
+    }
+    let on = |name: &str| has_profile(env, name);
     if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
         problems.push("calls are on, and LIVEKIT_API_SECRET or LIVEKIT_API_URL is missing".into());
     }
     if on("turn") && (get("TURN_SECRET").is_none() || get("TURN_URLS").is_none()) {
         problems.push("the call relay is on, and TURN_SECRET or TURN_URLS is missing".into());
+    }
+    if on("transcriber") && get("TRANSCRIBER_TOKEN").is_none() {
+        problems.push(
+            "the transcriber is on, and TRANSCRIBER_TOKEN is missing. Run auloractl transcriber on"
+                .into(),
+        );
     }
     let secure = get("TURN_URLS").is_some_and(|urls| urls.contains("turns:"));
     if on("turn") && secure && get("AULORA_TLS") != Some("on") {
@@ -206,27 +356,125 @@ fn backups(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<()> {
     }
 }
 
-/// The address from outside: name, certificate, proxy and the right server.
-fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<()> {
-    let site = env.get("AULORA_SITE_URL").unwrap_or_default();
-    if site.starts_with("http://") {
-        return Ok(());
+/// The services that still run with other settings than the files have now. A
+/// service reads them only when it is made, so `docker compose restart` after a
+/// change does nothing.
+fn stale(machine: &dyn Machine) -> anyhow::Result<Vec<String>> {
+    let running = machine.docker(&["compose", "ps", "--quiet"], None)?;
+    let running: Vec<&str> = running.split_whitespace().collect();
+    if running.is_empty() {
+        return Ok(Vec::new());
     }
-    let answer = machine
-        .fetch(&format!("{site}/v2/config"))
-        .with_context(|| {
-            format!(
-                "{site} can't be reached from here. Check its DNS, certificate, firewall and the \
-             proxy in front"
+    // Compose keeps a digest of what it made a container from, and tells it again.
+    let format = "{{index .Config.Labels \"com.docker.compose.service\"}} \
+                  {{index .Config.Labels \"com.docker.compose.config-hash\"}}";
+    let inspect = [&["inspect", "--format", format][..], &running].concat();
+    let made = machine.docker(&inspect, None)?;
+    let wanted = machine.docker(&["compose", "config", "--hash", "*"], None)?;
+    let pairs = |text: &str| -> BTreeMap<String, String> {
+        let pairs = text.lines().filter_map(|line| line.trim().split_once(' '));
+        pairs.map(|(a, b)| (a.to_owned(), b.to_owned())).collect()
+    };
+    let wanted = pairs(&wanted);
+    let differs = |(name, digest): &(String, String)| wanted.get(name).is_some_and(|w| w != digest);
+    let made = pairs(&made).into_iter().filter(differs);
+    Ok(made.map(|(name, _)| name).collect())
+}
+
+/// Services that reached a limit, or that ended and were started again. The server
+/// looks at itself, in `aulora doctor`.
+fn strained(machine: &dyn Machine) -> anyhow::Result<Vec<String>> {
+    let running = machine.docker(&["compose", "ps", "--quiet"], None)?;
+    let running: Vec<&str> = running.split_whitespace().collect();
+    if running.is_empty() {
+        return Ok(Vec::new());
+    }
+    let format = "{{.Id}} {{index .Config.Labels \"com.docker.compose.service\"}} \
+                  {{.RestartCount}}";
+    let facts = machine.docker(
+        &[&["inspect", "--format", format][..], &running].concat(),
+        None,
+    )?;
+    let mut found = Vec::new();
+    for line in facts.lines() {
+        let [id, service, restarts] = line.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        if restarts != "0" {
+            found.push(format!(
+                "{service} ended and was started again, {restarts} times. See: docker compose \
+                 logs {service}"
+            ));
+        }
+        let Some(setting) = limits::setting(service).filter(|_| service != "server") else {
+            continue;
+        };
+        // An image without any program can't say it.
+        let read = [&["exec", id, "cat"][..], &limits::FILES].concat();
+        let usage = machine.docker(&read, None).ok();
+        let usage = usage.and_then(|text| Usage::parse(&text));
+        if let Some(problem) = usage.and_then(|usage| usage.problem(setting)) {
+            found.push(format!("{service}: {problem}"));
+        }
+    }
+    Ok(found)
+}
+
+/// The address from outside: name, certificate, proxy and the right server.
+/// `Some` if it leads to this server, which isn't ready, and says why.
+fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<Option<String>> {
+    let site = env.get("AULORA_SITE_URL").unwrap_or_default();
+    let reply = machine
+        .ask(&format!("{site}/v2/config"))
+        .map_err(|e| anyhow::anyhow!("{site} can't be reached from here: {e:#}"))?;
+    let body: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
+    match reply.status {
+        200 if body["apiVersion"] == 2 => Ok(None),
+        // Our proxy and our server both say it like this.
+        503 if body["code"] == "unavailable" => {
+            let ready = machine.ask(&format!("{site}/health/ready"));
+            let ready = ready
+                .ok()
+                .and_then(|r| serde_json::from_slice(&r.body).ok());
+            let ready: Value = ready.unwrap_or_default();
+            let why = [&ready, &body]
+                .into_iter()
+                .find_map(|v| v["message"].as_str());
+            Ok(Some(why.unwrap_or("it gives no reason").to_owned()))
+        }
+        300..=399 => {
+            let to = reply.location.as_deref().unwrap_or("another address");
+            bail!(
+                "{site} sends visitors on to {to}. Apps don't follow that, because they would send \
+                 passwords there. Set AULORA_SITE_URL to the address that answers itself"
             )
-        })?;
-    let config: serde_json::Value =
-        serde_json::from_slice(&answer).context("something else answers at that address")?;
-    ensure!(
-        config["apiVersion"] == 2,
-        "something else answers at that address"
-    );
-    Ok(())
+        }
+        status @ (502..=504 | 520..=527) => bail!(
+            "a proxy in front of Aulora answers with {status}, because it doesn't reach the \
+             server behind it. It must send visitors to the bundled proxy, at {}",
+            bound(env)
+        ),
+        status @ (401 | 403 | 407) => bail!(
+            "something in front of Aulora refuses with {status}, such as a firewall for websites or \
+             a sign-in page. Apps can't pass that, so let them through to everything"
+        ),
+        status => bail!(
+            "something else answers at {site}, with {status}. Either another website has this \
+             address, or a proxy in front passes only a part of it. It must pass everything, also \
+             /v2/ and WebSockets"
+        ),
+    }
+}
+
+/// Where the bundled proxy listens, for whoever stands in front of it.
+fn bound(env: &EnvFile) -> &str {
+    let tls = env.get("AULORA_TLS") == Some("on");
+    let (name, default) = if tls {
+        ("AULORA_HTTPS_BIND", "127.0.0.1:8443")
+    } else {
+        ("AULORA_HTTP_BIND", "127.0.0.1:8080")
+    };
+    env.get(name).unwrap_or(default)
 }
 
 /// Runs every check, says each result, and returns whether nothing is broken.
@@ -255,8 +503,39 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
     };
     tell("settings", list(problems(&env), ""), true);
     tell("names", list(unknown(&env), "nothing reads these: "), false);
+    match stale(machine) {
+        Ok(services) if services.is_empty() => {}
+        Ok(services) => tell(
+            "changed settings",
+            Err(anyhow::anyhow!(
+                "these run without the last changes: {}. Run auloractl install",
+                services.join(", ")
+            )),
+            false,
+        ),
+        Err(e) => tell("changed settings", Err(e), false),
+    }
+    match strained(machine) {
+        Ok(found) => tell("limits", list(found, ""), false),
+        Err(e) => tell("limits", Err(e), false),
+    }
+    if vault::is_closed(machine, &env) {
+        let why = "it is closed. The server goes on until its next start and then waits. Run \
+                   auloractl vault unseal";
+        tell("vault", Err(anyhow::anyhow!(why)), false);
+    }
+    if let Some(why) = private_address(machine, &env) {
+        tell("calls", Err(anyhow::anyhow!(why)), false);
+    }
     tell("backup disk", backups(machine, &env), false);
-    tell("public address", reached(machine, &env), true);
+    let address = reached(machine, &env);
+    if let Ok(Some(why)) = &address {
+        machine.say(&format!(
+            "warning  public address: it leads here, and the server isn't ready: {why}"
+        ));
+    } else {
+        tell("public address", address.map(drop), true);
+    }
     let mut inside = machine.show(&["compose", "exec", "-T", "server", "/aulora", "doctor"]);
     if inside.is_err()
         && let Some(why) = import::refusal(machine)
@@ -270,6 +549,106 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_answer_of_the_public_address_has_its_own_words() {
+        use crate::host::{Reply, fake::Fake};
+        const SITE: &str = "https://team.example.com";
+        let mut env = EnvFile::default();
+        env.set("AULORA_SITE_URL", SITE);
+        let fake = Fake::new(|_| Ok(String::new()));
+        let answer = |path: &str, status, body: &str, location: Option<&str>| {
+            let reply = Reply {
+                status,
+                location: location.map(str::to_owned),
+                body: body.into(),
+            };
+            fake.replies
+                .borrow_mut()
+                .insert(format!("{SITE}{path}"), reply);
+        };
+        let silent = reached(&fake, &env).unwrap_err().to_string();
+        assert!(silent.contains("can't be reached") && silent.contains("in time"));
+        answer("/v2/config", 200, r#"{"apiVersion": 2}"#, None);
+        assert_eq!(reached(&fake, &env).unwrap(), None);
+
+        let waiting = r#"{"code": "unavailable", "message": "The server is starting."}"#;
+        answer("/v2/config", 503, waiting, None);
+        let why = reached(&fake, &env).unwrap().unwrap();
+        assert!(why.contains("is starting"));
+        let sealed = r#"{"code": "unavailable", "message": "Vault is sealed"}"#;
+        answer("/health/ready", 503, sealed, None);
+        assert_eq!(reached(&fake, &env).unwrap().unwrap(), "Vault is sealed");
+
+        for (status, body, location, words) in [
+            (503, "<h1>Service Unavailable</h1>", None, "doesn't reach"),
+            (502, "", None, "127.0.0.1:8080"),
+            (504, "", None, "doesn't reach"),
+            (522, "", None, "doesn't reach"),
+            (403, "", None, "firewall for websites"),
+            (404, "<h1>Not Found</h1>", None, "another website"),
+            (200, "<h1>Welcome</h1>", None, "another website"),
+            (200, r#"{"apiVersion": 1}"#, None, "another website"),
+            (
+                301,
+                "",
+                Some("https://www.example.com/"),
+                "https://www.example.com/",
+            ),
+        ] {
+            answer("/v2/config", status, body, location);
+            let error = reached(&fake, &env).unwrap_err().to_string();
+            assert!(error.contains(words), "{status}: {error}");
+            assert!(!error.contains("can't be reached"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_service_with_old_settings_is_named() {
+        use crate::host::fake::Fake;
+        let fake = Fake::new(|call| {
+            Ok(if call == "compose ps --quiet" {
+                "id1\nid2\nid3".into()
+            } else if call.starts_with("inspect") {
+                assert!(call.ends_with("id1 id2 id3"));
+                "server aaa\nproxy bbb\nleftover ccc".into()
+            } else if call == "compose config --hash *" {
+                "backup zzz\nproxy bbb\nserver other".into()
+            } else {
+                String::new()
+            })
+        });
+        assert_eq!(stale(&fake).unwrap(), ["server"]);
+        let nothing = Fake::new(|_| Ok(String::new()));
+        assert_eq!(stale(&nothing).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_service_that_reached_its_limit_is_named() {
+        use crate::host::fake::Fake;
+        let fake = Fake::new(|call| {
+            Ok(if call == "compose ps --quiet" {
+                "id1 id2 id3".into()
+            } else if call.starts_with("inspect") {
+                "id1 postgres 0\nid2 minio 2\nid3 server 0".into()
+            } else if call.starts_with("exec id1 cat /sys/fs/cgroup/memory.max") {
+                "1073741824\noom_kill 1\nanon 5\n".into()
+            } else if call.starts_with("exec id3") {
+                panic!("the server looks at itself")
+            } else {
+                anyhow::bail!("it has no cat")
+            })
+        });
+        let found = strained(&fake).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("postgres") && found[0].contains("POSTGRES_MEMORY_LIMIT"));
+        assert!(found[1].contains("minio") && found[1].contains("2 times"));
+        let mut env = EnvFile::default();
+        let before = problems(&env).len();
+        env.set("POSTGRES_MEMORY_LIMIT", "2gb");
+        env.set("MINIO_CPUS", "2");
+        assert_eq!(problems(&env).len(), before + 1);
+    }
 
     #[test]
     fn compose_versions() {
@@ -318,6 +697,75 @@ mod tests {
     }
 
     #[test]
+    fn codecs_have_one_form_that_livekit_reads() {
+        for (given, form) in [
+            ("vp8", "mime: video/vp8"),
+            ("VP8, vp9,vp8", "mime: video/vp8, mime: video/vp9"),
+            (
+                "mime: video/vp8, mime:video/AV1",
+                "mime: video/vp8, mime: video/av1",
+            ),
+            ("vp8,h264", "mime: video/vp8, mime: video/h264"),
+        ] {
+            assert_eq!(video_codecs(given).as_deref(), Ok(form));
+            assert_eq!(video_codecs(form).as_deref(), Ok(form));
+        }
+        for bad in [
+            "",
+            "vp9,vp8",
+            "vp8,",
+            "vp8 vp9",
+            "vp8], x: [y",
+            "opus",
+            "--synthetic",
+        ] {
+            assert!(video_codecs(bad).is_err(), "{bad}");
+        }
+        let mut env = EnvFile::default();
+        let count = problems(&env).len();
+        for (value, more) in [("mime: video/vp8", 0), ("vp8", 1), ("h264", 1)] {
+            env.set("LIVEKIT_VIDEO_CODECS", value);
+            assert_eq!(problems(&env).len(), count + more, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_private_server_with_calls_has_to_say_its_address() {
+        use crate::host::fake::Fake;
+        let fake = Fake::new(|_| Ok(String::new()));
+        let mut env = EnvFile::default();
+        env.set("AULORA_SITE_URL", "https://team.example.com:8443");
+        env.set("COMPOSE_PROFILES", "calls,turn");
+        let leads = |to: &[&str]| {
+            let to = to.iter().map(|text| text.parse().unwrap()).collect();
+            fake.names
+                .borrow_mut()
+                .insert("team.example.com".into(), to);
+        };
+        for private in ["192.168.1.20", "10.1.2.3", "172.20.0.1", "100.64.0.9"] {
+            leads(&[private, "fd00::1"]);
+            let why = private_address(&fake, &env).unwrap();
+            assert!(why.contains(private) && why.contains("NODE_IP"), "{why}");
+        }
+        for other in [
+            &["203.0.113.7"][..],
+            &["203.0.113.7", "10.0.0.1"],
+            &["127.0.0.1"],
+            &["fd00::1"],
+            &[],
+        ] {
+            leads(other);
+            assert_eq!(private_address(&fake, &env), None, "{other:?}");
+        }
+        leads(&["192.168.1.20"]);
+        env.set("NODE_IP", "192.168.1.20");
+        assert_eq!(private_address(&fake, &env), None);
+        env.set("NODE_IP", "");
+        env.set("COMPOSE_PROFILES", "vault");
+        assert_eq!(private_address(&fake, &env), None);
+    }
+
+    #[test]
     fn every_problem_is_named_and_no_value_is_repeated() {
         let mut env = EnvFile::default();
         assert_eq!(problems(&env).len(), 4);
@@ -338,13 +786,42 @@ mod tests {
         let found = problems(&env);
         assert_eq!(found.len(), 4, "{found:?}");
         assert!(!found.join(" ").contains("hunter2"));
+        let (public, private) = crate::push::new_keys().unwrap();
+        env.set("VAPID_PUBLIC_KEY", &public);
+        env.set("VAPID_PRIVATE_KEY", &private);
         env.set("AULORA_LEGACY_ORIGIN", "https://convex.example.com");
         assert_eq!(problems(&env).len(), 5);
         env.set("AULORA_LEGACY_HOSTS", "old.example.com convex.example.com");
         assert_eq!(problems(&env).len(), 4);
+        // Its own name there would leave it with nothing but the old addresses.
+        for own in ["team.example.com", "Team.Example.com."] {
+            env.set("AULORA_LEGACY_HOSTS", &format!("{own} convex.example.com"));
+            let found = problems(&env);
+            assert_eq!(found.len(), 5, "{own}: {found:?}");
+            assert!(found.iter().any(|text| text.contains("Take it out")));
+        }
+        // One name with two ports needs no old name.
+        env.set("AULORA_LEGACY_HOSTS", "");
+        env.set("AULORA_LEGACY_ORIGIN", "https://team.example.com:3210");
+        assert_eq!(problems(&env).len(), 4);
         for (address, count) in [("192.168.1.20", 4), ("192.168.1.0/24", 5), ("a.example", 5)] {
             env.set("NODE_IP", address);
             assert_eq!(problems(&env).len(), count, "{address}");
+        }
+        env.set("NODE_IP", "192.168.1.20");
+        for (name, value, count) in [
+            ("OWNER_PASSWORD", "hunter2", 6),
+            ("OWNER_EMAIL", "mira", 6),
+            ("OWNER_EMAIL", "mira@example.com", 5),
+            ("OWNER_PASSWORD", " Hunter 2 $# ", 4),
+            ("AULORA_DB_SERVER_PASSWORD", "p@ss", 5),
+            ("AULORA_DB_SERVER_PASSWORD", "pass", 4),
+            ("TURN_SECRET", "a b", 5),
+        ] {
+            env.set(name, value);
+            let found = problems(&env);
+            assert_eq!(found.len(), count, "{name}: {found:?}");
+            assert!(!found.join(" ").contains("unter"));
         }
         env.set("SMPT_HOST", "typo");
         assert_eq!(unknown(&env), ["SMPT_HOST"]);

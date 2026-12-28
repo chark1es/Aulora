@@ -45,7 +45,7 @@ deleted, and of each reaction. An error refuses the change. Keep it short, and e
 | Webhooks | `post` with `Post::Text`, as [webhooks](../webhooks/README.md) do. It never names anyone |
 | Bots | They send the same commands as people, see [bots](../bots/README.md). A hook writes down what they may ask about |
 | Calls, meetings | `post` with `Post::Line`, a kind of your own and the ID that it speaks of. Clients draw it. People can't edit or pin it |
-| GitHub cards | On `Posted` and `Edited`, look for links in `body` and enqueue a job. Store the card by message ID. Emit an event of your own kind on `chat:<channel>` with IDs. It is passed on as stored |
+| GitHub cards | Done, in [`github/cards.rs`](../github/cards.rs). The server never looks a link up by itself, because the title may be private. Another feature with cards can work the same way: store them by message ID, and emit an event of your own kind on `chat:<channel>` with IDs. It is passed on as stored |
 | Licence | Count the author on `Posted` |
 | Whoever deletes channels | Call `channel_deleted` in the same transaction. Nothing deletes channels yet |
 
@@ -55,21 +55,27 @@ Never log `body` or `emoji`, and never store them unsealed.
 reactions, read marks and threads in steps. **A deleted channel** can't be read from the commit on, and
 `chat.purge` removes its messages in steps. 1.x had no other retention for messages, so neither has 2.0.
 
-**Rotating keys** has to re-seal `messages.body`, under `Context::message(channel_id)`, and
-`reaction_emojis.emoji`, under `reaction` with the message ID. Both tables have a stable `id` for the sweep.
+**After a change of the root key** `messages.body` and `reaction_emojis.emoji` are sealed again, as the
+module names them. That changes nothing for people, so no event goes out.
 
-## Tables for the import
+## The import from 1.x
 
-Every row of 1.x has a place here. IDs and times of messages and reactions stay.
+[`import.rs`](import.rs) moves every row with its ID and time.
 
 | 1.x | 2.0 |
 | --- | --- |
-| `messages` | `messages`. Give each a provisional negative `seq`, and number them in `finish` by time and ID, for each channel. Connect `thread_id` and `reply_to` there too, count the replies again without deleted ones, and fill `chat_channels`. A deleted message comes without its text, pin, files and mentions |
-| `mentionUserIds`, `broadcastDirectUserIds` | The second if it is there, else the first: as `mention_users` to show, and one row each in `message_mentions` to count, without the author |
-| `reactions` | One `reaction_emojis` for each different emoji on a message, found by opening it, and one `reactions` for each person. Leave duplicates and the reactions of deleted messages |
-| `readStates` | `read_states`, with the `seq` of `lastReadMessageId`. `mentionCount` is counted again |
-| `threadParticipants` | Rebuild from the replies and mentions. If `mentioned` is false, set `seen_seq` to `mentioned_seq`, or the badge would light up for old mentions |
+| `messages` | `messages`, numbered in each channel by the exact time of 1.x. A deleted one comes as a marker without its text, pin, files, mentions and quote. If the message that one quotes is gone, only the quote goes. A reply without the first message of its thread stands in the channel |
+| `mentionUserIds`, `broadcastDirectUserIds` | The second if it is there, else the first: as `mention_users` to show, and in `message_mentions` to count, without the author and without closed accounts |
+| `reactions` | One `reaction_emojis` for each different emoji on a message, and one `reactions` for each person. Duplicates and those on deleted messages stay behind |
+| `readStates` | `read_states`, at the same message. Counts are never stored, so `mentionCount` isn't needed |
+| `threadParticipants` | Worked out from the replies and mentions, because 1.x hadn't kept the list from the beginning. The rows of 1.x say who hasn't seen a mention yet |
 | `broadcastMentionJobs` | Nothing. `mention_everyone` and `mention_here` already say it |
+
+Messages wait in `message_imports` until all of them are here. Then a few channels at a time are numbered,
+connected and written, each message once. A run that stopped goes on with the next channels. A single
+channel is never split, so one with a million messages is one transaction.
+
+Hooks don't run for imported messages. Features that attach something to a message bring their own part.
 
 ## Decisions
 

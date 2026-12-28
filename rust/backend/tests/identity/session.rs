@@ -1,13 +1,15 @@
 use crate::{
-    support::ORIGIN,
-    world::{DAY, MINUTE, OWNER, PASSWORD, World, pair},
+    support::{Fixture, ORIGIN, Socket},
+    world::{Answer, DAY, MINUTE, OWNER, PASSWORD, World, pair},
 };
 use aulora_api::{
-    Id,
+    Id, SYNC, Server,
+    access::UpdateWorkspace,
     identity::{Confirm, DeleteAccount, RevokeOthers, RevokeSession, Sessions, path},
 };
-use aulora_backend::{COOKIE, Cleanup, Ctx, Module, Result};
+use aulora_backend::{COOKIE, Cleanup, Ctx, Module, Result, SETTLE};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 const MIRA: &str = "mira@example.com";
 
@@ -65,9 +67,7 @@ async fn a_browser_gets_a_cookie_that_only_our_pages_can_use() {
         .request(path::SIGN_OUT, &json!({}))
         .header("origin", ORIGIN)
         .header("cookie", pair(&cookie));
-    let out = world.send(out).await.ok();
-    let cleared = out.cookie.unwrap();
-    assert!(cleared.starts_with(&format!("{COOKIE}=;")) && cleared.contains("Max-Age=0"));
+    assert_eq!(world.send(out).await.ok().cookie, None);
     assert_eq!(with(Some(ORIGIN)).await.status, 401);
     world.server.close().await;
 }
@@ -251,5 +251,264 @@ async fn a_proof_is_fresh_for_ten_minutes() {
         statuses.push(confirm(Confirm::Password("wrong".into())).await.status);
     }
     assert!(statuses.contains(&429));
+    world.server.close().await;
+}
+
+/// What a browser does with our cookie: the answer that arrives last decides.
+/// A cookie is gone when its time is over.
+#[derive(Default)]
+struct Browser {
+    cookie: String,
+    /// The end of the cookie's life in seconds, counted from its arrival.
+    life: i64,
+}
+
+impl Browser {
+    fn receive(&mut self, answer: &Answer) {
+        if let Some(cookie) = &answer.cookie {
+            self.cookie = pair(cookie).to_owned();
+            let mut parts = cookie.split("; ");
+            let life = parts.find_map(|part| part.strip_prefix("Max-Age="));
+            self.life = life.unwrap().parse().unwrap();
+        }
+    }
+    async fn sign_in(&mut self, world: &World, email: &str) {
+        let wire = json!({"email": email, "password": PASSWORD});
+        let answer = world.post_with(path::SIGN_IN, &self.cookie, wire).await;
+        self.receive(&answer.ok());
+    }
+    async fn command<C: aulora_api::Command>(&self, world: &World, command: &C) -> Answer {
+        let op = format!("browser-{}", rand::random::<u64>());
+        let call = crate::support::call(&op, world.server.now(), command);
+        world
+            .post_with(aulora_api::COMMAND, &self.cookie, json!(call))
+            .await
+    }
+    async fn email(&self, world: &World) -> Value {
+        let me = format!("{}/identity.me", aulora_api::QUERY);
+        let answer = world.post_with(&me, &self.cookie, json!({})).await;
+        answer.body["email"].clone()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_alone_ends_a_session_in_a_browser() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let (mut daily, mut forgotten) = (Browser::default(), Browser::default());
+    daily.sign_in(&world, OWNER).await;
+    forgotten.sign_in(&world, OWNER).await;
+    assert_eq!(daily.life, 400 * 24 * 60 * 60);
+    for day in 1..=60 {
+        world.server.advance(DAY);
+        // The browser still sends it.
+        assert!(day * DAY / 1000 < daily.life);
+        assert_eq!(daily.email(&world).await, OWNER, "day {day}");
+    }
+    // This one would still be sent as well, and opens nothing.
+    assert_eq!(forgotten.email(&world).await, Value::Null);
+    world.server.advance(30 * DAY - 1);
+    assert_eq!(daily.email(&world).await, OWNER);
+    world.server.advance(30 * DAY);
+    assert_eq!(daily.email(&world).await, Value::Null);
+    // The next sign-in brings a new cookie with its whole life.
+    let ended = daily.cookie.clone();
+    daily.life = 0;
+    daily.sign_in(&world, OWNER).await;
+    assert_ne!(daily.cookie, ended);
+    assert_eq!(daily.life, 400 * 24 * 60 * 60);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_leaves_the_next_person_signed_in() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    world.account(MIRA).await;
+    let mut browser = Browser::default();
+    browser.sign_in(&world, OWNER).await;
+    let theirs = browser.cookie.clone();
+    let out = world
+        .post_with(path::SIGN_OUT, &theirs, json!({}))
+        .await
+        .ok();
+    // Mira is faster than that answer.
+    browser.sign_in(&world, MIRA).await;
+    browser.receive(&out);
+    assert_ne!(browser.cookie, theirs);
+    assert_eq!(browser.email(&world).await, MIRA);
+
+    // Nothing else that ends a session, or finds it ended, touches the cookie.
+    let session = async |browser: &Browser| {
+        let sessions = format!("{}/identity.sessions", aulora_api::QUERY);
+        let list = world.post_with(&sessions, &browser.cookie, json!({})).await;
+        let list = list.ok().body;
+        let mut list = list.as_array().unwrap().iter();
+        let own = list.find(|session| session["current"] == true).unwrap();
+        Id::new(own["id"].as_str().unwrap()).unwrap()
+    };
+    let changed = json!({"current": PASSWORD, "password": "Synthetic-pass-2"});
+    let own = RevokeSession {
+        session: session(&browser).await,
+    };
+    let started = Instant::now();
+    for (answer, status) in [
+        (browser.command(&world, &RevokeOthers {}).await, 200),
+        (
+            world
+                .post_with(path::PASSWORD, &browser.cookie, changed)
+                .await,
+            200,
+        ),
+        (browser.command(&world, &own).await, 200),
+        (browser.command(&world, &RevokeOthers {}).await, 401),
+        (
+            world
+                .post_with(path::SIGN_OUT, &browser.cookie, json!({}))
+                .await,
+            401,
+        ),
+    ] {
+        assert_eq!((answer.status, &answer.cookie), (status, &None));
+    }
+    // The three that others rely on have waited.
+    assert!(started.elapsed() >= 3 * SETTLE);
+
+    // An ended account and an expired session don't touch it either.
+    let mut browser = Browser::default();
+    let wire = json!({"email": MIRA, "password": "Synthetic-pass-2"});
+    browser.receive(&world.post_from_browser(path::SIGN_IN, wire).await.ok());
+    let deleted = browser.command(&world, &DeleteAccount {}).await.ok();
+    assert_eq!(deleted.cookie, None);
+    browser.sign_in(&world, OWNER).await;
+    world.server.advance(30 * DAY);
+    let expired = browser.command(&world, &RevokeOthers {}).await;
+    assert_eq!((expired.status, expired.cookie), (401, None));
+    world.server.close().await;
+}
+
+/// Whoever finds the cookie of an ended session learns nothing from it, not
+/// even that there was one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leftover_cookie_is_like_none() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let mut browser = Browser::default();
+    browser.sign_in(&world, OWNER).await;
+    let left = browser.cookie.clone();
+    world.post_with(path::SIGN_OUT, &left, json!({})).await.ok();
+    let unknown = format!("{COOKIE}=never-given-out");
+    let query = |name: &str| format!("{}/{name}", aulora_api::QUERY);
+    let posts = [
+        (query("identity.me"), json!({})),
+        (query("identity.sessions"), json!({})),
+        (query("access.joining"), json!({})),
+        (query("access.inspect_invite"), json!({"code": "x"})),
+        (aulora_api::COMMAND.to_owned(), json!({"malformed": true})),
+        (path::SIGN_OUT.to_owned(), json!({})),
+        (path::VERIFY_OWN.to_owned(), json!({})),
+        (
+            path::SIGN_IN.to_owned(),
+            json!({"email": OWNER, "password": "wrong"}),
+        ),
+        (
+            path::CLAIM.to_owned(),
+            json!({"token": "x", "workspace": "x", "email": OWNER, "password": "x", "name": "x"}),
+        ),
+        (
+            path::FACTOR.to_owned(),
+            json!({"challenge": "x", "code": "x"}),
+        ),
+        (
+            path::EXCHANGE.to_owned(),
+            json!({"code": "x", "verifier": "x"}),
+        ),
+    ];
+    for (route, body) in &posts {
+        let request = || world.request(route, body).header("origin", ORIGIN);
+        let none = world.send(request()).await;
+        assert!(none.status >= 400, "{route}");
+        for cookie in [&left, &unknown] {
+            let with = world.send(request().header("cookie", cookie)).await;
+            assert_eq!(
+                (with.status, &with.body, &with.cookie),
+                (none.status, &none.body, &none.cookie),
+                "{route}"
+            );
+        }
+    }
+    // The last is the socket, which refuses before anything else.
+    for (route, status) in [(path::SETUP, 200), (path::METHODS, 200), (SYNC, 401)] {
+        let url = format!("http://{}{route}", world.server.address);
+        let request = || world.http.get(&url).header("origin", ORIGIN);
+        let none = world.send(request()).await;
+        assert_eq!(none.status, status, "{route}");
+        for cookie in [&left, &unknown] {
+            let with = world.send(request().header("cookie", cookie)).await;
+            assert_eq!((with.status, &with.body), (none.status, &none.body));
+        }
+    }
+    browser.sign_in(&world, OWNER).await;
+    assert_ne!(browser.cookie, left);
+    assert_eq!(browser.email(&world).await, OWNER);
+    world.server.close().await;
+}
+
+/// Follows the workspace, from now on.
+async fn follow(socket: &mut Socket) {
+    socket.subscribe("workspace", None).await;
+    while !matches!(socket.next().await, Some(Server::Ready { .. })) {}
+}
+
+/// Every frame until the server closes the socket. All of it has to happen
+/// before `end`.
+async fn rest(socket: &mut Socket, end: Instant) -> Vec<Server> {
+    let mut frames = vec![];
+    while let Some(frame) = socket.next().await {
+        assert!(Instant::now() < end, "{frame:?}");
+        frames.push(frame);
+    }
+    assert!(Instant::now() < end, "the socket stayed open");
+    frames
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_answers_at_once_and_ends_every_socket_soon() {
+    let Some((world, laptop)) = World::new(&[]).await else {
+        return;
+    };
+    let phone = world.sign_in(OWNER, PASSWORD).await.ok().token();
+    let second = world.second().await;
+    // Two tabs of the laptop, at two servers, and the phone.
+    let mut one = world.server.connect(&laptop).await;
+    let mut two = Fixture::connect_to(&second, &laptop).await;
+    let mut other = Fixture::connect_to(&second, &phone).await;
+    for socket in [&mut one, &mut two, &mut other] {
+        follow(socket).await;
+    }
+    let started = Instant::now();
+    world.post_as(path::SIGN_OUT, &laptop, json!({})).await.ok();
+    let answered = Instant::now();
+    assert!(answered - started < SETTLE);
+    assert!(!world.works(&laptop).await);
+    let rename = UpdateWorkspace {
+        name: Some("Renamed after it".into()),
+        description: None,
+        icon_seed: None,
+    };
+    world.command(&phone, &rename).await.ok();
+    let end = answered + Duration::from_secs(2);
+    let (one, two) = tokio::join!(rest(&mut one, end), rest(&mut two, end));
+    for frames in [one, two] {
+        assert_eq!(frames, [Server::SignInRequired]);
+    }
+    // The change did go out, to whoever may see it.
+    let Some(Server::Event { data, .. }) = other.next().await else {
+        panic!("the phone missed the change");
+    };
+    assert_eq!(data.unwrap()["name"], "Renamed after it");
     world.server.close().await;
 }

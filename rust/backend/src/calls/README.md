@@ -9,7 +9,8 @@ Who is in a call, who is being rung, and the way into its LiveKit room. All medi
   two people who start one at the same moment meet in the same call.
 - **One seat for each person,** on one device and one sign-in. Every entry gets a higher
   generation, and requests name the generation that they speak for. The LiveKit identity is
-  `<user>#<generation>`. A late request or an old token therefore never affects a newer seat.
+  `<random>#<generation>`, because guests see it and may not learn anyone's account. A late request or an
+  old token therefore never affects a newer seat.
 - **A seat is the proof of access.** [`rights`](store.rs) is the whole rule for who may be in a call
   and what they may send. It is asked for each entry and each grant. When anything about access
   changes, `Cleanup::access` asks it again for every seat, in the same transaction as the change.
@@ -31,6 +32,12 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 | A call ends because LiveKit doesn't answer | after 5 minutes, if no app is connected to it either |
 | A token works | for 10 minutes. LiveKit accepts it for one minute longer |
 | An ended call is forgotten | after 5 minutes |
+
+**Codecs.** Each client says what it can show when it enters, in `decodes`. Every [`Call`](../../../crates/api/src/calls.rs)
+has the `codecs` that all of them share, and it changes as people come and go. VP8 is always in it, also for a
+client that says nothing. Nothing is in it that `LIVEKIT_VIDEO_CODECS` leaves out, because LiveKit would refuse it. With
+a LiveKit of your own, name the video codecs of its `enabled_codecs` there. H.264 is never in the list, whatever a client
+or the setting says, because not every app can show it.
 
 ## When this server can't reach LiveKit
 
@@ -63,6 +70,14 @@ webhook:
   urls: ["http://server:38200/v2/calls/livekit"]
 ```
 
+`rust/deploy` sets both, and this too:
+
+- **`room.enabled_codecs`** without H.264 and H.265, because not every app can show them. VP8 and
+  `video/rtx` have to be there. `LIVEKIT_VIDEO_CODECS` is the part that an operator may change.
+- **The relay is coturn.** LiveKit's own stays off, so its `turn.allow_restricted_peer_cidrs` changes
+  nothing there. If the server's address is private, `NODE_IP` opens coturn for that one address. A
+  LiveKit of your own with its own relay needs that option, with exactly its address and `/32`.
+
 - **Without webhooks** everything still works, but crashes and old tokens are noticed only by the
   sweep, up to 30 seconds later.
 - **Without revocation** someone who was put out can come back with their last token. The server
@@ -81,6 +96,7 @@ here changes.
 | Notifications: missed calls | `Ended { missed, .. }`. Whoever declined isn't in it |
 | Chat: call messages | `Started` and `Ended`. `CallInfo` has the channel, who started it and when. Keep the call's ID as plain text, because the call is deleted after five minutes |
 | Meetings: who may enter | `admit`. It is also asked for grants and after every change of access. An error refuses. `Admitted` is needed from at least one watch for a call without a channel. The default is `NoOpinion`, which admits nobody |
+| Meetings: whom to ask | `leads` adds to `putOut.ask`, which tells someone who was put out who can let them in again |
 | Meetings: waiting alone | `holds_open` keeps a call with one person in it, as for a scheduled call inside its window. By default nothing does |
 | Transcripts | `Started`, `Joined`, `Left` and `Ended`. A recorder joins with a token of a kind other than `STANDARD`, and is then left alone |
 
@@ -91,15 +107,9 @@ slow. When something that `admit` looks at changes, call `ctx.access_changed`.
 and can't speak there, by the roles or the override that decide it. It only reads, and it is empty if the
 enforced `Speak` changes nothing. Call it once members, roles, overrides and channels are stored.
 
-**Left for meetings.** These parts are prepared, and nothing uses them yet:
-
-- `calls.channel_id` can be null, for a meeting with a room of its own. Such a call needs `Connect` in
-  the workspace and a watch that admits the person. Until one does, nobody can see it or enter it, also
-  if other features watch calls. The code that creates one is
-  missing.
-- `call_seats` has no foreign key to accounts, and `session_id` can be null, so a guest's session ID can
-  hold a seat. A name for guests in `Participant`, their own way to a grant, and `rights` for someone
-  without an account are missing.
+**For meetings, guests and transcripts** there is more in [`meet.rs`](meet.rs), for this crate only: a call
+without a channel, a seat for a guest, their way into LiveKit, and the notice that a call is being
+transcribed. `admit_guest` and `hosts` belong to it. A guest is in a call only while a watch admits them.
 
 ## Decisions
 
@@ -119,4 +129,5 @@ enforced `Speak` changes nothing. Call it once members, roles, overrides and cha
 ## Tests
 
 [`tests/calls`](../../tests/calls/main.rs) plays LiveKit with the rules of version 1.14.1 for tokens and
-revocations. The job `calls` in CI runs [`live.rs`](../../tests/calls/live.rs) against the real one.
+revocations. The job `calls` in CI runs [`live.rs`](../../tests/calls/live.rs) against the real one, and
+[the one of meetings](../../tests/meetings/live.rs) after it.

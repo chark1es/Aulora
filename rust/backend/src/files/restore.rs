@@ -9,7 +9,6 @@ use std::sync::Weak;
 
 /// What [`verify_restore`] found.
 #[derive(Debug)]
-#[allow(dead_code)] // The installer reads these.
 pub(crate) enum Checked {
     /// Files can be changed again.
     Open(Restored),
@@ -19,7 +18,6 @@ pub(crate) enum Checked {
 }
 
 /// Closes the log until [`verify_restore`] has been through it. Never on a live database.
-#[allow(dead_code)] // The installer calls this.
 pub(crate) async fn mark_restored(pool: &PgPool) -> anyhow::Result<()> {
     Ok(aulora_files::mark_restored(pool).await?)
 }
@@ -27,7 +25,6 @@ pub(crate) async fn mark_restored(pool: &PgPool) -> anyhow::Result<()> {
 /// Reads every object that a version needs. If all are whole, files open again. Those
 /// that are not are given up if their keys are in `accepted`: their versions then say
 /// that they are lost, for good.
-#[allow(dead_code)] // As above.
 pub(crate) async fn verify_restore(
     pool: &PgPool,
     keys: &Keyring,
@@ -42,6 +39,25 @@ pub(crate) async fn verify_restore(
         Err(aulora_files::Error::Losses(losses)) => Ok(Checked::Lost(losses)),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Gives the objects that [`verify_restore`] took over their size in the bucket, so that
+/// they count as deleted bytes. Before sealing they were a few bytes less.
+pub(crate) async fn measure(pool: &PgPool, bucket: &[(String, i64)]) -> sqlx::Result<()> {
+    let (keys, sizes): (Vec<&str>, Vec<i64>) = bucket
+        .iter()
+        .map(|(key, size)| (key.as_str(), *size))
+        .unzip();
+    sqlx::query(
+        "UPDATE file_objects o SET length = b.size
+         FROM unnest($1::text[], $2::bigint[]) AS b(key, size)
+         WHERE o.key = b.key AND o.state = 'void' AND o.length IS NULL",
+    )
+    .bind(&keys)
+    .bind(&sizes)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn without_server(pool: &PgPool, keys: &Keyring, settings: &Settings) -> Result<Log, Error> {

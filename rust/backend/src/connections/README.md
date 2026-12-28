@@ -24,6 +24,28 @@ connects once more, because a grant belongs to one app.
 
 `connections.setup` tells an owner what is ready and what is missing.
 
+GitHub, Calendar and Drive are off in a new workspace. Somebody who manages it turns each one on in the
+workspace settings, as well as the variables or the app that it needs.
+
+## Turning a service off
+
+The switch is an addon of the workspace, `github`, `calendar` or `drive`. Off means stop, and delete
+nothing:
+
+| What | While it is off | Once it is on again |
+| --- | --- | --- |
+| Grants | They stay sealed, and nothing uses or refreshes them. `connections.list` says `unavailable`, with the ID | They work, unless the service ended them meanwhile. Then the state is `lost` |
+| Reading | Queries and live reads are refused. What was read before stays | The sweeps read everything that is due, within a minute |
+| Webhooks and notifications | A real one is answered with 204 and forgotten | Channels that have ended are replaced |
+| Comments, changes and copies of meetings that somebody asked for before | They wait, for as long as it takes | They are sent. A change whose event is another one by now is refused, as always |
+| Drive links | The engine rests, and files are edited as before | It goes on where it was |
+| Connecting | Refused | Works |
+| Disconnecting, and removing an account | Works, and gives the grant back | |
+
+A request that is under way still finishes. Drive withdraws nothing while it is off: if a conflicted
+copy lies in Drive and somebody loses their access to the file, they can still see that copy until Drive
+is on again.
+
 ## Settings
 
 A service without both its values is absent: `connections.list` says `unavailable`, and its webhook
@@ -99,12 +121,19 @@ Reading asks for the calendar list and events only. Writing is a second consent.
 
 | Package | Call or fill in |
 | --- | --- |
-| Board, chat | `github::link(url)` recognizes the links of 1.x. The client gets a preview from `/v2/github/preview`, shows it, and sends its ID. In the command, `github::shared(ctx, &id)` gives the title and state to seal with the card or message. For everyone else, `/v2/github/resolve` shows what their own account sees |
+| Chat | Done. A message with a GitHub link shows its address, and `/v2/github/resolve` what each reader's own account sees. With `github.shareLink` its author can show everyone the title and state from a preview. [`cards.rs`](../github/cards.rs) removes them when the link or the message goes |
+| Board, notes | `github::link(url)` recognizes the links of 1.x. The client gets a preview from `/v2/github/preview`, shows it, and sends its ID. In the command, `github::shared(ctx, &id)` gives the title and state to seal with the card or message. For everyone else, `/v2/github/resolve` shows what their own account sees |
 | Operations | `connections::setup(state, db)` says for each service whether it is `Ready`, `Incomplete` or `Off`, with a sentence. `operations::examine` asks it, so `auloractl check` and the owner's overview show them |
-| Notifications | Fill in `seams::review_requested` and `seams::connection_lost`. Read the entry with `github::waiting` |
-| Meetings | `calendar::put_meeting(ctx, user, &meeting)` for each person who wants a copy, and `calendar::drop_meeting`. Show `COPY_NOTICE` to whoever puts a meeting into their calendar. An event has `meeting` if it is such a copy, so show it once |
-| Drive | `seams::drive_token(state, &connection, rejected)` is the engine's `Tokens::access`, and the connection's ID is its grant. Joined in [`seams.rs`](seams.rs) when the server has the two settings. An account that is deleted ends its links through the files' own `Cleanup`. The picked files are in `connection_picks` |
-| Import | A row of `kanbanGithub` becomes a connection with its ID and time, `service = 'github'`, `lost = 'retired'` and no tokens. The person connects again |
+| Notifications | Connected in [`seams.rs`](seams.rs). A review names the entry of the queue, which the client reads with `github.waiting`. A lost connection names the connection. Each has its own setting |
+| Meetings | Done, in [`calendar/meetings.rs`](../calendar/meetings.rs). It follows `MeetingWatch`, and tells the meetings with `copies_ended` when a copy is gone. Show `COPY_NOTICE` to whoever puts a meeting into their calendar. An event has `meeting` if it is such a copy, so show it once |
+| Drive | `seams::drive_token(state, &connection, rejected)` is the engine's `Tokens::access`, and the connection's ID is its grant. Joined in [`seams.rs`](seams.rs) when the server has the two settings. An account that is deleted ends its links through the files' own `Cleanup`. The picked files are in `connection_picks` for a day, see [`picks.rs`](picks.rs) |
+| Import | Done. A row of `kanbanGithub` becomes a connection with its ID and time, `lost = 'retired'` and no tokens. The person sees that they have to connect again, and the report names them |
+
+## A new key
+
+The modules name their sealed columns with `Module::sealed`, and [`reseal.rs`](../reseal.rs) seals them again.
+Fingerprints change with the key, and the queue then keeps its entries without announcing them again. Each
+keeps its `id`, so a notice from before still finds it.
 
 ## Decisions
 

@@ -3,6 +3,7 @@
 mod enter;
 mod grant;
 mod livekit;
+mod meet;
 mod moderate;
 mod rooms;
 mod seat;
@@ -12,12 +13,15 @@ mod unheard;
 mod watch;
 mod webhook;
 
+pub(crate) use meet::*;
+pub(crate) use store::{codec_names, codecs};
 pub use unheard::{Silencer, Unheard, without_speak};
 pub(crate) use watch::WatchEntry;
 pub use watch::{Admission, CallInfo, CallMoment, CallWatch};
 
 use crate::{Module, Result};
 use aulora_api::{Id, calls as api};
+use aulora_crypto::scope;
 use axum::{Router, extract::DefaultBodyLimit, routing::post};
 use sqlx::PgConnection;
 
@@ -33,6 +37,22 @@ pub fn module() -> Module {
             700,
             "calls",
             include_str!("../../migrations/0700_calls.sql"),
+        )
+        .migration(
+            701,
+            "call rooms",
+            include_str!("../../migrations/0701_call_rooms.sql"),
+        )
+        .migration(
+            702,
+            "call codecs",
+            include_str!("../../migrations/0702_call_codecs.sql"),
+        )
+        .sealed(
+            "call_seats",
+            "guest_name",
+            scope::GUEST_PARTICIPANT,
+            "user_id",
         )
         .capability_if("calls", livekit::configured)
         .stream::<stream::Feed>()

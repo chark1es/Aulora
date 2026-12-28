@@ -390,7 +390,8 @@ impl Runner {
             .await?;
         let wanted = references(&mut tx).await?;
         let keys: Vec<(String, String, String, String)> = sqlx::query_as(
-            "SELECT version, provider, kek_id, status FROM encryption_keys ORDER BY version",
+            "SELECT version, provider, kek_id, status FROM encryption_keys
+             WHERE removed_at IS NULL ORDER BY version",
         )
         .fetch_all(&mut *tx)
         .await?;

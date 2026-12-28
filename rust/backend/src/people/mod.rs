@@ -1,5 +1,6 @@
 //! Who people are and whether they are there: profiles, the member directory,
 //! private notes and presence. See the README beside this file.
+mod import;
 mod notes;
 mod presence;
 mod profiles;
@@ -8,12 +9,11 @@ mod stream;
 mod tests;
 
 pub(crate) use presence::{Connection, Connections, Standing, standings};
-#[allow(unused_imports)] // For bots.
-pub(crate) use profiles::{is_avatar, set_avatar, set_bot_name};
+pub(crate) use profiles::{is_avatar, set_avatar, set_bot_name, store_bot_name};
 
 use crate::{Cleanup, Ctx, Module, Result, State};
 use aulora_api::{Id, people as api};
-use aulora_crypto::Context;
+use aulora_crypto::{Context, scope};
 use serde_json::json;
 
 const PEOPLE: &str = "people";
@@ -25,10 +25,22 @@ pub fn module() -> Module {
             "people",
             include_str!("../../migrations/0600_people.sql"),
         )
+        .sealed("profiles", "bio", scope::MEMBER_BIO, "''")
+        .sealed("presence", "text", scope::PRESENCE_STATUS, "''")
+        // `Context::user_note` in SQL. IDs are ASCII.
+        .sealed(
+            "member_notes",
+            "body",
+            scope::USER_NOTE,
+            "length(author_id) || ':' || author_id || ':' || about_id",
+        )
         .stream::<stream::People>()
         .job::<presence::Settle>()
         .job::<presence::Sweep>()
         .cleanup::<Personal>()
+        .import::<import::Profiles>()
+        .import::<import::Notes>()
+        .import::<import::Statuses>()
         .command::<api::SetName>()
         .command::<api::SetBio>()
         .command::<api::RemoveAvatar>()

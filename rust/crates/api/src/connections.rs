@@ -174,7 +174,9 @@ pub enum Lost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum State {
-    /// The operator hasn't set this service up. Don't offer it.
+    /// The operator hasn't set this service up, or it is switched off for the
+    /// workspace. Don't offer it. With an `id` there is a grant, which is kept and
+    /// not used, and can still be disconnected.
     Unavailable,
     NotConnected,
     Active,

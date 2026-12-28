@@ -41,7 +41,8 @@ checking the file. A command that calls `account_deleted`, `save_bot` or `remove
 away, so it must set `REVOKES`.
 
 **Events.** `workspace` has a snapshot for each reader and the events `workspace`, `roles`,
-`categories`, `access`, `channel` and `member`. `user:<id>` is for one account and has `access`,
+`categories`, `access`, `channel` and `member`. `invite` belongs to the list of invites, and only whoever
+may see that gets data with it. `user:<id>` is for one account and has `access`,
 `direct` and `preference`. Other features may add kinds of their own to `user:<id>`. They are
 passed on as stored, so send only IDs.
 
@@ -61,11 +62,14 @@ passed on as stored, so send only IDs.
   HMAC-SHA256 of the SHA-256 of the normalized code, so a copy of the database can neither show a
   code nor confirm a guess. It does show the hint, which is the last two to four characters.
   - The secret is in `invite_secret`, sealed under `access.invite-codes`. It is random and never
-    rotates, because an invite can outlive a key version. A sweep to a new key must include
-    `invite_secret.sealed`. If its key is lost, every open invite is lost with it.
+    rotates, because an invite can outlive a key version. Only its envelope changes with the root key.
+    If that key is lost, every open invite is lost with it.
   - The receipt of a command keeps a digest that covers the code. Migration 0301 keys that one.
   - 1.x stored the plain SHA-256, so an import runs it through `CodeKey::mac`. Old copies of a 1.x
     database still confirm guesses. Revoke typed codes that were imported if that matters.
+- **The mail of an invite** is `waiting`, `sent` or `failed`, with a reason in words for people. The job
+  in [`mail`](../mail/mod.rs) reports each change through `invite_mailed`. `sent` means that the relay
+  took it. A relay that sends it back later can't tell the server.
 - **Kicked people keep their conversations.** They can't read them until they return. In 1.x they
   got the same conversation back without being in it.
 

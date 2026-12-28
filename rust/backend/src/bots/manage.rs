@@ -8,6 +8,7 @@ use crate::{
     Answer, Ctx, Error, Handle, Result, View,
     access::{self, Permission, Permissions, visible_channels},
     identity::end_for_bot,
+    people::set_bot_name,
     stored_id,
 };
 use aulora_api::{
@@ -63,6 +64,13 @@ pub(super) struct New {
     pub template: Template,
 }
 
+/// Shows a new name. As in 1.x it is the nickname too, until someone gives the
+/// bot another one.
+async fn show(ctx: &mut Ctx, user: &Id, name: &str) -> Result<()> {
+    access::name_bot(ctx, user, name).await?;
+    set_bot_name(ctx, user, name).await
+}
+
 /// A bot starts switched off and without any right, whoever makes it.
 pub(super) async fn create(ctx: &mut Ctx, actor: &Actor, new: New) -> Result<Id> {
     actor.changes(ctx).await?;
@@ -103,7 +111,7 @@ pub(super) async fn create(ctx: &mut Ctx, actor: &Actor, new: New) -> Result<Id>
     .await?;
     source::start(ctx, actor, &id, new.language, new.template).await?;
     access::save_bot(ctx, &user, Permissions::NONE, None).await?;
-    access::name_bot(ctx, &user, &name).await?;
+    show(ctx, &user, &name).await?;
     changed(ctx, &id);
     let metadata = json!({"name": name, "language": new.language});
     actor.note(ctx, "bot.create", &id, metadata).await?;
@@ -129,7 +137,7 @@ pub(super) async fn update(
                 .bind(&name)
                 .execute(ctx.db())
                 .await?;
-            access::name_bot(ctx, &bot.user, &name).await?;
+            show(ctx, &bot.user, &name).await?;
             fields.push("name");
         }
     }
@@ -236,8 +244,6 @@ impl Handle for SetGrants {
             }
         }
         access::save_bot(ctx, &bot.user, self.grants, self.channels.as_deref()).await?;
-        // A bot that was kicked is a member again, and needs its name.
-        access::name_bot(ctx, &bot.user, &bot.name).await?;
         changed(ctx, &bot.id);
         let channels = self.channels.map(|channels| channels.len());
         let metadata = json!({"grants": self.grants, "channels": channels});

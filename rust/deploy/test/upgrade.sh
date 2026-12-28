@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# From the version before to this one, as an operator does it: with the program, the
+# Compose file and the images of that version, and with data that people made there.
+# update.sh tests everything that can go wrong. This tests that two versions which
+# were really written at different times fit together. Nothing stays behind.
+# shellcheck source=lib.sh
+. "$(dirname "$0")/lib.sh"
+old=$share/auloractl-previous
+new=$share/auloractl
+from=${PREVIOUS:?} to=${FROM:?}
+api=http://localhost:8080
+echo "The version before is $(cat "$share/previous-source")"
+version() { get "$api/v2/config" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["version"])'; }
+client() { python3 -I "$here/client.py" $api "$@"; }
+schema() { sql 'SELECT max(version) FROM _sqlx_migrations'; }
+
+step 'the version before, with its own program'
+ctl=$old
+announce previous
+answers > "$work/answers"
+mail_start
+ctl install --yes --no-start --answers "$work/answers"
+compose up -d server
+mail_join
+ctl install --yes | tee "$work/output"
+proxy_ready
+[ "$(version)" = "$from" ]
+cp "$site/.env" "$work/env.before"
+
+step 'people use it'
+python3 -I "$here/owner.py" $api "$(setup_token)" > /dev/null
+client enroll > "$work/factor"
+token=$(client sign-in "$(cat "$work/factor")" | tail -n 1)
+file=$(printf '%032x' 21)
+# A version without files has nothing to keep here.
+if client make-file "$token" "$file" > "$work/content" 2> "$work/errors"; then files=yes; else files=no; fi
+sql "UPDATE workspace SET name = 'Since the old version'"
+before=$(schema)
+ctl backup
+backup=$(ctl backup list | tail -n 1)
+
+step "its own program brings this version"
+announce first
+ctl update --yes
+proxy_ready
+[ "$(version)" = "$to" ]
+after=$(schema)
+echo "migrations: $before to $after"
+[ "$after" -ge "$before" ]
+[ "$(sql 'SELECT name FROM workspace')" = 'Since the old version' ]
+client alive "$token" | has -x owner@example.com || fail 'the update ended sessions'
+client new-codes "$token" || fail 'the second factor is unreadable'
+if [ "$files" = yes ]; then
+  client open-file "$token" "$file" | cmp - "$work/content" || fail 'a file is another one now'
+fi
+# Only the version may have changed among the settings.
+changed=$(diff <(grep -v '^#' "$work/env.before" | sort) <(grep -v '^#' "$site/.env" | sort) | sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' | sort -u | tr '\n' ' ')
+[ "$changed" = 'AULORA_PROXY_IMAGE AULORA_SERVER_IMAGE AULORA_TOOLS_IMAGE AULORA_VERSION ' ] ||
+  fail "the update changed: $changed"
+aulora doctor || fail 'something is broken after the update'
+
+step 'the new program understands what the old one left'
+ctl=$new
+cp "$site/.env" "$work/env.after"
+ctl check
+ctl install --yes
+proxy_ready
+operator restore "$backup" > "$work/report" || { cat "$work/report"; fail 'this version cannot read the old backup'; }
+
+step 'and there is a way back'
+if [ "$after" != "$before" ]; then
+  if ctl rollback 2> "$work/errors"; then fail 'it threw data away without being told to'; fi
+  ctl rollback --restore-backup
+else
+  ctl rollback
+fi
+proxy_ready
+[ "$(version)" = "$from" ]
+[ "$(schema)" = "$before" ]
+[ "$(sql 'SELECT name FROM workspace')" = 'Since the old version' ]
+
+step 'nothing stays behind'
+docker rm --force "$relay"
+compose --profile '*' down --volumes
+mv "$site" "$work/upgraded"

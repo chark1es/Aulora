@@ -1,5 +1,6 @@
 //! The bucket: any store that speaks S3. Every request goes through
-//! [`State::outbound`](crate::State::outbound), so a test can be the store.
+//! [`State::outbound`](crate::State::outbound), so a test can be the store, and a
+//! restored copy can read there and change nothing.
 use crate::{Error, Outbound, Request, Result, Settings, State};
 use aulora_api::Code;
 use axum::http::Method;
@@ -19,14 +20,17 @@ pub(crate) enum Fault {
     TooLarge,
     /// No answer, or a refusal.
     Failed,
+    /// This server is a copy, which only reads. Nothing was asked.
+    Held,
 }
 
 impl From<Fault> for Error {
-    fn from(_: Fault) -> Self {
-        Self::new(
-            Code::Unavailable,
-            "The file storage didn't answer. Try again.",
-        )
+    fn from(fault: Fault) -> Self {
+        let why = match fault {
+            Fault::Held => "This server is a copy. It shows files, and can't store or delete any.",
+            _ => "The file storage didn't answer. Try again.",
+        };
+        Self::new(Code::Unavailable, why)
     }
 }
 
@@ -35,6 +39,7 @@ pub(crate) struct Storage {
     bucket: Bucket,
     credentials: Credentials,
     outbound: Outbound,
+    held: bool,
 }
 
 impl Storage {
@@ -65,8 +70,14 @@ impl Storage {
         Ok(Self {
             bucket,
             credentials: Credentials::new(set("S3_ACCESS_KEY")?, set("S3_SECRET_KEY")?),
-            outbound: settings.outbound.clone(),
+            held: settings.outbound.is_held(),
+            outbound: settings.outbound.files(),
         })
+    }
+
+    /// Refuses on a copy. The client would refuse too, and couldn't say why.
+    pub(crate) fn writable(&self) -> Result<(), Fault> {
+        if self.held { Err(Fault::Held) } else { Ok(()) }
     }
 
     async fn send(&self, request: Request) -> Result<crate::Reply, Fault> {
@@ -75,6 +86,7 @@ impl Storage {
 
     /// Never overwrites.
     pub(crate) async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), Fault> {
+        self.writable()?;
         let mut action = self.bucket.put_object(Some(&self.credentials), key);
         // Signed, so that the condition can't be dropped on the way.
         action.headers_mut().insert("if-none-match", "*");
@@ -111,6 +123,7 @@ impl Storage {
 
     /// Deleting what isn't there succeeds.
     pub(crate) async fn delete(&self, key: &str) -> Result<(), Fault> {
+        self.writable()?;
         let action = self.bucket.delete_object(Some(&self.credentials), key);
         let mut request = Request::new(Method::DELETE, action.sign(SIGNED_FOR).to_string());
         request.timeout = DELETE_WITHIN;

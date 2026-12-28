@@ -34,8 +34,9 @@ impl Person {
     pub fn user(&self) -> &Id {
         &self.caller.user
     }
+    /// What tests call this person's seat, as `people` of the LiveKit does.
     pub fn seat(&self, generation: i64) -> String {
-        identity(self.user(), generation)
+        format!("{}#{generation}", self.user())
     }
 }
 
@@ -235,6 +236,7 @@ impl World {
         let Granted::Grant { grant } = granted else {
             panic!("{granted:?}");
         };
+        self.livekit.name(&grant.token, person.seat(generation));
         assert!(self.livekit.connect(&grant.token));
         grant.token
     }
@@ -291,6 +293,7 @@ pub fn voice(person: &Person, channel: &str) -> StartCall {
         ring: None,
         client: person.client.clone(),
         takeover: false,
+        decodes: vec![],
     }
 }
 
@@ -299,6 +302,7 @@ pub fn enter(person: &Person, call: &Id) -> JoinCall {
         call: call.clone(),
         client: person.client.clone(),
         takeover: false,
+        decodes: vec![],
     }
 }
 
@@ -307,7 +311,7 @@ pub fn joined(entry: Entry) -> (Call, i64) {
     match entry {
         Entry::Joined {
             call, generation, ..
-        } => (call, generation),
+        } => (*call, generation),
         other => panic!("{other:?}"),
     }
 }

@@ -34,8 +34,11 @@ pub(crate) use account::{
 pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 #[allow(unused_imports)]
 pub(crate) use codes::CodeKey;
+pub(crate) use invites::mailed as invite_mailed;
 #[allow(unused_imports)]
-pub(crate) use settings::{for_legacy, load as settings, require_addon, set_logo};
+pub(crate) use settings::{
+    addon_on, for_legacy, load as settings, require_addon, set_logo, switched_off,
+};
 #[allow(unused_imports)]
 pub(crate) use store::{
     Member, allowed, change, effective, enter, hold, look, member, members_among, participant,
@@ -61,6 +64,14 @@ pub fn module() -> Module {
             "invite codes",
             include_str!("../../migrations/0201_invite_codes.sql"),
         )
+        .migration(
+            202,
+            "invite mail",
+            include_str!("../../migrations/0202_invite_mail.sql"),
+        )
+        .sealed("channels", "name", seal::NAME, "''")
+        .sealed("channels", "topic", seal::TOPIC, "''")
+        .sealed("invite_secret", "sealed", codes::SCOPE, "''")
         .stream::<stream::Workspace>()
         .stream::<stream::User>()
         .job::<audit::Sweep>()

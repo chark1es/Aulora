@@ -6,13 +6,17 @@ use super::{
     store::Store,
 };
 use crate::{
-    Env, Outbound, Reply, Request, State, WorkerHealth, administration,
+    Env, Outbound, Reply, Request, State, TranscriberHealth, WorkerHealth, access, administration,
     attachments::room,
-    connections, examine_workers,
+    connections, examine_pages, examine_workers,
     keys::{explain, may_pass},
     mail::{self, Seen},
+    meetings,
 };
-use aulora_api::connections::{Service, SetupLevel};
+use aulora_api::{
+    access::Addon,
+    connections::{Service, SetupLevel},
+};
 use aulora_crypto::KeyState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
@@ -51,7 +55,7 @@ fn finding(what: &'static str, level: Level, detail: impl Into<String>) -> Findi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effort {
     /// Someone asked: it signs in to the mail relay and sends data through the
-    /// call relay, for which it joins an empty LiveKit room.
+    /// call relay, for which it joins an empty LiveKit room. It asks for the codecs too.
     Full,
     /// By itself, every now and then. It joins no room, and says nothing about
     /// a call relay that could only be judged by trying it.
@@ -66,26 +70,38 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
         None => state.outbound().clone(),
     };
     let env = environment(state).await;
-    let (stored, documents, relayed, livekit, turn) = tokio::join!(
+    let full = effort == Effort::Full;
+    let (stored, documents, pages, relayed, livekit, codecs, turn, transcripts) = tokio::join!(
         storage(state),
         documents(state),
+        pages(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
-        relays(state, &env, effort == Effort::Full),
+        codecs(state, &outbound, full),
+        relays(state, &env, full),
+        transcripts(state, &outbound),
     );
     let mut findings = vec![version(state)];
+    findings.extend(trial(state).await);
     findings.extend(database(state).await);
     findings.extend(encryption(state));
+    findings.extend(limits());
     findings.push(queue(state).await);
     findings.push(stored);
     findings.extend(deleted_files(state).await);
     findings.push(documents);
+    findings.push(pages);
     let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
     findings.push(smtp(state, sign_in).await);
+    findings.extend(letters(state).await);
     findings.extend([relayed, livekit]);
+    findings.extend(codecs);
     findings.extend(turn);
+    findings.push(transcripts);
+    findings.extend(summaries(state).await);
     findings.extend(accounts(state).await);
     findings.push(backups(state).await);
+    findings.extend(old_database(state).await);
     findings
 }
 
@@ -112,6 +128,38 @@ fn version(state: &State) -> Finding {
             ),
         ),
     }
+}
+
+/// A version that was never accepted does no work, which is easy to miss.
+async fn trial(state: &State) -> Option<Finding> {
+    const WHAT: &str = "update";
+    if state.env().get("AULORA_UPDATE_PROVIDER") == Some("coolify") {
+        return Some(finding(
+            WHAT,
+            Level::Off,
+            "updates through Coolify have no trial. A new version starts its work at once, and \
+             nothing brings the old one back by itself",
+        ));
+    }
+    let since = crate::installation::trial_since(state.pool()).await;
+    let minutes = (state.now() - since.ok()??) / 60_000;
+    Some(if minutes < 10 {
+        finding(
+            WHAT,
+            Level::Warning,
+            "this version is on trial. Until the update is accepted it answers nobody and runs \
+             no jobs",
+        )
+    } else {
+        finding(
+            WHAT,
+            Level::Broken,
+            format!(
+                "this version has been on trial for {minutes} minutes, so it answers nobody and \
+                 runs no jobs. Run `auloractl resume`"
+            ),
+        )
+    })
 }
 
 async fn database(state: &State) -> Vec<Finding> {
@@ -198,6 +246,16 @@ pub(crate) fn encryption(state: &State) -> Vec<Finding> {
     findings
 }
 
+/// Of this container alone. `auloractl check` looks at the others from outside.
+fn limits() -> Option<Finding> {
+    let usage = aulora_operator::limits::Usage::here()?;
+    let setting = aulora_operator::limits::setting("server")?;
+    Some(match usage.problem(setting) {
+        Some(why) => finding("limits", Level::Warning, format!("the server: {why}")),
+        None => finding("limits", Level::Ok, usage.summary()),
+    })
+}
+
 async fn queue(state: &State) -> Finding {
     let now = state.now();
     let counts = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
@@ -242,11 +300,19 @@ async fn storage(state: &State) -> Finding {
     if let Some(why) = administration::proxy_refuses_parts(state.env()) {
         return finding("object storage", Level::Broken, why);
     }
-    match store.probe(backup::PROBES).await {
+    // A copy can have the real server's bucket, so it only looks.
+    let (looked, what) = if state.held().is_some() {
+        let looked = store.list(backup::PROBES).await.map(drop);
+        (looked, "answers, and this copy only reads there")
+    } else {
+        let looked = store.probe(backup::PROBES).await;
+        (looked, "stores, returns and deletes objects")
+    };
+    match looked {
         Ok(()) => finding(
             "object storage",
             Level::Ok,
-            format!("{} stores, returns and deletes objects", store.host()),
+            format!("{} {what}", store.host()),
         ),
         Err(e) => finding("object storage", Level::Broken, format!("{e:#}")),
     }
@@ -258,7 +324,9 @@ async fn deleted_files(state: &State) -> Option<Finding> {
         let mut db = state.pool().acquire().await?;
         let limits = administration::limits(state, &mut db).await?;
         let stored = room::stored(&mut db).await?;
-        Ok::<_, crate::Error>(room::warning(&stored, limits.quota_bytes, state.now()))
+        let stay = super::objects_stay(&mut db).await?;
+        let (quota, now) = (limits.quota_bytes, state.now());
+        Ok::<_, crate::Error>(room::warning(&stored, quota, now, stay))
     };
     let said = look.await.ok()??;
     Some(finding("deleted files", Level::Warning, said))
@@ -267,12 +335,46 @@ async fn deleted_files(state: &State) -> Option<Finding> {
 /// Starts the process that reads documents once, and says what it could still open.
 async fn documents(state: &State) -> Finding {
     let (health, said) = examine_workers(state).await;
-    let level = match health {
+    finding("documents", level(health), said)
+}
+
+/// The same for the one that draws pages.
+async fn pages(state: &State) -> Finding {
+    let (health, said) = examine_pages(state).await;
+    finding("pages", level(health), said)
+}
+
+fn level(health: WorkerHealth) -> Level {
+    match health {
         WorkerHealth::Ok => Level::Ok,
         WorkerHealth::Warning => Level::Warning,
         WorkerHealth::Broken => Level::Broken,
+    }
+}
+
+/// What became of real letters. The relay can take the sign-in and still refuse
+/// them, and nobody misses a letter that they don't expect.
+async fn letters(state: &State) -> Option<Finding> {
+    // A second try has failed too, so it wasn't just a moment.
+    let failing: Option<(i64, String)> = sqlx::query_as(
+        "SELECT count(*), (array_agg(error ORDER BY run_at DESC))[1] FROM jobs
+         WHERE kind = 'mail.send' AND state <> 'dead' AND attempts > 1 AND error IS NOT NULL
+         HAVING count(*) > 0",
+    )
+    .fetch_optional(state.pool())
+    .await
+    .ok()?;
+    let (count, why) = failing?;
+    let level = if count < 3 {
+        Level::Warning
+    } else {
+        Level::Broken
     };
-    finding("documents", level, said)
+    Some(finding(
+        "letters",
+        level,
+        format!("{count} couldn't be sent yet and are tried again. The last reason: {why}"),
+    ))
 }
 
 async fn smtp(state: &State, sign_in: bool) -> Finding {
@@ -281,9 +383,9 @@ async fn smtp(state: &State, sign_in: bool) -> Finding {
             "mail",
             Level::Ok,
             match seen {
-                Seen::Answers => "the relay answers. It needs no sign-in",
+                Seen::Answers => "the relay takes our sender, and needs no sign-in",
                 Seen::Greets => "the relay answers, and it accepted the last sign-in",
-                Seen::SignedIn => "the relay answers and accepts the sign-in",
+                Seen::SignedIn => "the relay accepts the sign-in and our sender",
                 Seen::Unasked => {
                     "Resend is set up. Only a test mail shows whether it takes the key"
                 }
@@ -422,6 +524,63 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
     }
 }
 
+/// What LiveKit lets people send. It says so only of a room, so this makes an empty
+/// one for a moment. `None` if it says nothing, and then `calls` knows why.
+async fn codecs(state: &State, outbound: &Outbound, try_it: bool) -> Option<Finding> {
+    let LiveKit { url, key, secret } = livekit(state).filter(|_| try_it)?;
+    let room = format!("aulora-doctor-{}", relay::letters(12));
+    let ask = async |method: &str, body: Value| {
+        let url = url.trim_end_matches('/');
+        let url = format!("{url}/twirp/livekit.RoomService/{method}");
+        let may = json!({"roomCreate": true});
+        let token = livekit_token(key, secret, state.now(), "doctor", &may);
+        let request = Request::post(url, "application/json", body.to_string())
+            .header("authorization", format!("Bearer {token}"));
+        outbound.send(request).await.ok().filter(|reply| reply.ok())
+    };
+    let made = ask("CreateRoom", json!({"name": room, "empty_timeout": 10})).await?;
+    // It would go by itself too.
+    ask("DeleteRoom", json!({"room": room})).await;
+    let made: Value = serde_json::from_slice(&made.body).ok()?;
+    let (level, detail) = judge_codecs(&made)?;
+    Some(finding("call codecs", level, detail))
+}
+
+fn judge_codecs(room: &Value) -> Option<(Level, String)> {
+    let list = room.get("enabled_codecs").or(room.get("enabledCodecs"))?;
+    let named: Vec<String> = list
+        .as_array()?
+        .iter()
+        .filter_map(|codec| Some(codec["mime"].as_str()?.to_ascii_lowercase()))
+        .collect();
+    let video = |name: &str| named.iter().any(|mime| mime == &format!("video/{name}"));
+    let shown = ["vp8", "vp9", "av1"].into_iter().filter(|name| video(name));
+    let shown: Vec<_> = shown.map(str::to_uppercase).collect();
+    Some(if !video("vp8") {
+        (
+            Level::Broken,
+            "LiveKit doesn't allow VP8, which every camera uses. Add video/vp8 to its \
+             enabled_codecs"
+                .into(),
+        )
+    } else if video("h264") || video("h265") {
+        (
+            Level::Warning,
+            "LiveKit lets people send H.264 or H.265, and not every app can show that. Leave it out \
+             of LIVEKIT_VIDEO_CODECS, or of enabled_codecs in a LiveKit of your own"
+                .into(),
+        )
+    } else if !video("rtx") {
+        (
+            Level::Warning,
+            "LiveKit doesn't repair lost video. Add video/rtx to its enabled_codecs".into(),
+        )
+    } else {
+        let shown = shown.join(", ");
+        (Level::Ok, format!("cameras and shares may use {shown}"))
+    })
+}
+
 /// The addresses of `TURN_URLS` that can be tried: over UDP, and over TLS,
 /// which gets through where nothing else does.
 fn relay_address(url: &str) -> Option<Address> {
@@ -499,6 +658,84 @@ async fn relays(state: &State, env: &Env, try_them: bool) -> Vec<Finding> {
         });
     }
     findings
+}
+
+/// Off until an owner switches the addon on, and until then nobody is asked.
+async fn transcripts(state: &State, outbound: &Outbound) -> Finding {
+    const WHAT: &str = "transcripts";
+    let unknown = || finding(WHAT, Level::Broken, "their settings can't be read");
+    let on = async {
+        // Given back before the request, which can take five seconds.
+        let mut db = state.pool().acquire().await?;
+        let settings = access::settings(&mut db).await?;
+        Ok::<_, crate::Error>(settings.addons.contains(&Addon::Transcription))
+    };
+    match on.await {
+        Ok(true) => {}
+        Ok(false) => {
+            return finding(
+                WHAT,
+                Level::Off,
+                "an owner can switch the addon on in the app",
+            );
+        }
+        Err(_) => return unknown(),
+    }
+    match meetings::ask_transcriber(state, outbound).await {
+        Ok(health) => {
+            let (level, detail) = transcriber(health);
+            finding(WHAT, level, detail)
+        }
+        Err(_) => unknown(),
+    }
+}
+
+fn transcriber(health: TranscriberHealth) -> (Level, String) {
+    use TranscriberHealth as Health;
+    match health {
+        Health::Ready { model } => (Level::Ok, format!("the transcriber is ready, with {model}")),
+        Health::WithoutModel { downloading: true } => {
+            (Level::Ok, "the transcriber is downloading its model".into())
+        }
+        Health::WithoutModel { downloading: false } => (
+            Level::Warning,
+            "the transcriber has no model yet. An owner can download it in the app".into(),
+        ),
+        // What was written before can still be read.
+        Health::NotSetUp => (
+            Level::Warning,
+            "the addon is on, and this server has no transcriber. Run `auloractl transcriber on`"
+                .into(),
+        ),
+        Health::Unreachable => (
+            Level::Broken,
+            "nothing answers at TRANSCRIBER_URL. See `docker compose logs transcriber`".into(),
+        ),
+        Health::Silent => (
+            Level::Broken,
+            "the transcriber answers, and its reports don't arrive here. It has another \
+             TRANSCRIBER_TOKEN, or doesn't find this server. Run `auloractl transcriber on`"
+                .into(),
+        ),
+        Health::Failed(why) => (
+            Level::Broken,
+            format!("the transcriber can't use its model: {why}"),
+        ),
+    }
+}
+
+/// Only if something is wrong. Trying the service would cost a request each time,
+/// and the form in the app does that.
+async fn summaries(state: &State) -> Option<Finding> {
+    let why = meetings::summary_problem(state).await.ok()??;
+    Some(finding("summaries", Level::Warning, why))
+}
+
+/// It is easy to forget, and keeps what people have deleted.
+async fn old_database(state: &State) -> Option<Finding> {
+    let since = super::replaced::replaced_since(state.pool()).await.ok()??;
+    let detail = super::replaced::why_it_matters(since, state.now());
+    Some(finding("old database", Level::Warning, detail))
 }
 
 /// What people can connect. It asks none of these services.
@@ -596,6 +833,83 @@ async fn backups(state: &State) -> Finding {
 mod tests {
     use super::*;
     use crate::{modules, support::server_with};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transcripts_count_only_once_the_addon_is_on() {
+        let started = server_with(modules(), |settings| {
+            settings.env = settings
+                .env
+                .with("SUMMARY_ALLOWED_HOSTS", "http://llm.home");
+        });
+        let Some(server) = started.await else {
+            return;
+        };
+        let look = async || {
+            let found = examine(&server.state, Effort::Regular { sign_in: false }).await;
+            let of = |what: &str| {
+                let found = found.iter().find(|finding| finding.what == what);
+                found.map(|finding| (finding.level, finding.detail.clone()))
+            };
+            (of("transcripts").unwrap(), of("summaries"))
+        };
+        let (speech, summaries) = look().await;
+        assert_eq!((speech.0, summaries), (Level::Off, None));
+        sqlx::query(
+            "UPDATE workspace SET settings = settings || '{\"addons\": [\"transcription\"]}'",
+        )
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+        let (speech, summaries) = look().await;
+        assert_eq!(speech.0, Level::Warning);
+        assert!(speech.1.contains("transcriber on"), "{}", speech.1);
+        let (level, why) = summaries.unwrap();
+        assert_eq!(level, Level::Warning);
+        assert!(why.contains("http://llm.home"), "{why}");
+        server.close().await;
+    }
+
+    #[test]
+    fn every_app_has_to_see_what_livekit_allows() {
+        let judge = |mimes: &[&str]| {
+            let list: Vec<_> = mimes.iter().map(|mime| json!({"mime": mime})).collect();
+            judge_codecs(&json!({"enabled_codecs": list})).unwrap()
+        };
+        let ours = ["audio/opus", "video/VP8", "video/vp9", "video/rtx"];
+        assert_eq!(
+            judge(&ours),
+            (Level::Ok, "cameras and shares may use VP8, VP9".into())
+        );
+        for (mimes, level, word) in [
+            (&["video/h264", "video/rtx"][..], Level::Broken, "VP8"),
+            (
+                &["video/vp8", "video/H264", "video/rtx"],
+                Level::Warning,
+                "H.264",
+            ),
+            (&["video/vp8"], Level::Warning, "video/rtx"),
+        ] {
+            let (found, why) = judge(mimes);
+            assert!(found == level && why.contains(word), "{mimes:?}: {why}");
+        }
+        assert_eq!(judge_codecs(&json!({"name": "a page"})), None);
+    }
+
+    #[test]
+    fn a_silent_transcriber_is_worse_than_one_without_a_model() {
+        use TranscriberHealth as Health;
+        for (health, level) in [
+            (Health::Ready { model: "m".into() }, Level::Ok),
+            (Health::WithoutModel { downloading: true }, Level::Ok),
+            (Health::WithoutModel { downloading: false }, Level::Warning),
+            (Health::NotSetUp, Level::Warning),
+            (Health::Unreachable, Level::Broken),
+            (Health::Silent, Level::Broken),
+            (Health::Failed("why".into()), Level::Broken),
+        ] {
+            assert_eq!(transcriber(health.clone()).0, level, "{health:?}");
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn half_of_a_connected_service_is_broken_and_none_is_off() {

@@ -3,12 +3,14 @@
 mod bridge;
 mod events;
 mod hosting;
+mod import;
 mod manage;
 mod mcp;
 mod source;
 mod store;
 mod token;
 
+pub(crate) use import::token as imported_token;
 pub(crate) use manage::name;
 
 use crate::{
@@ -19,10 +21,10 @@ use aulora_api::{
     Id,
     bots::{self as api, BotChange, BotsSnapshot},
 };
+use aulora_crypto::scope;
 use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
-    extract::DefaultBodyLimit,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -53,12 +55,12 @@ pub fn module() -> Module {
             api::path::MCP,
             post(mcp::call).get(mcp::refuse).delete(mcp::refuse),
         );
-    // Every file of a bot at once, with every byte escaped.
-    let large = Router::new()
-        .route(api::path::SAVE, post(source::save_large))
-        .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
     Module::new()
         .migration(1700, "bots", include_str!("../../migrations/1700_bots.sql"))
+        .sealed("bot_files", "content", scope::BOT_FILE, "bot_id")
+        .sealed("bot_revisions", "env", scope::BOT_ENV, "bot_id")
+        .sealed("bot_logs", "line", scope::BOT_LOG, "bot_id")
+        .sealed("bot_events", "emoji", scope::REACTION, "message_id")
         .stream::<Bots>()
         .job::<Prune>()
         .cleanup::<Personal>()
@@ -84,8 +86,11 @@ pub fn module() -> Module {
         .query::<api::GetRunner>()
         .query::<api::McpTokens>()
         .query::<api::BotNames>()
+        .import::<import::Bots>()
+        .import::<import::Files>()
+        .import::<import::Logs>()
+        .import::<import::Tokens>()
         .routes(routes)
-        .routes(large)
 }
 
 /// Who changes a bot: someone who is signed in, or an AI client with a token of

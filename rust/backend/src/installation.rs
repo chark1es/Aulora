@@ -91,6 +91,22 @@ pub(crate) async fn go_live(pool: &PgPool, origin: &str) -> anyhow::Result<bool>
     Ok(done.rows_affected() > 0)
 }
 
+/// Since when this version has to prove itself after an update, if it does.
+pub(crate) async fn trial_since(pool: &PgPool) -> anyhow::Result<Option<i64>> {
+    let since = sqlx::query_scalar("SELECT trial_since FROM installation");
+    Ok(since.fetch_one(pool).await?)
+}
+
+/// Begins a trial, or with `None` accepts the version. A server on trial notices
+/// it within a second.
+pub(crate) async fn set_trial(pool: &PgPool, since: Option<i64>) -> anyhow::Result<()> {
+    sqlx::query("UPDATE installation SET trial_since = $1")
+        .bind(since)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Schema, compare};
