@@ -348,6 +348,7 @@ fn places(shell: Shell) -> Vec<RailPlace> {
 /// A new feature gets its icon here.
 fn glyph(feature: &str) -> Icon {
     match feature {
+        "for-you" => icons::AT,
         "chat" => icons::CHAT,
         "calls" => icons::HEADPHONES,
         "meetings" => icons::VIDEO,

@@ -40,6 +40,7 @@ const limits = [
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
   ["Later: notices", /^part-notices\./, 110_000],
+  ["Later: For you", /^part-for_you\./, 20_000],
   ["Later: settings of notices", /^part-notice_settings\./, 40_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
@@ -57,6 +58,7 @@ const waits = {
   bot: ["One bot, by its link", ["bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
   // They need the rules, which otherwise come after the first screen.
+  for_you: ["For you, by its link", ["notices", "for_you"], 750_000],
   notice_settings: ["Settings of notices", ["settings", "notices", "notice_settings"], 750_000],
 };
 

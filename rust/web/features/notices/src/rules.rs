@@ -1,4 +1,4 @@
-//! What the settings and the menu of a channel need of the engine.
+//! What the settings, the menu of a channel and the list "For you" need of the engine.
 //!
 //! They are a part of their own, which few people open, and the engine is one that every page
 //! loads. A direct call from one to the other would tie them together again, so they meet only
@@ -10,7 +10,7 @@ use crate::{
     start::{CallSound, begun},
 };
 use aulora_api::Id;
-use aulora_client_notices::{Choices, Chosen, Cue, Edit, Scope, Settings};
+use aulora_client_notices::{Choices, Chosen, Cue, Edit, Inbox, Scope, Settings};
 use aulora_web_shell::{Shell, piece};
 use leptos::prelude::*;
 
@@ -35,6 +35,14 @@ pub(crate) trait Rules: Send + Sync {
     fn play(&self, sound: Sound);
     /// Only if it is switched on.
     fn call_sound(&self, sound: CallSound);
+
+    // For you.
+    fn inbox(&self) -> Option<Inbox>;
+    /// Someone has it open, or closed it.
+    fn list(&self, open: bool);
+    /// Marks one entry as seen, or all of them.
+    fn see(&self, entry: Option<String>);
+    fn older(&self);
 
     // Push in this browser.
     fn state(&self) -> State;
@@ -97,6 +105,22 @@ pub(crate) fn channels() -> Vec<(Id, String)> {
 
 pub(crate) fn play(sound: Sound) {
     here().play(sound);
+}
+
+pub(crate) fn inbox() -> Option<Inbox> {
+    here().inbox()
+}
+
+pub(crate) fn list(open: bool) {
+    here().list(open);
+}
+
+pub(crate) fn see(entry: Option<String>) {
+    here().see(entry);
+}
+
+pub(crate) fn older() {
+    here().older();
 }
 
 pub(crate) fn state() -> State {

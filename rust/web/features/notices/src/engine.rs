@@ -11,7 +11,7 @@ use aulora_account::{Now, Told};
 use aulora_api::{Id, Query, board::GetCard, notifications::GetWake};
 use aulora_client_chat::unread;
 use aulora_client_notices::{
-    Apart, Choices, Chosen, Edit, Notices, Outcome, Scope, Settings, Step, View,
+    Apart, Choices, Chosen, Edit, Inbox, Notices, Outcome, Scope, Settings, Step, View,
 };
 use aulora_web_client::News;
 use aulora_web_shell::{Place, Route, Shared, Shell};
@@ -303,6 +303,10 @@ impl Engine {
         if start.chat.get_untracked() != chat {
             start.chat.set(chat);
         }
+        let waiting = known.map_or(0, |number| rules.waiting(&*page, number, now).for_you);
+        if start.waiting.get_untracked() != waiting {
+            start.waiting.set(waiting);
+        }
         let count = rules.badge(&*page, now).count;
         self.shell.mark((count > 0).then(|| unread::label(count)));
         device::badge(count);
@@ -445,12 +449,19 @@ fn channels() -> Vec<(Id, String)> {
     all
 }
 
+fn inbox() -> Option<Inbox> {
+    let engine = here()?;
+    let now = engine.now();
+    read(|rules, page| rules.inbox(page, page.number()?, now))
+}
+
 // What someone does.
 
-fn choose(edit: Edit) {
+/// For the account that is signed in. Nothing happens without one.
+fn act(what: impl FnOnce(&mut Notices, &mut Page, u64, Now) -> Step + 'static) {
     if let Some(engine) = here() {
         engine.push(Box::new(move |rules, page, now| match page.number() {
-            Some(number) => rules.choose(page, number, &edit, now),
+            Some(number) => what(rules, page, number, now),
             None => Step::default(),
         }));
     }
@@ -521,7 +532,7 @@ impl Rules for Own {
     }
 
     fn choose(&self, edit: Edit) {
-        choose(edit);
+        act(move |rules, page, number, now| rules.choose(page, number, &edit, now));
     }
 
     fn channels(&self) -> Vec<(Id, String)> {
@@ -546,6 +557,25 @@ impl Rules for Own {
         if own.on && is_on {
             sound::call(sound, own.sounds.volume);
         }
+    }
+
+    fn inbox(&self) -> Option<Inbox> {
+        inbox()
+    }
+
+    fn list(&self, open: bool) {
+        act(move |rules, page, number, now| rules.list(page, number, open, now));
+    }
+
+    fn see(&self, entry: Option<String>) {
+        act(move |rules, page, number, now| match entry {
+            Some(entry) => rules.see(page, number, &entry, now),
+            None => rules.see_all(page, number, now),
+        });
+    }
+
+    fn older(&self) {
+        act(|rules, page, number, now| rules.older(page, number, now));
     }
 
     fn state(&self) -> device::State {

@@ -3,7 +3,9 @@ use crate::rules::Rules;
 use aulora_api::{Id, chat::Unread};
 use aulora_client_chat::unread::Total;
 use aulora_web_client::Link;
-use aulora_web_shell::{Draw, Part, Shared, Shell, pause, piece};
+use aulora_web_shell::{
+    Badge, Draw, Feature, Part, Place, Route, Shared, Shell, View, later, pause, piece,
+};
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, collections::BTreeMap, time::Duration};
@@ -37,6 +39,8 @@ pub(crate) struct Start {
     pub above: Shared<Option<Draw>>,
     /// What waits in the chat, by what this person chose. Nothing before it is known.
     pub chat: Shared<Option<Total>>,
+    /// Everything that waits, in the chat and beside it.
+    pub waiting: Shared<u32>,
     /// Someone clicked on a notification: `wake=<ID>` or `notice=<ID>`.
     pub open: Shared<Option<String>>,
 }
@@ -85,6 +89,7 @@ pub fn begin(shell: Shell, parts: Parts) {
         ringing: StoredValue::new(None),
         above: Shared::new(None),
         chat: Shared::new(None),
+        waiting: Shared::new(0),
         open: Shared::new(clicked()),
     };
     START.set(Some(start));
@@ -137,6 +142,35 @@ pub fn silence(call: &Id) {
 pub fn declined(call: &Id) {
     if let Some(end) = begun().ringing.get_value() {
         end(call, true);
+    }
+}
+
+/// The list of what waits, on the rail. The app draws it with a part, whose function is
+/// [`crate::for_you`].
+pub struct ForYou(pub Part);
+
+impl Feature for ForYou {
+    fn name(&self) -> &'static str {
+        "for-you"
+    }
+    fn label(&self) -> Option<&'static str> {
+        Some("For you")
+    }
+    fn home(&self) -> Route {
+        Route::ForYou
+    }
+}
+
+impl View for ForYou {
+    fn badge(&self, _: Shell) -> Signal<Badge> {
+        Signal::derive(|| Badge {
+            for_you: begun().waiting.get(),
+            activity: false,
+        })
+    }
+
+    fn view(&self, shell: Shell, place: Place) -> AnyView {
+        later(shell, "For you", self.0, Some(place))
     }
 }
 

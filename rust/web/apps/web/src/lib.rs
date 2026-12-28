@@ -12,6 +12,7 @@ use wasm_bindgen::prelude::*;
 /// Each package adds its lines, in the order of the rail.
 fn features() -> Vec<Box<dyn View>> {
     vec![
+        Box::new(parts::WAITING),
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::CALL_PAGE, parts::CALL)),
         Box::new(Later(parts::BOARDS, parts::BOARD)),
@@ -87,6 +88,7 @@ pub fn start() {
             parts::NOTE,
             parts::NOTES,
             parts::BOARD,
+            parts::FOR_YOU,
         ],
         ..Options::new(features(), sign_in)
     });

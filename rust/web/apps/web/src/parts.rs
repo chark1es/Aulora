@@ -153,6 +153,10 @@ part!(
     NOTICE_SETTINGS,
     |shell, place| { aulora_web_notices::settings(shell, place) }
 );
+pub const WAITING: aulora_web_notices::ForYou = aulora_web_notices::ForYou(FOR_YOU);
+part!(for_you, draw_for_you, FOR_YOU, |shell, place| {
+    aulora_web_notices::for_you(shell, place)
+});
 part!(note, draw_note, NOTE, |shell, place| {
     place.map_or_else(
         || ().into_any(),

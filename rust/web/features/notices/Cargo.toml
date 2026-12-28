@@ -39,6 +39,7 @@ features = [
     "Document",
     "GainNode",
     "History",
+    "HtmlElement",
     "Location",
     "MessageEvent",
     "MessagePort",
