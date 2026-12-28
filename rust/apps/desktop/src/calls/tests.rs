@@ -51,6 +51,7 @@ impl Folder {
         let places = Places {
             data: Some(self.0.join("theirs")),
             web: None,
+            cache: None,
         };
         Past::open(&self.0.join("ours"), &places).unwrap()
     }

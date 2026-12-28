@@ -300,6 +300,7 @@ mod tests {
             let places = Places {
                 data: Some(self.0.join("theirs")),
                 web: None,
+                cache: None,
             };
             Past::open(&self.0.join("ours"), &places).unwrap()
         }
@@ -529,6 +530,7 @@ mod tests {
         let places = Places {
             data: Some(left.0.join("theirs")),
             web: Some(left.0.join("theirs")),
+            cache: None,
         };
         let past = Past::open(&left.0.join("ours"), &places).unwrap();
         let (mut view, _stays) = first(past, cx);

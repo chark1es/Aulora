@@ -21,6 +21,8 @@ pub struct Places {
     pub data: Option<PathBuf>,
     /// Only its web view made this one. It says that 1.x was here.
     pub web: Option<PathBuf>,
+    /// What its web view had only to be faster, where the system keeps that elsewhere.
+    pub cache: Option<PathBuf>,
 }
 
 impl Places {
@@ -34,21 +36,27 @@ impl Places {
     /// view, and `web` is a folder that the app needs.
     pub(crate) fn stores(&self) -> Vec<Store> {
         /// The web view shares this folder with the files of 1.x, and with 2.0. So only its own
-        /// names count.
-        const LINUX: [&str; 13] = [
-            "AlternativeServices",
-            "MediaCache",
+        /// names count. These were there after 1.9.1 had run, or after the system's web view had
+        /// stored something in the same way.
+        const LINUX: [&str; 7] = [
+            "CacheStorage",
             "WebKitCache",
-            "cookies",
             "databases",
-            "deviceidhashsalts",
             "hsts-storage.sqlite",
-            "itp",
             "localstorage",
             "mediakeys",
+            "storage",
+        ];
+        /// WebKitGTK has these names too, and nobody has seen them there. They only say that
+        /// there is a store, and then nothing of it is removed.
+        const UNSEEN: [&str; 7] = [
+            "AlternativeServices",
+            "MediaCache",
+            "cookies",
+            "deviceidhashsalts",
+            "itp",
             "resourcemonitorthrottler",
             "serviceworkers",
-            "storage",
         ];
         let Some(web) = &self.web else { return vec![] };
         let store = |path: PathBuf, sure| Store {
@@ -59,33 +67,43 @@ impl Places {
         if cfg!(any(target_os = "android", target_os = "ios")) {
             vec![]
         } else if cfg!(target_os = "macos") {
-            vec![store(web.clone(), true)]
+            // The system can keep something of 2.0 in the cache's folder, too.
+            let cache = self.cache.iter().map(|cache| Store {
+                folder: cache.clone(),
+                path: cache.join("WebKit"),
+                sure: true,
+            });
+            cache.chain([store(web.clone(), true)]).collect()
         } else if cfg!(target_os = "windows") {
             vec![store(web.join("EBWebView"), true)]
         } else {
-            // Nobody has seen these names on a computer with 1.x yet. Until then they only say
-            // that there is a store, and nothing of it is removed.
-            let all = LINUX.iter().map(|name| store(web.join(name), false));
-            all.collect()
+            let seen = LINUX.iter().map(|name| store(web.join(name), true));
+            let unseen = UNSEEN.iter().map(|name| store(web.join(name), false));
+            seen.chain(unseen).collect()
         }
     }
 
     fn from(variable: impl Fn(&str) -> Option<PathBuf>) -> Self {
         let absolute = |name| variable(name).filter(|path| path.is_absolute());
-        let (data, web) = if cfg!(target_os = "windows") {
-            (absolute("APPDATA"), absolute("LOCALAPPDATA"))
+        let (data, web, cache) = if cfg!(target_os = "windows") {
+            (absolute("APPDATA"), absolute("LOCALAPPDATA"), None)
         } else if cfg!(target_os = "macos") {
             let library = absolute("HOME").map(|home| home.join("Library"));
             let below = |name| library.as_ref().map(|library| library.join(name));
-            (below("Application Support"), below("WebKit"))
+            (
+                below("Application Support"),
+                below("WebKit"),
+                below("Caches"),
+            )
         } else {
             let home = || Some(absolute("HOME")?.join(".local/share"));
             let data = absolute("XDG_DATA_HOME").or_else(home);
-            (data.clone(), data)
+            (data.clone(), data, None)
         };
         Self {
             data: data.map(|folder| folder.join(ID)),
             web: web.map(|folder| folder.join(ID)),
+            cache: cache.map(|folder| folder.join(ID)),
         }
     }
 }
@@ -111,8 +129,10 @@ mod tests {
             (below("HOME/.local/share"), below("HOME/.local/share"))
         };
         assert_eq!((found.data, found.web), (data, web));
+        let cache = cfg!(target_os = "macos").then(|| below("HOME/Library/Caches"));
+        assert_eq!(found.cache, cache.flatten());
         // A path that leads nowhere for certain is none.
         let odd = Places::from(|_| Some(PathBuf::from("here")));
-        assert!(odd.data.is_none() && odd.web.is_none());
+        assert!(odd.data.is_none() && odd.web.is_none() && odd.cache.is_none());
     }
 }

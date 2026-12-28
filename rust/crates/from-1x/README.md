@@ -43,11 +43,13 @@ Signing out and a session that ends change nothing here. After a deletion in 2.0
   goes only if 1.x's own two files are there and name nobody else. Whoever used 1.x here before, has nothing unsent and
   had the same workspace isn't in them: they lose a sign-in and a copy of what the server has.
 - It has to be 1.x's own folder, by its exact name. A link is neither followed nor removed.
-- **On Linux the store stays,** and `Removal::words` says so. There it shares a folder with 1.x's files and with 2.0,
-  and nobody has seen the names of its parts on a computer with 1.x. They come from the installed WebKitGTK, so they can
-  differ between distributions. Once somebody has seen them, set `sure` in `places.rs`.
-- To look at on a real Mac: whether the web view also has a cache in `~/Library/Caches/dev.spwnd.aulora`. That isn't
-  removed yet.
+- **On Linux the store shares a folder** with 1.x's files and with 2.0, so it goes by the names of its parts. Seven were
+  seen on Ubuntu 22.04 and 24.04: five after 1.9.1 had run, and two after the system's WebKitGTK had stored something in
+  the same way. It has more names that nobody saw. If one of those is there, nothing is removed, and `Removal::words`
+  says so. Once somebody has seen one, move it in `places.rs`.
+- On a Mac its cache is elsewhere, in `~/Library/Caches/dev.spwnd.aulora`. Only the folder `WebKit` in there goes.
+- **These names are from 1.9.1 without anybody signed in.** A computer on which people used 1.x can have more, above all
+  on Windows, where only `EBWebView` was seen.
 - `update-client-id` and `pip-window.json` of 1.x belong to the device and say nothing about an account. They stay.
 - While 1.x runs, nothing is removed, because it would write everything again. The app finds out whether it does. It
   tries again at each start.

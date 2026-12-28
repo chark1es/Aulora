@@ -16,12 +16,16 @@ impl Room {
         fs::write(self.0.join("theirs/migration/v1").join(name), text).unwrap();
     }
 
-    fn open(&self) -> Past {
-        let places = Places {
+    fn places(&self) -> Places {
+        Places {
             data: Some(self.0.join("theirs")),
             web: Some(self.0.join(places::ID)),
-        };
-        Past::open(&self.0.join("ours"), &places).unwrap()
+            cache: Some(self.0.join("Caches").join(places::ID)),
+        }
+    }
+
+    fn open(&self) -> Past {
+        Past::open(&self.0.join("ours"), &self.places()).unwrap()
     }
 }
 
@@ -293,13 +297,15 @@ fn what_somebody_chose_is_offered_once() {
     assert_eq!(room.open().voice(), None, "it is asked once");
 }
 
+fn stores(room: &Room, sure: bool) -> Vec<PathBuf> {
+    let stores = room.places().stores().into_iter();
+    let stores = stores.filter(|one| one.sure == sure);
+    stores.map(|one| one.path).collect()
+}
+
 /// Where 1.x's web view keeps everything, with something in it.
 fn fill_stores(room: &Room) -> Vec<PathBuf> {
-    let places = Places {
-        data: None,
-        web: Some(room.0.join(places::ID)),
-    };
-    let stores: Vec<_> = places.stores().into_iter().map(|one| one.path).collect();
+    let stores = stores(room, true);
     for store in &stores {
         fs::create_dir_all(store).unwrap();
         fs::write(store.join("messages"), "Slate").unwrap();
@@ -410,19 +416,6 @@ fn the_store_of_the_earlier_app_goes_with_its_last_account() {
     assert_eq!(how.unwrap(), Removal::Later, "it runs");
     assert_eq!(past.work().count(), 0);
     assert!(stores.iter().all(|store| store.exists()));
-    if cfg!(target_os = "linux") {
-        // Nobody knows its names for certain there.
-        let how = past.forget(&id("mira"), "https://a.example.com", false);
-        assert_eq!(how.unwrap(), Removal::Shared);
-        assert!(stores.iter().all(|store| store.exists()));
-        assert_eq!(theirs(&room, "recovery.json")["accounts"], json!([]));
-        // Everything else is the same once they are known.
-        past.stores.iter_mut().for_each(|store| store.sure = true);
-        past.save().unwrap();
-        past.forget_again(false).unwrap();
-        assert!(stores.iter().all(|store| !store.exists()) && own.exists());
-        return;
-    }
     // At the next start it doesn't. An earlier try came only half way.
     let left = stores[0].with_file_name(format!(
         "{}.gone",
@@ -436,6 +429,29 @@ fn the_store_of_the_earlier_app_goes_with_its_last_account() {
         room.open().kept.gone.is_empty(),
         "there is nothing left to do"
     );
+}
+
+/// The names come from the system's web view, and another version can have more of them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_store_with_a_name_that_nobody_has_seen_stays() {
+    let room = Room::new("gone-unseen");
+    let nobody = json!({"format": "aulora-profile-handoff", "version": 1, "activeAddress": null,
+        "profiles": []});
+    room.leave("profiles.json", nobody.to_string());
+    room.leave("recovery.json", snapshot(json!([])));
+    let seen = fill_stores(&room);
+    for unseen in stores(&room, false) {
+        fs::create_dir_all(&unseen).unwrap();
+        let how = room
+            .open()
+            .forget(&id("mira"), "https://a.example.com", false);
+        assert_eq!(how.unwrap(), Removal::Shared, "{unseen:?}");
+        assert!(unseen.exists() && seen.iter().all(|store| store.exists()));
+        fs::remove_dir_all(&unseen).unwrap();
+    }
+    room.open().forget_again(false).unwrap();
+    assert!(seen.iter().all(|store| !store.exists()));
 }
 
 #[test]
