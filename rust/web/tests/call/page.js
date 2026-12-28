@@ -47,6 +47,15 @@ window.Worker = class extends window.Worker {
   }
 };
 
+/** Whether the browser never says that it has loaded what runs beside the page. */
+let mute = false;
+const load = window.Worklet?.prototype.addModule;
+if (load) {
+  window.Worklet.prototype.addModule = function (...args) {
+    return mute ? new Promise(() => {}) : load.apply(this, args);
+  };
+}
+
 const media = navigator.mediaDevices;
 const camera = media?.getUserMedia?.bind(media);
 if (media) {
@@ -979,7 +988,8 @@ const trial = {
 
   /** Nothing can be done to a voice from now on, as in a browser that can't run it. */
   async breaks_filter(broken) {
-    const file = broken ? "/missing.js" : "/voice.js";
+    mute = broken === "mute";
+    const file = broken === true ? "/missing.js" : "/voice.js";
     document.querySelector("meta[name=voice]").content = file;
   },
 

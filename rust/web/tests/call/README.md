@@ -9,7 +9,9 @@ out grants and breaks things on demand. It runs only in CI, in
 - **The relay is coturn,** as the installer sets it up. LiveKit has a relay of its own, which 2.0 doesn't use:
   Chromium got an address from it, but LiveKit's checks to that address were never answered.
 - **Limits:** 90 seconds for a scenario, 45 for an answer of a page. After 22 minutes no new scenario begins, so
-  there is always a table.
+  there is always a table. A scenario that reaches its limit fails, isn't tried again, and says what it waited for.
+- **The driver is watched** by [a thread of its own](watch.mjs). If it stands still for 45 seconds, or a round isn't
+  over after 5 minutes, the thread names the scenario, says what the computer did, and ends the job.
 - **The same reason five times** in a row, over whole scenarios, ends a job. The table names what wasn't tried.
 - **Pictures are drawn,** in a colour for each person. Where a browser can't do that, as Safari may on a Mac
   without graphics hardware, it sends those of its own false camera, and the table says that they aren't told

@@ -2,7 +2,7 @@
 //! in a thread of its own, and this begins it and takes the pictures there and back. The
 //! camera's own track never leaves here: if anything fails, there is no picture at all.
 use crate::{
-    filter::rest,
+    filter::in_time,
     js,
     sending::{Covering, Filmed, Shaper, copied},
     voice::named,
@@ -12,7 +12,7 @@ use core::cell::{Cell, RefCell};
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, HtmlVideoElement,
     ImageBitmap, MediaStream, MediaStreamTrack, MessageEvent, Window, Worker,
@@ -382,11 +382,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
     } else {
         covered.is_shared.set(handle.is_some());
     }
-    let late = future_to_promise(async {
-        rest(PATIENCE).await;
-        Err("the thread took too long".into())
-    });
-    JsFuture::from(Promise::race(&Array::of2(&ready, &late))).await?;
+    in_time(&ready, PATIENCE).await?;
 
     if let Some(track) = theirs.take() {
         covered.made.replace(Some(track));

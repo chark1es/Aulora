@@ -225,7 +225,7 @@ it: [its numbers](../../rust/crates/media/internals.md#enhanced-noise-suppressio
 its own, which only somebody loads who chooses it, and it runs beside the page. Its licence comes with it, and it is in
 the [web client's inventory](../../rust/web/licenses/inventory.toml).
 
-- The browser's own suppression is off only while the network runs. If its file doesn't come within 10 seconds, or
+- The browser's own suppression is off only while the network runs. If its file isn't there whole within 10 seconds, or
   something else fails, the microphone is opened with the browser's, and the dialog says that it isn't what was asked.
 - A voice comes 10 ms later with it.
 - Voice isolation (V12) isn't there.
