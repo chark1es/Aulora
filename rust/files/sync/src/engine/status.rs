@@ -3,7 +3,7 @@
 use super::{Engine, access::AUDIENCE};
 use crate::{
     Drive, Error,
-    rules::{EARLY_PURGE, PIN_HEADROOM},
+    rules::{EARLY_PURGE, PIN_HEADROOM, PUSH_DEADLINE_MS},
     store::{self, Link, LinkState},
 };
 use aulora_files::{Actor, Host, ObjectStore};
@@ -19,6 +19,9 @@ pub struct LinkStatus {
     /// Why jobs paused, and what a push still waits for. A save that will not
     /// reach Drive by itself is always here or in `reasons`.
     pub notices: Vec<String>,
+    /// Since when a version waits for a worker, once that has taken ten minutes. It goes on by
+    /// itself.
+    pub waiting_since: Option<i64>,
     /// Who reads and edits the file now, to be handed to `approve_audience`.
     /// Only for those who may approve it: the file's editors.
     pub audience: Option<String>,
@@ -237,7 +240,13 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if store::unreachable(&mut db, link).await? > 0 {
             notices.push("a notice about this file could not reach anybody".into());
         }
+        let now = self.now();
+        let waiting_since = match found.state {
+            LinkState::Stopped => None,
+            _ => store::waiting_since(&mut db, Some(link), now - PUSH_DEADLINE_MS, now).await?,
+        };
         Ok(LinkStatus {
+            waiting_since,
             audience,
             state: found.state,
             reasons: reasons.bind(link).fetch_all(&mut *db).await?,

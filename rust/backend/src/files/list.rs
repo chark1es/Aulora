@@ -15,11 +15,11 @@ use aulora_api::{
     Id,
     files::{
         Conflict, Conflicts, Content, File, FilePlace, Format, History, List, Open, Opened, Page,
-        Person, Shelf, Version, Way,
+        Person, Readable, Shelf, Version, Way,
     },
 };
 use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) const PAGE: i64 = 50;
 
@@ -316,6 +316,42 @@ impl Answer for Open {
             way,
             reason,
         })
+    }
+}
+
+impl Answer for Readable {
+    /// Five queries, however many files there are: who this is, their channels with the rights
+    /// there, and the files. After a restart of the server every device asks at once.
+    async fn run(self, view: &mut View) -> Result<Vec<Id>> {
+        const MOST: usize = 200;
+        let (user, now) = (view.caller.user.clone(), view.now);
+        access::member(view.db(), &user, false, now).await?;
+        if self.files.len() > MOST {
+            return Err(Error::invalid("Ask about up to 200 files at once."));
+        }
+        // The same as `rights::reads` says of each. A private channel can be listed for somebody
+        // whose role may not look into it.
+        let seen = access::visible_channels(view.db(), &user, now).await?;
+        let seen = seen.into_iter();
+        let seen = seen.filter(|(_, rights)| rights.has(Permission::ViewChannel));
+        let channels: Vec<String> = seen.map(|(id, _)| id.to_string()).collect();
+        let asked: Vec<&str> = self.files.iter().map(Id::as_str).collect();
+        let left: Vec<String> = sqlx::query_scalar(
+            "SELECT d.file_id FROM file_details d
+             LEFT JOIN file_people p ON p.file_id = d.file_id AND p.user_id = $1
+             WHERE d.file_id = ANY($2) AND d.purged_at IS NULL AND d.deleted_at IS NULL
+                AND (d.owner = $1 OR p.user_id IS NOT NULL OR d.channel_id = ANY($3))",
+        )
+        .bind(user.as_str())
+        .bind(asked)
+        .bind(channels)
+        .fetch_all(view.db())
+        .await?;
+        let left: HashSet<String> = left.into_iter().collect();
+        // Nobody learns whether another one is there at all.
+        let mut files = self.files;
+        files.retain(|file| left.contains(file.as_str()));
+        Ok(files)
     }
 }
 

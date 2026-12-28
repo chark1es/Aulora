@@ -9,10 +9,14 @@ use super::{
 use crate::{
     Drive, Error,
     rules::{LEASE_MS, PUSH_DEADLINE_MS, budget::Phase, session::Event, watch},
-    store::{self, Counter, Job, JobKind, Link, LinkState, NewJob},
+    store::{self, Counter, Due, Job, JobKind, Link, LinkState, NewJob},
 };
 use aulora_files::ObjectStore;
 use sqlx::PgConnection;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, PoisonError},
+};
 
 /// How long after a pull the next periodic reread is due (changes coalesce).
 pub(crate) const REREAD_MS: i64 = 60 * 60_000;
@@ -44,11 +48,32 @@ impl Claim {
     }
 }
 
+/// When somebody's jobs had their last turn. So nobody's files fill the queue for the others:
+/// whoever has waited longest is next, however many jobs somebody else has. It isn't kept over a
+/// restart, and each server has its own.
+#[derive(Default)]
+pub(crate) struct Turns(Mutex<HashMap<String, u64>>);
+
+impl Turns {
+    /// One of these, with the oldest first of those who had no turn yet.
+    fn next(&self, due: &[Due]) -> Option<i64> {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let had = |one: &Due| last.get(&one.holder).copied().unwrap_or_default();
+        let next = due
+            .iter()
+            .min_by_key(|one| (one.later, had(one), one.not_before, one.id))?;
+        let turn = last.values().max().copied().unwrap_or_default() + 1;
+        last.insert(next.holder.clone(), turn);
+        Some(next.id)
+    }
+}
+
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Run the next due job. Returns nothing when none is due.
     pub async fn run_next(&self, worker: &str) -> Result<Option<(JobKind, Outcome)>, Error> {
         let mut db = self.pool.acquire().await?;
-        let Some(id) = store::due(&mut db, self.now()).await? else {
+        let due = store::due(&mut db, self.now()).await?;
+        let Some(id) = self.turns.next(&due) else {
             return Ok(None);
         };
         let Some(job) = store::load_job(&mut db, id).await? else {
@@ -84,10 +109,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .await?;
         // As it is now, not as it was found: another worker may have run it.
         let job = store::load_job(&mut db, job.id).await?;
-        let Some(job) = job.filter(|j| j.not_before <= now && taken.1 <= now) else {
+        let Some(mut job) = job.filter(|j| j.not_before <= now && taken.1 <= now) else {
             db.rollback().await?;
             return Ok(None);
         };
+        store::give_back_wait(&mut db, &mut job, taken.1, now).await?;
         if taken.0.is_some() {
             takeover(&mut db, link, taken.1).await?;
         }
@@ -188,7 +214,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.commit(db, "finish the job").await
     }
 
-    async fn run_drain(&self, job: Job) -> Result<Outcome, Error> {
+    async fn run_drain(&self, mut job: Job) -> Result<Outcome, Error> {
+        let mut db = self.pool.acquire().await?;
+        store::give_back_wait(&mut db, &mut job, 0, self.now()).await?;
+        drop(db);
         let (grant, name) = job
             .grant
             .clone()
@@ -402,4 +431,35 @@ pub(crate) async fn record_outcome(
         store::ask_again(db, job, now, now + PUSH_DEADLINE_MS).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_has_waited_longest_is_next() {
+        let due = |id, holder: &str, later, not_before| Due {
+            id,
+            holder: holder.into(),
+            later,
+            not_before,
+        };
+        let turns = Turns::default();
+        assert_eq!(turns.next(&[]), None);
+        let all = [
+            due(1, "mira", true, 5),
+            due(2, "theo", true, 9),
+            due(3, "vera", true, 7),
+        ];
+        let order: Vec<_> = (0..4).map(|_| turns.next(&all).unwrap()).collect();
+        assert_eq!(order, [1, 3, 2, 1], "the oldest first, and then in turn");
+        // Who may see a copy comes before all else, also twice.
+        let mut all = all;
+        all[0].later = false;
+        assert_eq!((turns.next(&all), turns.next(&all)), (Some(1), Some(1)));
+        // Somebody new has had no turn yet.
+        let new = [due(3, "vera", true, 1), due(4, "sam", true, 99)];
+        assert_eq!(turns.next(&new), Some(4));
+    }
 }
