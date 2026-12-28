@@ -224,17 +224,65 @@ the message that quotes it.
   none, so it is read again when one's own files change, after a break, and once a minute while it is on screen.
 - **Saving.** Content goes up like an [attachment](features/attachments/src/tray.rs). Then
   [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
-  an answer, and the browser asks before the page is left meanwhile.
+  an answer, and the browser asks before the page is left meanwhile. Nothing of it is kept over a reload. It names the
+  version that was on screen when the button was pressed, so whoever saved since is never overwritten. If a file changes
+  on the disk while it is sent, the upload ends and says so. That rests on the browser, which refuses to read such a
+  file. The test records what each one does.
+- **A whole folder.** The browser gives everything in it, and what the server takes no file of stays out. It has
+  [one line](features/attachments/src/folder.rs) that says how far it is, one question about the places of its photos,
+  and one button for a new try. Two files are on their way at once, at most 2,000 belong to it, and nothing of it is kept
+  over a reload. By default the server takes 300 uploads at once from one person and then 10 a second
+  (`UPLOAD_RATE_LIMIT`). After that a folder waits, says so, and goes on by itself. So does a single file. A folder that somebody drops onto the page isn't taken, because no test here can
+  drop a real one. The page leads to the button instead.
+- **The place of a photo that is here.** Before somebody new can open a picture, by a move or by sharing it, the server
+  [looks at it](features/files/src/passing.rs) and at its older versions. The person can give the others a clean copy.
 - **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
   [asks once](features/attachments/src/care.rs) about everything that was picked together.
 - **Pasting.** The tests paste a picture with the keys only in Chromium. In Firefox the test looks at what the
   browser offers and leaves out the rest if that is no picture, because Firefox without a window may keep
   only text on its clipboard. So with the keys this was never proven in Firefox, and not at all in Safari. What
   the client does with a pasted file is tested in all three.
-- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Everything else can be
-  saved to disk. Two versions that wait for a decision are shown with author and time. The desktop app decides.
+- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Two versions that wait
+  for a decision are shown with author and time. The desktop app decides.
+- **Documents, slides and tables.** The server reads them out of the file, and [one part](features/files/src/paper.rs)
+  draws them, with [another](features/files/src/sheet.rs) for tables. The answer is
+  [read by hand](../crates/client-edit/src/read.rs), because the decoders of all types of a document weighed more than
+  what draws them. Numbers of lists, colors and fonts are left out, and the page says that it can look different elsewhere.
+  Whoever reads a table keeps their sheet and their cell when someone saves the file.
+- **The pages of a PDF.** The server draws them too. [The viewer](features/attachments/src/pages.rs) loads what is near,
+  and has the text of each page for screen readers and for copying. It takes a file or an attachment.
+- **Search.** [By name](features/files/src/search.rs), on the server. It looks at some thousand names at a time, so the
+  page says if older files haven't been looked at yet.
 
-Not there yet: search, tables, Office files, the pages of a PDF, and Google Drive.
+[`Grid`](crates/ui/src/grid.rs) from `aulora-web-ui` is a table of any size for all features. It has only the cells near its
+viewport in the page, one stop for Tab, and the arrow keys inside.
+
+- **Google Drive.** [One part](features/files/src/google.rs) has what somebody picked, their documents at Google to read,
+  how the link of a file stands, and notices. It comes only for people who have connected Google, which they do with their
+  other accounts. Whatever needs a decision, the desktop app has.
+
+### Google Drive with a real account
+
+The tests play what Google would answer, so they prove nothing about Google. Somebody with an account has to do this once
+before a release, in a browser on a computer and on a phone. It takes about half an hour. The wider checks of what
+Aulora writes to Google are [a list of their own](../../docs/rust-redesign/google-account-checks.md).
+
+**You need** a server with `GOOGLE_DRIVE_CLIENT_ID` and `GOOGLE_DRIVE_CLIENT_SECRET`, a Google account without
+private files, a Word file and a Google Doc in it, and the desktop app for step 7.
+
+| # | Do this | You should see |
+| --- | --- | --- |
+| 1 | Open "Files" before anything is connected | The lists have no "Google Drive" |
+| 2 | **Connect.** In the settings, open the page of connected accounts, connect Google Drive, and pick the Word file on Google's page | Google asks for access to the files that you pick, and for no others. Back in Aulora you confirm, and the page names your account. "Files" has "Google Drive" now, without a reload |
+| 3 | **Pick** the Google Doc too, with "Pick more files" on the same page | Google's page for choosing again. Under "Files", "Google Drive", both stand below "Picked files" with a day until they end, and nothing else of your Drive |
+| 4 | **Open.** For the Google Doc, press "Put it on your list", then "Read" | Its text as at Google. Colors and fonts can differ, and the page says so |
+| 5 | For the Word file, press "Keep both the same", read the terms, and press "Link this file" | The terms are there before the button works. The file opens, and says "Linked to Google Drive. Both are kept the same." |
+| 6 | **Someone changes it at Google.** Upload a new version of the Word file there, and keep Aulora open | Within some minutes Aulora shows the new text without a reload, and "Versions" has one more. Change the Google Doc too: its text follows while you read it |
+| 7 | **Conflict.** Upload one version at Google and another one in Aulora within a few seconds | "A decision is needed" with both versions, and either can be saved to disk. Google Drive has a second file, "… (Aulora conflict).docx". The desktop app offers the decision. After it, both sides are the same again, and the browser says so |
+| 8 | **Disconnect** on the page of connected accounts | It says how many linked files this ends before you agree. Then "Files" has no "Google Drive". The Word file is still here with all of its versions, and says that its link has ended. In Google Drive nothing is gone |
+| 9 | Connect the same account again | Nothing is kept the same before you pick it again |
+
+If a step shows something else, note the step and the words on the screen. Never note a token, or an address that has one.
 
 ## Administration
 
@@ -293,9 +341,18 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
 | Later: showing attachments | 30 kB (now 25 kB) |
-| Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
-| Later: lists of files | 30 kB (now 24 kB) |
-| Later: one file | 35 kB (now 29 kB) |
+| Later: uploading | 20 kB (now 18 kB) |
+| Later: a whole folder | 22.5 kB (now 21 kB) |
+| Later: what these two share, with what takes places out of photos | 70 kB (now 68 kB) |
+| Later: lists of files | 30 kB (now 28 kB) |
+| Later: the pages of a PDF | 26 kB (now 25 kB) |
+| Later: documents and slides | 22 kB (now 20 kB) |
+| Later: tables | 26 kB (now 24 kB) |
+| Later: the versions of a file | 15.5 kB (now 14 kB) |
+| Later: name, place and people of a file | 22.5 kB (now 21 kB) |
+| Later: what a search for files finds | 9 kB (now 8 kB) |
+| Later: Google Drive | 36 kB (now 34 kB) |
+| Later: one file | 28 kB (now 26 kB) |
 | Later: dialogs of channels and messages | 45 kB (now 41 kB) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
@@ -310,7 +367,7 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | Signing in | 660 kB (now 600 kB) |
 | One card, by its link, with its board | 750 kB (now 732 kB) |
 | A call, by its link, with its stage and engine | 750 kB |
-| Any other page | 700 kB (now at most 631 kB, for a board) |
+| Any other page | 700 kB (now at most 687 kB, for a table) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
@@ -376,6 +433,10 @@ promise is left without anyone to catch it.
 The usual cause is a value that is read after its view is gone. After an `await`, use `try_get_untracked` and
 its like, and read what you need before it. State that lives as long as the page is a
 [`Shared`](crates/shell/src/shared.rs), whose signal nobody can lose.
+
+A quieter fault is an effect that never runs again. `memo.track()` only names the memo as a source. If nobody else
+reads it, it is never worked out, so it follows nothing, and the effect sleeps for good. Read it instead, with
+`memo.with(|_| ())`. A signal can be tracked.
 
 ## An account in memory
 

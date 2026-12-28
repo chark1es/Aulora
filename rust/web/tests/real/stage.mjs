@@ -22,6 +22,8 @@ const SERVER = { host: "127.0.0.1", port: 38200 };
 const PROVIDER = "http://localhost:38400";
 const MAIL = 38025;
 const FILES = 38390;
+const PDFIUM =
+  process.env.PDFIUM_LIBRARY ?? join(import.meta.dirname, "../../pdfium/libpdfium.so");
 
 // The database, with an owner of the tables and a role that serves.
 
@@ -72,6 +74,8 @@ function launch() {
       AUTH_RATE_LIMIT_MAX: "100000",
       AULORA_HOSTED_BOTS: "true",
       BOT_RUNNER_TOKEN: "fixture-runner-token",
+      // It draws the pages of a PDF. Without it, only the tests about them fail.
+      PDFIUM_LIBRARY: PDFIUM,
       OIDC_DISPLAY_NAME: "Trail SSO",
       OIDC_ISSUER: PROVIDER,
       OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
@@ -398,6 +402,16 @@ async function control(name, request, response) {
   }
   if (name === "slow") slow = args.ms ?? 0;
   if (name === "limit") await limit(args.on);
+  // For so many milliseconds this person can begin no upload, as after too many.
+  if (name === "full") {
+    const until = Date.now() + Number(args.ms);
+    const key = `upload:${String(args.user).replace(/[^\w-]/g, "")}`;
+    sql(
+      `INSERT INTO rate_limits (key, tokens, at) VALUES ('${key}', 0, ${until})
+       ON CONFLICT (key) DO UPDATE SET tokens = 0, at = ${until};`,
+      database,
+    );
+  }
   if (name === "asked") {
     const list = asked;
     asked = [];

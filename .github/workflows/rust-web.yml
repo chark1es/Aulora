@@ -13,6 +13,7 @@ on:
       - "rust/backend/src/administration/**"
       - "rust/backend/src/bots/**"
       - "rust/backend/src/chat/**"
+      - "rust/backend/src/files/**"
       - "rust/backend/src/identity/**"
       - "rust/backend/src/licensing/**"
       - "rust/backend/src/mail/**"
@@ -29,6 +30,7 @@ on:
       - "rust/crates/client-board/**"
       - "rust/crates/client-calls/**"
       - "rust/crates/client-clean/**"
+      - "rust/crates/client-edit/**"
       - "rust/crates/client-files/**"
       - "rust/crates/client-notes/**"
       - "rust/crates/person/**"
@@ -55,6 +57,7 @@ on:
       - "rust/backend/src/administration/**"
       - "rust/backend/src/bots/**"
       - "rust/backend/src/chat/**"
+      - "rust/backend/src/files/**"
       - "rust/backend/src/identity/**"
       - "rust/backend/src/licensing/**"
       - "rust/backend/src/mail/**"
@@ -71,6 +74,7 @@ on:
       - "rust/crates/client-board/**"
       - "rust/crates/client-calls/**"
       - "rust/crates/client-clean/**"
+      - "rust/crates/client-edit/**"
       - "rust/crates/client-files/**"
       - "rust/crates/client-notes/**"
       - "rust/crates/person/**"
@@ -120,8 +124,8 @@ jobs:
           relevant=true
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
-              rust/web/ rust/backend/src/access/ rust/backend/src/calls/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs rust/backend/src/administration/ rust/backend/src/bots/ rust/backend/src/licensing/ rust/backend/src/operations/ rust/backend/src/webhooks/ \
-              rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-clean/ rust/crates/client-emoji/ rust/crates/client-files/ rust/crates/client-notes/ rust/crates/person/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ \
+              rust/web/ rust/backend/src/access/ rust/backend/src/calls/ rust/backend/src/chat/ rust/backend/src/files/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs rust/backend/src/administration/ rust/backend/src/bots/ rust/backend/src/licensing/ rust/backend/src/operations/ rust/backend/src/webhooks/ \
+              rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-clean/ rust/crates/client-edit/ rust/crates/client-emoji/ rust/crates/client-files/ rust/crates/client-notes/ rust/crates/person/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ \
               rust/crates/ui-gpui/assets/ rust/deploy/licenses/web/ rust/deploy/release/release.py rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
@@ -399,7 +403,7 @@ jobs:
           workspaces: rust
           key: web-server
       # First, so that a mistake in the shared rules names itself.
-      - run: cargo test --locked -p aulora-client-chat -p aulora-client-board -p aulora-client-calls -p aulora-client-notes -p aulora-client-files -p aulora-client-clean --no-fail-fast
+      - run: cargo test --locked -p aulora-client-chat -p aulora-client-board -p aulora-client-calls -p aulora-client-notes -p aulora-client-files -p aulora-client-edit -p aulora-client-clean --no-fail-fast
       - run: cargo build --locked -p aulora-backend --bin aulora
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -414,6 +418,17 @@ jobs:
         with:
           name: server
           path: rust/target/debug/aulora
+          retention-days: 7
+          if-no-files-found: error
+      # The server draws the pages of a PDF with it, and looks for the fonts beside it.
+      - name: Fetch PDFium
+        run: |
+          pdf-pages/fetch.sh linux-x64 "$RUNNER_TEMP/pdfium"
+          cp "$RUNNER_TEMP"/pdfium/*.ttf "$RUNNER_TEMP/pdfium/lib/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfium
+          path: ${{ runner.temp }}/pdfium/lib/
           retention-days: 7
           if-no-files-found: error
 
@@ -445,6 +460,10 @@ jobs:
         with:
           name: server
           path: rust/web/server
+      - uses: actions/download-artifact@v8
+        with:
+          name: pdfium
+          path: rust/web/pdfium
       - name: Install the pinned Playwright and one browser
         run: |
           bun install --frozen-lockfile --filter @aulora/web

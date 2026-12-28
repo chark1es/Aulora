@@ -1,9 +1,12 @@
 //! One file: what is in it, its versions, and what waits for a decision.
 use crate::{
-    actions::{FileDialog, others},
-    history::{History, Past, save},
+    Inside,
+    actions::{file_dialog, others},
+    google::{Linked, STATUS},
+    history::{Looks, Past, save},
     library::mark,
     may, name,
+    paper::{Reads, Source},
     saving::{Changes, once},
     size,
 };
@@ -11,28 +14,28 @@ use aulora_api::{
     Code, Id,
     attachments::Place as Upload,
     documents::TextKind,
-    files::{Conflict, Conflicts, File, FilePlace, Open, Opened, Save, Side},
+    files::{Conflict, Conflicts, File, FilePlace, Open, Opened, PageSource, Save},
 };
 use aulora_client_files::{
-    conflict::Compared,
     save::Work,
-    viewer::{Can, Pdf, Shown, Viewer, shown},
+    viewer::{Can, Pdf, Viewer, shown},
 };
-use aulora_web_attachments::{Arrived, Care, Pick, Tray};
+use aulora_web_attachments::{Arrived, Care, Pick, Tray, pages};
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{For, Show};
+use aulora_web_shell::{Place, Route, Shell, piece};
+use aulora_web_ui::Show;
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
 
 /// What this client can do. The editors of 2.0 are in the desktop app.
 const CAN: Can = Can {
     edit: false,
-    pdf: Pdf::Nobody,
+    pdf: Pdf::Server,
 };
 /// More text than this makes a page slow.
 const MOST_TEXT: i64 = 1_000_000;
+const APPROXIMATE: &str = "It can look different in the program that it was made with.";
 const SHARED: &str = "This file was shared while the new version was on its way. The version wasn't \
                       saved. Upload it again.";
 const TWO: &str = "Somebody saved this file before you. Both versions are kept, and one of them \
@@ -44,10 +47,12 @@ pub struct Page {
     pub shell: Shell,
     pub id: StoredValue<Id>,
     opened: RwSignal<Option<Opened>>,
-    conflicts: RwSignal<Vec<Conflict>>,
+    pub conflicts: RwSignal<Vec<Conflict>>,
     /// Deleted, or not for this person any more.
     gone: RwSignal<bool>,
     problem: RwSignal<Option<String>>,
+    /// Counts what happened to it.
+    news: RwSignal<u32>,
     asking: StoredValue<bool>,
     /// Something happened while it was asked for.
     again: StoredValue<bool>,
@@ -64,6 +69,7 @@ impl Page {
             conflicts: RwSignal::new(vec![]),
             gone: RwSignal::new(false),
             problem: RwSignal::new(None),
+            news: RwSignal::new(0),
             asking: StoredValue::new(false),
             again: StoredValue::new(false),
             subscription: StoredValue::new_local(None),
@@ -74,7 +80,10 @@ impl Page {
                 return;
             }
             match update {
-                StreamUpdate::Snapshot { .. } | StreamUpdate::Event { .. } => page.load(),
+                StreamUpdate::Snapshot { .. } | StreamUpdate::Event { .. } => {
+                    page.news.update(|news| *news += 1);
+                    page.load();
+                }
                 StreamUpdate::Closed(_) => page.close(),
                 _ => {}
             }
@@ -164,13 +173,19 @@ impl Page {
     }
 }
 
-pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
+pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
+    let Inside {
+        google,
+        versions,
+        dialog,
+        ..
+    } = parts;
     let page = Page::new(shell, id);
     let changes = Changes::new(shell);
     let file = Signal::derive(move || page.file());
     let title = Memo::new(move |_| file.with(|file| file.as_ref().map(name)));
     Effect::new(move |_| {
-        title.track();
+        title.with(|_| ());
         page.gone.track();
         if place.visible.get() {
             shell.retitle();
@@ -178,7 +193,7 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
     });
     let revision = Memo::new(move |_| file.with(|file| file.as_ref().map(|file| file.revision)));
     let waiting = Signal::derive(move || page.conflicts.with(|all| !all.is_empty()));
-    let past = Past::new(page, revision, waiting);
+    let past = Past::new(page, revision);
     let saves = Memo::new(move |_| page.saves());
     let manages = Memo::new(move |_| {
         file.with(|file| {
@@ -187,7 +202,9 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
         })
     });
 
-    // A new version goes over the one that was on screen when it was picked.
+    // A new version goes over the one that was on screen when the button was pressed. If
+    // somebody has saved since, both are kept.
+    let seen = RwSignal::new(None::<i64>);
     let add = Callback::new(move |new: Arrived| {
         let (Some(file), Ok(base)) = (page.id.try_get_value(), new.about.parse()) else {
             return;
@@ -213,7 +230,8 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
     });
     let tray = Tray::new(Upload::Own, 1, Some(add));
     Effect::new(move |_| {
-        let revision = revision.get().map(|revision| revision.to_string());
+        let revision = seen.get().or(revision.get());
+        let revision = revision.map(|revision| revision.to_string());
         tray.about.set_value(revision.unwrap_or_default());
     });
     Effect::new(move |_| {
@@ -222,7 +240,38 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
             .set_value(if shared { Care::Ask } else { Care::Keep });
     });
 
+    // Few files have a link to Google Drive, so what is said about one comes with the first.
+    let links = Memo::new(move |_| {
+        page.opened.with(|opened| {
+            opened
+                .as_ref()
+                .map(|it| it.links.clone())
+                .unwrap_or_default()
+        })
+    });
+    let has_links = Memo::new(move |_| links.with(|links| !links.is_empty()));
+    let linked = move || {
+        has_links.get().then(|| {
+            provide_context(Linked {
+                file: page.id,
+                links,
+                news: page.news,
+            });
+            piece(shell, google, STATUS)
+        })
+    };
+
+    let undecided = move || {
+        provide_context(Looks { past, list: None });
+        piece(shell, versions, "stack")
+    };
+    let history = move || {
+        let list = Some((saves, changes));
+        provide_context(Looks { past, list });
+        piece(shell, versions, "stack")
+    };
     let open = RwSignal::new(false);
+    let changed = Callback::new(move |()| page.load());
     let line = move || {
         let file = file.get()?;
         let saver = workspace().name(&file.saved_by);
@@ -294,11 +343,22 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
                 </Show>
                 {move || marked().map(|text| view! { <p class="tag">{text}</p> })}
                 <Show when=move || waiting.get()>
-                    <Undecided page past />
+                    {undecided}
                 </Show>
-                <Content page />
-                <History page past saves changes />
-                <FileDialog shell file open done=Callback::new(move |()| page.load()) />
+                <Content page revision seen parts />
+                {linked}
+                <section class="history">
+                    <button
+                        class="button"
+                        type="button"
+                        aria-expanded=move || past.open.get().to_string()
+                        on:click=move |_| past.open.update(|open| *open = !*open)
+                    >
+                        "Versions"
+                    </button>
+                    <Show when=move || past.open.get()>{history}</Show>
+                </section>
+                {file_dialog(shell, dialog, file, open, changed)}
             </article>
         }
         .into_any()
@@ -311,115 +371,68 @@ fn is_shared(file: &File) -> bool {
     file.place != FilePlace::Private || !others(file).is_empty()
 }
 
-/// Which versions wait for a decision. The desktop app compares them.
-#[component]
-fn Undecided(page: Page, past: Past) -> impl IntoView {
-    let pairs = move || {
-        let file = page.file();
-        let conflicts = page.conflicts.get();
-        let compared = |file: &File| {
-            conflicts
-                .into_iter()
-                .map(|conflict| Compared::new(file, conflict))
-                .collect::<Vec<_>>()
-        };
-        file.as_ref().map(compared).unwrap_or_default()
-    };
-    let side = move |of: &Compared, side: Side| {
-        let revision = of.revision(side);
-        let what = match side {
-            Side::Current => "The current version",
-            Side::Other if of.conflict.from_drive => "The version from Google Drive",
-            Side::Other => "The other version",
-        };
-        let said = move || {
-            past.version(revision).map(|version| {
-                let author = workspace().name(&version.author);
-                format!(", by {author}, {}", moment(version.at))
-            })
-        };
-        let save = move |_| {
-            if let Some(file) = page.now() {
-                save(page.shell, file.id.clone(), revision, name(&file));
-            }
-        };
-        view! {
-            <li class="row">
-                <span>{what} {said}</span>
-                <button
-                    class="link"
-                    type="button"
-                    aria-label=format!("Save version {revision}")
-                    on:click=save
-                >
-                    "Save to disk"
-                </button>
-            </li>
-        }
-    };
-    let pair = move |of: Compared| {
-        view! {
-            <li>
-                <ul role="list" class="rows" aria-label="Versions to decide between">
-                    {side(&of, Side::Current)}
-                    {side(&of, Side::Other)}
-                </ul>
-            </li>
-        }
-    };
-    view! {
-        <section class="question" aria-label="A decision is needed">
-            <p>
-                "Two people changed this file at the same time. Both versions are kept. In the \
-                 desktop app you can compare them and decide."
-            </p>
-            <ul role="list">
-                <For
-                    each=pairs
-                    key=|of| (of.conflict.id, of.conflict.tip, of.head)
-                    children=pair
-                />
-            </ul>
-        </section>
-    }
-}
-
 /// What is in the current version, as far as this client can show it.
 #[component]
-fn Content(page: Page) -> impl IntoView {
-    let user = page.shell.user();
-    let seen = Memo::new(move |_| {
+fn Content(
+    page: Page,
+    revision: Memo<Option<i64>>,
+    seen: RwSignal<Option<i64>>,
+    parts: Inside,
+) -> impl IntoView {
+    let shell = page.shell;
+    let user = shell.user();
+    let about = Memo::new(move |_| {
         let user = user.get()?;
-        page.opened.with(|opened| {
-            let opened = opened.as_ref()?;
-            let file = &opened.file;
-            Some((shown(opened, &user, CAN), file.revision, name(file)))
-        })
+        page.opened
+            .with(|opened| Some(shown(opened.as_ref()?, &user, CAN)))
     });
-    let drawn = move || {
-        let (shown, _, named) = seen.get()?;
+    let viewer = Memo::new(move |_| about.with(|about| Some(about.as_ref()?.viewer)));
+    let hints = move || {
+        let shown = about.get()?;
+        let why = shown.why.map(|why| why.message().to_owned());
+        let approximate = shown.approximate.then(|| APPROXIMATE.to_owned());
+        let hint = |text: String| view! { <p class="hint">{text}</p> };
+        Some([why, approximate].map(|text| text.map(hint)).collect_view())
+    };
+    // Each version is another picture or text, and it is drawn anew.
+    let version = Memo::new(move |_| {
+        let named = page
+            .opened
+            .with(|opened| Some(name(&opened.as_ref()?.file)));
+        Some((revision.get()?, named?))
+    });
+    let plain = move || {
+        let (_, named) = version.get()?;
         // The address changes each time that somebody asks, so it isn't followed.
         let (address, size) = page.opened.with_untracked(|opened| {
-            let opened = opened.as_ref();
-            opened.map(|opened| (opened.url.clone(), opened.file.size))
+            let opened = opened.as_ref()?;
+            Some((opened.url.clone()?, opened.file.size))
         })?;
-        let Shown { viewer, why, .. } = shown;
-        let content = match (viewer, address) {
-            (Viewer::Picture, Some(address)) => picture(address, named),
-            (Viewer::Text(kind), Some(address)) => {
-                text(page.shell, address, size, kind == TextKind::Markdown)
-            }
-            (Viewer::Grid, Some(address)) => text(page.shell, address, size, false),
-            (Viewer::Word | Viewer::Workbook | Viewer::Deck, _) => {
-                view! { <p>"This can't be shown here yet. Save the file to open it."</p> }
-                    .into_any()
-            }
-            _ => ().into_any(),
-        };
-        let why = why.map(|why| view! { <p class="hint">{why.message().to_owned()}</p> });
-        Some(view! { {why} {content} })
+        Some(match viewer.get_untracked()? {
+            Viewer::Picture => picture(address, named),
+            Viewer::Text(kind) => text(shell, address, size, kind == TextKind::Markdown),
+            _ => return None,
+        })
     };
-    view! { <div class="content">{drawn}</div> }
+    let drawn = move || match viewer.get()? {
+        Viewer::Picture | Viewer::Text(_) => Some(plain.into_any()),
+        // These follow the versions by themselves, so whoever reads them keeps their place.
+        Viewer::Word | Viewer::Workbook | Viewer::Deck | Viewer::Grid => {
+            provide_context(Reads {
+                of: Source::File(page.id),
+                revision,
+                seen,
+                sheet: parts.sheet,
+            });
+            Some(piece(shell, parts.paper, "stack"))
+        }
+        Viewer::Pages(_) => Some(pages(Signal::derive(move || {
+            let (file, revision) = (page.id.try_get_value()?, revision.get()?);
+            Some(PageSource::File { file, revision })
+        }))),
+        Viewer::Nothing => None,
+    };
+    view! { <div class="content">{hints} {drawn}</div> }
 }
 
 fn picture(address: String, named: String) -> AnyView {

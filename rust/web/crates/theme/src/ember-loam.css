@@ -545,6 +545,7 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .file { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
 .file-name { overflow-wrap: anywhere; }
 .file progress { width: 8rem; accent-color: var(--accent); }
+.file details { flex-basis: 100%; }
 .tray { display: grid; gap: 0.375rem; margin: 0.5rem 1rem; }
 .question { flex-basis: 100%; display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--control); border-radius: 0.375rem; }
 .pick { position: relative; display: inline-grid; place-items: center; }
@@ -567,13 +568,56 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .document h2 { margin-top: 2rem; font-size: 1.25rem; line-height: 1.75rem; }
 .document p { margin-top: 0.75rem; }
 
+/* A large table. The sizes are those of `grid.rs`, which works out the place of each cell. */
+.grid {
+  position: relative; width: 100%; max-height: 75dvh; overflow: auto; border: 1px solid var(--border);
+  border-radius: 0.375rem; background: var(--surface-1); font-size: 0.875rem;
+}
+.grid > div { position: relative; min-width: 100%; }
+.grid [role="row"] { position: absolute; left: 0; width: 100%; height: 2rem; }
+.grid .grid-head { position: sticky; z-index: 2; top: 0; background: var(--surface-2); }
+.grid [role="rowheader"], .grid [role="columnheader"] {
+  height: 2rem; padding: 0 0.5rem; overflow: hidden; line-height: 2rem; color: var(--text-muted); background: var(--surface-2);
+}
+.grid [role="rowheader"], .grid-head > :first-child { position: sticky; z-index: 1; left: 0; width: 4rem; text-align: right; }
+.grid-head > :not(:first-child) { position: absolute; top: 0; width: 9rem; text-align: center; }
+.grid [role="gridcell"] {
+  position: absolute; top: 0; width: 9rem; height: 2rem; padding: 0 0.5rem; overflow: hidden; line-height: calc(2rem - 1px);
+  text-overflow: ellipsis; white-space: nowrap; border: solid var(--border); border-width: 0 1px 1px 0;
+}
+.grid:focus-within [aria-selected="true"], .grid [aria-selected="true"]:hover { outline: 2px solid var(--focus); outline-offset: -2px; }
+.more-mark { color: var(--accent-text); }
+.bold { font-weight: 700; }
+.italic { font-style: italic; }
+.underline { text-decoration: underline; }
+.strike { text-decoration: line-through; }
+.underline.strike { text-decoration: underline line-through; }
+
 /* == files == */
 .content { display: grid; justify-items: start; gap: 0.75rem; min-width: 0; }
+.content > *, .content .large, .content .source { min-width: 0; }
 .content .large, .content .source { width: 100%; }
+.find-files { max-width: 28rem; }
+.shelves[hidden] { display: none; }
+.cell-said { max-height: 6rem; overflow: auto; min-height: 1.5rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.wide { overflow-x: auto; }
+.wide table { border-collapse: collapse; }
+.wide td { min-width: 4rem; padding: 0.375rem 0.5rem; vertical-align: top; border: 1px solid var(--border); }
+.slide { padding: 1rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface-1); }
+.slide h2 { font-size: 0.875rem; color: var(--text-muted); }
 .source {
   margin: 0; padding: 0.75rem; max-height: 75dvh; overflow: auto; border: 1px solid var(--border); border-radius: 0.375rem;
   background: var(--surface-1); font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; font-size: 0.875rem;
 }
+/* The pages of a PDF, each at its place. They are paper in both themes. */
+.sheets { width: 100%; height: 75dvh; overflow: auto; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface-3); }
+.sheets ol { position: relative; margin: 0; padding: 0; }
+.sheets li { position: absolute; left: 0.75rem; display: block; overflow: hidden; background: var(--paper); color: var(--ink); }
+.sheets li > .hint { padding: 0.5rem; color: var(--ink); }
+.sheets img { display: block; width: 100%; height: 100%; }
+.sheets .lacks { position: absolute; right: 0; bottom: 0; left: 0; background: var(--paper); }
+.page-text { max-height: 40dvh; white-space: pre-wrap; }
+.place-said { align-self: center; }
 .history { display: grid; justify-items: start; gap: 0.5rem; }
 .history ol { width: 100%; }
 
