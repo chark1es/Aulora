@@ -86,6 +86,9 @@ fn sources(rights: Rights) -> impl Iterator<Item = &'static str> {
 }
 
 fn settings(env: &Env) -> Option<(&str, &str, &str)> {
+    if super::address::missing(env) {
+        return None;
+    }
     let api = env.get("LIVEKIT_API_URL")?;
     // The apps can't use any other address.
     let public = env.get("LIVEKIT_URL").is_none_or(|url| {
@@ -100,7 +103,7 @@ fn settings(env: &Env) -> Option<(&str, &str, &str)> {
     public.then_some(found)
 }
 
-/// Without a media server there are no calls.
+/// Without a media server that apps can reach there are no calls.
 pub(super) fn configured(env: &Env) -> bool {
     settings(env).is_some()
 }

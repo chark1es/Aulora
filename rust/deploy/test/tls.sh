@@ -244,21 +244,52 @@ aulora doctor | has '^ok .*call address: .*ask stun.example.com:3478 .*as you ch
 ctl install --yes --set LIVEKIT_STUN_SERVERS=
 wait_for 60 LiveKit livekit_answers
 
-step 'an address that nobody knows is named, and still nobody is asked'
+step 'without an address there are no calls, and everybody hears why'
 if ctl install --yes --set NODE_IP= 2> "$work/errors"; then fail 'it started calls without an address'; fi
 grep -q 'nobody knows the address that apps send' "$work/errors"
 grep -q -- '--set NODE_IP=<public IPv4 address>$' "$work/errors"
 grep -q -- '--set COMPOSE_PROFILES= --set LIVEKIT_API_URL=$' "$work/errors"
 [ "$(setting NODE_IP)" = "$node" ]
-# As on Coolify, where auloractl doesn't look first.
-(cd "$site" && NODE_IP='' docker compose up -d livekit)
+offers_calls() { ask https://team.example.com:8443/v2/config | has '"calls"'; }
+no_calls() { ask https://team.example.com:8443/v2/config > "$work/config" && has '"apiVersion":2' "$work/config" && ! has '"calls"' "$work/config"; }
+offers_calls || fail 'it offers no calls with an address'
+# As on Coolify and with Compose by hand, where auloractl doesn't look first.
+(cd "$site" && NODE_IP='' docker compose up -d livekit server)
+server_ready
+wait_for 60 'a server without calls' no_calls
+compose logs --no-color livekit | has 'NODE_IP=<public IPv4 address>$'
+# It waits, and still ends at once when it is told to.
+[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$(compose ps -q livekit)")" = 'true 0' ]
+[ "$(code https://team.example.com:8443/livekit/)" = 503 ]
+aulora doctor > "$work/doctor" || { cat "$work/doctor"; fail 'no calls are no fault'; }
+grep -q '^off .*calls: .*NODE_IP=<public IPv4 address>' "$work/doctor"
+SECONDS=0
+compose stop livekit
+[ "$SECONDS" -lt 8 ] || fail 'LiveKit had to be killed'
+compose up -d livekit server
+server_ready
 wait_for 60 LiveKit livekit_answers
-if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
-grep -q '^BROKEN .*call address: .*only containers reach' "$work/doctor" || { cat "$work/doctor"; fail 'nobody says why'; }
-[ "$(named)" = stun:127.0.0.1:9 ]
-asked_nobody
+wait_for 60 'calls' offers_calls
+
+step 'a LiveKit that sends apps to its container gets no calls'
+cp "$site/compose.override.yaml" "$work/override"
+printf '  livekit: {entrypoint: ["/livekit-server"], environment: {NODE_IP: ""}}\n' >> "$site/compose.override.yaml"
 compose up -d livekit
 wait_for 60 LiveKit livekit_answers
+[ "$(named)" = stun:127.0.0.1:9 ]
+asked_nobody
+# At its start the server asks before it lets anyone in.
+compose restart server
+server_ready
+wait_for 30 'a server without calls' no_calls
+compose logs --no-color --tail=50 server | has 'calls are off: .*only containers reach'
+if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
+grep -q '^BROKEN .*call address: .*only containers reach' "$work/doctor" || { cat "$work/doctor"; fail 'nobody says why'; }
+cp "$work/override" "$site/compose.override.yaml"
+compose up -d livekit
+wait_for 60 LiveKit livekit_answers
+# And notices by itself that it is right again.
+wait_for 60 'calls' offers_calls
 aulora doctor | has "^ok .*call address: apps send sound and pictures to $node:7882$"
 
 step 'a relay that only gives out addresses is called broken, and a range opens nothing'

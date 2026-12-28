@@ -8,7 +8,7 @@ use super::{
 use crate::{
     Env, Outbound, Reply, Request, State, TranscriberHealth, WorkerHealth, access, administration,
     attachments::room,
-    connections, examine_pages, examine_workers,
+    calls, connections, examine_pages, examine_workers,
     keys::{explain, may_pass},
     mail::{self, Seen},
     meetings,
@@ -22,9 +22,14 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::net::IpAddr;
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const FIRST_LOOK: Duration = Duration::from_secs(3);
+const NEXT_LOOK: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,7 +82,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
         documents(state),
         pages(state),
         push(state, &env, &outbound),
-        calls(state, &outbound),
+        media_server(state, &outbound),
         codecs(state, &outbound, full),
         media(state, full),
         relays(state, &env, full),
@@ -461,9 +466,12 @@ pub(super) fn livekit_token(key: &str, secret: &str, now: i64, who: &str, may: &
     format!("{signed}.{}", URL_SAFE_NO_PAD.encode(tag))
 }
 
-/// How to reach LiveKit, if it is set up.
+/// How to reach LiveKit, if it is set up and has an address for apps.
 fn livekit(state: &State) -> Option<LiveKit<'_>> {
     let env = state.env();
+    if calls::missing_address(env) {
+        return None;
+    }
     Some(LiveKit {
         url: env.get("LIVEKIT_API_URL")?,
         key: env.get("LIVEKIT_API_KEY")?,
@@ -471,13 +479,11 @@ fn livekit(state: &State) -> Option<LiveKit<'_>> {
     })
 }
 
-async fn calls(state: &State, outbound: &Outbound) -> Finding {
+async fn media_server(state: &State, outbound: &Outbound) -> Finding {
     let Some(LiveKit { url, key, secret }) = livekit(state) else {
-        return finding(
-            "calls",
-            Level::Off,
-            "LiveKit isn't set up, so calls are turned off",
-        );
+        let why = calls::why_none(state);
+        let why = why.unwrap_or_else(|| "LiveKit isn't set up, so calls are turned off".into());
+        return finding("calls", Level::Off, why);
     };
     let url = format!(
         "{}/twirp/livekit.RoomService/ListRooms",
@@ -498,7 +504,11 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
             if reply.ok()
                 && serde_json::from_slice::<Value>(&reply.body).is_ok_and(|it| it.is_object()) =>
         {
-            finding("calls", Level::Ok, "LiveKit answers and knows the key")
+            // The server itself asked, and then refuses every call.
+            match calls::why_none(state) {
+                Some(why) => finding("calls", Level::Broken, format!("calls are off. {why}")),
+                None => finding("calls", Level::Ok, "LiveKit answers and knows the key"),
+            }
         }
         Ok(reply) if reply.ok() || matches!(reply.status, 404 | 405) => finding(
             "calls",
@@ -554,32 +564,88 @@ async fn codecs(state: &State, outbound: &Outbound, try_it: bool) -> Option<Find
 async fn media(state: &State, try_it: bool) -> Option<Finding> {
     let livekit = livekit(state).filter(|it| try_it && it.url.starts_with("http://"))?;
     let told = relay::what_apps_hear(&livekit, state.now()).await?;
-    // The bundled LiveKit has a name of one word, which leads to its container.
-    let place = livekit.url.trim_start_matches("http://");
-    let place = place.split('/').next().unwrap_or_default();
-    let mut container = Vec::new();
-    if !place.contains('.')
-        && let Ok(found) = tokio::net::lookup_host(place).await
-    {
-        container.extend(found.map(|address| address.ip()));
-    }
+    let container = containers(livekit.url).await;
+    let node = state.env().get("NODE_IP");
     let chosen = state.env().get("LIVEKIT_STUN_SERVERS").unwrap_or_default();
-    let (level, detail) = judge_media(&told, &container, chosen);
+    let (level, detail) = match unreachable(&told, &container, node) {
+        Some(why) => (Level::Broken, why),
+        None => judge_stun(&told, chosen),
+    };
     Some(finding("call address", level, detail))
 }
 
-fn judge_media(told: &Told, container: &[IpAddr], chosen: &str) -> (Level, String) {
-    let media = told.media;
-    if container.contains(&(*media.ip()).into()) && !media.ip().is_loopback() {
-        let why = format!(
-            "LiveKit doesn't know the address of this machine. It tells apps {}, which only \
-             containers reach, so calls connect and stay silent. Set NODE_IP to the address that \
-             apps reach, which is the public one behind a router. Or name a STUN server in \
-             LIVEKIT_STUN_SERVERS, and LiveKit asks that",
-            media.ip()
-        );
-        return (Level::Broken, why);
+/// Where a name of one word leads. In a deployment that is a container.
+async fn containers(url: &str) -> Vec<IpAddr> {
+    let place = url.trim_start_matches("http://");
+    let place = place.split('/').next().unwrap_or_default();
+    let (host, port) = place.split_once(':').unwrap_or((place, "80"));
+    let port = port.parse().unwrap_or(80);
+    if host.contains('.') || host == "localhost" {
+        return Vec::new();
     }
+    let found = tokio::net::lookup_host((host, port)).await;
+    found.map_or_else(|_| Vec::new(), |all| all.map(|one| one.ip()).collect())
+}
+
+/// Why no app can send media there. Only what is certain counts, and never an address
+/// that the operator set: a computer in an office can have a name of one word too.
+fn unreachable(told: &Told, container: &[IpAddr], node: Option<&str>) -> Option<String> {
+    let media = *told.media.ip();
+    let set = node.and_then(|node| node.trim().parse::<Ipv4Addr>().ok());
+    if set == Some(media) || !container.contains(&media.into()) {
+        return None;
+    }
+    Some(format!(
+        "LiveKit doesn't know the address of this machine. It tells apps {media}, which only \
+         containers reach, so calls would connect and stay silent. Set NODE_IP to the address that \
+         apps reach, which is the public one behind a router, and start LiveKit and the server \
+         again. A LiveKit of your own needs the same address as its rtc.node_ip"
+    ))
+}
+
+/// Asks LiveKit where it sends apps, and turns calls off as long as nobody can reach
+/// that. Returns whether there is nothing more to ask.
+async fn look_at_calls(state: &State) -> bool {
+    let livekit = livekit(state).filter(|it| it.url.starts_with("http://"));
+    // A restored copy has the settings of the real server, and leaves its LiveKit alone.
+    let (Some(livekit), None) = (livekit, state.held()) else {
+        return true;
+    };
+    let Some(told) = relay::what_apps_hear(&livekit, state.now()).await else {
+        return false;
+    };
+    let container = containers(livekit.url).await;
+    let wrong = unreachable(&told, &container, state.env().get("NODE_IP"));
+    let right = wrong.is_none();
+    match calls::judge_address(state, wrong).await {
+        Ok(()) => right,
+        Err(e) => {
+            drop(e.into_failure());
+            false
+        }
+    }
+}
+
+/// Before anyone can start a call. LiveKit answers at once or isn't there yet, and then
+/// this goes on asking without holding up the server.
+pub async fn watch_calls(state: &State) {
+    let first = tokio::time::timeout(FIRST_LOOK, look_at_calls(state)).await;
+    if first == Ok(true) {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(NEXT_LOOK).await;
+            if state.pool().is_closed() || look_at_calls(&state).await {
+                return;
+            }
+        }
+    });
+}
+
+fn judge_stun(told: &Told, chosen: &str) -> (Level, String) {
+    let media = told.media;
     let chosen: Vec<&str> = chosen.split(',').map(str::trim).collect();
     let mut others: Vec<&str> = told.stun.iter().map(String::as_str).collect();
     // An app that asks its own machine asks nobody.
@@ -927,34 +993,45 @@ mod tests {
 
     #[test]
     fn apps_hear_a_real_address_and_of_nobody_else() {
-        let judge = |stun: &[&str], container: &str, chosen: &str| {
-            let told = Told {
-                media: "192.168.1.20:7882".parse().unwrap(),
-                stun: stun.iter().map(|server| (*server).to_owned()).collect(),
-            };
-            judge_media(&told, &[container.parse().unwrap()], chosen)
+        let told = |stun: &[&str]| Told {
+            media: "192.168.1.20:7882".parse().unwrap(),
+            stun: stun.iter().map(|server| (*server).to_owned()).collect(),
         };
+        let judge = |stun: &[&str], chosen: &str| judge_stun(&told(stun), chosen);
         let ours = "apps send sound and pictures to 192.168.1.20:7882";
-        assert_eq!(
-            judge(&["127.0.0.1:9"], "172.31.238.9", ""),
-            (Level::Ok, ours.into())
-        );
-        let (level, why) = judge(&["127.0.0.1:9"], "192.168.1.20", "");
-        assert!(level == Level::Broken && why.contains("NODE_IP"), "{why}");
+        assert_eq!(judge(&["127.0.0.1:9"], ""), (Level::Ok, ours.into()));
         let google = ["stun.l.google.com:19302"];
-        let (level, why) = judge(&google, "172.31.238.9", "");
+        let (level, why) = judge(&google, "");
         assert!(level == Level::Warning && why.contains(google[0]), "{why}");
         // Whoever chose it knows it, and still sees it.
-        let (level, why) = judge(
-            &google,
-            "172.31.238.9",
-            "a.example:1, stun.l.google.com:19302",
-        );
+        let (level, why) = judge(&google, "a.example:1, stun.l.google.com:19302");
         assert!(level == Level::Ok && why.contains(google[0]), "{why}");
-        assert_eq!(
-            judge(&google, "172.31.238.9", "a.example:1").0,
-            Level::Warning
-        );
+        assert_eq!(judge(&google, "a.example:1").0, Level::Warning);
+
+        let reach = |container: &str, node: Option<&str>| {
+            unreachable(&told(&[]), &[container.parse().unwrap()], node)
+        };
+        assert_eq!(reach("172.31.238.9", None), None);
+        for node in [None, Some("203.0.113.7"), Some("")] {
+            let why = reach("192.168.1.20", node).unwrap();
+            assert!(
+                why.contains("192.168.1.20") && why.contains("NODE_IP"),
+                "{why}"
+            );
+        }
+        // A LiveKit on another computer of an office, which the operator names.
+        assert_eq!(reach("192.168.1.20", Some("192.168.1.20")), None);
+    }
+
+    #[tokio::test]
+    async fn only_names_of_one_word_lead_to_containers() {
+        for url in [
+            "http://127.0.0.1:7880",
+            "http://a.example",
+            "http://localhost:7880/",
+        ] {
+            assert!(containers(url).await.is_empty(), "{url}");
+        }
     }
 
     #[test]
