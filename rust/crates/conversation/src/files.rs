@@ -25,6 +25,7 @@ use aulora_client_files::{
     Trouble,
     trouble::again,
     upload::{Next, Piece, Record, State, Upload},
+    words::size,
 };
 use serde::{Deserialize, Serialize};
 
@@ -455,8 +456,8 @@ impl Files {
         file.tries = 0;
         file.stage = match largest.filter(|largest| picked.size > *largest) {
             Some(largest) => Stage::Failed(format!(
-                "This file is too large. The server takes up to {} MB.",
-                largest / (1024 * 1024)
+                "This file is too large. The server takes up to {}.",
+                size(largest)
             )),
             None => Stage::Due(0),
         };

@@ -19,7 +19,7 @@ use std::{
 };
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
+    App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextStyle, UTF16Selection,
@@ -93,6 +93,8 @@ pub(super) struct TextInput {
     pub(super) rows: usize,
     /// Up and Down belong to a list beside the field for now.
     pub(super) lends_arrows: bool,
+    /// Files in the clipboard are for what is around the field.
+    pub(super) leaves_files: bool,
     /// Shows a dot for each character, and gives the text to nobody.
     hidden: bool,
     last_layout: Option<Shaped>,
@@ -496,7 +498,15 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let item = cx.read_from_clipboard();
+        let files = |entry: &ClipboardEntry| matches!(entry, ClipboardEntry::ExternalPaths(_));
+        let has_files = item
+            .as_ref()
+            .is_some_and(|it| it.entries().iter().any(files));
+        if self.leaves_files && has_files {
+            return cx.propagate();
+        }
+        if let Some(text) = item.and_then(|item| item.text()) {
             // One space or break for each, also from Windows.
             let text = text.replace("\r\n", "\n");
             if let Some(text) = self.accepted(&text) {
@@ -743,6 +753,7 @@ pub(super) fn field(
         marked_range: None,
         rows: 1,
         lends_arrows: false,
+        leaves_files: false,
         hidden: false,
         last_layout: None,
         style: None,

@@ -14,6 +14,7 @@ pub mod trouble;
 pub mod upload;
 pub mod view;
 pub mod viewer;
+pub mod words;
 
 pub use rights::Refusal;
 pub use trouble::Trouble;

@@ -64,6 +64,14 @@ impl Field {
         self
     }
 
+    /// If files are in the clipboard, Paste is for whatever is around the field, which sees
+    /// the key then. Otherwise their paths would be pasted as text.
+    #[must_use]
+    pub fn leave_files(self, cx: &mut App) -> Self {
+        self.input.update(cx, |input, _| input.leaves_files = true);
+        self
+    }
+
     pub fn value(&self, cx: &App) -> SharedString {
         self.input.read(cx).content.clone()
     }
