@@ -90,7 +90,7 @@ pub fn drawn(bytes: &[u8], most: u32) -> Option<Arc<RenderImage>> {
     }
     let mut picture = picture.into_rgba8();
     // GPUI wants the colors the other way round.
-    for pixel in picture.chunks_exact_mut(4) {
+    for pixel in picture.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![Frame::new(picture)])))

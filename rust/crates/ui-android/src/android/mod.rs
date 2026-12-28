@@ -49,6 +49,7 @@ macro_rules! bind {
                 OnGlobalLayoutListener => "android.view.ViewTreeObserver$OnGlobalLayoutListener",
                 OnLongClickListener => "android.view.View$OnLongClickListener",
                 ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
+                Parcelable => "android.os.Parcelable",
                 Rect => "android.graphics.Rect",
                 Resources => "android.content.res.Resources",
                 Runnable => "java.lang.Runnable",

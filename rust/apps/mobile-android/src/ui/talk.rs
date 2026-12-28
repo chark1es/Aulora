@@ -127,6 +127,9 @@ pub struct Talk {
     files: RefCell<Vec<Going>>,
     file_lines: RefCell<Vec<FileLine>>,
     file_list: Global<LinearLayout<'static>>,
+    /// Around them. Many scroll in here, so that the field stays in view.
+    file_scroll: Global<ScrollView<'static>>,
+    file_height: Cell<jint>,
     attach: Global<Button<'static>>,
     may_attach: Cell<bool>,
     /// Rows whose picture isn't there yet, by their IDs.
@@ -200,7 +203,12 @@ impl Talk {
 
         let file_list = LinearLayout::new(env, context)?;
         file_list.set_orientation(env, VERTICAL)?;
-        add(env, &composer, &file_list, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let file_scroll = ScrollView::new(env, context)?;
+        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
+        let group: &ViewGroup = file_scroll.as_ref();
+        let child: &View = file_list.as_ref();
+        group.add_view(env, child, &layout)?;
+        add(env, &composer, &file_scroll, MATCH_PARENT, 0, 0.)?;
 
         let names = HorizontalScrollView::new(env, context)?;
         let line_of_names = LinearLayout::new(env, context)?;
@@ -256,6 +264,8 @@ impl Talk {
             files: RefCell::default(),
             file_lines: RefCell::default(),
             file_list: env.new_global_ref(&file_list)?,
+            file_scroll: env.new_global_ref(&file_scroll)?,
+            file_height: Cell::new(0),
             attach: env.new_global_ref(&attach)?,
             may_attach: Cell::new(false),
             pictures: RefCell::default(),
@@ -390,9 +400,24 @@ impl Talk {
             let words = format!("Remove {}", file.name);
             name(env, line.remove.as_ref(), &words)?;
         }
-        let changed = self.files.borrow().len() != new.len();
         self.files.replace(new);
-        Ok(changed)
+        self.fit_files(env, host)
+    }
+
+    /// Gives the files as much room as they need, and never more than a few lines. Whether that
+    /// is another height than before.
+    fn fit_files(&self, env: &mut Env, host: &Host) -> Result<bool> {
+        // The half line shows that there is more below.
+        const MOST: f32 = 3.5;
+        let lines = self.files.borrow().len() as f32;
+        let height = host.style.px(TARGET * lines.min(MOST));
+        if self.file_height.replace(height) == height {
+            return Ok(false);
+        }
+        let layout = LinearLayoutParams::new(env, MATCH_PARENT, height, 0.)?;
+        let scroll: &View = self.file_scroll.as_ref();
+        scroll.set_layout_params(env, &layout)?;
+        Ok(true)
     }
 
     /// The first picture of a message, in a place that has the right size at once.
@@ -461,8 +486,9 @@ impl Talk {
         style.pad(env, row.as_ref(), 2, 0)?;
         let text = style.text(env, context, Size::Ui, style.palette.text, &style.body)?;
         style.pad(env, text.as_ref(), 2, 1)?;
-        text.set_max_lines(env, 2)?;
-        let end = TruncateAt::end(env)?;
+        // Each line has the same height, also with large text.
+        text.set_single_line(env, true)?;
+        let end = TruncateAt::middle(env)?;
         text.set_ellipsize(env, &end)?;
         add(env, &row, &text, 0, WRAP_CONTENT, 1.)?;
         let retry = style.button(env, context, FIRST_RETRY + at, "Try again", None, &click)?;
@@ -573,7 +599,7 @@ impl Screen for Talk {
         if !self.offers.borrow().is_empty() {
             room += style.px(TARGET);
         }
-        room + style.px(TARGET) * self.files.borrow().len() as jint
+        room + self.file_height.get()
     }
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
