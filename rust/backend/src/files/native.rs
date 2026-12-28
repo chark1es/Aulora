@@ -350,17 +350,24 @@ impl Act for api::ViewGoogle {
         let files = state.files();
         let key = |at: i64| (entry.id.clone(), at, TextKind::Text);
         // The next part of what they have just seen, a few minutes at most.
-        let known = |at: i64| files.viewed(&key(at), state.now()).map(|parts| (at, parts));
-        let (modified_at, parts) = match self.modified_at.and_then(known) {
+        let known = |at: i64| {
+            let parts = files.viewed(&key(at), state.now())?;
+            Ok::<_, Error>(parts.map(|parts| (at, parts)))
+        };
+        let seen = match self.modified_at {
+            Some(at) => known(at)?,
+            None => None,
+        };
+        let (modified_at, parts) = match seen {
             Some(found) => found,
             None => {
                 throttle(state, caller).await?;
                 let _turn = files.turn(format!("google:{}", entry.id)).await?;
                 let (native, at) = look(state, connection, &entry.drive_file).await?;
-                match known(at) {
+                match known(at)? {
                     Some(found) => found,
                     None => {
-                        let _room = files.room().await?;
+                        let _room = files.room(&caller.user).await?;
                         let bytes = export(state, connection, &entry.drive_file, &native, format);
                         let bytes = bytes.await?;
                         let made =
@@ -467,7 +474,7 @@ impl Act for api::CopyGoogle {
                 "A copy is an Office file of the same kind, or a PDF.",
             ));
         }
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         // Its time first: what changes while Google writes then counts as newer, and is
         // fetched the next time.
         let (native, modified_at) = look(state, connection, &entry.drive_file).await?;
@@ -559,7 +566,7 @@ impl Act for api::RefreshCopy {
         };
         let entry = own(state, caller, &google).await?;
         let connection = entry.connection()?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let (native, modified_at) = look(state, connection, &entry.drive_file).await?;
         if modified_at == seen_at {
             return Ok(Refreshed::Unchanged { modified_at });

@@ -280,7 +280,13 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 
 - A server's owner can't open a private file, and neither can an administrator.
 - Linking a file in a channel to Google Drive needs `ManageWorkspace`.
-- When the people who may use a linked file change, sync stops until somebody approves them.
+- When the people who may use a linked file change, sync stops until the person whose Google account it
+  uses agrees. That also counts for somebody who comes into a private channel, or gets more rights there.
+  A channel that is open to the whole workspace is agreed to as such, also for people who join later.
+- Somebody who has left the workspace can stay on a file's list. They have nothing from it, and the
+  others can still be added and removed.
+- One person has at most 4 of the 16 downloads and 2 of the 4 changes that the server does at once. A
+  download that takes nothing for 30 seconds ends, and an app goes on with it by itself.
 - A deleted file can be brought back for 30 days, by whoever may manage it.
 - Office files, PDFs, pictures and text can be edited on the server. When two people edit the same
   version, both changes are kept if they are in different places. Otherwise the second person is told
