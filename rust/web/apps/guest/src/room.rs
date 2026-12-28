@@ -15,13 +15,15 @@ use aulora_api::{
     transcripts::AudioTicket,
 };
 use aulora_client_calls::{
-    Effect, Link, Session, guest,
+    Effect, Link, Session,
+    devices::{Background, Uncovered},
+    guest,
     scribe::{Refusal, Scribing},
     stage::{Kind, Pointer, Stage, Tile},
 };
 use aulora_web_call::{
     Call, Clerk, Mine, Over, Page, Sound, Source, State, Status, Track, Trouble, Voice, Writer,
-    cameras, relays,
+    cameras, is_uncovered, relays,
 };
 use aulora_web_client::Http;
 use js_sys::Array;
@@ -97,6 +99,10 @@ pub struct Room {
     weak: RefCell<Vec<String>>,
     sound: Cell<Option<Trouble>>,
     picture: Cell<Option<Trouble>>,
+    /// The camera is off because their room can't be covered.
+    uncovered: Cell<Option<Uncovered>>,
+    /// Counts each time that the camera goes on or off, to know a late answer.
+    filming: Cell<u32>,
     ui: Ui,
     clock: RefCell<Option<Interval>>,
 }
@@ -214,6 +220,8 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
             weak: RefCell::default(),
             sound: Cell::new(None),
             picture: Cell::new(None),
+            uncovered: Cell::new(None),
+            filming: Cell::new(0),
             ui: Ui {
                 screen,
                 state,
@@ -443,6 +451,12 @@ impl Room {
         });
     }
 
+    /// Whatever was begun for the camera before doesn't count any more.
+    fn film_anew(&self) -> u32 {
+        self.filming.set(self.filming.get() + 1);
+        self.filming.get()
+    }
+
     fn open_camera(&self) {
         let (Some(number), Some(room)) = (self.present(), self.me.upgrade()) else {
             return;
@@ -451,16 +465,32 @@ impl Room {
             return;
         };
         let wanted = camera_wish(&self.choices.camera_id.borrow());
+        let turn = self.film_anew();
+        let me = self.me.clone();
+        let told = move |why| {
+            if let Some(room) = me.upgrade() {
+                room.uncover(turn, why);
+            }
+        };
         spawn_local(async move {
             let (width, height, rate) = CAMERA;
-            let opened = line.camera(&wanted, width, height, rate, None).await;
-            if !room.is_present(number) {
+            let covering = room.choices.covering(Rc::new(told)).await;
+            let is_old = || !room.is_present(number) || room.filming.get() != turn;
+            if is_old() {
+                return;
+            }
+            let opened = match covering {
+                Ok(covering) => line.camera(&wanted, width, height, rate, covering).await,
+                Err(error) => Err(error),
+            };
+            if is_old() {
                 return;
             }
             match opened {
                 Ok(true) => room.change_media(|media| media.camera = true),
                 // Something newer was wanted in the meantime.
                 Ok(false) => {}
+                Err(error) if is_uncovered(&error) => room.uncover(turn, Uncovered::Failed),
                 Err(error) => {
                     room.picture.set(Some(Trouble::of(&error)));
                     room.change_media(|media| media.camera = false);
@@ -469,7 +499,16 @@ impl Room {
         });
     }
 
+    /// The camera goes off at once, and the guest reads why.
+    fn uncover(&self, turn: u32, why: Uncovered) {
+        if self.filming.get() == turn {
+            self.uncovered.set(Some(why));
+            self.close_camera();
+        }
+    }
+
     fn close_camera(&self) {
+        self.film_anew();
         self.each(|line| line.stop(Source::Camera));
         self.change_media(|media| media.camera = false);
     }
@@ -483,6 +522,7 @@ impl Room {
 
     fn toggle_camera(&self) {
         self.picture.set(None);
+        self.uncovered.set(None);
         if self.session.borrow().media().camera {
             self.close_camera();
         } else {
@@ -517,6 +557,12 @@ impl Room {
     }
 
     fn mend_picture(&self) {
+        if self.uncovered.take().is_some() {
+            *self.choices.background.borrow_mut() = Background::Room;
+            self.open_camera();
+            self.draw();
+            return;
+        }
         let was = self.picture.take();
         self.close_camera();
         let Some(room) = self.me.upgrade() else {
@@ -591,7 +637,10 @@ impl Room {
         self.warn(&self.ui.lost, lost, Self::join_again);
         let sound = self.sound.get().map(Trouble::words);
         self.warn(&self.ui.sound, sound, Self::mend_sound);
+        let uncovered = self.uncovered.get();
+        let uncovered = uncovered.map(|why| (why.sentence(), "Turn it on and show my room"));
         let picture = self.picture.get().map(Trouble::picture_words);
+        let picture = uncovered.or(picture);
         self.warn(&self.ui.picture, picture, Self::mend_picture);
 
         let mut stage = self.stage.borrow_mut();

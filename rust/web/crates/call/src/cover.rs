@@ -7,7 +7,7 @@ use crate::{
     sending::{Covering, Filmed, Shaper, copied},
     voice::named,
 };
-use aulora_client_calls::devices::Uncovered;
+use aulora_client_calls::devices::{BACKGROUNDS, Background, OWN, Uncovered};
 use core::cell::{Cell, RefCell};
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use std::rc::Rc;
@@ -39,14 +39,39 @@ pub enum Behind {
     Picture(String),
 }
 
+/// What to draw for what somebody chose, or nothing for the room itself. `own` finds their own
+/// picture. One that is gone gives way to a blur, and never to the room.
+#[must_use]
+pub fn behind(background: &Background, own: impl FnOnce() -> Option<String>) -> Option<Behind> {
+    let id = match background {
+        Background::Room => return None,
+        Background::Blur { strong } => return Some(Behind::Blur { strong: *strong }),
+        Background::Picture(id) => id,
+    };
+    let found = if id == OWN {
+        own().map(Behind::Picture)
+    } else {
+        let known = BACKGROUNDS.iter().find(|(name, ..)| name == id);
+        known.map(|(_, _, colors)| Behind::Colors(*colors))
+    };
+    Some(found.unwrap_or(Behind::Blur { strong: true }))
+}
+
 /// Hears if it stops after it has begun. Nothing is sent any more then.
 pub type Told = Rc<dyn Fn(Uncovered)>;
 
 /// The name of the error if it can't begin. An error of the camera has another.
 pub const UNCOVERED: &str = "Uncovered";
 
-fn uncovered() -> JsValue {
+/// That error, also for whoever couldn't even load what covers a room.
+#[must_use]
+pub fn uncovered() -> JsValue {
     js::object(&[("name", UNCOVERED.into())]).into()
+}
+
+#[must_use]
+pub fn is_uncovered(error: &JsValue) -> bool {
+    js::text(error, "name") == UNCOVERED
 }
 
 /// What a `data:` address has in it. A page may not ask for one like for a file.

@@ -194,7 +194,14 @@ turned on.
   slow that down while nobody sees the page. A picture can get lost on that way: after 3 seconds without any, the
   camera goes off and its owner reads why.
 - **The choices and the own picture** of 1.x aren't taken over. Whoever hid their room there chooses it again.
-- **Guests have none,** because their page has no settings.
+- **Guests choose one before they ask to join,** beside their own picture: a blur or one of the four. Theirs isn't kept,
+  like everything else of a guest, and there is no own picture for the same reason. A camera whose room can't be
+  covered goes off there too.
+
+**The camera is off when somebody joins,** in every call, until they turn it on or have chosen "Join with my camera on",
+which is off at first and is kept in this browser. A guest chooses it for one visit. "Sound and camera" has "Show me my
+picture" beside the background: nothing of that leaves the page. The first time that somebody shows their room, one
+line says that it can be covered.
 
 **V08 is built.** The sizes and rates are those of 1.x, under its names. It begins with 15 pictures a second and not
 with 60, because the numbers of the trial are for text. Above 15, movement counts for more than sharp letters.

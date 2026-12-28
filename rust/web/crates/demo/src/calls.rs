@@ -4,7 +4,7 @@ use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Uncovered;
 use aulora_web_call::{
     Behind, Clerk, Covering, MakeCover, Mine, Over, Page, Sound, Source, State, Status, Told,
-    Voice, Writer, codec_name,
+    Voice, Writer, codec_name, uncovered,
 };
 use aulora_web_calls::{
     Covers, Engine, Facts, Filter, INSIDE, Kit, Line, MakeWriter, Opening, Powers, Room, Voices,
@@ -223,7 +223,10 @@ fn cover(behind: Behind, told: Told) -> Covering {
     };
     COVERS.with_borrow_mut(|covers| covers.push(what));
     TOLD.set(Some(told));
-    Rc::new(|_| Box::pin(async { Err(JsValue::UNDEFINED) }))
+    Rc::new(|raw| {
+        raw.stop();
+        Box::pin(async { Err(uncovered()) })
+    })
 }
 
 const COVER: Covers = || {

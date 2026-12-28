@@ -7,6 +7,7 @@ mod powers;
 mod views;
 mod writer;
 pub(crate) use devices::{own_picture, plain as constraints};
+pub(crate) use pictures::behind;
 pub use {
     pictures::can_share,
     views::{Picture, Pictures, Size},

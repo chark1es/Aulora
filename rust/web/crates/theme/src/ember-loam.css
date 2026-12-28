@@ -805,7 +805,8 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .seat.front { grid-column: 1 / -1; order: -1; width: min(100%, 120dvh); justify-self: center; }
 .seat video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .seat.screen video { object-fit: contain; }
-.seat video.mirror { transform: scaleX(-1); }
+.seat video.mirror, .own-picture.mirror { transform: scaleX(-1); }
+.own-picture { width: min(100%, 24rem); border-radius: 0.5rem; }
 .letter { font-size: 2rem; color: var(--text-muted); text-transform: uppercase; }
 .seat-name {
   position: absolute; bottom: 0; left: 0; max-width: 100%; padding: 0.125rem 0.5rem;
