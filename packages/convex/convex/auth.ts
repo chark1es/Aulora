@@ -20,6 +20,7 @@ import {
   resolveLocalAuthEnabled,
 } from "./lib/env";
 import { effectiveEnvFromSealed } from "./lib/envOverrides";
+import { authReadAllowedWhileFrozen, type FreezePhase, frozenResponse } from "./lib/freeze";
 import { extractGroups, roleNamesForGroups } from "./lib/oidc";
 
 /** Component client mounted in `convex.config.ts`. */
@@ -257,7 +258,20 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
   const base = betterAuth(createAuthOptions(ctx, pendingGroups, process.env, baseLocalEnabled));
   return {
     ...base,
-    handler: async (request: Request) => {
+    handler: async (request: Request): Promise<Response> => {
+      // Better Auth writes through its own component, which the guarded function
+      // builders do not cover, so the freeze is enforced here.
+      const phase: FreezePhase = await requireActionCtx(ctx).runQuery(internal.bridge.phase, {});
+      if (phase === "frozen") {
+        if (!authReadAllowedWhileFrozen(request)) {
+          return frozenResponse();
+        }
+        const options = createAuthOptions(ctx, pendingGroups, process.env, baseLocalEnabled);
+        return betterAuth({
+          ...options,
+          session: { ...options.session, disableSessionRefresh: true },
+        }).handler(request);
+      }
       const { env, localEnabled } = await loadAuthOverrides(ctx);
       if (env === null && localEnabled === baseLocalEnabled) {
         return base.handler(request);

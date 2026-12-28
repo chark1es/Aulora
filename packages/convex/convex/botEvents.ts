@@ -8,11 +8,11 @@ import { hasPermission, Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, type QueryCtx, query } from "./_generated/server";
 import { requireAuth } from "./lib/auth";
 import { loadBotByUserId } from "./lib/botAuth";
 import type { BotEvent, BotEventMessage, BotPollResult } from "./lib/botTypes";
 import { findChannelMember, isDmKind } from "./lib/channels";
+import { internalMutation, type QueryCtx, query } from "./lib/functions";
 import { categoryOverridesFor, channelPermissions, loadPermissionContext } from "./lib/permissions";
 import { openContent } from "./lib/sealed";
 

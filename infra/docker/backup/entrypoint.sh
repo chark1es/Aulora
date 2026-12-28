@@ -10,7 +10,8 @@
 #
 # Backups include encrypted content and sensitive metadata/configuration. The
 # original key is required for recovery. Set BACKUP_RUN_ONCE=1 to run a
-# single backup and exit. Set BACKUP_ENABLED=false to idle. Secrets are never
+# single backup and exit. `bridge <command>` runs the 2.0 move instead; see
+# bridge.mjs. Set BACKUP_ENABLED=false to idle. Secrets are never
 # printed.
 
 set -euo pipefail
@@ -77,6 +78,14 @@ case "$ADMIN_KEY" in
 esac
 export CONVEX_SELF_HOSTED_URL
 export CONVEX_SELF_HOSTED_ADMIN_KEY="$ADMIN_KEY"
+
+# --- Move to 2.0: `docker compose run --rm backup bridge <command>` ----------
+# Runs before BACKUP_TOKEN is set, so it changes nothing on a frozen server.
+if [ "${1:-}" = "bridge" ]; then
+  shift
+  unset AULORA_ENCRYPTION_KEY AULORA_KEK_WRAPPED VAULT_TOKEN EKM_PROXY_TOKEN
+  exec node /app/backup/bridge.mjs "$@"
+fi
 
 # --- BACKUP_TOKEN: the shared secret the runner uses to record results -------
 BACKUP_TOKEN_VALUE="${BACKUP_TOKEN:-}"

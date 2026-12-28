@@ -1,0 +1,315 @@
+// Operator command for the move to Aulora 2.0. Run it through the backup image:
+//
+//   docker compose --profile backups run --rm backup bridge <command>
+//
+// docs/rust-redesign/bridge-export.md has the procedure and the export format.
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { dbNameFor, timestamp } from "./backup-plan.mjs";
+import {
+  buildManifest,
+  DATABASE_DUMP,
+  ExportError,
+  SNAPSHOT,
+  verifyExport,
+} from "./final-export.mjs";
+
+const env = process.env;
+const PROJECT = env.CONVEX_PROJECT_DIR ?? "/app/packages/convex";
+const POLL_MS = Number(env.BRIDGE_POLL_MS ?? 5000);
+const TIMEOUT_MS = Number(env.BRIDGE_DRAIN_TIMEOUT ?? 900) * 1000;
+/** Jobs due sooner than this must finish; later ones are held by the freeze. */
+const DUE_SOON_MS = 5 * 60_000;
+const HOLD_BATCH = 100;
+
+function log(message) {
+  console.log(`[bridge] ${message}`);
+}
+
+/** Runs a tool. Its stderr is shown: none of these commands receives a secret argument. */
+function tool(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "inherit"],
+    ...options,
+  });
+  if (result.status !== 0) throw new Error(`${command} ${args[0]} failed`);
+  return result.stdout;
+}
+
+function convex(...args) {
+  return tool("bunx", ["convex", ...args], { cwd: PROJECT });
+}
+
+function call(name, args = {}) {
+  const output = convex("run", name, JSON.stringify(args)).trim();
+  return output.length === 0 ? null : JSON.parse(output);
+}
+
+/** Every unfinished job and, once frozen, every refused one. */
+function scanJobs() {
+  const jobs = [];
+  let cursor = null;
+  for (;;) {
+    const page = call("bridge:jobs", { cursor });
+    jobs.push(...page.jobs);
+    if (page.isDone) return jobs;
+    cursor = page.cursor;
+  }
+}
+
+function unfinished(readiness) {
+  return Object.keys(readiness.backfills).filter((key) => readiness.backfills[key] !== true);
+}
+
+/** Polls `check` until it returns nothing left to wait for. */
+async function waitFor(what, check) {
+  const deadline = Date.now() + TIMEOUT_MS;
+  for (;;) {
+    const waiting = check();
+    if (waiting.length === 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`${what} did not finish in time: ${[...new Set(waiting)].join(", ")}`);
+    }
+    log(`waiting for ${what}: ${[...new Set(waiting)].join(", ")}`);
+    await sleep(POLL_MS);
+  }
+}
+
+function status() {
+  const readiness = call("bridge:readiness");
+  const jobs = scanJobs().filter((job) => job.state !== "failed");
+  log(`server ${readiness.version}, phase ${readiness.freeze.phase}`);
+  for (const [key, complete] of Object.entries(readiness.backfills)) {
+    log(`backfill ${key}: ${complete ? "finished" : "NOT finished"}`);
+  }
+  log(`${jobs.length} scheduled jobs`);
+}
+
+async function prepare() {
+  call("maintenance:backfillMemberCount");
+  call("maintenance:backfillInstanceCounters");
+  await waitFor("backfills", () => unfinished(call("bridge:readiness")));
+  log("every backfill has finished");
+}
+
+function drain() {
+  const open = unfinished(call("bridge:readiness"));
+  if (open.length > 0) {
+    throw new Error(`run "bridge prepare" first; unfinished: ${open.join(", ")}`);
+  }
+  log(`phase ${call("bridge:drain").phase}; queued messages are still accepted, calls are not`);
+}
+
+async function freeze() {
+  const { freeze: state } = call("bridge:readiness");
+  if (state.phase === "open") throw new Error('run "bridge drain" first');
+  if (state.phase === "draining") {
+    while (call("bridge:endCalls").remaining) log("ending calls");
+    await waitFor("jobs", () =>
+      scanJobs()
+        .filter((job) => job.state === "inProgress" || job.scheduledTime < Date.now() + DUE_SOON_MS)
+        .map((job) => job.name),
+    );
+    call("bridge:freeze");
+  }
+  // From here on every write is refused. Take what is left out of the scheduler
+  // before it runs, is refused and is lost.
+  await waitFor("running jobs", () => {
+    const jobs = scanJobs();
+    const pending = jobs.filter((job) => job.state === "pending").map((job) => job.id);
+    for (let at = 0; at < pending.length; at += HOLD_BATCH) {
+      call("bridge:holdJobs", { ids: pending.slice(at, at + HOLD_BATCH) });
+    }
+    return jobs.filter((job) => job.state === "inProgress").map((job) => job.name);
+  });
+  log("the server is frozen: reads continue, every write is refused");
+}
+
+/** Sets or clears the version that sends 1.x clients to the update screen. */
+function gate(version) {
+  if (version === "off") {
+    convex("env", "remove", "AULORA_MIN_CLIENT_VERSION");
+  } else if (/^\d+\.\d+\.\d+$/.test(version ?? "")) {
+    convex("env", "set", "AULORA_MIN_CLIENT_VERSION", version);
+  } else {
+    throw new Error("usage: bridge gate <version|off>, for example bridge gate 2.0.0");
+  }
+  const { minClientVersion } = call("server:publicConfig").clientVersion;
+  const expected = version === "off" ? null : version;
+  if (minClientVersion !== expected) {
+    throw new Error(
+      `clients still see minimum ${minClientVersion}; remove the saved value in Instance settings`,
+    );
+  }
+  log(`minimum client version: ${minClientVersion ?? "none"}`);
+}
+
+async function engineVersion() {
+  const response = await fetch(`${env.CONVEX_SELF_HOSTED_URL}/version`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error("the engine did not report its version");
+  return (await response.text()).trim();
+}
+
+async function sourceFacts(readiness) {
+  const project = JSON.parse(readFileSync(join(PROJECT, "package.json"), "utf8"));
+  const revision = /^[0-9a-f]{40}$/.test(env.AULORA_SOURCE_REVISION ?? "")
+    ? env.AULORA_SOURCE_REVISION
+    : null;
+  return {
+    version: readiness.version,
+    imageVersion: project.version,
+    revision,
+    released: revision !== null && env.AULORA_SOURCE_VERSION === readiness.version,
+    allowUnreleased: env.BRIDGE_ALLOW_UNRELEASED === "1",
+    engine: env.AULORA_ENGINE_IMAGE,
+    engineReported: await engineVersion(),
+    dependencies: Object.fromEntries(
+      ["@convex-dev/better-auth", "better-auth", "convex"].map((name) => [
+        name,
+        project.dependencies[name],
+      ]),
+    ),
+  };
+}
+
+/**
+ * Counts the uploads bucket for the operator's records. The snapshot already
+ * carries every object, so an unreachable or unused store is not an error.
+ */
+function objectStore() {
+  const bucket = env.S3_STORAGE_FILES_BUCKET ?? "convex-user-files";
+  if (!env.S3_ENDPOINT_URL || !env.AWS_ACCESS_KEY_ID) return null;
+  try {
+    // `mc` reads credentials from the environment, not from its arguments.
+    const url = new URL(env.S3_ENDPOINT_URL);
+    url.username = encodeURIComponent(env.AWS_ACCESS_KEY_ID);
+    url.password = encodeURIComponent(env.AWS_SECRET_ACCESS_KEY ?? "");
+    const listing = tool("mc", ["ls", "--recursive", "--json", `source/${bucket}`], {
+      env: { ...env, MC_HOST_source: url.href.replace(/\/$/, "") },
+    });
+    const rows = listing
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line));
+    return {
+      bucket,
+      objects: rows.length,
+      bytes: rows.reduce((sum, row) => sum + (row.size ?? 0), 0),
+    };
+  } catch {
+    log("could not list the uploads bucket; its inventory is left out");
+    return null;
+  }
+}
+
+function dumpDatabase(path) {
+  const output = openSync(path, "w", 0o600);
+  try {
+    tool(
+      "pg_dump",
+      [
+        "--format=custom",
+        "-h",
+        env.POSTGRES_HOST ?? "postgres",
+        "-p",
+        env.POSTGRES_PORT ?? "5432",
+        "-U",
+        env.POSTGRES_USER ?? "convex",
+        dbNameFor(env.INSTANCE_NAME ?? "aulora"),
+      ],
+      {
+        env: { ...env, PGPASSWORD: env.POSTGRES_PASSWORD ?? "" },
+        stdio: ["ignore", output, "inherit"],
+      },
+    );
+  } finally {
+    closeSync(output);
+  }
+}
+
+async function exportFinal() {
+  const readiness = call("bridge:readiness");
+  if (readiness.freeze.phase !== "frozen") throw new Error('run "bridge freeze" first');
+  process.umask(0o077);
+  const createdAt = Date.now();
+  const directory = join(env.BACKUP_DIR ?? "/backup", "bridge", timestamp(createdAt));
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  try {
+    log("dumping the database");
+    dumpDatabase(join(directory, DATABASE_DUMP));
+    log("exporting the workspace and its files");
+    convex("export", "--include-file-storage", "--path", join(directory, SNAPSHOT));
+    log("checking every table and file");
+    const manifest = await buildManifest(directory, {
+      createdAt,
+      // Read again: the freeze must have held for the whole export.
+      readiness: call("bridge:readiness"),
+      source: await sourceFacts(readiness),
+      providers: call("server:publicConfig").auth.providers,
+      jobs: scanJobs(),
+      objectStore: objectStore(),
+      acceptMissing: env.BRIDGE_ACCEPT_MISSING === "1",
+    });
+    const text = `${JSON.stringify(manifest, null, 2)}\n`;
+    const digest = createHash("sha256").update(text).digest("hex");
+    writeFileSync(join(directory, "manifest.json"), text);
+    writeFileSync(join(directory, "manifest.sha256"), `${digest}  manifest.json\n`);
+    log(`export ready in ${directory}`);
+    log(`manifest SHA-256: ${digest}`);
+    log("Write the digest down. The 2.0 importer asks for it.");
+  } catch (error) {
+    // An export without a manifest is never valid and holds private data.
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function verify(directory) {
+  if (directory === undefined) throw new Error("usage: bridge verify <directory>");
+  const { sha256 } = await verifyExport(directory);
+  log(`the export is complete; manifest SHA-256: ${sha256}`);
+}
+
+function unfreeze() {
+  let restored = 0;
+  for (;;) {
+    const result = call("bridge:unfreeze");
+    restored += result.restored;
+    if (!result.remaining) break;
+  }
+  log(`the server accepts writes again; ${restored} held jobs restored`);
+}
+
+const COMMANDS = new Map([
+  ["status", status],
+  ["prepare", prepare],
+  ["drain", drain],
+  ["freeze", freeze],
+  ["gate", gate],
+  ["export", exportFinal],
+  ["verify", verify],
+  ["unfreeze", unfreeze],
+]);
+
+const [name, argument] = process.argv.slice(2);
+const command = COMMANDS.get(name);
+if (command === undefined) {
+  console.error(`usage: bridge <${[...COMMANDS.keys()].join("|")}>`);
+  process.exitCode = 2;
+} else {
+  try {
+    await command(argument);
+  } catch (error) {
+    const problems = error instanceof ExportError ? error.problems : [error.message];
+    for (const problem of problems) console.error(`[bridge] ERROR: ${problem}`);
+    process.exitCode = 1;
+  }
+}

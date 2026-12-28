@@ -3,7 +3,6 @@ import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx, mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
 import { assertMayParticipate } from "./lib/bans";
@@ -16,6 +15,7 @@ import {
   MASS_PING_WINDOW_MS,
 } from "./lib/broadcastMentions";
 import { requireChannelAccess } from "./lib/channels";
+import { internalMutation, type MutationCtx, mutation, query } from "./lib/functions";
 import { recordLicenseActivity } from "./lib/licenseActivity";
 import { filterMentionIds, mentionUserIdsForRoles } from "./lib/mentionIds";
 import { clampPageSize } from "./lib/pagination";
