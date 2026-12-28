@@ -357,6 +357,39 @@ fn a_file_goes_in_parts_and_can_be_stopped(cx: &mut TestAppContext) {
     assert_eq!(stage.sent("attachments.discard", cx), 1);
 }
 
+/// Where the app hears what features have to say.
+struct Shade {
+    said: Vec<Notice>,
+    _hears: Option<Subscription>,
+}
+
+#[gpui::test]
+fn a_notice_reaches_the_app_until_someone_signs_out(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shade = cx.new(|cx| Shade {
+        said: vec![],
+        _hears: hear_notices(cx, |this: &mut Shade, notice, _| {
+            this.said.push(notice.clone());
+        }),
+    });
+    let route = Route::object("mail", "letter", "l1").unwrap();
+    let say = |cx: &mut TestAppContext| {
+        let route = route.clone();
+        cx.update(|cx| stage.access.notify("Theo", "The tiles are here", route, cx));
+        cx.run_until_parked();
+        shade.read_with(cx, |shade, _| shade.said.clone())
+    };
+    let notice = Notice {
+        number: stage.access.number(),
+        title: "Theo".into(),
+        words: "The tiles are here".into(),
+        route: route.clone(),
+    };
+    assert_eq!(say(cx), [notice.clone()]);
+    stage.play(cx, Played::sign_out);
+    assert_eq!(say(cx), [notice]);
+}
+
 impl Access {
     /// Returns the revision that it has then.
     fn store_draft(&self, stream: &str, slot: &str, text: &str, cx: &mut TestAppContext) -> u64 {
