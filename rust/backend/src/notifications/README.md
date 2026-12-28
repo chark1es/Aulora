@@ -91,7 +91,7 @@ may use HTTP and a private address. The relay makes that request, looks the name
 
 | Variable | For |
 | --- | --- |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x. The subject is the server's own address by default |
 | `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. The same value as for the relay. Without a port, only 80 and 443 |
 | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones, as in 1.x. The relay may be inside of the network |
 

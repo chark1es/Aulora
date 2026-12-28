@@ -158,7 +158,6 @@ async fn world() -> Option<World> {
             .env
             .with("VAPID_PUBLIC_KEY", &URL.encode(&key))
             .with("VAPID_PRIVATE_KEY", &secret)
-            .with("VAPID_SUBJECT", "mailto:push@example.com")
             .with("PUSH_RELAY_URL", "http://push-relay:8790/")
             .with("PUSH_RELAY_TOKEN", "synthetic")
             .with("AULORA_SERVER_ID", "server-1");
@@ -404,7 +403,7 @@ async fn no_wake_says_what_happened() {
     let expected = json!({
         "aud": "https://push.example.com",
         "exp": world.server.now() / 1000 + 12 * 60 * 60,
-        "sub": "mailto:push@example.com",
+        "sub": crate::support::ORIGIN,
     });
     assert_eq!(claims, expected);
     // The relay refuses every field that isn't one of these.

@@ -149,8 +149,9 @@ pub(super) struct Push {
     server: String,
 }
 
-/// `Err` if the variables are there and can't be used.
-fn vapid(env: &Env) -> Result<Option<Vapid>, &'static str> {
+/// `Err` if the variables are there and can't be used. Push services want to know
+/// whom to ask about this server, and by default that is its own address.
+fn vapid(env: &Env, origin: &str) -> Result<Option<Vapid>, &'static str> {
     let (Some(public), Some(private)) = (env.get("VAPID_PUBLIC_KEY"), env.get("VAPID_PRIVATE_KEY"))
     else {
         return Ok(None);
@@ -171,10 +172,7 @@ fn vapid(env: &Env) -> Result<Option<Vapid>, &'static str> {
     Ok(Some(Vapid {
         pair,
         public: public.into(),
-        subject: env
-            .get("VAPID_SUBJECT")
-            .unwrap_or("mailto:owner@example.com")
-            .into(),
+        subject: env.get("VAPID_SUBJECT").unwrap_or(origin).into(),
     }))
 }
 
@@ -202,7 +200,7 @@ pub(super) async fn environment(state: &State, db: &mut PgConnection) -> Result<
 /// What an operator should know about the settings. Said from time to time and
 /// not for each message.
 pub(super) fn complain(env: &Env) {
-    for problem in [vapid(env).err(), relay(env, "").err()]
+    for problem in [vapid(env, "").err(), relay(env, "").err()]
         .into_iter()
         .flatten()
     {
@@ -225,7 +223,7 @@ impl Push {
 
     pub fn of(env: &Env, origin: &str) -> Self {
         Self {
-            vapid: vapid(env).unwrap_or_default(),
+            vapid: vapid(env, origin).unwrap_or_default(),
             relay: relay(env, origin).unwrap_or_default(),
             hosts: Hosts::parse(env.get(Hosts::VARIABLE).unwrap_or_default()).0,
             server: env.get("AULORA_SERVER_ID").unwrap_or(origin).into(),
@@ -475,10 +473,11 @@ mod tests {
     #[test]
     fn settings_that_cannot_work_count_as_missing() {
         let env = Env::new([("VAPID_PUBLIC_KEY", "a"), ("VAPID_PRIVATE_KEY", "b")]);
-        assert!(vapid(&env).is_err());
-        assert!(matches!(vapid(&Env::default()), Ok(None)));
+        const ORIGIN: &str = "https://team.example";
+        assert!(vapid(&env, ORIGIN).is_err());
+        assert!(matches!(vapid(&Env::default(), ORIGIN), Ok(None)));
         let env = Env::new([("PUSH_RELAY_URL", "ftp://a"), ("PUSH_RELAY_TOKEN", "b")]);
-        let relay = |env: &Env| super::relay(env, "https://team.example");
+        let relay = |env: &Env| super::relay(env, ORIGIN);
         assert!(relay(&env).is_err());
         let env = Env::new([
             ("PUSH_RELAY_URL", "http://push-relay:8790/"),
