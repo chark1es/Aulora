@@ -7,6 +7,7 @@ use serde_json::Value;
 
 #[macro_use]
 pub mod access;
+pub mod administration;
 pub mod board;
 pub mod bots;
 pub mod calendar;
@@ -17,6 +18,7 @@ mod frame;
 pub mod github;
 mod id;
 pub mod identity;
+pub mod licensing;
 pub mod notes;
 pub mod notifications;
 pub mod operations;

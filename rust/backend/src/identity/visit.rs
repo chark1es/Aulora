@@ -18,7 +18,10 @@ use super::{
     providers::{self, Trip},
     secret, sessions, settings, sign_in,
 };
-use crate::{Address, Caller, Ctx, Error, Result, State, http::cookie};
+use crate::{
+    Address, Caller, Ctx, Error, Result, State,
+    http::{Body, cookie},
+};
 use aulora_api::identity::{Connect, Exchange, Return, SignIn, VISIT_MS};
 use axum::{
     Json,
@@ -390,7 +393,7 @@ async fn collect(ctx: &mut Ctx, code: &str, verifier: &str) -> Result<Identity> 
 pub(super) async fn exchange(
     client: Client,
     Shared(state): Shared<State>,
-    Json(wire): Json<Exchange>,
+    Body(wire): Body<Exchange>,
 ) -> Result<Response> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let identity = collect(&mut ctx, &wire.code, &wire.verifier).await?;
@@ -419,7 +422,7 @@ pub(super) async fn exchange(
 pub(super) async fn connect(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<Connect>,
+    Body(wire): Body<Connect>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, Some(caller)).await?;
     let identity = collect(&mut ctx, &wire.code, &wire.verifier).await?;

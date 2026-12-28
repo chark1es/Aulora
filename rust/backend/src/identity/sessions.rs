@@ -2,6 +2,8 @@
 use super::{Client, MINUTE_MS, Private, factor, limited, password, secret};
 use crate::{
     Answer, COOKIE, Caller, Ctx, Error, Handle, Result, Run, State, View,
+    http::Body,
+    licensing,
     session::{SESSION_MS, token_hash},
     stored_id,
 };
@@ -71,6 +73,7 @@ pub(super) async fn start(
     .bind(proof.name())
     .execute(ctx.db())
     .await?;
+    licensing::record(ctx.db(), user, now).await?;
     Ok(SignIn::Session {
         user: user.clone(),
         session,
@@ -224,7 +227,7 @@ pub(super) async fn prove(ctx: &mut Ctx, session: &Id, proof: Proof) -> Result<(
 pub(super) async fn confirm(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<Confirm>,
+    Body(wire): Body<Confirm>,
 ) -> Result<Private<Json<()>>> {
     let user = &caller.user;
     limited(&state, &format!("confirm:{user}"), 10, 2).await?;

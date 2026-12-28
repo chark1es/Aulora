@@ -127,6 +127,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `S3_REGION` | us-east-1 | The bucket's region. |
 | `S3_ACCESS_KEY` | aulora | The account there. The bundled MinIO takes it as its own. |
 | `S3_SECRET_KEY` 🔒 | generated | Its secret. |
+| `UPLOAD_MAX_BYTES` | 26214400 | The largest upload, until an owner saves a limit in the app. |
 
 ## Calls
 
@@ -149,6 +150,8 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | --- | --- | --- |
 | `PUSH_RELAY_URL` |  | The relay that wakes phones. It never sees content. |
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
+| `PUSH_RELAY_ENABLED` | true | `false` wakes no phones, although a relay is set up. |
+| `AULORA_SERVER_ID` | the public address | The name of this server in a wake. Phones learn it from the server. |
 
 ## Backups
 
@@ -185,6 +188,13 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_COOLIFY_URL` |  | Coolify's address. |
 | `AULORA_COOLIFY_APPLICATION_UUID` |  | This server's application there. |
 | `AULORA_COOLIFY_API_TOKEN` 🔒 |  | A token that may change and deploy it. |
+
+## Commercial license
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `AULORA_LICENSE_SERVER_URL` | the Aulora licensing server | Who checks a commercial license key and takes its monthly reports. It must be https. |
+| `AULORA_LICENSE_PUBLIC_KEY` | built in | The public key that it signs its answers with, as PEM with `\n` for each line break. |
 
 ## Moving from 1.x
 

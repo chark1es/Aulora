@@ -14,6 +14,9 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use doctor::{Effort, Finding, Level, encryption, examine};
+pub(crate) use jobs::{Queue, requeue};
+
 use crate::{Answer, Ctx, Error, Handle, Module, Result, View, access, identity, stored_id};
 use aulora_api::{
     Id,

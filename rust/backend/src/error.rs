@@ -30,6 +30,11 @@ impl Error {
     pub(crate) fn too_large() -> Self {
         Self::invalid("That's too much for one request.")
     }
+    /// For what can't be read. It never quotes what was sent, which can hold a
+    /// password or a key.
+    pub(crate) fn malformed() -> Self {
+        Self::invalid("The request has missing or malformed fields.")
+    }
     pub fn denied() -> Self {
         Self::new(Code::Denied, "You don't have permission to do that.")
     }

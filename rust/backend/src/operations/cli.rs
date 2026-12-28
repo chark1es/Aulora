@@ -200,7 +200,7 @@ async fn test_mail(state: &State, to: &str) -> anyhow::Result<()> {
 
 async fn examine(state: &State, json: bool) -> anyhow::Result<()> {
     use doctor::Level;
-    let findings = doctor::examine(state).await;
+    let findings = doctor::examine(state, doctor::Effort::Full).await;
     if json {
         println!("{}", serde_json::to_string_pretty(&findings)?);
     } else {

@@ -28,7 +28,7 @@ pub(crate) use visit::{
     visit_cookie,
 };
 
-use crate::{Address, Error, Job, Module, Result, Run, State, limit};
+use crate::{Address, Error, Job, Module, Result, Run, State, administration, limit};
 use aulora_api::identity::path;
 use axum::{
     Router,
@@ -92,8 +92,11 @@ impl FromRequestParts<State> for Client {
             Some(origin) if origin == state.settings().origin.as_str() => Self::Browser,
             Some(_) => return Err(Error::denied()),
         };
-        let per_minute = state
-            .env()
+        let env = {
+            let mut db = state.pool().acquire().await?;
+            administration::environment(state, &mut db).await?
+        };
+        let per_minute = env
             .get("AUTH_RATE_LIMIT_MAX")
             .and_then(|max| max.parse().ok())
             .filter(|max| *max > 0)

@@ -5,15 +5,16 @@ use aulora_api::{
 };
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::to_bytes,
     extract::{
         DefaultBodyLimit, FromRequest, FromRequestParts, Path, Request, State as Shared,
-        ws::WebSocketUpgrade,
+        rejection::JsonRejection, ws::WebSocketUpgrade,
     },
     http::{HeaderMap, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The browser's session. `__Host-` ties it to this origin over HTTPS.
@@ -45,6 +46,24 @@ fn token<'a>(headers: &'a HeaderMap, origin: &str) -> Option<&'a str> {
     (1..=MAX_TOKEN).contains(&token.len()).then_some(token)
 }
 
+/// The JSON of a request. Every route takes it like this and not as `Json`, whose
+/// refusal quotes what was sent.
+pub(crate) struct Body<T>(pub T);
+
+impl<T: DeserializeOwned> FromRequest<State> for Body<T> {
+    type Rejection = Error;
+
+    async fn from_request(request: Request, state: &State) -> Result<Self> {
+        match Json::from_request(request, state).await {
+            Ok(Json(body)) => Ok(Self(body)),
+            Err(JsonRejection::BytesRejection(_)) => {
+                Err(Error::invalid("The request is too large, or it broke off."))
+            }
+            Err(_) => Err(Error::malformed()),
+        }
+    }
+}
+
 impl FromRequestParts<State> for Caller {
     type Rejection = Error;
 
@@ -65,9 +84,9 @@ async fn run_command(Shared(state): Shared<State>, caller: Caller, request: Requ
             return (StatusCode::PAYLOAD_TOO_LARGE, failure).into_response();
         }
     };
-    let request = Request::from_parts(parts, Body::from(body));
-    match Json::<Call>::from_request(request, &state).await {
-        Ok(Json(call)) => command::execute(&state, &caller, &call)
+    let request = Request::from_parts(parts, body.into());
+    match Body::<Call>::from_request(request, &state).await {
+        Ok(Body(call)) => command::execute(&state, &caller, &call)
             .await
             .map(Json)
             .into_response(),
@@ -79,7 +98,7 @@ async fn run_query(
     Shared(state): Shared<State>,
     caller: Caller,
     Path(name): Path<String>,
-    Json(args): Json<Value>,
+    Body(args): Body<Value>,
 ) -> Result<Json<Value>> {
     view::query(&state, &caller, &name, args).await.map(Json)
 }

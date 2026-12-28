@@ -131,9 +131,7 @@ type EndAccount = for<'a> fn(&'a mut Ctx, &'a Id) -> Boxed<'a, ()>;
 type EndAccess = for<'a> fn(&'a mut Ctx, Option<&'a Id>) -> Boxed<'a, ()>;
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
-    // Serde's message can quote the input, which may be private.
-    serde_json::from_value(value)
-        .map_err(|_| Error::invalid("The request has missing or malformed fields."))
+    serde_json::from_value(value).map_err(|_| Error::malformed())
 }
 
 fn command<C: Handle>(ctx: &mut Ctx, value: Value) -> Boxed<'_, Value> {

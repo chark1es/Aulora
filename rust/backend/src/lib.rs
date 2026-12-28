@@ -5,6 +5,7 @@ extern crate self as aulora_backend;
 
 mod access;
 mod address;
+mod administration;
 mod base;
 mod board;
 mod bots;
@@ -25,6 +26,7 @@ mod installation;
 mod jobs;
 mod keys;
 mod legacy;
+mod licensing;
 pub mod limit;
 mod mail;
 mod module;
@@ -40,6 +42,7 @@ mod socket;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod support;
+mod trouble;
 mod view;
 mod waiting;
 mod webhooks;
@@ -107,6 +110,8 @@ pub fn modules() -> Vec<Module> {
         bots::module(),
         webhooks::module(),
         operations::module(),
+        administration::module(),
+        licensing::module(),
     ];
     modules.extend(rehearsal());
     modules

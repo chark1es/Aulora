@@ -319,3 +319,31 @@ every script. All others keep the limit of 256 KB.
 - The payloads, limits and answers of webhooks, and that they name nobody.
 - The limits of files, variables and logs, and the runner's protocol.
 - Someone who manages bots can switch on, restart or delete one that holds more than they do.
+
+## Administration
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Backups could fail for months, and only the backup list said so. | Owners get a mail when one fails or none was made for two days, and again each week. | Owners | Repair the backups. With `BACKUP_ENABLED=false` nobody gets mail. |
+| The push relay's switch, address and server ID in the panel did nothing. Only the environment counted. | They work. The address and the token are saved together. | Owners who use the panel. **The import leaves the old values behind:** they did nothing, and now they could stop push that works. | Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as before, or enter them in the app. |
+| An `http` address was accepted for the push relay. | An owner can enter only `https`. The deployment can still set `http`. | Owners with a relay on a private network | `PUSH_RELAY_URL` in the deployment |
+| A switch in the panel turned off the note about nightly backups, and not the backups. | It is gone. | Owners who used it | `BACKUP_ENABLED=false` |
+| `AULORA_ICE_SERVERS` could be set. | It is gone. LiveKit tells apps which servers to use, and `TURN_URLS` adds relays. | Operators with their own STUN server | `TURN_URLS`, or LiveKit's own settings |
+| `TURN_URLS` took any text. | Every entry must start with `turn:` or `turns:`. | Owners who mistyped one | Nothing |
+| Changing a variable needed an owner's session. | It also needs a password or code from the last ten minutes. | Owners | Nothing |
+| The channel count included conversations. | It doesn't. | Owners, who see a smaller number | Nothing |
+| Every number was exact. | Above 5,000 rows it can be half an hour old. | Owners of large workspaces | Nothing |
+
+## Licensing
+
+The key, the requests, the signed answers, who counts and what an expired license means are as in 1.x.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Anyone who could read the database could read the key. | It is sealed. | Nobody | Nothing |
+| Changing or removing the key needed an owner's session. | It also needs a password or code from the last ten minutes. | Owners | Nothing |
+| Saving the same key again made it invalid until the next answer. | It keeps its state. | Nobody | Nothing |
+| The panel said nothing about a failed validation until the old one had expired. | It says at once what went wrong. | Owners | Nothing |
+| An answer that a license had expired could show as a connection problem. | It shows as expired. | Owners of an expired license | Renew it |
+| The last report of a month could be sent before the month's last message was stored. | It waits five minutes. | Nobody | Nothing |
+| With more than 24 licenses over time, the newest ones weren't reported. | Finished licenses no longer take a place. | Nobody so far | Nothing |
