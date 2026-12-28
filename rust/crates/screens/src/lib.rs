@@ -18,7 +18,6 @@ mod rooms;
 pub mod stores;
 pub mod text;
 pub mod view;
-mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 
