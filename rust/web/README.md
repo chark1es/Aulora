@@ -227,8 +227,9 @@ the message that quotes it.
   an answer, and the browser asks before the page is left meanwhile. Nothing of it is kept over a reload. It names the
   version that was on screen when the button was pressed, so whoever saved since is never overwritten. If a file changes
   or goes away on the disk while it is sent, the upload ends and says so, and nothing of it stays on the server. Chromium
-  refuses to read such a file by itself. Firefox doesn't, and no page can ask which kind of browser it has. So [each part
-  gets a sum](features/attachments/src/sums.rs) before it is sent, and the whole file is read once more before the end.
+  refuses to read such a file by itself. Firefox doesn't, the WebKit of the tests on Linux never ended the request, and no
+  page can ask which kind of browser it has. So [each part is read](features/attachments/src/sums.rs) into memory, at most
+  six at once, gets a sum and is sent from there. The whole file is read once more before the end.
   What this can't see is a file that grows between being picked and being sent: the browser still knows the old size. The
   test records what each one does then.
 - **A whole folder.** The browser gives everything in it, and what the server takes no file of stays out. It has

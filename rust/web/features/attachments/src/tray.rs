@@ -5,7 +5,7 @@ use crate::{
     clean::{Look, look},
     folder::{Begun, DROPPED, Stock, Whole},
     known, picture, size_text,
-    sums::Sums,
+    sums::{self, Sums},
 };
 use aulora_api::{
     Code, Id,
@@ -22,7 +22,6 @@ use aulora_web_ui::{For, Show};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::RefCell, rc::Rc, time::Duration};
-use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, File, HtmlInputElement};
 
 pub const CHANGED: &str = "This file changed or went away while it was being sent, so nothing of it was \
@@ -600,7 +599,7 @@ pub async fn readable(file: &Blob) -> bool {
     let Ok(first) = file.slice_with_f64_and_f64(0., 1.) else {
         return false;
     };
-    JsFuture::from(first.array_buffer()).await.is_ok()
+    sums::read(&first).await.is_some()
 }
 
 impl Desk {
@@ -797,25 +796,30 @@ impl Job {
                     Variant::Original => Some(&self.body),
                     Variant::Thumbnail => self.small.as_ref(),
                 };
-                let (from, to) = (part.bytes.start as f64, part.bytes.end as f64);
-                let bytes = whole.and_then(|all| all.slice_with_f64_and_f64(from, to).ok());
-                let Some(bytes) = bytes else {
-                    return self.changed(Some(part.piece));
+                let _room = sums::room().await;
+                // Somebody can have removed it while it waited for its turn.
+                if matches!(
+                    self.upload.borrow().state(),
+                    State::Gone | State::Refused(_)
+                ) {
+                    return;
+                }
+                let read = match whole {
+                    Some(whole) => sums::part(whole, &part.bytes).await,
+                    None => None,
                 };
                 // The small picture is no file.
                 let is_file = part.piece.variant == Variant::Original;
-                if is_file && !self.sums.note(&self.body, &part.bytes).await {
+                let bytes = read.and_then(|(bytes, sum)| {
+                    let same = !is_file || self.sums.note(&part.bytes, sum);
+                    same.then(|| sums::from_memory(&bytes)).flatten()
+                });
+                let Some(bytes) = bytes else {
                     return self.changed(Some(part.piece));
-                }
+                };
                 match self.shell.http().put(&part.path, &bytes).await {
                     Ok(()) => self.upload.borrow_mut().arrived(part.piece),
-                    Err(failure) => {
-                        // It looks as if nobody answered, but sending it again never helps.
-                        if failure.is_none() && !readable(&bytes).await {
-                            return self.changed(Some(part.piece));
-                        }
-                        failed(Some(part.piece), Trouble::of(failure.as_ref()));
-                    }
+                    Err(failure) => failed(Some(part.piece), Trouble::of(failure.as_ref())),
                 }
             }
             Next::Finish(finish) => {

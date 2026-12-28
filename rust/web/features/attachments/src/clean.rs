@@ -2,10 +2,10 @@
 //! anything of it leaves. Whatever this client ever records goes through here too.
 //! What that means is decided in `aulora-client-clean`, for every client. This
 //! reads for it, and puts the cleaned file together.
+use crate::sums;
 use aulora_client_clean::{Cleaner, Kind, Outcome, Piece, Plan, Step, Tells};
 use js_sys::{Array, Uint8Array};
 use std::ops::Range;
-use wasm_bindgen_futures::JsFuture;
 use web_sys::Blob;
 
 /// A film can have megabytes of zeros in the end, and they are one small piece
@@ -44,8 +44,7 @@ fn slice(file: &Blob, range: &Range<u64>) -> Option<Blob> {
 }
 
 async fn read(file: &Blob, range: &Range<u64>) -> Option<Vec<u8>> {
-    let bytes = slice(file, range)?.array_buffer();
-    let bytes = JsFuture::from(bytes).await.ok()?;
+    let bytes = sums::read(&slice(file, range)?).await?;
     Some(Uint8Array::new(&bytes).to_vec())
 }
 

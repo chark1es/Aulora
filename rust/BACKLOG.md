@@ -16,8 +16,6 @@ The measurements above still decide whether it is enough.
 
 ## Desktop client (slices 6 and later)
 
-- **Jump offers only people one has a conversation with.** For anyone else it would have to ask the server
-  who there is, and to begin a conversation.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 - **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
@@ -314,6 +312,32 @@ since d7bc9fa5. With an image that has that check, or with a relay in Rust:
 - change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
 - let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
 - change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
+
+## Colors of a call that aren't BT.601
+
+A picture in a call is light and color in one of several ways. All apps here read every one as BT.601 with
+light from 16 to 235, which is what they send themselves. A canvas in Chromium comes in BT.709 from 0 to 255, and
+then 00c800 is 01fd00 on a phone. Dark parts have to turn black like that, and light ones white.
+
+**Who sends one:** the web client of 2.0, for a camera with something behind the person. `cover.js` makes each of its
+pictures from an `OffscreenCanvas`. That one isn't measured yet. It is to be put right where it is sent, so that no
+app has to know about it.
+
+**A screen shared from a browser is right.** Measured on an emulator with Android 16 at de1f48885, with a real
+`getDisplayMedia` in Chromium, as sent and as shown:
+
+| | black | white | green | gray | what Chromium says of the track |
+|---|---|---|---|---|---|
+| a tab | 000000, 000000 | ffffff, ffffff | 00c800, 00c801 | 808080, 7e817e | I420, narrow range, `bt709` |
+| a whole screen | 000000, 000002 | ffffff, ffffff | 00c800, 00c801 | 808080, 82807e | I420, narrow range, `smpte170m` |
+
+The green of the tab is what BT.601 gives, although Chromium says BT.709. Nobody has looked into why. So 2.0 gets
+no change of ours to `webrtc-sys` for this.
+
+If it is needed one day: WebRTC's decoded frames have it (`webrtc::VideoFrame::color_space()`), but `webrtc-sys`
+0.4.2 has no function for that. It would go to the apps in `Planes`, with BT.601 as before if nobody says anything,
+and from there into `rgbx` of the Android app ([canvas.rs](apps/mobile-android/src/canvas.rs)), the iPhone's
+buffers and `write_bgra` of the call engine, which the desktop uses.
 
 ## Verified links that open the phone apps (A09)
 

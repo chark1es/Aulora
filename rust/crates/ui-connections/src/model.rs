@@ -109,6 +109,11 @@ impl Model {
         self.services.as_ref()
     }
 
+    /// Also for an account that nobody can use right now, because its words are still here.
+    pub fn unsaved_mark(&self) -> Option<u64> {
+        self.services.as_ref()?.unsaved_mark()
+    }
+
     pub fn notice(&self) -> Option<SharedString> {
         self.notice.clone()
     }
@@ -240,6 +245,11 @@ impl Model {
     /// What came of such a change, once.
     pub fn ended(&mut self, op: &Id) -> Option<Result<serde_json::Value, Failure>> {
         self.services.as_mut()?.ended(op)
+    }
+
+    pub fn tell(&mut self, words: String, cx: &mut Context<Self>) {
+        self.notice = Some(words.into());
+        cx.notify();
     }
 
     pub fn hush(&mut self, cx: &mut Context<Self>) {

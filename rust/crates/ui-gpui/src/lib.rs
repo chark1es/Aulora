@@ -375,9 +375,15 @@ impl Shell {
     }
     fn observe_popups(window: &mut Window, cx: &mut Context<Self>) -> Entity<input::TextInput> {
         let query = input::field(cx, "query", "Jump to");
-        cx.observe(&query, |this, _, cx| {
+        cx.observe(&query, |this, query, cx| {
             if let Some(popup) = &mut this.popup {
                 popup.reset_results();
+            }
+            if this.covered() {
+                let phrase = query.read(cx).content.clone();
+                let server = this.server_info(cx).id.clone();
+                // A feature can ask the window something.
+                cx.defer(move |cx| features::look_up(&server, &phrase, cx));
             }
             cx.notify()
         })

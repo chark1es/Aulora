@@ -19,7 +19,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use aulora_api::Id;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen};
 use aulora_workspace::{Restore, Route};
-use gpui::{App, AppContext as _, Entity, SharedString};
+use gpui::{AnyView, App, AppContext as _, Entity, Global, SharedString, Window};
 
 pub use self::model::{Model, Said, Saving};
 use self::page::{Page, PageScreen, Target};
@@ -27,6 +27,15 @@ use self::page::{Page, PageScreen, Target};
 /// The models of all accounts that someone has looked at, by the server's ID. They stay when
 /// the last tab closes, because a move or a file can still be on its way.
 type Models = Rc<RefCell<HashMap<String, Entity<Model>>>>;
+
+/// What becomes of the address of something at GitHub that someone has chosen.
+pub type Chosen = Rc<dyn Fn(String, &mut Window, &mut App)>;
+type Chooser = dyn Fn(&Host, Chosen, &mut App) -> Option<AnyView>;
+
+/// Shows what someone can choose from GitHub, or nothing without a connected account. The app
+/// sets it, because GitHub is another section. Without it, a card takes only addresses.
+pub struct FromGitHub(pub Box<Chooser>);
+impl Global for FromGitHub {}
 
 /// Register it once, before the first window opens.
 #[derive(Default)]
