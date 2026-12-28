@@ -91,7 +91,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     self.on_reply(claim, &push, &session, reply, via).await?
                 }
                 Next::Query => self.query(claim, &push, &session).await?,
-                Next::Resume(received) => self.resume(claim, &push, &session, received).await?,
+                Next::Resume(received) => {
+                    self.resume_session(claim, &push, &session, received)
+                        .await?
+                }
             };
             match flow {
                 Flow::Go(step) => next = step,
@@ -221,7 +224,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// R5: the same P and m_P, at most twice, from the server's offset.
-    async fn resume(
+    async fn resume_session(
         &self,
         claim: &Claim,
         push: &Push,
