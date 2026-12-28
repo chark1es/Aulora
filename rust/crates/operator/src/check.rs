@@ -22,10 +22,20 @@ use url::Url;
 pub fn docker(machine: &dyn Machine) -> anyhow::Result<()> {
     machine
         .docker(&["info", "--format", "{{.ServerVersion}}"], None)
-        .context("Docker isn't usable. Start it, and make sure that you may use it")?;
+        .map_err(|e| {
+            let text = format!("{e:#}");
+            e.context(if text.contains("permission denied") {
+                "you may not use Docker. Run this with sudo, or add yourself to the group `docker` \
+                 with `sudo usermod -aG docker $USER` and sign in again"
+            } else {
+                "Docker isn't usable. Start it first"
+            })
+        })?;
     let version = machine
         .docker(&["compose", "version", "--short"], None)
-        .context("Docker's Compose plugin is missing")?;
+        .context(
+            "Docker's Compose plugin is missing. See https://docs.docker.com/compose/install/linux/",
+        )?;
     ensure!(
         new_enough(&version),
         "Docker Compose 2.24 or newer is needed, and this is {version}"
@@ -44,7 +54,7 @@ fn new_enough(version: &str) -> bool {
 /// The public address, as the server insists on it.
 pub fn site_url(text: &str) -> anyhow::Result<String> {
     let wrong = "the address must look like https://team.example.com, without a path";
-    let url = Url::parse(text.trim()).context(wrong)?;
+    let url = Url::parse(text.trim()).map_err(|_| anyhow::anyhow!(wrong))?;
     let host = url.host_str().context(wrong)?;
     let local = ["localhost", "127.0.0.1"].contains(&host);
     ensure!(
@@ -72,6 +82,80 @@ pub fn email(text: &str) -> anyhow::Result<String> {
         "that isn't an email address"
     );
     Ok(text.to_owned())
+}
+
+/// The sender of the server's mail, as the server insists on it.
+pub fn sender(text: &str) -> anyhow::Result<String> {
+    let text = text.trim();
+    let address = match text.strip_suffix('>') {
+        Some(rest) => rest.rsplit_once('<').map(|(_, address)| address),
+        None => Some(text),
+    };
+    // Not every address has a dot, because a relay of one's own takes others too.
+    let sound = |address: &str| {
+        let parts = address.rsplit_once('@');
+        parts.is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty())
+            && !address.contains(char::is_whitespace)
+    };
+    ensure!(
+        address.is_some_and(sound) && !text.contains(char::is_control),
+        "the sender must look like `Aulora <aulora@example.com>`, or be an address alone"
+    );
+    Ok(text.to_owned())
+}
+
+/// A mail server's name, and its port if one stands behind it.
+pub fn mail_server(text: &str) -> anyhow::Result<(String, Option<u16>)> {
+    let text = text.trim();
+    let wrong = "that must be the name of a mail server, such as smtp.example.com, or with its port \
+                 smtp.example.com:587";
+    // An IPv6 address has several.
+    let (name, port) = match text.split_once(':') {
+        Some((name, port)) if !port.contains(':') => {
+            let port = port.parse::<u16>().ok();
+            let port = port.filter(|port| *port > 0).context(wrong)?;
+            (name, Some(port))
+        }
+        _ => (text, None),
+    };
+    let fits = |c: char| c.is_ascii_alphanumeric() || "-._:[]".contains(c);
+    ensure!(!name.is_empty() && name.chars().all(fits), wrong);
+    Ok((name.to_owned(), port))
+}
+
+const GB: u64 = 1024 * 1024 * 1024;
+
+/// What Docker's machine has too little of, with room for so many more bytes than an empty
+/// server needs.
+pub fn scarce(machine: &dyn Machine, more: u64) -> Vec<String> {
+    let format = "{{.MemTotal}} {{.NCPU}} {{.DockerRootDir}}";
+    let facts = machine.docker(&["info", "--format", format], None);
+    let facts = facts.unwrap_or_default();
+    let mut facts = facts.splitn(3, ' ');
+    let mut number = || facts.next().and_then(|text| text.parse::<u64>().ok());
+    let (memory, processors) = (number(), number());
+    let mut found = Vec::new();
+    // A machine that is sold with 4 GB has a little less.
+    if let Some(memory) = memory.filter(|memory| *memory < 7 * GB / 2) {
+        found.push(format!(
+            "Docker has {:.1} GB of memory, and 4 are advised. With less, services are ended when \
+             many people are there",
+            memory as f64 / GB as f64
+        ));
+    }
+    if processors == Some(1) {
+        found.push("Docker has one processor, and two are advised. Everything takes longer".into());
+    }
+    let free = facts.next().and_then(|root| machine.free(Path::new(root)));
+    let needed = 10 * GB + more;
+    if let Some(free) = free.filter(|free| *free < needed) {
+        found.push(format!(
+            "{} GB are free on Docker's disk, and {} are advised. A full disk stops the server",
+            free / GB,
+            needed.div_ceil(GB)
+        ));
+    }
+    found
 }
 
 /// What the server asks of the first owner's password. It would refuse another
@@ -212,6 +296,16 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         Some(Err(e)) => problems.push(format!("AULORA_SITE_URL: {e:#}")),
         Some(Ok(_)) => {}
     }
+    if let Some(Err(e)) = get("AULORA_EMAIL_FROM").map(sender) {
+        problems.push(format!("AULORA_EMAIL_FROM: {e:#}"));
+    }
+    match get("SMTP_HOST").map(|host| (host, mail_server(host))) {
+        Some((_, Err(e))) => problems.push(format!("SMTP_HOST: {e:#}")),
+        Some((host, Ok((_, Some(_))))) => problems.push(format!(
+            "SMTP_HOST is {host}. The port belongs into SMTP_PORT, and there is another one there"
+        )),
+        _ => {}
+    }
     if let Some(Err(e)) = get("OWNER_EMAIL").map(email) {
         problems.push(format!("OWNER_EMAIL: {e:#}"));
     }
@@ -247,7 +341,8 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
     if get("SMTP_HOST").is_none() && get("RESEND_API_KEY").is_none() {
         problems.push(
             "SMTP_HOST is missing. Without a mail relay nobody can verify an address or reset a \
-             password, so the server doesn't open without one"
+             password, so the server doesn't open without one. Most mail providers name theirs \
+             under \"SMTP\" or \"mail program\". With Resend set RESEND_API_KEY and not this"
                 .into(),
         );
     }
@@ -495,7 +590,7 @@ fn strained(machine: &dyn Machine) -> anyhow::Result<Vec<String>> {
 
 /// The address from outside: name, certificate, proxy and the right server.
 /// `Some` if it leads to this server, which isn't ready, and says why.
-fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<Option<String>> {
+pub fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<Option<String>> {
     let site = env.get("AULORA_SITE_URL").unwrap_or_default();
     let reply = machine
         .ask(&format!("{site}/v2/config"))
@@ -540,7 +635,7 @@ fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<Option<String
 }
 
 /// Where the bundled proxy listens, for whoever stands in front of it.
-fn bound(env: &EnvFile) -> &str {
+pub fn bound(env: &EnvFile) -> &str {
     let tls = env.get("AULORA_TLS") == Some("on");
     let (name, default) = if tls {
         ("AULORA_HTTPS_BIND", "127.0.0.1:8443")
@@ -609,6 +704,7 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
         tell("calls", Err(anyhow::anyhow!(why)), false);
     }
     tell("backup disk", backups(machine, &env), false);
+    tell("room", list(scarce(machine, 0), ""), false);
     let address = reached(machine, &env);
     if let Ok(Some(why)) = &address {
         machine.say(&format!(
@@ -630,6 +726,57 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_machine_is_named() {
+        use crate::host::fake::Fake;
+        let found = |facts: &'static str, free: Option<u64>, more: u64| {
+            let fake = Fake::new(move |_| Ok(facts.into()));
+            fake.free.set(free);
+            scarce(&fake, more).join("\n")
+        };
+        let good = "4105113600 2 /var/lib/docker";
+        assert_eq!(found(good, Some(11 * GB), 0), "");
+        assert_eq!(found(good, None, 0), "");
+        assert_eq!(found("", Some(0), 0), "", "Docker says nothing");
+        let disk = found(good, Some(11 * GB), 5 * GB);
+        assert!(disk.contains("11 GB are free") && disk.contains("15 are advised"));
+        let small = found("1033113600 1 /var/lib/docker", None, 0);
+        assert!(small.contains("1.0 GB of memory") && small.contains("one processor"));
+    }
+
+    #[test]
+    fn mail_settings_are_checked_before_the_server_reads_them() {
+        for good in [
+            "a@example.com",
+            "Aulora <a@example.com>",
+            "\"A, B\" <a@example.com>",
+        ] {
+            assert_eq!(sender(good).unwrap(), good);
+        }
+        for bad in [
+            "Aulora",
+            "Aulora <aulora>",
+            "a@example.com>",
+            "Aulora <a b@example.com>",
+        ] {
+            assert!(sender(bad).is_err(), "{bad}");
+        }
+        let of = |text: &str| mail_server(text).ok();
+        let name = || "smtp.example.com".to_owned();
+        assert_eq!(of("smtp.example.com"), Some((name(), None)));
+        assert_eq!(of(" smtp.example.com:2525 "), Some((name(), Some(2525))));
+        assert_eq!(of("[2001:db8::1]"), Some(("[2001:db8::1]".into(), None)));
+        for bad in [
+            "",
+            "https://smtp.example.com",
+            "smtp.example.com:mail",
+            "a b",
+            ":587",
+        ] {
+            assert!(of(bad).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn every_answer_of_the_public_address_has_its_own_words() {

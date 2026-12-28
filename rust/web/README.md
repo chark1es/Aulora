@@ -272,7 +272,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
 | Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
-| Later: signing in | 31 kB (now 30 kB) |
+| Later: signing in | 32.5 kB (now 31.4 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: going somewhere by name | 18 kB (now 14 kB) |
@@ -312,7 +312,8 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | A call, by its link, with its stage and engine | 750 kB |
 | Any other page | 700 kB (now at most 631 kB, for a board) |
 
-[`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
+[`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
+larger, and only names a part that is over. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
 
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,

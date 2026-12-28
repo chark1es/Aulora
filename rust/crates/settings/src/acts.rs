@@ -2,7 +2,7 @@
 
 use aulora_account::{Account, Accounts, Do, Now};
 use aulora_api::{
-    Code, Command, Failure, Id,
+    Code, Command, Failure, Id, Query,
     identity::{Confirm, path},
 };
 use aulora_api_client::{Secret, sign_in::Request};
@@ -86,6 +86,26 @@ impl Act {
                 Some((Sent::Ticket(ticket), dos))
             }),
             sent: None,
+        }
+    }
+
+    /// Asks first how things are, and changes them after that: see [`Then::Next`]. `name` is
+    /// that of the change, and `same` tells two of them apart.
+    pub fn after<Q: Query + Send + 'static>(
+        page: &Page,
+        name: &'static str,
+        same: String,
+        question: Q,
+        next: impl Fn(&Page, &Came) -> Result<Option<Self>, &'static str> + Send + 'static,
+    ) -> Self {
+        let ask = move |accounts: &mut Accounts, number, _| {
+            let (ticket, dos) = accounts.ask(number, &question)?;
+            Some((Sent::Ticket(ticket), dos))
+        };
+        Self {
+            same: Secret::new(same),
+            then: Then::Next(Box::new(next)),
+            ..Self::other(page, name, ask)
         }
     }
 

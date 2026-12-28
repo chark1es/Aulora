@@ -1,7 +1,7 @@
 //! Calls as the phones show them. `aulora-calls` tests the way to the server.
 
 use super::*;
-use crate::calling::{Act, Call, Person};
+use crate::calling::{Act, Call, Person, Question};
 use aulora_calls::{MakeHosts, fixtures};
 use aulora_media::settings::BackgroundEffect;
 use std::{
@@ -153,11 +153,14 @@ fn call() -> Call {
         is_muted: true,
         is_deafened: false,
         camera: None,
+        can_float: false,
+        screen: None,
         is_interrupted: false,
         wants_microphone: false,
         transcript: None,
         question: None,
         ended: None,
+        goes_on: true,
         outputs: vec![],
         output: None,
     }
@@ -175,15 +178,30 @@ fn a_call_says_how_it_is_and_what_can_be_done() {
     };
     assert_eq!(names(&call), ["Unmute", "Turn sound off", "Leave call"]);
     let elsewhere = Call {
-        question: Some("Move it here?"),
+        question: Some(Question {
+            text: "Move it here?".into(),
+            yes: (Act::TakeOver, "Move it here"),
+            no: "Leave it there",
+        }),
+        goes_on: false,
         ..call.clone()
     };
     assert!(!elsewhere.is_on());
+    assert_eq!(names(&elsewhere), ["Move it here", "Leave it there"]);
     assert_eq!(elsewhere.buttons()[0].0, Act::TakeOver);
     let ended = Call {
         ended: Some("The call has ended.".into()),
+        goes_on: false,
+        ..call.clone()
+    };
+    assert!(!ended.is_on());
+    // They couldn't come into another one, and are still in this one. The phone must not take
+    // its sound away.
+    let refused = Call {
+        ended: Some("A host has to let you in.".into()),
         ..call
     };
+    assert!(refused.is_on());
     assert_eq!(ended.buttons(), [(Act::Dismiss, "Close")]);
 }
 

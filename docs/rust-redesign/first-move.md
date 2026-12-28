@@ -1,12 +1,16 @@
 # The first real move
 
-A checklist for the first server that people really use. The guide for operators (`docs/moving-to-2.md`,
-which comes with the release tooling) and the [export guide](bridge-export.md#operator-procedure) have the
+A checklist for the first server that people really use. The [guide for operators](../moving-to-2.md)
+and the [export guide](bridge-export.md#operator-procedure) have the
 commands. This page adds the order, the times, and what to look at.
 
 **The times are from the [rehearsal](bridge-rehearsal.md)** on 28 December 2026: 137 members, about 640
 messages, 2.6 MB of files, on a virtual machine with 16 GB of memory. They only show what the software needs
 by itself. **Your own rehearsal in part B gives the real times.** Plan twice as much as it took.
+
+A second rehearsal had 594 members and 50,752 messages, on the same kind of machine: `prepare` 79 seconds,
+`freeze` 191, `export` 40, `verify` 2, import 23 and its comparison 4, the start 26, and `unfreeze` 133. **`freeze`
+and `unfreeze` grow with the messages of the last week,** because Convex keeps a finished job for each.
 
 ## A. Weeks before: is everything there?
 
@@ -18,7 +22,7 @@ by itself. **Your own rehearsal in part B gives the real times.** Plan twice as 
 | Large channels | The fix from #240 is in that release |
 | What people would miss | You have read [what changes](changes-from-1x.md). Nobody depends on a bot that ran inside the server |
 | Sign-in | You know which providers people use, and each has been tried once with a 2.0 server |
-| Room | On both machines, three times the size of the stored files is free. That is calculated, not measured |
+| Room | On the new machine, three times the size of the stored files is free: export, storage and first backup. On the old one, once more what they take. That is calculated, not measured |
 | Settings | You have a copy of the old `.env` offline. `AULORA_ENCRYPTION_KEY` and `BETTER_AUTH_SECRET` are in it |
 
 ## B. A week before: rehearse with your own data
@@ -33,7 +37,7 @@ has the real mail and push settings, and would write to people.
 | `export`, `verify` | 10 seconds | "the export is complete" and a digest. Write it down |
 | `unfreeze`, `docker compose up -d` | under 1 minute | You can write again. **Leave `gate` out this time,** or every app says that the server is moving |
 | Import with `--rehearsal`, then `--verify`, on the new machine | under 1 minute | "Verified", and you understand every line under "Good to know" |
-| Start with `AULORA_OPEN_REHEARSAL=1` | under 1 minute | Exit code 3 and a complaint about mail are normal here. Your password, an old message and an old file work |
+| Start with `AULORA_OPEN_REHEARSAL=1` | under 1 minute | It ends with success and says that a rehearsal sends no mail. Your password, an old message and an old file work |
 | Remove the data of the rehearsal | | `.env` stays, without `AULORA_OPEN_REHEARSAL` |
 
 Write down each time. **Stop here if a row was rejected or something differs.** There is a week to find out why.
