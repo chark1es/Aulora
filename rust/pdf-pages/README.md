@@ -29,7 +29,8 @@ let text = pages.text(0)?;                             // letters, and where eac
 - **No fonts of the system.** Fonts inside the file are used, and PDFium's own ones for Latin letters. For Chinese,
   Japanese and Korean there is nothing in PDFium, and a file that names such a font without bringing it along would
   have holes. `Setup::fallback` names one font for that. It is opened before the sandbox closes, and read only if a
-  page needs it. If letters are missing all the same, `Text::missing` says so, and a viewer has to say it too.
+  page needs it. If letters are missing all the same, `Text::missing` says so, and a viewer has to say
+  it too. It isn't noticed if every missing letter stands alone in its own piece of text: PDFium then leaves them out.
 - **Fields of forms** show what is stored in the file. PDFium draws them only through its functions for filling in
   forms, so those run too, with nothing to call: no scripts, no addresses, no clock. What a field says isn't part of the
   page's text yet, so it can't be selected or read aloud. The build has no JavaScript and no XFA. Links do nothing.
