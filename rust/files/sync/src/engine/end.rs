@@ -47,6 +47,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         // The file first: whoever makes the copy a link holds it too.
         aulora_files::lock_file(&mut db, &found.file).await?;
         let copy = store::find_copy(self.files.host(), &mut db, &found.id).await?;
+        // Made or half made, and no link yet: it is nobody's but the holder's.
+        let left = copy.as_ref().is_some_and(|copy| copy.link.is_none());
         let copy = copy.and_then(|copy| copy.link);
         store::lock_links(&mut db, &found.id, copy.as_deref()).await?;
         // As they are under the lock. The file may be in another place by now, where somebody
@@ -82,7 +84,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             store::halt(&mut db, link, LinkState::Stopped, ENDED, at).await?;
         }
         store::end_links(&mut db, &links, member, at).await?;
-        self.tell_of_end(&mut db, &found, member, open.copy).await?;
+        self.tell_of_end(&mut db, &found, member, open.copy && !left)
+            .await?;
+        if left {
+            self.tell_of_left_copy(&mut db, &found).await?;
+        }
         self.commit(db, "end the link").await
     }
 }

@@ -200,6 +200,9 @@ async fn ended_while_copying(mut world: World) -> Option<String> {
     a_week_later(&world).await;
     let links = "SELECT count(*) FROM drive_links WHERE id=$1 OR copy_of=$1";
     assert_eq!(world.count(links).await, 1, "it is no link");
+    let told = world.base.inboxes.of("mira", "access");
+    let left = |lines: &&Vec<String>| lines[0].contains("a copy of this file in your Google Drive");
+    assert_eq!(told.iter().filter(left).count(), 1, "{told:?}");
     let copy = world.fake.copy();
     if let Some(copy) = &copy {
         assert!(world.fake.seen_by(copy).is_empty(), "its holder's alone");
