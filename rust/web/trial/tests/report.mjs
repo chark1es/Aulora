@@ -8,12 +8,12 @@ const checks = new Map();
 const measures = new Map();
 const columns = new Set();
 for (const name of readdirSync(results).filter((f) => f.endsWith(".json")).sort()) {
-  // <renderer>-<os>-<browser>.json
-  const [renderer, os] = name.split("-");
+  // <os>-<browser>.json
+  const [os] = name.split("-");
   const visit = (suite) => {
     for (const spec of suite.specs ?? []) {
       for (const run of spec.tests) {
-        const column = `${renderer} ${run.projectName} ${os}`;
+        const column = `${run.projectName} ${os}`;
         columns.add(column);
         const last = run.results.at(-1);
         const row = checks.get(spec.title) ?? checks.set(spec.title, new Map()).get(spec.title);
@@ -46,13 +46,11 @@ const table = (rows) => {
 console.log();
 table(checks);
 table(measures);
-console.log("| renderer | file | bytes | gzip | brotli |\n|---|---|---|---|---|");
-for (const renderer of readdirSync(dist)) {
-  for (const file of readdirSync(join(dist, renderer), { recursive: true }).sort()) {
-    const path = join(dist, renderer, file);
-    if (!statSync(path).isFile()) continue;
-    const body = readFileSync(path);
-    const sizes = [body, gzipSync(body, { level: 9 }), brotliCompressSync(body)];
-    console.log(`| ${renderer} | ${file} | ${sizes.map((s) => s.length).join(" | ")} |`);
-  }
+console.log("| file | bytes | gzip | brotli |\n|---|---|---|---|");
+for (const file of readdirSync(dist, { recursive: true }).sort()) {
+  const path = join(dist, file);
+  if (!statSync(path).isFile()) continue;
+  const body = readFileSync(path);
+  const sizes = [body, gzipSync(body, { level: 9 }), brotliCompressSync(body)];
+  console.log(`| ${file} | ${sizes.map((s) => s.length).join(" | ")} |`);
 }

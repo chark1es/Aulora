@@ -95,10 +95,6 @@ jobs:
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        renderer: [leptos, gpui]
     defaults:
       run:
         working-directory: rust/web
@@ -110,14 +106,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust/web
-          key: build-${{ matrix.renderer }}
+          key: build
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: wasm-bindgen@0.2.131
-      - run: trial/build.sh ${{ matrix.renderer }}
+      - run: trial/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.renderer }}
+          name: dist
           path: rust/web/dist/
           retention-days: 7
           if-no-files-found: error
@@ -144,33 +140,28 @@ jobs:
           bun-version: 1.4.4
       - uses: actions/download-artifact@v8
         with:
-          pattern: dist-*
+          name: dist
           path: rust/web/dist
-          merge-multiple: true
       - name: Install the pinned Playwright and one browser
         run: |
           bun install --frozen-lockfile --filter @aulora/web
           # The specs use the version that bun.lock already pins.
           ln -s ../../apps/web/node_modules rust/web/node_modules
           rust/web/node_modules/.bin/playwright install --with-deps ${{ matrix.browser }}
-      - name: Test both renderers
+      - name: Test in one browser
         working-directory: rust/web/trial/tests
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: >
+          ../../node_modules/.bin/playwright test
+          --project "$BROWSER-desktop" --project "$BROWSER-phone"
+      - name: Name the results after this machine
+        if: always()
+        working-directory: rust/web/results
         env:
           OS: ${{ matrix.os }}
           BROWSER: ${{ matrix.browser }}
-        run: |
-          results="$GITHUB_WORKSPACE/rust/web/results"
-          mkdir -p "$results"
-          status=0
-          for renderer in leptos gpui; do
-            RENDERER=$renderer RESULTS="$results/$renderer-${OS%%-*}-$BROWSER.json" \
-              ../../node_modules/.bin/playwright test \
-              --project "$BROWSER-desktop" --project "$BROWSER-phone" ||
-              # A renderer that fails is the trial's result, not a broken build.
-              echo "::notice::$renderer failed checks in $BROWSER on $OS"
-            test -s "$results/$renderer-${OS%%-*}-$BROWSER.json" || status=1
-          done
-          exit $status
+        run: mv results.json "${OS%%-*}-$BROWSER.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -193,9 +184,8 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v8
         with:
-          pattern: dist-*
+          name: dist
           path: dist
-          merge-multiple: true
       - run: node rust/web/trial/tests/report.mjs results dist | tee -a "$GITHUB_STEP_SUMMARY"
 
   client:

@@ -37,7 +37,7 @@ fn app(trial: Trial) -> impl IntoView {
     }
 }
 
-/// Lets the tests read the state that both renderers share.
+/// Lets the tests read the state behind the page.
 fn publish(probe: impl Fn() -> String + 'static) {
     let probe = Closure::<dyn Fn() -> String>::new(probe);
     let _ = js_sys::Reflect::set(
@@ -52,7 +52,7 @@ fn SignIn(trial: StoredValue<Trial>, screen: RwSignal<Screen>) -> impl IntoView 
     let email = NodeRef::<Input>::new();
     let password = NodeRef::<Input>::new();
     let problem = RwSignal::new(None::<String>);
-    publish(move || trial.with_value(|t| t.probe("", false, 0.)));
+    publish(move || trial.with_value(|t| t.probe("")));
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let (Some(name), Some(secret)) = (email.get_untracked(), password.get_untracked()) else {
@@ -105,9 +105,7 @@ fn Chat(trial: StoredValue<Trial>) -> impl IntoView {
     let draft = RwSignal::new(String::new());
     let announcement = RwSignal::new(String::new());
     let area = NodeRef::<Textarea>::new();
-    publish(move || {
-        trial.with_value(|t| t.probe(&draft.get_untracked(), false, rows.scroll_top()))
-    });
+    publish(move || trial.with_value(|t| t.probe(&draft.get_untracked())));
     Effect::new(move |_| {
         if let Some(area) = area.get() {
             let _ = area.focus();
@@ -138,7 +136,8 @@ fn Chat(trial: StoredValue<Trial>) -> impl IntoView {
     };
     view! {
         <div class="app">
-            <nav class="directory" aria-label="Channels">
+            // Firefox makes every scroller a tab stop. The links already are.
+            <nav class="directory" aria-label="Channels" tabindex="-1">
                 <h2 id="channels">"Channels"</h2>
                 <ul role="list" aria-labelledby="channels">
                     {channels()
@@ -182,13 +181,9 @@ fn Chat(trial: StoredValue<Trial>) -> impl IntoView {
 
 #[component]
 fn Document(trial: StoredValue<Trial>) -> impl IntoView {
-    let page = NodeRef::<leptos::html::Main>::new();
-    publish(move || {
-        let top = page.get_untracked().map_or(0, |p| p.scroll_top());
-        trial.with_value(|t| t.probe("", false, f64::from(top)))
-    });
+    publish(move || trial.with_value(|t| t.probe("")));
     view! {
-        <main class="document" node_ref=page tabindex="0" aria-label=DOCUMENT>
+        <main class="document" tabindex="0" aria-label=DOCUMENT>
             <article>
                 <h1>{DOCUMENT}</h1>
                 {(0..SECTIONS)

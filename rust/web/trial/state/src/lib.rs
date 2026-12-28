@@ -1,5 +1,4 @@
-//! What both renderers draw. Neither has rules of its own, so a difference in
-//! the results comes from the renderer.
+//! What the trial's screens show, apart from how they are drawn.
 use aulora_tokens::Scheme;
 use serde_json::json;
 
@@ -136,8 +135,8 @@ impl Trial {
         true
     }
 
-    /// What the tests read where a renderer shows nothing that they can query.
-    pub fn probe(&self, draft: &str, composing: bool, scroll_top: f64) -> String {
+    /// What the tests compare with the page.
+    pub fn probe(&self, draft: &str) -> String {
         json!({
             "screen": format!("{:?}", self.screen),
             "scheme": format!("{:?}", self.scheme),
@@ -146,8 +145,6 @@ impl Trial {
             "last": self.messages.last().map(|m| &m.body),
             "problem": self.problem,
             "draft": draft,
-            "composing": composing,
-            "scrollTop": scroll_top,
         })
         .to_string()
     }

@@ -88,7 +88,7 @@ async fn lock(name: &str) -> Result<Option<Function>> {
                 // A refused request never calls back.
                 let _ = call(asked, "catch", &Array::of1(&reject));
             }
-            request.replace(asked);
+            let _ = request.replace(asked);
         });
         request.into_inner()?;
         let got = JsFuture::from(taken).await?.is_truthy();

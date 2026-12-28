@@ -2,7 +2,7 @@
 # and server builds and their lockfile. See the README.
 [workspace]
 resolver = "3"
-members = ["apps/*", "crates/*", "trial/state", "trial/leptos", "trial/gpui"]
+members = ["apps/*", "crates/*", "trial/state", "trial/leptos"]
 
 [workspace.package]
 # What the version gate compares with the server's minimum.
