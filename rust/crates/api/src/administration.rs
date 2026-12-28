@@ -82,6 +82,11 @@ pub struct LastBackup {
 pub struct Backups {
     /// Whether one is made every night.
     pub nightly: bool,
+    /// Whether an owner can change that, with
+    /// [`SwitchNights`](crate::operations::SwitchNights). Not if the deployment has turned
+    /// them off.
+    #[serde(default)]
+    pub can_switch: bool,
     /// The last one that ended, however it ended.
     pub last: Option<LastBackup>,
     pub last_good_at: Option<i64>,

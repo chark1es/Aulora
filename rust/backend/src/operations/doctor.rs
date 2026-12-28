@@ -108,6 +108,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.push(transcripts);
     findings.extend(summaries(state).await);
     findings.extend(accounts(state).await);
+    findings.extend(bots(state).await);
     findings.push(backups(state).await);
     findings.extend(old_database(state).await);
     findings
@@ -888,6 +889,32 @@ async fn accounts(state: &State) -> Vec<Finding> {
         finding(what, level, setup.detail)
     });
     described.collect()
+}
+
+/// Programs that the old server ran. Nothing is broken here, and the people who miss
+/// their bot don't know why.
+async fn bots(state: &State) -> Option<Finding> {
+    let mut db = state.pool().acquire().await.ok()?;
+    let count = crate::bots::standing_still(&mut db).await.ok()?;
+    let (bots, stand) = match count {
+        0 => return None,
+        1 => ("1 bot".to_owned(), "stands"),
+        _ => (format!("{count} bots"), "stand"),
+    };
+    let next = if crate::bots::hosts(state) {
+        "Each goes on once a person deploys it in the app"
+    } else {
+        "This server runs no bots. Run their programs elsewhere with the bots' tokens, or switch \
+         the bots off"
+    };
+    Some(finding(
+        "bots",
+        Level::Warning,
+        format!(
+            "{bots} ran on the old server and {stand} still since the move. {next}. The page for \
+             bots in the app says which"
+        ),
+    ))
 }
 
 async fn backups(state: &State) -> Finding {

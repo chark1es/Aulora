@@ -7,7 +7,7 @@ use aulora_api::{
     administration::*,
     identity::{GetMailSettings, GetSignInSettings, Source, path as auth},
     licensing,
-    operations::{Backups, GetUpdates},
+    operations::{Backups, GetUpdates, SwitchNights},
 };
 use aulora_backend::{execute, modules, query, run_next, start};
 use aulora_operator::settings::{SETTINGS, To};
@@ -304,8 +304,78 @@ async fn a_deployment_without_nightly_backups_gets_no_mail() {
     office.drain().await;
     assert!(office.letters().is_empty());
     let off = overview(&office).await;
-    assert!(!off.backups.nightly);
+    assert!(!off.backups.nightly && !off.backups.can_switch);
     assert!(about(&off, "backups")[0].1.contains("BACKUP_ENABLED"));
+    // An owner can't have more than the deployment allows.
+    let refused = office.run("mira", &SwitchNights { on: true }).await;
+    assert_eq!(refused.unwrap_err().code(), Code::Conflict);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_turns_the_nightly_backups_off_and_on() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let on = overview(&office).await.backups;
+    assert!(on.nightly && on.can_switch);
+    for user in ["boss", "lena", "stranger"] {
+        let refused = office.run(user, &SwitchNights { on: false }).await;
+        assert_eq!(refused.unwrap_err().code(), Code::Denied, "{user}");
+    }
+    // Twice is once.
+    for _ in 0..2 {
+        let off = SwitchNights { on: false };
+        office.run("mira", &off).await.unwrap();
+    }
+    assert_eq!(office.audited("instance.backups.update").await, 1);
+    let off = overview(&office).await;
+    assert!(!off.backups.nightly && off.backups.can_switch);
+    assert!(about(&off, "backups")[0].1.contains("an owner"));
+    // Nobody is alarmed about something that they chose.
+    office.server.advance(30 * DAY);
+    office.drain().await;
+    assert!(office.letters().is_empty());
+    office
+        .run("theo", &SwitchNights { on: true })
+        .await
+        .unwrap();
+    assert!(overview(&office).await.backups.nightly);
+    assert_eq!(office.audited("instance.backups.update").await, 2);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bots_that_the_move_silenced_are_counted_until_they_are_off() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let look = async || {
+        office.run("mira", &CheckNow {}).await.unwrap();
+        office.drain().await;
+        about(&overview(&office).await, "bots")
+    };
+    assert!(look().await.is_empty());
+    office
+        .sql(
+            "INSERT INTO users (id, created_at) VALUES ('bot_a', 1), ('bot_b', 1), ('bot_c', 1);
+             INSERT INTO bots (id, user_id, name, created_by, created_at, revision, status_at,
+                stands_still)
+             VALUES ('a', 'bot_a', 'Private name', 'mira', 1, 1, 1, true),
+                ('b', 'bot_b', 'Other', 'mira', 1, 1, 1, true),
+                ('c', 'bot_c', 'Third', 'mira', 1, 1, 1, false)",
+        )
+        .await;
+    let found = look().await;
+    assert_eq!(found[0].0, Level::Warning);
+    assert!(found[0].1.starts_with("2 bots ran"), "{found:?}");
+    assert!(!found[0].1.contains("Private name"), "{found:?}");
+    office
+        .sql("UPDATE users SET disabled_at = 1 WHERE id = 'bot_b'")
+        .await;
+    assert!(look().await[0].1.starts_with("1 bot ran"));
+    office.sql("UPDATE bots SET stands_still = false").await;
+    assert!(look().await.is_empty());
     office.server.close().await;
 }
 

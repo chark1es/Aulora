@@ -57,6 +57,11 @@ pub fn module() -> Module {
         );
     Module::new()
         .migration(1700, "bots", include_str!("../../migrations/1700_bots.sql"))
+        .migration(
+            1701,
+            "bots of 1.x",
+            include_str!("../../migrations/1701_bots_of_1x.sql"),
+        )
         .sealed("bot_files", "content", scope::BOT_FILE, "bot_id")
         .sealed("bot_revisions", "env", scope::BOT_ENV, "bot_id")
         .sealed("bot_logs", "line", scope::BOT_LOG, "bot_id")
@@ -153,6 +158,22 @@ pub(crate) async fn belongs(db: &mut PgConnection, user: &Id, now: i64) -> Resul
 
 fn changed(ctx: &mut Ctx, bot: &Id) {
     ctx.emit(STREAM, "bot", json!({"id": bot}));
+}
+
+/// How many programs ran on the old server and nowhere since the move, without the bots
+/// that somebody has switched off.
+pub(crate) async fn standing_still(db: &mut PgConnection) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM bots b JOIN users u ON u.id = b.user_id
+         WHERE b.stands_still AND b.deleted_at IS NULL AND u.disabled_at IS NULL",
+    )
+    .fetch_one(db)
+    .await?)
+}
+
+/// Whether this server runs bots.
+pub(crate) fn hosts(state: &crate::State) -> bool {
+    hosting::switch(state).is_some()
 }
 
 /// Every token here has 256 random bits, so a plain digest gives nothing away.
