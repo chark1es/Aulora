@@ -8,6 +8,7 @@ mod own;
 mod people;
 mod reacting;
 mod reading;
+mod searching;
 mod sharing;
 
 use aulora_api::{
@@ -395,10 +396,14 @@ fn a_word_is_found_and_its_message_opened() {
     assert_eq!(body["messages"], json!(["m2", "m1"]));
     let (ticket, found) = (*ticket, json!([message(1, "theo"), message(2, "mira")]));
     phone.call(|client, now| client.handle(reply(ticket, 200, found), now));
-    let rows = view(&mut phone.client).rows;
-    assert_eq!(rows.len(), 2);
+    let mut rows = view(&mut phone.client).rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!((&*rows[0].title, rows[0].is_heading), ("Messages", true));
+    rows.remove(0);
     assert_eq!(rows[0].title, "You · general");
     assert_eq!((&*rows[1].detail, rows[1].at), ("text 1", Some(600_000)));
+    let marks = rows[1].marks.iter().map(|mark| (mark.from, mark.to));
+    assert_eq!(marks.collect::<Vec<_>>(), [(0, 4)]);
 
     // The channel was closed a moment ago, so its stream is still there.
     phone.client.hints();
@@ -407,7 +412,7 @@ fn a_word_is_found_and_its_message_opened() {
     assert_eq!(view(&mut phone.client).shape.room, Some(room.clone()));
     assert_eq!(phone.client.hints(), [Hint::Show(room, 1)]);
     phone.act(&Action::Back);
-    assert_eq!(view(&mut phone.client).rows.len(), 2);
+    assert_eq!(view(&mut phone.client).rows.len(), 3);
     phone.act(&Action::Back);
     assert!(phone.client.finding.is_empty() && phone.client.ahead.is_empty());
 }

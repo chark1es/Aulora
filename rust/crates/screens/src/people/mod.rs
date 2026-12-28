@@ -293,11 +293,32 @@ fn state(people: &People, of: Of) -> Option<String> {
     is_empty.then(|| "Nobody has a name like this.".to_owned())
 }
 
-fn more(account: u64, people: &People, of: Of, list: &mut List<'_>) {
+pub(crate) fn more(account: u64, people: &People, of: Of, list: &mut List<'_>) {
     if people.listed(of).more {
         let more = action(account, Act::More(of));
         list.tap("more", "Show more", "", more, "Show");
     }
+}
+
+/// Someone in a list, which leads to their profile.
+pub(crate) fn profile(
+    account: &Account,
+    people: &People,
+    person: &Person,
+    now: i64,
+    list: &mut List<'_>,
+) {
+    let user = &person.user;
+    let called = name(person);
+    let title = if *user == account.kept.user {
+        format!("{called} (you)")
+    } else {
+        called.to_owned()
+    };
+    let detail = describe(account, people, person, now);
+    let to = open(account.number, Pane::Person(user.clone()));
+    let row = list.tap(&format!("person {user}"), title, detail, to, "Open profile");
+    row.face = Some(face(account, people, user, called));
 }
 
 fn members(
@@ -307,7 +328,7 @@ fn members(
     settings: &Settings,
     now: Now,
 ) -> View {
-    let (number, me) = (account.number, &account.kept.user);
+    let number = account.number;
     let (people, time) = (&desk.people, time(account, now));
     let mut list = List::new(account, numbers, "members".into());
     for group in &people.listed(Of::Members).groups {
@@ -316,17 +337,7 @@ fn members(
         row.is_heading = true;
         row.color = color;
         for person in &group.people {
-            let user = &person.user;
-            let called = name(person);
-            let title = if user == me {
-                format!("{called} (you)")
-            } else {
-                called.to_owned()
-            };
-            let detail = describe(account, people, person, time);
-            let to = open(number, Pane::Person(user.clone()));
-            let row = list.tap(&format!("person {user}"), title, detail, to, "Open profile");
-            row.face = Some(face(account, people, user, called));
+            profile(account, people, person, time, &mut list);
         }
     }
     more(number, people, Of::Members, &mut list);
@@ -717,6 +728,11 @@ impl Client {
                     }
                     crate::Pane::Pins(room) => {
                         wanted.people.extend(beside::pinners(&self.rooms, room));
+                    }
+                    crate::Pane::Search => {
+                        let found = self.rooms.talks(account).into_iter();
+                        let found = found.flat_map(|talks| &talks.search().messages);
+                        wanted.people.extend(found.map(|one| one.author.clone()));
                     }
                     crate::Pane::Threads => {
                         let authors = self.sections.threads.authors(account);
