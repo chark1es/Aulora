@@ -3,7 +3,7 @@ package dev.spwnd.aulora.rustspike;
 
 public final class VoiceService extends android.app.Service {
     static { System.loadLibrary("aulora_mobile_android"); }
-    private static long sessions;
+    private static long sessions = 1L << 32;
     private final long session = ++sessions;
     @Override public android.os.IBinder onBind(android.content.Intent intent) { return null; }
 

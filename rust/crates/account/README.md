@@ -1,0 +1,65 @@
+# Accounts on a device
+
+`aulora-account` holds what phones and the desktop share about the people who are signed in: several
+servers and accounts at once, signing in and out, the lists of a workspace, and one sealed store for each
+account. It has no views. [The plan](../../../docs/rust-redesign/desktop-client.md) says what builds on it.
+
+**Owner:** the desktop worker. The Android worker moves the shared parts of the phone's client in here
+first. Add only what both need. What one app alone uses stays in that app.
+
+| Module | What it does | Written by |
+| --- | --- | --- |
+| `account`, `lists`, `enter`, `client` | Decide what to do, from what happened. No thread, clock, file or network, so all of it runs in tests | Moved from `apps/mobile-android/src/client` |
+| `net` | Requests and the live connection. Whom to trust is a parameter | Moved from `apps/mobile-android/src/net/server.rs` |
+| `thread` | The network's own thread: it carries out every `Do` but `Browse`, and wakes the main thread when something happened. The app passes in its `Vault` and its `Trust` | iOS, after Android's `net/mod.rs` |
+| `desk` | `Desk`: all of it together for an app on a computer. It uses the three below and `thread` | Desktop |
+| `hands` | `thread` for a computer, whose key store has a thread of its own: it can wait for a person | Desktop |
+| `vault` | The sign-ins in a computer's key store | Desktop |
+| `shelf` | One account's `aulora-storage` in a thread of its own | Desktop |
+
+`Accounts` does nothing by itself. An app tells it what happened, and carries out the answer in order:
+
+```rust
+let (mut accounts, first) = Accounts::new(device, chance);
+// `first` asks for the saved sign-ins. Do that, and say what came of it:
+let next = accounts.handle(Event::Recalled(saved), now);
+// After each call, see whether to go elsewhere or to say something:
+for told in accounts.told() {}
+```
+
+For everything beyond the lists, an app uses an account's connection through these:
+
+| | |
+| --- | --- |
+| `follow(number, stream, from, now)`, `unfollow` | A stream, as `Told::News`. Readers of one stream share it |
+| `signal` | Typing and the like, which nobody keeps |
+| `ask(number, &query)` | One question. `Told::Answer` brings the answer, or why there is none |
+| `change(number, &command, now)` | A change, sent again until there is an answer. Lost if the app ends |
+| `transmit`, `check` | An operation that the app keeps itself, for an outbox. It left if they return anything |
+
+While nobody is signed in, the app calls `begin` to add a workspace. It turns its fields and buttons into
+an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do::Check`, `Do::Send`,
+`Do::Put`, `Do::Fetch` and `Do::Open`. A part of a file may take as long as it needs, but not stand still.
+An app gives `Server` a `Trust`, which has to be as strict as the system.
+
+## On a computer
+
+`Desk` is told where files go, which key store there is and whom to trust. It answers each call with a
+`Step`: what was told, and a page to open. What other threads bring comes through its callback as `Happened`,
+from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::handle`.
+
+- **Sign-ins** have an entry each in the key store, because Windows takes 2,560 bytes for one. One more entry
+  lists them, and names an entry before it is written. A file without content, `signed-in`, says that there is
+  something in the key store. So a computer without one never waits for it, and someone there stays signed in
+  until the app ends.
+- **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
+  the server ends a session, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
+  blocks the store, tells the server, and deletes the key and the data, in that order.
+- **What a store has to know** of a connection, such as that access to a stream is gone, it gets from
+  `aulora_conversation::Talks`. So an app has one of those for each account.
+- **A store that can't be opened** stays as it is, and one in memory takes its place. Signing out deletes both.
+
+The feature `fixtures` has made-up answers of a server for the tests of apps.
+
+The rules that every part keeps are in
+[the plan](../../../docs/rust-redesign/desktop-client.md#rules-that-every-slice-keeps).

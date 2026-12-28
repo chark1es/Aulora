@@ -200,6 +200,22 @@ pub fn module() -> Module {
             "calendar",
             include_str!("../../migrations/1200_calendar.sql"),
         )
+        .sealed("calendars", "details", CALENDAR, "id")
+        // `sync::record` in SQL.
+        .sealed(
+            "calendar_events",
+            "details",
+            EVENT,
+            "calendar_id || '/' || external_id",
+        )
+        .sealed("calendar_writes", "draft", write::DRAFT, "id")
+        // `meetings::record` in SQL.
+        .sealed(
+            "calendar_meetings",
+            "draft",
+            meetings::DRAFT,
+            "meeting_id || '/' || user_id",
+        )
         .query::<Calendars>()
         .query::<Events>()
         .query::<GetWrite>()

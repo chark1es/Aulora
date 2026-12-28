@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const TYPES: &str = "[Content_Types].xml";
 const MISSING: Refusal = Refusal("a part of the file is missing");
+const TWICE: Refusal = Refusal("two relationships in the file have the same ID");
 
 pub(crate) struct Draft<'p, 'a> {
     pub parts: &'p Parts<'a>,
@@ -108,14 +109,25 @@ impl<'p, 'a> Draft<'p, 'a> {
         if !self.has(&name) {
             return Ok(Vec::new());
         }
-        self.parts.links_in(&self.text(&name)?, source)
+        let links = self.parts.links_in(&self.text(&name)?, source)?;
+        // A change to one of two would be made to both.
+        let ids = links.iter().map(|l| l.id.as_str());
+        let apart = ids.collect::<BTreeSet<_>>().len() == links.len();
+        apart.then_some(links).ok_or(TWICE)
     }
 
     /// Adds a relationship of a known kind and returns its ID. The target is as
     /// the relationship writes it.
     pub fn link(&mut self, source: &str, kind: &str, target: &str) -> Result<String, Refusal> {
         let links = self.links(source)?;
-        let taken = |id: &String| links.iter().any(|l| l.id.eq_ignore_ascii_case(id));
+        // The part can name one that isn't there, which the new one must not become.
+        let text = self.text(source).unwrap_or_default();
+        let named = |id: &str| {
+            ['"', '\'']
+                .iter()
+                .any(|q| text.contains(&format!("{q}{id}{q}")))
+        };
+        let taken = |id: &String| named(id) || links.iter().any(|l| l.id.eq_ignore_ascii_case(id));
         let mut free = (1..).map(|n| format!("rId{n}")).filter(|id| !taken(id));
         let id = free.next().unwrap_or_default();
         let name = parts::relationships(source);
@@ -149,6 +161,7 @@ impl<'p, 'a> Draft<'p, 'a> {
 
     /// Takes a relationship away.
     pub fn unlink(&mut self, source: &str, id: &str) -> Result<(), Refusal> {
+        self.links(source)?;
         self.change(&parts::relationships(source), |xml, splices| {
             for node in xml.children(0) {
                 if xml.attribute(node, "Id") == Some(id) {
@@ -181,11 +194,23 @@ impl<'p, 'a> Draft<'p, 'a> {
         })
     }
 
-    /// The first name `folder/stemN.xml` nothing has.
+    /// Whether nothing has this name, and nothing is left of a part that had it: its
+    /// relationships or its type would become the new one's.
+    pub fn free(&self, name: &str) -> bool {
+        if self.has(name) || self.has(&parts::relationships(name)) {
+            return false;
+        }
+        let types = self.text(TYPES).unwrap_or_default().to_ascii_lowercase();
+        let lower = name.to_ascii_lowercase();
+        let typed = |quote: &char| types.contains(&format!("{quote}/{lower}{quote}"));
+        !['"', '\''].iter().any(typed)
+    }
+
+    /// The first name `folder/stemN.xml` that is free.
     pub fn free_name(&self, folder: &str, stem: &str) -> String {
         let slash = if folder.is_empty() { "" } else { "/" };
         let mut names = (1..).map(|n: u32| format!("{folder}{slash}{stem}{n}.xml"));
-        names.find(|name| !self.has(name)).unwrap_or_default()
+        names.find(|name| self.free(name)).unwrap_or_default()
     }
 
     /// The package as it would be written now.

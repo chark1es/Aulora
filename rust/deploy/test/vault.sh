@@ -21,7 +21,7 @@ cat "$work/vault.log"
 [ "$(stat -c %a "$site/vault-unseal.json")" = 600 ]
 for secret in VAULT_TOKEN AULORA_KEK_WRAPPED AULORA_ENCRYPTION_KEY; do
   [ -n "$(setting $secret)" ] || fail "$secret is missing"
-  if grep -qF "$(setting $secret)" "$work/vault.log"; then fail "it showed $secret"; fi
+  if grep -qF -- "$(setting $secret)" "$work/vault.log"; then fail "it showed $secret"; fi
 done
 server_ready || fail 'it did not start with both keys'
 [ "$(active)" = '2 vault' ]
@@ -30,12 +30,18 @@ cat "$work/doctor"
 has 'active version 2 from vault' < "$work/doctor"
 has 'older version 1 from local' < "$work/doctor"
 
-step 'old data opens with the old key, and new data gets the new one'
+step 'old data opens, new data gets the new key, and then the old data does too'
 proxy_ready
 token=$(session) || fail 'the second factor from before is unreadable'
 python3 -I "$here/client.py" $api new-codes "$token"
-[ "$(sealed_with totp_secret)" = 1 ]
 [ "$(sealed_with backup_codes)" = 2 ]
+moved() { [ "$(sealed_with totp_secret)" = 2 ]; }
+wait_for 150 'the old secret under the new key' moved
+python3 -I "$here/client.py" $api alive "$token"
+# Receipts keep the old key in use for a month, so nobody can take it away now.
+ctl key status | has 'version 1: still needed'
+if ctl key remove 1 --yes; then fail 'it removed a key that is in use'; fi
+setting AULORA_RETIRED_KEYS | has local
 
 step "the server's token can only decrypt"
 as_server() {
@@ -102,7 +108,7 @@ if ctl vault unseal; then fail 'it opened without a key'; fi
 wrong=$(head -c 32 /dev/zero | base64)
 if ctl vault unseal --ask <<<"$wrong"; then fail 'a wrong key opened it'; fi
 ctl vault unseal --ask <<<"$unseal" > "$work/vault.log"
-if grep -qF "$unseal" "$work/vault.log"; then fail 'it showed the key'; fi
+if grep -qF -- "$unseal" "$work/vault.log"; then fail 'it showed the key'; fi
 server_ready || fail 'the server did not come back'
 [ "$(since)" = "$started" ] || fail 'the server had to be restarted'
 ctl vault unseal | has 'open already'

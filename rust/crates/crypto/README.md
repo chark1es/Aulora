@@ -118,14 +118,16 @@ To rotate, configure the new version, keep the old one in `AULORA_RETIRED_KEYS`,
 
 Any failure leaves the old version active. Call `rotate` again to continue. Rotating back to a retired
 version undoes it. If several server processes run, restart all of them with the new configuration
-first, and call `Keyring::refresh` when one meets an `UnknownVersion`. `Keyring::retry` asks again for
+first. Each of them calls `Keyring::refresh` once another version is active. `Keyring::retry` asks again for
 versions whose manager was away, and for nothing else.
 
 A new version of an unchanged local key gives new data keys but no protection if that key leaked.
 
 `reseal` then moves text columns to the active version. It replaces a row only after opening the old
 envelope and the new one, and only if the row hasn't changed. It saves a cursor after each page and
-stops at the first row that fails. Keep an old key until no row and no backup needs it.
+stops at the first row that fails. The server's [`reseal.rs`](../../backend/src/reseal.rs) runs it for every
+sealed column, counts what fails and goes on after it, and says when no row needs the old key any more. Keep
+the key for as long as a backup needs it.
 
 **Import from 1.x.** Load the ring with every version found in the data, verify the records by opening
 them, then call `attest`. Rotation is refused until each version has been proven that way.

@@ -62,8 +62,8 @@ passed on as stored, so send only IDs.
   HMAC-SHA256 of the SHA-256 of the normalized code, so a copy of the database can neither show a
   code nor confirm a guess. It does show the hint, which is the last two to four characters.
   - The secret is in `invite_secret`, sealed under `access.invite-codes`. It is random and never
-    rotates, because an invite can outlive a key version. A sweep to a new key must include
-    `invite_secret.sealed`. If its key is lost, every open invite is lost with it.
+    rotates, because an invite can outlive a key version. Only its envelope changes with the root key.
+    If that key is lost, every open invite is lost with it.
   - The receipt of a command keeps a digest that covers the code. Migration 0301 keys that one.
   - 1.x stored the plain SHA-256, so an import runs it through `CodeKey::mac`. Old copies of a 1.x
     database still confirm guesses. Revoke typed codes that were imported if that matters.

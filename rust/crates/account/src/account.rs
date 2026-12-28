@@ -1,0 +1,697 @@
+//! Someone who is signed in to one server: the live connection, and what it brings.
+
+use std::collections::VecDeque;
+
+use aulora_api::{
+    Code, Command, Failure, Id, Query, Server,
+    access::{Channels, Directs, GetJoining, Joining},
+    chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
+    identity::{self, Sessions},
+    people::PeopleById,
+};
+use aulora_api_client::{
+    Connection, Effect, Link, News, Origin, Reader, Secret,
+    sign_in::{Method, Session},
+};
+use aulora_client_chat::unread::{Total, total};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    Ask, Asked, Do, Refusal, Tickets, Timer,
+    counts::{self, Counts},
+    lists::{Lists, Need, PEOPLE, Standing, WORKSPACE},
+};
+
+/// How long to wait before a question that the server couldn't answer is asked again.
+const AGAIN: u64 = 5_000;
+
+/// What stays on the device when the app ends. It is sealed before it is written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub origin: Origin,
+    pub user: Id,
+    pub session: Id,
+    pub token: Secret,
+}
+
+pub(crate) enum Work {
+    /// Ends this session, which is another device's.
+    End(Id),
+    Join,
+}
+
+/// Why an account shows nothing, or nothing new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Connected, and not in the workspace.
+    Outside,
+    /// Connected, and its lists are on their way.
+    Loading,
+    Connecting,
+    /// It tries again by itself.
+    Offline,
+    /// Trying again won't help until someone does something about it.
+    Refused(Refusal),
+    SignedOut,
+}
+
+impl Status {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Outside => "This account isn’t in the workspace yet.",
+            Self::Loading => "Loading…",
+            Self::Connecting => "Connecting…",
+            Self::Offline => "Offline. Trying again by itself.",
+            Self::Refused(refusal) => refusal.message(),
+            Self::SignedOut => "Signed out.",
+        }
+    }
+}
+
+pub struct Account {
+    /// Names it for as long as the app runs.
+    pub number: u64,
+    pub kept: Kept,
+    pub lists: Lists,
+    counts: Counts,
+    /// Whether a window is shown.
+    awake: bool,
+    /// The devices that are signed in to this account, once someone looks at them.
+    pub sessions: Option<Vec<identity::Session>>,
+    /// What this account changes now, under its operation. One thing at a time.
+    work: Option<(Id, Work)>,
+    /// How it can get into the workspace, while it is outside.
+    pub joining: Option<Joining>,
+    /// Why the last question or change failed.
+    pub problem: Option<String>,
+    /// The server ended this session.
+    pub(crate) over: bool,
+    live: Connection,
+    /// The one socket that counts.
+    socket: Option<u64>,
+    refused: Option<Refusal>,
+    /// Keeps the account's own stream open.
+    _own: Option<Reader>,
+    /// Those of the workspace and of names.
+    shared: Vec<Reader>,
+    /// Questions to ask again.
+    again: Vec<Need>,
+    /// What the connection said, for the app.
+    pub(crate) news: Vec<News>,
+}
+
+impl Account {
+    pub(crate) fn new(number: u64, kept: Kept, random: fn() -> f64) -> Self {
+        Self {
+            number,
+            lists: Lists::new(kept.user.clone()),
+            counts: Counts::default(),
+            awake: true,
+            kept,
+            sessions: None,
+            work: None,
+            joining: None,
+            problem: None,
+            over: false,
+            live: Connection::native(random),
+            socket: None,
+            refused: None,
+            _own: None,
+            shared: vec![],
+            again: vec![],
+            news: vec![],
+        }
+    }
+
+    /// The server's address without its scheme, which is `https` or this device.
+    pub fn host(&self) -> &str {
+        let origin = self.kept.origin.as_str();
+        origin.split_once("://").map_or(origin, |(_, host)| host)
+    }
+
+    pub fn name(&self) -> &str {
+        self.lists.name().unwrap_or(self.host())
+    }
+
+    /// Every channel that can be searched, with the time of its last message. The busiest
+    /// come first.
+    pub fn readable(&self) -> Vec<(Id, Option<i64>)> {
+        let last = |id: &Id| self.unread(id).and_then(|one| one.last_at);
+        let all = self.lists.readable();
+        let mut all: Vec<_> = all.map(|one| (one.id.clone(), last(&one.id))).collect();
+        all.sort_by_key(|(_, last)| std::cmp::Reverse(*last));
+        all
+    }
+
+    /// How much this person hasn't read in a channel. Nothing until it is known, and where
+    /// they may not read.
+    pub fn unread(&self, channel: &Id) -> Option<&Unread> {
+        self.counts.of(channel)
+    }
+
+    /// The same for the whole workspace. What someone hid doesn't count.
+    pub fn waiting(&self) -> Total {
+        let shown = |one: &&Unread| !self.lists.is_hidden(&one.channel);
+        total(self.counts.all().filter(shown))
+    }
+
+    pub fn is_ending(&self, session: &Id) -> bool {
+        matches!(&self.work, Some((_, Work::End(ending))) if ending == session)
+    }
+
+    pub fn is_joining(&self) -> bool {
+        matches!(self.work, Some((_, Work::Join)))
+    }
+
+    /// Sends one change. The answer comes on the live connection.
+    pub(crate) fn change<C: Command>(
+        &mut self,
+        op: Id,
+        work: Work,
+        command: &C,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> Vec<Do> {
+        self.problem = None;
+        self.work = Some((op.clone(), work));
+        let args = serde_json::to_value(command).unwrap_or_default();
+        self.act(now, tickets, |live, now| {
+            live.command(op, C::NAME, args, now)
+        })
+    }
+
+    fn own_stream(&self) -> String {
+        format!("user:{}", self.kept.user)
+    }
+
+    pub fn is_online(&self) -> bool {
+        self.live.link() == Link::Online
+    }
+
+    /// Under which new operations are made. Nothing without a connection. A part of an app that
+    /// begins later has missed [`News::Welcome`](aulora_api_client::News::Welcome), and finds
+    /// it here.
+    pub fn epoch(&self) -> Option<i64> {
+        self.live.epoch()
+    }
+
+    /// Nothing while all is well.
+    pub fn status(&self) -> Option<Status> {
+        match (self.live.link(), self.refused) {
+            (Link::Online, _) => match self.lists.standing() {
+                Standing::Outside => Some(Status::Outside),
+                Standing::Unknown => Some(Status::Loading),
+                Standing::Member => None,
+            },
+            (_, Some(refusal)) => Some(Status::Refused(refusal)),
+            (Link::Connecting, None) => Some(Status::Connecting),
+            (Link::Offline, None) => Some(Status::Offline),
+            (Link::SignedOut | Link::Suspended, None) => Some(Status::SignedOut),
+        }
+    }
+
+    pub(crate) fn has_socket(&self, socket: u64) -> bool {
+        self.socket == Some(socket)
+    }
+
+    pub(crate) fn start(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.live.belongs_to(self.kept.user.clone());
+        let stream = self.own_stream();
+        let (own, mut effects) = self.live.subscribe(&stream, None);
+        self._own = Some(own);
+        effects.extend(self.live.signed_in(now));
+        self.carry_out(effects, now, tickets)
+    }
+
+    /// Lets the connection decide, and does what it says.
+    pub(crate) fn act(
+        &mut self,
+        now: u64,
+        tickets: &mut Tickets,
+        decide: impl FnOnce(&mut Connection, u64) -> Vec<Effect>,
+    ) -> Vec<Do> {
+        let effects = decide(&mut self.live, now);
+        self.carry_out(effects, now, tickets)
+    }
+
+    pub(crate) fn received(&mut self, frame: Server, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.act(now, tickets, |live, now| live.received(frame, now))
+    }
+
+    /// The socket is gone, or never opened.
+    pub(crate) fn closed(
+        &mut self,
+        refused: Option<Refusal>,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> Vec<Do> {
+        self.socket = None;
+        self.refused = refused;
+        self.act(now, tickets, Connection::closed)
+    }
+
+    /// The server doesn't know the token any more.
+    pub(crate) fn unauthorized(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        // The token is the account's for good, so this is always about its session.
+        self.act(now, tickets, |live, _| live.expired(live.session()))
+    }
+
+    /// No window is shown. The account's own stream goes on.
+    pub(crate) fn background(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.awake = false;
+        let own = self.own_stream();
+        self.act(now, tickets, |live, _| {
+            let mut effects = live.background(&[own.as_str()]);
+            effects.extend(live.activity(false));
+            effects
+        })
+    }
+
+    pub(crate) fn foreground(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.awake = true;
+        let mut out = self.act(now, tickets, |live, now| {
+            let mut effects = live.foreground(now);
+            effects.extend(live.activity(true));
+            effects
+        });
+        out.extend(self.recount(tickets));
+        out
+    }
+
+    /// Someone removes the account from this device. Nothing is sent or tried again
+    /// after this.
+    pub(crate) fn leave(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.act(now, tickets, |live, _| live.sign_out())
+    }
+
+    pub(crate) fn close(&mut self) -> Vec<Do> {
+        let socket = self.socket.take();
+        socket
+            .map(|socket| Do::Close { socket })
+            .into_iter()
+            .collect()
+    }
+
+    fn carry_out(&mut self, effects: Vec<Effect>, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        let mut out = vec![];
+        let mut effects = VecDeque::from(effects);
+        while let Some(effect) = effects.pop_front() {
+            match effect {
+                Effect::Open => {
+                    out.extend(self.close());
+                    let socket = tickets.next();
+                    self.socket = Some(socket);
+                    out.push(Do::Open {
+                        socket,
+                        origin: self.kept.origin.clone(),
+                        token: self.kept.token.clone(),
+                    });
+                }
+                Effect::Close => out.extend(self.close()),
+                Effect::Send(frame) => {
+                    if let (Some(socket), Ok(text)) = (self.socket, serde_json::to_string(&frame)) {
+                        out.push(Do::Frame { socket, text });
+                    }
+                }
+                // Only for pages.
+                Effect::Probe(_) => {}
+                Effect::Wake(after) => out.push(Do::Wake {
+                    timer: Timer::Live(self.number),
+                    after,
+                }),
+                Effect::Tell(news) => {
+                    let gone = self.count(&news, tickets, &mut out);
+                    let changes_lists = self.changes_lists(&news);
+                    for need in self.hear(news) {
+                        effects.extend(self.provide(need, now, tickets, &mut out));
+                    }
+                    if let Some(reader) = gone {
+                        effects.extend(self.live.unsubscribe(reader, now));
+                    }
+                    if changes_lists {
+                        effects.extend(self.count_channels(now, tickets, &mut out));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the channels can be others after this.
+    fn changes_lists(&self, news: &News) -> bool {
+        match news {
+            News::Snapshot { stream, .. }
+            | News::Event { stream, .. }
+            | News::Closed { stream, .. } => self.is_for_lists(stream),
+            _ => false,
+        }
+    }
+
+    /// Takes what is about unread messages. Returns the stream that ended, if one did.
+    fn count(&mut self, news: &News, tickets: &mut Tickets, out: &mut Vec<Do>) -> Option<Reader> {
+        match news {
+            News::Link(Link::Online) => out.extend(self.recount(tickets)),
+            News::Snapshot { stream, data, .. }
+            | News::Event {
+                stream,
+                data: Some(data),
+                ..
+            } if counts::channel(stream).is_some() => {
+                if let Ok(one) = Unread::deserialize(data) {
+                    self.counts.take(one);
+                }
+            }
+            News::Closed { stream, error }
+                if matches!(error.code, Code::Denied | Code::NotFound) =>
+            {
+                return self.counts.closed(&counts::channel(stream)?);
+            }
+            // A mark on another device changes the counts without an event for them. These
+            // two are only told to the account itself.
+            News::Event {
+                stream,
+                kind,
+                data: Some(data),
+                ..
+            } if *stream == self.own_stream() => match kind.as_str() {
+                "read" => {
+                    let mark = ReadMark::deserialize(data).ok();
+                    if let Some(mark) = mark.filter(|mark| self.counts.covers(&mark.id)) {
+                        out.extend(self.ask_counts(vec![mark.id], tickets));
+                    }
+                }
+                "threads" if !self.counts.stale => {
+                    self.counts.stale = true;
+                    out.push(self.wake_counts(counts::SOON));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        None
+    }
+
+    fn wake_counts(&self, after: u64) -> Do {
+        Do::Wake {
+            timer: Timer::Counts(self.number),
+            after,
+        }
+    }
+
+    /// Counts for the channels that this person has now.
+    fn count_channels(
+        &mut self,
+        now: u64,
+        tickets: &mut Tickets,
+        out: &mut Vec<Do>,
+    ) -> Vec<Effect> {
+        let (new, gone) = self.counts.set(self.lists.counted());
+        out.extend(self.ask_counts(new, tickets));
+        let gone = gone.into_iter();
+        gone.flat_map(|reader| self.live.unsubscribe(reader, now))
+            .collect()
+    }
+
+    fn ask_counts(&mut self, channels: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
+        self.counts.asking(&channels);
+        let some = channels.chunks(MAX_CHANNELS);
+        some.filter_map(|some| self.ask(Need::Counts(some.to_vec()), tickets))
+            .collect()
+    }
+
+    /// Asks for the counts that no stream brings. Not while nobody looks: the next window
+    /// does it.
+    pub(crate) fn recount(&mut self, tickets: &mut Tickets) -> Vec<Do> {
+        if !self.awake || !self.is_online() {
+            return vec![];
+        }
+        let due = self.counts.due();
+        self.ask_counts(due, tickets)
+    }
+
+    /// Follows a stream, or asks a question.
+    fn provide(
+        &mut self,
+        need: Need,
+        now: u64,
+        tickets: &mut Tickets,
+        out: &mut Vec<Do>,
+    ) -> Vec<Effect> {
+        match need {
+            Need::Follow(true) => {
+                let mut effects = vec![];
+                // The names go first, so that no change falls between them and the lists.
+                for stream in [PEOPLE, WORKSPACE] {
+                    let (reader, more) = self.live.subscribe(stream, None);
+                    self.shared.push(reader);
+                    effects.extend(more);
+                }
+                effects
+            }
+            Need::Follow(false) => {
+                let mut effects = vec![];
+                for reader in std::mem::take(&mut self.shared) {
+                    effects.extend(self.live.unsubscribe(reader, now));
+                }
+                effects
+            }
+            question => {
+                out.extend(self.ask(question, tickets));
+                vec![]
+            }
+        }
+    }
+
+    fn ask(&self, need: Need, tickets: &mut Tickets) -> Option<Do> {
+        let ask = match &need {
+            Need::Channels(_, after) => query(&Channels {
+                after: after.clone(),
+            }),
+            Need::Directs(_, before) => query(&Directs {
+                before: before.clone(),
+            }),
+            Need::Names(users) => query(&PeopleById {
+                users: users.clone(),
+            }),
+            Need::Joining => query(&GetJoining {}),
+            Need::Counts(channels) => query(&UnreadCounts {
+                channels: channels.clone(),
+            }),
+            Need::Follow(_) => return None,
+        };
+        Some(self.send(ask, Asked::Need(self.number, need), tickets))
+    }
+
+    pub(crate) fn ask_names(&mut self, people: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
+        let needs = self.lists.ask_all(people);
+        let asks = needs.into_iter().filter_map(|need| self.ask(need, tickets));
+        asks.collect()
+    }
+
+    pub(crate) fn ask_sessions(&mut self, tickets: &mut Tickets) -> Do {
+        self.problem = None;
+        self.send(query(&Sessions {}), Asked::Sessions(self.number), tickets)
+    }
+
+    /// A request that carries this account's token.
+    pub(crate) fn send(&self, ask: Ask, asked: Asked, tickets: &mut Tickets) -> Do {
+        Do::Send {
+            ticket: tickets.ask(asked),
+            origin: self.kept.origin.clone(),
+            token: Some(self.kept.token.clone()),
+            ask,
+        }
+    }
+
+    /// The answer to what [`Lists`] needed.
+    pub(crate) fn answered(
+        &mut self,
+        need: Need,
+        answer: Result<String, Failure>,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> Vec<Do> {
+        let text = match answer {
+            Ok(text) => text,
+            Err(failure) if failure.code == Code::SignInRequired => {
+                return self.unauthorized(now, tickets);
+            }
+            Err(failure) if matches!(failure.code, Code::Unavailable | Code::RateLimited) => {
+                self.again.push(need);
+                return vec![Do::Wake {
+                    timer: Timer::Again(self.number),
+                    after: failure.retry_after_ms.unwrap_or(0).max(AGAIN),
+                }];
+            }
+            // Such as after losing the workspace meanwhile. The stream says so too.
+            Err(_) => {
+                if let Need::Counts(wanted) = &need {
+                    self.counts.unanswered(wanted);
+                }
+                return vec![];
+            }
+        };
+        if let Need::Counts(wanted) = &need {
+            return self.counted(wanted, read(&text).unwrap_or_default(), now, tickets);
+        }
+        let needs = match need {
+            Need::Channels(round, _) => {
+                read(&text).map(|page| self.lists.more_channels(round, page))
+            }
+            Need::Directs(round, _) => read(&text).map(|page| self.lists.more_directs(round, page)),
+            Need::Names(wanted) => read(&text).map(|people| {
+                self.lists.found(&wanted, people);
+                vec![]
+            }),
+            Need::Joining => {
+                self.joining = read(&text);
+                None
+            }
+            Need::Follow(_) | Need::Counts(_) => None,
+        };
+        let mut out = vec![];
+        for need in needs.unwrap_or_default() {
+            let effects = self.provide(need, now, tickets, &mut out);
+            out.extend(self.carry_out(effects, now, tickets));
+        }
+        let effects = self.count_channels(now, tickets, &mut out);
+        out.extend(self.carry_out(effects, now, tickets));
+        out
+    }
+
+    /// Follows each channel from its count on.
+    fn counted(
+        &mut self,
+        wanted: &[Id],
+        found: Vec<Unread>,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> Vec<Do> {
+        let mut effects = vec![];
+        for (channel, cursor) in self.counts.answered(wanted, found) {
+            let stream = counts::stream(&channel);
+            let (reader, more) = self.live.subscribe(&stream, Some(cursor));
+            self.counts.follows(channel, reader);
+            effects.extend(more);
+        }
+        let mut out = self.carry_out(effects, now, tickets);
+        // The same timer may already run for something sooner.
+        if self.counts.has_rest() && !self.counts.stale {
+            out.push(self.wake_counts(counts::ASK_AGAIN));
+        }
+        out
+    }
+
+    /// Asks what couldn't be answered before.
+    pub(crate) fn retry(&mut self, tickets: &mut Tickets) -> Vec<Do> {
+        let again = std::mem::take(&mut self.again);
+        again
+            .into_iter()
+            .filter_map(|need| self.ask(need, tickets))
+            .collect()
+    }
+
+    pub(crate) fn follow(
+        &mut self,
+        stream: &str,
+        from: Option<i64>,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> (Reader, Vec<Do>) {
+        let (reader, effects) = self.live.subscribe(stream, from);
+        (reader, self.carry_out(effects, now, tickets))
+    }
+
+    /// The server's time in Unix milliseconds. Nothing before it said it.
+    pub fn server_time(&self, now: u64) -> Option<i64> {
+        self.live.server_time(now)
+    }
+
+    fn works_on(&self, op: &Id) -> bool {
+        self.work.as_ref().is_some_and(|(own, _)| own == op)
+    }
+
+    /// An app can follow others, which use the same words for something else.
+    fn is_for_lists(&self, stream: &str) -> bool {
+        stream == WORKSPACE || stream == PEOPLE || stream == self.own_stream()
+    }
+
+    /// Everything but the answers to this account's own work goes to the app too.
+    fn hear(&mut self, news: News) -> Vec<Need> {
+        let own =
+            matches!(&news, News::Done { op, .. } | News::Failed { op, .. } if self.works_on(op));
+        let needs = self.take(&news);
+        if !own {
+            self.news.push(news);
+        }
+        needs
+    }
+
+    fn take(&mut self, news: &News) -> Vec<Need> {
+        match news {
+            News::Link(link) => {
+                match link {
+                    Link::Online => self.refused = None,
+                    // The second can't happen with a token of one's own. If it does,
+                    // nothing here belongs to whoever the server means.
+                    Link::SignedOut | Link::Suspended => self.over = true,
+                    Link::Offline | Link::Connecting => {}
+                }
+                vec![]
+            }
+            News::Snapshot { stream, data, .. } if self.is_for_lists(stream) => {
+                self.lists.snapshot(stream, data)
+            }
+            News::Event {
+                stream,
+                kind,
+                data: Some(data),
+                ..
+            } if self.is_for_lists(stream) => self.lists.event(kind, data),
+            News::Done { op, .. } if self.works_on(op) => {
+                // After joining, the lists come by themselves.
+                if let Some((_, Work::End(gone))) = self.work.take()
+                    && let Some(sessions) = &mut self.sessions
+                {
+                    sessions.retain(|session| session.id != gone);
+                }
+                vec![]
+            }
+            News::Failed { op, error } if self.works_on(op) => {
+                self.work = None;
+                self.problem = Some(error.message.clone());
+                vec![]
+            }
+            News::Closed { stream, error }
+                if stream == WORKSPACE && matches!(error.code, Code::Denied | Code::NotFound) =>
+            {
+                self.lists.lost()
+            }
+            _ => vec![],
+        }
+    }
+}
+
+fn read<T: DeserializeOwned>(text: &str) -> Option<T> {
+    serde_json::from_str(text).ok()
+}
+
+pub(crate) fn query<Q: Query>(query: &Q) -> Ask {
+    Ask {
+        method: Method::Post,
+        path: format!("{}/{}", aulora_api::QUERY, Q::NAME),
+        body: serde_json::to_string(query).ok().map(Secret::new),
+    }
+}
+
+impl From<Session> for Kept {
+    fn from(session: Session) -> Self {
+        Self {
+            origin: session.origin,
+            user: session.user,
+            session: session.id,
+            // `SignIn` never finishes without one in an app.
+            token: session.token.unwrap_or_else(|| Secret::new("")),
+        }
+    }
+}

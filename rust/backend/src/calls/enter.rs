@@ -12,7 +12,7 @@ use crate::{
 use aulora_api::{
     Id,
     access::ChannelKind,
-    calls::{CallKind, CallStatus, Entry, JoinCall, Media, Rights, StartCall},
+    calls::{CallKind, CallStatus, Entry, JoinCall, Media, Rights, StartCall, VideoCodec},
 };
 use std::collections::HashSet;
 
@@ -29,6 +29,7 @@ pub(super) struct Arriving {
     pub guest_name: Option<String>,
     /// The most people that a call may have.
     pub room_for: usize,
+    pub decodes: Vec<VideoCodec>,
 }
 
 impl Arriving {
@@ -56,7 +57,12 @@ pub(super) enum Arrival {
 }
 
 /// Reads the caller's seat, once nobody else can enter on their behalf.
-pub(super) async fn arrive(ctx: &mut Ctx, client: &Id, takeover: bool) -> Result<Arrival> {
+pub(super) async fn arrive(
+    ctx: &mut Ctx,
+    client: &Id,
+    takeover: bool,
+    decodes: &[VideoCodec],
+) -> Result<Arrival> {
     let (user, session) = {
         let caller = ctx.caller()?;
         (caller.user.clone(), caller.session.clone())
@@ -79,6 +85,7 @@ pub(super) async fn arrive(ctx: &mut Ctx, client: &Id, takeover: bool) -> Result
         session: Some(session),
         guest_name: None,
         room_for: settings.max_call_participants as usize,
+        decodes: decodes.to_vec(),
     }))
 }
 
@@ -148,6 +155,8 @@ async fn sit(
         renew_at: None,
         key: here.map_or_else(|| ctx.new_id(), |seat| seat.key.clone()),
         guest_name: who.guest_name.clone(),
+        // Also on the same client, which may be a newer one by now.
+        decodes: who.decodes.clone(),
     };
     store::put_seat(ctx.db(), &seat).await?;
     if here.is_none() {
@@ -310,7 +319,7 @@ impl Handle for StartCall {
         if is_off(ctx, self.kind).await? {
             return Ok(Entry::Off);
         }
-        let who = match arrive(ctx, &self.client, self.takeover).await? {
+        let who = match arrive(ctx, &self.client, self.takeover, &self.decodes).await? {
             Arrival::Welcome(who) => who,
             Arrival::Elsewhere(entry) => return Ok(entry),
         };
@@ -344,7 +353,7 @@ impl Handle for JoinCall {
         if is_off(ctx, call.kind).await? {
             return Ok(Entry::Off);
         }
-        let who = match arrive(ctx, &self.client, self.takeover).await? {
+        let who = match arrive(ctx, &self.client, self.takeover, &self.decodes).await? {
             Arrival::Welcome(who) => who,
             Arrival::Elsewhere(entry) => return Ok(entry),
         };

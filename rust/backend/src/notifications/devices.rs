@@ -16,10 +16,11 @@ const MAX_ENDPOINT: usize = 2048;
 /// What the relay accepts.
 const MAX_TOKEN: usize = 512;
 const MAX_PLATFORM: usize = 40;
+pub(super) const ADDRESS: &str = "push.address";
 
 /// Bound to the device, so that a copied row wakes nobody.
 pub(super) fn context(device: &str) -> Context {
-    Context::new("push.address").record(device)
+    Context::new(ADDRESS).record(device)
 }
 
 fn token(token: String, kind: Kind) -> Result<(Kind, String)> {

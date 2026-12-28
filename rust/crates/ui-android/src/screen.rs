@@ -1,0 +1,129 @@
+//! What a screen answers. An app writes one type for each of its screens, which holds
+//! the state that it shows.
+
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jint, jlong},
+};
+
+use crate::{
+    Host,
+    android::{OnApplyWindowInsetsListener, View, ViewGroup},
+    diagnostics::Alive,
+    widgets::{Back, Frame, Style, empty_row},
+};
+
+/// Android's callbacks, for the screen whose views they come from. The defaults suit
+/// a screen without the control in question.
+pub trait Screen {
+    /// The whole screen, which moves with a back gesture.
+    fn root(&self) -> &View<'static>;
+
+    /// What has to stay above a keyboard, in pixels: a text field with its padding. If it
+    /// changes, call `request_apply_insets` on the root.
+    fn room(&self, style: &Style) -> jint {
+        style.bar()
+    }
+
+    /// Runs once this is the current screen, and before it is visible.
+    fn fill(&self, _: &mut Env, _: &Host) -> Result<()> {
+        Ok(())
+    }
+
+    /// Reads what someone typed into the state.
+    fn collect(&self, _: &mut Env, _: &Host) -> Result<()> {
+        Ok(())
+    }
+
+    /// Unregisters every listener that outlives the views. See [`Base::close`].
+    fn close(&self, env: &mut Env, host: &Host) -> Result<()>;
+
+    fn back(&self, env: &mut Env, host: &Host) -> Result<()>;
+
+    /// `id` is the control's own number.
+    fn click(&self, env: &mut Env, host: &Host, id: jint, view: &View) -> Result<()>;
+
+    /// True if it did something, which Android confirms with a vibration.
+    fn hold(&self, _: &mut Env, _: &Host, _: &View) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn text_changed(&self, _: &mut Env, _: &Host, _: String) -> Result<()> {
+        Ok(())
+    }
+
+    fn rows(&self) -> usize {
+        0
+    }
+
+    /// Stays the row's own while others come and go.
+    fn row_id(&self, _: usize) -> jlong {
+        0
+    }
+
+    fn new_row<'local>(
+        &self,
+        env: &mut Env<'local>,
+        _: &Host,
+        parent: &ViewGroup,
+    ) -> Result<View<'local>> {
+        empty_row(env, parent)
+    }
+
+    fn fill_row(&self, _: &mut Env, _: &Host, _: &View, _: usize) -> Result<()> {
+        Ok(())
+    }
+
+    fn row_leaves(&self, _: &mut Env, _: jlong, _: &View) -> Result<()> {
+        Ok(())
+    }
+
+    fn scroll_state(&self, _: &mut Env, _: jint) -> Result<()> {
+        Ok(())
+    }
+
+    fn scrolled(&self, _: &mut Env) -> Result<()> {
+        Ok(())
+    }
+
+    fn laid_out(&self, _: &mut Env, _: &Host) -> Result<()> {
+        Ok(())
+    }
+
+    /// What a callback put off until the views could change.
+    fn later(&self, _: &mut Env) -> Result<()> {
+        Ok(())
+    }
+
+    /// See [`Host::refresh_all`].
+    fn refresh(&self, _: &mut Env, _: &Host) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// What every screen keeps, whatever is on it.
+pub struct Base {
+    pub root: Global<View<'static>>,
+    pub back: Back,
+    _alive: Alive,
+}
+
+impl Base {
+    pub fn new(env: &mut Env, frame: Frame) -> Result<Self> {
+        let root: &View = frame.root.as_ref();
+        Ok(Self {
+            root: env.new_global_ref(root)?,
+            back: frame.back,
+            _alive: Alive::new(),
+        })
+    }
+
+    /// Nothing may call back once the screen is closed.
+    pub fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.back.take(env, host, false)?;
+        self.root
+            .set_on_apply_window_insets_listener(env, OnApplyWindowInsetsListener::null())
+    }
+}

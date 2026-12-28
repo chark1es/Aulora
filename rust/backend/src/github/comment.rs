@@ -16,7 +16,7 @@ use aulora_api::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const LETTER: &str = "github.comment";
+pub(super) const LETTER: &str = "github.comment";
 /// GitHub's own limit.
 const MAX_BODY: usize = 65_536;
 /// Clocks differ, and `since` looks at GitHub's.

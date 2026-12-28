@@ -5,25 +5,50 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Whom to trust with TLS is up to the system. Linux has no judge of its own, so there
+# `rustls` decides with the system's certificate authorities.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 gpui.workspace = true
 gpui_platform.workspace = true
+aulora-account = { path = "../../crates/account" }
+aulora-api = { path = "../../crates/api" }
+aulora-api-client = { path = "../../crates/api-client" }
+aulora-client-chat = { path = "../../crates/client-chat" }
+aulora-conversation = { path = "../../crates/conversation" }
+aulora-desktop-notes = { path = "../../crates/desktop-notes" }
+aulora-feature = { path = "../../crates/feature" }
 aulora-preferences = { path = "../../crates/preferences" }
+aulora-prose = { path = "../../crates/prose" }
+aulora-storage = { path = "../../crates/storage" }
+aulora-tokens = { path = "../../crates/tokens" }
+aulora-ui-connections = { path = "../../crates/ui-connections" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
 aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
+# Days and times where the reader is.
+jiff = "0.2.46"
+# Small pictures of what someone sends, and those in messages. GPUI has it already.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+aulora-client-emoji = { path = "../../crates/client-emoji" }
+aulora-client-files = { path = "../../crates/client-files" }
+zeroize = "1"
 
 # The tray is a StatusNotifierItem on the session bus.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 
-# Whether the system asks for less motion, and the question before it quits.
+# Whether the system asks for less motion or saves power, and the question before it quits.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Shutdown", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_WindowsAndMessaging"] }
 tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
+aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
+serde_json = "1"

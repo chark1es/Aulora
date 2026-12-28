@@ -59,7 +59,7 @@ function scanJobs() {
   const jobs = [];
   let cursor = null;
   for (;;) {
-    const page = call("bridge:jobs", { cursor });
+    const page = call("bridge:scanJobs", { cursor });
     jobs.push(...page.jobs);
     if (page.isDone) return jobs;
     cursor = page.cursor;

@@ -3,7 +3,10 @@
 use std::{thread::sleep, time::Duration};
 
 use super::ensure;
-use crate::phone::{APP, Outcome, Phone};
+use crate::{
+    android::since,
+    phone::{APP, Outcome, Phone},
+};
 
 fn draft(phone: &Phone, hint: &str) -> Outcome<Option<String>> {
     let nodes = phone.app()?;
@@ -125,12 +128,12 @@ pub fn theme(phone: &Phone) -> Outcome {
     // `bg` in aulora-tokens, light and dark.
     const LIGHT: u32 = 0x00ef_ece6;
     const DARK: u32 = 0x0017_181a;
-    phone.shell("cmd uimode night no")?;
+    phone.night("no")?;
     phone.fresh("")?;
     phone.set_text("Search", "general")?;
     for (night, wanted) in [("yes", DARK), ("no", LIGHT), ("yes", DARK)] {
         let sessions = phone.counter("sessions")?;
-        phone.shell(&format!("cmd uimode night {night}"))?;
+        phone.night(night)?;
         phone.until_counter("sessions", |now| now > sessions)?;
         until_draft(phone, "Search", "general")?;
         // Left of the list, where nothing is drawn over the background.
@@ -162,13 +165,21 @@ fn swipe(phone: &Phone, path: &[i32]) -> Outcome {
 pub fn back(phone: &Phone) -> Outcome {
     phone.fresh("")?;
     phone.open_conversation("#general")?;
+    // Android 14 is the first that reports the gesture while it is under way.
+    let reports = since(34);
     // Out and back to the edge, which cancels.
     swipe(phone, &[1, 40, 120, 260, 420, 260, 120, 30, 3])?;
-    phone.until_counter("back_cancelled", |count| count == 1)?;
+    if reports {
+        phone.until_counter("back_cancelled", |count| count == 1)?;
+    } else {
+        sleep(Duration::from_secs(1));
+    }
     let counters = phone.counters()?;
+    let reported = (counters["back_started"], counters["back_cancelled"]);
+    let expected = if reports { (1, 1) } else { (0, 0) };
     ensure!(
-        counters["back_started"] == 1 && counters["back_moved"] >= 1,
-        "the gesture wasn’t reported: {counters:?}"
+        reported == expected && (counters["back_moved"] >= 1) == reports,
+        "the gesture should have been reported: {reports}. {counters:?}"
     );
     ensure!(
         counters["back_taken"] == 0 && phone.shows("Send")?,
@@ -193,9 +204,13 @@ pub fn back(phone: &Phone) -> Outcome {
     phone.until("home screen", 10, || {
         Ok(phone.app()?.is_empty().then_some(()))
     })?;
+    // Android may have ended the activity, which would have reported it. The process and
+    // what it counted are still there.
+    phone.launch()?;
+    let now = phone.counter("back_taken")?;
     ensure!(
-        phone.counter("back_taken")? == taken,
-        "the app took Back from the directory"
+        now == taken,
+        "Back was taken {taken} times before the directory, and {now} times after it"
     );
-    phone.launch()
+    Ok(())
 }

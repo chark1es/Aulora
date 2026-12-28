@@ -104,8 +104,7 @@ whoever reads logs is trusted with the bot.
   server. `/bots/runner/` should be reachable only for the runner.
 - **Desktop** compares `bots.source` of a revision with that of the deployed one, to show what a person is
   about to approve. `changed` marks variables, because their values can't be shown.
-- **Rotating keys** has to re-seal `bot_files.content` (`bot.file`), `bot_revisions.env` (`bot.env`) and
-  `bot_logs.line` (`bot.log`), each with the bot's ID as the record. `bot_events` live only for an hour.
+- **Changing the root key** seals the files, variables, logs and events again. The module names the columns.
 
 ## The import from 1.x
 

@@ -58,6 +58,19 @@ pub(super) struct Copies {
     copied: usize,
 }
 
+impl Copies {
+    /// Nothing of a server that someone has left stays in memory.
+    pub(super) fn forget(&mut self, slot: usize) {
+        self.kept.retain(|(server, _), _| *server != slot);
+        self.edits.retain(|(server, _), _| *server != slot);
+    }
+    #[cfg(test)]
+    pub(super) fn holds(&self, slot: usize) -> bool {
+        let mut keys = self.kept.keys().chain(self.edits.keys());
+        keys.any(|(server, _)| *server == slot)
+    }
+}
+
 impl Search {
     /// Nobody waits for the results any more. What is on screen by then is out
     /// of date, so the next look at it searches again.
@@ -366,7 +379,7 @@ impl Shell {
             .filter_map(|(route, found)| self.conversation_row(route, query, Matches::new(found)))
             .collect();
         self.work_results(query, &mut rows, cx);
-        Self::feature_results(query, &mut rows, cx);
+        self.feature_results(query, &mut rows, cx);
         let search = &mut self.lookup;
         search.index = same
             .then(|| search.rows.get(search.index))
@@ -384,6 +397,10 @@ impl Shell {
         };
         let route = target.route();
         let phrase = (row.matches != 0).then(|| self.lookup.query.clone());
+        if let Destination::Found(page) = target {
+            let server = self.server_info(cx).id.clone();
+            features::search(page, &server, self.lookup.query.trim(), cx);
+        }
         self.visit(route, false, false, false, w, cx);
         self.search.update(cx, |f, cx| f.reset(w, cx));
         self.lookup = Search::default();
