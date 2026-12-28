@@ -1151,9 +1151,12 @@ fn brought_back(app: &App) -> Option<(i64, i64)> {
     })
 }
 
+/// The file is another version now. After one's own change the lists ask for it as well.
 fn learn(app: &mut App, revision: i64) {
     app.passes(1_000);
-    app.answer("Open", Ok(opened(file("a", revision))));
+    for _ in 0..app.has("Open") {
+        app.answer("Open", Ok(opened(file("a", revision))));
+    }
     app.answer("Conflicts", Ok(json!([])));
     app.answer("View", Ok(part(revision, 1, "x")));
 }

@@ -101,7 +101,7 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | Selecting and finding text | Proved: `rust/crates/pdf-view`, `a_selection_goes_over_pages_in_both_directions`, `words_are_found_over_lines_and_in_any_case` |
 | Highlight, drawing and comment, with the keyboard | Proved: `window`, `a_pdf_is_marked_with_the_keyboard_alone`. Drawing needs a pointer |
 | A saved mark is taken off again | Proved: `engines`, `a_mark_in_the_file_is_taken_off_and_the_rest_stays` |
-| Export with the marks | Saving the file keeps them as real annotations, which PDFium and qpdf read. A copy can have the highlights and drawings drawn into its pages: `engines`, `flattening_draws_what_shows_and_leaves_the_rest`; `server`, `marks_are_drawn_into_the_pages_of_a_copy_and_comments_stay` ◦; `window`, in `a_pdf_is_marked_with_the_keyboard_alone`, whose last part is new and hasn't run yet |
+| Export with the marks | Saving the file keeps them as real annotations, which PDFium and qpdf read. A copy can have the highlights and drawings drawn into its pages: `engines`, `flattening_draws_what_shows_and_leaves_the_rest`; `server`, `marks_are_drawn_into_the_pages_of_a_copy_and_comments_stay` ◦; `window`, `a_copy_of_a_pdf_has_its_marks_drawn_in` ◦ |
 | No change of a signed file | Proved: `a_signature_is_found_wherever_it_stands`, `a_permissions_entry_is_a_signature` |
 | **Printing**, and the marks in Acrobat, Preview and browsers | **Nothing.** Owner evidence |
 | Damaged files end at most the process that reads them | Proved: `whatever_a_file_does_the_app_goes_on`; 300 seconds of damaged files passed on 28 December, and [two hours](../../rust/pdf-pages/README.md#in-depth-once-a-week) are under way |
