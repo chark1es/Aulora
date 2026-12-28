@@ -13,16 +13,20 @@ pub fn Dialog(
     let node = NodeRef::<html::Dialog>::new();
     let id = fresh_id("dialog");
     Effect::new(move |_| {
-        let wanted = open.get();
+        if !open.get() {
+            // At once: the page behind it takes no focus and no typing before.
+            if let Some(dialog) = node.get_untracked().filter(|dialog| dialog.open()) {
+                dialog.close();
+            }
+            return;
+        }
         // The content is there by then, so its first field gets the focus.
         request_animation_frame(move || {
             let Some(dialog) = node.try_get_untracked().flatten() else {
                 return;
             };
-            if wanted && open.try_get_untracked() == Some(true) && !dialog.open() {
+            if open.try_get_untracked() == Some(true) && !dialog.open() {
                 let _ = dialog.show_modal();
-            } else if !wanted && dialog.open() {
-                dialog.close();
             }
         });
     });

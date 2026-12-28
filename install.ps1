@@ -93,6 +93,8 @@ function Initialize-ReleaseCheckout {
   if ($LASTEXITCODE -ne 0) { Write-InstallError "could not check out $latest" }
   # The checkout replaced this script; run the release's installer instead.
   $forward = foreach ($entry in $ScriptParameters.GetEnumerator()) {
+    # Not as an argument, where quotes could get lost and others could read it.
+    if ($entry.Key -eq "OwnerPassword") { $env:AULORA_OWNER_PASSWORD = $entry.Value; continue }
     "-$($entry.Key)"
     if ($entry.Value -isnot [System.Management.Automation.SwitchParameter]) { [string]$entry.Value }
   }
@@ -119,7 +121,7 @@ if ($Help) {
 }
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$DockerDir = Join-Path $Root "infra\docker"
+$DockerDir = Join-Path $Root "infra/docker"
 $EnvFile = if ($env:AULORA_ENV_FILE) { $env:AULORA_ENV_FILE } else { Join-Path $DockerDir ".env" }
 $EnvExample = Join-Path $DockerDir ".env.example"
 
@@ -138,23 +140,50 @@ docker compose wait --help *> $null
 if ($LASTEXITCODE -ne 0) { Write-InstallError "update Docker Compose: the installer requires the wait command" }
 if (-not (Test-Path -LiteralPath $EnvExample)) { Write-InstallError "missing $EnvExample" }
 
-function Write-EnvValue([string]$Path, [string]$Key, [string]$Value) {
-  $pattern = "^\s*(export\s+)?$([regex]::Escape($Key))="
-  $found = $false
-  $updated = foreach ($line in (Get-Content -LiteralPath $Path)) {
-    if ($line -match $pattern) { $found = $true; "$Key=$Value" } else { $line }
+# Compose cuts at " #", reads quotes and backslashes, and replaces `$NAME`. This
+# writes a value so that Compose passes on exactly what was typed. Like env_quote
+# in infra/docker/helpers.sh.
+function ConvertTo-EnvValue([string]$Value) {
+  if ($Value -cmatch '^[A-Za-z0-9_@%+:,./=-]*$') { return $Value }
+  return '"' + $Value.Replace('\', '\\').Replace('"', '\"').Replace('$', '$$') + '"'
+}
+function ConvertFrom-EnvValue([string]$Written) {
+  $value = $Written.Trim()
+  if ($value -match '^"((?:[^"\\]|\\.)*)"') {
+    return [regex]::Replace($Matches[1], '\\(["\\$])|\$(\$)', { param($m) $m.Groups[1].Value + $m.Groups[2].Value })
   }
-  $updated = @($updated)
-  if (-not $found) { $updated += "$Key=$Value" }
+  if ($value -match "^'([^']*)'") { return $Matches[1] }
+  return ($value -split ' #', 2)[0].TrimEnd().Replace('$$', '$')
+}
+# Replaces the active line. Without one it takes the place of the commented
+# example, and without that it goes to the end.
+function Write-EnvValue([string]$Path, [string]$Key, [string]$Value) {
+  $name = [regex]::Escape($Key)
+  $new = "$Key=" + (ConvertTo-EnvValue $Value)
+  $lines = @(Get-Content -LiteralPath $Path)
+  $pattern = "^\s*(export\s+)?$name="
+  if (-not ($lines -match $pattern)) { $pattern = "^\s*#\s*$name=" }
+  $found = $false
+  $updated = @(foreach ($line in $lines) {
+    if ($line -notmatch $pattern) { $line }
+    elseif (-not $found) { $found = $true; $new }
+    elseif ($line -match '^\s*#') { $line }
+  })
+  if (-not $found) { $updated += $new }
   Set-Content -LiteralPath $Path -Value $updated -Encoding utf8
 }
 
 if (Test-Path -LiteralPath $EnvFile) {
   Write-Log "using the existing $EnvFile (idempotent re-run)"
+  if ($Email -or $OwnerPassword) {
+    Write-Log "keeping the owner of this installation; an email or password given now is not used"
+  }
+  $Email = ""
   foreach ($line in (Get-Content -LiteralPath $EnvFile)) {
     if ($line -match '^\s*(?:export\s+)?(SITE_URL|WEB_PORT|OWNER_EMAIL)=(.*)$') {
-      $value = $Matches[2].Trim().Trim('"').Trim("'")
-      switch ($Matches[1]) {
+      $key = $Matches[1]
+      $value = ConvertFrom-EnvValue $Matches[2]
+      switch ($key) {
         'SITE_URL' { $SiteUrl = $value }
         'WEB_PORT' { if ($value) { $Port = $value } }
         'OWNER_EMAIL' { $Email = $value }
@@ -168,7 +197,7 @@ if (Test-Path -LiteralPath $EnvFile) {
   if (-not $Email) { Write-InstallError "set -Email (or AULORA_OWNER_EMAIL) for the owner account" }
   if (-not $OwnerPassword) {
     $secure = Read-Host "Owner password (16+ chars)" -AsSecureString
-    $OwnerPassword = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+    $OwnerPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
       [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     )
   }
@@ -178,11 +207,71 @@ if (Test-Path -LiteralPath $EnvFile) {
 
 if (-not $SiteUrl) { $SiteUrl = "http://localhost:$Port" }
 $OwnerName = if ($env:AULORA_OWNER_NAME) { $env:AULORA_OWNER_NAME } else { $Name }
+# .env has one line for each value.
+foreach ($given in @($Name, $Instance, $Email, $OwnerName, $OwnerPassword, $SiteUrl, $Port)) {
+  if ($given -match '[\x00-\x1f\x7f]') {
+    Write-InstallError "names, the email, the password, the URL and the port must not contain a line break or another control character"
+  }
+}
 
-function Invoke-Compose([string[]]$Arguments) {
+# Leaves the result in $LASTEXITCODE.
+function Invoke-ComposeCommand([string[]]$Arguments) {
   Push-Location $DockerDir
   try { & docker compose --env-file $EnvFile @Arguments } finally { Pop-Location }
+}
+function Invoke-Compose([string[]]$Arguments) {
+  Invoke-ComposeCommand $Arguments
   if ($LASTEXITCODE -ne 0) { Write-InstallError "docker compose $($Arguments -join ' ') failed" }
+}
+
+# Up to three times, with a short pause that grows, because a registry or the
+# network may fail for a moment. Leaves the last result in $LASTEXITCODE. Like
+# try_download in infra/docker/helpers.sh; 130 means that Compose was interrupted.
+function Invoke-Download([string[]]$Arguments) {
+  $pause = 5
+  foreach ($attempt in 1..3) {
+    Invoke-ComposeCommand $Arguments
+    if ($LASTEXITCODE -eq 130) { exit 130 }
+    if ($LASTEXITCODE -eq 0 -or $attempt -eq 3) { return }
+    Write-Log "The download failed (attempt $attempt of 3). Trying again in $pause seconds."
+    Start-Sleep -Seconds $pause
+    $pause *= 3
+  }
+}
+
+# Hides the values of secrets in .env, the password that was typed, and long
+# values on every line that mentions a secret. The line itself stays, because it
+# may be the reason. The same rule as mask_secrets in infra/docker/helpers.sh.
+function Hide-Secret([string[]]$Lines) {
+  $secrets = @($OwnerPassword)
+  foreach ($line in (Get-Content -LiteralPath $EnvFile)) {
+    if ($line -notmatch '^\s*([^#=]+)=(.*)$') { continue }
+    $key = $Matches[1]
+    $written = $Matches[2].Trim()
+    if ($key -notmatch 'TOKEN|SECRET|PASSWORD|KEY|JWK') { continue }
+    $secrets += ConvertFrom-EnvValue $written
+    # As it is written, too: Compose quotes a line that it cannot read.
+    $secrets += $written -replace '^(["''])(.*)\1$', '$2'
+  }
+  $secrets = @($secrets | Where-Object { $_ -and $_.Length -ge 8 })
+  foreach ($line in $Lines) {
+    foreach ($secret in $secrets) { $line = $line.Replace($secret, '***') }
+    if ($line -match 'token|secret|password|key') { $line = $line -replace '[A-Za-z0-9_+/=-]{20,}', '***' }
+    $line
+  }
+}
+
+# `web` waits for `setup`, so Compose itself fails when one of the first steps
+# does, and it only names the step. Its log has the reason.
+function Stop-FailedStart([string]$What) {
+  # Windows PowerShell would stop at the first line that Docker writes to stderr.
+  $ErrorActionPreference = "Continue"
+  $log = @(Invoke-ComposeCommand @("logs", "--no-color", "--tail=60", "postgres-init", "minio-init", "setup") 2>&1 |
+    ForEach-Object { "$_" })
+  Write-Host "[install] The end of the log of the first steps, without secrets:"
+  Hide-Secret $log | ForEach-Object { Write-Host $_ }
+  $ErrorActionPreference = "Stop"
+  Write-InstallError "$What Correct the reason above and run the installer again; it keeps your settings and data."
 }
 
 if ($DryRun) {
@@ -198,20 +287,22 @@ if ($DryRun) {
     Write-Log "DRY RUN: docker compose up -d --build (local images; this checkout is not a release tag)"
   }
   Write-Log "DRY RUN: docker compose wait setup"
-  if ($Backups) { Write-Log "DRY RUN: docker compose --profile backups up -d" }
+  if ($Backups) { Write-Log "DRY RUN: docker compose --profile backups up -d --no-deps backup" }
   Write-Log "DRY RUN: done; no changes made"
   exit 0
 }
 
 if (-not (Test-Path -LiteralPath $EnvFile)) {
   Copy-Item -LiteralPath $EnvExample -Destination $EnvFile
-  # Generate the bot runner token now so Compose has it when it first creates the
-  # runner; `setup` keeps an existing value instead of generating its own.
-  $tokenBytes = New-Object byte[] 48
-  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-  try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
-  $runnerToken = [Convert]::ToBase64String($tokenBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
-  Write-EnvValue $EnvFile "BOT_RUNNER_TOKEN" $runnerToken
+  # Generate the tokens of the bot runner and the transcriber now so Compose has
+  # them when it first creates both; `setup` keeps an existing value instead of
+  # generating its own.
+  foreach ($key in @("BOT_RUNNER_TOKEN", "TRANSCRIBER_TOKEN")) {
+    $tokenBytes = New-Object byte[] 48
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
+    Write-EnvValue $EnvFile $key ([Convert]::ToBase64String($tokenBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_'))
+  }
   Write-EnvValue $EnvFile "INSTANCE_NAME" $Instance
   Write-EnvValue $EnvFile "WORKSPACE_NAME" $Name
   Write-EnvValue $EnvFile "OWNER_EMAIL" $Email
@@ -232,10 +323,11 @@ if ($NoStart) {
 $UpFlag = "--no-build"
 if (Test-AtReleaseTag) {
   Write-Log "pulling the release images (this can take a few minutes)..."
-  Push-Location $DockerDir
-  try { & docker compose --env-file $EnvFile pull web setup smtp-gateway bot-runner transcriber } finally { Pop-Location }
+  Invoke-Download @("pull", "web", "setup", "smtp-gateway", "bot-runner", "transcriber")
   if ($LASTEXITCODE -ne 0) {
-    Write-Log "WARNING: could not pull the published images; building locally instead"
+    Write-Log "WARNING: could not pull the published images in three attempts; see Docker's message above."
+    Write-Log "WARNING: building them from source now instead. This takes much longer and needs more memory."
+    Write-Log "         To wait for the download instead, press Ctrl+C and run the installer again later."
     $env:AULORA_IMAGE_TAG = "local"
     $UpFlag = "--build"
   }
@@ -244,20 +336,42 @@ if (Test-AtReleaseTag) {
   $UpFlag = "--build"
 }
 Write-Log "starting the stack..."
-Invoke-Compose @("up", "-d", $UpFlag)
+Invoke-ComposeCommand @("up", "-d", $UpFlag)
+if ($LASTEXITCODE -ne 0) { Stop-FailedStart "the stack did not start." }
 Write-Log "waiting for first-run setup (idempotent)..."
-Invoke-Compose @("wait", "setup")
+# `up` has usually waited for setup already. Compose before 5.6 only looks for a
+# running container and calls that an error, so ask Docker how it ended.
+$SetupContainer = @(Invoke-ComposeCommand @("ps", "-a", "-q", "setup"))[0]
+$SetupResult = if ($SetupContainer) { (& docker wait $SetupContainer | Out-String).Trim() } else { "" }
+if ($SetupResult -ne "0") { Stop-FailedStart "setup failed." }
+# The mail gateway's token is INSTANCE_SECRET, which `setup` has only now written
+# to the env file. With the empty one of its first start it refuses every mail.
+Write-Log "starting the mail gateway..."
+Invoke-Compose @("up", "-d", "--no-deps", "--force-recreate", "smtp-gateway")
 # A fresh install already has BOT_RUNNER_TOKEN in the env file. An older env file
 # may not, and `setup` writes one then, but Compose resolved the token when the
 # stack was created. Recreate the runner so it reads the current value; it idles
 # safely if no token exists or BOT_RUNNER_ENABLED=false.
 Write-Log "starting the bot runner..."
 Invoke-Compose @("up", "-d", "--no-deps", "--force-recreate", "bot-runner")
+# Setup may have generated the shared token after Compose resolved the env file.
+Write-Log "starting the transcriber (models download only on request)..."
+Invoke-Compose @("up", "-d", "--no-deps", "--force-recreate", "transcriber")
 if ($Backups) {
   Write-Log "starting the nightly backup runner..."
-  if ($UpFlag -eq "--no-build") { Invoke-Compose @("--profile", "backups", "pull", "backup") }
-  Invoke-Compose @("--profile", "backups", "up", "-d", $UpFlag)
+  if ($UpFlag -eq "--no-build") {
+    Invoke-Download @("--profile", "backups", "pull", "backup")
+    if ($LASTEXITCODE -ne 0) { Write-InstallError "could not download the backup runner; run the installer again later" }
+  }
+  # Only the runner: all it depends on is up. Without --no-deps Compose would see
+  # the secrets that setup wrote, and start the engine and setup once more.
+  Invoke-Compose @("--profile", "backups", "up", "-d", "--no-deps", $UpFlag, "backup")
 }
 
-Write-Log "ready. Open $SiteUrl and sign in as $Email."
+if ($Email) {
+  Write-Log "ready. Open $SiteUrl and sign in as $Email."
+} else {
+  Write-Log "ready. Open $SiteUrl and sign in."
+  Write-Log "No owner yet? Create one there with the setup token from: (cd infra/docker; docker compose logs setup)"
+}
 Write-Log "Logs: (cd infra/docker; docker compose logs -f setup)"

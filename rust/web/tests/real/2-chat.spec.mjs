@@ -77,7 +77,10 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
 
   await choose(theirs, "Meet at eight", "Reply");
   await expect(view(theirs).getByText(/^Replying to/)).toBeVisible();
-  await write(theirs, "I'll bring tea");
+  // One can type at once, without going to the field.
+  await expect(composer(theirs)).toBeFocused();
+  await theirs.keyboard.type("I'll bring tea");
+  await theirs.keyboard.press("Enter");
   const reply = row(mine, "I'll bring tea");
   await expect(reply.getByRole("link", { name: /Meet at eight/ })).toBeVisible();
 
@@ -207,20 +210,19 @@ test("a slow answer about what is unread doesn't lose the place", async ({
   await expect(heading(page)).toHaveText("People");
   for (let n = 1; n <= 30; n++) await owner.say(id, `line ${n}`);
   // The messages come from this browser and the socket, long before this.
-  let answer;
-  const asked = new Promise((resolve) => (answer = resolve));
-  await page.route("**/v2/query/chat.unread", async (route) => {
-    await asked;
-    await route.continue();
-  });
+  await stage(owner.context, "hold", { path: "/v2/query/chat.unread" });
   await page.goto(`/chat/${id}`);
   await expect(row(page, "line 30")).toBeVisible();
   // Longer than it takes to count as read.
   await page.waitForTimeout(1_500);
   expect((await read()).read).toBe(before);
-  answer();
+  await stage(owner.context, "hold");
   await view(page).getByRole("button", { name: "Go to the first unread message" }).click();
   await expect(row(page, /line 1(?!\d)/)).toContainText("New");
+  // Now it counts what is read, up to the end.
+  await expect(row(page, /line 1(?!\d)/)).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(row(page, "line 30")).toBeInViewport();
   await expect.poll(async () => (await read()).unread).toBe(0);
 });
 
@@ -326,34 +328,90 @@ test("a draft survives a reload, and an unsent message survives an outage", asyn
   expect(held.map((m) => m.body)).toEqual(["written without a connection", "and a second one"]);
 });
 
-test("many messages at once arrive once and in order", async ({ owner, newChannel }) => {
-  const id = await newChannel("many");
+test("the first words on a new device survive closing the tab at once", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("first-words");
+  await owner.say(id, "What do you think?");
+  const page = await theo.open(`/chat/${id}`);
+  await composer(page).fill("half a thought");
+  const closed = page.waitForEvent("close");
+  await page.close({ runBeforeUnload: true });
+  await closed;
+  const next = await theo.open(`/chat/${id}`);
+  await expect(composer(next)).toHaveValue("half a thought");
+});
+
+/** Writes many messages in one channel, and checks what the server has then. */
+async function flood(owner, id) {
   const page = await owner.open(`/chat/${id}`);
   await expect(composer(page)).toBeVisible();
   const waiting = view(page).getByRole("list", { name: "Not sent yet" });
   const all = [];
-  const twenty = async (what) => {
-    for (let n = 1; n <= 20; n++) {
-      all.push(`${what} ${n}`);
-      await write(page, all.at(-1));
-    }
+  return {
+    page,
+    waiting,
+    async send(count, what) {
+      for (let n = 1; n <= count; n++) {
+        all.push(`${what} ${n}`);
+        await write(page, all.at(-1));
+      }
+    },
+    async arrived() {
+      await expect(waiting).toHaveCount(0, { timeout: 60_000 });
+      const question = { channel: id, from: { type: "newest" }, limit: 100 };
+      const { messages: held } = await owner.ask("chat.history", question);
+      expect(held.map((message) => message.body)).toEqual(all);
+      await expect(row(page, all.at(-1))).toHaveCount(1);
+    },
   };
-  const arrived = async () => {
-    await expect(waiting).toHaveCount(0, { timeout: 30_000 });
-    const from = { type: "newest" };
-    const { messages: held } = await owner.ask("chat.history", { channel: id, from, limit: 100 });
-    expect(held.map((message) => message.body)).toEqual(all);
-    await expect(row(page, all.at(-1))).toHaveCount(1);
-  };
-  await twenty("quickly");
+}
+
+test("many messages at once arrive once and in order", async ({ owner, newChannel }) => {
+  const { page, waiting, send, arrived } = await flood(owner, await newChannel("many"));
+  await send(20, "quickly");
   await arrived();
-  // More than may be on their way at once are due together after this.
+  // These are all due together once the server is back.
   await stage(owner.context, "outage", { on: true });
   await expect(page.getByText(/^Reconnecting/)).toBeVisible();
-  await twenty("offline");
+  await send(20, "offline");
   await expect(waiting.getByRole("listitem")).toHaveCount(20);
   await stage(owner.context, "outage", { on: false });
   await arrived();
+});
+
+test("a message that the server refuses for its limit keeps its place", async ({
+  owner,
+  newChannel,
+}) => {
+  const [id, other] = [await newChannel("limit"), await newChannel("other-device")];
+  // As released: thirty at once, and then three a second.
+  await stage(owner.context, "limit", { on: true });
+  let refused = 0;
+  owner.context.on("page", (page) =>
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        if (String(payload).includes('"rate_limited"')) refused++;
+      }),
+    ),
+  );
+  const { send, arrived } = await flood(owner, id);
+  // Another device of the same person uses all of it up. What comes right after
+  // that is more than the server takes in this time.
+  const taken = () =>
+    owner.say(other, "filler").then(
+      () => true,
+      () => false,
+    );
+  let fillers = 0;
+  while (await taken()) expect(++fillers).toBeLessThan(200);
+  await send(15, "after that");
+  await arrived();
+  // Otherwise this has shown nothing.
+  expect(refused).toBeGreaterThan(0);
 });
 
 test("a busy server costs nobody a draft or an unsent message", async ({ owner, newChannel }) => {

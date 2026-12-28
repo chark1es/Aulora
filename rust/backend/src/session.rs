@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Error, Result, licensing};
 use aulora_api::Id;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -28,9 +28,11 @@ impl Caller {
 
     /// Notes the activity and extends the session, so that people stay signed
     /// in while they use Aulora. A row that is busy is left for the next time.
+    /// A bot's session was never proven by a person, and ends when it ends.
     async fn touch(&self, db: &mut PgConnection, now: i64) -> Result<()> {
-        sqlx::query(
-            "UPDATE sessions SET seen_at = $2, expires_at = greatest(expires_at, $2 + $3)
+        let touched = sqlx::query(
+            "UPDATE sessions SET seen_at = $2, expires_at = CASE WHEN proven_at IS NULL
+                THEN expires_at ELSE greatest(expires_at, $2 + $3) END
              WHERE id = (SELECT id FROM sessions WHERE id = $1 AND revoked_at IS NULL
                 AND (seen_at IS NULL OR seen_at <= $2 - $4) FOR UPDATE SKIP LOCKED)",
         )
@@ -38,8 +40,11 @@ impl Caller {
         .bind(now)
         .bind(SESSION_MS)
         .bind(TOUCH_MS)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
+        if touched.rows_affected() > 0 {
+            licensing::seen(db, &self.user, now).await;
+        }
         Ok(())
     }
 

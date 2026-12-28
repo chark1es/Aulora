@@ -107,7 +107,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let still = store::wanted(&mut db, &link.id, id).await?;
         let head = head && !self.planted(Planted::PinWithoutLooking);
         let unfit = still.is_none_or(|w| !w.checked) || head;
-        if unfit || barred(&mut db, &link).await?.is_some() {
+        if unfit || barred(self.files.host(), &mut db, &link).await?.is_some() {
             db.rollback().await?;
             return Ok(Step::Over);
         }

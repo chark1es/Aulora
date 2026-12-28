@@ -1,0 +1,89 @@
+name: Bridge rehearsal
+
+# Moves a disposable 1.9.1 server through the whole bridge procedure on the real
+# Compose stack. Started by hand only. See docs/rust-redesign/bridge-rehearsal.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bridge-rehearsal-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REHEARSAL_DIR: /srv/aulora-bridge-rehearsal
+  REHEARSAL_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}.git
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rehearse:
+    name: Rehearse on 1.9.1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.4
+      - name: Prepare the runner
+        run: |
+          # Two stacks and their builds need the space of the Android SDK.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h /
+          free -h
+          docker compose version
+          # Keeps this job's Node.js under sudo, and one log for each step.
+          cat > "$RUNNER_TEMP/rehearse" <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          sudo env "PATH=$PATH" "REHEARSAL_DIR=$REHEARSAL_DIR" \
+            "REHEARSAL_REPOSITORY=$REHEARSAL_REPOSITORY" \
+            "$GITHUB_WORKSPACE/scripts/ci/bridge-rehearsal.sh" "$1" 2>&1 | tee "$RUNNER_TEMP/$1.log"
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/rehearse"
+      - name: 1. Start the published 1.9.1
+        run: '"$RUNNER_TEMP/rehearse" start'
+      - name: 2. Fill it with synthetic people
+        run: '"$RUNNER_TEMP/rehearse" seed'
+      - name: 3. Upgrade to the bridge
+        run: '"$RUNNER_TEMP/rehearse" upgrade'
+      - name: 4. Sign in, sign up and change a password
+        run: '"$RUNNER_TEMP/rehearse" accounts'
+      - name: 5. Finish the backfills
+        run: '"$RUNNER_TEMP/rehearse" prepare'
+      - name: 6. Drain and freeze under load
+        run: '"$RUNNER_TEMP/rehearse" freeze'
+      - name: 7. Write during the freeze
+        run: '"$RUNNER_TEMP/rehearse" frozen'
+      - name: 8. Export
+        run: '"$RUNNER_TEMP/rehearse" export'
+      - name: 9. Verify a copy
+        run: '"$RUNNER_TEMP/rehearse" verify'
+      - name: 10. Restore into an empty 1.x server
+        run: '"$RUNNER_TEMP/rehearse" restore'
+      - name: 11. Unfreeze the original
+        run: '"$RUNNER_TEMP/rehearse" unfreeze'
+      - name: Collect the logs
+        if: always()
+        run: |
+          "$RUNNER_TEMP/rehearse" logs || true
+          mkdir -p report
+          sudo cp -r "$REHEARSAL_DIR/report/." report/ || true
+          sudo chown -R "$(id -u):$(id -g)" report
+          cp "$RUNNER_TEMP"/*.log report/ || true
+          df -h /
+      # Synthetic data only. The export itself and the passwords are not uploaded.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bridge-rehearsal
+          path: report
+          retention-days: 14

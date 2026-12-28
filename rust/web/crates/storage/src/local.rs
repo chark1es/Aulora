@@ -16,6 +16,9 @@ use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::spawn_local;
 
 const LONGEST_WAIT: u32 = 30_000;
+/// How long a new account's secret may take to be stored before it is used
+/// anyway. It usually takes a few milliseconds.
+const NEW_SECRET: u32 = 3000;
 
 struct PageClock;
 
@@ -159,6 +162,12 @@ impl Local {
         let leaving = Leaving::listen(Rc::downgrade(&local.0));
         *local.0.leaving.borrow_mut() = Some(leaving);
         local.save();
+        // A page that goes away can't leave anything for the next start before
+        // this is stored: see `leave`. So nobody types before that. It only
+        // concerns the account's first start on this device.
+        if matches!(local.0.vault.unsaved(), Some((_, Some(_)))) {
+            local.settle(NEW_SECRET).await;
+        }
         Ok(local)
     }
 
@@ -252,8 +261,8 @@ impl Local {
         let forget = match self.0.vault.unsaved() {
             None => false,
             Some((_, None)) => true,
-            // A new secret can't be encrypted without waiting. That is so for
-            // an instant after the account's first start on this device.
+            // A new secret can't be encrypted without waiting. `open` waits
+            // for it, so this is only so while the browser refuses to store it.
             Some((_, Some(_))) => return,
         };
         let Some(batch) = self.0.store.borrow().pending_writes() else {
