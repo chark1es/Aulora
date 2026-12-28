@@ -23,6 +23,7 @@ features = [
     "Blob",
     "CanvasRenderingContext2d",
     "ClipboardEvent",
+    "Crypto",
     "DataTransfer",
     "DataTransferItem",
     "DataTransferItemList",
@@ -38,5 +39,6 @@ features = [
     "HtmlInputElement",
     "HtmlMediaElement",
     "ImageBitmap",
+    "SubtleCrypto",
     "Window",
 ]

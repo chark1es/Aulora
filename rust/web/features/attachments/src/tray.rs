@@ -5,6 +5,7 @@ use crate::{
     clean::{Look, look},
     folder::{Begun, DROPPED, Stock, Whole},
     known, picture, size_text,
+    sums::Sums,
 };
 use aulora_api::{
     Code, Id,
@@ -13,7 +14,7 @@ use aulora_api::{
 use aulora_client_clean::REMOVE;
 use aulora_client_files::{
     Trouble,
-    upload::{Next, Record, State, Upload},
+    upload::{Next, Piece, Record, State, Upload},
 };
 use aulora_web_client::Link;
 use aulora_web_shell::{Shell, pause, piece};
@@ -22,10 +23,10 @@ use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, File};
+use web_sys::{Blob, File, HtmlInputElement};
 
-pub const CHANGED: &str = "This file has changed or is gone since it was picked. Remove it here, \
-                           and pick it again.";
+pub const CHANGED: &str = "This file changed or went away while it was being sent, so nothing of it was \
+                           kept. Choose it again.";
 
 pub const FULL: &str =
     "The server takes only so many files at a time. This waits, and goes on by itself.";
@@ -42,12 +43,17 @@ pub enum Stand {
     Interrupted,
     /// So does this, once the server takes more: see [`FULL`].
     Full,
+    /// All of it has arrived, and it is read once more: see [`Sums`].
+    Checking,
     /// Only the person can decide about it.
     Asking,
     /// The same, together with others.
     Waiting,
     Here,
     Failed(String),
+    /// See [`CHANGED`]. Another try would send what the browser knows of the old one, such as
+    /// its size, so it has to be chosen again.
+    Changed,
     /// Another try would end in the same way.
     Refused(&'static str),
 }
@@ -87,6 +93,7 @@ struct Job {
     /// What is sent, which needn't be the file as it was picked.
     body: Blob,
     small: Option<Blob>,
+    sums: Sums,
     upload: RefCell<Upload>,
 }
 
@@ -293,15 +300,26 @@ pub fn draw(shell: Shell) -> AnyView {
         let batch = Batch::new(desk.number(), 1);
         spawn_local(begin(desk, row, batch));
     };
+    // It goes where the first one was meant to go.
+    let replace = move |row: Row, file: File| {
+        desk.remove(row.number);
+        tray.put(Picking::File(Fresh {
+            file,
+            about: row.about,
+            care: row.care,
+        }));
+    };
     let line = move |row: Row| {
         let (stand, number) = (RwSignal::from(row.stand.clone()), row.number);
         let (name, size) = (row.name.clone(), row.size);
         let label = format!("Remove {name}");
+        let choice = StoredValue::new(format!("Choose {name} again"));
         let question = StoredValue::new(name.clone());
         let (warning, allow) = unsure(row.care);
         let row = StoredValue::new(row);
         let failed = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Failed(_))));
         let refused = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Refused(_))));
+        let changed = Memo::new(move |_| stand.with(|s| *s == Stand::Changed));
         let asks = Memo::new(move |_| stand.with(|s| *s == Stand::Asking));
         let text = move || match stand.get() {
             Stand::Beginning => "Starting…".to_owned(),
@@ -310,6 +328,8 @@ pub fn draw(shell: Shell) -> AnyView {
             }
             Stand::Interrupted => "Interrupted. It goes on by itself.".into(),
             Stand::Full => FULL.into(),
+            Stand::Checking => "Looking whether the file is still the same…".into(),
+            Stand::Changed => CHANGED.into(),
             Stand::Asking | Stand::Waiting => "Waits for your answer".into(),
             Stand::Here => "Ready".into(),
             Stand::Failed(why) => why,
@@ -317,7 +337,7 @@ pub fn draw(shell: Shell) -> AnyView {
         };
         let part = move || match stand.get() {
             Stand::Going(done, all) => done as f64 / all.max(1) as f64,
-            Stand::Here => 1.,
+            Stand::Here | Stand::Checking => 1.,
             _ => 0.,
         };
         view! {
@@ -325,13 +345,29 @@ pub fn draw(shell: Shell) -> AnyView {
                 <span class="file-name">{name.clone()}</span>
                 <span class="hint">{size_text(size)}</span>
                 <progress aria-label=name max="1" prop:value=part></progress>
-                <span class="hint" class:problem=move || failed.get() || refused.get()>
+                <span class="hint" class:problem=move || failed.get() || refused.get() || changed.get()>
                     {text}
                 </span>
                 <Show when=move || failed.get()>
                     <button class="link" type="button" on:click=move |_| again(row.get_value())>
                         "Try again"
                     </button>
+                </Show>
+                <Show when=move || changed.get()>
+                    <label class="button pick">
+                        <span>"Choose it again"</span>
+                        <input
+                            type="file"
+                            aria-label=choice.get_value()
+                            on:change=move |event| {
+                                let field: HtmlInputElement = event_target(&event);
+                                let file = field.files().and_then(|files| files.get(0));
+                                if let Some(file) = file {
+                                    replace(row.get_value(), file);
+                                }
+                            }
+                        />
+                    </label>
                 </Show>
                 <Show when=move || !asks.get()>
                     <button
@@ -546,6 +582,7 @@ pub async fn upload(
         told: RefCell::new(folder.map(|folder| folder.told)),
         body,
         small,
+        sums: Sums::default(),
         upload: RefCell::new(Upload::new(record)),
     });
     // It can have been removed, or its view can be gone.
@@ -763,27 +800,51 @@ impl Job {
                 let (from, to) = (part.bytes.start as f64, part.bytes.end as f64);
                 let bytes = whole.and_then(|all| all.slice_with_f64_and_f64(from, to).ok());
                 let Some(bytes) = bytes else {
-                    failed(Some(part.piece), Trouble::Refused(CHANGED.into()));
-                    return;
+                    return self.changed(Some(part.piece));
                 };
+                // The small picture is no file.
+                let is_file = part.piece.variant == Variant::Original;
+                if is_file && !self.sums.note(&self.body, &part.bytes).await {
+                    return self.changed(Some(part.piece));
+                }
                 match self.shell.http().put(&part.path, &bytes).await {
                     Ok(()) => self.upload.borrow_mut().arrived(part.piece),
                     Err(failure) => {
                         // It looks as if nobody answered, but sending it again never helps.
-                        let lost = failure.is_none() && !readable(&bytes).await;
-                        let trouble = if lost {
-                            Trouble::Refused(CHANGED.into())
-                        } else {
-                            Trouble::of(failure.as_ref())
-                        };
-                        failed(Some(part.piece), trouble);
+                        if failure.is_none() && !readable(&bytes).await {
+                            return self.changed(Some(part.piece));
+                        }
+                        failed(Some(part.piece), Trouble::of(failure.as_ref()));
                     }
                 }
             }
-            Next::Finish(finish) => match live.run(&finish).await {
-                Ok(_) => self.upload.borrow_mut().finished(),
-                Err(failure) => failed(None, Trouble::of(Some(&failure))),
-            },
+            Next::Finish(finish) => {
+                self.row.stand.set(Stand::Checking);
+                if !self.sums.hold(&self.body).await {
+                    return self.changed(None);
+                }
+                // Somebody can have removed it meanwhile.
+                if *self.upload.borrow().state() != State::Running {
+                    return;
+                }
+                match live.run(&finish).await {
+                    Ok(_) => self.upload.borrow_mut().finished(),
+                    Err(failure) => failed(None, Trouble::of(Some(&failure))),
+                }
+            }
+        }
+    }
+
+    /// The file isn't the one any more that was picked. Nothing of it stays on the server.
+    fn changed(&self, piece: Option<Piece>) {
+        let now = self.shell.live().clock();
+        let trouble = Trouble::Refused(CHANGED.into());
+        let mut upload = self.upload.borrow_mut();
+        let first = !matches!(upload.state(), State::Gone | State::Refused(_));
+        upload.failed(piece, trouble, now);
+        drop(upload);
+        if first {
+            self.discard();
         }
     }
 
@@ -796,6 +857,7 @@ impl Job {
             State::Waiting(_) | State::Paused | State::SignIn => Stand::Interrupted,
             State::Done => Stand::Here,
             State::Gone => Stand::Failed("This upload has ended. Try again.".into()),
+            State::Refused(why) if why == CHANGED => Stand::Changed,
             State::Refused(why) => Stand::Failed(why.clone()),
         };
         let id = upload.record().id.clone();
@@ -807,6 +869,7 @@ impl Job {
         match stand {
             Stand::Here => self.end(Ok(id)),
             Stand::Failed(why) => self.end(Err(why)),
+            Stand::Changed => self.end(Err(CHANGED.into())),
             _ => {}
         }
     }
@@ -824,8 +887,12 @@ impl Job {
 
     /// Nobody wants it any more, whether it has arrived or not.
     fn give_up(&self) {
-        let id = self.upload.borrow().record().id.clone();
         self.upload.borrow_mut().cancel();
+        self.discard();
+    }
+
+    fn discard(&self) {
+        let id = self.upload.borrow().record().id.clone();
         let live = self.shell.live();
         spawn_local(async move {
             let _ = live.run(&Discard { id }).await;

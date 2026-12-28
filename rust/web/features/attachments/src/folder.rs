@@ -32,6 +32,9 @@ pub const DROPPED: &str =
 const AWAY: &str = "The server doesn't answer. This waits, and goes on by itself.";
 /// How long the line goes on saying so, in milliseconds. It would flicker if each file waits.
 const SAID: u64 = 3_000;
+/// In place of [`CHANGED`], because the file has no line of its own here.
+const MEANWHILE: &str =
+    "It changed or went away while the folder was being sent. Add it once more by itself.";
 const LOST: &str = "It couldn't be added. Try again.";
 /// A property that only some browsers have.
 const WHOLE: &str = "webkitdirectory";
@@ -147,6 +150,8 @@ struct One {
     clean: Option<Blob>,
     /// It was looked at, and the person has said what they want.
     settled: bool,
+    /// It isn't the one any more that was picked, so it can't be sent from here.
+    changed: bool,
 }
 
 /// The files of one folder that aren't there yet.
@@ -233,6 +238,7 @@ pub fn draw(_: Shell) -> AnyView {
         name,
         clean: None,
         settled: false,
+        changed: false,
     });
     spawn_local(begin(desk, folder.clone(), files.collect()));
     folder.line(desk)
@@ -328,7 +334,7 @@ async fn carry(desk: Desk, folder: Folder) {
         let next = |stock: &mut Stock| stock.waiting.pop();
         desk.stock(number, next).flatten()
     };
-    while let Some(one) = next() {
+    while let Some(mut one) = next() {
         let end = send(desk, &folder, &one).await;
         if !desk.holds(number) {
             return;
@@ -339,7 +345,12 @@ async fn carry(desk: Desk, folder: Folder) {
                 state.sent += one.size();
             }
             Err(why) => {
-                let why = if why.is_empty() { LOST.into() } else { why };
+                one.changed |= why == CHANGED;
+                let why = match why.as_str() {
+                    "" => LOST.into(),
+                    CHANGED => MEANWHILE.into(),
+                    _ => why,
+                };
                 state.failed.push((one.name.clone(), why));
                 desk.stock(number, |stock| stock.failed.push(one));
             }
@@ -358,7 +369,7 @@ async fn carry(desk: Desk, folder: Folder) {
 async fn send(desk: Desk, folder: &Folder, one: &One) -> Result<(), String> {
     let body = one.clean.clone();
     let body = body.unwrap_or_else(|| one.file.clone().into());
-    if !readable(&body).await {
+    if one.changed || !readable(&body).await {
         return Err(CHANGED.into());
     }
     let row = Row {
@@ -487,7 +498,7 @@ impl Folder {
             row.stand.with(|stand| match stand {
                 // With its small picture it can be more than the file itself.
                 Stand::Going(done, _) => (*done).min(row.size),
-                Stand::Here => row.size,
+                Stand::Here | Stand::Checking => row.size,
                 _ => 0,
             })
         };

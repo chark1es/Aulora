@@ -170,36 +170,154 @@ test.describe("without a service worker", () => {
   // It would send the parts, and the test couldn't stop them.
   test.use({ serviceWorkers: "block" });
 
+  // Three parts.
+  const LARGE = 9 * 1024 * 1024;
+  const CHANGED = /^This file changed or went away while it was being sent/;
+  const parts = /\/v2\/attachments\/[^/]+\/original\//;
+  const list = (page) => view(page).getByRole("list", { name: "Files to send" });
+
+  /** Puts a large file on the disk and picks it. `forget` takes it away again. */
+  async function picked(page) {
+    const folder = mkdtempSync(join(tmpdir(), "aulora-"));
+    const name = fresh("Log", "txt");
+    const path = join(folder, name);
+    writeFileSync(path, "a".repeat(LARGE));
+    const pick = (path) => view(page).getByLabel("Add files", { exact: true }).setInputFiles(path);
+    return { name, path, pick, forget: () => rmSync(folder, { recursive: true }) };
+  }
+  /** The page has said so, or what it sent is one of the two files and no mixture. */
+  async function noticed(page, name, what) {
+    const said = view(page).getByText(CHANGED);
+    await expect(said.or(link(page, name))).toBeVisible({ timeout: 60_000 });
+    const is = await said.isVisible();
+    measure(what, is ? "noticed" : "sent");
+    if (is) return true;
+    await link(page, name).click();
+    const button = view(page).getByRole("button", { name: "Save to disk" }).first();
+    const { body } = await saved(page, button);
+    expect([body.length, new Set(body).size]).toEqual([LARGE, 1]);
+    return false;
+  }
+
   test("a file that changes on its way is never sent half old and half new", async ({
     owner,
     browserName,
   }) => {
-    const folder = mkdtempSync(join(tmpdir(), "aulora-"));
+    const page = await owner.open("/drive");
+    const { name, path, pick, forget } = await picked(page);
     try {
-      const name = fresh("Log", "txt");
-      const path = join(folder, name);
-      // Three parts.
-      writeFileSync(path, "a".repeat(9 * 1024 * 1024));
-      const page = await owner.open("/drive");
       let stopped = 0;
-      const parts = /\/v2\/attachments\/[^/]+\/original\//;
       await page.route(parts, (route) => {
         stopped += 1;
         return route.abort();
       });
-      await view(page).getByLabel("Add files", { exact: true }).setInputFiles(path);
+      await pick(path);
       await expect.poll(() => stopped).toBeGreaterThan(0);
-      writeFileSync(path, "b".repeat(9 * 1024 * 1024));
+      writeFileSync(path, "b".repeat(LARGE));
       await page.unroute(parts);
-      const noticed = view(page).getByText(/^This file has changed or is gone/);
-      const sent = link(page, name);
-      await expect(noticed.or(sent)).toBeVisible({ timeout: 60_000 });
-      const said = await noticed.isVisible();
-      measure("a file that changed on its way", said ? "noticed" : "sent");
-      // The others are only recorded: see "Files" in the README.
+      const said = await noticed(page, name, "a file that changed on its way");
+      // The others can also have kept the old one. A mixture is wrong in all of them.
       if (browserName === "chromium") expect(said).toBe(true);
     } finally {
-      rmSync(folder, { recursive: true });
+      forget();
+    }
+  });
+
+  const worst = [
+    ["changed", (path) => writeFileSync(path, "b".repeat(LARGE))],
+    ["was deleted", (path) => rmSync(path)],
+  ];
+  for (const [what, act] of worst) {
+    test(`nothing stays of a file that ${what} before its last part`, async ({ owner }) => {
+      const page = await owner.open("/drive");
+      const { name, path, pick, forget } = await picked(page);
+      try {
+        let id;
+        let open;
+        const gate = new Promise((done) => (open = done));
+        await page.route(/\/original\/2$/, async (route) => {
+          id = route.request().url().split("/").at(-3);
+          await gate;
+          await route.continue();
+        });
+        await pick(path);
+        await expect.poll(() => id).toBeTruthy();
+        act(path);
+        open();
+        if (!(await noticed(page, name, `a file that ${what} before its last part`))) return;
+        await expect(link(page, name)).toHaveCount(0);
+        const there = () =>
+          owner.ask("attachments.progress", { id }).then(
+            () => "there",
+            (error) => (String(error).includes(" 404 ") ? "gone" : String(error)),
+          );
+        await expect.poll(there).toBe("gone");
+        // The same row takes the new one.
+        writeFileSync(path, "New words");
+        await list(page).getByLabel(`Choose ${name} again`, { exact: true }).setInputFiles(path);
+        await link(page, name).click();
+        await expect(content(page)).toHaveText("New words");
+      } finally {
+        forget();
+      }
+    });
+  }
+
+  test("a folder says which of its files changed, and doesn't send that one", async ({
+    owner,
+    browserName,
+  }) => {
+    const page = await owner.open("/drive");
+    const mark = randomUUID().slice(0, 8);
+    let stopped = 0;
+    await page.route(parts, (route) => {
+      stopped += 1;
+      return route.abort();
+    });
+    const file = `Log ${mark}.txt`;
+    const { line, at, forget } = await pickFolder(page, `Logs ${mark}`, {
+      [file]: "a".repeat(LARGE),
+    });
+    try {
+      await expect.poll(() => stopped).toBeGreaterThan(0);
+      writeFileSync(at(file), "b".repeat(LARGE));
+      await page.unroute(parts);
+      const over = line.getByText("0 of 1 files were added");
+      await expect(over.or(link(page, file))).toBeVisible({ timeout: 60_000 });
+      if (browserName === "chromium") await expect(over).toBeVisible();
+      if (!(await over.isVisible())) return;
+      await line.getByText("1 couldn't be added").click();
+      await expect(line.getByRole("listitem")).toContainText("It changed or went away");
+      // Another try from here would send what the browser knows of the old one.
+      await press(line, "Try again");
+      await expect(over).toBeVisible();
+      await expect(link(page, file)).toHaveCount(0);
+    } finally {
+      forget();
+    }
+  });
+
+  test("a file that grows while it waits is recorded", async ({ owner }) => {
+    const page = await owner.open("/drive");
+    const { name, path, pick, forget } = await picked(page);
+    try {
+      writeFileSync(path, "a".repeat(1000));
+      await stage(owner.context, "full", { user: owner.user, ms: 4_000 });
+      await pick(path);
+      await expect(list(page).getByText("This waits")).toBeVisible();
+      writeFileSync(path, "b".repeat(2000));
+      const said = view(page).getByText(CHANGED);
+      await expect(said.or(link(page, name))).toBeVisible({ timeout: 30_000 });
+      let result = "noticed";
+      if (!(await said.isVisible())) {
+        await link(page, name).click();
+        const text = await content(page).textContent();
+        result = `${text.length} of ${text[0] === "a" ? "the old 1000" : "the new 2000"} letters`;
+      }
+      // No page can prevent it if the browser says nothing: see "Files" in the README.
+      measure("a file that grew while it waited", result);
+    } finally {
+      forget();
     }
   });
 });
@@ -313,7 +431,8 @@ async function pickFolder(page, name, files) {
   }
   await view(page).getByLabel("Add a folder", { exact: true }).setInputFiles(join(above, name));
   const line = view(page).getByRole("group", { name: `Folder ${name}`, exact: true });
-  return { line, forget: () => rmSync(above, { recursive: true }) };
+  const at = (path) => join(above, name, path);
+  return { line, at, forget: () => rmSync(above, { recursive: true }) };
 }
 
 test("a whole folder is added at once", async ({ owner }) => {

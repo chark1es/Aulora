@@ -8,6 +8,7 @@ mod folder;
 mod pages;
 mod picture;
 mod shown;
+mod sums;
 mod tray;
 
 pub use folder::{PickFolder, draw as draw_folder, drop_files};

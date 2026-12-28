@@ -226,8 +226,11 @@ the message that quotes it.
   [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
   an answer, and the browser asks before the page is left meanwhile. Nothing of it is kept over a reload. It names the
   version that was on screen when the button was pressed, so whoever saved since is never overwritten. If a file changes
-  on the disk while it is sent, the upload ends and says so. That rests on the browser, which refuses to read such a
-  file. The test records what each one does.
+  or goes away on the disk while it is sent, the upload ends and says so, and nothing of it stays on the server. Chromium
+  refuses to read such a file by itself. Firefox doesn't, and no page can ask which kind of browser it has. So [each part
+  gets a sum](features/attachments/src/sums.rs) before it is sent, and the whole file is read once more before the end.
+  What this can't see is a file that grows between being picked and being sent: the browser still knows the old size. The
+  test records what each one does then.
 - **A whole folder.** The browser gives everything in it, and what the server takes no file of stays out. It has
   [one line](features/attachments/src/folder.rs) that says how far it is, one question about the places of its photos,
   and one button for a new try. Two files are on their way at once, at most 2,000 belong to it, and nothing of it is kept
