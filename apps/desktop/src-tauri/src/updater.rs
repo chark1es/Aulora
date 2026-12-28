@@ -15,7 +15,7 @@
 //! The feed only ever leads to the same major version. The next one has a feed
 //! of its own, because its app can't open servers of this one. It is asked only
 //! after the connected server has moved there; see `majorMove` in
-//! `packages/core`.
+//! `packages/core`. It is never offered to a system that it doesn't run on.
 
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_updater::Update;
 use tauri_plugin_updater::Updater;
 use tauri_plugin_updater::UpdaterExt;
+
+use crate::oldest_system;
 
 /// Where the apps of 2.x are announced. It is built in and never comes from a
 /// server. GitHub's "latest" stays with 1.x; see docs/releases.md, "Beside Aulora 2".
@@ -46,6 +48,8 @@ pub struct AppUpdateStatus {
     pub downloaded: bool,
     /// Release publish time as Unix seconds, when the feed provides one.
     pub pub_date: Option<i64>,
+    /// What the next major version needs, if this system is too old for it.
+    pub needs: Option<String>,
 }
 
 #[derive(Default)]
@@ -165,7 +169,22 @@ pub async fn check_status<R: Runtime>(app: &AppHandle<R>, next_major: bool) -> A
             return idle(current_version, Some(error));
         }
     };
-    match updater.check().await {
+    let announced = updater.check().await;
+    if next_major {
+        // Without its feed, the limits that are built in still count.
+        let feed = announced.as_ref().ok().and_then(Option::as_ref);
+        match oldest_system::too_old(feed.map(|update| &update.raw_json)) {
+            Ok(None) => {}
+            Ok(needs) => {
+                return AppUpdateStatus {
+                    needs,
+                    ..idle(current_version, None)
+                }
+            }
+            Err(error) => return idle(current_version, Some(error)),
+        }
+    }
+    match announced {
         Ok(Some(update)) => {
             if rollout_allows(rollout_percentage(&update.raw_json), &update_client_id(app)) {
                 available(&update, current_version, false)
@@ -225,6 +244,11 @@ pub async fn download_app_update(app: AppHandle, next_major: Option<bool>) -> Re
     let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
         return Err("Aulora is already up to date.".into());
     };
+    if next_major {
+        if let Some(needs) = oldest_system::too_old(Some(&update.raw_json))? {
+            return Err(format!("The new version needs {needs} or newer."));
+        }
+    }
     if !rollout_allows(
         rollout_percentage(&update.raw_json),
         &update_client_id(&app),
@@ -292,6 +316,7 @@ fn available(update: &Update, current_version: String, downloaded: bool) -> AppU
         error: None,
         downloaded,
         pub_date: update.date.map(|date| date.unix_timestamp()),
+        needs: None,
     }
 }
 
@@ -304,6 +329,7 @@ fn idle(current_version: String, error: Option<String>) -> AppUpdateStatus {
         error,
         downloaded: false,
         pub_date: None,
+        needs: None,
     }
 }
 

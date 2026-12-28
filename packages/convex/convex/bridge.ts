@@ -3,7 +3,8 @@ import { ConvexError, convexToJson, jsonToConvex, type Value, v } from "convex/v
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 // The freeze controls must work while everything else is refused, so this is the
-// one module that uses the unguarded builders.
+// one module that uses the unguarded builders. Whatever stores something else takes
+// the guarded one.
 import {
   internalAction,
   internalMutation,
@@ -14,6 +15,7 @@ import { endCall } from "./lib/calls";
 import { getEkmSettings } from "./lib/ekm";
 import { API_VERSION, AULORA_VERSION } from "./lib/env";
 import { type ActionPhase, readFreezePhase } from "./lib/freeze";
+import { internalAction as guardedInternalAction } from "./lib/functions";
 import { ownerIdsOf } from "./lib/owners";
 import { openString, sealString } from "./lib/sse";
 import schema from "./schema";
@@ -30,6 +32,8 @@ const JOBS_PER_PAGE = 200;
 const PAGES_PER_SCAN = 200;
 const JOBS_PER_SCAN = 1000;
 const HELD_JOBS_PER_RUN = 100;
+/** One run of `driveBackfill` ends after so many pages, so that the operator hears of it. */
+const PAGES_PER_DRIVE = 20;
 /** One-time upgrades `setup` records in `server.appliedMigrations`. */
 const REQUIRED_MIGRATIONS = ["restrict-kanban-editing", "grant-scheduled-calls-view"] as const;
 
@@ -286,6 +290,64 @@ export const unfreeze = internalMutation({
       await ctx.db.delete(job._id);
     }
     return { phase: "open" as const, restored: held.length, remaining: held.length > 0 };
+  },
+});
+
+/** The backfills that go page by page and keep their place. */
+const pagedBackfill = v.union(v.literal("memberRoles"), v.literal("attachmentScopes"));
+
+interface BackfillPlace {
+  readonly done: boolean;
+  readonly processed: number;
+  /** When the first, the next and the last row were made that it reads in this order. */
+  readonly first: number | null;
+  readonly next: number | null;
+  readonly last: number | null;
+}
+
+/** How far one of them is. Counting what is left would read as much as the backfill does. */
+export const backfillPlace = internalQuery({
+  args: { key: pagedBackfill },
+  handler: async (ctx, args): Promise<BackfillPlace> => {
+    const roles = args.key === "memberRoles";
+    const server = await ctx.db.query("server").first();
+    const progress = await ctx.db
+      .query("migrationProgress")
+      .withIndex("by_key", (q) => q.eq("key", args.key))
+      .unique();
+    const processed = progress?.processed ?? 0;
+    const flag = roles ? server?.memberRolesBackfilled : server?.attachmentScopesBackfilled;
+    if (flag === true) return { done: true, processed, first: null, next: null, last: null };
+    const older = roles
+      ? server?.memberRolesBackfillCursor
+      : server?.attachmentScopesBackfillCursor;
+    const cursor = progress?.cursor ?? older ?? null;
+    const rows = () => (roles ? ctx.db.query("members") : ctx.db.query("messages"));
+    const next = await rows().paginate({ numItems: 1, cursor });
+    return {
+      done: false,
+      processed,
+      first: (await rows().first())?._creationTime ?? null,
+      next: next.page[0]?._creationTime ?? null,
+      last: (await rows().order("desc").first())?._creationTime ?? null,
+    };
+  },
+});
+
+/**
+ * Runs the next pages of a backfill, which otherwise does one a minute so that
+ * nobody notices it. The cron may go on beside it: every page reads and moves the
+ * same progress row, so of two at once one starts again behind the other.
+ */
+export const driveBackfill = guardedInternalAction({
+  args: { key: pagedBackfill },
+  handler: async (ctx, args): Promise<BackfillPlace> => {
+    const page =
+      args.key === "memberRoles"
+        ? internal.maintenance.backfillMemberRoles
+        : internal.maintenance.backfillAttachmentScopes;
+    for (let pages = 0; pages < PAGES_PER_DRIVE; pages++) await ctx.runMutation(page, {});
+    return await ctx.runQuery(internal.bridge.backfillPlace, { key: args.key });
   },
 });
 

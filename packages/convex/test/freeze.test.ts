@@ -272,6 +272,41 @@ describe("readiness", () => {
     expect(after.tables).toContain("messages");
     expect(JSON.stringify(after)).not.toContain(KEY);
   });
+
+  it("runs a whole backfill at once, beside the cron, and counts each row once", async () => {
+    const { t, channelId } = await workspace();
+    const messages = 1300;
+    await t.run(async (ctx) => {
+      for (let index = 0; index < messages; index++) {
+        await ctx.db.insert("messages", {
+          channelId,
+          authorId: "alice",
+          ciphertext: "legacy",
+          attachmentIds: [],
+          mentionUserIds: [],
+        });
+      }
+    });
+    const key = "attachmentScopes" as const;
+    const before = await t.query(internal.bridge.backfillPlace, { key });
+    expect(before).toMatchObject({ done: false, processed: 0, next: before.first });
+    // The cron has begun.
+    await t.mutation(internal.maintenance.backfillAttachmentScopes, {});
+    const begun = await t.query(internal.bridge.backfillPlace, { key });
+    expect(begun).toMatchObject({ done: false, processed: 500, first: before.first });
+    expect(begun.next).toBeTypeOf("number");
+
+    const [driven] = await Promise.all([
+      t.action(internal.bridge.driveBackfill, { key }),
+      t.mutation(internal.maintenance.backfillAttachmentScopes, {}),
+    ]);
+    const finished = { done: true, processed: messages, first: null, next: null, last: null };
+    expect(driven).toEqual(finished);
+    expect(await t.query(internal.bridge.backfillPlace, { key })).toEqual(finished);
+    const { backfills, migrations } = await t.query(internal.bridge.readiness, {});
+    expect(backfills.attachmentScopes).toBe(true);
+    expect(migrations.progress).toEqual([{ key, processed: messages, skippedReferences: 0 }]);
+  });
 });
 
 describe("guarded builders", () => {

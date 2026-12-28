@@ -154,6 +154,19 @@ fn a_film_that_is_sent_while_it_is_made() {
     assert_eq!(look(&live(b"meta")), why);
 }
 
+/// Found by the fuzzer. The handler of the pictures ended before the word that says so, which
+/// then became zeros with the rest behind it. The film would have been without pictures.
+#[test]
+fn a_track_that_does_not_say_what_it_is_keeps_its_film() {
+    let mut film = film(b"meta", SECRET, false, true).file;
+    let handler = place(&film, b"hdlr");
+    assert_eq!(&film[handler + 12..handler + 16], b"vide");
+    film[handler - 1] = 12;
+    let damaged = Outcome::Uncleanable(Kind::Film, Why::Damaged);
+    assert_eq!(look(&film), damaged);
+    assert_eq!(checked(&film), None);
+}
+
 #[test]
 fn a_film_loses_what_stands_behind_it_but_not_its_end() {
     let film = film(b"vide", b"more pictures", true, false).file;
