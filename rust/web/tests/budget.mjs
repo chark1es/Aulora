@@ -30,6 +30,8 @@ const limits = [
   ["Later: uploading", /^part-attach\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 70_000],
   ["Later: one note", /^part-note\./, 70_000],
+  ["Later: lists of files", /^part-files\./, 60_000],
+  ["Later: one file", /^part-file\./, 60_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.

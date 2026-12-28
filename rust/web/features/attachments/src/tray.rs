@@ -1,5 +1,5 @@
 //! Uploading what someone has picked. The rules are in `aulora-client-files`.
-use crate::{Held, Tray, clean::clean, picture, size_text};
+use crate::{Arrived, Held, Tray, clean::clean, picture, size_text};
 use aulora_api::{
     Id,
     attachments::{Discard, Start, Variant},
@@ -39,6 +39,7 @@ struct Row {
     number: u32,
     name: String,
     size: u64,
+    about: String,
     /// Counted: it is made in an effect, which would drop any other.
     stand: ArcRwSignal<Stand>,
 }
@@ -96,7 +97,7 @@ pub fn draw(shell: Shell) -> AnyView {
         tray.news.track();
         let picked = tray.picked.try_update_value(std::mem::take);
         tray.problem.set(None);
-        for file in picked.unwrap_or_default() {
+        for (file, about) in picked.unwrap_or_default() {
             if tray.held.with_untracked(Vec::len) >= tray.most {
                 let most = tray.most;
                 tray.problem
@@ -108,6 +109,7 @@ pub fn draw(shell: Shell) -> AnyView {
                 number: last.get_value(),
                 name: file.name(),
                 size: file.size() as u64,
+                about,
                 stand: ArcRwSignal::new(Stand::Beginning),
             };
             tray.held.update(|held| {
@@ -386,21 +388,25 @@ impl Tray {
         });
     }
 
-    fn arrived(&self, number: u32, id: Id) {
+    fn arrived(&self, row: &Row, id: Id) {
         if self.held.is_disposed() {
             return;
         }
         let Some(each) = self.each else {
-            self.mark(number, Some(id), false);
+            self.mark(row.number, Some(id), false);
             return;
         };
         let there = self.held.try_update(|held| {
             let before = held.len();
-            held.retain(|one| one.number != number);
+            held.retain(|one| one.number != row.number);
             held.len() < before
         });
         if there == Some(true) {
-            each.run(id);
+            each.run(Arrived {
+                id,
+                name: row.name.clone(),
+                about: row.about.clone(),
+            });
         }
     }
 }
@@ -481,7 +487,7 @@ impl Job {
         }
         self.row.stand.set(stand.clone());
         match stand {
-            Stand::Here => self.tray.arrived(self.row.number, id),
+            Stand::Here => self.tray.arrived(&self.row, id),
             Stand::Failed(_) => self.tray.mark(self.row.number, None, true),
             _ => {}
         }

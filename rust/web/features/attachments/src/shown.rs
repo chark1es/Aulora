@@ -1,6 +1,6 @@
 //! Drawing attachments: pictures, sound and films in place, and everything else
 //! by its name.
-use crate::{Found, Known, Shown, known, size_text};
+use crate::{Found, Known, Shown, known, save, size_text};
 use aulora_api::{
     Id,
     attachments::{Attachment, Get, MAX_IDS},
@@ -9,8 +9,6 @@ use aulora_web_shell::{Shell, pause};
 use aulora_web_ui::{Dialog, For, Show};
 use leptos::{html, prelude::*, task::spawn_local};
 use std::time::Duration;
-use wasm_bindgen::JsCast;
-use web_sys::HtmlAnchorElement;
 
 /// The ones of a whole screen are asked for together.
 const GATHER: Duration = Duration::from_millis(30);
@@ -124,15 +122,7 @@ impl Known {
                     .tell("This file can't be loaded now, or it isn't there any more.");
                 return;
             };
-            let link = document().create_element("a");
-            if let Some(link) = link
-                .ok()
-                .and_then(|a| a.dyn_into::<HtmlAnchorElement>().ok())
-            {
-                link.set_href(&file.url);
-                link.set_download(&name(&file));
-                link.click();
-            }
+            save(&file.url, &name(&file));
         });
     }
 }

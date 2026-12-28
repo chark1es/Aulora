@@ -176,6 +176,21 @@ the message that quotes it.
 - **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
   version stands beside it, line by line.
 
+## Files
+
+[`aulora-client-files`](../crates/client-files/README.md) has the rules that every client shares.
+[`features/files`](features/files/src/lib.rs) adds what a browser needs:
+
+- **Lists.** One [list](features/files/src/lists.rs) is open at a time, and follows its own stream. "Recent" has
+  none, so it is read again when one's own files change, after a break, and once a minute while it is on screen.
+- **Saving.** Content goes up like an [attachment](features/attachments/src/tray.rs). Then
+  [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
+  an answer, and the browser asks before the page is left meanwhile.
+- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Everything else can be
+  saved to disk. Two versions that wait for a decision are shown with author and time. The desktop app decides.
+
+Not there yet: search, tables, Office files, the pages of a PDF, and Google Drive.
+
 ## Budget
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
@@ -195,6 +210,8 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: one card | 85 kB (now 76 kB) |
 | Later: the library of notes | 70 kB (not measured yet) |
 | Later: one note | 70 kB (not measured yet) |
+| Later: lists of files | 60 kB (not measured yet) |
+| Later: one file | 60 kB (not measured yet) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.

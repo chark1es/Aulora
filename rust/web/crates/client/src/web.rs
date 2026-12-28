@@ -147,6 +147,13 @@ impl Http {
         answered(self.send("POST", path, Some(&body), CALL_LIMIT).await)
     }
 
+    /// What is at an address that the server gave out, as text. `None` if it
+    /// can't be had now.
+    pub async fn text(&self, address: &str) -> Option<String> {
+        let reply = self.send("GET", address, None, CALL_LIMIT).await?;
+        (reply.status == 200).then_some(reply.body)
+    }
+
     /// Public facts, such as how one can sign in here.
     pub async fn read<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
         answered(self.send("GET", path, None, REQUEST_LIMIT).await)

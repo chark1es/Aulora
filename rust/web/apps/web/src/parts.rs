@@ -85,3 +85,11 @@ part!(note, draw_note, NOTE, |shell, place| {
         |place| aulora_web_notes::one(shell, place),
     )
 });
+pub const SHELVES: aulora_web_files::Files = aulora_web_files::Files { file: FILE };
+part!(files, draw_files, FILES, feature!(SHELVES));
+part!(file, draw_file, FILE, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_files::one(shell, place),
+    )
+});

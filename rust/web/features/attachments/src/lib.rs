@@ -15,7 +15,7 @@ use aulora_api::{
     attachments::{Attachment, Place},
 };
 use aulora_web_shell::{Part, Shell, piece};
-use aulora_web_ui::fresh_id;
+use aulora_web_ui::{fresh_id, once_drawn};
 use leptos::prelude::*;
 use std::{
     cell::Cell,
@@ -23,7 +23,8 @@ use std::{
 };
 use wasm_bindgen::JsCast;
 use web_sys::{
-    ClipboardEvent, DataTransfer, DragEvent, File, FileList, HtmlElement, HtmlInputElement,
+    ClipboardEvent, DataTransfer, DragEvent, File, FileList, HtmlAnchorElement, HtmlElement,
+    HtmlInputElement,
 };
 
 #[derive(Clone, Copy)]
@@ -107,6 +108,16 @@ pub fn attached(ids: Signal<Vec<Id>>, remove: Option<Callback<Id>>) -> AnyView {
     piece(known.shell, known.parts.shown, "attached")
 }
 
+/// A file that the server has now, for whoever adds it to something.
+#[derive(Clone, Debug)]
+pub struct Arrived {
+    pub id: Id,
+    /// As it was called where it was picked.
+    pub name: String,
+    /// What [`Tray::about`] said when it was picked.
+    pub about: String,
+}
+
 /// What someone adds to one message or card. It lives as long as its view.
 #[derive(Clone, Copy)]
 pub struct Tray {
@@ -114,9 +125,12 @@ pub struct Tray {
     most: usize,
     /// Gets each file as soon as it has arrived, and it leaves the tray. Without
     /// it, all of them stay until [`Tray::take`].
-    each: Option<Callback<Id>>,
+    each: Option<Callback<Arrived>>,
+    /// Whatever its view has to remember about a file from when it was picked,
+    /// such as the list that was open. It can be another one when it arrives.
+    pub about: StoredValue<String>,
     /// Picked, and not taken by the part yet.
-    picked: StoredValue<Vec<File>, LocalStorage>,
+    picked: StoredValue<Vec<(File, String)>, LocalStorage>,
     news: RwSignal<u32>,
     /// Those that are in the tray now, and whether they have arrived.
     held: RwSignal<Vec<Held>>,
@@ -154,11 +168,12 @@ pub enum Load {
 }
 
 impl Tray {
-    pub fn new(place: Place, most: usize, each: Option<Callback<Id>>) -> Self {
+    pub fn new(place: Place, most: usize, each: Option<Callback<Arrived>>) -> Self {
         let tray = Self {
             place: StoredValue::new(place),
             most,
             each,
+            about: StoredValue::new(String::new()),
             picked: StoredValue::new_local(vec![]),
             news: RwSignal::new(0),
             held: RwSignal::new(vec![]),
@@ -212,7 +227,7 @@ impl Tray {
     /// Leads to the first question about a file.
     pub fn focus_question(&self) {
         let place = self.list.with_value(|list| format!("#{list} .question"));
-        request_animation_frame(move || {
+        once_drawn(move || {
             let found = document().query_selector(&place).ok().flatten();
             if let Some(found) = found.and_then(|one| one.dyn_into::<HtmlElement>().ok()) {
                 let _ = found.focus();
@@ -224,8 +239,10 @@ impl Tray {
         let Some(files) = files.filter(|files| files.length() > 0) else {
             return false;
         };
+        let about = self.about.get_value();
         self.picked.update_value(|picked| {
-            picked.extend((0..files.length()).filter_map(|at| files.get(at)));
+            let files = (0..files.length()).filter_map(|at| files.get(at));
+            picked.extend(files.map(|file| (file, about.clone())));
         });
         self.news.update(|n| *n = n.wrapping_add(1));
         true
@@ -265,13 +282,17 @@ impl Tray {
 
 /// Opens the dialog of the browser. It has to be a real field for that.
 #[component]
-pub fn Pick(tray: Tray, #[prop(default = "Attach files")] label: &'static str) -> impl IntoView {
+pub fn Pick(
+    tray: Tray,
+    #[prop(default = "Attach files")] label: &'static str,
+    #[prop(default = true)] many: bool,
+) -> impl IntoView {
     view! {
         <label class="button pick">
             <span>{label}</span>
             <input
                 type="file"
-                multiple=true
+                multiple=many
                 on:change=move |event| {
                     let field: HtmlInputElement = event_target(&event);
                     tray.add(field.files());
@@ -283,8 +304,19 @@ pub fn Pick(tray: Tray, #[prop(default = "Attach files")] label: &'static str) -
     }
 }
 
+/// Has the browser save what is at an address of the server.
+pub fn save(address: &str, name: &str) {
+    let link = document().create_element("a").ok();
+    let link = link.and_then(|link| link.dyn_into::<HtmlAnchorElement>().ok());
+    if let Some(link) = link {
+        link.set_href(address);
+        link.set_download(name);
+        link.click();
+    }
+}
+
 /// `2.4 MB`, as file managers write it.
-fn size_text(bytes: u64) -> String {
+pub fn size_text(bytes: u64) -> String {
     let mut unit = 1;
     for name in ["kB", "MB", "GB"] {
         unit *= 1000;

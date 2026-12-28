@@ -16,7 +16,7 @@ use aulora_client_board::{
     day::{day_of, due_on, start_of},
     tracked_ms,
 };
-use aulora_web_attachments::{Pick, Tray, attached};
+use aulora_web_attachments::{Arrived, Pick, Tray, attached};
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
@@ -577,8 +577,8 @@ pub fn Files(whole: Whole) -> impl IntoView {
     let any = Memo::new(move |_| ids.with(|ids| !ids.is_empty()));
     let may = Memo::new(move |_| whole.may_edit());
     let adds = Memo::new(move |_| whole.may(|rights, card| rights.attach(card).is_ok()));
-    let add = Callback::new(move |file: Id| {
-        let card = whole.id.get_value();
+    let add = Callback::new(move |file: Arrived| {
+        let (card, file) = (whole.id.get_value(), file.id);
         run(shell, AttachFile { card, file }, |()| {});
     });
     let remove = Callback::new(move |file: Id| {
