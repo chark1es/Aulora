@@ -361,6 +361,88 @@ mod tests {
         assert_eq!(copies.read(THEO, &source, false, 0..8), None);
     }
 
+    const PLACE: &[u8] = b"52.5163 north, 13.3777 east";
+
+    fn joined(parts: &[&[u8]]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    fn png(notes: &[&[u8]]) -> Vec<u8> {
+        // Nobody looks at the checksums of what stays as it is.
+        let chunk = |name: &[u8], body: &[u8]| {
+            joined(&[&(body.len() as u32).to_be_bytes(), name, body, &[0; 4]])
+        };
+        let notes: Vec<u8> = notes.iter().flat_map(|one| chunk(b"tEXt", one)).collect();
+        joined(&[
+            b"\x89PNG\r\n\x1a\n",
+            &chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+            &notes,
+            &chunk(b"IDAT", b"pixels"),
+            &chunk(b"IEND", b""),
+        ])
+    }
+
+    fn film(notes: &[u8]) -> Vec<u8> {
+        let part = |name: &[u8], body: &[u8]| {
+            joined(&[&(body.len() as u32 + 8).to_be_bytes(), name, body])
+        };
+        let movie = joined(&[&part(b"mvhd", &[0; 100]), &part(b"udta", notes)]);
+        joined(&[
+            &part(b"ftyp", b"isom\0\0\0\0isom"),
+            &part(b"moov", &movie),
+            &part(b"mdat", b"every picture"),
+        ])
+    }
+
+    /// Whether anything in this folder still says the place, whatever its name is.
+    fn says_the_place(phone: &Phone) -> bool {
+        let folder = phone.0.join("app").join(MIRA);
+        let files = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+        let mut contents = files.map(|entry| fs::read(entry.path()).unwrap());
+        contents.any(|content| content.windows(PLACE.len()).any(|part| part == PLACE))
+    }
+
+    #[test]
+    fn a_copy_doesnt_say_where_it_was_made() {
+        let phone = Phone::new("place");
+        let copies = phone.copies();
+        let note = joined(&[&9_u16.to_be_bytes(), b"\xa9xyz", PLACE]);
+        // A picture gets shorter. In a film, everything stays where it was.
+        let (photo, movie) = (png(&[PLACE]), film(&note));
+        for (at, content, size) in [(1, &photo, png(&[]).len()), (2, &movie, movie.len())] {
+            let picked = phone.picked(content);
+            let kept = copies.take_file(MIRA, &picked, u64::MAX, [at; 16]).unwrap();
+            assert_eq!((kept.size, kept.asks), (size as u64, false));
+            let there = copies.read(MIRA, &kept.source, false, 0..kept.size);
+            assert!(
+                there
+                    .unwrap()
+                    .windows(6)
+                    .any(|part| part == b"pixels" || part == b"pictur")
+            );
+            // The original is somebody else's, and stays as it is.
+            assert_eq!(&fs::read(picked).unwrap(), content);
+        }
+        assert!(!says_the_place(&phone));
+        assert_eq!(phone.count(MIRA), 2);
+        // The same from another app.
+        let kept = copies.take(MIRA, &photo[..], u64::MAX, [3; 16]).unwrap();
+        assert!(!kept.asks && !says_the_place(&phone));
+    }
+
+    #[test]
+    fn someone_is_asked_about_what_can_not_be_cleaned() {
+        let phone = Phone::new("asks");
+        let photo = png(&[PLACE]);
+        let cut = phone.picked(&photo[..photo.len() - 20]);
+        let kept = phone.copies().take_file(MIRA, &cut, u64::MAX, [1; 16]);
+        assert!(kept.unwrap().asks);
+        // Nobody has to answer for a text.
+        let text = phone.picked(b"a letter");
+        let kept = phone.copies().take_file(MIRA, &text, u64::MAX, [2; 16]);
+        assert!(!kept.unwrap().asks);
+    }
+
     #[test]
     fn a_small_picture_goes_with_its_file() {
         let phone = Phone::new("small");
