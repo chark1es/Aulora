@@ -1,6 +1,7 @@
 //! Whom and what a text names, and what to suggest while someone types.
 use crate::text::{is_word, prose};
 use aulora_api::{Id, chat::Mentions};
+use std::collections::BTreeMap;
 
 /// What `@name` and `#name` can stand for. To send, fill in whoever can be
 /// named here. To show a message, only what its [`Mentions`] list.
@@ -204,6 +205,21 @@ pub fn complete(text: &str, caret: usize, token: &Token, name: &str) -> (String,
     (done, caret)
 }
 
+/// Each name once, with how many people have it. Offer it like this: writing a
+/// name calls everyone who has it, so there is nothing to choose between them.
+pub fn by_name(people: &[(Id, String)]) -> Vec<(String, usize)> {
+    let mut names: Vec<(String, usize)> = vec![];
+    let mut places = BTreeMap::new();
+    for (_, name) in people {
+        let place = *places.entry(name.to_lowercase()).or_insert(names.len());
+        match names.get_mut(place) {
+            Some((_, count)) => *count += 1,
+            None => names.push((name.clone(), 1)),
+        }
+    }
+    names
+}
+
 /// The best matches for a query, as positions in `names`: first those that
 /// start with it, then those with a word that does, then the rest.
 pub fn suggest<'a>(
@@ -282,6 +298,15 @@ mod tests {
             assert_eq!(ids(&found.users), people, "{body}");
             assert_eq!(ids(&found.roles), roles, "{body}");
         }
+    }
+
+    #[test]
+    fn a_shared_name_is_offered_once_and_calls_all_of_them() {
+        let names = names();
+        let offered = by_name(&names.people);
+        let expected = [("Mira", 2), ("Mira Solen", 1), ("theo", 1), ("Ünal", 1)];
+        assert_eq!(offered, expected.map(|(name, count)| (name.into(), count)));
+        assert_eq!(names.resolve("@Mira").users.len(), 2);
     }
 
     #[test]

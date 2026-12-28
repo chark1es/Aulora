@@ -88,6 +88,7 @@ pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
         shown.retain(|id| Some(id) != own.as_ref());
         shown
     };
+    let shared = Memo::new(move |_| workspace().shared_names(&shown()));
     view! {
         <TextField label="Find by name" value=finder.search required=false />
         <p class="problem">{move || finder.problem.get()}</p>
@@ -111,7 +112,9 @@ pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
                     view! {
                         <li>
                             <Toggle
-                                label=Signal::derive(move || workspace().name(&named))
+                                label=Signal::derive(move || {
+                                    shared.with(|shared| workspace().told_apart(&named, shared))
+                                })
                                 checked
                                 on_change=change
                             />

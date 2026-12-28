@@ -244,12 +244,17 @@ fn Chooser(whole: Whole, on_it: Memo<Vec<Id>>) -> impl IntoView {
             .read(|live| live.board().private.then(|| live.board().members.clone()))
             .flatten()
     });
+    let shared = Memo::new(move |_| {
+        members.with(|all| workspace().shared_names(all.as_deref().unwrap_or_default()))
+    });
     let toggle = move |user: Id| {
         let (own, named) = (user.clone(), user.clone());
         view! {
             <li>
                 <Toggle
-                    label=Signal::derive(move || workspace().name(&named))
+                    label=Signal::derive(move || {
+                        shared.with(|shared| workspace().told_apart(&named, shared))
+                    })
                     checked=Signal::derive(move || on_it.with(|all| all.contains(&own)))
                     on_change=Callback::new(move |on| {
                         whole.apply(Change::Person(user.clone(), on));
