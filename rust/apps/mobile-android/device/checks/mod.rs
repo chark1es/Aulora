@@ -13,13 +13,16 @@ mod server;
 mod timeline;
 mod typing;
 
-use std::time::Instant;
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use crate::{
     android::{Bundle, Instrumentation},
-    phone::{Outcome, Phone},
+    phone::{APP, Outcome, Phone},
 };
 
 type Check = fn(&Phone) -> Outcome;
@@ -117,12 +120,24 @@ const CALL: &[(&str, Check)] = &[
         "call: two people hear each other, also in the background",
         call::calls,
     ),
-    ("call: the other one’s camera is on the screen", call::sees),
+    (
+        "call: the other one’s camera is on the screen, and in a small window",
+        call::sees,
+    ),
     (
         "call: the phone’s own camera is seen, and goes off with the app",
         call::shows,
     ),
+    (
+        "call: the phone’s own screen is seen, also behind other apps",
+        call::shares,
+    ),
     ("call: one that comes in is answered", call::answers),
+    // Last, because it takes the longest and only measures.
+    (
+        "call: a screen that a browser shares is on the phone",
+        call::colors,
+    ),
 ];
 
 const TRIAL: &[(&str, Check)] = &[
@@ -249,6 +264,13 @@ pub fn run(
                 failed += 1;
                 let file = format!("/data/local/tmp/aulora-failure-{failed}.png");
                 let _ = phone.shell(&format!("screencap -p {file}"));
+                if suite != "trial" {
+                    // A question of Android's can lie over the app. Then Android takes a second to
+                    // clear it away, and ends whatever process the app has by that time, which
+                    // would be the next check's.
+                    let _ = phone.shell(&format!("pm clear {APP}"));
+                    sleep(Duration::from_secs(3));
+                }
                 format!("FAIL {name} ({seconds} s): {error}\n")
             }
         };

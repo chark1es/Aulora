@@ -51,6 +51,47 @@ const FLAG_RETRIEVE_INTERACTIVE_WINDOWS: jint = 0x40;
 
 pub type Outcome<T = ()> = std::result::Result<T, String>;
 
+/// What a picture of the app took, in milliseconds. The first two are on its main thread.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Frame {
+    /// Measuring and placing the views.
+    pub layout: f64,
+    /// Writing down what they draw.
+    pub record: f64,
+    /// From there until it is on its way to the screen.
+    pub draw: f64,
+}
+
+/// The lines between two marks are one window: first the names of the columns, and then each
+/// picture with a time in nanoseconds in all of them. Another version of Android has other columns.
+fn frames(dump: &str) -> Vec<Frame> {
+    let windows = dump.split("---PROFILEDATA---").skip(1).step_by(2);
+    let of_window = |window: &str| {
+        let mut lines = window.trim().lines();
+        let names: Vec<&str> = lines.next().unwrap_or_default().split(',').collect();
+        let place = |name: &str| names.iter().position(|own| own.trim() == name);
+        let of_line = |line: &str| {
+            let all: Vec<&str> = line.split(',').collect();
+            let at = |name: &str| all.get(place(name)?)?.trim().parse::<i64>().ok();
+            // Anything else is a picture that isn't like the others, such as the first one.
+            if at("Flags")? != 0 {
+                return None;
+            }
+            let from = |begin: &str, end: &str| {
+                let nanos = at(end)?.checked_sub(at(begin)?)?;
+                (nanos >= 0).then_some(nanos as f64 / 1e6)
+            };
+            Some(Frame {
+                layout: from("PerformTraversalsStart", "DrawStart")?,
+                record: from("DrawStart", "SyncQueued")?,
+                draw: from("SyncQueued", "FrameCompleted")?,
+            })
+        };
+        lines.filter_map(of_line).collect::<Vec<_>>()
+    };
+    windows.flat_map(of_window).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
     pub left: jint,
@@ -690,6 +731,21 @@ impl Phone {
                 Some((name.to_owned(), value.parse().ok()?))
             })
             .collect())
+    }
+
+    /// Android forgets the pictures that the app has drawn until now.
+    pub fn forget_frames(&self) -> Outcome {
+        self.shell(&format!("dumpsys gfxinfo {APP} reset"))
+            .map(drop)
+    }
+
+    /// Those that it has drawn since. Android keeps the last 120.
+    pub fn frames(&self) -> Outcome<Vec<Frame>> {
+        let all = frames(&self.shell(&format!("dumpsys gfxinfo {APP} framestats"))?);
+        if all.is_empty() {
+            return Err("Android says nothing of any picture".into());
+        }
+        Ok(all)
     }
 
     pub fn counter(&self, name: &str) -> Outcome<u64> {
