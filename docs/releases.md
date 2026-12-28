@@ -702,9 +702,11 @@ What has to have passed:
 - [ ] Fixes for phones without a store work ([mobile OTA](github-actions.md#faster-desktop-and-mobile-updates)):
       `EAS_PROJECT_ID` is set when 1.9.2 is built, and one was tried. Desktop has nothing like it
 - [ ] Every desktop package of 2.0 has replaced a 1.x app once, with the updater that 1.9.2 contains
-- [ ] The release notes name what operators have to do: the [list for UnifiedPush](#push-endpoints), the
-      [two commands for the relays](#bundled-call-relay) after an update from 1.9.1, and the nightly backups that
-      may be off by now
+- [ ] Every operator we can reach has a backup made by hand. On most Linux servers 1.1.0 to 1.9.1 never made the
+      nightly one, and their list shows **Requested** for each night as if they had
+- [ ] The [release notes](release-notes-v1.9.2.md) are still right. They name the backups, the second **Restart**
+      after the first one stops ("Expected one engine image"), the [list for UnifiedPush](#push-endpoints) and the
+      [two commands for the relays](#bundled-call-relay)
 
 Not solved by 1.9.2, and why:
 
