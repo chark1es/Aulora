@@ -9,7 +9,13 @@ package=dev.spwnd.aulora.rustspike
 mkdir -p "$out"
 
 adb wait-for-device
-until [[ $(adb shell getprop sys.boot_completed | tr -d '\r') = 1 ]]; do sleep 2; done
+# Ten minutes at most.
+for _ in {1..300}; do
+    booted=$(adb shell getprop sys.boot_completed | tr -d '\r') || booted=
+    [[ $booted = 1 ]] && break
+    sleep 2
+done
+[[ $booted = 1 ]] || { echo "Android didn't start" >&2; exit 1; }
 adb shell getprop ro.build.fingerprint | tee "$out/device.txt"
 adb shell wm size | tee -a "$out/device.txt"
 

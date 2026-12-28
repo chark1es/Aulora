@@ -121,8 +121,8 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd spike -no-window -no-snapshot -no-boot-anim \
             -gpu swiftshader_indirect -camera-back none -camera-front none \
             -memory 4096 -cores 4 -allow-host-audio >target/device/emulator.txt 2>&1 &
-          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
-            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          # Until adb answers. The next step waits for Android itself.
+          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device
       - name: Run the device tests
         if: steps.emulator.outcome == 'success'
         run: |
