@@ -15,6 +15,7 @@ mod commands;
 mod deep_link;
 mod menu;
 mod migration;
+mod oldest_system;
 mod pip_geometry;
 mod pip_window;
 mod tray;

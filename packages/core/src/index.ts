@@ -109,7 +109,14 @@ export {
   type MembersGroupingRoleSection,
 } from "./members-grouping";
 export { MESSAGE_MAX_ATTACHMENTS, MESSAGE_MAX_LENGTH } from "./message-limits";
+export {
+  findMovedServer,
+  MOVED_SERVER_FIRST_LOOK_MS,
+  MOVED_SERVER_NEXT_LOOK_MS,
+  type MovedServer,
+} from "./moved-server";
 export { NATIVE_AUTH_EXPIRED_ERROR, NATIVE_AUTH_TX_TTL_MS } from "./native-auth";
+export { NEXT_APPS_FEED, nextAppNeeds, type PhoneSystem } from "./next-app-needs";
 export * from "./notes/index.js";
 export {
   type EnqueueInput,
