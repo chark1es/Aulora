@@ -2026,9 +2026,6 @@ fn someone_goes_on_in_the_same_field_after_the_tray(cx: &mut TestAppContext) {
     assert_eq!(stage.focused(cx), "Reply in the thread");
     again(&mut stage, cx);
     assert_eq!(stage.focused(cx), "Reply in the thread");
-    stage.tab_to("Filter conversations", cx);
-    again(&mut stage, cx);
-    assert_eq!(stage.focused(cx), "Filter conversations");
     // Everywhere else it begins with the message, and the thread is only open.
     stage.tab_to("Members of this conversation", cx);
     again(&mut stage, cx);

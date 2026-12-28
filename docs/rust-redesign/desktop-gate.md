@@ -59,7 +59,7 @@ and Windows, without a real display. No test here has seen a graphics card, a sc
 | A damaged or too large layout costs only itself | Proved: `windows_restore_together_and_a_damaged_one_costs_only_itself`, `panes_beyond_the_limit_join_the_last_one` |
 | Rights are asked again when a place comes back | Proved: `a_restart_follows_each_routes_policy`, `lost_access_leaves_only_what_the_person_wrote` |
 | Unsaved work survives closing, moving, quitting and the tray, or somebody is asked | Proved: `unsaved_work_survives_every_way_out`, `work_that_cannot_move_stays_where_it_is_on_every_way_out` |
-| The same field after the tray | Proved for conversations and notes: `someone_goes_on_in_the_same_field_after_the_tray` ◦. Other pages begin at their start |
+| The same field after the tray | Proved for conversations and notes: `someone_goes_on_in_the_same_field_after_the_tray` ◦. The field over the list of conversations and other pages: not built |
 | Signing out names all that would be lost | Proved: `signing_out_names_a_message_that_is_half_written`, `signing_out_names_a_note_that_no_tab_shows` ◦, `the_question_names_every_place_once` ◦. Each place finds its own in the store: the tests of notes, people, boards, Drive and connections ◦ |
 | Windows on several displays, with several scales | By code and by the rules in `window.rs`. Real displays: **nothing.** Owner |
 
