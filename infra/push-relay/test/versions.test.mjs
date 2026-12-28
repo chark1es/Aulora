@@ -8,6 +8,9 @@
  * | 1.x | new | The same, byte for byte. An app of 1.x shows nothing for data alone |
  * | 2.0 | 1.9.1 | The same text |
  * | 2.0 | new | Only data. The app asks its server and shows what it finds |
+ *
+ * Only the last pair can also tell a phone that a notice is over. With an older relay the
+ * server gets a 400 and leaves it be.
  */
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -101,5 +104,29 @@ for (const kind of KINDS) {
     const alert = await apple(now, next);
     assert.deepEqual(alert, await apple(before, next));
     assert.equal(alert.body.aps["mutable-content"], 1);
+  });
+}
+
+for (const kind of ["seen", "ended"]) {
+  const over = { ...NEW_SERVER, kind };
+
+  test(`${kind}: nobody sees or hears it`, async () => {
+    const message = await google(now, over);
+    assert.equal(message.notification, undefined);
+    assert.equal(message.android.notification, undefined);
+    assert.equal(message.android.priority, kind === "ended" ? "high" : "normal");
+    assert.equal(message.data.kind, kind);
+    const sent = await apple(now, over);
+    assert.deepEqual(sent.body.aps, { "content-available": 1 });
+    assert.equal(sent.body.aulora.kind, kind);
+    assert.equal(sent.headers["apns-push-type"], "background");
+    assert.equal(sent.headers["apns-priority"], "5");
+  });
+
+  test(`${kind}: refused where no app would know it`, () => {
+    const refused = { code: "bad-request", status: 400 };
+    const android = { ...over, platform: "android" };
+    assert.throws(() => before.validateWake(android), refused);
+    assert.throws(() => now.validateWake({ ...android, v: 1 }), refused);
   });
 }
