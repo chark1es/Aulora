@@ -8,7 +8,7 @@ type RunLayout = Rc<RefCell<Option<Drawn>>>;
 
 /// The lines, and where on screen they are.
 struct Drawn {
-    lines: Rc<Lines>,
+    lines: Lines,
     origin: Point<Pixels>,
     height: Pixels,
 }
@@ -567,7 +567,7 @@ mod tests {
     use super::*;
 
     /// The lines of the last frame.
-    fn drawn(field: &TextInput) -> Rc<Lines> {
+    fn drawn(field: &TextInput) -> Lines {
         field.last_layout.as_ref().unwrap().visual()
     }
     fn width(field: &TextInput) -> Pixels {

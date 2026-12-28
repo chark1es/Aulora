@@ -41,8 +41,9 @@ impl Field {
         field
     }
 
-    /// A document, such as a note: like [`Self::text`], but Enter begins a new line. Say
-    /// with [`Self::set_rows`] how many of them fit.
+    /// A document, such as a note: like [`Self::text`], but Enter begins a new line. Tab goes
+    /// on to the next control, as in every other field, so that nobody is caught in it. Say
+    /// with [`Self::set_rows`] how many lines fit.
     pub fn editor(
         id: impl Into<SharedString>,
         label: impl Into<SharedString>,
@@ -106,23 +107,23 @@ impl Field {
     }
 
     /// The same for a text that changed elsewhere while someone is in it: the caret goes to
-    /// this byte, and not to the end.
+    /// this byte, and the lines stay where they are. Undo begins anew, so that it can't bring
+    /// back what somebody else has changed.
     pub fn set_value_at(&self, value: impl Into<SharedString>, caret: usize, cx: &mut App) {
         let value = value.into();
-        self.input.update(cx, |input, cx| {
-            if input.content != value && input.marked_range.is_none() {
-                let caret = value.floor_char_boundary(caret);
-                input.rejoin(value, caret, cx);
-            }
-        });
+        self.input
+            .update(cx, |input, cx| input.take_over(value, caret, cx));
     }
 
-    /// What is selected, in bytes. Empty where the caret is if nothing is.
-    pub fn selection(&self, cx: &App) -> Range<usize> {
+    /// What is selected, in bytes. An empty part where the caret is if nothing is, and nothing
+    /// at all while an input method is composing.
+    pub fn selection(&self, cx: &App) -> Option<Range<usize>> {
         self.input.read(cx).chosen()
     }
 
-    /// Like [`Self::replace`], and then selects a part of the new value.
+    /// Like [`Self::replace`], and then selects `select`, which counts bytes in the whole value
+    /// after the change. Parts that don't fit the text go to the edge of a character. Nothing
+    /// happens while an input method is composing.
     pub fn replace_and_select(
         &self,
         range: Range<usize>,
@@ -133,7 +134,7 @@ impl Field {
     ) {
         self.input.update(cx, |input, cx| {
             if input.marked_range.is_none() {
-                input.put(range, text, w, cx);
+                input.put(input.part(range), text, w, cx);
                 input.choose(select, w, cx);
             }
         });
@@ -364,13 +365,13 @@ mod tests {
 
     #[test]
     fn a_document_has_its_own_enter_and_keeps_its_caret() {
-        struct Page(Field, usize);
+        struct Page(Field, Vec<String>);
         impl Render for Page {
             fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 self.0.set_rows(5, cx);
                 let field = self.0.show(Scheme::Dark.palette(), w, cx);
                 let heard = cx.listener(|this: &mut Self, e: &KeyDownEvent, _, _| {
-                    this.1 += usize::from(e.keystroke.key == "enter");
+                    this.1.push(e.keystroke.key.clone());
                 });
                 div().size_full().on_key_down(heard).child(field)
             }
@@ -379,20 +380,23 @@ mod tests {
         let window = shell.cx.open_window(size(px(600.), px(400.)), |w, cx| {
             let field = Field::editor("page", "Page", cx);
             w.focus(&field.focus_handle(cx), cx);
-            Page(field, 0)
+            Page(field, vec![])
         });
         let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
         let root = window.root(&mut v.cx).unwrap();
         let field = v.update(|_, cx| root.read(cx).0.clone());
         let state = |v: &mut VisualTestContext| {
             v.run_until_parked();
-            v.update(|_, cx| (field.value(cx).to_string(), field.selection(cx)))
+            v.update(|_, cx| (field.value(cx).to_string(), field.selection(cx).unwrap()))
         };
         v.simulate_input("one");
         press(&mut v, "enter");
         v.simulate_input("two");
         assert_eq!(state(&mut v), ("one\ntwo".into(), 7..7));
-        assert_eq!(v.update(|_, cx| root.read(cx).1), 0);
+        // Whatever is around the field hears of Tab, but not of Enter.
+        press(&mut v, "tab");
+        let heard = v.update(|_, cx| root.read(cx).1.clone());
+        assert!(heard.contains(&"tab".into()) && !heard.contains(&"enter".into()));
         v.update(|w, cx| field.replace_and_select(4..7, "**two**", 6..9, w, cx));
         assert_eq!(state(&mut v), ("one\n**two**".into(), 6..9));
         let undo = if cfg!(target_os = "macos") {
@@ -405,5 +409,54 @@ mod tests {
         // Somebody else changes what is before the caret.
         v.update(|_, cx| field.set_value_at("ones\ntwo", 5, cx));
         assert_eq!(state(&mut v), ("ones\ntwo".into(), 5..5));
+        // Undo would take their letter away again.
+        press(&mut v, undo);
+        assert_eq!(state(&mut v).0, "ones\ntwo");
+        // Parts that aren't there, or that split a letter.
+        v.update(|_, cx| field.set_value("né", cx));
+        v.update(|w, cx| field.replace_and_select(2..90, "o", 1..90, w, cx));
+        assert_eq!(state(&mut v), ("no".into(), 1..2));
+        // An input method is composing, and nothing gets in its way.
+        v.update(|w, cx| {
+            field.input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "地", None, w, cx);
+            });
+            assert_eq!(field.selection(cx), None);
+            field.replace_and_select(0..1, "x", 0..0, w, cx);
+            field.set_value_at("else", 0, cx);
+            assert_eq!(field.value(cx), "n地");
+        });
+    }
+
+    #[test]
+    fn enter_in_a_field_for_messages_is_for_what_is_around_it() {
+        struct Around(Field, usize);
+        impl Render for Around {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let field = self.0.show(Scheme::Dark.palette(), w, cx);
+                let heard = cx.listener(|this: &mut Self, e: &KeyDownEvent, _, _| {
+                    this.1 += usize::from(e.keystroke.key == "enter");
+                });
+                div().size_full().on_key_down(heard).child(field)
+            }
+        }
+        let (mut shell, _) = crate::tests::shell();
+        let window = shell.cx.open_window(size(px(600.), px(400.)), |w, cx| {
+            let field = Field::text("message", "Message", 3, cx);
+            w.focus(&field.focus_handle(cx), cx);
+            Around(field, 0)
+        });
+        let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
+        let root = window.root(&mut v.cx).unwrap();
+        v.simulate_input("hi");
+        press(&mut v, "enter");
+        press(&mut v, "shift-enter");
+        v.update(|_, cx| {
+            let around = root.read(cx);
+            assert_eq!(
+                (around.0.value(cx).to_string(), around.1),
+                ("hi\n".into(), 1)
+            );
+        });
     }
 }

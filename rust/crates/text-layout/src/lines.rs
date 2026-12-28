@@ -1,13 +1,13 @@
 //! Several lines of one text. Each has a [`VisualLine`] of its own, and this
 //! moves between them.
 use crate::{Caret, VisualLine};
-use std::{ops::Range, rc::Rc};
+use std::ops::Range;
 
 pub struct Line {
     /// Its part of the text, without the line break that can follow.
     pub bytes: Range<usize>,
     /// Offsets count from the start of `bytes`.
-    pub shape: Rc<VisualLine>,
+    pub shape: VisualLine,
 }
 
 impl Line {
@@ -239,7 +239,7 @@ mod tests {
                     .collect();
                 all.push(Line {
                     bytes: start..start + part.len(),
-                    shape: Rc::new(VisualLine::from_glyphs(part, 10. * count as f32, &glyphs)),
+                    shape: VisualLine::from_glyphs(part, 10. * count as f32, &glyphs),
                 });
                 start += part.len();
             }

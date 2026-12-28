@@ -229,10 +229,11 @@ impl NoteView {
         if self.shown != Some(version) && !composing {
             self.shown = Some(version);
             let old = self.body.value(cx);
-            let caret = follow_caret(&old, &body, self.body.selection(cx).end);
+            let end = |field: &Field| field.selection(cx).map_or(0, |chosen| chosen.end);
+            let caret = follow_caret(&old, &body, end(&self.body));
+            let titled = end(&self.title);
             self.body.set_value_at(body, caret, cx);
-            let end = self.title.selection(cx).end;
-            self.title.set_value_at(title.clone(), end, cx);
+            self.title.set_value_at(title.clone(), titled, cx);
         }
         self.model.update(cx, |model, cx| model.meet(people, cx));
         let title = if there || !title.is_empty() {
@@ -289,7 +290,11 @@ impl NoteView {
     }
 
     fn mark(&mut self, sign: Mark, w: &mut Window, cx: &mut Context<Self>) {
-        let (text, chosen) = (self.body.value(cx), self.body.selection(cx));
+        // Not in the middle of a composition.
+        let Some(chosen) = self.body.selection(cx) else {
+            return;
+        };
+        let text = self.body.value(cx);
         let edit = mark(&text, chosen.start, chosen.end, sign);
         let (from, to) = edit.select;
         self.body

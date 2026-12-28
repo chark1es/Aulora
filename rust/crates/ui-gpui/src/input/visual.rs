@@ -2,7 +2,7 @@
 pub(super) use aulora_text_layout::Caret;
 use aulora_text_layout::{Line, Lines as Model, VisualLine as LineModel};
 use gpui::{Pixels, px};
-use std::{ops::Range, rc::Rc};
+use std::ops::Range;
 
 /// The lines of a field, never without one.
 pub(super) struct Lines(Model);
@@ -20,10 +20,6 @@ fn parts(all: Vec<(usize, Vec<Range<f32>>)>) -> Parts {
 impl Lines {
     pub(super) fn new(lines: Vec<Line>) -> Self {
         Self(Model::new(lines))
-    }
-    pub(super) fn shape(&self, line: usize) -> Rc<LineModel> {
-        let mut lines = self.0.iter();
-        lines.nth(line).expect("a line of this text").shape.clone()
     }
     pub(super) fn count(&self) -> usize {
         self.0.iter().len()
