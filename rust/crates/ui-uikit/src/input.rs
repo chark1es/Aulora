@@ -5,11 +5,12 @@
 //! such method. So they are only set here, after the field has said that it knows them, and
 //! never with the methods of `UITextInputTraits`.
 use std::mem::transmute;
+use std::ops::Range;
 
 use objc2::ffi::objc_msgSend;
 use objc2::runtime::{AnyObject, Bool, Sel};
 use objc2::{Encode, msg_send, sel};
-use objc2_foundation::NSInteger;
+use objc2_foundation::{NSInteger, NSRect};
 use objc2_ui_kit::{
     UIKeyboardType, UIReturnKeyType, UITextAutocapitalizationType, UITextAutocorrectionType,
     UITextContentType, UITextField, UITextInput, UITextView,
@@ -58,7 +59,8 @@ unsafe fn get<T: Encode>(object: &AnyObject, what: Sel) -> Option<T> {
     })
 }
 
-pub fn set_keyboard(field: &UITextField, keyboard: UIKeyboardType) {
+/// For every kind of field.
+pub fn set_keyboard(field: &AnyObject, keyboard: UIKeyboardType) {
     // SAFETY: the type of the property.
     unsafe { set(field, sel!(setKeyboardType:), keyboard) }
 }
@@ -95,8 +97,8 @@ pub fn set_capitals(field: &UITextField, capitals: UITextAutocapitalizationType)
     unsafe { set(field, sel!(setAutocapitalizationType:), capitals) }
 }
 
-/// What the keyboard's last key says.
-pub fn set_return_key(field: &UITextField, key: UIReturnKeyType) {
+/// What the keyboard's last key says. For every kind of field.
+pub fn set_return_key(field: &AnyObject, key: UIReturnKeyType) {
     // SAFETY: the type of the property.
     unsafe { set(field, sel!(setReturnKeyType:), key) }
 }
@@ -132,10 +134,36 @@ pub fn caret(field: &UITextView) -> Option<usize> {
 
 /// Puts the caret there, if the text is that long.
 pub fn set_caret(field: &UITextView, at: usize) {
+    choose(field, at..at);
+}
+
+/// What is selected, or an empty part where the caret is, in UTF-16 units.
+pub fn chosen(field: &UITextView) -> Option<Range<usize>> {
+    let selected = field.selectedTextRange()?;
     let start = field.beginningOfDocument();
-    let place = field.positionFromPosition_offset(&start, at as NSInteger);
-    let range = place.and_then(|place| field.textRangeFromPosition_toPosition(&place, &place));
+    let from = field.offsetFromPosition_toPosition(&start, &selected.start());
+    let to = field.offsetFromPosition_toPosition(&start, &selected.end());
+    Some(usize::try_from(from).ok()?..usize::try_from(to).ok()?)
+}
+
+/// Selects that part, if the text is that long.
+pub fn choose(field: &UITextView, chosen: Range<usize>) {
+    let start = field.beginningOfDocument();
+    let place = |at: usize| field.positionFromPosition_offset(&start, at as NSInteger);
+    let ends = place(chosen.start).zip(place(chosen.end));
+    let range = ends.and_then(|(from, to)| field.textRangeFromPosition_toPosition(&from, &to));
     if let Some(range) = range {
         field.setSelectedTextRange(Some(&range));
     }
+}
+
+/// Where the caret is drawn, in the field.
+pub fn caret_place(field: &UITextView) -> Option<NSRect> {
+    let selected = field.selectedTextRange()?;
+    Some(field.caretRectForPosition(&selected.end()))
+}
+
+/// Whether the keyboard still composes a word.
+pub fn is_composing(field: &UITextView) -> bool {
+    field.markedTextRange().is_some()
 }

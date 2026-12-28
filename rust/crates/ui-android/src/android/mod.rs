@@ -56,6 +56,7 @@ macro_rules! bind {
                 Rect => "android.graphics.Rect",
                 Resources => "android.content.res.Resources",
                 Runnable => "java.lang.Runnable",
+                Spannable => "android.text.Spannable",
                 TextPaint => "android.text.TextPaint",
                 TextView => "android.widget.TextView",
                 TextWatcher => "android.text.TextWatcher",
