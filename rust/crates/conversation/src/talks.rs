@@ -592,7 +592,8 @@ impl Talks {
             return;
         }
         let mut count = 0;
-        // An earlier connection's go back, and are asked for again.
+        // What was found for an earlier connection goes back. The store has rules of its own for
+        // what may leave first on a new one.
         let own = |_: &&Leaving| self.epoch == Some(epoch);
         for next in leaving.iter().take_while(own) {
             let call = next.call.clone();
