@@ -1,6 +1,7 @@
 //! How a feature plugs in. Each feature exports one [`Module`] and lists it in
 //! [`crate::modules`]. Two features never share a file.
 use crate::{Ctx, Error, Result, Run, State, View};
+use aulora_api::Id;
 use axum::Router;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -82,12 +83,35 @@ pub trait Job: Serialize + DeserializeOwned + Send + 'static {
     fn run(self, run: &Run) -> impl Future<Output = Result<()>> + Send;
 }
 
+/// Removes what a feature keeps for a session or an account that is ending.
+/// It runs in the transaction that ends it, so an error keeps both.
+pub trait Cleanup: Send + Sync + 'static {
+    /// These sessions of one user end now: signed out, revoked or deleted.
+    fn sessions(
+        ctx: &mut Ctx,
+        user: &Id,
+        sessions: &[Id],
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (ctx, user, sessions);
+        async { Ok(()) }
+    }
+
+    /// The account is being deleted. Remove what is personal and keep what is
+    /// shared history. Its sessions have already ended.
+    fn account(ctx: &mut Ctx, user: &Id) -> impl Future<Output = Result<()>> + Send {
+        let _ = (ctx, user);
+        async { Ok(()) }
+    }
+}
+
 type CommandFn = for<'a> fn(&'a mut Ctx, Value) -> Boxed<'a, Value>;
 type QueryFn = for<'a> fn(&'a mut View, Value) -> Boxed<'a, Value>;
 type OnStream<T> = for<'a> fn(&'a mut View, &'a str) -> Boxed<'a, T>;
 type HydrateFn = for<'a> fn(&'a mut View, &'a str, &'a [Event]) -> Boxed<'a, Vec<Option<Value>>>;
 type SignalFn = for<'a> fn(&'a mut View, &'a str, &'a str, Value) -> Boxed<'a, Value>;
 type JobFn = for<'a> fn(&'a Run, Value) -> Boxed<'a, ()>;
+type EndSessions = for<'a> fn(&'a mut Ctx, &'a Id, &'a [Id]) -> Boxed<'a, ()>;
+type EndAccount = for<'a> fn(&'a mut Ctx, &'a Id) -> Boxed<'a, ()>;
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
     // Serde's message can quote the input, which may be private.
@@ -132,6 +156,17 @@ fn job<J: Job>(run: &Run, payload: Value) -> Boxed<'_, ()> {
     Box::pin(async move { serde_json::from_value::<J>(payload)?.run(run).await })
 }
 
+fn end_sessions<'a, C: Cleanup>(
+    ctx: &'a mut Ctx,
+    user: &'a Id,
+    sessions: &'a [Id],
+) -> Boxed<'a, ()> {
+    Box::pin(C::sessions(ctx, user, sessions))
+}
+fn end_account<'a, C: Cleanup>(ctx: &'a mut Ctx, user: &'a Id) -> Boxed<'a, ()> {
+    Box::pin(C::account(ctx, user))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct CommandEntry {
     pub run: CommandFn,
@@ -151,6 +186,12 @@ pub(crate) struct JobEntry {
     pub every: Option<(Duration, Value)>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CleanupEntry {
+    pub sessions: EndSessions,
+    pub account: EndAccount,
+}
+
 /// One feature: its tables, commands, queries, streams, jobs and extra routes.
 #[derive(Default)]
 pub struct Module {
@@ -159,6 +200,7 @@ pub struct Module {
     pub(crate) queries: Vec<(&'static str, QueryFn)>,
     pub(crate) streams: Vec<(&'static str, StreamEntry)>,
     pub(crate) jobs: Vec<(&'static str, JobEntry)>,
+    pub(crate) cleanups: Vec<CleanupEntry>,
     pub(crate) capabilities: Vec<&'static str>,
     pub(crate) routes: Option<Router<State>>,
 }
@@ -211,6 +253,13 @@ impl Module {
         self.jobs.push((J::KIND, entry));
         self
     }
+    pub fn cleanup<C: Cleanup>(mut self) -> Self {
+        self.cleanups.push(CleanupEntry {
+            sessions: end_sessions::<C>,
+            account: end_account::<C>,
+        });
+        self
+    }
     /// Announced in the public configuration, so that clients can show the feature.
     pub fn capability(mut self, name: &'static str) -> Self {
         self.capabilities.push(name);
@@ -232,6 +281,7 @@ pub(crate) struct Registry {
     pub queries: HashMap<&'static str, QueryFn>,
     pub streams: HashMap<&'static str, StreamEntry>,
     pub jobs: HashMap<&'static str, JobEntry>,
+    pub cleanups: Vec<CleanupEntry>,
     pub capabilities: Vec<String>,
 }
 
@@ -272,6 +322,10 @@ impl Registry {
                 modules.iter_mut().flat_map(|m| m.streams.drain(..)),
             ),
             jobs: index("job", modules.iter_mut().flat_map(|m| m.jobs.drain(..))),
+            cleanups: modules
+                .iter_mut()
+                .flat_map(|m| m.cleanups.drain(..))
+                .collect(),
             capabilities,
         }
     }

@@ -8,6 +8,8 @@ import {
 } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { api, internal } from "./_generated/api";
+import { coolifyConfiguration, createCoolifyUpdater } from "./lib/coolifyUpdates";
+import { AULORA_VERSION } from "./lib/env";
 import {
   action,
   internalAction,
@@ -15,9 +17,7 @@ import {
   internalQuery,
   mutation,
   query,
-} from "./_generated/server";
-import { coolifyConfiguration, createCoolifyUpdater } from "./lib/coolifyUpdates";
-import { AULORA_VERSION } from "./lib/env";
+} from "./lib/functions";
 import { requireInstanceAdmin } from "./lib/instance";
 
 /**

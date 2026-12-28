@@ -1,8 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { sha256Hex } from "./lib/crypto";
+import { internalMutation, internalQuery, mutation, query } from "./lib/functions";
 import { requireInstanceAdmin } from "./lib/instance";
 import { isLicenseKey, licenseStatus, maskLicenseKey } from "./lib/license";
 import { utcMonth } from "./lib/licenseActivity";

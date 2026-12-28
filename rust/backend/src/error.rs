@@ -39,6 +39,9 @@ impl Error {
     pub fn sign_in() -> Self {
         Self::new(Code::SignInRequired, "Sign in again to continue.")
     }
+    pub fn confirm() -> Self {
+        Self::new(Code::ConfirmRequired, "Confirm that it's you first.")
+    }
     pub fn rate_limited(retry_after_ms: u64) -> Self {
         Self::Failure(Failure {
             code: Code::RateLimited,
@@ -112,7 +115,7 @@ impl IntoResponse for Error {
         let status = match failure.code {
             Code::Invalid => StatusCode::BAD_REQUEST,
             Code::SignInRequired => StatusCode::UNAUTHORIZED,
-            Code::Denied => StatusCode::FORBIDDEN,
+            Code::Denied | Code::ConfirmRequired => StatusCode::FORBIDDEN,
             Code::NotFound => StatusCode::NOT_FOUND,
             Code::Conflict | Code::Expired => StatusCode::CONFLICT,
             Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,

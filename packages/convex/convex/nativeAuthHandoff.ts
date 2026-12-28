@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation, internalQuery } from "./_generated/server";
 import { constantTimeEqual, randomToken, sha256Hex } from "./lib/crypto";
+import { internalMutation, internalQuery } from "./lib/functions";
 import {
   NATIVE_AUTH_FINISH_PER_TX,
   NATIVE_AUTH_RATE_WINDOW_MS,
