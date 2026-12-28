@@ -318,7 +318,7 @@ fn past(env: &mut Env, folder: Option<&Path>) -> Result<Option<Disk>> {
         return Ok(None);
     };
     let store = OldStore::of_android(&all.join("databases"));
-    let wake = net::waker(env)?;
+    let wake = net::waker(env, net::NEWS)?;
     Ok(Some(Disk::start(store, all.join("files"), folder, wake)))
 }
 
