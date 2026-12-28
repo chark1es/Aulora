@@ -1,6 +1,7 @@
 import {
   type ProfileHandoffStore,
   type ProfileStore,
+  readChoicesHandoff,
   recordDebugFailure,
   withProfileHandoff,
 } from "@aulora/core";
@@ -62,11 +63,25 @@ export async function writeRecoverySnapshot(): Promise<void> {
   }
 }
 
-/** Refreshes the copy at startup and whenever the app leaves the foreground. */
-export function watchRecoverySnapshot(): () => void {
-  void writeRecoverySnapshot();
+/** Copies the choices for this phone into the documents directory; never throws. */
+export async function writeChoicesHandoff(): Promise<void> {
+  try {
+    const handoff = await readChoicesHandoff((key) => AsyncStorage.getItem(key));
+    await replaceFile("choices.json", JSON.stringify(handoff));
+  } catch (error) {
+    recordDebugFailure("handoff.choices", error);
+  }
+}
+
+/** Refreshes both copies at startup and whenever the app leaves the foreground. */
+export function watchHandoffFiles(): () => void {
+  const refresh = () => {
+    void writeRecoverySnapshot();
+    void writeChoicesHandoff();
+  };
+  refresh();
   const subscription = AppState.addEventListener("change", (state) => {
-    if (state !== "active") void writeRecoverySnapshot();
+    if (state !== "active") refresh();
   });
   return () => {
     subscription.remove();

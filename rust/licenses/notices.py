@@ -59,6 +59,8 @@ COMPONENTS = {
     "Space Grotesk": ("crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt", EVERYWHERE),
     "Unicode emoji data": ("crates/client-emoji/licenses/UNICODE.txt", EVERYWHERE),
     "gemoji": ("crates/client-emoji/licenses/GEMOJI.txt", EVERYWHERE),
+    # No desktop draws them yet.
+    "Blobatar": ("crates/client-avatars/LICENSE-blobatar.txt", PHONES),
     "GPUI input example": ("crates/ui-gpui/GPUI-LICENSE-APACHE", DESKTOP),
 }
 BROUGHT_BY = {
@@ -67,11 +69,12 @@ BROUGHT_BY = {
     "FreeType": "freetype-sys",
     "Wayland logging shim": "wayland-backend",
 }
-# These are ours, only build an app, or are in maven.json.
+# These are ours, only build an app, are in maven.json, or are only in the server's image.
 ELSEWHERE = {
     "Ember Loam", "libFuzzer", "alloca shim", "Visual Studio discovery", "rav1e SIMD",
     "av-scenechange SIMD", "Windows import libraries", "winapi GNU import libraries",
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",
+    "PDFium", "Droid Sans Fallback", "Liberation Sans Regular",
 }
 
 # The same for the call engine's inventory, which crates/media keeps. libwebrtc is a prebuilt

@@ -99,7 +99,8 @@ impl Planes<'_> {
 }
 
 /// Gets each new picture of a tile, on a media thread. It has to be quick, since the next
-/// picture waits for it, and may not call the engine.
+/// picture waits for it. It may not call the engine, nor wait for a thread that does: both would
+/// wait for each other for good.
 pub type PlaneSink = Box<dyn FnMut(Planes<'_>) + Send>;
 
 /// Turns four bytes for each pixel. `out` is as large as `flat`.

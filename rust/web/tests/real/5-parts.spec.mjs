@@ -66,6 +66,16 @@ test.describe("without a service worker", () => {
     await expect(failed(page)).toHaveCount(0);
   });
 
+  test("a browser that is too old is told so", async ({ page }) => {
+    await page.addInitScript(() => {
+      // Safari 15 has none, and is the last one for macOS 10.15.
+      delete AbortSignal.timeout;
+    });
+    await page.goto(SITE);
+    await expect(page.getByText(/^This browser is too old for Aulora/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Reload" })).toBeVisible();
+  });
+
   // As while a server is replaced: the page arrives, and its files don't. Each
   // in a new browser, because one that has the files doesn't ask for them.
   for (const [file, text] of [

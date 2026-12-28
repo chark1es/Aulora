@@ -54,7 +54,7 @@ fn answer(path: &str, body: &Value, relay: bool) -> Option<Value> {
 
 impl Phone {
     /// With notices switched on, and nobody asked for them yet.
-    fn noticing(relay: bool, kept: Option<&str>) -> Self {
+    pub(super) fn noticing(relay: bool, kept: Option<&str>) -> Self {
         let mut this = Self::new();
         this.client.use_notices(kept, 0);
         this.call(|client, now| client.allowed(Allowed::NotAsked, now));
@@ -63,7 +63,7 @@ impl Phone {
     }
 
     /// The server answers until nobody asks any more. Commands stay, for `left`.
-    fn serve(&mut self, relay: bool) -> Vec<(String, Value)> {
+    pub(super) fn serve(&mut self, relay: bool) -> Vec<(String, Value)> {
         let mut all = vec![];
         loop {
             let out = std::mem::take(&mut self.out);

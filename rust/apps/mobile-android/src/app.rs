@@ -35,7 +35,7 @@ use aulora_ui_android::{
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::JObjectArray,
+    objects::{JCharSequence, JObjectArray},
     refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
@@ -74,6 +74,8 @@ const EXTRA_INITIAL_INTENTS: &str = "android.intent.extra.INITIAL_INTENTS";
 const ACTION_IMAGE_CAPTURE: &str = "android.media.action.IMAGE_CAPTURE";
 const EXTRA_OUTPUT: &str = "output";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
+const ACTION_SEND: &str = "android.intent.action.SEND";
+const NOT_SHARED: &str = "This phone has no app to share it with. Copy it instead.";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
 const COPIED: &str = "Copied";
@@ -531,6 +533,7 @@ impl App {
                 Hint::Say(_)
                 | Hint::Copy(_)
                 | Hint::CopySecret(_)
+                | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
                 | Hint::Open(_)
@@ -561,6 +564,13 @@ impl App {
                 Hint::Copy(text) => copied(env, activity.as_ref(), &text, false).to_owned(),
                 Hint::CopySecret(text) => {
                     copied(env, activity.as_ref(), text.expose(), true).to_owned()
+                }
+                Hint::Share(text) => {
+                    if share(env, activity.as_ref(), text.expose()).is_ok() {
+                        continue;
+                    }
+                    env.exception_clear();
+                    NOT_SHARED.to_owned()
                 }
                 Hint::Authenticator(address) => {
                     if open_page(env, activity.as_ref(), address.expose()).is_ok() {
@@ -1409,6 +1419,19 @@ fn copied(env: &mut Env, context: &Context, text: &str, is_secret: bool) -> &'st
     }
     env.exception_clear();
     NOT_COPIED
+}
+
+/// Hands a text to the system, for an app that someone chooses.
+fn share(env: &mut Env, context: &Context, text: &str) -> Result<()> {
+    let text = env.new_string(text)?;
+    let (action, kind) = (env.new_string(ACTION_SEND)?, env.new_string("text/plain")?);
+    let name = env.new_string(EXTRA_TEXT)?;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .set_type(env, &kind)?
+        .put_text(env, &name, &text)?;
+    let chooser = Intent::create_chooser(env, &intent, JCharSequence::null())?;
+    context.start_activity(env, &chooser)
 }
 
 fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {

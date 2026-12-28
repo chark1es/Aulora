@@ -43,6 +43,8 @@ pub struct Rows {
     /// What the list shows now. It asks for one row at a time.
     rows: RefCell<Vec<Row>>,
     faces: Faces,
+    /// With the screen, for whoever came here to type.
+    opens_keyboard: bool,
 }
 
 impl Rows {
@@ -90,6 +92,7 @@ impl Rows {
             spot: shape.spot,
             rows: RefCell::new(view.rows.clone()),
             faces: Faces::default(),
+            opens_keyboard: search.is_some_and(|kind| kind.opens_keyboard()),
             base: Base::new(env, frame)?,
         })
     }
@@ -130,10 +133,12 @@ impl Screen for Rows {
             let listener = SearchListener::new(env, host.id, self.number)?;
             let text: &TextView = field.as_ref();
             text.add_text_changed_listener(env, &listener)?;
-            let view: &View = field.as_ref();
-            view.request_focus(env)?;
-            // Not when someone comes back from a result.
-            host.open_keyboard_at_start(env, self.app.searched().is_empty())?;
+            if self.opens_keyboard {
+                let view: &View = field.as_ref();
+                view.request_focus(env)?;
+                // Not when someone comes back from a result.
+                host.open_keyboard_at_start(env, self.app.searched().is_empty())?;
+            }
         }
         self.list.fill(env)?;
         self.refresh(env, host)?;

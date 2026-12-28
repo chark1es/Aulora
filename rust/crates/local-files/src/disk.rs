@@ -6,7 +6,7 @@ use crate::{
 };
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
-use aulora_client_clean::RULES;
+use aulora_client_clean::{Kind, RULES, Tells};
 use aulora_conversation::Picked;
 use std::{
     fs::{self, File, Metadata},
@@ -107,6 +107,32 @@ pub fn pick(path: &Path) -> Result<Chosen, String> {
     let small = small.and_then(|small| small.bytes);
     picked.thumbnail_size = small.map(|bytes| bytes.len() as u64);
     Ok(Chosen { picked, asks })
+}
+
+/// What a file says about where it was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    Nothing,
+    /// It says this, and here is the same file without it.
+    This(Kind, Tells, Picked),
+    /// It may say so, and that can't be taken out.
+    Unsure,
+}
+
+/// Looks into a file from [`look`], for a place where people keep their originals. Ask before
+/// others can read one that says something. It is slower than `look`, because it reads.
+pub fn told(picked: &Picked) -> Told {
+    let found = find(&picked.source).map(|(_, mut file)| cleaned::look(&mut file));
+    match found {
+        Some(Ok(Found::Nothing)) => Told::Nothing,
+        Some(Ok(Found::Planned(plan))) => {
+            let mut clean = picked.clone();
+            clean.source = format!("{}{}", cleaned_mark(), picked.source);
+            clean.size = plan.size();
+            Told::This(plan.kind(), plan.tells(), clean)
+        }
+        Some(Ok(Found::Asks) | Err(_)) | None => Told::Unsure,
+    }
 }
 
 /// Looks at a file without changing anything about it, for a place where someone keeps their own
@@ -318,6 +344,28 @@ mod tests {
         // An older version of the app had other rules.
         let old = picked.source.replacen("clean", "clean9", 1);
         assert_eq!(super::read(&old, Variant::Original, 0..1), None);
+    }
+
+    #[test]
+    fn an_original_says_what_is_in_it_and_has_a_clean_twin() {
+        let folder = Folder::new("told");
+        let (path, photo) = (folder.0.join("lake.jpg"), photo());
+        fs::write(&path, &photo).unwrap();
+        let picked = look(&path).unwrap();
+        let Told::This(kind, _, clean) = told(&picked) else {
+            panic!("nothing was found");
+        };
+        assert_eq!((kind, clean.name.as_str()), (Kind::Jpeg, "lake.jpg"));
+        let all = |one: &Picked| read(&one.source, Variant::Original, 0..one.size).unwrap().0;
+        assert_eq!(all(&picked), photo);
+        assert!(!says(&all(&clean), b"the boat house"));
+        // The twin says nothing.
+        fs::write(folder.0.join("clean.jpg"), all(&clean)).unwrap();
+        let again = look(&folder.0.join("clean.jpg")).unwrap();
+        assert_eq!(told(&again), Told::Nothing);
+        // Nobody knows what is in a file that is gone.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(told(&picked), Told::Unsure);
     }
 
     #[test]

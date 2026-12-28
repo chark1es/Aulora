@@ -17,10 +17,12 @@ use gpui::{
 use jiff::{Timestamp, tz::TimeZone};
 
 pub const TITLE: &str = "Unsent messages from the earlier app";
-const ABOUT: &str = "Nothing here was sent, and Aulora never sends it for you.";
+const ABOUT: &str = "Aulora never sends any of this by itself. The earlier app may have sent \
+    something after it wrote this list, so look in the conversation first.";
 const NOTHING: &str = "There is nothing left here.";
 const GONE: &str = "This conversation isn’t here. You can still copy the text.";
 const COPIED: &str = "Copied.";
+const UNOWNED: &str = "The earlier app didn’t note who wrote this";
 
 /// Where the list stands.
 pub enum On {
@@ -132,11 +134,11 @@ impl PastView {
         };
         let host = host.clone();
         let slot = work.thread.clone().map_or(Slot::Channel, Slot::Thread);
+        let thread = work.thread.clone();
         self.people.update(cx, |people, cx| {
-            people.add_text(number, channel, slot, work.text, cx);
-            people.past_done(&work.key, cx);
+            people.move_past(number, channel, slot, work, cx);
         });
-        match work.thread {
+        match thread {
             Some(root) => host.open_at(&route, root.as_str(), Place::Here, w, cx),
             None => host.open(&route, Place::Here, w, cx),
         }
@@ -148,13 +150,15 @@ impl PastView {
         let when = work.at.and_then(moment);
         let number = self.number(cx);
         // In a workspace it is known where that is.
-        let place = work.channel.as_ref().and_then(|channel| {
+        let owned = work.user.is_some();
+        let place = work.channel.as_ref().filter(|_| owned).and_then(|channel| {
             let account = self.people.read(cx).accounts().account(number?)?;
             let channel = account.lists.channel(channel)?;
             Some(account.lists.title(channel))
         });
         let place = place.or_else(|| number.is_none().then(|| work.host().map(str::to_owned))?);
         let about = [
+            (!owned).then(|| UNOWNED.to_owned()),
             Some(work.state.words().to_owned()),
             place,
             when,
@@ -167,7 +171,9 @@ impl PastView {
             kit::button(colors, id(name), words, Kind::Other, true)
                 .aria_label(format!("{words}: {short}"))
         };
-        let can_put = number.is_some()
+        // It could be somebody else's, and then it would be sent in this person's name.
+        let can_put = owned
+            && number.is_some()
             && !work.text.trim().is_empty()
             && (work.channel.is_some() || work.thread.is_some());
         let (copied, put, key) = (work.clone(), work.clone(), work.key.clone());
@@ -251,7 +257,7 @@ mod tests {
         desktop::tests::{start, windows},
     };
     use aulora_api::chat::{Located, Window as Messages};
-    use aulora_from_1x::{Past, Places};
+    use aulora_from_1x::{Part, Past, Places};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::path::PathBuf;
@@ -281,7 +287,9 @@ mod tests {
                         item("q1", "uncertain", "Tiles at noon", None),
                         item("draft:thread:m1", "draft", "At the boat house", Some("m1"))]},
                     {"server": "https://api.example.org", "userId": "theo", "items": [
-                        item("q1", "uncertain", "Not for Mira", None)]}]});
+                        item("q1", "uncertain", "Not for Mira", None)]},
+                    {"server": null, "userId": null, "items": [
+                        item("draft:legacy", "draft", "No name on it", None)]}]});
             for (name, value) in [("profiles.json", profiles), ("recovery.json", recovery)] {
                 std::fs::write(theirs.join(name), value.to_string()).unwrap();
             }
@@ -314,12 +322,18 @@ mod tests {
         stage
             .people
             .update(cx, |people, cx| people.found_past(past, cx));
-        stage.tab_to(&format!("{TITLE} (2)"), cx);
+        stage.tab_to(&format!("{TITLE} (3)"), cx);
         stage.press("enter", cx);
         cx.run_until_parked();
         let page = stage.page(cx);
         assert!(page.contains("It may have arrived") && page.contains("Tiles at noon"));
         assert!(!page.contains("Not for Mira"), "{page}");
+        // That can only be copied.
+        assert!(page.contains(UNOWNED) && page.contains("Copy: No name on it"));
+        assert!(
+            !page.contains("Put into the conversation: No name on it"),
+            "{page}"
+        );
         stage.tab_to("Copy: Tiles at noon", cx);
         stage.press("enter", cx);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
@@ -367,9 +381,78 @@ mod tests {
             draft(this, &slot, cx).as_deref() == Some("At the boat house")
         });
         assert!(stage.left("chat.send").is_empty());
-        // Both are done with, also after a restart. Theirs is still in 1.x's own file.
+        // Both are done with once the store has them, also after a restart. Theirs is still in
+        // 1.x's own file.
+        for _ in 0..40 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            cx.run_until_parked();
+            if left.open().work_of(&id("mira")).count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(left.open().work_of(&id("mira")).count(), 0);
-        assert_eq!(left.open().work().count(), 1);
+        assert_eq!(left.open().work().count(), 2);
+    }
+
+    #[gpui::test]
+    fn what_was_handed_over_and_never_saved_is_offered_again(cx: &mut TestAppContext) {
+        let left = Left::new("again");
+        let voice = json!({"backgroundEffect": "blur"});
+        let sounds = json!({"enabled": false, "volume": 1, "events": {}});
+        let choices = json!({"format": "aulora-choices-handoff", "version": 1, "theme": null,
+            "messageAlignment": null, "voice": voice, "sounds": sounds});
+        let file = left.0.join("theirs/migration/v1/choices.json");
+        std::fs::write(file, choices.to_string()).unwrap();
+        let has = |people: &People| {
+            let past = people.past().unwrap();
+            let voice = past.voice().map(str::to_owned);
+            (voice, past.sounds().cloned())
+        };
+        let all = (Some(voice.to_string()), Some(sounds));
+        // The app ends before it has written its own file, and starts again.
+        for _ in 0..2 {
+            let people = cx.update(People::played);
+            let past = left.open();
+            people.update(cx, |people, cx| {
+                people.found_past(past, cx);
+                assert_eq!(has(people), all);
+                assert_eq!(has(people), all, "as often as somebody asks");
+            });
+        }
+        let people = cx.update(People::played);
+        let past = left.open();
+        people.update(cx, |people, cx| {
+            people.found_past(past, cx);
+            people.past_chosen(Part::Voice);
+            assert_eq!(has(people), (None, all.1.clone()));
+        });
+        assert_eq!(left.open().voice(), None);
+        assert_eq!(left.open().sounds(), all.1.as_ref());
+    }
+
+    #[gpui::test]
+    fn the_app_looks_as_the_earlier_one_did_until_somebody_changes_that(cx: &mut TestAppContext) {
+        let left = Left::new("theme");
+        let choices = json!({"format": "aulora-choices-handoff", "version": 1, "theme": "light",
+            "messageAlignment": null, "voice": null, "sounds": null});
+        let file = left.0.join("theirs/migration/v1/choices.json");
+        std::fs::write(file, choices.to_string()).unwrap();
+        let stage = Stage::new(cx);
+        let is_light = |cx: &mut TestAppContext| {
+            let colors = stage.window.update(cx, |shell, _, _| shell.cover_colors());
+            colors.unwrap().chat == aulora_tokens::Scheme::Light.palette().chat
+        };
+        assert!(!is_light(cx));
+        let past = left.open();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        cx.run_until_parked();
+        assert!(is_light(cx));
+        // At the next start it is over.
+        assert_eq!(left.open().theme(), None);
     }
 
     #[gpui::test]
@@ -405,7 +488,7 @@ mod tests {
         };
         let first = page(&mut view);
         assert!(first.contains("Acme (tiles.example.com)"), "{first}");
-        assert!(first.contains(&format!("{TITLE} (3)")), "{first}");
+        assert!(first.contains(&format!("{TITLE} (4)")), "{first}");
         let press = |view: &mut VisualTestContext, name: &str| {
             for _ in 0..30 {
                 let tree: serde_json::Value = serde_json::from_str(&page(view)).unwrap();
@@ -421,7 +504,7 @@ mod tests {
             }
             panic!("Tab never came to {name}");
         };
-        press(&mut view, &format!("{TITLE} (3)"));
+        press(&mut view, &format!("{TITLE} (4)"));
         let all = page(&mut view);
         assert!(all.contains("Not for Mira") && all.contains("api.example.org"));
         assert!(!all.contains("Put into the conversation"), "{all}");

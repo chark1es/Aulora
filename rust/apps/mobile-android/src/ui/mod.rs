@@ -1,6 +1,7 @@
 //! The kinds of screen that draw what `aulora-screens` describes: a form, a list, the messages
 //! of a conversation, all emojis, and texts that stay.
 
+mod avatar;
 mod call;
 mod emoji;
 mod form;

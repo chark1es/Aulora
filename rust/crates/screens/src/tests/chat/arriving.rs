@@ -125,7 +125,7 @@ fn someone_from_1x_finds_their_workspaces_and_messages_before_signing_in() {
     tap(&mut client, &messages);
     let list = view(&mut client);
     assert_eq!((list.shape.title.as_str(), list.rows.len()), (TITLE, 5));
-    assert!(list.rows[0].detail.contains("never sends it"));
+    assert!(list.rows[0].detail.contains("never sends any of this"));
     assert_eq!(list.rows[1].title, "Tiles at noon");
     assert!(list.rows[1].detail.contains("may have arrived"));
     assert!(list.rows[1].detail.contains("api.example.com"));

@@ -35,7 +35,8 @@ use crate::{
 // `update.sh` of the Android app looks for this title, for "Don’t show again" and "Don’t show it
 // again", and for the names of workspaces. Change them there too.
 pub const TITLE: &str = "Unsent messages from the earlier app";
-const ABOUT: &str = "Nothing here was sent, and Aulora never sends it for you.";
+const ABOUT: &str = "Aulora never sends any of this by itself. The earlier app may have sent \
+    something after it wrote this list, so look in the conversation first.";
 const NOTHING: &str = "There is nothing left here.";
 const GONE: &str = "You can’t write in this conversation, or it isn’t here. You can still copy the \
     text.";

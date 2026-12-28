@@ -19,7 +19,7 @@ use aulora_storage::{Account as Owner, KeyProvider, Store};
 use crate::{
     Errand,
     arriving::{Look, Looked},
-    setting,
+    keeping, setting,
 };
 
 /// Something came from a store. Hand it to [`Client::stored`](crate::Client::stored).
@@ -44,6 +44,8 @@ pub enum Work {
     Chat(Job),
     Arriving(Look),
     Settings(Box<setting::Job>),
+    /// For any part that keeps only words.
+    Words(keeping::Job),
 }
 
 /// What came of it.
@@ -52,6 +54,7 @@ pub enum Backs {
     Chat(Vec<Back>),
     Arriving(Looked),
     Settings(Option<Box<setting::Back>>),
+    Words(Option<keeping::Back>),
 }
 
 impl Backs {
@@ -61,6 +64,7 @@ impl Backs {
             Self::Chat(backs) => backs.is_empty(),
             Self::Arriving(_) => false,
             Self::Settings(back) => back.is_none(),
+            Self::Words(back) => back.is_none(),
         }
     }
 }
@@ -77,6 +81,7 @@ impl Hands {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
             Work::Arriving(look) => Backs::Arriving(look.run(store)),
             Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
+            Work::Words(job) => Backs::Words(job.run(store)),
         }
     }
 }

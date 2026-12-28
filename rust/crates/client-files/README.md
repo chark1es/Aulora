@@ -12,6 +12,7 @@ The caller passes in the time and new IDs, sends the requests, and gives back ev
 | [`view`](src/view.rs) | Fetching what a file or a Google document holds, part after part |
 | [`pages`](src/pages.rs) | The pages of a PDF that the server draws: which are in view, and which pictures to load |
 | [`upload`](src/upload.rs) | An upload in parts, with its pauses. Also for messages, cards and profiles |
+| [`making`](src/making.rs) | Which format a chosen file has, what "New" offers, and names for the files of a whole folder |
 | [`words`](src/words.rs) | The name, the size and the shape of a file, as they are shown. None of them is believed |
 | [`history`](src/history.rs) | Versions, and what can be done with each |
 | [`conflict`](src/conflict.rs) | Two versions that wait for a decision |

@@ -142,13 +142,20 @@ const REVIEWED: &[&str] = &[
     "winapi GNU import libraries",
     "SQLite",
     "AndroidX RecyclerView",
+    "Droid Sans Fallback",
+    "PDFium",
+    "Liberation Sans Regular",
+    "LibreOffice for tests",
+    "LiveKit server",
     "Firebase Cloud Messaging",
     "Google Play services",
     "Gradle and the Android Gradle Plugin",
     "Unicode emoji data",
     "gemoji",
+    "Blobatar",
 ];
-const PLANNED: &[&str] = &["PDFium", "LibreOffice", "LiveKit"];
+/// Parts that we want and nobody has reviewed yet. None may be in anything we distribute.
+const PLANNED: &[&str] = &[];
 const REQUIREMENTS: &str = include_str!("../../m0b/requirements.txt");
 
 fn verify_components(inventory: &Value) -> usize {
@@ -283,20 +290,27 @@ mod tests {
         }
     }
     #[test]
-    #[should_panic(expected = "LiveKit")]
-    fn cannot_promote_planned_component() {
+    #[should_panic(expected = "Some(true)")]
+    fn a_planned_component_is_in_nothing() {
         let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
-        let live = inventory["component"]
-            .as_array_mut()
+        let first = &mut inventory["component"][0];
+        first["review"] = "planned".into();
+        first
+            .as_table_mut()
             .unwrap()
-            .iter_mut()
-            .find(|r| text(r, "name") == "LiveKit")
-            .unwrap();
-        live["review"] = "reviewed".into();
-        live["included"] = true.into();
-        live.as_table_mut()
+            .insert("included".into(), true.into());
+        verify_components(&inventory);
+    }
+    #[test]
+    #[should_panic(expected = "reviewed")]
+    fn a_reviewed_component_does_not_go_back_unnoticed() {
+        let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
+        let first = &mut inventory["component"][0];
+        first["review"] = "planned".into();
+        first
+            .as_table_mut()
             .unwrap()
-            .insert("license".into(), "MIT".into());
+            .insert("included".into(), false.into());
         verify_components(&inventory);
     }
     fn verify(entries: &str) {

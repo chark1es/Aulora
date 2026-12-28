@@ -617,6 +617,11 @@ impl Accounts {
         (self.chance.bytes)()
     }
 
+    /// Where these accounts take their chance from, for a crate that makes its own IDs.
+    pub fn chance(&self) -> Chance {
+        self.chance
+    }
+
     /// Finds out what these people are called, if nobody has asked yet. Afterwards
     /// [`Lists::called`](crate::Lists::called) knows.
     pub fn ask_names(&mut self, number: u64, people: Vec<Id>) -> Vec<Do> {

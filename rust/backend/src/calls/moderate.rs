@@ -6,21 +6,48 @@ use super::{
     watch,
 };
 use crate::{
-    Cleanup, Ctx, Error, Handle, Result,
-    access::{self, Permission},
+    Answer, Cleanup, Ctx, Error, Handle, Result, State, View,
+    access::{self, Member, Permission},
     stored_id,
 };
 use aulora_api::{
     Code, Id,
-    calls::{RemoveFromCall, Silence},
+    calls::{GetRemoved, RemoveFromCall, Silence},
 };
 use serde_json::json;
+use sqlx::PgConnection;
 
 /// What a moderator wants to do.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Power {
     Silence,
     Remove,
+}
+
+/// The call and who asks, if they have this power in it. The last one says whether a
+/// permission gives it to them, and not only that they host the meeting.
+async fn wields(
+    state: &State,
+    db: &mut PgConnection,
+    actor: &Id,
+    now: i64,
+    call: &Id,
+    power: Power,
+) -> Result<(Row, Member, bool)> {
+    let (found, member) = store::reach_as(state, &mut *db, actor, now, call).await?;
+    let held = match power {
+        Power::Silence => member.has(Permission::ModerateAudio),
+        // Whoever may end the call for everyone may end it for one person.
+        Power::Remove => member.permissions.ends_calls(),
+    };
+    // The host of a meeting runs it without any permission.
+    if !held && !watch::hosted(state, &mut *db, &found, actor, now).await? {
+        return Err(Error::denied());
+    }
+    if member.channel_kind().is_some_and(|kind| kind.is_direct()) {
+        return Err(Error::invalid("A conversation has no moderators."));
+    }
+    Ok((found, member, held))
 }
 
 /// Checks the moderator, then locks the call. `None` if it has ended. Taking
@@ -33,19 +60,8 @@ async fn moderate(
     imposing: bool,
 ) -> Result<Option<Row>> {
     let (state, actor, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
-    let (found, member) = store::reach(ctx, call).await?;
-    let held = match power {
-        Power::Silence => member.has(Permission::ModerateAudio),
-        // Whoever may end the call for everyone may end it for one person.
-        Power::Remove => member.permissions.ends_calls(),
-    };
-    // The host of a meeting runs it without any permission.
-    if !held && !watch::hosted(&state, ctx.db(), &found, &actor, now).await? {
-        return Err(Error::denied());
-    }
-    if member.channel_kind().is_some_and(|kind| kind.is_direct()) {
-        return Err(Error::invalid("A conversation has no moderators."));
-    }
+    access::hold(ctx.db()).await?;
+    let (found, member, held) = wields(&state, ctx.db(), &actor, now, call, power).await?;
     let seat = store::seat_of(ctx.db(), user).await?;
     let guest = seat.is_some_and(|seat| seat.is_guest() && seat.call == *call);
     if imposing && !guest {
@@ -133,12 +149,34 @@ impl Handle for RemoveFromCall {
         if let Some(seat) = seat {
             store::vacate(ctx, &mut call, &seat, Leaving::Barred).await?;
             store::settle(ctx, &mut call).await?;
-            store::save(ctx, &mut call).await?;
         }
+        // Also for someone who is let in again and isn't here yet: they and the others see
+        // it at once.
+        store::save(ctx, &mut call).await?;
         let about = json!({
             "call": call.id, "channel": call.channel, "removed": self.removed,
         });
         access::audit(ctx, "call.remove", Some(&self.user), about).await
+    }
+}
+
+impl Answer for GetRemoved {
+    async fn run(self, view: &mut View) -> Result<Vec<Id>> {
+        let (state, actor, now) = (view.state.clone(), view.caller.user.clone(), view.now);
+        let power = Power::Remove;
+        let (call, ..) = wields(&state, view.db(), &actor, now, &self.call, power).await?;
+        if call.over() {
+            return Ok(Vec::new());
+        }
+        // Guests have no row in `users`.
+        let users: Vec<String> = sqlx::query_scalar(
+            "SELECT l.user_id FROM call_limits l JOIN users u ON u.id = l.user_id
+             WHERE l.call_id = $1 AND l.removed ORDER BY l.user_id",
+        )
+        .bind(call.id.as_str())
+        .fetch_all(view.db())
+        .await?;
+        users.into_iter().map(stored_id).collect()
     }
 }
 

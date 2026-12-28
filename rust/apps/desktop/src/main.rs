@@ -1,7 +1,11 @@
+#[cfg(test)]
+mod board_tests;
 mod body;
 mod calls;
 mod chat;
 mod desktop;
+#[cfg(test)]
+mod drive_tests;
 mod instance;
 mod motion;
 #[cfg(test)]
@@ -9,6 +13,7 @@ mod notes;
 mod notices;
 mod past;
 mod people;
+mod saving;
 #[cfg(test)]
 mod services;
 mod session;
@@ -18,6 +23,7 @@ mod sign_in;
 mod spare;
 mod tray;
 mod trust;
+mod undrawn;
 mod window;
 mod workspace;
 
@@ -231,6 +237,11 @@ fn open(
         let result = opened.await;
         if let Err(error) = &result {
             report("windows", format!("Could not open a window: {error}"));
+            if cx.update(undrawn::give_up) {
+                return;
+            }
+        } else {
+            undrawn::opened();
         }
         if cx.update(|cx| windows.finish_opening(place, cx)) {
             return;

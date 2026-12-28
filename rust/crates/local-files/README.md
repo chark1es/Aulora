@@ -11,6 +11,7 @@ background executor. The phones have their own way, with copies.
 | `disk::read(source, variant, range)` | Any part of it, or of its small picture. Nothing once it is another file |
 | `disk::Save::begin(target)` | Saves to a place that someone chose in a dialog, which has asked about a file that is there |
 | `disk::Save::beside(folder, name)` | Saves into a folder under a name that is still free. The name can come from anyone |
+| `disk::told(picked)` | What a file from `look` says about where it was taken, and the same file without that |
 | `disk::look(path)`, `folder::walk(path)` | One file or a whole folder as it is, for a place where people keep their own |
 | `download::{place, write, written, forget}` | A download part by part, which goes on after a restart |
 | `picture::small`, `drawn`, `is_picture` | A small picture to send along, and what a window draws |

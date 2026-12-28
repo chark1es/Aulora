@@ -3,7 +3,14 @@
 
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex},
+    io::{self, Write as _},
+    process,
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{RecvTimeoutError, Sender, channel},
+    },
+    thread,
+    time::Duration,
 };
 
 use aulora_media::{
@@ -22,6 +29,45 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::MakeHosts;
+
+/// Ends a test that is stuck, and says which one and what it waited for. Its thread never comes
+/// back, so all tests of this program end with it. That is better than a run that waits until
+/// its time is over and can't say why.
+pub struct Limit {
+    waits: Arc<Mutex<String>>,
+    _ended: Sender<()>,
+}
+
+impl Limit {
+    /// Keep it for as long as the test runs.
+    #[must_use]
+    pub fn new(time: Duration) -> Self {
+        let name = thread::current().name().unwrap_or("a test").to_owned();
+        let waits = Arc::new(Mutex::new("its start".to_owned()));
+        let last = Arc::clone(&waits);
+        let (ended, over) = channel::<()>();
+        thread::spawn(move || {
+            if over.recv_timeout(time) != Err(RecvTimeoutError::Timeout) {
+                return;
+            }
+            let last = last.lock().unwrap_or_else(PoisonError::into_inner);
+            // What `eprintln!` says here is only shown once the test is over.
+            let _ = writeln!(
+                io::stderr(),
+                "\n{name} is stuck, after {time:?}. It waited for: {last}"
+            );
+            process::abort();
+        });
+        Self {
+            waits,
+            _ended: ended,
+        }
+    }
+
+    pub fn waits_for(&self, what: &str) {
+        what.clone_into(&mut self.waits.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+}
 
 /// The grants that someone came into the room with.
 #[derive(Clone, Default)]

@@ -333,6 +333,30 @@ test("loadRelayConfig enables only fully configured providers", () => {
   assert.equal(registry.unifiedpush.name, "unifiedpush");
 });
 
+test("only an app of 2.0 gets a push that Android doesn't show by itself", async () => {
+  const messages = [];
+  const provider = createFcmProvider({
+    projectId: "project-1",
+    accessToken: "token",
+    fetchImpl: async (_url, init) => {
+      messages.push(JSON.parse(init.body).message);
+      return new Response("{}", { status: 200 });
+    },
+  });
+  for (const [v, kind] of [
+    [1, "message"],
+    [2, "message"],
+    [2, "call"],
+  ]) {
+    await provider.deliver(validateWake({ ...VALID_WAKE, platform: "android", v, kind }));
+  }
+  const [old, message, call] = messages;
+  assert.equal(old.notification.body, "New message");
+  assert.equal(message.notification, undefined);
+  assert.deepEqual(message.android, { priority: "high" });
+  assert.equal(message.data.messageId, VALID_WAKE.messageId);
+  assert.deepEqual(call.android, { priority: "high", ttl: "60s" });
+});
 test("FCM exchanges a service account assertion and reuses the short-lived token", async () => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const requests = [];

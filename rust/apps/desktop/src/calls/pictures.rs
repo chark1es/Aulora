@@ -10,11 +10,35 @@ use gpui::{App, AppContext, Context, Entity, EntityId, RenderImage, Task};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 /// Sizes are rounded up to this, so that a window that is being resized doesn't ask for
 /// another size in every frame.
 const STEP: u32 = 32;
+
+/// How long the window's thread is left alone after new pictures. A slow computer has the next
+/// one before it is done with the last. Without a pause it would never do anything else.
+pub(super) const PAUSE: Duration = Duration::from_millis(10);
+
+/// The tiles with a picture that isn't here yet.
+pub(super) struct News {
+    tiles: Mutex<HashSet<TileKey>>,
+    wake: async_channel::Sender<()>,
+}
+
+impl News {
+    /// On a media thread.
+    pub fn came(&self, tile: &TileKey) {
+        self.tiles().insert(tile.clone());
+        // One is enough, however many pictures come before the window has time.
+        let _ = self.wake.try_send(());
+    }
+
+    fn tiles(&self) -> std::sync::MutexGuard<'_, HashSet<TileKey>> {
+        self.tiles.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 pub struct Pictures {
     people: Entity<People>,
@@ -24,20 +48,18 @@ pub struct Pictures {
     /// What the engine knows of that.
     told: HashMap<TileKey, (u32, u32)>,
     call: Option<CallId>,
-    /// Show the own camera as a mirror does.
-    pub mirror: bool,
+    #[cfg(test)]
+    pub(super) news: Arc<News>,
     _follows: Task<()>,
 }
 
-/// For GPUI, which wants blue first, as the engine has it.
-pub fn image(frame: &BgraFrame, mirror: bool) -> Option<Arc<RenderImage>> {
+/// For GPUI, which wants blue first, as the engine has it. The engine has also turned our own
+/// camera into a mirror, if someone wants that.
+pub fn image(frame: &BgraFrame) -> Option<Arc<RenderImage>> {
     if frame.width == 0 || frame.height == 0 {
         return None;
     }
-    let mut picture = image::RgbaImage::from_raw(frame.width, frame.height, frame.data.clone())?;
-    if mirror {
-        image::imageops::flip_horizontal_in_place(&mut picture);
-    }
+    let picture = image::RgbaImage::from_raw(frame.width, frame.height, frame.data.clone())?;
     let frames = vec![image::Frame::new(picture)];
     Some(Arc::new(RenderImage::new(frames)))
 }
@@ -51,16 +73,14 @@ pub fn forget(gone: impl IntoIterator<Item = Arc<RenderImage>>, cx: &mut App) {
 
 impl Pictures {
     pub fn new(people: Entity<People>, cx: &mut App) -> Entity<Self> {
-        let changed = Arc::<Mutex<HashSet<TileKey>>>::default();
-        // One is enough, however many pictures come before the window has time.
         let (wake, woken) = async_channel::bounded(1);
-        let new = changed.clone();
+        let news = Arc::new(News {
+            tiles: Mutex::default(),
+            wake,
+        });
+        let new = news.clone();
         people.update(cx, |people, _| {
-            people.calls_mut().on_picture(move |tile| {
-                let mut new = new.lock().unwrap_or_else(PoisonError::into_inner);
-                new.insert(tile.clone());
-                let _ = wake.try_send(());
-            });
+            people.calls_mut().on_picture(move |tile| new.came(tile));
         });
         cx.new(|cx: &mut Context<Self>| Self {
             people,
@@ -68,16 +88,15 @@ impl Pictures {
             wanted: HashMap::new(),
             told: HashMap::new(),
             call: None,
-            mirror: true,
+            #[cfg(test)]
+            news: news.clone(),
             _follows: cx.spawn(async move |this, cx| {
                 while woken.recv().await.is_ok() {
-                    let new = {
-                        let mut new = changed.lock().unwrap_or_else(PoisonError::into_inner);
-                        std::mem::take(&mut *new)
-                    };
+                    let new = std::mem::take(&mut *news.tiles());
                     if this.update(cx, |this, cx| this.take(new, cx)).is_err() {
                         return;
                     }
+                    cx.background_executor().timer(PAUSE).await;
                 }
             }),
         })
@@ -93,8 +112,7 @@ impl Pictures {
         for tile in changed {
             // One that was hidden meanwhile has none.
             let frame = engine.as_ref().and_then(|engine| engine.picture(&tile));
-            let mirror = self.mirror && tile == TileKey::OwnCamera;
-            let old = match frame.and_then(|frame| image(&frame, mirror)) {
+            let old = match frame.and_then(|frame| image(&frame)) {
                 Some(new) => self.here.insert(tile, new),
                 None => self.here.remove(&tile),
             };
@@ -168,5 +186,21 @@ impl Pictures {
             }
         }
         forget(gone, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_drawn_the_way_round_that_the_engine_made_it() {
+        let frame = BgraFrame {
+            width: 2,
+            height: 1,
+            data: vec![1, 2, 3, 255, 4, 5, 6, 255],
+        };
+        let drawn = image(&frame).unwrap();
+        assert_eq!(drawn.as_bytes(0), Some(&frame.data[..]));
     }
 }
