@@ -154,6 +154,8 @@ pub enum Lost {
     Unreachable,
     /// There is no room for a copy.
     Full,
+    /// It is larger than anything that the server takes.
+    TooLarge,
 }
 
 impl Lost {
@@ -162,6 +164,7 @@ impl Lost {
             Self::Unreadable => "This phone can’t read the file.",
             Self::Unreachable => "It couldn’t be loaded. Check your connection, then add it again.",
             Self::Full => "This phone has no room for it.",
+            Self::TooLarge => "This file is too large.",
         }
     }
 }

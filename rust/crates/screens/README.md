@@ -1,8 +1,8 @@
 # What the phones show
 
 `aulora-screens` decides what the Android and the iPhone app show, and what a tap means. It has no JNI, no
-UIKit and no network, so all of it runs in host tests. Only `stores` and `copies` touch the disk. The desktop has
-its own screens.
+UIKit and no network, so all of it runs in host tests. Only `stores`, `chores` and `copies` touch the disk. The
+desktop has its own screens.
 
 | Module | What it does |
 | --- | --- |
@@ -16,6 +16,7 @@ its own screens.
 | [`finding`](src/finding.rs) | The search for messages |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
+| [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
 | [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
 An app tells the client what happened, carries out what it returns, and draws what is open:
@@ -57,6 +58,9 @@ While someone types `@` or `#`, `Field::offers` has names that fit. An app tells
 
 An app asks for `chores()` after every call, as for `errands()`, and does them in their order in a thread that may
 wait for the disk. `owner` in them names the account's folder for copies of picked files.
+
+`chores::Helper` does all of that, and hands back what it means for the client: `carry_out` for each chore, `take` for a
+picked file, `collect` for something that is being loaded.
 
 **Adding.** `Field::may_attach` says whether to offer it.
 
