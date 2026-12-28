@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use aulora_account::Account;
-use aulora_api::{Failure, Id};
+use aulora_api::{Failure, Id, calls::Call};
 use aulora_client_connections::{
     day::{Date, Offset, local},
     words::as_of,
@@ -26,6 +26,8 @@ pub(super) struct Seen<'a> {
     pub now: i64,
     /// Whether this person is in the call of this meeting.
     pub is_here: bool,
+    /// The call of this meeting, if it has one that this person can see.
+    pub call: Option<&'a Call>,
 }
 
 pub(super) fn listed(title: impl Into<String>, spot: Option<Spot>, list: List<'_>) -> View {

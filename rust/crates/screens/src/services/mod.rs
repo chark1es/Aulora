@@ -271,6 +271,17 @@ impl Client {
     ) -> Option<View> {
         let is_here = matches!(pane, Pane::Meeting(id) if self.is_in_meeting(account, id));
         let own = self.accounts.account(account)?;
+        let call = match pane {
+            Pane::Meeting(id) => {
+                let desk = self.sections.services.of(account);
+                let one = desk.and_then(|desk| desk.services.meetings().get(id));
+                let calls = self.calling.calls.as_ref();
+                let calls = calls.and_then(|calls| calls.of(account));
+                let own = one.and_then(|one| one.call.as_ref());
+                own.zip(calls).and_then(|(own, calls)| calls.find(own))
+            }
+            _ => None,
+        };
         let seen = seen::Seen {
             account: own,
             desk: self.sections.services.of(account)?,
@@ -278,6 +289,7 @@ impl Client {
             offset: &self.zone.offset,
             now: time(own, self.now),
             is_here,
+            call,
         };
         let numbers = &mut self.numbers;
         let mut view = match pane {

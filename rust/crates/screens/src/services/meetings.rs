@@ -22,6 +22,7 @@ use super::{
 use crate::{
     Numbers,
     asking::Ask,
+    before::transcribed,
     paper::Paper,
     people::{choice, choice_state, face},
     rows::List,
@@ -191,6 +192,9 @@ impl Seen<'_> {
         let when = format!("{}, {}", day.near(self.today()), self.times(one));
         list.row("when", when, lasts(one.duration_minutes));
         list.row("door", door.words(one, self.now), "");
+        if is_live {
+            transcribed(self.call, &mut list);
+        }
         self.place(one, &mut list);
         list.row("by", "Planned by", self.called(&one.created_by));
         let about = one.description.trim();

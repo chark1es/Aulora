@@ -379,3 +379,28 @@ fn whoever_is_refused_stays_in_the_call_that_goes_on() {
     assert!(call.is_on());
     assert_eq!(phone.title(), "hall");
 }
+
+#[test]
+fn a_transcript_is_said_before_someone_joins() {
+    let mut own = meeting("roadmap", NOW.unix - MINUTE);
+    own["call"] = json!("c1");
+    let mut phone = planned(&[own]);
+    phone.client.with_calls(id("this-app"), None, || {});
+    phone.call(Client::calls_work);
+    let said = |phone: &mut Phone| {
+        let mut rows = view(&mut phone.client).rows.into_iter();
+        rows.any(|row| row.detail.contains("isn’t written down"))
+    };
+    for (version, transcript) in [(1, Value::Null), (2, json!("t1"))] {
+        let mut call = fixtures::call(version, &[("theo", 1)]);
+        call["channel"] = json!("hall");
+        call["transcript"] = transcript.clone();
+        let calls = json!({"available": true, "calls": [call]});
+        phone.hear(snapshot("calls", calls));
+        // On the page of a meeting, and on the one before the call of a channel.
+        at(&mut phone, "roadmap");
+        assert_eq!(said(&mut phone), !transcript.is_null());
+        phone.act(&Action::Call(phone.account, InCall::Look(id("hall"))));
+        assert_eq!(said(&mut phone), !transcript.is_null());
+    }
+}
