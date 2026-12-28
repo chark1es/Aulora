@@ -84,11 +84,11 @@ async function signUp(person) {
 }
 
 async function signIn(person) {
-  const { email, password, secret } = person;
+  const { email, password, secret: factor } = person;
   let result = await auth(person, "sign-in/email", { email, password });
-  if (secret !== undefined) {
+  if (factor !== undefined) {
     must(result.data.twoFactorRedirect === true, `${email} was not asked for a code`);
-    result = await auth(person, "two-factor/verify-totp", { code: totp(secret) }, result.cookie);
+    result = await auth(person, "two-factor/verify-totp", { code: totp(factor) }, result.cookie);
   }
   sessions.set(email, { cookie: result.cookie });
 }

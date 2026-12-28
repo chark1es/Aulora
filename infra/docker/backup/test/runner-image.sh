@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Single quotes keep code for a shell in a container.
 # Shows on real images and volumes that the backup runner can write where it must.
 #
 #   runner-image.sh <registry> <tag>    an aulora-backup image that exists locally
