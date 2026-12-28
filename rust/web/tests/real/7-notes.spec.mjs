@@ -152,6 +152,27 @@ withNotes("two people write in one note, and nothing is lost", async ({ owner, m
   await expect(words(theirs)).toHaveCount(0);
 });
 
+withNotes("what is open in the history stays open when something changes", async ({ owner, write }) => {
+  const { id, title } = await write("Ledger", "ten\ntwenty");
+  await owner.run("notes.update", { note: id, revision: 0, body: "ten\nthirty" });
+  const page = await owner.open(`/notes/${id}/history`);
+  await expect(heading(page)).toHaveText(`History of ${title}`);
+  const entries = list(page, "Changes of this note").locator("> li");
+  await expect(entries).toHaveCount(2);
+  const button = await entries.first().getByRole("button").first().elementHandle();
+  await button.click();
+  const changes = view(page).getByRole("list", { name: "Changes", exact: true });
+  await expect(changes).toContainText("Removed: twenty");
+  // The list of notes changes first, and the note itself after that.
+  await write("Another");
+  const { summary } = await owner.ask("notes.note", { note: id });
+  await owner.run("notes.update", { note: id, revision: summary.revision, body: "ten\nforty" });
+  await expect(entries).toHaveCount(3);
+  await expect(changes).toHaveCount(1);
+  await expect(changes).toContainText("Removed: twenty");
+  expect(await button.evaluate((one) => one.isConnected && one.getAttribute("aria-expanded"))).toBe("true");
+});
+
 withNotes("an earlier version is compared and brought back", async ({ owner, write }) => {
   const { id, title } = await write("Recipe", "flour\nwater\nsalt");
   await owner.run("notes.update", { note: id, revision: 0, body: "flour\nmilk\nsalt" });
