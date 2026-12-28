@@ -140,7 +140,7 @@ async fn test(
     let now = state.now();
     let mut db = state.pool().acquire().await?;
     access::require_owner(&mut db, &caller.user, now).await?;
-    limit::take(&mut db, now, &format!("mail.test:{}", from.as_str()), 10, 2).await?;
+    limit::take_from(&mut db, now, "mail.test", &from, 10, 2).await?;
     drop(db);
     send_test(&state, Some(caller), &wire.to).await.map(Json)
 }

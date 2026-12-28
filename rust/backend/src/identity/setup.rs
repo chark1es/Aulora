@@ -145,7 +145,7 @@ fn check(state: &State, row: &Row, token: &str, now: i64) -> Result<(), Refused>
 /// operator out. Returns what the client hears.
 async fn refuse(state: &State, address: &Address, refused: Refused) -> Error {
     let limits = async {
-        limited(state, &format!("claim:{}", address.as_str()), 10, 2).await?;
+        limited_from(state, "claim", address, 10, 2).await?;
         limited(state, "claim", 300, 20).await
     };
     let allowed = limits.await;
