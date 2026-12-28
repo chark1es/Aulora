@@ -45,7 +45,8 @@ register(Board { /* … */ });
   `notes`, `github`, `calendar` or `drive` takes over that rail tile and the
   sample's entries in Jump. Any other ID appears in Jump only.
 - **Restart.** `Feature::restore` says whether a tab reopens on the same object
-  (the default), on the feature's home, or not at all. Rights can change while
+  (the default), on the feature's home, or not at all. A tab that moves to
+  another window keeps its object either way. Rights can change while
   the app is closed, so the server must be asked again before a screen shows
   anything. If the reader may not see an object, show the same screen as for one
   that doesn't exist.

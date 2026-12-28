@@ -132,11 +132,9 @@ fn open(
                     "windows",
                     "Could not use the saved layout, using the default".into(),
                 );
-            } else {
-                if let Some(request) = request {
-                    shell.update(cx, |s, cx| s.receive_move(&request, cx));
-                }
-                ready.set(true);
+            } else if let Some(request) = request {
+                let taken = shell.update(cx, |s, cx| s.receive_move(&request, cx));
+                ready.set(taken);
             }
             if system_buttons() {
                 shell.update(cx, |s, cx| s.use_system_buttons(cx));
@@ -186,7 +184,14 @@ fn open(
                     .update(cx, |s, cx| s.finish_move(&moving.request, opened, w, cx));
             });
             if let Ok(handle) = result {
-                let _ = handle.update(cx, |_, w, _| w.activate_window());
+                let _ = handle.update(cx, |_, w, _| {
+                    if opened {
+                        w.activate_window();
+                    } else {
+                        // The tab stayed where it was, so this shows nothing.
+                        w.remove_window();
+                    }
+                });
             }
         }
         cx.update(|cx| desktop.opened(cx));

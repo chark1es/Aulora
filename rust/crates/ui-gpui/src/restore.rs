@@ -2,7 +2,7 @@
 //! this route list for real accounts without checking access on the server.
 //! Parse the entire window before creating any editors or changing focus.
 use super::*;
-use aulora_workspace::{Route, valid_id};
+use aulora_workspace::{Restore, Route, valid_id};
 use std::fmt::Write;
 
 const MAX_TABS: usize = 64;
@@ -25,15 +25,30 @@ fn route(s: &str) -> Option<Tab> {
 }
 
 fn token(route: Tab) -> String {
-    features::saved(route).unwrap_or_else(|| route.0.to_string())
+    features::typed(route).map_or_else(|| route.0.to_string(), |typed| typed.to_string())
 }
 
-fn history(list: &[Tab]) -> String {
-    list.iter()
-        .skip(list.len().saturating_sub(MAX_HISTORY))
-        .map(|t| token(*t))
-        .collect::<Vec<_>>()
-        .join(",")
+/// Who reads a layout.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// The next launch. Each route says what a restart does with it.
+    Restart,
+    /// Another window of this app, which takes the tab as it is.
+    Window,
+}
+
+impl Reader {
+    fn policy(self, route: Tab) -> Restore {
+        match self {
+            Self::Restart => features::restart(route),
+            Self::Window => Restore::Reopen,
+        }
+    }
+    fn history(self, list: &[Tab]) -> String {
+        let kept = |route: &&Tab| self.policy(**route) == Restore::Reopen;
+        let kept: Vec<_> = list.iter().filter(kept).map(|it| token(*it)).collect();
+        kept[kept.len().saturating_sub(MAX_HISTORY)..].join(",")
+    }
 }
 
 impl SavedTab {
@@ -46,32 +61,21 @@ impl SavedTab {
         let Some(destination) = route(destination) else {
             return Self::parse_feature(destination.parse().ok()?, hidden, back, forward, anchor);
         };
-        let parse_history = |s: &str| {
-            let mut stack = Vec::new();
-            if !s.is_empty() {
-                for id in s.split(',') {
-                    let entry = route(id)?;
-                    if feature(destination) != DESIGN
-                        || feature(entry) != DESIGN
-                        || stack.len() >= MAX_HISTORY
-                    {
-                        return None;
-                    }
-                    stack.push(entry);
-                }
-            }
-            Some(stack)
+        // An entry or a place that doesn't fit costs only itself. Earlier
+        // versions wrote some for tabs that a restart discards.
+        let stack = |s: &str| -> Vec<Tab> {
+            s.split(',')
+                .filter_map(route)
+                .filter(|entry| feature(destination) == DESIGN && feature(*entry) == DESIGN)
+                .take(MAX_HISTORY)
+                .collect()
         };
         Some(Self {
             route: destination,
             hidden,
-            back: parse_history(back)?,
-            forward: parse_history(forward)?,
-            anchor: match anchor {
-                "" => None,
-                value if destination == DESIGN => Some(value.parse().ok()?),
-                _ => return None,
-            },
+            back: stack(back),
+            forward: stack(forward),
+            anchor: anchor.parse().ok().filter(|_| destination == DESIGN),
             place: None,
         })
     }
@@ -160,7 +164,7 @@ impl Shell {
             "v1 {code} {}\n{code} {} 0 L 0 0 1 {}",
             self.server_list,
             self.saved_ratio,
-            self.saved_tab(tab, cx)
+            self.saved_tab(tab, Reader::Window, cx)
         );
         self.move_pending = true;
         cx.emit(MoveToWindow {
@@ -173,14 +177,18 @@ impl Shell {
     }
 
     /// Only for a newly detached tab. A restart has no unsubmitted form.
-    pub fn receive_move(&mut self, request: &MoveToWindow, cx: &mut Context<Self>) {
+    /// False unless this window now shows the same object with the same
+    /// input, and then the source keeps its tab.
+    #[must_use]
+    pub fn receive_move(&mut self, request: &MoveToWindow, cx: &mut Context<Self>) -> bool {
         let tab = self.workspace.current().active();
-        if self.server == request.server
-            && self.views.routes[&tab] == request.route
-            && let Some(form) = &request.form
-        {
+        if self.server != request.server || self.views.routes[&tab] != request.route {
+            return false;
+        }
+        if let Some(form) = &request.form {
             self.apply_form(tab, form, cx);
         }
+        self.form(tab, cx) == request.form
     }
 
     pub fn finish_move(
@@ -204,14 +212,21 @@ impl Shell {
         }
     }
 
-    fn saved_tab(&self, tab: Tab, cx: &App) -> String {
+    fn saved_tab(&self, tab: Tab, reader: Reader, cx: &App) -> String {
         let route = self.views.routes[&tab];
         let hidden = self.views.hidden.contains(&tab);
+        // Another destination has no use for this one's history and place.
+        match (reader.policy(route), features::typed(route)) {
+            (Restore::Home, Some(typed)) => return format!("{}:{hidden}:::", typed.feature()),
+            // Every pane needs a tab, so the inbox takes its place.
+            (Restore::Discard, _) => return format!("{}:{hidden}:::", INBOX.0),
+            _ => {}
+        }
         let (back, forward) = self
             .views
             .history
             .get(&tab)
-            .map(|(b, f)| (history(b), history(f)))
+            .map(|(b, f)| (reader.history(b), reader.history(f)))
             .unwrap_or_default();
         // Only Design has stable message IDs across offline launches. A
         // missing ID (including the end anchor) follows the newest message.
@@ -251,7 +266,7 @@ impl Shell {
             } else {
                 out.push_str(&workspace.snapshot(|tab| {
                     count += 1;
-                    self.saved_tab(tab, cx)
+                    self.saved_tab(tab, Reader::Restart, cx)
                 })?);
             }
         }
@@ -505,10 +520,23 @@ mod tests {
             "v1 RS true\nNB 0.5 -",
             "v1 RS true\nRS 0.5 -\nRS 0.5 -",
             "v1 RS true\nRS NaN -",
-            "v1 RS true\nRS 0.5 0 L 0 0 1 2:false:4::",
-            "v1 RS true\nRS 0.5 0 L 0 0 1 4:false:::1",
+            "v1 RS true\nRS 0.5 0 L 0 0 1 2:maybe:::",
+            "v1 RS true\nRS 0.5 0 L 0 0 1 2:false::",
         ] {
             assert!(WindowLayout::parse(bad, 11).is_none(), "{bad}");
+        }
+        // Earlier versions saved a discarded tab with the history and place of
+        // what it had shown. That costs the tab those, and not the window.
+        for (tab, route, back) in [
+            ("2:false:4::", THEO, vec![]),
+            ("4:false:::1", ROADMAP, vec![]),
+            ("0:false:6,99,4,2::here", DESIGN, vec![GENERAL, THEO]),
+            ("10:false:board/card/7,6::comment-2", INBOX, vec![GENERAL]),
+        ] {
+            let saved = format!("v1 RS true\nRS 0.5 0 L 0 0 1 {tab}");
+            let read = WindowLayout::parse(&saved, 11).expect(tab);
+            assert_eq!((read.tabs[0].2.route, &read.tabs[0].2.back), (route, &back));
+            assert_eq!(read.tabs[0].2.anchor, None);
         }
         let at_limit = format!(
             "v1 RS true\nRS 0.5 -\nNB 0.5 0 L 0 0 64{}",

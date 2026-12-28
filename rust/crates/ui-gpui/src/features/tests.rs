@@ -22,13 +22,14 @@ impl Feature for Boards {
     fn title(&self, route: &Route) -> Option<SharedString> {
         match route.kind() {
             None => Some("Live boards".into()),
-            Some("card" | "preview" | "channel") => Some("Loading…".into()),
+            Some("card" | "preview" | "scratch" | "channel") => Some("Loading…".into()),
             Some(_) => None,
         }
     }
     fn restore(&self, route: &Route) -> Restore {
         match route.kind() {
             Some("preview") => Restore::Home,
+            Some("scratch") => Restore::Discard,
             _ => Restore::Reopen,
         }
     }
@@ -250,6 +251,80 @@ fn a_restart_follows_each_routes_policy() {
         let active = s.workspace.current().active();
         assert_eq!(s.views.routes[&active], INBOX);
     });
+}
+
+#[test]
+fn a_discarded_tab_leaves_the_rest_of_its_window_alone() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    rig.follow("aulora://open/RS/board/scratch/tmp?at=comment-2")
+        .unwrap();
+    let (s, tab) = (rig.s.clone(), rig.active());
+    let route = |s: &str| resolve(&s.parse().unwrap()).unwrap();
+    let saved = rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            // A restart brings neither the tab back nor the way to it.
+            let history = (vec![route("board/scratch/old")], vec![route("board")]);
+            s.views.history.insert(tab, history);
+            s.snapshot(cx).unwrap()
+        })
+    });
+    assert!(saved.contains(" 10:false:::"), "{saved}");
+    assert!(
+        !saved.contains("scratch") && !saved.contains("comment"),
+        "{saved}"
+    );
+    let mut next = self::rig();
+    let s = next.s.clone();
+    next.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            assert!(s.restore_layout(&saved, w, cx));
+            assert!(s.shows(&"aulora://open/RS/board/card/7".parse().unwrap(), cx));
+        })
+    });
+}
+
+/// A restart's policy is for restarts. A tab that moves is still in use.
+#[test]
+fn a_moved_tab_keeps_its_object_and_draft_whatever_a_restart_does() {
+    for kind in ["card", "preview", "scratch"] {
+        let mut rig = rig();
+        rig.follow(&format!("aulora://open/RS/board/{kind}/7?at=comment-2"))
+            .unwrap();
+        let (source, tab) = (rig.s.clone(), rig.active());
+        let moved = Rc::new(RefCell::new(None));
+        let slot = moved.clone();
+        rig.v.update(|_, cx| {
+            cx.subscribe(&source, move |_, request: &MoveToWindow, _| {
+                slot.replace(Some(request.clone()));
+            })
+            .detach();
+            source.update(cx, |s, cx| {
+                s.views.screens[&tab].restore_draft(&"half a thought".into(), cx);
+                s.join_desktop(None, cx);
+                s.move_to_window(cx);
+            })
+        });
+        rig.v.run_until_parked();
+        let request = moved.take().unwrap();
+        // The new window. The registry belongs to the thread, as in the app.
+        let window = rig.v.cx.open_window(size(px(1440.), px(900.)), Shell::new);
+        window
+            .update(&mut rig.v.cx, |s, w, cx| {
+                assert!(s.restore_layout(&request.layout, w, cx));
+                assert!(s.receive_move(&request, cx), "{kind}");
+                let tab = s.workspace.current().active();
+                let route = route_of(s.views.routes[&tab]).unwrap();
+                assert_eq!(route.to_string(), format!("board/{kind}/7"));
+                assert_eq!(s.screen_anchor(tab, cx).as_deref(), Some("comment-2"));
+                let draft = s.views.screens[&tab].draft(cx);
+                assert_eq!(draft.as_deref(), Some("half a thought"));
+                // Anything else is refused, so the source keeps its tab.
+                s.navigate(INBOX, w, cx);
+                assert!(!s.receive_move(&request, cx), "{kind}");
+            })
+            .unwrap();
+    }
 }
 
 #[test]

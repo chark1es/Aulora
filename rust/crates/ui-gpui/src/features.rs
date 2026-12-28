@@ -292,7 +292,7 @@ pub(super) fn route_of(tab: Tab) -> Option<Route> {
     if let Some((path, _)) = SAMPLES.get(tab.0 as usize) {
         return path.parse().ok();
     }
-    with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))
+    typed(tab)
 }
 
 /// Where a sample destination leads now: the home of the feature that has
@@ -327,7 +327,7 @@ fn set_title(tab: Tab, title: SharedString) {
 /// The rail tile of a registered feature's route, or its own home when it has
 /// no tile. `None` for a sample route.
 pub(super) fn family(tab: Tab) -> Option<Tab> {
-    let route = with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))?;
+    let route = typed(tab)?;
     let sample = FEATURES
         .into_iter()
         .find(|tile| SAMPLES[tile.0 as usize].0.split('/').next() == Some(route.feature()));
@@ -341,16 +341,16 @@ pub(super) fn glyph_of(tab: Tab) -> Option<&'static str> {
     })
 }
 
-/// What to write for a tab that is open when the window closes.
-pub(super) fn saved(tab: Tab) -> Option<String> {
-    let route = with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))?;
-    let feature = feature_for(&route)?;
-    match feature.restore(&route) {
-        Restore::Reopen => Some(route.to_string()),
-        Restore::Home => Some(route.feature().to_owned()),
-        // Every pane needs a tab, so the inbox takes its place.
-        Restore::Discard => Some(INBOX.0.to_string()),
-    }
+/// The route of a registered feature's tab. `None` for a sample.
+pub(super) fn typed(tab: Tab) -> Option<Route> {
+    with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))
+}
+
+/// What a restart does with a tab on this route. The samples reopen.
+pub(super) fn restart(tab: Tab) -> Restore {
+    typed(tab)
+        .and_then(|route| Some(feature_for(&route)?.restore(&route)))
+        .unwrap_or_default()
 }
 
 /// The homes of registered features, and the destinations they add to Jump.
@@ -375,7 +375,7 @@ pub(super) fn open(
     server: usize,
     cx: &mut Context<Shell>,
 ) -> Option<Rc<dyn Screen>> {
-    let entry = with(|registry| registry.entry(route).map(|(route, _)| route.clone()))?;
+    let entry = typed(route)?;
     let feature = feature_for(&entry)?;
     let host = Host {
         shell: cx.weak_entity(),
