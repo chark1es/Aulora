@@ -39,7 +39,7 @@ impl Backend for Behind {
     }
 
     fn decide(&self, decide: Decide<'_>, cx: &mut App) {
-        self.update(cx, |people, cx| people.run(decide, cx));
+        self.update(cx, |people, cx| people.decide(decide, cx));
     }
 
     fn store(&self, number: u64, work: Work, cx: &mut App) {

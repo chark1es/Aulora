@@ -382,6 +382,27 @@ impl People {
         cx.notify();
     }
 
+    /// The same for a feature. Its models look at everything that is told, and mostly there is
+    /// nothing to do. Then nobody hears of it: a model that follows the accounts and decides
+    /// something each time would go on for ever, and every window would be drawn again.
+    pub fn decide(
+        &mut self,
+        decide: impl FnOnce(&mut Accounts, Now) -> Vec<Do>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut does = false;
+        let step = self.desk.act(|accounts, now| {
+            let dos = decide(accounts, now);
+            does = !dos.is_empty();
+            dos
+        });
+        does |= !step.told.is_empty();
+        self.follow(step, cx);
+        if does {
+            cx.notify();
+        }
+    }
+
     pub fn act(&mut self, act: Act<'_>, cx: &mut Context<Self>) {
         self.run(|accounts, now| accounts.act(act, now), cx);
     }
