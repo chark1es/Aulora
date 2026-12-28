@@ -9,7 +9,6 @@ const BACK: Type = Type(
 );
 const BACK_EVENT: Type = Type("android.window.BackEvent", "BackEvent");
 const ROW: Type = Type("dev.spwnd.aulora.ui.RowHolder", "RowHolder");
-const TOUCH: Type = Type("android.view.MotionEvent", "MotionEvent");
 const INSETS: Type = Type("android.view.WindowInsets", "WindowInsets");
 
 pub const UI: Bridge = Bridge {

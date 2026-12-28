@@ -224,6 +224,9 @@ struct Window {
     shape: RefCell<Option<Shape>>,
     /// A call that rings, over all of it.
     card: ui::Card,
+    guard: Rc<ui::Guard>,
+    /// The call as its page shows it, if that is open.
+    page: RefCell<Option<Call>>,
     /// It is the small window over other apps, and whether its screen was built for that.
     is_small: Cell<bool>,
     was_small: Cell<bool>,
@@ -687,13 +690,25 @@ impl App {
             // else fits in there.
             window.host.activity.finish(env)?;
         }
+        window.guard.look(env, &window.host)?;
         let old = window.shape.replace(Some(view.shape.clone()));
+        let is_first = old.is_none();
         let is_alike = window.was_small.replace(is_small) == is_small;
         if is_alike && old.is_some_and(|old| ui::is_same(&old, &view.shape)) {
             window.host.refresh(env)?;
         } else {
             ui::show(env, &window.host, self, &view, is_small)?;
             window.card.is_gone();
+            if !is_first && !window.host.is_by_hand() {
+                window.guard.came(env, &window.host)?;
+            }
+        }
+        let page = self.call().filter(|_| view.shape.call);
+        let before = window.page.replace(page.clone());
+        if let (Some(before), Some(page)) = (before, page)
+            && !page.keeps_buttons(&before)
+        {
+            window.guard.came(env, &window.host)?;
         }
         if !view.shape.call && !self.stage.borrow().is_empty() {
             // Nobody sees them any more.
@@ -711,7 +726,9 @@ impl App {
         // There is a notice of it, and the card would cover all of a small window.
         let ringing = self.client.borrow().ringing().filter(|_| !is_small);
         let spoken = ringing.as_ref().map(ui::ringing_spoken);
-        let is_new = window.card.show(env, &window.host, self, ringing)?;
+        let is_new = window
+            .card
+            .show(env, &window.host, (self, &window.guard), ringing)?;
         if let Some(spoken) = spoken.filter(|_| is_new) {
             after.push(Hint::Say(spoken));
         }
@@ -1578,6 +1595,8 @@ impl App {
             host,
             shape: RefCell::new(None),
             card: ui::Card::default(),
+            guard: Rc::default(),
+            page: RefCell::new(None),
             is_small: Cell::new(is_small),
             was_small: Cell::new(is_small),
             told: small::Told::default(),
@@ -1591,6 +1610,14 @@ impl App {
         let windows = self.windows.borrow();
         let window = windows.iter().find(|window| window.host.id == id)?;
         Some(window.clone())
+    }
+
+    /// Whether nobody may get this touch, because it was for something that has just gone.
+    pub fn keeps(&self, env: &mut Env, id: jlong, touch: &MotionEvent) -> Result<bool> {
+        match self.window(id) {
+            Some(window) => window.guard.keeps(env, &window.host, touch),
+            None => Ok(false),
+        }
     }
 
     /// This activity is the small window now, or isn't any more.

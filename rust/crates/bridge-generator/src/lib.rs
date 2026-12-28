@@ -33,6 +33,7 @@ const LONG: Type = Type("long", "jlong");
 const TEXT: Type = Type("java.lang.CharSequence", "JCharSequence");
 const BUNDLE: Type = Type("android.os.Bundle", "Bundle");
 const VIEW: Type = Type("android.view.View", "View");
+const TOUCH: Type = Type("android.view.MotionEvent", "MotionEvent");
 const GROUP: Type = Type("android.view.ViewGroup", "ViewGroup");
 
 struct Param {
@@ -66,7 +67,8 @@ struct Method {
     params: &'static [Param],
     /// Run the parent's method first.
     inherits: bool,
-    /// Run it last, and give back what it answers. Rust answers nothing then.
+    /// Run it last, and give back what it answers. If Rust answers too, then with whether that
+    /// was all, and the parent doesn't hear of it.
     watches: Option<Type>,
 }
 
@@ -111,6 +113,14 @@ const fn watch(answer: Type, name: &'static str, params: &'static [Param]) -> Me
     Method {
         watches: Some(answer),
         ..event(name, params)
+    }
+}
+
+/// The same, but nothing more happens if Rust says yes.
+const fn guard(name: &'static str, params: &'static [Param]) -> Method {
+    Method {
+        watches: Some(BOOLEAN),
+        ..question(BOOLEAN, name, params)
     }
 }
 

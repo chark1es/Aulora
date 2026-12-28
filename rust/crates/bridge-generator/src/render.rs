@@ -259,12 +259,13 @@ fn java_method(stub: &Stub, method: &Method) -> String {
     if method.inherits {
         let _ = writeln!(out, "        super.{name}({inherited});");
     }
-    let give_back = if method.returns.is_some() {
-        "return "
-    } else {
-        ""
+    let _ = match (method.returns, method.watches) {
+        (Some(_), Some(_)) => {
+            writeln!(out, "        if ({native}({arguments})) return true;")
+        }
+        (Some(_), None) => writeln!(out, "        return {native}({arguments});"),
+        (None, _) => writeln!(out, "        {native}({arguments});"),
     };
-    let _ = writeln!(out, "        {give_back}{native}({arguments});");
     if method.watches.is_some() {
         let _ = writeln!(out, "        return super.{name}({inherited});");
     }

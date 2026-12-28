@@ -1,5 +1,6 @@
 //! A call that rings: a card over whatever is open, with who calls and the answers. What is
-//! below it stays as usable as before, so nobody is stopped in the middle of a word.
+//! below it stays as usable as before, so nobody is stopped in the middle of a word. A tap that
+//! was for something else doesn't answer: see [`Guard`].
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -10,6 +11,7 @@ use aulora_ui_android::{Host, OVER_BUTTON, widgets::*};
 use jni::{Env, errors::Result};
 
 use super::{
+    guard::Guard,
     parts::Buttons,
     row::{Faces, new_face, put_part},
 };
@@ -40,9 +42,10 @@ impl Card {
         &self,
         env: &mut Env,
         host: &Host,
-        app: &Rc<App>,
+        (app, guard): (&Rc<App>, &Rc<Guard>),
         ringing: Option<Ringing>,
     ) -> Result<bool> {
+        guard.rings(ringing.as_ref().map(|ringing| ringing.call.clone()));
         let Some(mut ringing) = ringing else {
             self.said.replace(None);
             if self.shown.take().is_some() {
@@ -58,7 +61,7 @@ impl Card {
             return Ok(false);
         }
         let faces = Faces::default();
-        lay(env, host, app, &ringing, &faces)?;
+        lay(env, host, (app, guard), &ringing, &faces)?;
         let call = Some(ringing.call.clone());
         let old = self.shown.replace(Some(Shown { ringing, faces }));
         drop(old);
@@ -72,7 +75,13 @@ pub fn spoken(ringing: &Ringing) -> String {
     format!("{}. {}", ringing.title, lines.join(". "))
 }
 
-fn lay(env: &mut Env, host: &Host, app: &Rc<App>, ringing: &Ringing, faces: &Faces) -> Result<()> {
+fn lay(
+    env: &mut Env,
+    host: &Host,
+    (app, guard): (&Rc<App>, &Rc<Guard>),
+    ringing: &Ringing,
+    faces: &Faces,
+) -> Result<()> {
     let number = host.number();
     let style = &host.style;
     let palette = style.palette;
@@ -117,10 +126,13 @@ fn lay(env: &mut Env, host: &Host, app: &Rc<App>, ringing: &Ringing, faces: &Fac
     style.gap_below(env, context, &card)?;
     let buttons = Buttons::new(env, host, number, &card, (OVER_BUTTON, false))?;
     buttons.show(env, host, &ringing.buttons)?;
-    let app = app.clone();
+    let (app, guard) = (app.clone(), guard.clone());
     host.lay_over(env, outer.as_ref(), move |env, id| {
         match buttons.action(id) {
-            Some(action) => app.act(env, &action, &Typed::default()),
+            Some(action) => {
+                guard.card_used();
+                app.act(env, &action, &Typed::default())
+            }
             None => Ok(()),
         }
     })

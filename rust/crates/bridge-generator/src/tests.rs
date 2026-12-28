@@ -54,6 +54,13 @@ fn a_view_that_is_watched_still_decides() {
     assert!(java.contains("PageScroll(long session, int screen, android.content.Context context)"));
     let rust = UI.rust();
     assert!(rust.contains("sig = (session: jlong, screen: jint, top: jint, old_top: jint),"));
+    // The activity hears first whether a touch is for anybody.
+    let java = source(&APP, "MainActivity");
+    assert!(java.contains(
+        "if (nativeDispatchTouchEvent(session, this, touch)) return true;\n        \
+         return super.dispatchTouchEvent(touch);"
+    ));
+    assert!(java.contains("native boolean nativeDispatchTouchEvent(long session, "));
 }
 
 /// Rust finds an activity by its number alone.

@@ -129,6 +129,11 @@ What Android needs around a call is in every build:
   of the trial.
 - Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
   refuses the microphone can listen, and the service is then only for playback.
+- **Nobody answers a call by accident.** Everything that comes by itself waits 0.4 seconds for a finger
+  ([guard.rs](src/ui/guard.rs)): the card of a call that rings, the place where it lay once the caller has given up,
+  other buttons on the page of a call, and a screen that takes another's place without a tap, such as when the others
+  hang up. What counts is when the finger came down, and nobody gets a touch that came too early. What TalkBack presses
+  counts at once. `aulora-screens` decides it and has the tests.
 - **A call that rings** is a card over every screen ([`ring`](src/ui/ring.rs)), and what is below it stays usable.
   It rings only while the app is in front. Behind another app the notice does that. Android's silent mode and "Do not
   disturb" apply, and during a phone call it doesn't ring at all.

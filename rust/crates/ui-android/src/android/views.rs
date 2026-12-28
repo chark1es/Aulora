@@ -6,6 +6,7 @@ bind! { View => "android.view.View",
     constructors { fn new(context: Context) },
     methods {
         fn announce_for_accessibility(text: JCharSequence),
+        fn cancel_pending_input_events(),
         fn can_scroll_vertically(direction: jint) -> jboolean,
         fn find_focus() -> View,
         fn find_view_by_id(id: jint) -> View,
@@ -66,8 +67,10 @@ bind! { View => "android.view.View",
 bind! { MotionEvent => "android.view.MotionEvent",
     methods {
         fn get_action_masked() -> jint,
+        fn get_event_time() -> jlong,
         fn get_x() -> jfloat,
         fn get_y() -> jfloat,
+        fn set_action(action: jint),
         fn set_edge_flags(flags: jint),
     },
 }

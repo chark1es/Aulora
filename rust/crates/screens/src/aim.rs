@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::view::Row;
 
-/// Nobody sees that rows have moved and stops their finger faster than this.
-const REACTION: Duration = Duration::from_millis(400);
+/// Nobody sees that something has moved or come, and stops their finger, faster than this.
+pub const REACTION: Duration = Duration::from_millis(400);
 
 /// Where a row is on the screen, from its top to its bottom, in whatever the app measures with.
 /// Zero is a place that doesn't move with the rows.
@@ -148,8 +148,12 @@ impl Aim {
     }
 }
 
-/// When buttons came by themselves to where something else was, such as those of a call that
-/// rings. Whoever answers one by accident is heard.
+/// When something came by itself to where something else was, such as the buttons of a call that
+/// rings, or a whole screen in place of another. Whoever answers a call by accident is heard, and
+/// whoever aimed at "Leave call" may press "Send". Only for what no tap has asked for.
+///
+/// It is about fingers. What somebody chooses with a screen reader has been read out to them, so
+/// that always counts: don't ask, or say that there was no finger.
 #[derive(Clone, Copy, Debug)]
 pub struct Came(Instant);
 
@@ -163,6 +167,52 @@ impl Came {
     /// out: that always counts.
     pub fn counts(self, began: Option<Instant>) -> bool {
         began.is_none_or(|began| began >= self.0 + REACTION)
+    }
+}
+
+/// Something that lies over the screen and comes by itself, such as the card of a call that rings,
+/// by the name of what it is about. It also goes by itself, when the caller gives up, and then
+/// something else is where its buttons were: such as "Call".
+#[derive(Debug)]
+pub struct Over<T> {
+    here: Option<T>,
+    /// Somebody has pressed one of its buttons.
+    is_used: bool,
+    came: Option<Came>,
+}
+
+impl<T> Default for Over<T> {
+    fn default() -> Self {
+        Self {
+            here: None,
+            is_used: false,
+            came: None,
+        }
+    }
+}
+
+impl<T: PartialEq> Over<T> {
+    /// This lies there now, or nothing. It may be said as often as somebody likes, also if the
+    /// same is only drawn anew.
+    pub fn shows(&mut self, here: Option<T>, now: Instant) {
+        if self.here == here {
+            return;
+        }
+        // Whoever has sent it away waits for nothing. But they haven't seen the next one, and
+        // may have tapped twice.
+        let is_own = std::mem::take(&mut self.is_used) && here.is_none();
+        self.came = (!is_own).then(|| Came::at(now));
+        self.here = here;
+    }
+
+    /// Somebody presses one of its buttons. Say it before that does anything.
+    pub fn used(&mut self) {
+        self.is_used = true;
+    }
+
+    /// Whether a touch counts where it lies, or where it lay last. See [`Came::counts`].
+    pub fn counts(&self, began: Option<Instant>) -> bool {
+        self.came.is_none_or(|came| came.counts(began))
     }
 }
 
@@ -301,6 +351,47 @@ mod tests {
         assert!(card.counts(Some(after(1_400))));
         // A screen reader has read the button out.
         assert!(card.counts(None));
+    }
+
+    #[test]
+    fn a_card_that_goes_by_itself_leaves_its_place_untouched_for_a_moment() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut card = Over::default();
+        card.shows(None, after(0));
+        assert!(card.counts(Some(after(0))));
+        card.shows(Some("first"), after(1_000));
+        assert!(!card.counts(Some(after(1_399))));
+        // Another screen opens below it, and it is laid over that too. It is still the same call.
+        card.shows(Some("first"), after(1_350));
+        assert!(card.counts(Some(after(1_400))));
+        // The caller gives up, and "Call" is where "Decline" was.
+        card.shows(None, after(5_000));
+        card.shows(None, after(5_300));
+        assert!(!card.counts(Some(after(4_990))));
+        assert!(!card.counts(Some(after(5_399))));
+        assert!(card.counts(Some(after(5_400))));
+        assert!(card.counts(None));
+    }
+
+    #[test]
+    fn whoever_sends_a_card_away_waits_for_nothing_but_the_next_one() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut card = Over::default();
+        card.shows(Some("first"), after(0));
+        card.used();
+        card.shows(None, after(1_000));
+        assert!(card.counts(Some(after(1_001))));
+        // The second call rings already, and a double tap declines only the first one.
+        card.shows(Some("first"), after(2_000));
+        card.used();
+        card.shows(Some("second"), after(3_000));
+        assert!(!card.counts(Some(after(3_200))));
+        assert!(card.counts(Some(after(3_400))));
+        // Nobody has touched that one.
+        card.shows(None, after(9_000));
+        assert!(!card.counts(Some(after(9_100))));
     }
 
     /// A page goes to the caret by itself while a text grows, and to wherever a finger moves it.
