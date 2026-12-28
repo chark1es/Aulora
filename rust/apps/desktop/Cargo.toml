@@ -22,6 +22,8 @@ aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
 aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
+# Days and times where the reader is.
+jiff = "0.2.46"
 zeroize = "1"
 
 # The tray is a StatusNotifierItem on the session bus.

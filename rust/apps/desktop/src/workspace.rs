@@ -1,7 +1,10 @@
 //! The workspace of a server: its categories, channels and conversations with what is unread
 //! in them, and the way in for someone who isn't a member yet. A tab shows the list beside
-//! one conversation. The messages themselves come with the next slice.
-use crate::people::{People, trouble};
+//! one conversation.
+use crate::{
+    chat::ChatView,
+    people::{People, trouble},
+};
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
 use aulora_api::{Id, chat::Unread};
 use aulora_ui_gpui::{
@@ -55,7 +58,9 @@ impl Screen for WorkspaceScreen {
         self.0.clone().into()
     }
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.0.read(cx).focus.clone()
+        let view = self.0.read(cx);
+        let chat = view.chat.as_ref().map(|chat| chat.focus_handle(cx));
+        chat.unwrap_or_else(|| view.focus.clone())
     }
     fn revision(&self, _: &App) -> u64 {
         0
@@ -67,6 +72,8 @@ struct WorkspaceView {
     host: Host,
     /// Nothing on the feature's home.
     channel: Option<Id>,
+    /// Its messages, as long as this person may see it.
+    chat: Option<Entity<ChatView>>,
     /// The title that the tab has.
     named: SharedString,
     focus: FocusHandle,
@@ -164,12 +171,12 @@ impl WorkspaceView {
         // The shell opens the screen, and can't be asked until it is done.
         let this = cx.weak_entity();
         cx.defer(move |cx| {
-            let _ = this.update(cx, Self::name_tab);
+            let _ = this.update(cx, |this, cx| this.settle(cx));
         });
         Self {
             _follows: [
                 cx.observe(&people, |this, _, cx| {
-                    this.name_tab(cx);
+                    this.settle(cx);
                     cx.notify();
                 }),
                 filter.observe(cx, |_, cx| cx.notify()),
@@ -177,6 +184,7 @@ impl WorkspaceView {
             people,
             host,
             channel,
+            chat: None,
             named: SharedString::default(),
             focus: cx.focus_handle().tab_stop(true),
             filter,
@@ -196,6 +204,29 @@ impl WorkspaceView {
         let groups = self.account(cx)?.lists.groups();
         let mut entries = groups.into_iter().flat_map(|group| group.channels);
         entries.find(|entry| entry.id == *channel)
+    }
+
+    /// Follows what the account has now.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.name_tab(cx);
+        let there = self.channel.clone().filter(|channel| {
+            let account = self.account(cx);
+            account.is_some_and(|account| account.lists.channel(channel).is_some())
+        });
+        let number = self.account(cx).map(|account| account.number);
+        let wanted = there.zip(number);
+        // Someone who signed in again has another account number.
+        let shown = self.chat.as_ref().map(|chat| {
+            let chat = chat.read(cx);
+            (chat.channel.clone(), chat.number)
+        });
+        if shown == wanted {
+            return;
+        }
+        self.chat = wanted.map(|(channel, number)| {
+            let (people, host) = (self.people.clone(), self.host.clone());
+            cx.new(|cx| ChatView::new(people, host, number, channel, cx))
+        });
     }
 
     /// The tab has the name of what it shows, also after that changed.
@@ -354,28 +385,23 @@ impl WorkspaceView {
     }
 
     /// Beside the list.
-    fn conversation(&self, account: &Account, cx: &Context<Self>) -> Stateful<Div> {
+    fn conversation(&self, account: &Account, cx: &Context<Self>) -> AnyElement {
+        if let Some(chat) = &self.chat {
+            return chat.clone().into_any_element();
+        }
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
         let page = kit::page(id("conversation"), self.named.clone()).track_focus(&self.focus);
         let trouble = trouble(account);
         let trouble = trouble.map(|words| kit::status(colors, id("link"), words, false));
-        let column = match (&self.channel, self.entry(cx)) {
-            (None, _) => {
-                let name = account.name().to_owned();
-                kit::column()
-                    .child(kit::title(id("title"), name))
-                    .child(kit::text("Choose a conversation from the list."))
-            }
-            (Some(_), Some(entry)) => kit::column()
-                .child(kit::title(id("title"), entry.title))
-                .when(!entry.detail.is_empty(), |x| {
-                    x.child(kit::muted(colors, entry.detail))
-                })
-                .child(kit::text("This version of Aulora can’t show messages yet.")),
-            (Some(_), None) => kit::column().child(kit::text(GONE)),
+        let column = if self.channel.is_some() {
+            kit::column().child(kit::text(GONE))
+        } else {
+            kit::column()
+                .child(kit::title(id("title"), account.name().to_owned()))
+                .child(kit::text("Choose a conversation from the list."))
         };
-        page.child(column.children(trouble))
+        page.child(column.children(trouble)).into_any_element()
     }
 }
 

@@ -67,6 +67,11 @@ impl Field {
         self.input.read(cx).content.clone()
     }
 
+    /// Whether an input method is composing. Enter is its key then.
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.input.read(cx).marked_range.is_some()
+    }
+
     /// Replaces the text, except while an input method is composing in it.
     pub fn set_value(&self, value: impl Into<SharedString>, cx: &mut App) {
         let value = value.into();
@@ -86,7 +91,6 @@ impl Field {
     }
 
     /// Calls `f` after every change, and also when only the caret has moved.
-    #[must_use]
     pub fn observe<T: 'static>(
         &self,
         cx: &mut Context<T>,

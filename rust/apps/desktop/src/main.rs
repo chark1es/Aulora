@@ -1,4 +1,6 @@
 mod account;
+mod body;
+mod chat;
 mod desktop;
 mod instance;
 mod motion;

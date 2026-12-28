@@ -393,6 +393,11 @@ impl Lists {
         counted.map(|channel| channel.id.clone()).collect()
     }
 
+    /// A channel or conversation that this person may see.
+    pub fn channel(&self, id: &Id) -> Option<&Channel> {
+        self.channels.get(id)
+    }
+
     /// Whether this person put the channel away.
     pub fn is_hidden(&self, channel: &Id) -> bool {
         let preference = self.preferences.get(channel);

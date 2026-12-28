@@ -10,6 +10,7 @@ use aulora_api::{
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
+use aulora_client_chat::{Names, text::Unsendable};
 use aulora_conversation::{Back, Conversation, Drawer, Now as Clock, Out, Say, Slot, Talks};
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
@@ -21,6 +22,7 @@ use aulora_ui_gpui::{
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
 use std::{
     collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -178,6 +180,7 @@ impl People {
                     this.talk(number, cx, |talks, accounts, now| {
                         talks.back(accounts, backs, now)
                     });
+                    cx.notify();
                 });
                 if taken.is_err() {
                     return;
@@ -245,6 +248,7 @@ impl People {
     fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
         let step = self.desk.handle(happened);
         self.follow(step, cx);
+        cx.notify();
     }
 
     /// Lets the accounts decide something, and follows what comes of it.
@@ -255,6 +259,7 @@ impl People {
     ) {
         let step = self.desk.act(decide);
         self.follow(step, cx);
+        cx.notify();
     }
 
     pub fn act(&mut self, act: Act<'_>, cx: &mut Context<Self>) {
@@ -275,6 +280,11 @@ impl People {
             let step = call(&mut talking.talks, accounts, now);
             ((step.jobs, step.says, step.wake), step.dos)
         });
+        // A view tells what it shows after each frame. Most often that changes nothing, and
+        // then nothing may draw again.
+        if !jobs.is_empty() || !says.is_empty() {
+            cx.notify();
+        }
         if !jobs.is_empty() {
             let (drawer, backs) = (talking.drawer.clone(), self.backs.clone());
             self.desk.store(
@@ -297,7 +307,10 @@ impl People {
             cx.spawn(async move |this, cx| {
                 let pause = Duration::from_millis(after);
                 cx.background_executor().timer(pause).await;
-                let _ = this.update(cx, |this, cx| this.talk(number, cx, Talks::tick));
+                let _ = this.update(cx, |this, cx| {
+                    this.talk(number, cx, Talks::tick);
+                    cx.notify();
+                });
             })
         });
         for say in says {
@@ -332,10 +345,15 @@ impl People {
         self.talking.get(&number)?.talks.get(channel)
     }
 
-    /// What waits to be sent or failed, in every conversation of an account.
-    pub fn has_unsent(&self, number: u64) -> bool {
-        let talking = self.talking.get(&number);
-        talking.is_some_and(|talking| !talking.talks.unsent().is_empty())
+    /// Stands for the messages of an account that the server doesn't have. Nothing if it has
+    /// all of them.
+    pub fn unsent_mark(&self, number: u64) -> Option<u64> {
+        let unsent = self.talking.get(&number)?.talks.unsent();
+        let mut mark = DefaultHasher::new();
+        for one in unsent {
+            one.id.hash(&mut mark);
+        }
+        (!unsent.is_empty()).then(|| mark.finish())
     }
 
     /// A tab shows this conversation. Call [`Self::close`] when it no longer does.
@@ -381,16 +399,25 @@ impl People {
         });
     }
 
-    /// Sends what is written in a slot. False if it is empty or too long.
-    pub fn send(&mut self, number: u64, channel: &Id, slot: &Slot, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.accounts().new_id() else {
-            return false;
-        };
-        let mut sent = false;
-        self.with(number, channel, cx, |conversation, now| {
-            let out = conversation.send(slot, id, None, &Default::default(), now);
-            sent = out.is_ok();
-            out.unwrap_or_default()
+    /// Sends what is written in a slot. `names` are whom and what it can name.
+    pub fn send(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        slot: &Slot,
+        names: &Names,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Unsendable> {
+        let id = self.accounts().new_id().ok_or(Unsendable::Empty)?;
+        let mut sent = Ok(());
+        self.with(number, channel, cx, |conversation, now| match conversation
+            .send(slot, id, None, names, now)
+        {
+            Ok(out) => out,
+            Err(why) => {
+                sent = Err(why);
+                Out::default()
+            }
         });
         sent
     }
@@ -434,7 +461,6 @@ impl People {
         if let Some(page) = step.browse {
             cx.open_url(&page);
         }
-        cx.notify();
     }
 
     fn take(&mut self, told: Told, cx: &mut Context<Self>) {
@@ -614,6 +640,7 @@ impl People {
     pub fn sign_out(&mut self, number: u64, cx: &mut Context<Self>) {
         let step = self.desk.sign_out(number);
         self.follow(step, cx);
+        cx.notify();
     }
 }
 

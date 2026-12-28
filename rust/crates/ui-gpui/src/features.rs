@@ -150,6 +150,31 @@ impl Host {
         }
     }
 
+    /// Whether someone who looks at the window sees this screen: its tab is in front, on
+    /// the server that is shown, with nothing over the window.
+    pub fn is_shown(&self, cx: &App) -> bool {
+        let shown = self.read(cx, |shell| {
+            let leaves = shell.workspace.root().leaves();
+            shell.server == self.server
+                && !shell.has_cover()
+                && !shell.detached
+                && self.has_tab(shell)
+                && leaves.iter().any(|leaf| leaf.active() == self.tab)
+        });
+        shown.unwrap_or_default()
+    }
+
+    /// Calls `f` whenever the window's tabs change, such as for [`Self::is_shown`]. Also for
+    /// changes that have nothing to do with this screen.
+    pub fn observe<T: 'static>(
+        &self,
+        cx: &mut Context<T>,
+        mut f: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    ) -> Option<Subscription> {
+        let shell = self.shell.upgrade()?;
+        Some(cx.observe(&shell, move |this, _, cx| f(this, cx)))
+    }
+
     /// Whether the tab still shows this screen.
     fn has_tab(&self, shell: &Shell) -> bool {
         shell.views.mounts.get(&self.tab) == Some(&self.mount)

@@ -3,6 +3,66 @@
 //! every control an ID that is on screen only once.
 use super::*;
 
+/// A distance that grows with the text size, in steps of four pixels.
+pub fn space(units: u16) -> Pixels {
+    s(units)
+}
+
+/// The size of [`muted`] text.
+pub fn small() -> Pixels {
+    fs(FontSize::Tiny)
+}
+
+pub fn color(color: Color) -> Rgba {
+    c(color)
+}
+
+/// Read out by screen readers when it changes, and not seen. Empty says nothing.
+pub fn spoken(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Stateful<Div> {
+    let (id, words) = (id.into(), words.into());
+    div()
+        .id(id.clone())
+        .role(Role::Status)
+        .aria_label(words)
+        .a11y_synthetic_children(|builder| {
+            let node = builder.parent_node();
+            node.set_live(accesskit::Live::Polite);
+        })
+        .stable(id)
+        .absolute()
+        .size(px(1.))
+}
+
+/// One entry of a list that its reader goes through with the arrow keys. `spoken` is all
+/// that is in it.
+pub fn item(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    spoken: impl Into<SharedString>,
+    focus: &FocusHandle,
+) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::ListItem)
+        .aria_label(spoken)
+        .track_focus(focus)
+        .focus_visible(|x| x.shadow(ring(colors)))
+}
+
+/// Someone's first letter in a circle, until their picture is here.
+pub fn face(colors: Colors, name: &str, units: u16) -> Div {
+    let first = name.chars().next().map(|it| it.to_uppercase().to_string());
+    super::row()
+        .flex_none()
+        .size(s(units))
+        .justify_center()
+        .rounded_full()
+        .bg(c(colors.surface_3))
+        .child(bold(first.unwrap_or_default()))
+}
+
 /// How much a button stands out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

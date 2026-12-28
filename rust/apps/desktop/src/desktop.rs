@@ -1,10 +1,19 @@
 //! The app around its windows: what closing and quitting mean, the tray, the
 //! menus and links from outside.
 use crate::{
-    Event, account::AccountFeature, instance::Handed, motion, open, people::People, session,
-    sign_in::SignIn, tray, window::Windows, workspace::WorkspaceFeature,
+    Event,
+    account::AccountFeature,
+    instance::Handed,
+    motion, open,
+    people::{Heard, People},
+    session,
+    sign_in::SignIn,
+    tray,
+    window::Windows,
+    workspace::WorkspaceFeature,
 };
 use async_channel::Sender;
+use aulora_conversation::Say;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
     AccountRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, Which,
@@ -441,6 +450,17 @@ impl Desktop {
             }
         })
         .detach();
+        let desktop = Rc::downgrade(self);
+        cx.subscribe(&people, move |_, heard: &Heard, cx| {
+            if let (Some(desktop), Say::Rescue { words, .. }) = (desktop.upgrade(), &heard.say) {
+                // The same notice as for other work that has no place any more. It is asked
+                // for each piece, and nothing goes before that.
+                let words = words.iter().map(|one| one.text.clone().into());
+                desktop.refused.borrow_mut().extend(words);
+                desktop.go_on(cx);
+            }
+        })
+        .detach();
         let _ = self.people.set(people);
     }
 
@@ -545,6 +565,11 @@ impl Desktop {
             let work = shell.work_on(server, cx).into_iter();
             stake.work.extend(work.map(|work| (id, work)));
             stake.texts.extend(shell.unsent_on(server, cx));
+        }
+        if let Some(people) = self.people.get().map(|people| people.read(cx))
+            && let Some(account) = people.account(server)
+        {
+            stake.texts.extend(people.unsent_mark(account.number));
         }
         stake.loss.work = !stake.work.is_empty();
         stake.loss.drafts = !stake.texts.is_empty();

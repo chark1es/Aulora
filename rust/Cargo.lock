@@ -715,6 +715,7 @@ dependencies = [
  "aulora-workspace",
  "gpui",
  "gpui_platform",
+ "jiff 0.2.46",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "rustls",
