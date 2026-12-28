@@ -4,7 +4,7 @@ mod drive;
 mod restore;
 
 use super::{
-    edit::{Editor, Refusal, use_editors},
+    edit::{Change, Changed, Editor, Refusal, use_editors},
     rights, *,
 };
 use crate::{Ctx, State, attachments::tests as attached, run_next};
@@ -12,12 +12,12 @@ use attached::{World, code, id, world};
 use aulora_api::{
     Code, Failure, Id, Query, Server,
     attachments::Place,
+    documents::{Content, Edits, Mark, Point, TextKind},
     files::{
-        Action, Create, Decision, Edit, File, FilePlace, Format, History, List, Move, Once, Open,
-        Opened, Outline, Person, Rename, Resolve, Restore, Save, Saved, Share, Shelf, Side, Way,
+        Action, Create, Decision, Edit, Edited, File, FilePlace, Format, History, List, Move, Once,
+        Open, Opened, Person, Rename, Resolve, Restore, Save, Saved, Share, Shelf, Side, View, Way,
     },
 };
-use serde_json::{Value, json};
 
 const HOUR: i64 = 60 * 60 * 1000;
 const DAY: i64 = 24 * HOUR;
@@ -617,8 +617,15 @@ async fn each_kind_of_file_is_what_it_says() {
             "# Grüße".as_bytes().to_vec(),
             Way::EditOriginal,
         ),
-        (2, "cat.png", Format::Png, png, Way::View),
-        (3, "plan.pdf", Format::Pdf, pdf("x"), Way::View),
+        (2, "cat.png", Format::Png, png, Way::EditOriginal),
+        (3, "plan.pdf", Format::Pdf, pdf("x"), Way::EditOriginal),
+        (
+            5,
+            "wave.gif",
+            Format::Gif,
+            b"GIF89a synthetic".to_vec(),
+            Way::View,
+        ),
     ];
     for (n, name, format, bytes, way) in cases {
         let create = Create {
@@ -668,62 +675,171 @@ async fn each_kind_of_file_is_what_it_says() {
     world.server.close().await;
 }
 
-/// Edits are texts to put before the end of the file.
-struct Appending;
+/// Puts the text of each comment before the end of the file, and counts its calls.
+#[derive(Default)]
+struct Appending(std::sync::atomic::AtomicUsize);
+
+impl Appending {
+    fn called(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn count(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl Editor for Appending {
     fn edits(&self, format: Format) -> bool {
         format == Format::Pdf
     }
-    fn outline(&self, _: Format, bytes: &[u8]) -> Result<Value, Refusal> {
-        Ok(json!({"bytes": bytes.len()}))
+    fn view(&self, _: Format, _: TextKind, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Refusal> {
+        self.count();
+        let part = format!(
+            "{{\"kind\":\"text\",\"holds\":{{\"text\":[\"{}\"]}}}}",
+            bytes.len()
+        );
+        Ok(vec![part.into_bytes()])
     }
-    fn apply(&self, _: Format, bytes: &[u8], edits: &Value) -> Result<Vec<u8>, Refusal> {
-        let text = edits["add"]
-            .as_str()
-            .ok_or(Refusal("nothing was asked for"))?;
-        let end = bytes.len() - b"%%EOF\n".len();
-        Ok([&bytes[..end], text.as_bytes(), b"\n%%EOF\n"].concat())
+    fn apply(&self, change: &Change) -> Result<Changed, Refusal> {
+        self.count();
+        let Edits::Pdf(marks) = &change.edits else {
+            return Err(Refusal::No("nothing was asked for".into()));
+        };
+        let mut bytes = change.head.clone().unwrap_or_else(|| change.base.clone());
+        for mark in marks {
+            let Mark::Comment { text, .. } = mark else {
+                return Err(Refusal::No("only comments".into()));
+            };
+            if text == "late" && change.head.is_some() {
+                return Err(Refusal::Moved("it is late".into()));
+            }
+            let end = bytes.len() - b"%%EOF\n".len();
+            bytes = [&bytes[..end], text.as_bytes(), b"\n%%EOF\n"].concat();
+        }
+        Ok(Changed {
+            bytes,
+            stale_charts: false,
+        })
     }
 }
 
+fn comments(texts: &[&str]) -> Edits {
+    let comment = |text: &&str| Mark::Comment {
+        page: 0,
+        at: Point { x: 1.0, y: 1.0 },
+        text: (*text).into(),
+        color: [1.0, 1.0, 0.0],
+        name: "a".into(),
+    };
+    Edits::Pdf(texts.iter().map(comment).collect())
+}
+
+fn saved_as(edited: Edited) -> (Saved, bool) {
+    let Edited::Saved { saved, merged, .. } = edited else {
+        panic!("{edited:?}");
+    };
+    (saved, merged)
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn an_editor_on_the_server_saves_like_anybody_else() {
+async fn an_edit_goes_into_the_current_version_or_nowhere() {
     let Some(world) = world().await else { return };
     let made = world
         .make("mira", 1, open_channel(), vec![person("vera", false)])
         .await;
-    let edit = |save: &str, edits| Edit {
+    let editor = std::sync::Arc::new(Appending::default());
+    let shared: std::sync::Arc<dyn Editor> = editor.clone();
+    use_editors(&world.server.state, vec![shared]);
+    let edit = |save: &str, texts: &[&str]| Edit {
         file: file(1),
         once: once(&world, save),
         base: made.head,
-        edits,
+        edits: comments(texts),
+        beside: false,
     };
-    let add = json!({"add": "more"});
-    let without = world.act("mira", &edit("e", add.clone())).await;
-    assert_eq!(without.unwrap_err().code, Code::Invalid);
-    use_editors(&world.server.state, vec![std::sync::Arc::new(Appending)]);
     assert_eq!(world.open("mira", 1).await.unwrap().way, Way::EditOriginal);
-    let outline = Outline {
+    let view = View {
         file: file(1),
         revision: made.head,
+        part: 0,
     };
-    let found = world.act("vera", &outline).await.unwrap();
-    assert_eq!(found["bytes"], pdf("one").len());
-    assert!(world.act("stranger", &outline).await.is_err());
-    // The answer is lost, and the client sends the same edits again.
-    let first = world.act("mira", &edit("e", add.clone())).await.unwrap();
+    let found = world.act("vera", &view).await.unwrap();
+    let Content::Text(text) = found.content else {
+        panic!("another kind");
+    };
     assert_eq!(
-        world.act("mira", &edit("e", add.clone())).await.unwrap(),
-        first
+        (found.parts, text.text),
+        (1, vec![pdf("one").len().to_string()])
     );
+    assert!(world.act("stranger", &view).await.is_err());
+    let beyond = View { part: 1, ..view };
+    let beyond = world.act("vera", &beyond).await.unwrap_err();
+    assert_eq!(beyond.code, Code::Invalid);
+
+    // Twice at once, and again when the answer was lost: one version.
+    let first = edit("e", &["more"]);
+    let (a, b) = tokio::join!(world.act("mira", &first), world.act("mira", &first));
+    let (a, merged) = saved_as(a.unwrap());
+    assert_eq!((saved_as(b.unwrap()).0, merged), (a.clone(), false));
+    world.server.advance(15 * DAY);
+    assert_eq!(saved_as(world.act("mira", &first).await.unwrap()).0, a);
     assert_eq!(world.read("mira", 1).await, b"%PDF-1.7\none\nmore\n%%EOF\n");
-    let empty = world.act("mira", &edit("f", json!({}))).await.unwrap_err();
-    assert_eq!(empty.code, Code::Invalid);
-    // Over an old version it is a conflict like any other save.
-    let other = json!({"add": "different"});
-    let stale = world.act("theo", &edit("g", other)).await.unwrap();
-    assert!(stale.conflict.is_some());
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 2);
+    // The same ID for something else, and something new under the old epoch.
+    let other = edit("e", &["different"]);
+    let other = world.act("mira", &other).await.unwrap_err();
+    assert_eq!(other.code, Code::Conflict);
+    let mut old = edit("old", &["x"]);
+    old.once.epoch -= 15 * DAY;
+    assert_eq!(
+        world.act("mira", &old).await.unwrap_err().code,
+        Code::Expired
+    );
+
+    // Over an old version it goes into the current one.
+    let second = world.act("theo", &edit("f", &["theo's"])).await.unwrap();
+    let (second, merged) = saved_as(second);
+    assert_eq!(
+        (second.head, second.conflict, merged),
+        (second.revision, None, true)
+    );
+    let all = b"%PDF-1.7\none\nmore\ntheo's\n%%EOF\n";
+    assert_eq!(world.read("mira", 1).await, all);
+    // One that doesn't fit saves nothing and says which version is there now.
+    let mut late = edit("g", &["late"]);
+    let moved = world.act("theo", &late).await.unwrap();
+    let Edited::Moved { head, why } = moved else {
+        panic!("{moved:?}");
+    };
+    assert_eq!(head, second.head);
+    assert!(why.contains("it is late"));
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 3);
+    // It can still be kept beside it, for somebody to decide.
+    late.beside = true;
+    let (beside, _) = saved_as(world.act("theo", &late).await.unwrap());
+    assert_eq!(beside.head, second.head);
+    assert!(beside.conflict.is_some());
+    // Nothing is made of no change.
+    let same = world.act("mira", &edit("n", &[])).await.unwrap();
+    assert_eq!(saved_as(same).0.revision, second.head);
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 4);
+
+    // Vera may only read this one, because its channel is hidden from them. They learn that
+    // before an editor starts, and before anything of the file is fetched.
+    let made = world
+        .make("mira", 2, secret(), vec![person("vera", false)])
+        .await;
+    let file = world.open("vera", 2).await.unwrap().file;
+    assert!(!file.can_edit);
+    let before = (editor.called(), world.bucket.count("GET"));
+    for beside in [false, true] {
+        let mut wanted = edit("v", &["x"]);
+        (wanted.file, wanted.base, wanted.beside) = (file.id.clone(), made.head, beside);
+        let refused = world.act("vera", &wanted).await.unwrap_err();
+        assert_eq!(refused.code, Code::NotFound, "{beside}");
+    }
+    assert_eq!((editor.called(), world.bucket.count("GET")), before);
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 5);
     world.server.close().await;
 }
 

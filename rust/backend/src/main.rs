@@ -1,13 +1,25 @@
 use anyhow::{anyhow, bail};
 use aulora_backend::{
-    Error, Settings, State, import, issue_setup_token, modules, operations::cli, recover_factor,
-    seed_owner, spawn_workers, start, start_serving, stopped,
+    Error, Settings, State, WORKER, WorkerHealth, document_worker, examine_workers, import,
+    issue_setup_token, modules, operations::cli, recover_factor, seed_owner, spawn_workers, start,
+    start_serving, stopped,
 };
 use sqlx::PgPool;
-use std::{net::SocketAddr, path::Path};
+use std::{net::SocketAddr, path::Path, process::ExitCode};
+
+/// The server starts this program again for each file that it reads, with this argument.
+/// That process gets no settings and must not look for any.
+fn main() -> anyhow::Result<ExitCode> {
+    // Nosemgrep: a fixed word and two numbers are accepted.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.split_first() {
+        Some((first, limits)) if first == WORKER => Ok(document_worker(limits)),
+        _ => serve().map(|()| ExitCode::SUCCESS),
+    }
+}
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     // Nosemgrep: only fixed words, an address, a backup's name and an ID are accepted.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -46,6 +58,14 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("this is a rehearsal of an import, so no job runs and no mail leaves");
     }
     println!("listening on {address}");
+    // Once, for those who never run `doctor`. Nobody waits for it.
+    let looked_at = state.clone();
+    tokio::spawn(async move {
+        match examine_workers(&looked_at).await {
+            (WorkerHealth::Ok, said) => println!("{said}"),
+            (_, said) => eprintln!("warning: {said}"),
+        }
+    });
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),

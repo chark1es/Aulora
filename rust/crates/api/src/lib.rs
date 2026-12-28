@@ -15,6 +15,7 @@ pub mod calendar;
 pub mod calls;
 pub mod chat;
 pub mod connections;
+pub mod documents;
 pub mod files;
 mod frame;
 pub mod github;

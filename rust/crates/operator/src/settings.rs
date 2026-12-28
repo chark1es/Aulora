@@ -672,6 +672,27 @@ pub const SETTINGS: &[Setting] = &[
         "In how many milliseconds that many can begin again.",
     ),
     set(
+        OBJECTS,
+        "DOCUMENT_MEMORY_MB",
+        "half of the machine's",
+        SERVER,
+        "Memory for reading documents, all together, from 128 to 2048.",
+    ),
+    set(
+        OBJECTS,
+        "DOCUMENT_SECONDS",
+        "30",
+        SERVER,
+        "How long reading or changing one document may take.",
+    ),
+    set(
+        OBJECTS,
+        "DOCUMENT_WORKER",
+        "the server itself",
+        SERVER,
+        "The program that reads documents. Only for tests and special builds.",
+    ),
+    set(
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",

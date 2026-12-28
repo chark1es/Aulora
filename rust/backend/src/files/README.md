@@ -9,7 +9,8 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | --- | --- |
 | [`host.rs`](host.rs) | What the log asks the server: sessions, access, names, events |
 | [`rights.rs`](rights.rs) | Who may do what with a file |
-| [`act.rs`](act.rs) | Create, save, edit, restore, resolve, and downloads |
+| [`act.rs`](act.rs) | Create, save, view, edit, restore, resolve, and downloads |
+| [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
 | [`list.rs`](list.rs), [`stream.rs`](stream.rs) | Queries and live news |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
@@ -43,12 +44,40 @@ At most four changes and sixteen downloads hold a whole file in memory at once. 
 seconds. A file has at most 100 MB, or less if the upload limit is lower. A download checks access
 again after every MiB.
 
-## Seams for other packages
+## Viewing and editing
 
-**Document engines** ([`documents`](../../../files/documents/README.md), [`pdf`](../../../files/pdf/README.md)
-and [`plain`](../../../files/plain/README.md)) are not connected yet. They implement [`Editor`](edit.rs) and connect with `use_editors`. An editor gets bytes and edits and gives bytes. It
-does no I/O, and the same input has to give the same output, because a repeated edit is recognized
-by its content. Without an editor a file opens for viewing. Text needs none.
+`New` makes an empty file. `View` says what a version holds, and `Edit` changes it and saves a new
+version. The words for both are in [`aulora_api::documents`](../../../crates/api/src/documents.rs) and
+the same for every client. How the engines run is in [their README](engines/README.md).
+
+**Views come in parts** of about 1 MiB of JSON, 64 MiB in all. The server keeps them for five minutes,
+128 MiB at most, so that the next part doesn't read the file again. Access is checked for every part.
+
+**An edit counts places in the version it names.** If that isn't the current one any more, the edit is
+made to both. In the old one it has to be right, or it is refused for its own sake. In the current one
+each place is looked up again, and it has to be the same thing: a paragraph with the same text, a slide
+that is where it was or unchanged, a cell in a sheet whose rows and columns haven't shifted. Then the
+result is a version over the current one, and `merged` says that somebody else's changes are in it.
+Anything less certain is `Moved`, with the current version and the reason. Nothing is saved then, and
+the client still has what was typed. It can show the current version and make the change again there, or
+send it with `beside`, which saves over the old version and leaves a conflict to decide, as a stale
+save does. A picture never fits another one.
+
+Edits of one file wait for each other in this process. What saves in between by another way, such as
+Drive or an upload, makes the edit a conflict, and neither is lost.
+
+**At most once.** `file_edits` keeps a keyed digest of what was asked under a save ID, and the log's
+receipt what came of it. A repeat gets the same answer, at any time and whatever is current by then. The
+same ID for something else is refused. A refused edit leaves its ID free.
+
+**Results of formulas** say with `differs` that LibreOffice may show something else, and with `unknown`
+that and why the result can't be told here. `staleCharts` says after an edit that charts or pivot
+tables still show the old numbers until Excel opens the file. An app has to say all three.
+
+A PDF's text and its places aren't in a view: a client draws the pages from the bytes, and selects with
+the library that draws them.
+
+## Seams for other packages
 
 **Connections** implement [`Grants`](grants.rs) and connect with `use_grants`: `owns` says whether a
 connection to Drive is the caller's own, and `token` gives an access token, which is their
@@ -122,7 +151,8 @@ and the server's shared client can't promise that.
 
 - `FILE_RETENTION_DAYS` removes the content of versions that were replaced longer ago than that, at
   least 30 days. Without it every version stays. The history always keeps its entries.
-- A deleted file can be brought back for 30 days. Then its content and its name go.
+- A deleted file can be brought back for 30 days. Then its content, its name and the digests of its
+  edits go.
 - Bytes stay for seven days, and are deleted only under `NoBackup::hold`. See
   [attachments](../attachments/README.md#what-goes-away).
 - With an account go its private files. One that others may edit becomes the first one's among them.

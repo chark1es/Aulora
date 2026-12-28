@@ -6,6 +6,7 @@ mod act;
 mod change;
 mod drive;
 mod edit;
+mod engines;
 mod grants;
 mod host;
 mod keep;
@@ -16,8 +17,8 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)] // The document engines implement this.
-pub(crate) use edit::{Editor, Refusal, use_editors};
+use edit::Editor;
+pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
 #[allow(unused_imports)] // For the connections package.
 pub(crate) use grants::{Grants, TokenError, disconnecting, picked, use_grants};
 #[allow(unused_imports)] // For the installer's restore.
@@ -30,16 +31,16 @@ use crate::{
         storage::{Fault, Storage},
     },
 };
-use aulora_api::{Code, files as api};
+use aulora_api::{Code, Id, documents::TextKind, files as api};
 use aulora_crypto::{Context, Keyring};
 use aulora_files::{Clock, Files, KeyProvider, ObjectStore, Policy, StoreError};
 use sqlx::PgPool;
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock, Weak},
+    collections::{BTreeMap, HashMap, VecDeque},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     time::Duration,
 };
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OnceCell, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
 /// The largest file with a history. All of it is in memory while it is checked, sealed
@@ -49,6 +50,10 @@ const MAX_FILE: usize = 100 * 1024 * 1024;
 const AT_ONCE: usize = 4;
 /// And how many downloads. A slow reader keeps its place, so changes don't wait here.
 const DOWNLOADS: usize = 16;
+/// How much of what files hold is kept in memory, for the parts of a view that a client
+/// asks for next, and how long.
+const VIEWS: usize = 128 * 1024 * 1024;
+const VIEW_MS: i64 = 5 * 60 * 1000;
 /// How long a request waits for its place.
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -60,6 +65,11 @@ pub fn module() -> Module {
             1310,
             "files on the server",
             include_str!("../../migrations/1310_files_server.sql"),
+        )
+        .migration(
+            1311,
+            "edits on the server",
+            include_str!("../../migrations/1311_file_edits.sql"),
         )
         .command::<api::Rename>()
         .command::<api::Move>()
@@ -93,6 +103,29 @@ pub(crate) struct Cache {
     editors: OnceLock<Vec<Arc<dyn Editor>>>,
     changes: OnceLock<Arc<Semaphore>>,
     downloads: OnceLock<Arc<Semaphore>>,
+    /// What is being done to a file right now, by name.
+    turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    views: Mutex<VecDeque<Seen>>,
+}
+
+/// A version, and how its name says that it is shown.
+type View = (Id, i64, TextKind);
+
+/// What a version holds, as JSON in parts.
+struct Seen {
+    view: View,
+    until: i64,
+    parts: Arc<Vec<Vec<u8>>>,
+}
+
+/// Nothing is left half done under these locks.
+fn hold<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn busy() -> Error {
+    let why = "The server is busy with other files. Try again in a moment.";
+    Error::new(Code::Unavailable, why)
 }
 
 impl Cache {
@@ -103,16 +136,53 @@ impl Cache {
     async fn download(&self) -> Result<OwnedSemaphorePermit> {
         place(&self.downloads, DOWNLOADS).await
     }
+
+    /// Waits until nobody else in this process does the same.
+    async fn turn(&self, name: String) -> Result<OwnedMutexGuard<()>> {
+        let lock = {
+            let mut turns = hold(&self.turns);
+            turns.retain(|_, turn| turn.strong_count() > 0);
+            let known = turns.get(&name).and_then(Weak::upgrade);
+            known.unwrap_or_else(|| {
+                let lock = Arc::default();
+                turns.insert(name, Arc::downgrade(&lock));
+                lock
+            })
+        };
+        let turn = tokio::time::timeout(PATIENCE, lock.lock_owned()).await;
+        turn.map_err(|_| busy())
+    }
+
+    /// What a version holds, if it was viewed a moment ago. The caller checks access.
+    fn viewed(&self, view: &View, now: i64) -> Option<Arc<Vec<Vec<u8>>>> {
+        let mut views = hold(&self.views);
+        views.retain(|seen| seen.until > now);
+        let found = views.iter().find(|seen| seen.view == *view);
+        found.map(|seen| seen.parts.clone())
+    }
+
+    fn view(&self, view: View, now: i64, parts: Vec<Vec<u8>>) -> Arc<Vec<Vec<u8>>> {
+        let parts = Arc::new(parts);
+        let mut views = hold(&self.views);
+        views.push_back(Seen {
+            view,
+            until: now + VIEW_MS,
+            parts: parts.clone(),
+        });
+        let size = |seen: &Seen| seen.parts.iter().map(Vec::len).sum::<usize>();
+        // The oldest go first.
+        while views.iter().map(size).sum::<usize>() > VIEWS {
+            views.pop_front();
+        }
+        parts
+    }
 }
 
 async fn place(among: &OnceLock<Arc<Semaphore>>, most: usize) -> Result<OwnedSemaphorePermit> {
     let places = among.get_or_init(|| Arc::new(Semaphore::new(most)));
     match tokio::time::timeout(PATIENCE, places.clone().acquire_owned()).await {
         Ok(place) => Ok(place.map_err(anyhow::Error::from)?),
-        Err(_) => Err(Error::new(
-            Code::Unavailable,
-            "The server is busy with other files. Try again in a moment.",
-        )),
+        Err(_) => Err(busy()),
     }
 }
 

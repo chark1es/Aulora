@@ -261,13 +261,14 @@ fn way(state: &State, file: &File) -> (Way, Option<String>) {
     if file.lost {
         return (Way::Unsupported, because(LOST));
     }
-    let editable = match file.format {
-        Format::Text => true,
-        Format::Png | Format::Jpeg | Format::Gif | Format::Webp => {
-            return (Way::View, because("Pictures are shown and not edited."));
-        }
-        format => edit::editor(state, format).is_some(),
-    };
+    if file.format == Format::Gif {
+        return (
+            Way::View,
+            because("An edit would lose what moves in the picture."),
+        );
+    }
+    // Whether this very file can be edited, a view of it says.
+    let editable = edit::editor(state, file.format).is_some();
     match (editable, file.can_edit) {
         (true, true) => (Way::EditOriginal, None),
         (true, false) => (

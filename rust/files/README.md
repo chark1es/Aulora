@@ -1013,9 +1013,10 @@ events, keys, settings and jobs that this needs. Sessions, access and revocation
   the licenses of the rest, and nothing checks its inventory: `cargo xtask license-drift`
   would call an entry for a crate that only this workspace uses stale. The three
   `fuzz/Cargo.lock` files are for testing only and neither check covers them.
-- **Edits.** The document engines implement the server's `Editor`. Each edit runs away
-  from the async threads. A UI has to show refusals and `stale_caches`, and place
-  highlights from the pages that `aulora-pdf` reports.
+- **Edits.** The server runs the document engines in
+  [a process of their own](../backend/src/files/engines/README.md) for each request. An
+  app has to show refusals, results that can't be told and charts that are stale, and
+  place highlights from the pages that `aulora-pdf` reports.
 
 ## Limits of these slices
 

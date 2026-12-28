@@ -6,7 +6,7 @@ mod fixtures;
 
 use aulora_documents::{
     Align, Applied, CellContent, CellFormat, Edit, Format, Geometry, Horizontal, Line, ListItem,
-    ListKind, Paint, SheetEdit, SlideEdit, TextFormat, WordEdit,
+    ListKind, Paint, SheetEdit, SlideEdit, TextFormat, WordEdit, blank,
 };
 use common::*;
 use fixtures::{cases, deck, memo, part, show, stale, unzip, workbook, zip};
@@ -59,6 +59,7 @@ fn write_cases() {
     spreadsheets(&root);
     stale_controls(&root);
     smoke(&root);
+    blanks(&root);
     structure(&root);
     slides(&root);
     forms(&root);
@@ -132,6 +133,43 @@ fn smoke(root: &std::path::Path) {
         &done,
         json!({"expect": {"text": "Ridgeline outlook"}}),
     );
+}
+
+/// New files with a first word or number in them, which LibreOffice has to open.
+fn blanks(root: &std::path::Path) {
+    let title = Edit::Slide {
+        slide: 0,
+        shape: 0,
+        paragraph: 0,
+        change: change("", 0, 0, "Ridgeline"),
+    };
+    let line = Edit::Word {
+        paragraph: 0,
+        change: change("", 0, 0, "Ridgeline"),
+    };
+    let new = |format| blank(format).unwrap();
+    let cell = set(
+        &new(Format::Xlsx),
+        "Sheet1",
+        "B2",
+        CellContent::Number(12.0),
+    );
+    let text = json!({"text": "Ridgeline", "part": "word/document.xml",
+        "paragraphs": ["Ridgeline"], "looks": [{"paragraph": "Ridgeline"}]});
+    let looks = json!({"text": "Ridgeline",
+        "looks": [{"slides": 1}, {"slide": 0, "text": "Ridgeline"}]});
+    let value = json!({"sheet": "Sheet1", "cell": "B2", "value": {"n": 12.0}});
+    let cases = [
+        ("blank-word", Format::Docx, line, text),
+        ("blank-slides", Format::Pptx, title, looks),
+        ("blank-cells", Format::Xlsx, cell, value),
+    ];
+    for (name, format, edit, expect) in cases {
+        let before = new(format);
+        let done = apply(format, &before, &[edit]).unwrap();
+        let said = json!({ "expect": expect });
+        put(root, name, format.as_str(), &before, &done, said);
+    }
 }
 
 /// Structural edits of one document, each made on what the last one left. What

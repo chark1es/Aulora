@@ -2,9 +2,13 @@
 //! to the storage or to Drive, which no command may do while it holds its locks. The
 //! log applies each at most once for its save ID.
 use super::{
-    MAX_FILE, drive, edit, format_of, from_log,
-    host::{access, actor},
-    log, to_format,
+    MAX_FILE, busy, drive,
+    edit::{self, Author, Change, Changed, Refusal},
+    engines, format_of, from_log,
+    host::{access, actor, open_name},
+    log,
+    rights::{self, Hold},
+    to_format,
 };
 use crate::{
     Caller, Error, Result, State,
@@ -14,7 +18,8 @@ use crate::{
 };
 use aulora_api::{
     Code, Id,
-    files::{self as api, Action, Decision, Once, Saved, Side},
+    documents::TextKind,
+    files::{self as api, Action, Decision, Edited, Once, Saved, Side, Viewed},
 };
 use aulora_files::{Actor, Choice, Fork, Receipt};
 use axum::{
@@ -59,9 +64,10 @@ fn route<A: Act>(router: Router<State>) -> Router<State> {
 pub(super) fn routes() -> Router<State> {
     let mut router = Router::new();
     router = route::<api::Create>(router);
+    router = route::<api::New>(router);
     router = route::<api::Save>(router);
     router = route::<api::Edit>(router);
-    router = route::<api::Outline>(router);
+    router = route::<api::View>(router);
     router = route::<api::Restore>(router);
     router = route::<api::Resolve>(router);
     router = route::<api::Link>(router);
@@ -102,6 +108,24 @@ impl Act for api::Create {
         let actor = author(state, caller, &self.once)?;
         let _room = state.files().room().await?;
         let bytes = uploaded(state, caller, &self.upload).await?;
+        let command = aulora_files::Create {
+            file: self.file.to_string(),
+            save: self.once.save.to_string(),
+            epoch: self.once.epoch,
+            name: self.name.trim().to_owned(),
+            format: to_format(self.format),
+            access: access(&caller.user, &self.place, &self.people),
+        };
+        let done = log(state).await?.create(&actor, command, &bytes).await;
+        saved(done.map_err(from_log)?)
+    }
+}
+
+impl Act for api::New {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
+        let actor = author(state, caller, &self.once)?;
+        // Nobody's file is read for this, and the same bytes come out every time.
+        let bytes = engines::blank(self.format).map_err(refused)?;
         let command = aulora_files::Create {
             file: self.file.to_string(),
             save: self.once.save.to_string(),
@@ -162,50 +186,244 @@ impl Act for api::Restore {
     }
 }
 
-/// The format of a file, and the editor that this server has for it.
-async fn editor(
-    state: &State,
-    file: &Id,
-) -> Result<(api::Format, std::sync::Arc<dyn edit::Editor>)> {
-    let format: Option<String> = sqlx::query_scalar("SELECT format FROM files WHERE id = $1")
-        .bind(file.as_str())
-        .fetch_optional(state.pool())
-        .await?;
-    let format = format_of(&format.ok_or_else(Error::not_found)?)?;
+/// What a file is, and the editor that this server has for it.
+struct Edits {
+    format: api::Format,
+    kind: TextKind,
+    editor: std::sync::Arc<dyn edit::Editor>,
+}
+
+async fn editor(state: &State, file: &Id) -> Result<Edits> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT format, name FROM files WHERE id = $1")
+            .bind(file.as_str())
+            .fetch_optional(state.pool())
+            .await?;
+    let (format, name) = row.ok_or_else(Error::not_found)?;
+    let format = format_of(&format)?;
     let editor = edit::editor(state, format)
         .ok_or_else(|| Error::invalid("This server can't edit files of this kind."))?;
-    Ok((format, editor))
+    let name = open_name(state, file.as_str(), &name);
+    Ok(Edits {
+        format,
+        kind: engines::kind(name.as_deref()),
+        editor,
+    })
+}
+
+fn refused(why: Refusal) -> Error {
+    match why {
+        Refusal::No(why) | Refusal::Moved(why) => {
+            Error::invalid(format!("That doesn't work: {why}."))
+        }
+        Refusal::Busy => busy(),
+    }
 }
 
 /// Runs an editor away from the requests, since it reads bytes from strangers and may
 /// take a while.
 async fn work<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, edit::Refusal> + Send + 'static,
-) -> Result<T> {
+    work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
+) -> Result<Result<T, Refusal>> {
     let done = tokio::task::spawn_blocking(work).await;
-    let done = done.map_err(|_| Error::invalid("The file couldn't be read."))?;
-    done.map_err(|refusal| Error::invalid(format!("That can't be edited: {}.", refusal.0)))
+    done.map_err(|_| Error::invalid("The file couldn't be read."))
+}
+
+/// What an edit came to before, if this is a repeat of one. The caller may read the file.
+async fn edited(state: &State, file: &Id, save: &Id, digest: &[u8]) -> Result<Option<Edited>> {
+    type Row = (Vec<u8>, bool, bool, Option<i64>, Option<i64>, Option<i64>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT e.digest, e.merged, e.stale_charts, r.revision_id, r.head_id, r.conflict_id
+         FROM file_edits e LEFT JOIN file_receipts r USING (file_id, save_id)
+         WHERE e.file_id = $1 AND e.save_id = $2",
+    )
+    .bind(file.as_str())
+    .bind(save.as_str())
+    .fetch_optional(state.pool())
+    .await?;
+    let Some((known, merged, stale_charts, revision, head, conflict)) = row else {
+        return Ok(None);
+    };
+    if known != digest {
+        return Err(from_log(aulora_files::Error::Reused));
+    }
+    Ok(revision.zip(head).map(|(revision, head)| Edited::Saved {
+        saved: Saved {
+            revision,
+            head,
+            conflict,
+            fork: None,
+        },
+        merged,
+        stale_charts,
+    }))
+}
+
+/// Says whose edit it is and what is asked, whatever the epoch.
+fn digest(edit: &api::Edit, log: &super::Log, caller: &Caller) -> Result<Vec<u8>> {
+    let asked = (&caller.user, edit.base, &edit.edits, edit.beside);
+    Ok(log.digests().tag("edit", &serde_json::to_vec(&asked)?))
+}
+
+/// The bytes that the edits were made to, and what came of them.
+type Made = (Vec<u8>, Result<Changed, Refusal>);
+
+/// Makes the edits to the version they were written for, or to `head` if that is given.
+async fn make(
+    state: &State,
+    actor: &Actor,
+    caller: &Caller,
+    edit: &api::Edit,
+    head: Option<i64>,
+) -> Result<Made> {
+    let base = version(state, actor, &edit.file, edit.base).await?;
+    let Edits {
+        format,
+        kind,
+        editor,
+    } = editor(state, &edit.file).await?;
+    let current = match head {
+        Some(head) => Some(version(state, actor, &edit.file, head).await?),
+        None => None,
+    };
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM accounts WHERE user_id = $1")
+        .bind(caller.user.as_str())
+        .fetch_optional(state.pool())
+        .await?;
+    let change = Change {
+        format,
+        kind,
+        base,
+        head: current,
+        edits: edit.edits.clone(),
+        by: Author {
+            name: name.unwrap_or_else(|| caller.user.to_string()),
+            at: state.now(),
+        },
+    };
+    let made = work(move || {
+        let done = editor.apply(&change);
+        Ok((change.head.unwrap_or(change.base), done))
+    });
+    made.await?.map_err(refused)
 }
 
 impl Act for api::Edit {
-    async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Edited> {
         let actor = author(state, caller, &self.once)?;
+        let log = log(state).await?;
+        // First, so that nobody learns of a file that they may not read, or has the server
+        // work on one that they may not change. The save asks again.
+        let right = {
+            let mut db = state.pool().acquire().await?;
+            let file = self.file.as_str();
+            rights::reads(&mut db, &caller.user, file, Hold::No, state.now()).await?
+        };
+        if !right.edit {
+            return Err(Error::not_found());
+        }
+        let digest = digest(&self, log, caller)?;
+        // One after another, so that each goes into what the one before it saved.
+        let _turn = state.files().turn(format!("edit:{}", self.file)).await?;
+        if let Some(done) = edited(state, &self.file, &self.once.save, &digest).await? {
+            return Ok(done);
+        }
+        if actor.epoch != self.once.epoch {
+            return Err(from_log(aulora_files::Error::Expired));
+        }
         let _room = state.files().room().await?;
-        // First, so that nobody learns of a file that they may not read.
-        let bytes = version(state, &actor, &self.file, self.base).await?;
-        let (format, editor) = editor(state, &self.file).await?;
-        let edits = self.edits;
-        let bytes = work(move || editor.apply(format, &bytes, &edits)).await?;
-        save(state, &actor, &self.file, &self.once, self.base, &bytes).await
+        let head = log.head(&actor, self.file.as_str()).await;
+        let head = head.map_err(from_log)?.id;
+        let newer = (head != self.base).then_some(head);
+        let (mut on, mut merged) = (head, newer.is_some());
+        let (mut before, mut done) = make(state, &actor, caller, &self, newer).await?;
+        if let Err(Refusal::Moved(why)) = &done {
+            if !self.beside {
+                return Ok(Edited::Moved {
+                    head,
+                    why: format!("That doesn't fit any more: {why}."),
+                });
+            }
+            (on, merged) = (self.base, false);
+            (before, done) = make(state, &actor, caller, &self, None).await?;
+        }
+        let done = done.map_err(refused)?;
+        let stale_charts = done.stale_charts;
+        if done.bytes == before {
+            // It is that way already, so there is no new version.
+            let saved = Saved {
+                revision: on,
+                head,
+                conflict: None,
+                fork: None,
+            };
+            return Ok(Edited::Saved {
+                saved,
+                merged,
+                stale_charts,
+            });
+        }
+        drop(before);
+        sqlx::query(
+            "INSERT INTO file_edits VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (file_id, save_id) DO UPDATE
+                SET merged = excluded.merged, stale_charts = excluded.stale_charts",
+        )
+        .bind(self.file.as_str())
+        .bind(self.once.save.as_str())
+        .bind(&digest)
+        .bind(merged)
+        .bind(stale_charts)
+        .execute(state.pool())
+        .await?;
+        let saved = save(state, &actor, &self.file, &self.once, on, &done.bytes).await?;
+        Ok(Edited::Saved {
+            saved,
+            merged,
+            stale_charts,
+        })
     }
 }
 
-impl Act for api::Outline {
-    async fn act(self, state: &State, caller: &Caller) -> Result<Value> {
-        let _room = state.files().room().await?;
-        let bytes = version(state, &actor(caller, 0), &self.file, self.revision).await?;
-        let (format, editor) = editor(state, &self.file).await?;
-        work(move || editor.outline(format, &bytes)).await
+impl Act for api::View {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Viewed> {
+        let actor = actor(caller, 0);
+        // Asked for every part: access can end between two.
+        let log = log(state).await?;
+        let known = log.revision(&actor, self.file.as_str(), self.revision);
+        known.await.map_err(from_log)?;
+        let Edits {
+            format,
+            kind,
+            editor,
+        } = editor(state, &self.file).await?;
+        let key = (self.file.clone(), self.revision, kind);
+        let files = state.files();
+        let parts = match files.viewed(&key, state.now()) {
+            Some(parts) => parts,
+            None => {
+                let turn = format!("view:{}:{}", self.file, self.revision);
+                let _turn = files.turn(turn).await?;
+                // Somebody may have opened it while this waited.
+                match files.viewed(&key, state.now()) {
+                    Some(parts) => parts,
+                    None => {
+                        let _room = files.room().await?;
+                        let bytes = version(state, &actor, &self.file, self.revision).await?;
+                        let made = work(move || editor.view(format, kind, &bytes)).await?;
+                        files.view(key, state.now(), made.map_err(refused)?)
+                    }
+                }
+            }
+        };
+        let part = parts
+            .get(self.part)
+            .ok_or_else(|| Error::invalid("There is no such part."))?;
+        Ok(Viewed {
+            revision: self.revision,
+            parts: parts.len(),
+            content: serde_json::from_slice(part)?,
+        })
     }
 }
 

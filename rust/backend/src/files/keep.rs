@@ -83,6 +83,10 @@ async fn purge(run: &Run) -> Result<()> {
                 .bind(file)
                 .execute(ctx.db())
                 .await?;
+            sqlx::query("DELETE FROM file_edits WHERE file_id = $1")
+                .bind(file)
+                .execute(ctx.db())
+                .await?;
             ctx.commit().await?;
         }
         if (due.len() as i64) < BATCH {
