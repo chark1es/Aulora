@@ -623,10 +623,44 @@ impl Desktop {
         let Some((number, name)) = account.map(|it| (it.number, it.name().to_owned())) else {
             return;
         };
+        // What is written in a conversation that nobody has open is only in the store.
+        let answer = people.read(cx).has_unsent_words(number);
+        let (desktop, shell) = (self.clone(), shell.downgrade());
+        let handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            let writes = answer.recv().await.unwrap_or(false);
+            let _ = handle.update(cx, |_, window, cx| {
+                let Some(shell) = shell.upgrade() else {
+                    return;
+                };
+                // Someone can have gone to another server meanwhile.
+                if shell.read(cx).shown_server(cx).as_ref() == Some(&server) {
+                    let who = (server, number, name);
+                    desktop.put_question(&shell, leaves, who, writes, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The question itself. `writes` says whether the store has unsent words.
+    fn put_question(
+        self: &Rc<Self>,
+        shell: &Entity<Shell>,
+        leaves: AccountRequest,
+        (server, number, name): (SharedString, u64, String),
+        writes: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(people) = self.people.get().cloned() else {
+            return;
+        };
         if window.has_active_prompt() || self.asking.get().is_some() {
             return;
         }
-        let asked = self.lost_with(&server, cx);
+        let mut asked = self.lost_with(&server, cx);
+        asked.loss.drafts |= writes;
         let deletes = leaves == AccountRequest::Delete;
         let kept = if deletes {
             "Your account, its sessions and your personal settings are gone for good, also from \

@@ -248,17 +248,54 @@ fn deletes(stage: &mut Stage, cx: &mut TestAppContext) -> aulora_api::Id {
     stage.page(cx);
     stage.tab_to("Delete account…", cx);
     stage.press("enter", cx);
+    // The conversation isn't open any more, so the store is asked first.
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
     let (question, detail) = cx.pending_prompt().unwrap();
     assert!(
         question.starts_with("Delete your account in "),
         "{question}"
     );
     // Asked now, because nobody asks once it is gone.
-    assert!(detail.starts_with("Unsent messages "), "{detail}");
+    let lost = "Unsent messages will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
     cx.simulate_prompt_answer("Delete account");
     let name = "identity.delete_account";
     stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
     fixtures::id(stage.left(name)[0]["op"].as_str().unwrap())
+}
+
+/// What the question before signing out says.
+fn before_signing_out(stage: &mut Stage, cx: &mut TestAppContext) -> String {
+    stage.go("account/page/profile", cx);
+    stage.answer("identity.me", &me(), cx);
+    stage.page(cx);
+    stage.tab_to("Sign out", cx);
+    stage.press("enter", cx);
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(question.starts_with("Sign out of "), "{question}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(is_signed_in(stage, cx));
+    detail
+}
+
+#[gpui::test]
+fn signing_out_names_a_message_that_is_half_written(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    let detail = before_signing_out(&mut stage, cx);
+    let lost = "Unsent messages will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+}
+
+#[gpui::test]
+fn signing_out_warns_of_nothing_that_is_not_there(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    let detail = before_signing_out(&mut stage, cx);
+    assert!(detail.starts_with("What Aulora has kept of "), "{detail}");
 }
 
 fn is_signed_in(stage: &Stage, cx: &mut TestAppContext) -> bool {

@@ -463,8 +463,8 @@ impl People {
         self.talking.get(&number)?.talks.get(channel)
     }
 
-    /// Stands for the messages and changes of an account that the server doesn't have. Nothing
-    /// if it has all of them.
+    /// Stands for the messages and changes of an account that the server doesn't have, and for
+    /// what is written in open conversations. Nothing if there is none.
     pub fn unsent_mark(&self, number: u64) -> Option<u64> {
         let talks = &self.talking.get(&number)?.talks;
         let (unsent, posted) = (talks.unsent(), talks.posted());
@@ -473,7 +473,29 @@ impl People {
         for id in ids.chain(posted.iter().map(|one| &one.id)) {
             id.hash(&mut mark);
         }
-        (!unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+        let mut writes = false;
+        for text in talks.written() {
+            text.hash(&mut mark);
+            writes = true;
+        }
+        (writes || !unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+    }
+
+    /// Whether the store has anything that someone wrote and didn't send, also in conversations
+    /// that nobody has open. The answer comes from the store's thread, and never without one.
+    pub fn has_unsent_words(&self, number: u64) -> async_channel::Receiver<bool> {
+        let (sender, answer) = async_channel::bounded(1);
+        if let Some(account) = self.accounts().account(number) {
+            let own = format!("user:{}", account.kept.user);
+            let channels = account.lists.channels().map(|channel| channel.id.clone());
+            let channels: Vec<Id> = channels.collect();
+            self.desk.store(
+                number,
+                move |store| aulora_conversation::has_unsent_words(store, &own, &channels),
+                move |has| drop(sender.try_send(has)),
+            );
+        }
+        answer
     }
 
     /// A tab shows this conversation. Call [`Self::close`] when it no longer does.
