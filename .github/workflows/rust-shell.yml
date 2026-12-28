@@ -76,7 +76,6 @@ jobs:
         run: |
           cargo xtask license-drift
           cargo deny check licenses
-          sha256sum Cargo.lock deny.toml licenses/inventory.toml | diff - <(tail -n 3 evidence/m0a/licenses.txt)
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -304,8 +303,9 @@ jobs:
           if-no-files-found: error
 
   identity-archive:
-    # Like `benchmark`: stale after a change to the importer, the server slice or
-    # the lockfile, until the recording is made again. `identity` always compares.
+    # Like `benchmark`: stale after a change to the importer, the server slice, the
+    # lockfile or the inventory, until the recordings are made again. `identity` always
+    # compares, and `quick` always checks the licences themselves.
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
@@ -318,3 +318,8 @@ jobs:
       - name: Verify the recorded Identity-100 comparison
         working-directory: rust
         run: python3 -B m0c/run.py --verify
+      - name: Verify the recorded licence result
+        if: always()
+        working-directory: rust
+        shell: bash
+        run: sha256sum Cargo.lock deny.toml licenses/inventory.toml | diff - <(tail -n 3 evidence/m0a/licenses.txt)
