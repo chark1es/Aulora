@@ -14,6 +14,7 @@ use objc2::{
     rc::{Allocated, Retained},
     runtime::{AnyObject, Bool},
 };
+use objc2_core_foundation::CGVector;
 use objc2_foundation::{NSArray, NSError, NSInteger, NSRect, NSString, NSUInteger};
 
 /// How long something may take to appear, in seconds.
@@ -44,6 +45,8 @@ pub enum Kind {
     /// A field above a list, which then shows what is found.
     Search,
     Image,
+    /// All of its rows, also those that nobody sees now.
+    List,
 }
 
 /// Values of `UIDeviceOrientation`.
@@ -106,6 +109,7 @@ impl App {
                 Kind::Key => msg_send![app, keys],
                 Kind::Search => msg_send![app, searchFields],
                 Kind::Image => msg_send![app, images],
+                Kind::List => msg_send![app, tables],
             }
         }
     }
@@ -236,6 +240,10 @@ impl App {
         let heard = RcBlock::new(move |issue: *mut AnyObject| {
             // SAFETY: an XCUIAccessibilityAuditIssue, or nil, for as long as this runs.
             if let Some(issue) = unsafe { issue.as_ref() } {
+                if is_apples(issue) {
+                    eprintln!("checks: the audit passes over {}", described(issue));
+                    return Bool::YES;
+                }
                 let picture = format!("{pictures}-finding-{}.png", found.borrow().len() + 1);
                 let words = format!("{}, {}", described(issue), photographed(&picture));
                 eprintln!("checks: the audit found {words}");
@@ -256,6 +264,19 @@ impl App {
         };
         ran.map_err(|why| why.localizedDescription().to_string())
     }
+}
+
+/// The button that empties a search field is too small for the audit in every app. It is Apple's
+/// own, and so is its place. Nothing else is passed over.
+fn is_apples(issue: &AnyObject) -> bool {
+    /// `XCUIAccessibilityAuditTypeHitRegion`
+    const TOO_SMALL: u64 = 1 << 2;
+    // SAFETY: two properties of an XCUIAccessibilityAuditIssue.
+    let (kind, element): (u64, Option<Retained<AnyObject>>) =
+        unsafe { (msg_send![issue, auditType], msg_send![issue, element]) };
+    let name = "Clear text".to_owned();
+    let element = element.map(|object| Element { object, name });
+    kind == TOO_SMALL && element.is_some_and(|own| own.is_there() && own.label() == own.name)
 }
 
 /// What the audit says about one of its findings, and what it is about.
@@ -304,19 +325,37 @@ impl Element {
         unsafe { msg_send![&*self.object, frame] }
     }
 
+    /// Of one that is there.
+    fn label(&self) -> String {
+        // SAFETY: a property that every element has.
+        let label: Retained<NSString> = unsafe { msg_send![&*self.object, label] };
+        label.to_string()
+    }
+
+    /// Whether somebody sees all of it in this list, or at least a part of it.
+    pub fn is_seen_in(&self, list: &Self, whole: bool) -> bool {
+        if !self.is_there() {
+            return false;
+        }
+        let ends = |rect: NSRect| (rect.origin.y, rect.origin.y + rect.size.height);
+        let ((top, bottom), (first, last)) = (ends(self.frame()), ends(list.frame()));
+        if whole {
+            // What the two say can differ by less than a point.
+            top > first - 1. && bottom < last + 1.
+        } else {
+            top < last && bottom > first
+        }
+    }
+
     /// Its type, as a number of `XCUIElementType`, its name and its place.
     fn described(&self) -> String {
         // The other properties fail the check without one.
         if !self.is_there() {
             return "an element that isn't there any more".into();
         }
-        // SAFETY: properties that every element has.
-        let (kind, label): (NSUInteger, Retained<NSString>) = unsafe {
-            (
-                msg_send![&*self.object, elementType],
-                msg_send![&*self.object, label],
-            )
-        };
+        // SAFETY: a property that every element has.
+        let kind: NSUInteger = unsafe { msg_send![&*self.object, elementType] };
+        let label = self.label();
         let (at, size) = (self.frame().origin, self.frame().size);
         format!(
             "“{label}”, element type {kind}, {} × {} at {}, {}",
@@ -335,6 +374,19 @@ impl Element {
         self.wait();
         // SAFETY: takes nothing.
         let () = unsafe { msg_send![&*self.object, tap] };
+    }
+
+    /// Where it is on the screen, for what XCTest takes for covered although a finger reaches it.
+    /// That is so with the photos in Apple's own sheet.
+    pub fn touch(&self) {
+        self.wait();
+        let middle = CGVector { dx: 0.5, dy: 0.5 };
+        // SAFETY: a place in the element, in parts of its size, and a gesture there.
+        unsafe {
+            let place: Retained<AnyObject> =
+                msg_send![&*self.object, coordinateWithNormalizedOffset: middle];
+            let () = msg_send![&*place, tap];
+        }
     }
 
     /// Without waiting for it.

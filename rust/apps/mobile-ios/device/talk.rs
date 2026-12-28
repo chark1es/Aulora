@@ -27,7 +27,12 @@ fn says(channel: &str, words: &str) -> String {
 fn open(channel: &str) -> App {
     let app = lists();
     app.begins(Kind::Row, channel).tap();
-    app.element(Kind::Area, "Message").wait();
+    let field = app.element(Kind::Area, "Message");
+    // A check that failed can have left words there, which would stand before those of this one.
+    if !field.text().is_empty() {
+        app.element(Kind::Button, "Send").tap();
+        until("the words from before are gone", || field.text().is_empty());
+    }
     app
 }
 
@@ -101,7 +106,7 @@ pub fn sends_a_photo() {
     if !leaves_out("photo") {
         app.element(Kind::Button, "Add files").tap();
         app.element(Kind::Button, "Photos").tap();
-        app.own_photo().tap();
+        app.own_photo().touch();
         // The word for it differs between versions of iOS.
         let [add, done] = ["Add", "Done"].map(|name| app.element(Kind::Button, name));
         until("the photo can be taken", || {
@@ -169,11 +174,13 @@ pub fn searches() {
     let found = app.begins(Kind::Row, &format!("{MIRA} · {MARKS}, {said}"));
     found.tap();
     app.element(Kind::Area, "Message").wait();
-    app.contains(Kind::Row, &format!(": {said}")).wait();
+    let list = app.element(Kind::List, "Messages");
+    let there = app.contains(Kind::Row, &format!(": {said}"));
+    until("the message is in view", || there.is_seen_in(&list, true));
     let last = app.contains(Kind::Row, &format!("Mark {LATER} is"));
     assert!(
-        !last.is_there(),
-        "it went to the end, and not to the message"
+        !last.is_seen_in(&list, false),
+        "all of it is in view, so this shows nothing"
     );
 
     way_back(&app).tap();
