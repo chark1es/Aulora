@@ -46,6 +46,12 @@ struct Work<'p, 'a, 'b> {
 
 pub(crate) fn plan(parts: &Parts, main: usize, edit: &SheetEdit) -> Result<Option<Plan>, Refusal> {
     let book = Book::load(parts, main)?;
+    // Each edit names its sheet, and so does every formula.
+    let mut names: Vec<String> = book.sheets.iter().map(|s| s.name.to_lowercase()).collect();
+    names.sort_unstable();
+    if names.windows(2).any(|w| w[0] == w[1]) {
+        return Err(Refusal("two sheets have the same name"));
+    }
     let grids = book::grids(parts, &book)?;
     let cells = describe(&book, &grids)?;
     let mut work = Work {
@@ -429,6 +435,7 @@ impl Work<'_, '_, '_> {
         for drawing in drawings.filter_map(|l| l.target) {
             anchors(&mut self.draft, &drawing, shift)?;
         }
+        let stretches = model::stretches(xml);
         // Where each formula cell of the sheet goes.
         let goes: BTreeMap<(u32, u32), Option<(u32, u32)>> = grid
             .cells
@@ -450,7 +457,7 @@ impl Work<'_, '_, '_> {
             })
         });
         own.cells = cells.collect();
-        reshaped(&mut self.shape.model.sheets[at], shift);
+        reshaped(&mut self.shape.model.sheets[at], stretches, shift);
         let doubtful = moved.doubtful.iter().filter_map(|&(on, row, col)| {
             if on != at {
                 return Some((on, row, col));
@@ -542,8 +549,10 @@ fn placed_cells(cells: Vec<Cell>) -> BTreeMap<(u32, u32), Cell> {
         .collect()
 }
 
-/// The rows, columns and merged cells of a sheet after a move.
-fn reshaped(sheet: &mut SheetModel, shift: Shift) {
+/// The rows, columns and merged cells of a sheet after a move. `stretches` are the
+/// columns as the sheet lists them: two that say the same are told as one, but
+/// others can come between them.
+fn reshaped(sheet: &mut SheetModel, stretches: Vec<ColumnModel>, shift: Shift) {
     if shift.rows {
         let rows = std::mem::take(&mut sheet.rows).into_iter();
         let rows = rows.filter_map(|r| {
@@ -554,8 +563,7 @@ fn reshaped(sheet: &mut SheetModel, shift: Shift) {
         });
         sheet.rows = rows.collect();
     } else {
-        let columns = std::mem::take(&mut sheet.columns).into_iter();
-        let columns = columns.filter_map(|c| {
+        let columns = stretches.into_iter().filter_map(|c| {
             let end = address::MAX_COL;
             let pushed = shift.insert && c.last + shift.count > end;
             let (first, last) = if pushed {

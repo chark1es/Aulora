@@ -694,3 +694,23 @@ fn a_prefix_declared_on_a_paragraph_goes_along() {
     let why = "the document's markup is written in a way this editor can't add to";
     assert_eq!(done(&mixed, join(0, "a")), Err(why));
 }
+
+/// A table of contents is a field over many paragraphs, empty ones among them.
+#[test]
+fn an_empty_paragraph_in_a_field_takes_no_text() {
+    let mark = |kind| paragraph(&format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>"));
+    let before = document(&format!(
+        "{}{}<w:p/>{}<w:p/>",
+        mark("begin"),
+        mark("separate"),
+        mark("end")
+    ));
+    let typed = |paragraph| {
+        let change = change("", 0, 0, "text");
+        let edit = Edit::Word { paragraph, change };
+        let found = apply(Format::Docx, &before, &[edit]);
+        found.map(|_| ()).map_err(|why| why.0)
+    };
+    assert_eq!(typed(2), Err("the range crosses a field"));
+    assert_eq!(typed(4), Ok(()));
+}

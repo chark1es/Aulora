@@ -40,7 +40,11 @@ fn recounted(xml: &Xml, new: &dyn Fn(usize) -> Option<usize>, out: &mut Splices)
         let Some(own) = xml.find_attribute(node, Ns::None, "localSheetId") else {
             continue;
         };
-        match own.value.parse().ok().and_then(new) {
+        // One that names no sheet by number is left as it is.
+        let Ok(at) = own.value.parse::<usize>() else {
+            continue;
+        };
+        match new(at) {
             Some(at) => out.replace(own.span.clone(), format!(" localSheetId=\"{at}\"")),
             None => out.replace(xml.nodes[node].span.clone(), ""),
         }
@@ -88,7 +92,7 @@ pub(crate) fn add(
         let ids = entries
             .iter()
             .filter_map(|&n| number::<u32>(xml, n, "sheetId"));
-        let id = ids.max().unwrap_or(0) + 1;
+        let id = ids.max().unwrap_or(0).checked_add(1).ok_or(UNREADABLE)?;
         let near = entries.get(at).or(entries.last()).ok_or(UNREADABLE)?;
         let linked = xml
             .find_attribute(*near, Ns::Link, "id")
@@ -110,7 +114,11 @@ pub(crate) fn add(
             element.span.end
         };
         out.replace(place..place, made);
-        recounted(xml, &|own| Some(own + usize::from(own >= at)), out);
+        recounted(
+            xml,
+            &|own| Some(own.saturating_add(usize::from(own >= at))),
+            out,
+        );
         Ok(())
     })
 }
@@ -202,7 +210,7 @@ pub(crate) fn used(
     texts: &[(usize, String)],
     sheet: usize,
 ) -> Result<bool, Refusal> {
-    let name = book.sheets[sheet].name.as_str();
+    let name = book.sheets.get(sheet).ok_or(UNREADABLE)?.name.as_str();
     let probe = Recasting::new(book, Recast::Rename(name, "?"));
     let spans = Refusal("a formula in the workbook may read a span of sheets");
     let mut used = false;

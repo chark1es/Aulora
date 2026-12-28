@@ -45,7 +45,7 @@ both. CI runs each of those engines in a job of its own.
 
 `./fuzz.sh ENGINE SECONDS` runs an engine's fuzz targets with a nightly compiler
 and `cargo-fuzz`. [CI](../../.github/workflows/rust-files-fuzz.yml) gives each a
-minute on a pull request and half an hour twice a week.
+minute on a pull request and an hour twice a week.
 
 [The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
 `docker run` lines.

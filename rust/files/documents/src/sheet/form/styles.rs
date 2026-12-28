@@ -7,7 +7,7 @@ use crate::{
     draft::{Draft, append, prepend},
     xml::{Ns, Splices, Xml, escape, writable},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const UNREADABLE: Refusal = Refusal("the workbook's formats are unreadable");
 /// Excel holds no more.
@@ -67,9 +67,10 @@ fn part(draft: &mut Draft, main: &str) -> Result<String, Refusal> {
     Ok(name)
 }
 
-/// An element's attributes with some set, or taken away.
+/// An element's attributes with some set, or taken away, and the prefixes it
+/// declares for them.
 pub(crate) fn attributed(xml: &Xml, node: usize, sets: &[(&str, Option<String>)]) -> String {
-    let mut made = String::new();
+    let mut made = xml.declared(node);
     for attribute in &xml.nodes[node].attributes {
         if !sets.iter().any(|(name, _)| attribute.plain(name)) {
             made += &xml.source[attribute.span.clone()];
@@ -147,7 +148,8 @@ fn font(xml: &Xml, like: Option<usize>, p: &str, format: &CellFormat) -> String 
     children.extend(own.into_iter().map(|(name, made)| (place(name), made)));
     children.sort_by_key(|c| c.0);
     let inner: String = children.into_iter().map(|c| c.1).collect();
-    format!("<{p}font>{inner}</{p}font>")
+    let declared = like.map(|n| xml.declared(n)).unwrap_or_default();
+    format!("<{p}font{declared}>{inner}</{p}font>")
 }
 
 /// A list that grows: what is added goes to its end.
@@ -193,7 +195,7 @@ impl Growing {
 /// The number formats, whose own numbers start past the built-in ones.
 struct Codes {
     known: BTreeMap<String, u32>,
-    next: u32,
+    used: BTreeSet<u32>,
     made: Vec<(u32, String)>,
 }
 
@@ -210,11 +212,11 @@ impl Codes {
         for (id, code) in own.chain(BUILT_IN.iter().map(|b| (b.0, b.1.to_owned()))) {
             means.entry(id).or_insert(code);
         }
-        let next = means.keys().copied().max().unwrap_or(0).max(163) + 1;
+        let used = means.keys().copied().collect();
         let known = means.into_iter().map(|(id, code)| (code, id)).collect();
         Self {
             known,
-            next,
+            used,
             made: Vec::new(),
         }
     }
@@ -223,11 +225,12 @@ impl Codes {
         if let Some(known) = self.known.get(code) {
             return *known;
         }
-        let next = self.next;
-        self.next += 1;
-        self.known.insert(code.to_owned(), next);
-        self.made.push((next, code.to_owned()));
-        next
+        let mut free = (164..u32::MAX).filter(|id| !self.used.contains(id));
+        let id = free.next().unwrap_or(u32::MAX);
+        self.used.insert(id);
+        self.known.insert(code.to_owned(), id);
+        self.made.push((id, code.to_owned()));
+        id
     }
 
     fn write(&self, xml: &Xml, p: &str, out: &mut Splices) {
@@ -265,7 +268,8 @@ fn cell(
     format: &CellFormat,
     (fonts, fills, codes): (&mut Growing, &mut Growing, &mut Codes),
 ) -> String {
-    let p = xml.nodes[like].prefix();
+    // A font or a fill goes into another list than the format itself.
+    let (p, root) = (xml.nodes[like].prefix(), xml.nodes[0].prefix());
     let mut sets: Vec<(&str, Option<String>)> = Vec::new();
     let worded = CellFormat {
         number: None,
@@ -277,18 +281,19 @@ fn cell(
     if worded != CellFormat::default() {
         let all = listed(xml, "fonts", "font");
         let own = number::<usize>(xml, like, "fontId").unwrap_or(0);
-        let id = fonts.add(font(xml, all.get(own).copied(), p, format));
+        let id = fonts.add(font(xml, all.get(own).copied(), root, format));
         sets.push(("fontId", Some(id.to_string())));
         sets.push(("applyFont", Some("1".to_owned())));
     }
     if let Some(fill) = &format.fill {
         let made = if fill.is_empty() {
-            format!("<{p}fill><{p}patternFill patternType=\"none\"/></{p}fill>")
+            format!("<{root}fill><{root}patternFill patternType=\"none\"/></{root}fill>")
         } else {
             let color = fill.to_ascii_uppercase();
             format!(
-                "<{p}fill><{p}patternFill patternType=\"solid\"><{p}fgColor rgb=\"FF{color}\"/>\
-                 <{p}bgColor indexed=\"64\"/></{p}patternFill></{p}fill>"
+                "<{root}fill><{root}patternFill patternType=\"solid\">\
+                 <{root}fgColor rgb=\"FF{color}\"/><{root}bgColor indexed=\"64\"/>\
+                 </{root}patternFill></{root}fill>"
             )
         };
         sets.push(("fillId", Some(fills.add(made).to_string())));
@@ -326,7 +331,7 @@ fn cell(
         inner = format!("<{p}alignment{kept}/>");
     }
     for child in xml.children(like) {
-        if inner.is_empty() || Some(child) != alignment {
+        if aligned.is_empty() || Some(child) != alignment {
             inner += &xml.source[xml.nodes[child].span.clone()];
         }
     }

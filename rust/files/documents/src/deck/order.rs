@@ -82,10 +82,11 @@ fn list(draft: &mut Draft, main: &str, at: usize, link: &str) -> Result<(), Refu
     draft.change(main, |xml, out| {
         let entries = entries(xml);
         let ids = entries.iter().filter_map(|&n| number::<u32>(xml, n, "id"));
-        let id = ids.max().unwrap_or(255).max(255) + 1;
-        if id >= 1 << 31 {
+        let last = ids.max().unwrap_or(255).max(255);
+        if last >= (1 << 31) - 1 {
             return Err(UNREADABLE);
         }
+        let id = last + 1;
         // The prefix relationships have here, from an entry that has one. It may
         // be declared on that entry alone.
         let mut all = entries.iter().copied().chain(0..xml.nodes.len());
@@ -198,6 +199,7 @@ fn blank(layout: &Layout, strict: bool) -> String {
 fn home(draft: &Draft, main: &str, slides: &[usize]) -> String {
     match slides.first() {
         Some(&first) => folder(&draft.parts.name(first)).to_owned(),
+        None if folder(main).is_empty() => "slides".to_owned(),
         None => format!("{}/slides", folder(main)),
     }
 }

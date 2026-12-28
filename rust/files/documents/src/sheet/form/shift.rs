@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 
 const FORMULA: Refusal =
     Refusal("a formula in the workbook can't be read well enough to change it");
+const ACROSS: Refusal = Refusal("an array formula reaches across what would move");
 const OFF: Refusal = Refusal("cells would be pushed off the sheet");
 const UNREADABLE: Refusal = Refusal("the workbook is unreadable");
 
@@ -196,6 +197,12 @@ impl<'b> Recasting<'b> {
                 continue;
             }
             if !kept {
+                // What it fills beyond would stay behind as if typed in.
+                if let (Kind::Array(area), Some(shift)) = (formula.kind, shift)
+                    && shift.rect(area).is_some()
+                {
+                    return Err(ACROSS);
+                }
                 continue;
             }
             let text = formula.text.as_deref().ok_or(FORMULA)?;
@@ -273,11 +280,10 @@ fn array(
     shift: Shift,
     out: &mut Splices,
 ) -> Result<(), Refusal> {
-    let why = Refusal("an array formula reaches across what would move");
-    let new = shift.rect(area).ok_or(why)?;
+    let new = shift.rect(area).ok_or(ACROSS)?;
     let size = |r: Rect| (r.bottom - r.top, r.right - r.left);
     if size(new) != size(area) {
-        return Err(why);
+        return Err(ACROSS);
     }
     if new != area
         && let Some(own) = xml.find_attribute(node, Ns::None, "ref")
@@ -476,12 +482,13 @@ fn emptied(xml: &Xml, out: &mut Splices, gone: &[std::ops::Range<usize>]) {
         if left || element.empty {
             continue;
         }
-        // The counts in the opening tag were dropped on their own.
+        // The counts in the opening tag of these were dropped on their own.
+        let counted = matches!(*name, "mergeCells" | "dataValidations");
         let open = element.span.start..element.content.start;
         let kept: Vec<_> = element
             .attributes
             .iter()
-            .filter(|a| a.plain("count") || a.plain("manualBreakCount"))
+            .filter(|a| counted && (a.plain("count") || a.plain("manualBreakCount")))
             .map(|a| a.span.clone())
             .collect();
         let mut at = open.start;
@@ -548,14 +555,7 @@ fn lines(
     if shift.rows {
         return Ok(());
     }
-    if grid.columns_doubtful {
-        return Err(Refusal("the sheet's columns are unreadable"));
-    }
-    for node in super::model::listed(xml, "cols", "col") {
-        let (first, last) = (
-            number(xml, node, "min").ok_or(UNREADABLE)?,
-            number(xml, node, "max").ok_or(UNREADABLE)?,
-        );
+    for (first, last, node) in super::layout::stretches(xml, grid)? {
         // One that reaches the last column still does.
         let span = shift.span(first, last).or_else(|| {
             let end = address::MAX_COL;

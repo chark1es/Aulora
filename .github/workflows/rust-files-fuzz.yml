@@ -14,7 +14,7 @@ on:
     inputs:
       seconds:
         description: Seconds for each target
-        default: "1800"
+        default: "3600"
 
 concurrency:
   group: rust-files-fuzz-${{ github.ref }}
@@ -30,11 +30,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [documents, pdf, plain]
+        # The Office targets side by side, so that a pull request waits no longer
+        # for four than for one. The others run all of theirs in turn.
+        include:
+          - { engine: documents, target: file }
+          - { engine: documents, target: structure }
+          - { engine: documents, target: deck }
+          - { engine: documents, target: workbook }
+          - { engine: pdf }
+          - { engine: plain }
     env:
       FUZZ_TOOLCHAIN: nightly-2026-12-01
-      SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '1800' }}
+      SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '3600' }}
       ENGINE: ${{ matrix.engine }}
+      TARGET: ${{ matrix.target }}
     defaults:
       run:
         working-directory: rust/files
@@ -46,11 +55,11 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-fuzz@0.13.1
-      - run: ./fuzz.sh "$ENGINE" "$SECONDS_EACH"
+      - run: ./fuzz.sh "$ENGINE" "$SECONDS_EACH" "$TARGET"
       # Synthetic by construction: the fuzzer made them.
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: fuzz-${{ matrix.engine }}
+          name: fuzz-${{ matrix.engine }}-${{ matrix.target || 'all' }}
           path: rust/files/${{ matrix.engine }}/fuzz/artifacts
           if-no-files-found: ignore

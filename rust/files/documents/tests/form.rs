@@ -560,3 +560,109 @@ fn a_number_format_is_found_by_what_the_file_says_it_is() {
     let after = done(&before, edit).unwrap();
     assert!(part(&after, "xl/styles.xml").contains("numFmtId=\"164\" formatCode=\"0\""));
 }
+
+/// Excel lists each column by itself when their formats differ, and both are of
+/// one width.
+#[test]
+fn columns_put_between_two_alike_part_them() {
+    let one = |n: u32, style: u32| {
+        format!("<col min=\"{n}\" max=\"{n}\" width=\"9\" customWidth=\"1\" style=\"{style}\"/>")
+    };
+    let cols = format!("<cols>{}{}</cols>", one(2, 0), one(3, 1));
+    let rows = row(1, &[number("A1", 1.0)]);
+    let bytes = Book::new(vec![("Data", sheet(&cols, &rows, ""))]).build();
+    assert_eq!(columns(&model(&bytes).sheets[0]), [(2, 3, Some(9.0))]);
+    let edit = SheetEdit::InsertColumns {
+        sheet: "Data".into(),
+        columns: "C".into(),
+    };
+    let found = model(&done(&bytes, edit).unwrap());
+    assert_eq!(
+        columns(&found.sheets[0]),
+        [(2, 2, Some(9.0)), (4, 4, Some(9.0))]
+    );
+}
+
+#[test]
+fn an_array_is_not_left_without_its_formula() {
+    let rows = "<row r=\"1\"><c r=\"A1\"><f t=\"array\" ref=\"A1:A2\">C1:C2</f><v>1</v></c></row>\
+        <row r=\"2\"><c r=\"A2\"><v>1</v></c></row>";
+    let bytes = data(rows, "");
+    let why = "an array formula reaches across what would move";
+    assert_eq!(done(&bytes, remove_rows("Data", "1")), Err(why));
+    assert!(done(&bytes, remove_rows("Data", "1:2")).is_ok());
+}
+
+/// Such as the space between lines that Excel notes on each row.
+#[test]
+fn what_an_element_declares_for_its_attributes_stays() {
+    let own = "xmlns:x=\"urn:x\" x:descent=\"0.25\"";
+    let rows = format!("<row r=\"1\" {own}><c r=\"A1\"><v>1</v></c></row>");
+    let cols = format!("<cols {own}><col min=\"1\" max=\"1\" width=\"9\" {own}/></cols>");
+    let bytes = Book::new(vec![("Data", sheet(&cols, &rows, ""))]).build();
+    let height = SheetEdit::SetRowHeight {
+        sheet: "Data".into(),
+        rows: "1".into(),
+        height: Some(30.0),
+    };
+    let after = part(&done(&bytes, height).unwrap(), ONE);
+    assert!(after.contains("x:descent=\"0.25\" ht=\"30\""), "{after}");
+    let width = SheetEdit::SetColumnWidth {
+        sheet: "Data".into(),
+        columns: "A".into(),
+        width: Some(12.0),
+    };
+    assert!(done(&bytes, width).is_ok());
+}
+
+#[test]
+fn sheets_and_columns_that_can_be_taken_two_ways_are_refused() {
+    let twice = Book::new(vec![("One", sheet("", "", "")), ("ONE", sheet("", "", ""))]);
+    let why = "two sheets have the same name";
+    assert_eq!(done(&twice.build(), insert_rows("One", "1")), Err(why));
+    let why = "the sheet's columns are unreadable";
+    for cols in [
+        "<col min=\"1\" max=\"3\"/><col min=\"2\" max=\"4\"/>",
+        "<col min=\"1\" max=\"4294967295\"/>",
+        "<col min=\"0\" max=\"1\"/>",
+        "<col min=\"3\" max=\"2\"/>",
+    ] {
+        let cols = format!("<cols>{cols}</cols>");
+        let bytes = Book::new(vec![("Data", sheet(&cols, "", ""))]).build();
+        let edit = SheetEdit::RemoveColumns {
+            sheet: "Data".into(),
+            columns: "A".into(),
+        };
+        assert_eq!(done(&bytes, edit), Err(why), "{cols}");
+    }
+    // A size that isn't a number says nothing.
+    let rows = "<row r=\"1\" ht=\"NaN\" customHeight=\"1\"/>";
+    assert!(done(&data(rows, ""), insert_rows("Data", "3")).is_ok());
+}
+
+/// The alignment stands where the schema has it last.
+#[test]
+fn a_format_keeps_its_alignment_wherever_it_stands() {
+    let from = "<protection locked=\"0\"/>";
+    let before = changed(&budget(), "xl/styles.xml", |text| {
+        text.replacen(from, &format!("{from}<alignment horizontal=\"right\"/>"), 1)
+    });
+    let formats = model(&before).formats;
+    assert_eq!(formats[2].align, Some(Horizontal::Right));
+    let before = changed(&before, ONE, |text| {
+        text.replacen("<c r=\"B2\"", "<c s=\"2\" r=\"B2\"", 1)
+    });
+    let edit = format(
+        "B2",
+        CellFormat {
+            bold: Some(true),
+            ..CellFormat::default()
+        },
+    );
+    let formats = model(&done(&before, edit).unwrap()).formats;
+    let last = formats.last().unwrap();
+    assert_eq!(
+        (last.bold, last.align),
+        (Some(true), Some(Horizontal::Right))
+    );
+}

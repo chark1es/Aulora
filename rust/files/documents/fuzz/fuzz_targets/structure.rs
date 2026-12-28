@@ -3,43 +3,26 @@
 //! document must be refused for a reason, not for having done it.
 #![no_main]
 
+mod package;
+
 use aulora_documents::{
-    Block, Document, Edit, Format, Limits, ListItem, ListKind, TextFormat, WordEdit,
+    Block, Document, Edit, Format, Limits, ListItem, ListKind, TextChange, TextFormat, WordEdit,
 };
 use libfuzzer_sys::fuzz_target;
-use std::io::Write;
+use package::{OPEN, judge, package};
 
-fn package(body: &str) -> Vec<u8> {
-    let open = "http://schemas.openxmlformats.org";
-    let types = format!(
-        "<Types xmlns=\"{open}/package/2006/content-types\"><Default Extension=\"rels\" \
-         ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-         <Override PartName=\"/d.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.\
-         wordprocessingml.document.main+xml\"/></Types>"
-    );
-    let root = format!(
-        "<Relationships xmlns=\"{open}/package/2006/relationships\"><Relationship Id=\"a\" \
-         Type=\"{open}/officeDocument/2006/relationships/officeDocument\" Target=\"d.xml\"/>\
-         </Relationships>"
-    );
+fn wrapped(body: &str) -> Vec<u8> {
     let document = format!(
-        "<w:document xmlns:w=\"{open}/wordprocessingml/2006/main\" \
-         xmlns:mc=\"{open}/markup-compatibility/2006\"><w:body>{body}</w:body></w:document>"
+        "<w:document xmlns:w=\"{OPEN}/wordprocessingml/2006/main\" \
+         xmlns:mc=\"{OPEN}/markup-compatibility/2006\"><w:body>{body}</w:body></w:document>"
     );
-    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default();
-    for (name, text) in [
-        ("[Content_Types].xml", &types),
-        ("_rels/.rels", &root),
-        ("d.xml", &document),
-    ] {
-        writer.start_file(name, options).unwrap();
-        writer.write_all(text.as_bytes()).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
+    package(
+        &[("d.xml", "wordprocessingml.document.main")],
+        &[("d.xml", &document)],
+    )
 }
 
-fn edit(kind: u8, at: usize, index: usize, seen: String, rows: usize) -> WordEdit {
+fn edit(kind: u8, at: usize, index: usize, seen: String, rows: usize) -> Edit {
     let paragraph = index;
     let format = TextFormat {
         bold: Some(true),
@@ -50,7 +33,7 @@ fn edit(kind: u8, at: usize, index: usize, seen: String, rows: usize) -> WordEdi
         level: 1,
     };
     let length = seen.chars().count();
-    match kind % 9 {
+    Edit::WordStructure(match kind % 11 {
         0 => WordEdit::FormatText {
             paragraph,
             start: at.min(length),
@@ -90,12 +73,27 @@ fn edit(kind: u8, at: usize, index: usize, seen: String, rows: usize) -> WordEdi
             seen: rows,
             row: at,
         },
-        _ => WordEdit::InsertColumn {
+        8 => WordEdit::InsertColumn {
             table: 0,
             seen: at,
             column: 0,
         },
-    }
+        9 => WordEdit::RemoveColumn {
+            table: 0,
+            seen: at,
+            column: 0,
+        },
+        _ => {
+            let start = at.min(length);
+            let change = TextChange {
+                seen,
+                start,
+                end: length.min(start + 1),
+                text: " a & b".into(),
+            };
+            return Edit::Word { paragraph, change };
+        }
+    })
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -105,9 +103,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(body) = std::str::from_utf8(body) else {
         return;
     };
-    let bytes = package(body);
-    let limits = Limits::default();
-    let Ok(document) = Document::open(Format::Docx, &bytes, limits) else {
+    let bytes = wrapped(body);
+    let Ok(document) = Document::open(Format::Docx, &bytes, Limits::default()) else {
         return;
     };
     let (Ok(model), Ok(outline)) = (document.word(), document.outline()) else {
@@ -129,7 +126,5 @@ fuzz_target!(|data: &[u8]| {
         seen.unwrap_or_default(),
         rows.unwrap_or_default(),
     );
-    if let Err(why) = document.apply(&[Edit::WordStructure(edit)]) {
-        assert_ne!(why.0, "the edited file failed its check");
-    }
+    judge(Format::Docx, &bytes, edit);
 });

@@ -4,7 +4,7 @@
 use super::model::within;
 use crate::{
     Refusal,
-    word::{Body, Lock},
+    word::{self, Body, Lock},
     xml::{Ns, Splices, Xml},
 };
 
@@ -61,7 +61,8 @@ pub(crate) fn removable(xml: &Xml, node: usize) -> Result<(), Refusal> {
             return Err(MARKED);
         }
     }
-    (open.is_empty() && fields == 0).then_some(()).ok_or(MARKED)
+    let whole = open.is_empty() && fields == 0 && word::balanced(xml, node);
+    whole.then_some(()).ok_or(MARKED)
 }
 
 pub(crate) const SECTION: Refusal = Refusal("a section of the document ends there");

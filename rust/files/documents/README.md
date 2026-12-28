@@ -133,6 +133,8 @@ listed in `stale_caches`.
 ### What Excel edits refuse
 
 - A protected sheet, or a workbook with a reservation password.
+- A workbook with two sheets of one name, or widths of a sheet whose columns are
+  listed twice.
 - Moving rows or columns of a sheet with a table, pivot table, comments, a data
   table, a saved sort, sparklines or newer conditional formats; or that a pivot
   table reads; or where it would cut an array formula or change what one reads.
@@ -158,8 +160,11 @@ A page the edit wasn't about must be the same to the pixel, and one it was about
 must differ. Rotated, scanned and mixed-size PDFs are in
 [the PDF engine's own checks](../pdf/README.md#checks).
 
-`../fuzz.sh documents 60` fuzzes packages, and structural edits of any document
-body: what is written must pass the editor's own check.
+`../fuzz.sh documents 60` fuzzes packages, and then edits: `structure` of any
+document body, `deck` of any slide, presentation and layout, and `workbook` of any
+sheet, list of sheets and formats. Whatever file is accepted, an edit is made and
+can be undone to the very bytes, or is refused for what is wrong. "The edited file
+failed its check" counts as a fault. A name at the end runs one target alone.
 
 ## Not covered
 

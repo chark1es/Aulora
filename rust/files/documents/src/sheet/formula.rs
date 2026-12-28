@@ -111,7 +111,13 @@ impl Shift {
     /// What becomes of a stretch, from its first to its last.
     pub fn span(&self, low: u32, high: u32) -> Option<(u32, u32)> {
         if self.insert {
-            let move_on = |n: u32| if n >= self.at { n + self.count } else { n };
+            let move_on = |n: u32| {
+                if n >= self.at {
+                    n.saturating_add(self.count)
+                } else {
+                    n
+                }
+            };
             let (low, high) = (move_on(low), move_on(high));
             return (high <= self.most()).then_some((low, high));
         }

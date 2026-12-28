@@ -15,6 +15,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+const COLUMNS: Refusal = Refusal("the sheet's columns are unreadable");
 pub(crate) const RANGE: Refusal = Refusal("the range isn't one of cells");
 
 /// `3:5` or `3`, as rows from one, or the same in letters as columns.
@@ -76,6 +77,28 @@ pub(crate) fn restyle(
     Ok(made)
 }
 
+/// The first and last of each stretch of columns the sheet lists, with its
+/// element. Each has to be one of the sheet's, and none may be in two.
+pub(crate) fn stretches(xml: &Xml, grid: &Grid) -> Result<Vec<(u32, u32, usize)>, Refusal> {
+    let mut found = Vec::new();
+    for node in listed(xml, "cols", "col") {
+        let ends = (number(xml, node, "min"), number(xml, node, "max"));
+        let (Some(first), Some(last)) = ends else {
+            return Err(COLUMNS);
+        };
+        found.push((first, last, node));
+    }
+    let sound =
+        |&(first, last, _): &(u32, u32, usize)| (1..=last).contains(&first) && last <= MAX_COL;
+    let mut sorted = found.clone();
+    sorted.sort_unstable();
+    let apart = sorted.windows(2).all(|w| w[0].1 < w[1].0);
+    if grid.columns_doubtful || !found.iter().all(sound) || !apart {
+        return Err(COLUMNS);
+    }
+    Ok(found)
+}
+
 /// Sets columns' width. The list is written again: a stretch that is only
 /// partly meant is cut.
 pub(crate) fn widths(
@@ -85,9 +108,7 @@ pub(crate) fn widths(
     width: Option<f64>,
     out: &mut Splices,
 ) -> Result<(), Refusal> {
-    if grid.columns_doubtful {
-        return Err(Refusal("the sheet's columns are unreadable"));
-    }
+    let mut own = stretches(xml, grid)?;
     if !width.iter().all(|w| (0.0..=255.0).contains(w)) {
         return Err(Refusal("the width isn't between 0 and 255"));
     }
@@ -99,16 +120,6 @@ pub(crate) fn widths(
     ];
     let mut made: Vec<(u32, String)> = Vec::new();
     let mut free = first;
-    let mut own = Vec::new();
-    for node in listed(xml, "cols", "col") {
-        let (Some(low), Some(high)) = (
-            number::<u32>(xml, node, "min"),
-            number::<u32>(xml, node, "max"),
-        ) else {
-            return Err(Refusal("the sheet's columns are unreadable"));
-        };
-        own.push((low, high, node));
-    }
     own.sort_unstable();
     for (low, high, node) in own {
         // In front of what is meant, inside it and after it.
@@ -140,7 +151,8 @@ pub(crate) fn widths(
     let made = if inner.is_empty() {
         inner
     } else {
-        format!("<{p}cols>{inner}</{p}cols>")
+        let declared = list.map(|list| xml.declared(list)).unwrap_or_default();
+        format!("<{p}cols{declared}>{inner}</{p}cols>")
     };
     match list {
         Some(list) => out.replace(xml.nodes[list].span.clone(), made),

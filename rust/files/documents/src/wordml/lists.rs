@@ -87,8 +87,12 @@ pub(crate) fn number(
         if xml.uncertain(0) {
             return Err(Refusal("the document's lists are unreadable"));
         }
-        let id = highest(xml, "abstractNum", "abstractNumId") + 1;
-        number = highest(xml, "num", "numId") + 1;
+        let next = |name: &str, attribute: &str| {
+            let free = highest(xml, name, attribute).checked_add(1);
+            free.ok_or(Refusal("the document's lists are unreadable"))
+        };
+        let id = next("abstractNum", "abstractNumId")?;
+        number = next("num", "numId")?;
         let shared = ["numPicBullet", "abstractNum"];
         let made = definition(p, id, wanted.kind);
         let list =

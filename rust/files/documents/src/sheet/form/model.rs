@@ -81,6 +81,11 @@ pub(crate) fn number<T: std::str::FromStr>(xml: &Xml, node: usize, name: &str) -
     xml.attribute(node, name)?.trim().parse().ok()
 }
 
+/// A size, which has to be a number that equals itself.
+fn size(xml: &Xml, node: usize, name: &str) -> Option<f64> {
+    number(xml, node, name).filter(|n: &f64| n.is_finite())
+}
+
 pub(crate) fn yes(xml: &Xml, node: usize, name: &str) -> bool {
     matches!(xml.attribute(node, name), Some("1" | "true"))
 }
@@ -122,8 +127,8 @@ pub(crate) fn formats(xml: &Xml) -> Vec<CellFormat> {
         let mut format = font.map_or_else(CellFormat::default, |&f| fonted(xml, f));
         format.number = numbers
             .iter()
-            .find(|&&n| number(xml, n, "numFmtId") == Some(code))
-            .and_then(|&n| xml.attribute(n, "formatCode").map(str::to_owned))
+            .filter(|&&n| number(xml, n, "numFmtId") == Some(code))
+            .find_map(|&n| xml.attribute(n, "formatCode").map(str::to_owned))
             .or_else(|| {
                 let known = BUILT_IN.iter().find(|b| b.0 == code);
                 known.map(|b| b.1.to_owned())
@@ -170,7 +175,9 @@ fn fonted(xml: &Xml, font: usize) -> CellFormat {
         italic: on("i"),
         underline: on("u"),
         strike: on("strike"),
-        size: value("sz").and_then(|v| v.parse().ok()),
+        size: xml
+            .child(font, Ns::Sheet, "sz")
+            .and_then(|n| size(xml, n, "val")),
         color: rgb(xml, font, "color"),
         font: value("name").map(str::to_owned),
         ..CellFormat::default()
@@ -186,18 +193,19 @@ fn filled(xml: &Xml, fill: usize) -> Option<String> {
     }
 }
 
-fn columns(xml: &Xml) -> Vec<ColumnModel> {
+/// The columns as the sheet lists them. Two side by side may say the same.
+pub(crate) fn stretches(xml: &Xml) -> Vec<ColumnModel> {
     let all = listed(xml, "cols", "col").into_iter();
     let all = all.filter_map(|n| {
         let own = yes(xml, n, "customWidth");
         Some(ColumnModel {
             first: number(xml, n, "min")?,
             last: number(xml, n, "max")?,
-            width: number(xml, n, "width").filter(|_| own),
+            width: size(xml, n, "width").filter(|_| own),
             hidden: yes(xml, n, "hidden"),
         })
     });
-    joined(all)
+    all.collect()
 }
 
 /// Columns side by side that say the same are told as one.
@@ -205,7 +213,7 @@ pub(crate) fn joined(all: impl Iterator<Item = ColumnModel>) -> Vec<ColumnModel>
     let mut found: Vec<ColumnModel> = Vec::new();
     for column in all.filter(|c| c.width.is_some() || c.hidden) {
         let like = |last: &&mut ColumnModel| {
-            last.last + 1 == column.first
+            last.last.checked_add(1) == Some(column.first)
                 && (last.width, last.hidden) == (column.width, column.hidden)
         };
         match found.last_mut().filter(like) {
@@ -220,10 +228,10 @@ fn rows(xml: &Xml) -> Vec<RowModel> {
     let mut last = 0;
     let all = listed(xml, "sheetData", "row").into_iter();
     let all = all.map(|n| {
-        last = number(xml, n, "r").unwrap_or(last + 1);
+        last = number(xml, n, "r").unwrap_or(last.saturating_add(1));
         RowModel {
             row: last,
-            height: number(xml, n, "ht").filter(|_| yes(xml, n, "customHeight")),
+            height: size(xml, n, "ht").filter(|_| yes(xml, n, "customHeight")),
             hidden: yes(xml, n, "hidden"),
         }
     });
@@ -248,7 +256,7 @@ pub(crate) fn sheet(xml: &Xml, name: &str, hidden: bool) -> SheetModel {
         name: name.to_owned(),
         hidden,
         cells: true,
-        columns: columns(xml),
+        columns: joined(stretches(xml).into_iter()),
         rows: rows(xml),
         merged: merged.map(|r| r.name()).collect(),
         frozen: frozen(xml),

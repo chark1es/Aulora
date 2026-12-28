@@ -15,7 +15,7 @@ use crate::{
     shown::Shown,
     text::Locked,
     word::{self, Body},
-    xml::{Ns, Splices, Xml},
+    xml::{Ns, Splices, Xml, escape_value},
 };
 use std::ops::Range;
 
@@ -277,12 +277,13 @@ fn paragraph_sets(
 ) -> Vec<props::Set> {
     let mut sets: Vec<props::Set> = Vec::new();
     if let Some(style) = style {
-        let made = format!("<{p}pStyle {p}val=\"{}\"/>", crate::xml::escape(style));
+        let made = format!("<{p}pStyle {p}val=\"{}\"/>", escape_value(style));
         sets.push(("pStyle", (!style.is_empty()).then_some(made)));
     }
     if let Some(list) = list {
         // Nought takes away a list that the style gives.
         let (number, level) = list.unwrap_or_else(|| ("0".to_owned(), 0));
+        let number = escape_value(&number);
         let made = format!(
             "<{p}numPr><{p}ilvl {p}val=\"{level}\"/><{p}numId {p}val=\"{number}\"/></{p}numPr>"
         );

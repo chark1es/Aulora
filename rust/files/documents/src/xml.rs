@@ -593,6 +593,11 @@ pub(crate) fn escape(text: &str) -> String {
     made
 }
 
+/// The same for an attribute, where a literal line end or tab reads as a blank.
+pub(crate) fn escape_value(text: &str) -> String {
+    escape(text).replace('\n', "&#10;").replace('\t', "&#9;")
+}
+
 /// Replacements of byte ranges. Ranges may touch but not overlap; several at
 /// one point are made in the order they were added.
 #[derive(Default)]

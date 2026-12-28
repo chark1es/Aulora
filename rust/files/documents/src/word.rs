@@ -32,6 +32,9 @@ pub(crate) struct Body {
     pub runs: Vec<Runs>,
     /// The paragraphs' elements, and why all of one is locked.
     pub paragraphs: Vec<(usize, Lock)>,
+    /// Why text typed into an empty paragraph would be locked: it may stand
+    /// between the marks of a field, such as a table of contents.
+    pub typing: Vec<Lock>,
     pub tables: Vec<(usize, Lock)>,
 }
 
@@ -140,6 +143,8 @@ impl Walk<'_, '_> {
         self.found.paragraphs.push((node, lock));
         self.inline(node, lock, &mut runs);
         self.found.runs.push(runs);
+        let field = (self.fields > 0).then_some(FIELD);
+        self.found.typing.push(lock.or(field));
     }
 
     fn inline(&mut self, node: usize, lock: Lock, runs: &mut Runs) {
@@ -255,6 +260,24 @@ fn shaped(ns: Ns, name: &str) -> Lock {
     })
 }
 
+/// Whether every field that starts under an element ends there, by the count that
+/// decides what else is locked.
+pub(crate) fn balanced(xml: &Xml, node: usize) -> bool {
+    // So many that no end is taken for one too many.
+    const OPEN: usize = usize::MAX / 4;
+    let mut walk = Walk {
+        xml,
+        found: Body::default(),
+        fields: OPEN,
+    };
+    if walk.word(node) == "p" {
+        walk.paragraph(node, None);
+    } else {
+        walk.block(node, None);
+    }
+    walk.fields == OPEN
+}
+
 pub(crate) fn body(xml: &Xml) -> Result<Body, Refusal> {
     let body = xml.child(0, Ns::Word, "body");
     let body = body.filter(|_| xml.is(0, Ns::Word, "document"));
@@ -328,7 +351,7 @@ pub(crate) fn plan(parts: &Parts, main: usize, edits: &[Edit]) -> Result<Option<
     let mut splices = Splices::default();
     for (index, changes) in wanted {
         let runs = found.get(index).ok_or(Refusal("no such paragraph"))?;
-        if let Some(text) = first(runs, body.paragraphs[index].1, &changes)? {
+        if let Some(text) = first(runs, body.typing[index], &changes)? {
             typed(&xml, body.paragraphs[index].0, text, &mut splices)?;
             expected[index].text = text.to_owned();
             continue;

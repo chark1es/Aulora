@@ -56,7 +56,9 @@ fn part(xml: &Xml, run: usize, text: &str, properties: &str) -> Result<String, R
         let node = &xml.nodes[n];
         node.ns == Ns::Drawing && matches!(node.local(), "rPr" | "t")
     };
-    let stray = element.marked || !element.text.trim().is_empty();
+    // Only the first text element of a run is shown.
+    let texts = xml.children(run).filter(|&n| xml.is(n, Ns::Drawing, "t"));
+    let stray = element.marked || !element.text.trim().is_empty() || texts.count() > 1;
     if stray || !xml.children(run).all(|n| known(&n)) {
         return Err(LOST);
     }

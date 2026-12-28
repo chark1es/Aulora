@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs every fuzz target of one engine for a while each.
+# Runs every fuzz target of one engine for a while each, or only the one named.
 #
-#   fuzz.sh ENGINE SECONDS
+#   fuzz.sh ENGINE SECONDS [TARGET]
 set -euo pipefail
 
 cd "$(dirname "$(realpath "$0")")/$1"
@@ -11,7 +11,8 @@ if [[ ! -d fuzz ]]; then
 fi
 # The compiler `rust-toolchain.toml` pins can't build the sanitizers.
 toolchain=${FUZZ_TOOLCHAIN:-nightly-2026-12-01}
-for target in $(cargo "+$toolchain" fuzz list); do
+targets=${3:-$(cargo "+$toolchain" fuzz list)}
+for target in $targets; do
   seeds=()
   if [[ -d fuzz/seeds/$target ]]; then seeds=("fuzz/seeds/$target"); fi
   mkdir -p "fuzz/corpus/$target"
