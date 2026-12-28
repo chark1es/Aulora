@@ -259,7 +259,7 @@ test("in the call a guest sees who is there and leaves", async ({ page, server }
     person("ana-1", "Mira Solen", { media }),
     { ...ada, silenced: true },
   ]);
-  await expect(page.locator(".tile.front")).toContainText("Mira Solen's screen");
+  await expect(page.locator(".seat.front")).toContainText("Mira Solen's screen");
   await expect(mute).toBeHidden();
   await expect(page.getByRole("listitem").filter({ hasText: "Ada" })).toContainText(
     "Muted by a moderator",

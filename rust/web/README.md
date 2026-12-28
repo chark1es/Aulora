@@ -266,7 +266,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
-| [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |
+| [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens`. One sheet for all features, so a class stands under the heading of one of them, which a test checks |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |

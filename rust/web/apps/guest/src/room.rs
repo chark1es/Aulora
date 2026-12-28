@@ -165,7 +165,7 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
             &line,
             &[&text("p", "hint", "You're here as a guest"), &news],
         );
-        let tiles = node("ul", "tiles");
+        let tiles = node("ul", "seats");
         attribute(&tiles, "role", "list");
         attribute(&tiles, "aria-label", "In the call");
         for (kind, held) in [("pointerenter", true), ("pointerleave", false)] {
@@ -610,9 +610,9 @@ impl Room {
         let wanted: Vec<Tile> = stage.places().iter().map(|one| one.tile.clone()).collect();
         let mut views = self.views.borrow_mut();
         let has_front = if stage.front().is_some() {
-            "tiles has-front"
+            "seats has-front"
         } else {
-            "tiles"
+            "seats"
         };
         self.ui.tiles.set_class_name(has_front);
         views.retain(|tile, view| {
@@ -640,7 +640,7 @@ impl Room {
     }
 
     fn view(&self, tile: &Tile) -> View {
-        let all = node("li", "tile");
+        let all = node("li", "seat");
         let video = node("video", "");
         for name in ["autoplay", "playsinline", "hidden"] {
             attribute(&video, name, "");
@@ -649,7 +649,7 @@ impl Room {
         let letter = node("span", "letter");
         attribute(&letter, "aria-hidden", "true");
         let (name, words) = (node("span", ""), node("span", "hint"));
-        let label = node("p", "tile-name");
+        let label = node("p", "seat-name");
         put(&label, &[&name, &words]);
         let (room, pinned) = (self.me.clone(), tile.clone());
         let front = button("Put in front", "button", move || {
@@ -706,7 +706,7 @@ impl Room {
             _ => {}
         }
         say(&view.words, &words.join(", "));
-        let mut class = String::from("tile");
+        let mut class = String::from("seat");
         for (name, is) in [
             (" front", stage.front() == Some(tile)),
             (" speaking", speaks),
