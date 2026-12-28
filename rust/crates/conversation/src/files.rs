@@ -301,6 +301,12 @@ enum Asked {
     Limits,
 }
 
+/// Why a file can't be sent, for the person.
+pub fn too_large(largest: u64) -> String {
+    let largest = largest / (1024 * 1024);
+    format!("This file is too large. The server takes up to {largest} MB.")
+}
+
 fn unavailable() -> Failure {
     Failure {
         code: Code::Unavailable,
@@ -429,13 +435,26 @@ impl Files {
         });
         self.changed = true;
         step.says.push(Say::Added);
-        if self.largest.is_none()
-            && let Some((ticket, dos)) = accounts.ask(self.account, &GetLimits {})
-        {
+        if self.largest.is_none() {
+            self.ask_largest(accounts, step);
+        }
+        Some(number)
+    }
+
+    pub(crate) fn largest(&self) -> Option<u64> {
+        self.largest
+    }
+
+    /// Asks anew, because an owner can change it. Until the answer, the old one counts.
+    pub(crate) fn ask_largest(&mut self, accounts: &mut Accounts, step: &mut Step) {
+        let is_asked = |asked: &Asked| matches!(asked, Asked::Limits);
+        if self.asks.values().any(is_asked) {
+            return;
+        }
+        if let Some((ticket, dos)) = accounts.ask(self.account, &GetLimits {}) {
             self.asks.insert(ticket, Asked::Limits);
             step.dos.extend(dos);
         }
-        Some(number)
     }
 
     fn find(&mut self, number: u64) -> Option<&mut File> {
@@ -454,10 +473,7 @@ impl Files {
         file.name.clone_from(&picked.name);
         file.tries = 0;
         file.stage = match largest.filter(|largest| picked.size > *largest) {
-            Some(largest) => Stage::Failed(format!(
-                "This file is too large. The server takes up to {} MB.",
-                largest / (1024 * 1024)
-            )),
+            Some(largest) => Stage::Failed(too_large(largest)),
             None => Stage::Due(0),
         };
         // Such as when somebody chooses a lost file again.
@@ -1024,7 +1040,8 @@ impl Files {
                     .as_ref()
                     .ok()
                     .and_then(|text| read::<GetLimits>(text));
-                self.largest = limits.map(|limits| limits.max_bytes);
+                // Without an answer, such as offline, what is known still counts.
+                self.largest = limits.map(|limits| limits.max_bytes).or(self.largest);
             }
             Asked::Bytes(_) => {}
         }

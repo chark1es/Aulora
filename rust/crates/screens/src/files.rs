@@ -10,7 +10,9 @@ use std::{
 use aulora_account::{Accounts, Bytes, Do, Now};
 use aulora_api::{Id, attachments::Variant, chat::Message};
 use aulora_client_files::pages::Column;
-use aulora_conversation::{About, Added, Going as Way, Part, Picked, Read, Slot, Step, Talks};
+use aulora_conversation::{
+    About, Added, Going as Way, Part, Picked, Read, Slot, Step, Talks, too_large,
+};
 
 pub use crate::words::{clean, size};
 use crate::{
@@ -153,18 +155,23 @@ pub enum Lost {
     Unreachable,
     /// There is no room for a copy.
     Full,
-    /// It is larger than anything that the server takes.
+    /// It is larger than what the server takes, or a stream without an end.
     TooLarge,
 }
 
 impl Lost {
-    fn why(self) -> &'static str {
-        match self {
+    /// `largest` is what the server takes, if that is known.
+    fn why(self, largest: Option<u64>) -> String {
+        let why = match self {
             Self::Unreadable => "This phone can’t read the file.",
             Self::Unreachable => "It couldn’t be loaded. Check your connection, then add it again.",
             Self::Full => "This phone has no room for it.",
-            Self::TooLarge => "This file is too large.",
-        }
+            Self::TooLarge => match largest {
+                Some(largest) => return too_large(largest),
+                None => "This file is too large.",
+            },
+        };
+        why.into()
     }
 }
 
@@ -302,6 +309,20 @@ impl Client {
         out
     }
 
+    /// The largest file that this account's server takes, for
+    /// [`Helper::take`](crate::chores::Helper::take). Look again for each file, because an
+    /// owner can change it. Nothing until the server has said so.
+    pub fn largest(&self, account: u64) -> Option<u64> {
+        self.rooms.talks(account)?.largest()
+    }
+
+    /// Someone begins to choose a file. Asks for the largest size meanwhile.
+    pub fn choosing(&mut self, account: u64, now: Now) -> Vec<Do> {
+        self.files(account, now, |talks, accounts| {
+            talks.ask_largest(accounts, now)
+        })
+    }
+
     /// Someone chose a file for the message that they write here. It shows at once. Then the
     /// app makes a copy, and calls [`Client::picked`] or [`Client::lost`] with this number.
     /// There is none if the message is full, which is said.
@@ -337,7 +358,8 @@ impl Client {
     pub fn lost(&mut self, account: u64, file: u64, lost: Lost, now: Now) -> Vec<Do> {
         self.fetching.remove(&(account, file));
         self.files(account, now, |talks, accounts| {
-            talks.lost(accounts, file, lost.why().into(), now)
+            let why = lost.why(talks.largest());
+            talks.lost(accounts, file, why, now)
         })
     }
 
@@ -606,7 +628,7 @@ mod tests {
         assert_eq!(fetched.detail, "Preparing, 99% of 2 kB");
         assert_eq!(fetched.done, Some(99));
         // Nobody has it, so it can only be chosen again.
-        let lost = on_its_way(Way::Failed(Lost::Unreadable.why().into()), None);
+        let lost = on_its_way(Way::Failed(Lost::Unreadable.why(None)), None);
         assert!(!Going::new(&lost, Fetched::default()).can_retry);
     }
 
