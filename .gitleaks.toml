@@ -124,10 +124,11 @@ regexTarget = "line"
 regexes = ["-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='"]
 
 [[allowlists]]
+# It was in backup.sh before, and the scan reads the history too.
 description = "A shell call that reads a CI job's own storage password from its .env, not the password"
 targetRules = ["curl-auth-user"]
 condition = "AND"
-paths = ['rust/deploy/test/lib\.sh$']
+paths = ['rust/deploy/test/(backup|lib)\.sh$']
 regexTarget = "line"
 regexes = ['--user "aulora:\$\(setting S3_SECRET_KEY\)" "\$@"$']
 
