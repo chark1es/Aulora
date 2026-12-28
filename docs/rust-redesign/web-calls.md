@@ -39,7 +39,8 @@ rings and the call bar.
 - Both are parts of the client, cut out in `apps/web/src/parts.rs` like the settings, so they share its allocator
   and decoders. The engine only knows an interface, so a page in JavaScript can use it too, as the trial does.
 - The guest page is another program and gets the engine as a part of its own.
-- The service worker doesn't fetch these parts ahead. It keeps them after their first use.
+- The service worker keeps every part of the client, so a page that was open before finds the engine without
+  asking the server.
 - If a part can't be loaded, the page says so and offers to try again. Nobody has a seat before the engine runs.
 - The guest page has 16.6 kB left. If the lobby doesn't fit, it stops using the client's address parser: in
   the signed-in client, `url` and `idna` weigh 16 kB.
