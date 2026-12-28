@@ -152,6 +152,11 @@ impl Outbound {
         Self(Arc::new(System::default()))
     }
 
+    /// Reaches nothing. A restored copy gets this one.
+    pub(crate) fn held() -> Self {
+        Self(Arc::new(Held))
+    }
+
     pub async fn send(&self, request: Request) -> Result<Reply, Unreachable> {
         if request.public && public_url(&request.url).is_none() {
             return Err(Unreachable);
@@ -212,6 +217,14 @@ impl Resolve for PublicOnly {
             }
             Ok(Box::new(found.into_iter()) as Addrs)
         })
+    }
+}
+
+struct Held;
+
+impl HttpClient for Held {
+    fn send(&self, _: Request) -> Sending<'_> {
+        Box::pin(async { Err(Unreachable) })
     }
 }
 

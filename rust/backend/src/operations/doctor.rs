@@ -1,0 +1,506 @@
+//! Checks everything that a server depends on and says in plain words what is
+//! wrong and what to do.
+use super::{
+    backup,
+    relay::{self, Address, LiveKit},
+    store::Store,
+};
+use crate::{
+    Outbound, Request, State,
+    keys::{explain, may_pass},
+    mail,
+};
+use aulora_crypto::KeyState;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::hmac;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Level {
+    Ok,
+    /// Works, and shouldn't stay like this.
+    Warning,
+    Broken,
+    /// Not set up, and optional.
+    Off,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Finding {
+    pub what: &'static str,
+    pub level: Level,
+    pub detail: String,
+}
+
+fn finding(what: &'static str, level: Level, detail: impl Into<String>) -> Finding {
+    Finding {
+        what,
+        level,
+        detail: detail.into(),
+    }
+}
+
+pub(super) async fn examine(state: &State) -> Vec<Finding> {
+    // A held server still has to find out what works, so this uses the real
+    // network. It sends nothing that has an effect.
+    let outbound = Outbound::system();
+    let (stored, relayed, livekit, turn) = tokio::join!(
+        storage(state),
+        push(state, &outbound),
+        calls(state, &outbound),
+        relays(state),
+    );
+    let mut findings = vec![version(state)];
+    findings.extend(database(state).await);
+    findings.extend(encryption(state));
+    findings.push(queue(state).await);
+    findings.push(stored);
+    findings.push(smtp(state).await);
+    findings.extend([relayed, livekit]);
+    findings.extend(turn);
+    findings.push(backups(state).await);
+    findings
+}
+
+fn version(state: &State) -> Finding {
+    let settings = state.settings();
+    let what = format!("Aulora {} at {}", settings.version, settings.origin);
+    match state.held() {
+        None => finding("server", Level::Ok, what),
+        Some(reason) => finding(
+            "server",
+            Level::Warning,
+            format!(
+                "{what}. It sends nothing to the outside, because {reason}. Check it, then run \
+                 `aulora go-live` and restart it"
+            ),
+        ),
+    }
+}
+
+async fn database(state: &State) -> Vec<Finding> {
+    let facts = sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT current_setting('server_version'), (SELECT count(*) FROM _sqlx_migrations),
+            (SELECT max(version) FROM _sqlx_migrations)",
+    )
+    .fetch_one(state.pool())
+    .await;
+    let mut findings = vec![match facts {
+        Ok((version, count, newest)) => finding(
+            "database",
+            Level::Ok,
+            format!("Postgres {version}, {count} migrations, the newest is {newest}"),
+        ),
+        Err(_) => finding(
+            "database",
+            Level::Broken,
+            "Postgres didn't answer. Check that it runs and has free disk space",
+        ),
+    }];
+    findings.push(match crate::roles::check(state.pool()).await {
+        Ok(()) => finding(
+            "database roles",
+            Level::Ok,
+            "the server can't change tables or the guard of second factors",
+        ),
+        Err(_) => finding(
+            "database roles",
+            Level::Broken,
+            "the server owns its tables, so nothing protects second factors from it. Run the \
+             setup service and give the server the address of the serving role",
+        ),
+    });
+    findings
+}
+
+fn encryption(state: &State) -> Vec<Finding> {
+    let active = state.keys().active_version();
+    let describe = |key: aulora_crypto::Readiness| {
+        let role = if active.as_ref() == Some(&key.version) {
+            "active"
+        } else {
+            "older"
+        };
+        let name = format!(
+            "{role} version {} from {}",
+            key.version,
+            key.provider.as_str()
+        );
+        match key.state {
+            KeyState::Ready => finding("encryption key", Level::Ok, name),
+            KeyState::Unproven => finding(
+                "encryption key",
+                Level::Warning,
+                format!("{name} was never proven to be the right one"),
+            ),
+            KeyState::Blocked(e) => finding(
+                "encryption key",
+                Level::Broken,
+                format!(
+                    "{name} can't be used: {}. What it sealed can't be read until it can{}",
+                    explain(Some(key.provider), &e),
+                    if may_pass(&e) {
+                        ". The server keeps trying"
+                    } else {
+                        ""
+                    }
+                ),
+            ),
+        }
+    };
+    let mut findings: Vec<_> = state.keys().readiness().into_iter().map(describe).collect();
+    if active.is_none() {
+        findings.push(finding(
+            "encryption key",
+            Level::Broken,
+            "none is active, because the configured one can't be used. The server's log says why",
+        ));
+    }
+    findings
+}
+
+async fn queue(state: &State) -> Finding {
+    let now = state.now();
+    let counts = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
+        "SELECT count(*) FILTER (WHERE state <> 'dead'), count(*) FILTER (WHERE state = 'dead'),
+            min(run_at) FILTER (WHERE state = 'queued') FROM jobs",
+    )
+    .fetch_one(state.pool())
+    .await;
+    let Ok((waiting, dead, oldest)) = counts else {
+        return finding("jobs", Level::Broken, "the queue can't be read");
+    };
+    let late = oldest.map_or(0, |at| (now - at).max(0) / 60_000);
+    if late >= 10 {
+        return finding(
+            "jobs",
+            Level::Broken,
+            format!("the oldest job has waited for {late} minutes. Check that the server runs"),
+        );
+    }
+    if dead > 0 {
+        return finding(
+            "jobs",
+            Level::Warning,
+            format!("{dead} jobs gave up. See `aulora jobs dead`, then retry or discard them"),
+        );
+    }
+    finding("jobs", Level::Ok, format!("{waiting} waiting or running"))
+}
+
+async fn storage(state: &State) -> Finding {
+    let store = match Store::of_server(state.env()) {
+        Ok(Some(store)) => store,
+        Ok(None) => {
+            return finding(
+                "object storage",
+                Level::Broken,
+                "S3_ENDPOINT_URL isn't set, so files can't be stored",
+            );
+        }
+        Err(e) => return finding("object storage", Level::Broken, format!("{e:#}")),
+    };
+    match store.probe(backup::PROBES).await {
+        Ok(()) => finding(
+            "object storage",
+            Level::Ok,
+            format!("{} stores, returns and deletes objects", store.host()),
+        ),
+        Err(e) => finding("object storage", Level::Broken, format!("{e:#}")),
+    }
+}
+
+async fn smtp(state: &State) -> Finding {
+    match mail::reach(state).await {
+        Ok(()) => finding(
+            "mail",
+            Level::Ok,
+            "the relay answers and accepts the sign-in",
+        ),
+        Err(why) => finding(
+            "mail",
+            Level::Broken,
+            format!("{why} Nobody can verify an address or reset a password without mail"),
+        ),
+    }
+}
+
+async fn push(state: &State, outbound: &Outbound) -> Finding {
+    let Some(address) = state.env().get("PUSH_RELAY_URL") else {
+        return finding("push relay", Level::Off, "PUSH_RELAY_URL isn't set");
+    };
+    let url = format!("{}/health", address.trim_end_matches('/'));
+    match outbound.send(Request::get(url)).await {
+        Ok(reply) if reply.ok() => finding("push relay", Level::Ok, "answers"),
+        Ok(reply) => finding(
+            "push relay",
+            Level::Broken,
+            format!("answered with HTTP {}", reply.status),
+        ),
+        Err(_) => finding(
+            "push relay",
+            Level::Broken,
+            "can't be reached. Phones get no notifications while they sleep",
+        ),
+    }
+}
+
+/// A LiveKit token with exactly these rights, for a minute.
+pub(super) fn livekit_token(key: &str, secret: &str, now: i64, who: &str, may: &Value) -> String {
+    let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    let head = part(json!({"alg": "HS256", "typ": "JWT"}));
+    let body = part(json!({
+        "iss": key, "sub": who, "nbf": now / 1000 - 5, "exp": now / 1000 + 60, "video": may
+    }));
+    let signed = format!("{head}.{body}");
+    let tag = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes()),
+        signed.as_bytes(),
+    );
+    format!("{signed}.{}", URL_SAFE_NO_PAD.encode(tag))
+}
+
+/// How to reach LiveKit, if it is set up.
+fn livekit(state: &State) -> Option<LiveKit<'_>> {
+    let env = state.env();
+    Some(LiveKit {
+        url: env.get("LIVEKIT_API_URL")?,
+        key: env.get("LIVEKIT_API_KEY")?,
+        secret: env.get("LIVEKIT_API_SECRET")?,
+    })
+}
+
+async fn calls(state: &State, outbound: &Outbound) -> Finding {
+    let Some(LiveKit { url, key, secret }) = livekit(state) else {
+        return finding(
+            "calls",
+            Level::Off,
+            "LiveKit isn't set up, so calls are turned off",
+        );
+    };
+    let url = format!(
+        "{}/twirp/livekit.RoomService/ListRooms",
+        url.trim_end_matches('/')
+    );
+    let token = livekit_token(
+        key,
+        secret,
+        state.now(),
+        "doctor",
+        &json!({"roomList": true}),
+    );
+    let request = Request::post(url, "application/json", "{}")
+        .header("authorization", format!("Bearer {token}"));
+    match outbound.send(request).await {
+        Ok(reply) if reply.ok() => finding("calls", Level::Ok, "LiveKit answers and knows the key"),
+        Ok(reply) if reply.status == 401 => finding(
+            "calls",
+            Level::Broken,
+            "LiveKit refuses the key. LIVEKIT_API_KEY and LIVEKIT_API_SECRET must be the same in \
+             both services, and their clocks must agree",
+        ),
+        Ok(reply) => finding(
+            "calls",
+            Level::Broken,
+            format!("LiveKit answered with HTTP {}", reply.status),
+        ),
+        Err(_) => finding(
+            "calls",
+            Level::Broken,
+            "LiveKit can't be reached. Start it with the calls profile",
+        ),
+    }
+}
+
+/// The addresses of `TURN_URLS` that can be tried: over UDP, and over TLS,
+/// which gets through where nothing else does.
+fn relay_address(url: &str) -> Option<Address> {
+    let url = url.trim();
+    let (rest, tls, port) = match url.strip_prefix("turns:") {
+        Some(rest) => (rest, true, 5349),
+        None => (url.strip_prefix("turn:")?, false, 3478),
+    };
+    let (target, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let other = if tls {
+        "transport=udp"
+    } else {
+        "transport=tcp"
+    };
+    if query.contains(other) {
+        return None;
+    }
+    let (host, port) = match target.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (target, port),
+    };
+    let host = host.to_owned();
+    Some(Address { host, port, tls })
+}
+
+async fn relays(state: &State) -> Vec<Finding> {
+    const WHAT: &str = "call relay";
+    let Some(list) = state.env().get("TURN_URLS") else {
+        return vec![finding(
+            WHAT,
+            Level::Off,
+            "TURN_URLS isn't set, so calls fail on networks that block UDP or direct connections",
+        )];
+    };
+    let addresses: Vec<Address> = list.split(',').filter_map(relay_address).collect();
+    if addresses.is_empty() {
+        return vec![finding(
+            WHAT,
+            Level::Warning,
+            "TURN_URLS has no turn: address over UDP and no turns: address, so nothing can be \
+             checked from here",
+        )];
+    }
+    let Some(secret) = state.env().get("TURN_SECRET") else {
+        let why = "TURN_SECRET isn't set, so nobody gets in";
+        return vec![finding(WHAT, Level::Broken, why)];
+    };
+    let Some(livekit) = livekit(state) else {
+        let why = "it has nothing to do, because LiveKit isn't set up";
+        return vec![finding(WHAT, Level::Warning, why)];
+    };
+    if !livekit.url.starts_with("http://") {
+        return vec![finding(
+            WHAT,
+            Level::Warning,
+            "it wasn't tried, because that needs a LiveKit that LIVEKIT_API_URL reaches over \
+             plain http, such as the bundled one",
+        )];
+    }
+    let mut findings = Vec::new();
+    for address in &addresses {
+        let way = if address.tls { "TLS" } else { "UDP" };
+        let name = format!("{}:{} over {way}", address.host, address.port);
+        let tried = relay::try_out(address, secret, &livekit, state.now()).await;
+        findings.push(match tried {
+            Ok(peer) => finding(
+                WHAT,
+                Level::Ok,
+                format!("{name} carries data to LiveKit at {peer} and back"),
+            ),
+            Err(why) => finding(WHAT, Level::Broken, format!("{name}: {why}")),
+        });
+    }
+    findings
+}
+
+async fn backups(state: &State) -> Finding {
+    let last = sqlx::query_as::<_, (i64, bool, Option<i64>, Option<bool>)>(
+        "SELECT finished_at, one_disk, checked_at, check_passed FROM backup_runs
+         WHERE state IN ('succeeded', 'incomplete') ORDER BY finished_at DESC LIMIT 1",
+    )
+    .fetch_optional(state.pool())
+    .await;
+    let checked = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT max(checked_at) FROM backup_runs WHERE check_passed",
+    )
+    .fetch_one(state.pool())
+    .await;
+    let Ok(last) = last else {
+        return finding("backups", Level::Broken, "their history can't be read");
+    };
+    let Some((at, one_disk, _, passed)) = last else {
+        return finding(
+            "backups",
+            Level::Warning,
+            "there is none yet. Start the backup service, or run `aulora backup run`",
+        );
+    };
+    let days = (state.now() - at).max(0) / DAY_MS;
+    if days >= 2 {
+        return finding(
+            "backups",
+            Level::Broken,
+            format!("the last good one is {days} days old. See the log of the backup service"),
+        );
+    }
+    if passed == Some(false) {
+        return finding(
+            "backups",
+            Level::Broken,
+            "the last one failed its trial restore. Run it again to see what is wrong",
+        );
+    }
+    if one_disk {
+        return finding(
+            "backups",
+            Level::Warning,
+            "every copy is on the disk that also holds the data. Set BACKUP_S3_ENDPOINT_URL to \
+             keep one somewhere else",
+        );
+    }
+    match checked.ok().flatten() {
+        None => finding(
+            "backups",
+            Level::Warning,
+            "recent, but none was ever tried. Run a trial restore",
+        ),
+        Some(at) => {
+            let days = (state.now() - at).max(0) / DAY_MS;
+            finding(
+                "backups",
+                Level::Ok,
+                format!("recent, and the last good trial restore was {days} days ago"),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_addresses() {
+        let address = |host: &str, port, tls| {
+            let host = host.to_owned();
+            Some(Address { host, port, tls })
+        };
+        for (url, expected) in [
+            ("turn:a.example", address("a.example", 3478, false)),
+            (
+                " turn:a.example:5000?transport=udp",
+                address("a.example", 5000, false),
+            ),
+            ("turns:a.example", address("a.example", 5349, true)),
+            (
+                "turns:a.example:443?transport=tcp",
+                address("a.example", 443, true),
+            ),
+            ("turn:a.example?transport=tcp", None),
+            ("turns:a.example?transport=udp", None),
+            ("stun:a.example", None),
+        ] {
+            assert_eq!(relay_address(url), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_livekit_token_is_short_lived_and_can_only_list() {
+        let token = livekit_token(
+            "key",
+            "secret",
+            1_800_000_000_000,
+            "doctor",
+            &json!({"roomList": true}),
+        );
+        let parts: Vec<&str> = token.split('.').collect();
+        let body = URL_SAFE_NO_PAD.decode(parts[1]).unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["iss"], "key");
+        assert_eq!(body["exp"], 1_800_000_060);
+        assert_eq!(body["video"], json!({"roomList": true}));
+        let key = hmac::Key::new(hmac::HMAC_SHA256, b"secret");
+        let signed = format!("{}.{}", parts[0], parts[1]);
+        let tag = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+        assert!(hmac::verify(&key, signed.as_bytes(), &tag).is_ok());
+    }
+}

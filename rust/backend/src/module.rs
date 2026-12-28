@@ -233,6 +233,7 @@ pub struct Module {
     pub(crate) cleanups: Vec<CleanupEntry>,
     pub(crate) message_hooks: Vec<HookEntry>,
     pub(crate) append_only: Vec<&'static str>,
+    pub(crate) kept: Vec<&'static str>,
     pub(crate) capabilities: Vec<Capability>,
     pub(crate) call_watches: Vec<WatchEntry>,
     pub(crate) routes: Option<Router<State>>,
@@ -254,6 +255,11 @@ impl Module {
     /// It holds only where the server has a database role of its own.
     pub fn append_only(mut self, table: &'static str) -> Self {
         self.append_only.push(table);
+        self
+    }
+    /// The server may change rows of this table, and never delete one.
+    pub fn kept(mut self, table: &'static str) -> Self {
+        self.kept.push(table);
         self
     }
     pub fn command<C: Handle>(mut self) -> Self {

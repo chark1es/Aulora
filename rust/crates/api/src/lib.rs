@@ -19,6 +19,7 @@ mod id;
 pub mod identity;
 pub mod notes;
 pub mod notifications;
+pub mod operations;
 pub mod people;
 pub mod webhooks;
 pub use frame::{Client, Server};

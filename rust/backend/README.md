@@ -12,6 +12,9 @@ Run it with
   describes.
 
 It migrates the database, gives the serving role its rights, and then listens. Put TLS in front.
+Without `AULORA_MIGRATION_DATABASE_URL`, a server with separate roles only checks that its migrations
+have run. A [real deployment](../deploy/README.md) does it that way: `aulora setup-database` migrates,
+and the server never learns the owner's password.
 Except on localhost, it refuses to start if the serving role could change the tables, because then
 nothing would protect [second factors](src/identity/README.md#second-factors) from it.
 

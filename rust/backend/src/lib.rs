@@ -21,13 +21,16 @@ mod http;
 mod hub;
 mod identity;
 pub mod import;
+mod installation;
 mod jobs;
 mod keys;
+mod legacy;
 pub mod limit;
 mod mail;
 mod module;
 mod notes;
 mod notifications;
+pub mod operations;
 mod outbound;
 mod people;
 mod roles;
@@ -38,6 +41,7 @@ mod socket;
 #[path = "../tests/support/mod.rs"]
 mod support;
 mod view;
+mod waiting;
 mod webhooks;
 
 pub use address::{Address, Proxies};
@@ -55,6 +59,7 @@ pub use outbound::{
 };
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
+pub use waiting::start_serving;
 
 use aulora_crypto::Keyring;
 use axum::Router;
@@ -77,9 +82,15 @@ use std::{
 pub const SETTLE: Duration = Duration::from_secs(3);
 const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 
+/// The release that this was built for.
+pub(crate) const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![
+    let mut modules = vec![
         access::module(),
         calls::module(),
         identity::module(),
@@ -95,7 +106,16 @@ pub fn modules() -> Vec<Module> {
         calendar::module(),
         bots::module(),
         webhooks::module(),
-    ]
+        operations::module(),
+    ];
+    modules.extend(rehearsal());
+    modules
+}
+
+/// Only in the images that CI updates to. See `deploy/README.md`.
+fn rehearsal() -> Option<Module> {
+    const SQL: &str = "CREATE TABLE rehearsal (id text PRIMARY KEY)";
+    cfg!(feature = "rehearsal").then(|| Module::new().migration(90_000, "rehearsal", SQL))
 }
 
 #[derive(Clone, Debug)]
@@ -115,13 +135,16 @@ pub struct Settings {
     pub migrations: Option<PgPool>,
     /// Refuses to start if the server's role could change the tables.
     pub separate_roles: bool,
+    /// Only for single commands such as `doctor`: a key that can't be used is
+    /// something to report. A server must not serve like this.
+    pub without_keys: bool,
 }
 
 impl Settings {
     pub fn new(origin: impl Into<String>) -> Self {
         Self {
             origin: origin.into(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: VERSION.into(),
             min_client_version: "2.0.0".into(),
             recommended_client_version: None,
             clock: Clock::System,
@@ -130,6 +153,7 @@ impl Settings {
             proxies: Proxies::default(),
             migrations: None,
             separate_roles: false,
+            without_keys: false,
         }
     }
 
@@ -152,13 +176,18 @@ impl Settings {
             "AULORA_SITE_URL must be an https origin without a path"
         );
         let mut settings = Self::new(origin);
-        if let Ok(version) = std::env::var("AULORA_MIN_CLIENT_VERSION") {
-            settings.min_client_version = version;
-        }
-        settings.recommended_client_version =
-            std::env::var("AULORA_RECOMMENDED_CLIENT_VERSION").ok();
         settings.env = Env::process();
-        settings.separate_roles = !local;
+        // Compose passes an unset variable on as an empty one.
+        if let Some(version) = settings.env.get("AULORA_MIN_CLIENT_VERSION") {
+            settings.min_client_version = version.into();
+        }
+        settings.recommended_client_version = settings
+            .env
+            .get("AULORA_RECOMMENDED_CLIENT_VERSION")
+            .map(str::to_owned);
+        // The bundled Compose file has separate roles on localhost too.
+        settings.separate_roles =
+            !local || settings.env.get("AULORA_SEPARATE_ROLES") == Some("true");
         if let Some(list) = settings.env.get("AULORA_TRUSTED_PROXIES") {
             settings.proxies = Proxies::parse(list)?;
         }
@@ -192,6 +221,7 @@ struct Inner {
     keys: Keyring,
     providers: identity::Cache,
     connections: people::Connections,
+    held: Option<String>,
 }
 
 /// Shared by every request, socket and job.
@@ -218,6 +248,10 @@ impl State {
     pub fn keys(&self) -> &Keyring {
         &self.0.keys
     }
+    /// Why this server sends nothing to the outside, if it is a restored copy.
+    pub fn held(&self) -> Option<&str> {
+        self.0.held.as_deref()
+    }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
     }
@@ -233,13 +267,14 @@ impl State {
     }
 }
 
-async fn migrate(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
+/// Every migration of these features, in order.
+fn migrations(modules: &[Module]) -> anyhow::Result<Vec<Migration>> {
     let mut steps: Vec<_> = modules.iter().flat_map(|m| m.migrations.iter()).collect();
     steps.sort_by_key(|step| step.0);
     if let Some(pair) = steps.windows(2).find(|pair| pair[0].0 == pair[1].0) {
         anyhow::bail!("migration {} is defined twice", pair[0].0);
     }
-    let migrations: Vec<Migration> = steps
+    Ok(steps
         .into_iter()
         .map(|&(version, name, sql)| {
             Migration::new(
@@ -250,9 +285,28 @@ async fn migrate(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
                 false,
             )
         })
-        .collect();
+        .collect())
+}
+
+/// Returns when the process is asked to stop.
+pub async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn migrate(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
     Migrator {
-        migrations: migrations.into(),
+        migrations: migrations(modules)?.into(),
         ..Migrator::DEFAULT
     }
     .run(pool)
@@ -260,7 +314,62 @@ async fn migrate(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Brings the database up to date and gives the server's role its rights.
+/// Migrates as the owner and gives the serving role its rights.
+async fn migrate_and_grant(owner: &PgPool, role: &str, modules: &[Module]) -> anyhow::Result<()> {
+    migrate(owner, modules).await?;
+    let limits = roles::Limits {
+        append_only: modules
+            .iter()
+            .flat_map(|m| &m.append_only)
+            .copied()
+            .collect(),
+        kept: modules.iter().flat_map(|m| &m.kept).copied().collect(),
+    };
+    roles::grant(owner, role, &limits).await
+}
+
+/// Brings a database up to date for a server that never gets the owner's
+/// password. The installer runs it before the server starts.
+pub async fn prepare_database(
+    owner: &PgPool,
+    serving: &PgPool,
+    features: Vec<Module>,
+) -> anyhow::Result<()> {
+    let mut modules = vec![base::module()];
+    modules.extend(features);
+    migrate_and_grant(owner, &roles::name(serving).await?, &modules).await?;
+    roles::check(serving).await
+}
+
+/// Every migration that a server with these features runs.
+pub(crate) fn migrations_of(features: Vec<Module>) -> anyhow::Result<Vec<Migration>> {
+    let mut modules = vec![base::module()];
+    modules.extend(features);
+    migrations(&modules)
+}
+
+/// Fails unless exactly this version's migrations have run. A server that
+/// can't migrate must not guess what an older or newer database means.
+async fn up_to_date(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
+    let state = installation::schema(pool, &migrations(modules)?).await?;
+    match state {
+        installation::Schema::Current => Ok(()),
+        installation::Schema::Behind(count) => anyhow::bail!(
+            "the database is behind this server by {count} migrations. Run `aulora setup-database`, \
+             or set AULORA_MIGRATION_DATABASE_URL to the role that owns the tables"
+        ),
+        installation::Schema::Ahead(version) => anyhow::bail!(
+            "the database was changed by a newer server (migration {version}). Start that version \
+             again, or restore a backup from before the update"
+        ),
+        installation::Schema::Changed(version) => anyhow::bail!(
+            "migration {version} isn't the one that this database ran. Use an official image"
+        ),
+    }
+}
+
+/// Makes sure that the database is what this version needs: as the owner it
+/// migrates, and as a role that can't it only checks.
 async fn prepare(
     pool: &PgPool,
     settings: &Settings,
@@ -268,15 +377,10 @@ async fn prepare(
 ) -> anyhow::Result<Vec<Module>> {
     let mut modules = vec![base::module()];
     modules.extend(features);
-    let owner = settings.migrations.as_ref().unwrap_or(pool);
-    migrate(owner, &modules).await?;
-    if settings.migrations.is_some() {
-        let append_only: Vec<_> = modules
-            .iter()
-            .flat_map(|m| &m.append_only)
-            .copied()
-            .collect();
-        roles::grant(owner, pool, &append_only).await?;
+    match &settings.migrations {
+        Some(owner) => migrate_and_grant(owner, &roles::name(pool).await?, &modules).await?,
+        None if settings.separate_roles => up_to_date(pool, &modules).await?,
+        None => migrate(pool, &modules).await?,
     }
     if settings.separate_roles {
         roles::check(pool).await?;
@@ -287,10 +391,20 @@ async fn prepare(
 /// Builds the server on a prepared database. Nothing runs by itself yet.
 async fn build(
     pool: PgPool,
-    settings: Settings,
+    mut settings: Settings,
     mut modules: Vec<Module>,
 ) -> anyhow::Result<(Router, State)> {
     let keys = keys::load(&pool, &settings).await?;
+    let mut held = installation::held(&pool, &settings).await?;
+    if held.is_none() && import::is_rehearsal(&pool).await? {
+        held = Some("it is a rehearsal of the move from 1.x".into());
+    }
+    // Keys are fetched with the real client, also by a server that is held.
+    let for_keys = (!settings.without_keys).then(|| settings.clone());
+    if let Some(reason) = &held {
+        eprintln!("nothing is sent to the outside: {reason}");
+        settings.outbound = Outbound::held();
+    }
     let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)
         .await
@@ -303,12 +417,20 @@ async fn build(
         keys,
         providers: identity::Cache::default(),
         connections: people::Connections::default(),
+        held,
     }));
     let router = modules
         .into_iter()
         .filter_map(|m| m.routes)
         .fold(http::router(), Router::merge)
         .with_state(state.clone());
+    let router = match legacy::router(&state).await? {
+        Some(notice) => router.merge(notice),
+        None => router,
+    };
+    if let Some(settings) = for_keys {
+        tokio::spawn(keys::open_missing(state.clone(), settings));
+    }
     Ok((router, state))
 }
 

@@ -9,7 +9,7 @@ const API_VERSION: u32 = 1;
 
 /// Values the workspace already shows to signed-out visitors. Never put a
 /// credential in any of them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The running server's version.
     pub version: String,
@@ -28,7 +28,7 @@ pub struct Settings {
     pub encryption: Option<Encryption>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Provider {
     OAuth {
         id: String,
@@ -45,7 +45,7 @@ pub enum Provider {
 }
 
 /// Describes how content is encrypted. It never holds key material.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Encryption {
     pub algorithm: String,
     pub key_version: String,
