@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared by the tests of the real stack. Every value here is synthetic and
 # lives in containers of one CI job.
 set -euo pipefail
