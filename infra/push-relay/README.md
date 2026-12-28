@@ -122,6 +122,8 @@ node src/server.mjs                # start (requires PUSH_RELAY_TOKEN)
 ## Not verifiable without devices
 
 - Real APNs/FCM/UnifiedPush delivery, and APNs token-auth against Apple.
+- [All pairs](test/versions.test.mjs) of an old or new server with an old or new relay are tested up to
+  what Apple and Google get, and not on a phone.
 - Background notifications of 1.x use generic call/message labels. A 2.0 server sends `"v": 2`.
   Android then gets only data, and the app shows what it finds on its own server. On an iPhone
   the generic label stays until the app's extension has replaced it.
