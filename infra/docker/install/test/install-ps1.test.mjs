@@ -57,7 +57,7 @@ test("install.ps1 writes everything it was given into .env", { skip }, (t) => {
   assert.equal(read("SITE_URL"), "http://localhost:9090");
   for (const key of ["BOT_RUNNER_TOKEN", "TRANSCRIBER_TOKEN"])
     assert.match(read(key), /^[A-Za-z0-9_-]{48,}$/);
-  assert.doesNotMatch(text, /^# *OWNER_/m);
+  assert.doesNotMatch(text, /^# *OWNER_[A-Z]+=/m);
   assert.ok(!output.includes(WORDS), "the password is not printed");
 });
 

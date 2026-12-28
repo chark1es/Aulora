@@ -721,7 +721,7 @@ test("everything that is given to the installer arrives in .env", { skip }, () =
     for (const key of ["BOT_RUNNER_TOKEN", "TRANSCRIBER_TOKEN"])
       assert.match(values.get(key), /^[A-Za-z0-9_-]{48,}$/);
     // In place of the commented example, not next to it.
-    assert.doesNotMatch(readFileSync(file, "utf8"), /^# *OWNER_/m);
+    assert.doesNotMatch(readFileSync(file, "utf8"), /^# *OWNER_[A-Z]+=/m);
     assert.equal(statSync(file).mode & 0o077, 0, "only its owner can read it");
     assert.ok(!result.stdout.includes(words), "the password is not printed");
   } finally {

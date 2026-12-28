@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Single quotes keep dollar signs as they are.
 # Asks real versions of Docker Compose which image a service of the real Compose
 # file uses, with service-image.sh and with the call the updater used from
 # release 1.5.0 to 1.9.1. Reading a configuration needs no Docker daemon.
