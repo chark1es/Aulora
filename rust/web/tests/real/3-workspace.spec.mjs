@@ -47,6 +47,34 @@ test("someone without rights finds no administration", async ({ owner, member })
   await expect(page.getByText("Your roles don't allow this.")).toBeVisible();
 });
 
+test("a box shows what is true again after a refusal", async ({ owner }) => {
+  let refuses = true;
+  await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    page.onMessage((text) => {
+      const { type, name, op } = JSON.parse(text);
+      if (!refuses || type !== "command" || name !== "access.update_settings") {
+        return server.send(text);
+      }
+      const error = { code: "denied", message: "Not today." };
+      page.send(JSON.stringify({ type: "failed", op, error }));
+    });
+  });
+  const page = await owner.open("/admin/workspace");
+  const box = view(page).getByRole("checkbox", { name: "Only people with an invite can join" });
+  await expect(box).toBeVisible();
+  const before = await box.isChecked();
+  await box.click();
+  await expect(page.getByText("Not today.")).toBeVisible();
+  await expect(box).toBeChecked({ checked: before });
+  refuses = false;
+  await box.click();
+  await expect(box).toBeChecked({ checked: !before });
+  const now = async () => (await owner.ask("access.settings", {})).inviteOnly;
+  await expect.poll(now).toBe(!before);
+  await owner.run("access.update_settings", { inviteOnly: before });
+});
+
 test("a role is made and given to someone", async ({ owner, member }) => {
   const theo = await member("Theo Park");
   const page = await owner.open("/admin/roles");
