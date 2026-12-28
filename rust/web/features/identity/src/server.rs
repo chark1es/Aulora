@@ -407,10 +407,11 @@ fn look(shell: Shell, setup: RwSignal<Option<Setup>>) {
 
 fn setup_changed() {
     if let Some(setup) = SETUP.get() {
-        setup.set(Some(Setup {
-            claimed: true,
-            complete: true,
-        }));
+        setup.update(|setup| {
+            if let Some(setup) = setup {
+                (setup.claimed, setup.complete) = (true, true);
+            }
+        });
     }
 }
 
