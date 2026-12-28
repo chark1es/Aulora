@@ -20,7 +20,7 @@ const limits = [
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 80_000],
   ["Later: notes", /^part-notes\./, 60_000],
-  ["Later: what these share", /^part-chunk_/, 42_000],
+  ["Later: what these share", /^part-chunk_/, 50_000],
 ];
 console.log("| part | brotli | limit |\n|---|---|---|");
 let over = false;

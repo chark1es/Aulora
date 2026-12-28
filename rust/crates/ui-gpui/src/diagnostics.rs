@@ -14,7 +14,8 @@ mod view;
 pub use redact::redact;
 pub(super) use view::DiagnosticsFeature;
 
-const MAX_ENTRIES: usize = 500;
+/// The screen shows them all, so a report has nothing that nobody saw.
+const MAX_ENTRIES: usize = 200;
 /// Longer entries are cut, so one error can't push out all the others.
 const MAX_LENGTH: usize = 400;
 
@@ -66,7 +67,7 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Log {
     entries: VecDeque<Entry>,
     /// Entries pushed out by newer ones.
@@ -126,7 +127,7 @@ impl Log {
     fn report(&self, state: &str) -> String {
         let mut report = format!(
             "Aulora diagnostics\nVersion {} on {} {}\n\
-             Removed: message text, names, addresses, links, file paths, IDs and keys\n\n{state}\n",
+             Removed where recognized: addresses, links, file paths, IDs and keys\n\n{state}\n",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -159,11 +160,6 @@ fn uptime() -> Duration {
 pub fn record(level: Level, area: &'static str, message: impl AsRef<str>) {
     let at = uptime();
     log(|log| log.record(at, level, area, message.as_ref()));
-}
-
-/// The report for a crash file, without any window's state.
-pub fn crash_report() -> String {
-    log(|log| log.report("Windows: unknown, written while crashing"))
 }
 
 impl Shell {
@@ -215,12 +211,6 @@ impl Shell {
         state.push_str(&self.sync_state());
         state.push('\n');
         state
-    }
-
-    /// What Copy and Export hand over, for this window.
-    pub(super) fn diagnostic_report(&self, w: &Window, cx: &App) -> String {
-        let state = self.diagnostic_state(w, cx);
-        log(|log| log.report(&state))
     }
 }
 

@@ -40,6 +40,7 @@ impl Shell {
         let name = title(route);
         // The live conversation shows unread messages like general does.
         let unread = route == DESIGN && self.live_unread();
+        let in_call = self.call_state(cx).active;
         let text = match route {
             INBOX => "For you, 4 items addressed to you",
             GENERAL => "general, unread",
@@ -48,7 +49,7 @@ impl Shell {
             THEO => "Theo Park, Online, 1 direct message",
             Tab(16) => "Nina Vale, Online",
             Tab(17) => "Liv Chen, Away",
-            DESIGN if self.call => "design-review, call in progress",
+            DESIGN if in_call => "design-review, call in progress",
             Tab(14) => "studio-leads, private",
             _ => name,
         };
@@ -83,7 +84,7 @@ impl Shell {
                     this.navigate(route, w, cx)
                 }
             }));
-        Self::decorate_item(colors, item, route, name, self.call)
+        Self::decorate_item(colors, item, route, name, in_call)
     }
     fn decorate_item(
         colors: Colors,
@@ -99,42 +100,49 @@ impl Shell {
             Tab(17) => "liv",
             _ => "",
         };
-        item.when(!image.is_empty(), |x| x.child(presence(colors, image, 5)))
-            .when(image.is_empty(), |x| {
-                x.child(
-                    icon(
-                        colors,
-                        match route {
-                            INBOX => "at",
-                            Tab(14) => "lock",
-                            _ => "hash",
-                        },
-                    )
-                    .text_color(c(colors.text_muted)),
+        let state = if image == "liv" {
+            profile::Presence::Away
+        } else {
+            profile::Presence::Online
+        };
+        item.when(!image.is_empty(), |x| {
+            x.child(presence(colors, image, 5, state))
+        })
+        .when(image.is_empty(), |x| {
+            x.child(
+                icon(
+                    colors,
+                    match route {
+                        INBOX => "at",
+                        Tab(14) => "lock",
+                        _ => "hash",
+                    },
                 )
-            })
-            .child(name)
-            .child(spacer())
-            .when(image == "liv", |x| x.child(label("Away")))
-            .when(route == GENERAL, |x| x.child(dot(colors)))
-            .when(route == DESIGN && call, |x| {
-                x.child(icon(colors, "wave").text_color(c(colors.secondary)))
-            })
-            .when(matches!(route, INBOX | THEO | Tab(12)), |x| {
-                x.child(
-                    badge(
-                        colors,
-                        if route == INBOX {
-                            4
-                        } else if route == THEO {
-                            1
-                        } else {
-                            2
-                        },
-                    )
-                    .mr(-s(1)),
+                .text_color(c(colors.text_muted)),
+            )
+        })
+        .child(name)
+        .child(spacer())
+        .when(image == "liv", |x| x.child(label("Away")))
+        .when(route == GENERAL, |x| x.child(dot(colors)))
+        .when(route == DESIGN && call, |x| {
+            x.child(icon(colors, "wave").text_color(c(colors.secondary)))
+        })
+        .when(matches!(route, INBOX | THEO | Tab(12)), |x| {
+            x.child(
+                badge(
+                    colors,
+                    if route == INBOX {
+                        4
+                    } else if route == THEO {
+                        1
+                    } else {
+                        2
+                    },
                 )
-            })
+                .mr(-s(1)),
+            )
+        })
     }
     fn directory_filter(&self, tab: Tab, w: &Window, cx: &App) -> Div {
         let colors = self.colors();
