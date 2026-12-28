@@ -134,8 +134,10 @@ fn the_system_keyring_keeps_a_key_or_reports_that_it_cannot() -> Result<()> {
     };
     let mut store = open()?;
     if let Persistence::MemoryOnly { reason, .. } = store.persistence() {
-        assert!(cfg!(target_os = "linux"), "{reason}");
-        return Ok(());
+        if cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        panic!("this system always has a keyring: {reason}");
     }
     store.enqueue(&submission("a", "design"))?;
     drop(store);
