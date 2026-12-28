@@ -15,15 +15,17 @@ use super::{
     accessibility::{BUTTON, audit},
     audio::{answer, in_foreground},
     ensure,
-    server::{MESSAGE, field, open, press_button, signed_in},
+    server::{HER_ROW, MESSAGE, field, open, press_button, press_row, signed_in},
 };
 use crate::{
     android::since,
-    phone::{MAIN, Outcome, Phone},
+    phone::{MAIN, Node, Outcome, Phone},
 };
 
 const LINE: &str = "127.0.0.1:38445";
 const HER: &str = "Mira Solen";
+/// What a screen reader says for her picture.
+const HER_CAMERA: &str = "Mira Solen, camera";
 
 /// Has Mira do something.
 fn mira(wish: &str) -> Outcome<Value> {
@@ -46,9 +48,23 @@ fn mira(wish: &str) -> Outcome<Value> {
 
 /// Waits until it is for Mira as `wanted` says.
 fn until_she(phone: &Phone, what: &str, wanted: impl Fn(&Value) -> bool) -> Outcome<Value> {
+    until_wish(phone, "look", what, wanted)
+}
+
+/// The same for the phone's camera.
+fn until_she_sees(phone: &Phone, what: &str, wanted: impl Fn(&Value) -> bool) -> Outcome<Value> {
+    until_wish(phone, "watch", what, wanted)
+}
+
+fn until_wish(
+    phone: &Phone,
+    wish: &str,
+    what: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Outcome<Value> {
     let mut last = Value::Null;
     let seen = phone.until(what, 40, || {
-        last = mira("look")?;
+        last = mira(wish)?;
         Ok(wanted(&last).then(|| last.clone()))
     });
     seen.map_err(|error| format!("Mira has {last}: {error}"))
@@ -132,8 +148,7 @@ fn begins(phone: &Phone) -> Outcome {
 pub fn calls(phone: &Phone) -> Outcome {
     begins(phone)?;
     ensure!(!plays(phone)?, "something plays before there is a call");
-    let row = phone.find_start(HER)?;
-    phone.press(row.label())?;
+    press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     press_button(phone, "Call")?;
     allow(phone)?;
@@ -174,6 +189,134 @@ pub fn calls(phone: &Phone) -> Outcome {
     until_plays(phone, true)?;
     open(phone)?;
     phone.find("Leave call")?;
+    leaves(phone)
+}
+
+/// Waits until her camera's green is on the screen, and not only a place for it.
+fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
+    let mut last = 0;
+    let seen = phone.until(&format!("green of her camera, {when}"), 40, || {
+        let mut nodes = phone.app()?.into_iter();
+        let Some(place) = nodes.find(|node| node.label() == HER_CAMERA) else {
+            return Ok(None);
+        };
+        let (x, y) = place.bounds.center();
+        last = phone.pixel(x, y)?;
+        let [_, red, green, blue] = last.to_be_bytes();
+        Ok((green > 150 && red < 90 && blue < 90).then_some(place))
+    });
+    seen.map_err(|error| format!("the last color was {last:06x}: {error}"))
+}
+
+/// Her camera comes, stays when someone turns the phone, and goes.
+pub fn sees(phone: &Phone) -> Outcome {
+    begins(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    ensure!(
+        !phone.shows(HER_CAMERA)?,
+        "there is a place for a camera that is off"
+    );
+    mira("camera")?;
+    let place = sees_green(phone, "upright")?;
+    phone.picture("camera")?;
+    audit(
+        phone,
+        "a camera",
+        &[(HER_CAMERA, BUTTON), ("Leave call", BUTTON)],
+    )?;
+    // Android makes all views anew then. The buttons have to stay within reach.
+    phone.rotate(1)?;
+    let turned = sees_green(phone, "sideways")?;
+    phone.picture("camera-sideways")?;
+    phone.find("Leave call")?;
+    ensure!(
+        turned.bounds != place.bounds,
+        "the phone wasn’t turned, or the picture stayed where it was"
+    );
+    phone.rotate(0)?;
+    sees_green(phone, "upright again")?;
+    mira("dark")?;
+    phone.until("end of her camera", 20, || {
+        Ok((!phone.shows(HER_CAMERA)?).then_some(()))
+    })?;
+    sees_her(phone, HER)?;
+    leaves(phone)
+}
+
+/// Pictures of the phone's camera come, and they are higher than wide or the other way round.
+fn films(now: &Value, is_high: bool) -> bool {
+    let side = |name: &str| now[name].as_i64().unwrap_or(0);
+    let (width, height) = (side("width"), side("height"));
+    now["camera"] == true
+        && side("frames") > 0
+        && width > 0
+        && height > 0
+        && (height > width) == is_high
+}
+
+/// Waits until the pictures of the camera are turned for a phone that is held like this.
+fn until_turned(phone: &Phone, quarters: u64) -> Outcome {
+    let mut last = 0;
+    let turned = phone.until("a picture for how the phone is held", 20, || {
+        last = phone.counters_of(MAIN)?["camera_turn"];
+        Ok((last == quarters).then_some(()))
+    });
+    turned.map_err(|error| format!("the last one was turned for {last}: {error}"))
+}
+
+fn is_dark(now: &Value) -> bool {
+    now["camera"] == false && now["frames"] == 0
+}
+
+/// Theo's camera goes on after two questions, films with either side however the phone is held,
+/// and goes off with the app.
+pub fn shows(phone: &Phone) -> Outcome {
+    begins(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    until_she_sees(phone, "no camera yet", is_dark)?;
+
+    press_button(phone, "Turn camera on")?;
+    // Nobody has told this app yet whether they hid their room in 1.x, so it asks.
+    phone.find("Turn on the camera?")?;
+    until_she_sees(phone, "no camera before the answer", is_dark)?;
+    press_button(phone, "Turn on the camera anyway")?;
+    answer(phone, "camera", true)?;
+    phone.find("Turn camera off")?;
+    until_she_sees(phone, "the front camera, upright", |now| films(now, true))?;
+    phone.picture("films")?;
+    phone.rotate(1)?;
+    until_she_sees(phone, "the front camera, sideways", |now| films(now, false))?;
+    until_turned(phone, 1)?;
+    // Straight to the other side. Nothing has another size then, and Android tells no activity.
+    phone.rotate(3)?;
+    until_turned(phone, 3)?;
+    until_she_sees(phone, "the front camera, on its other side", |now| {
+        films(now, false)
+    })?;
+    press_button(phone, "Use the back camera")?;
+    phone.find("Use the front camera")?;
+    until_she_sees(phone, "the back camera, sideways", |now| films(now, false))?;
+    phone.rotate(0)?;
+    until_she_sees(phone, "the back camera, upright", |now| films(now, true))?;
+
+    // Nobody looks at the app then, so nobody would know that others see them.
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    until_she_sees(phone, "the end of the camera", is_dark)?;
+    until_she(phone, "the sound without the camera", is_heard)?;
+    open(phone)?;
+    phone.find_start("Your camera went off because you left the app.")?;
+    phone.find("Turn camera on")?;
+    until_she_sees(phone, "no camera by itself", is_dark)?;
     leaves(phone)
 }
 

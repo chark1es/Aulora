@@ -2811,6 +2811,18 @@
    ]
   },
   {
+   "name": "ndk-sys",
+   "version": "0.6.0+11769913",
+   "license": "MIT OR Apache-2.0",
+   "texts": [
+    [
+     "Apache-2.0",
+     9
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own. It names as its authors: The Rust Windowing contributors."
+  },
+  {
    "name": "nnnoiseless",
    "version": "0.5.2",
    "license": "BSD-3-Clause",

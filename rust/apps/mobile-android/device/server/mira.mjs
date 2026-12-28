@@ -93,7 +93,7 @@ async function listens() {
   const [other] = window.seat?.room.remoteParticipants.values() ?? [];
   const publication = other?.getTrackPublication("microphone");
   const track = publication?.track;
-  if (!track) return { packets: 0, mutedThere: publication?.isMuted ?? null };
+  if (!track?.receiver) return { packets: 0, mutedThere: publication?.isMuted ?? null };
   const packets = async () => {
     const all = [...(await track.receiver.getStats()).values()];
     return all.find((entry) => entry.type === "inbound-rtp")?.packetsReceived ?? 0;
@@ -107,6 +107,8 @@ async function listens() {
   const bins = new Float32Array(analyser.frequencyBinCount);
   analyser.getFloatFrequencyData(bins);
   source.disconnect();
+  // It can end within that second, and then nothing comes any more.
+  if (!track.receiver) return { packets: 0, mutedThere: null };
   let peak = 1;
   for (let at = 1; at < bins.length; at += 1) if (bins[at] > bins[peak]) peak = at;
   return {
@@ -115,6 +117,52 @@ async function listens() {
     hertz: Math.round((peak * audio.sampleRate) / 8192),
     // Silence has no level, and JSON no infinity.
     decibels: Number.isFinite(bins[peak]) ? Math.round(bins[peak]) : null,
+  };
+}
+
+/** In the page: how many pictures come from the phone's camera within a second, and their size the
+ * right way up. */
+async function watches() {
+  const [other] = window.seat?.room.remoteParticipants.values() ?? [];
+  const track = other?.getTrackPublication("camera")?.track;
+  const nothing = { frames: 0, width: 0, height: 0 };
+  if (!track?.receiver) return nothing;
+  const frames = async () => {
+    const all = [...(await track.receiver.getStats()).values()];
+    return all.find((entry) => entry.type === "inbound-rtp")?.framesDecoded ?? 0;
+  };
+  const before = await frames();
+  await new Promise((done) => setTimeout(done, 1000));
+  // It can end within that second, such as when the phone takes its other camera.
+  if (!track.receiver) return nothing;
+  const [video] = track.attachedElements;
+  return {
+    frames: (await frames()) - before,
+    width: video?.videoWidth ?? 0,
+    height: video?.videoHeight ?? 0,
+  };
+}
+
+/** In the page: a camera that sees nothing but green. */
+async function shows() {
+  const { Track } = await import("/livekit-client.mjs");
+  const canvas = document.createElement("canvas");
+  Object.assign(canvas, { width: 640, height: 360 });
+  const pen = canvas.getContext("2d");
+  let at = 0;
+  const paint = () => {
+    // A canvas only gives a picture when something in it has changed.
+    pen.fillStyle = `rgb(0 ${200 + (at++ % 2)} 0)`;
+    pen.fillRect(0, 0, 640, 360);
+  };
+  paint();
+  const painting = setInterval(paint, 66);
+  const [track] = canvas.captureStream(15).getVideoTracks();
+  const source = Track.Source.Camera;
+  await window.seat.room.localParticipant.publishTrack(track, { source });
+  window.seat.hides = async () => {
+    clearInterval(painting);
+    await window.seat.room.localParticipant.unpublishTrack(track);
   };
 }
 
@@ -164,7 +212,23 @@ const does = {
     const muted = others[0]?.media.muted ?? null;
     return { people: others.length, muted, ...(await page.evaluate(listens)) };
   },
+  /** The same about the phone's camera. */
+  async watch() {
+    const { participants } = await ask("calls.get", { call: seat.call });
+    const other = participants.find(({ user }) => user !== me.user);
+    return { camera: other?.media.camera ?? null, ...(await page.evaluate(watches)) };
+  },
   speaker,
+  async camera() {
+    await page.evaluate(shows);
+    await run("calls.set_media", { ...seat, camera: true });
+    return {};
+  },
+  async dark() {
+    await run("calls.set_media", { ...seat, camera: false });
+    await page.evaluate(() => window.seat.hides());
+    return {};
+  },
   async leave() {
     if (!seat) return {};
     const old = seat;

@@ -20,6 +20,10 @@ on:
       - "rust/apps/mobile-android/manifests/calls.xml"
       - "rust/apps/mobile-android/packaging/**"
       - "rust/apps/mobile-android/src/call.rs"
+      - "rust/apps/mobile-android/src/camera.rs"
+      - "rust/apps/mobile-android/src/canvas.rs"
+      - "rust/apps/mobile-android/src/ui/call.rs"
+      - "rust/apps/mobile-android/src/ui/stage.rs"
       - "rust/crates/calls/**"
       - "rust/crates/media/**"
       - "rust/crates/screens/src/calling.rs"
@@ -36,6 +40,10 @@ on:
       - "rust/apps/mobile-android/manifests/calls.xml"
       - "rust/apps/mobile-android/packaging/**"
       - "rust/apps/mobile-android/src/call.rs"
+      - "rust/apps/mobile-android/src/camera.rs"
+      - "rust/apps/mobile-android/src/canvas.rs"
+      - "rust/apps/mobile-android/src/ui/call.rs"
+      - "rust/apps/mobile-android/src/ui/stage.rs"
       - "rust/crates/calls/**"
       - "rust/crates/media/**"
       - "rust/crates/screens/src/calling.rs"
@@ -214,6 +222,8 @@ jobs:
           PULSE_SERVER=tcp:127.0.0.1 pactl info
           echo "PULSE_SERVER=tcp:127.0.0.1" >>"$GITHUB_ENV"
       - name: Start the emulator
+        env:
+          CAMERAS: emulated
         run: |
           df -h /
           apps/mobile-android/device/emulator.sh "$IMAGE" target/device

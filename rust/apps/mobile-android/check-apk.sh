@@ -103,7 +103,7 @@ if [[ $ships ]]; then
     grep -qE "^application: .* icon='[^']+'" "$work/badging" || fail "it has no icon"
     grep -qF '="aulora"' "$work/manifest" || fail "it doesn't take links with aulora:"
     unwanted=(SpikeActivity)
-    [[ $calls ]] || unwanted+=(VoiceService permission.RECORD_AUDIO permission.MODIFY_AUDIO_SETTINGS
+    [[ $calls ]] || unwanted+=(VoiceService permission.CAMERA permission.RECORD_AUDIO permission.MODIFY_AUDIO_SETTINGS
         permission.FOREGROUND_SERVICE)
     for part in "${unwanted[@]}"; do
         ! grep -F "$part" "$work/manifest" || fail "the manifest still names $part"
