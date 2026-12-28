@@ -255,6 +255,7 @@ fn main() -> Result<()> {
         worker,
         argument: None,
         library,
+        fallback: None,
         limits: Limits::default(),
     };
     let processors = std::thread::available_parallelism()?;

@@ -34,6 +34,9 @@ pub struct Text {
     pub boxes: Vec<[f32; 4]>,
     /// False if the page has more letters than are given.
     pub complete: bool,
+    /// Some letters can't be drawn, because their font isn't in the file. Say so beside the
+    /// page, or somebody takes the holes for what is in it.
+    pub missing: bool,
 }
 
 /// Something that the process must not be able to do. Only to find out whether it is.
@@ -76,6 +79,7 @@ pub(crate) enum Ask {
     /// First, and once. `memory` is in MiB.
     Start {
         library: PathBuf,
+        fallback: Option<PathBuf>,
         memory: u64,
     },
     /// The file is the body.

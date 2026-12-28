@@ -458,12 +458,22 @@ query!(Content, "files.content", String);
 /// Where the bytes are, for a token.
 pub const CONTENT: &str = "/v2/files/content";
 
+/// What has pages: everything after the question for them is the same for both.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PageSource {
+    /// A version of a file.
+    File { file: Id, revision: i64 },
+    /// What a message or a card carries. Whoever may download it gets its pages too, and
+    /// nobody but its uploader once its last message is deleted.
+    Attachment { attachment: Id },
+}
+
 /// The pages of a PDF, drawn by the server, for a client that can't draw them itself.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetPages {
-    pub file: Id,
-    pub revision: i64,
+    pub of: PageSource,
 }
 action!(GetPages, "/v2/files/pages", Pages);
 
@@ -488,8 +498,7 @@ pub struct Pages {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetPageText {
-    pub file: Id,
-    pub revision: i64,
+    pub of: PageSource,
     /// From zero.
     pub page: u32,
 }
@@ -505,6 +514,10 @@ pub struct PageText {
     pub boxes: Vec<[f32; 4]>,
     /// False if the page has more letters than are given.
     pub complete: bool,
+    /// Some characters can't be drawn, because their font isn't in the file. **Say so beside
+    /// the page**, or somebody takes the holes for what is in it.
+    #[serde(default)]
+    pub missing: bool,
 }
 
 // --- Google Drive ---
@@ -1028,5 +1041,26 @@ mod tests {
             }
         ));
         assert_eq!(Save::PATH, "/v2/files/save");
+    }
+
+    #[test]
+    fn a_file_and_an_attachment_are_asked_for_in_the_same_way() {
+        let id = |text: &str| Id::new(text).unwrap();
+        let file = PageSource::File {
+            file: id("f1"),
+            revision: 3,
+        };
+        let attachment = PageSource::Attachment {
+            attachment: id("a1"),
+        };
+        let json_of = |of| serde_json::to_value(GetPages { of }).unwrap();
+        assert_eq!(
+            json_of(file),
+            json!({"of": {"kind": "file", "file": "f1", "revision": 3}})
+        );
+        assert_eq!(
+            json_of(attachment),
+            json!({"of": {"kind": "attachment", "attachment": "a1"}})
+        );
     }
 }

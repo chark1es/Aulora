@@ -908,6 +908,16 @@ review = "planned"
 included = false
 
 [[component]]
+name = "Droid Sans Fallback"
+source = "https://android.googlesource.com/platform/frameworks/base/, data/fonts, by the mirror at github.com/aosp-mirror"
+version = "Android 8.1.0_r7, pinned by pdf-pages/pdfium.sha256"
+license = "Apache-2.0"
+notices = "pdf-pages/DroidSansFallback-NOTICE.txt"
+obligations = "In the server's image, with its notice under /licenses. Unchanged. Before the merge somebody else than who added it reads the notice, and it becomes reviewed and included."
+review = "planned"
+included = false
+
+[[component]]
 name = "LibreOffice"
 source = "https://www.libreoffice.org/"
 version = "unpinned"

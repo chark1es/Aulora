@@ -1,6 +1,10 @@
 //! Pages that the server draws, with the real PDFium. `AULORA_PDFIUM` names its library.
 use super::{scripted::Gate, *};
-use aulora_api::files::{GetPageText, GetPages, Pages, Person, Share};
+use aulora_api::{
+    board::CreateBoard,
+    chat::{Delete as DeleteMessage, Mentions, SendMessage},
+    files::{GetPageText, GetPages, PageSource, PageText, Pages, Person, Share},
+};
 use aulora_backend::examine_pages;
 use image::RgbImage;
 use reqwest::StatusCode;
@@ -24,10 +28,44 @@ async fn drawing(env: &[(&str, &str)]) -> Option<World> {
     Some(world)
 }
 
+fn version(n: u32, revision: i64) -> PageSource {
+    PageSource::File {
+        file: file(n),
+        revision,
+    }
+}
+
 impl World {
     async fn pages(&self, user: &str, n: u32, revision: i64) -> Result<Pages, Failure> {
-        let file = file(n);
-        self.act(user, &GetPages { file, revision }).await
+        let of = version(n, revision);
+        self.act(user, &GetPages { of }).await
+    }
+
+    async fn attached(&self, user: &str, attachment: &Id) -> Result<Pages, Failure> {
+        let of = PageSource::Attachment {
+            attachment: attachment.clone(),
+        };
+        self.act(user, &GetPages { of }).await
+    }
+
+    async fn attached_text(&self, user: &str, attachment: &Id) -> Result<PageText, Failure> {
+        let of = PageSource::Attachment {
+            attachment: attachment.clone(),
+        };
+        self.act(user, &GetPageText { of, page: 0 }).await
+    }
+
+    /// Mira's message in the channel, with this file.
+    async fn send(&self, attachment: &Id) -> Id {
+        let message = SendMessage {
+            channel: id("open"),
+            body: "Look".into(),
+            thread: None,
+            reply_to: None,
+            attachments: vec![attachment.clone()],
+            mentions: Mentions::default(),
+        };
+        self.run("mira", message).await.id
     }
 
     /// As a picture in a page of the web client asks for it: with the address alone.
@@ -86,12 +124,11 @@ async fn a_client_without_a_renderer_gets_pictures_and_text() {
     let dark = |y: u32| (0..2048).any(|x| drawn.get_pixel(x, y).0[0] < 128);
     assert!((0..2048).any(dark) && (2048..2898).any(dark));
     let ask = |page| GetPageText {
-        file: file(2),
-        revision: long,
+        of: version(2, long),
         page,
     };
     let text = world.act("theo", &ask(1)).await.unwrap();
-    assert!(text.complete && text.text.contains("Page 1, line 47"));
+    assert!(text.complete && !text.missing && text.text.contains("Page 1, line 47"));
     assert_eq!(text.boxes.len(), text.text.chars().count());
     let first = text.text.chars().position(|c| c == 'P').unwrap();
     let [left, top, right, bottom] = text.boxes[first];
@@ -171,8 +208,7 @@ async fn whoever_loses_access_gets_no_more_pages() {
     let refused = world.pages("owner", 1, head).await.unwrap_err();
     assert_eq!(refused.code, Code::NotFound);
     let ask = GetPageText {
-        file: file(1),
-        revision: head,
+        of: version(1, head),
         page: 0,
     };
     // The process has the file when the right to read it ends.
@@ -231,5 +267,101 @@ async fn an_operator_can_turn_it_off() {
     let (level, said) = examine_pages(&world.server.state).await;
     assert_eq!(level, WorkerHealth::Ok);
     assert!(said.contains("PDF_PREVIEWS"));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pdf_in_a_message_has_pages_until_it_is_deleted() {
+    let (gate, program) = Gate::new();
+    let Some(world) = drawing(&[("DOCUMENT_WORKER", program.as_str())]).await else {
+        return;
+    };
+    let sent = world.upload("mira", &simple("")).await;
+    // Before it is sent it is only hers.
+    let refused = world.attached("theo", &sent).await.unwrap_err();
+    assert_eq!(refused.code, Code::NotFound);
+    assert!(world.attached("mira", &sent).await.is_ok());
+
+    let message = world.send(&sent).await;
+    let pages = world.attached("theo", &sent).await.unwrap();
+    assert_eq!(pages.sizes, [(200.0, 100.0)]);
+    let drawn = world.drawn(&pages, 0, 320).await;
+    assert_eq!(drawn.get_pixel(10, 10).0, [255, 0, 0]);
+    let text = world.attached_text("theo", &sent).await.unwrap();
+    assert!(text.text.contains("Hi you") && !text.missing);
+
+    // While its pages are open: neither those at hand nor new ones, nor the text.
+    world.run("mira", DeleteMessage { message }).await;
+    assert_eq!(world.page(&pages, 0, 320).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(world.page(&pages, 0, 640).await.0, StatusCode::NOT_FOUND);
+    let refused = world.attached_text("theo", &sent).await.unwrap_err();
+    assert_eq!(refused.code, Code::NotFound);
+    // It is only hers again.
+    assert!(world.attached("mira", &sent).await.is_ok());
+
+    // In the very moment that the process reads it.
+    let sent = world.upload("mira", &simple("")).await;
+    let message = world.send(&sent).await;
+    gate.shut();
+    let (refused, ()) = tokio::join!(world.attached("theo", &sent), async {
+        gate.reached().await;
+        world.run("mira", DeleteMessage { message }).await;
+        gate.open();
+    });
+    assert_eq!(refused.unwrap_err().code, Code::NotFound);
+
+    // And whoever may not see the channel any more.
+    let sent = world.upload("mira", &simple("")).await;
+    world.send(&sent).await;
+    let pages = world.attached("theo", &sent).await.unwrap();
+    world.drawn(&pages, 0, 320).await;
+    sqlx::query("UPDATE channels SET private = true WHERE id = 'open'")
+        .execute(world.server.state.pool())
+        .await
+        .unwrap();
+    assert_eq!(world.page(&pages, 0, 320).await.0, StatusCode::NOT_FOUND);
+    let refused = world.attached("theo", &sent).await.unwrap_err();
+    assert_eq!(refused.code, Code::NotFound);
+    world.server.close().await;
+    std::fs::remove_dir_all(gate.0).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_pdf_has_pages_and_cards_carry_some_too() {
+    let Some(world) = drawing(&[]).await else {
+        return;
+    };
+    // By what it is, and not by its name or by what the uploader said.
+    let picture = world.upload("mira", PNG).await;
+    world.send(&picture).await;
+    let refused = world.attached("theo", &picture).await.unwrap_err();
+    assert_eq!(refused.code, Code::Invalid);
+    let refused = world.attached("theo", &id("nowhere")).await.unwrap_err();
+    assert_eq!(refused.code, Code::NotFound);
+
+    let board = CreateBoard {
+        name: "Trail".into(),
+        private: true,
+        members: Vec::new(),
+    };
+    let board = world.run("owner", board).await;
+    let place = Place::Board(board);
+    let on_card = world.upload_to("owner", place, &simple("")).await;
+    let pages = world.attached("owner", &on_card).await.unwrap();
+    world.drawn(&pages, 0, 320).await;
+    let refused = world.attached("theo", &on_card).await.unwrap_err();
+    assert_eq!(refused.code, Code::NotFound);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turned_off_it_is_off_for_messages_too() {
+    let Some(world) = drawing(&[("PDF_PREVIEWS", "false")]).await else {
+        return;
+    };
+    let sent = world.upload("mira", &simple("")).await;
+    world.send(&sent).await;
+    let refused = world.attached("theo", &sent).await.unwrap_err();
+    assert_eq!(refused.code, Code::Unavailable);
     world.server.close().await;
 }

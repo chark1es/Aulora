@@ -1,10 +1,13 @@
-//! The process with the real PDFium. `AULORA_PDFIUM` names its library.
+//! The process with the real PDFium. `AULORA_PDFIUM` names its library, and `AULORA_FALLBACK`
+//! the font for Chinese, Japanese and Korean.
 use aulora_pdf_pages::{Area, Fault, Limits, MOST_SIDE, Pages, Refusal, Setup, Size, Tile};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 
+#[path = "../src/damage.rs"]
+mod damage;
 #[path = "../src/synthetic.rs"]
 mod synthetic;
 use synthetic::{Dice, damaged, hostile, report, simple};
@@ -20,6 +23,7 @@ fn setup() -> Option<Setup> {
         worker: env!("CARGO_BIN_EXE_aulora-pdf-worker").into(),
         argument: None,
         library: library.into(),
+        fallback: None,
         limits: Limits::default(),
     })
 }
@@ -269,6 +273,7 @@ fn another_program_in_its_place_is_not_believed() {
         worker: worker.into(),
         argument: None,
         library: "/nowhere".into(),
+        fallback: None,
         limits: Limits::default(),
     };
     // This one sends every question back.
@@ -276,4 +281,231 @@ fn another_program_in_its_place_is_not_believed() {
     assert!(matches!(found, Err(Fault::Nonsense)), "{found:?}");
     let found = Pages::open(&setup("/nowhere"), b"", None).map(drop);
     assert!(matches!(found, Err(Fault::Io(_))), "{found:?}");
+}
+
+/// The process starts in another folder than the one that this test runs in.
+#[cfg(unix)]
+#[test]
+fn a_relative_path_leads_to_the_process() {
+    let Some(mut setup) = setup() else { return };
+    let here = std::env::current_dir().unwrap();
+    let mut path: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    path.push(setup.worker.strip_prefix("/").unwrap());
+    assert!(path.is_relative());
+    setup.worker = path;
+    let pages = Pages::open(&setup, &simple(""), None).unwrap();
+    assert_eq!(pages.sizes().len(), 1);
+}
+
+/// Damage reaches what is compressed, in every stream, and never a picture.
+#[test]
+fn damage_gets_inside_of_every_stream_but_a_picture() {
+    use damage::{Kind, damaged as deep, parts};
+    use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+    use std::io::{Read, Write};
+    let packed = |text: &[u8]| {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(text).unwrap();
+        encoder.finish().unwrap()
+    };
+    let stream = |entries: &str, data: &[u8]| {
+        let head = format!("<< {entries} /Length {} >>\nstream\n", data.len());
+        [head.as_bytes(), data, b"\nendstream"].concat()
+    };
+    let picture = [7u8; 500];
+    let one = b"BT (one) Tj ET 12 34 l".repeat(20);
+    let two = b"q 1 0 0 1 5 5 cm Q".repeat(20);
+    let file = synthetic::pdf(&[
+        stream("/Filter /FlateDecode", &packed(&one)),
+        stream("/Subtype /Image /Filter /DCTDecode", &picture),
+        stream("/Filter /FlateDecode", &packed(&two)),
+    ]);
+    let found = parts(&file);
+    let kinds: Vec<Kind> = found.iter().map(|part| part.1).collect();
+    let (plain, inside) = (Kind::Plain, Kind::Packed);
+    let expected = [plain, inside, plain, Kind::Picture, plain, inside, plain];
+    assert_eq!(kinds, expected);
+    let whole: Vec<u8> = found
+        .iter()
+        .flat_map(|it| &file[it.0.clone()])
+        .copied()
+        .collect();
+    assert_eq!(whole, file, "nothing is left out");
+
+    let mut inner = 0;
+    for number in 1..200 {
+        let bad = deep(&file, &mut Dice(number));
+        assert!(
+            bad.windows(picture.len()).any(|it| it == picture),
+            "the picture is damaged"
+        );
+        for (range, _) in parts(&bad).iter().filter(|part| part.1 == inside) {
+            let mut text = Vec::new();
+            let read = ZlibDecoder::new(&bad[range.clone()]).read_to_end(&mut text);
+            inner += usize::from(read.is_ok() && text != one && text != two);
+        }
+    }
+    assert!(inner > 50, "{inner}");
+}
+
+/// A page of 100 by 100 points with these entries, this content, and more objects from 5 on.
+fn page_with(catalog: &str, entries: &str, content: &str, more: &[String]) -> Vec<u8> {
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R {entries} >>"
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    objects.extend_from_slice(more);
+    let objects: Vec<Vec<u8>> = objects.into_iter().map(String::into_bytes).collect();
+    synthetic::pdf(&objects)
+}
+
+/// Whoever fills in a form wants others to see it.
+#[test]
+fn a_field_shows_what_was_filled_in() {
+    let Some(setup) = setup() else { return };
+    let look = "1 0 0 rg 0 0 40 40 re f";
+    let field = |flags: u32| {
+        let more = [
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Mira) /F {flags}
+                    /Rect [10 10 50 50] /AP << /N 6 0 R >> /P 3 0 R >>"
+            ),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] /Length {} >>
+stream
+{look}
+endstream",
+                look.len()
+            ),
+        ];
+        let form = "/AcroForm << /Fields [5 0 R] >>";
+        page_with(form, "/Annots [5 0 R]", "0 0 1 rg 60 60 20 20 re f", &more)
+    };
+    let mut pages = Pages::open(&setup, &field(4), None).unwrap();
+    let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
+    assert_eq!(pixel(&tile, 30, 70), [0, 0, 255], "the field, in red");
+    assert_eq!(
+        pixel(&tile, 70, 30),
+        [255, 0, 0],
+        "the page itself, in blue"
+    );
+    // The same place in a tile that begins elsewhere and is twice as large.
+    let area = Area {
+        x: 40,
+        y: 120,
+        width: 50,
+        height: 50,
+    };
+    let tile = pages.tile(0, 2.0, area).unwrap();
+    assert_eq!(pixel(&tile, 20, 20), [0, 0, 255]);
+    // One that is hidden stays so.
+    let mut pages = Pages::open(&setup, &field(2), None).unwrap();
+    let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
+    assert_eq!(pixel(&tile, 30, 70), [255; 3]);
+}
+
+/// Japanese whose font isn't in the file.
+#[test]
+fn missing_letters_of_the_far_east_come_from_one_font() {
+    let Some(setup) = setup() else { return };
+    let Some(font) = std::env::var_os("AULORA_FALLBACK") else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "AULORA_FALLBACK isn't set"
+        );
+        return;
+    };
+    let info = "<< /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >>";
+    let more = [
+        "<< /Type /Font /Subtype /Type0 /BaseFont /MS-Gothic /Encoding /Identity-H
+            /DescendantFonts [6 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MS-Gothic /CIDSystemInfo {info}
+                /FontDescriptor 7 0 R /DW 1000 >>"
+        ),
+        "<< /Type /FontDescriptor /FontName /MS-Gothic /Flags 4 /FontBBox [0 -200 1000 900]
+            /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>"
+            .to_owned(),
+    ];
+    // Two letters of the hiragana, which have the numbers 843 and 845 there. PDFium leaves a
+    // letter without a shape out of the text if it is all that a piece of text has.
+    let file = page_with(
+        "",
+        "/Resources << /Font << /F1 5 0 R >> >>",
+        "BT /F1 40 Tf 10 20 Td <034B034D> Tj ET",
+        &more,
+    );
+    let dark = |setup: &Setup| {
+        let mut pages = Pages::open(setup, &file, None).unwrap();
+        let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
+        let text = pages.text(0).unwrap();
+        assert_eq!(text.text.trim(), "\u{3042}\u{3044}");
+        let (pixels, _) = tile.pixels.as_chunks::<4>();
+        let dark = pixels.iter().filter(|it| it[0] < 128).count();
+        assert_eq!(text.missing, dark == 0, "it is said if there is a hole");
+        dark
+    };
+    assert_eq!(dark(&setup), 0, "without it there is a hole");
+    let with = Setup {
+        fallback: Some(font.into()),
+        ..setup.clone()
+    };
+    assert!(dark(&with) > 200, "{}", dark(&with));
+    // One that is named and isn't there is a mistake that shows.
+    let missing = Setup {
+        fallback: Some("/nowhere/font.ttf".into()),
+        ..setup
+    };
+    let found = Pages::open(&missing, &file, None).map(drop);
+    assert!(matches!(found, Err(Fault::Broken(_))), "{found:?}");
+}
+
+/// What other programs show although the file doesn't say how it looks.
+#[test]
+fn fields_and_notes_without_a_look_of_their_own_are_drawn() {
+    let Some(setup) = setup() else { return };
+    let form = "/AcroForm << /Fields [5 0 R] /DR << /Font << /Helv << /Type /Font /Subtype /Type1
+        /BaseFont /Helvetica >> >> >> /DA (/Helv 0 Tf 0 g) >>";
+    let field = "/FT /Tx /T (name) /V (Mira) /DA (/Helv 20 Tf 0 g)";
+    for (what, catalog, entries) in [
+        ("a field", form, field),
+        (
+            "a highlight",
+            "",
+            "/C [1 0 0] /QuadPoints [10 50 90 50 10 10 90 10]",
+        ),
+        ("a circle", "", "/C [1 0 0] /BS << /W 4 >>"),
+        ("a note", "", "/Contents (Look here) /Name /Comment"),
+    ] {
+        let kind = match what {
+            "a field" => "Widget",
+            "a highlight" => "Highlight",
+            "a circle" => "Circle",
+            _ => "Text",
+        };
+        let more = [format!(
+            "<< /Type /Annot /Subtype /{kind} /F 4 /Rect [10 10 90 50] /P 3 0 R {entries} >>"
+        )];
+        let file = page_with(catalog, "/Annots [5 0 R]", "", &more);
+        let mut pages = Pages::open(&setup, &file, None).unwrap();
+        let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
+        let (pixels, _) = tile.pixels.as_chunks::<4>();
+        let marked = pixels.iter().filter(|it| **it != [255; 4]).count();
+        assert!(marked > 20, "{what}: {marked}");
+    }
+}
+
+#[test]
+fn a_usual_page_has_no_holes() {
+    let Some(setup) = setup() else { return };
+    let mut pages = Pages::open(&setup, &report(1), None).unwrap();
+    assert!(!pages.text(0).unwrap().missing);
 }

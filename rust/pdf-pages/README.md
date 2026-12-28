@@ -14,7 +14,7 @@ let text = pages.text(0)?;                             // letters, and where eac
 | --- | --- |
 | [`pages.rs`](src/pages.rs) | The app's side: one open file, its limits, and what went wrong |
 | [`process`](src/process/mod.rs) | Starting and ending the process on each system |
-| [`worker.rs`](src/worker.rs), [`pdfium.rs`](src/pdfium.rs) | The process's side, and the 18 functions of PDFium that it calls |
+| [`worker.rs`](src/worker.rs), [`pdfium.rs`](src/pdfium.rs) | The process's side, and the 30 functions of PDFium that it calls |
 | [`guard`](src/guard/mod.rs) | What the process gives up before it sees a file |
 | [`trial.rs`](src/bin/trial.rs), [`synthetic.rs`](src/synthetic.rs) | The measurement, and the harmless and hostile files for it |
 
@@ -26,11 +26,14 @@ let text = pages.text(0)?;                             // letters, and where eac
   and text, and never anything to open or to run.
 - **Text** has a place for every letter, in points from the top left corner of the page as it is shown. That is
   enough to select, to search and to tell screen readers. The order is the one in which the page draws.
-- **No fonts of the system.** Fonts inside the file are used, and PDFium's own ones for the standard names. A
-  file that names another font without bringing it along looks different than in a reader that finds it. For
-  letters outside of the Latin alphabet it can show nothing.
-- **No forms, scripts or links.** The build has no JavaScript and no XFA. Fields of forms show what is stored
-  in the file.
+- **No fonts of the system.** Fonts inside the file are used, and PDFium's own ones for Latin letters. For Chinese,
+  Japanese and Korean there is nothing in PDFium, and a file that names such a font without bringing it along would
+  have holes. `Setup::fallback` names one font for that. It is opened before the sandbox closes, and read only if a
+  page needs it. If letters are missing all the same, `Text::missing` says so, and a viewer has to say
+  it too. It isn't noticed if every missing letter stands alone in its own piece of text: PDFium then leaves them out.
+- **Fields of forms** show what is stored in the file. PDFium draws them only through its functions for filling in
+  forms, so those run too, with nothing to call: no scripts, no addresses, no clock. What a field says isn't part of the
+  page's text yet, so it can't be selected or read aloud. The build has no JavaScript and no XFA. Links do nothing.
 
 ## What keeps the process in
 
@@ -78,7 +81,7 @@ image has another one. The workflow that builds the server's images runs it, and
 Who looks at security fixes, and how fast one has to reach servers, is in the
 [architecture](../../docs/rust-redesign/architecture.md#m0d-pdf-saves-23-december-2026).
 
-The app doesn't use the crate `pdfium-render`, which the architecture names: 18 functions are less than it brings
+The app doesn't use the crate `pdfium-render`, which the architecture names: 30 functions are less than it brings
 along, and the process has to decide what is loaded before it closes itself.
 
 ## What the trial has to show
@@ -135,9 +138,21 @@ no network. The numbers are from 28 December 2026, commit `15948541`. The middle
 
 - The packaged app: signing PDFium's library on macOS, and the rights for the container on Windows in an
   installation for one person. The workflow sets those rights by hand.
-- Real files. The trial makes its own, and has none with unusual fonts, scans or thousands of pictures.
-- Fuzzing for longer than a few hundred files.
 - Printing, and files with a password, which the interface has but no test.
+
+## In depth, once a week
+
+[`rust-pdf-deep.yml`](../../.github/workflows/rust-pdf-deep.yml) runs weekly or by hand, and not on a push:
+
+- **Real files** without fonts of the system. [`real.sh`](real.sh) fetches the 56 files of [`real.sha256`](real.sha256):
+  tax forms and gazettes of the US government, old scans, Arabic, Chinese, Japanese, Korean and Russian, and fonts that
+  are named and missing, filled-in forms, ticks, stamps and notes. All are public domain, CC BY-SA or from Mozilla's tests under Apache 2.0, and none is kept here.
+  [`real_files`](examples/real_files.rs) puts each page beside Poppler's, which has fonts, and says where one of
+  the two has something and the other nothing. The job fails if a listed file or page isn't compared. If a file has
+  changed at its address, look at the new one and correct the list.
+- **Damaged files,** for two hours. [`long_fuzz`](examples/long_fuzz.rs) unpacks streams, damages them and packs them
+  again, and leaves pictures alone. What ends PDFium's process is kept with the run, for a report to its authors. The
+  job fails if a file does more than that, or if the process doesn't start.
 
 ## Checks
 
