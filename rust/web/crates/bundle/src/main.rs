@@ -11,6 +11,9 @@ use std::{
 const WORKER: &str = include_str!("sw.js");
 const BOOT: &str = include_str!("boot.js");
 const ICON: &[u8] = include_bytes!("../../../../crates/ui-gpui/assets/aulora.svg");
+/// What `wasm-split-cli` writes to load the parts.
+const LOADER: &str = "__wasm_split.js";
+const LOADER_PATH: &str = "./__wasm_split.js";
 const FONTS: &str = "../crates/ui-gpui/assets/fonts";
 
 /// `extra` is what one page needs and the other doesn't.
@@ -39,7 +42,7 @@ fn policy(extra: &str) -> String {
 type Headers = BTreeMap<&'static str, BTreeMap<&'static str, String>>;
 
 fn headers() -> Headers {
-    let page = |policy: String| {
+    let page = |policy: String, screen: &str| {
         BTreeMap::from([
             ("content-security-policy", policy),
             ("cross-origin-opener-policy", "same-origin".into()),
@@ -49,13 +52,15 @@ fn headers() -> Headers {
             ("cache-control", "no-cache".into()),
             (
                 "permissions-policy",
-                "camera=(self), microphone=(self), display-capture=(self), geolocation=(), \
-                 payment=(), usb=()"
-                    .into(),
+                format!(
+                    "camera=(self), microphone=(self), display-capture=({screen}), \
+                     geolocation=(), payment=(), usb=()"
+                ),
             ),
         ])
     };
-    let mut guest = page(policy(""));
+    // Guests can't share their screen.
+    let mut guest = page(policy(""), "");
     // A shared computer must not keep the guest's page.
     guest.insert("cache-control", "no-store".into());
     let plain = |cache: &str| {
@@ -68,7 +73,7 @@ fn headers() -> Headers {
     BTreeMap::from([
         (
             "index.html",
-            page(policy("worker-src 'self'; manifest-src 'self'")),
+            page(policy("worker-src 'self'; manifest-src 'self'"), "self"),
         ),
         ("guest.html", guest),
         // A stale worker would keep an old client alive.
@@ -84,6 +89,35 @@ fn headers() -> Headers {
     ])
 }
 
+/// Without names, relocations and other notes that a browser has no use for.
+fn stripped(wasm: &[u8]) -> io::Result<Vec<u8>> {
+    let bad = || io::Error::other("not a Wasm file");
+    let (head, mut rest) = wasm.split_at_checked(8).ok_or_else(bad)?;
+    let mut out = head.to_vec();
+    while let Some((kind, body)) = rest.split_first() {
+        let (mut length, mut used) = (0_usize, 0);
+        loop {
+            let byte = *body.get(used).ok_or_else(bad)?;
+            length |= usize::from(byte & 127) << (7 * used);
+            used += 1;
+            if byte < 128 {
+                break;
+            }
+            if used == 5 {
+                return Err(bad());
+            }
+        }
+        let end = 1 + used + length;
+        let section = rest.get(..end).ok_or_else(bad)?;
+        // Kind 0 is a custom section.
+        if *kind != 0 {
+            out.extend(section);
+        }
+        rest = &rest[end..];
+    }
+    Ok(out)
+}
+
 fn digest(body: &[u8]) -> String {
     let hash = Sha256::digest(body);
     hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
@@ -97,7 +131,10 @@ struct Output {
 impl Output {
     /// Names the file after its content, so that it can be cached for good.
     fn asset(&mut self, stem: &str, kind: &str, body: &[u8]) -> io::Result<String> {
-        let name = format!("{stem}.{}.{kind}", digest(body));
+        self.named(format!("{stem}.{}.{kind}", digest(body)), body)
+    }
+
+    fn named(&mut self, name: String, body: &[u8]) -> io::Result<String> {
         fs::write(self.root.join("assets").join(&name), body)?;
         self.assets.push(name.clone());
         Ok(name)
@@ -109,21 +146,81 @@ impl Output {
         if bindings.join("snippets").exists() {
             return Err(io::Error::other(format!("{name} has inline JavaScript")));
         }
-        let wasm = self.asset(name, "wasm", &fs::read(bindings.join("app_bg.wasm"))?)?;
-        let script = self.asset(name, "js", &fs::read(bindings.join("app.js"))?)?;
+        let wasm = stripped(&fs::read(bindings.join("app_bg.wasm"))?)?;
+        let wasm = self.asset(name, "wasm", &wasm)?;
+        let script = fs::read_to_string(bindings.join("app.js"))?;
+        let (script, loader) = if bindings.join(LOADER).exists() {
+            let (script, loader) = self.parts(name, bindings, &script)?;
+            (script, Some(loader))
+        } else {
+            (self.asset(name, "js", script.as_bytes())?, None)
+        };
         let boot = BOOT
             .replace("__SCRIPT__", &script)
             .replace("__WASM__", &wasm);
         let boot = self.asset(&format!("{name}-boot"), "js", boot.as_bytes())?;
+        let loader = loader.map_or(String::new(), |loader| {
+            format!("<link rel=\"modulepreload\" href=\"/assets/{loader}\" />\n    ")
+        });
         let head = format!(
-            "<link rel=\"modulepreload\" href=\"/assets/{script}\" />\n    \
+            "{loader}<link rel=\"modulepreload\" href=\"/assets/{script}\" />\n    \
              <link rel=\"preload\" as=\"fetch\" type=\"application/wasm\" \
              crossorigin href=\"/assets/{wasm}\" />"
         );
         Ok((boot, head))
     }
+
+    /// Writes what is loaded later, and the two scripts that belong to it. Each
+    /// of those names the other, so both get the name of what they say together.
+    fn parts(&mut self, name: &str, bindings: &Path, script: &str) -> io::Result<(String, String)> {
+        let mut loader = fs::read_to_string(bindings.join(LOADER))?;
+        let mut files: Vec<String> = vec![];
+        for entry in fs::read_dir(bindings)? {
+            let file = entry?.file_name().to_string_lossy().into_owned();
+            if file.ends_with(".wasm") && file != "app_bg.wasm" {
+                files.push(file);
+            }
+        }
+        // The same build has the same list of files.
+        files.sort();
+        for file in files {
+            let stem = file.trim_end_matches(".wasm").trim_start_matches("split_");
+            let body = stripped(&fs::read(bindings.join(&file))?)?;
+            let part = self.asset(&format!("part-{stem}"), "wasm", &body)?;
+            loader = replaced(&loader, &format!("\"./{file}\""), &format!("\"./{part}\""))?;
+        }
+        let key = digest(format!("{script}{loader}").as_bytes());
+        let (main, later) = (format!("{name}.{key}.js"), format!("{name}-parts.{key}.js"));
+        // Only where it is imported. The same words elsewhere are the name that
+        // the Wasm file has for it.
+        let quote = if script.contains(&format!("from '{LOADER_PATH}'")) {
+            '\''
+        } else {
+            '"'
+        };
+        let script = replaced(
+            script,
+            &format!("from {quote}{LOADER_PATH}{quote}"),
+            &format!("from {quote}./{later}{quote}"),
+        )?;
+        let loader = replaced(&loader, "from \"./app.js\"", &format!("from \"./{main}\""))?;
+        self.named(later.clone(), loader.as_bytes())?;
+        Ok((self.named(main, script.as_bytes())?, later))
+    }
 }
 
+/// Fails if there is nothing to replace, because the tools then write something
+/// else than this knows.
+fn replaced(text: &str, from: &str, to: &str) -> io::Result<String> {
+    if text.contains(from) {
+        Ok(text.replace(from, to))
+    } else {
+        Err(io::Error::other(format!("nothing says {from}")))
+    }
+}
+
+/// The style sheet shows `late` after a while, so that it also works if no
+/// script could be loaded. An empty link leads to the page itself.
 fn page(title: &str, style: &str, boot: &str, head: &str) -> String {
     format!(
         r#"<!doctype html>
@@ -141,6 +238,10 @@ fn page(title: &str, style: &str, boot: &str, head: &str) -> String {
   <body>
     <main class="starting" id="starting">
       <p role="status">Starting Aulora…</p>
+      <div class="late">
+        <p>This is taking long. Reload the page if nothing happens.</p>
+        <a class="button" href="">Reload</a>
+      </div>
       <noscript><p>Aulora needs JavaScript.</p></noscript>
     </main>
   </body>
@@ -206,6 +307,70 @@ fn main() -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// One real section with this text, between two custom ones.
+    fn wasm(text: &str) -> Vec<u8> {
+        let length = u8::try_from(text.len()).unwrap();
+        let mut file = b"\0asm\x01\0\0\0\0\x02\x01n".to_vec();
+        file.extend([11, length]);
+        file.extend(text.as_bytes());
+        file.extend(b"\0\x03\x01no");
+        file
+    }
+
+    #[test]
+    fn a_wasm_file_loses_its_notes_and_nothing_else() {
+        let found = stripped(&wasm("data")).unwrap();
+        assert_eq!(found, b"\0asm\x01\0\0\0\x0b\x04data");
+        assert_eq!(stripped(&found).unwrap(), found);
+        for bad in [&b"\0asm"[..], b"\0asm\x01\0\0\0\x0b\x09data"] {
+            assert!(stripped(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn parts_are_found_by_scripts_that_name_each_other() {
+        let root = std::env::temp_dir().join(format!("aulora-parts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bindings = root.join("in");
+        fs::create_dir_all(&bindings).unwrap();
+        fs::create_dir_all(root.join("assets")).unwrap();
+        let write = |name: &str, body: &[u8]| fs::write(bindings.join(name), body).unwrap();
+        let script = "import * as star from './__wasm_split.js'\n\
+                      imports['./__wasm_split.js'] = star;";
+        write("app.js", script.as_bytes());
+        write("app_bg.wasm", &wasm("main"));
+        write("split_admin.wasm", &wasm("admin"));
+        write("chunk_3.wasm", &wasm("shared"));
+        let loader = "import { initSync } from \"./app.js\";\n\
+                      fetch(\"./split_admin.wasm\", \"./chunk_3.wasm\")";
+        write(LOADER, loader.as_bytes());
+        let mut out = Output {
+            root: root.clone(),
+            assets: vec![],
+        };
+        let (_, head) = out.entry("app", &bindings).unwrap();
+        let find = |start: &str, end: &str| {
+            let is = |a: &&String| a.starts_with(start) && a.ends_with(end);
+            out.assets.iter().find(is).unwrap().clone()
+        };
+        let read = |name: &str| fs::read_to_string(root.join("assets").join(name)).unwrap();
+        let (main, later) = (find("app.", ".js"), find("app-parts.", ".js"));
+        assert!(head.contains(&main) && head.contains(&later));
+        assert!(!head.contains("part-"), "a part must not be loaded at once");
+        // The name inside the Wasm file stays.
+        assert!(read(&main).contains(&format!("from './{later}'")));
+        assert!(read(&main).contains("imports['./__wasm_split.js']"));
+        assert!(read(&later).contains(&format!("from \"./{main}\"")));
+        for part in ["part-admin.", "part-chunk_3."] {
+            let part = find(part, ".wasm");
+            assert!(read(&later).contains(&format!("\"./{part}\"")));
+        }
+        // A tool that writes something else is noticed here.
+        write(LOADER, b"import x from \"./other.js\"");
+        assert!(out.entry("app", &bindings).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn no_policy_allows_inline_code_or_another_origin() {
         for (name, headers) in headers() {
@@ -221,6 +386,15 @@ mod tests {
     }
 
     #[test]
+    fn only_people_with_an_account_can_share_the_screen() {
+        let headers = headers();
+        let allowed = |page: &str| headers[page]["permissions-policy"].clone();
+        assert!(allowed("index.html").contains("display-capture=(self)"));
+        assert!(allowed("guest.html").contains("display-capture=()"));
+        assert!(allowed("guest.html").contains("camera=(self), microphone=(self)"));
+    }
+
+    #[test]
     fn a_build_names_files_by_content_and_leaves_the_guest_out_of_the_worker() {
         let root = std::env::temp_dir().join(format!("aulora-bundle-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -228,7 +402,7 @@ mod tests {
             let dir = root.join(name);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("app.js"), format!("// {name}")).unwrap();
-            fs::write(dir.join("app_bg.wasm"), name).unwrap();
+            fs::write(dir.join("app_bg.wasm"), wasm(name)).unwrap();
             dir
         };
         let (app, guest) = (bindings("in-app"), bindings("in-guest"));
@@ -238,7 +412,8 @@ mod tests {
         let out = root.join("out");
         build(&app, &guest, &fonts, &out).unwrap();
         let read = |name: &str| fs::read_to_string(out.join(name)).unwrap();
-        let wasm = format!("/assets/app.{}.wasm", digest(b"in-app"));
+        let kept = stripped(&wasm("in-app")).unwrap();
+        let wasm = format!("/assets/app.{}.wasm", digest(&kept));
         assert!(read("index.html").contains(&wasm));
         assert!(out.join(&wasm[1..]).exists());
         let worker = read("sw.js");
@@ -247,6 +422,7 @@ mod tests {
         assert!(!read("guest.html").contains("manifest"));
         for page in ["index.html", "guest.html"] {
             assert!(!read(page).contains("<script>") && !read(page).contains("style="));
+            assert!(read(page).contains("<a class=\"button\" href=\"\">Reload</a>"));
         }
         fs::create_dir(app.join("snippets")).unwrap();
         assert!(build(&app, &guest, &fonts, &out).is_err());
