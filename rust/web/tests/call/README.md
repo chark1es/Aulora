@@ -15,5 +15,8 @@ out grants and breaks things on demand. It runs only in CI, in
   without graphics hardware, it sends those of its own false camera, and the table says that they aren't told
   apart.
 - **Tried by hand:** the pickers for a shared screen in Safari and Firefox. No driver can choose in them.
+- **`firefox-share` and `chromium-share`** measure a shared screen over 16 seconds: its size, pictures and bits at
+  both ends, with each thing taken away that the engine does for it, and with LiveKit's own client. They decide
+  nothing. A drawn picture is a camera for Firefox, and the real picker's isn't, so ours is the harder case.
 - **One address for LiveKit.** With several, it keeps one by chance at each start, and a relay may then drop its
   packets. `livekit.yaml` says more.
