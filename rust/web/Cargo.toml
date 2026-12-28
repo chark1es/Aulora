@@ -18,6 +18,7 @@ aulora-client-calls = { path = "../crates/client-calls" }
 aulora-client-notes = { path = "../crates/client-notes" }
 aulora-client-chat = { path = "../crates/client-chat" }
 aulora-client-settings = { path = "../crates/client-settings" }
+aulora-person = { path = "../crates/person" }
 aulora-chat = { path = "../crates/chat" }
 # With the browser's own tables of letters: see `BrowserUnicode`.
 aulora-storage = { path = "../crates/storage", default-features = false }
@@ -46,6 +47,10 @@ web-sys = "0.3"
 [profile.dev]
 debug = 0
 
+# 33 million multiplications for one picture.
+[profile.dev.package.aulora-person]
+opt-level = 3
+
 # What a browser downloads.
 [profile.web]
 inherits = "release"
@@ -54,3 +59,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# For the program that finds a person. Most of it is data, and it has to be fast. Not for one
+# package in `web`, because the last step over all of them would leave SIMD out.
+[profile.fast]
+inherits = "web"
+opt-level = 3
