@@ -50,7 +50,7 @@ use jni::{
 use crate::{
     android::*,
     call,
-    files::{Chosen, Done, Files, Held, Saving},
+    files::{Chosen, Done, Files, Held, Saved, Saving},
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
     reminders::Reminders,
@@ -97,6 +97,7 @@ const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
+const NOT_OPENED: &str = "No app on this phone opens this file. It is in Downloads.";
 const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the key into yours.";
 const NO_BROWSER: &str = "No app on this phone opens that link";
 /// Where people get a newer version, as in 1.x.
@@ -167,6 +168,8 @@ pub struct App {
     field: RefCell<Option<(ui::At, Option<usize>, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
+    /// The file that was saved last, for whoever opens it.
+    saved: RefCell<Option<Saved>>,
     context: Global<Context<'static>>,
     notices: notices::Files,
     reminders: Reminders,
@@ -333,6 +336,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         writing: RefCell::new(None),
         field: RefCell::new(None),
         moves: RefCell::default(),
+        saved: RefCell::default(),
         windows: RefCell::default(),
         view: RefCell::new(None),
         asked: Cell::new(None),
@@ -706,6 +710,7 @@ impl App {
                 | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
+                | Hint::OpenSaved(..)
                 | Hint::Choose(..)
                 | Hint::Shared(_)
                 | Hint::Store
@@ -847,6 +852,19 @@ impl App {
                 } => {
                     self.save(env, account, &file, (name, mime))?;
                     continue;
+                }
+                Hint::OpenSaved(account, file) => {
+                    let saved = self.saved.borrow();
+                    let what = What::message(&file);
+                    let saved = saved
+                        .as_ref()
+                        .filter(|own| (own.account, &own.what) == (account, &what));
+                    let Some(saved) = saved else { continue };
+                    if open_saved(env, activity.as_ref(), saved).is_ok() {
+                        continue;
+                    }
+                    env.exception_clear();
+                    NOT_OPENED.to_owned()
                 }
                 // The phone's own app for files has the photos too.
                 Hint::Choose(account, card, _) => {
@@ -1118,6 +1136,7 @@ impl App {
                 self.files.save(Saving {
                     account,
                     load,
+                    what: what.clone(),
                     owner,
                     name,
                     mime,
@@ -1544,10 +1563,15 @@ impl App {
                 past.signed_in(users);
             }
             for done in files {
-                if let Done::Shown(account, load, picture) = done {
-                    self.pictures.borrow_mut().done(account, load, picture);
-                } else {
-                    todo.extend(tell(client, done, now));
+                match done {
+                    Done::Shown(account, load, picture) => {
+                        self.pictures.borrow_mut().done(account, load, picture);
+                    }
+                    Done::Saved(saved) => {
+                        client.saved(saved.account, &saved.what, SAVED);
+                        self.saved.replace(Some(saved));
+                    }
+                    done => todo.extend(tell(client, done, now)),
                 }
             }
             todo.extend(client.tick(now));
@@ -1687,11 +1711,15 @@ impl App {
     }
 
     /// Whether nobody may get this touch, because it was for something that has just gone.
-    pub fn keeps(&self, env: &mut Env, id: jlong, touch: &MotionEvent) -> Result<bool> {
-        match self.window(id) {
-            Some(window) => window.guard.keeps(env, &window.host, touch),
-            None => Ok(false),
+    pub fn keeps(self: &Rc<Self>, env: &mut Env, id: jlong, touch: &MotionEvent) -> Result<bool> {
+        let Some(window) = self.window(id) else {
+            return Ok(false);
+        };
+        let is_kept = window.guard.keeps(env, &window.host, touch)?;
+        if !is_kept {
+            ui::call::touched(env, self, touch)?;
         }
+        Ok(is_kept)
     }
 
     /// This activity is the small window now, or isn't any more.
@@ -1757,14 +1785,13 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         }
         Done::Copied(account, what) => return client.copied(account, what, now),
         Done::Portrait(account, picture) => return client.portrait(account, picture, now),
-        Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
             let todo = client.stop(account, load, now);
             client.inform(&why);
             return todo;
         }
-        // Whoever has the pictures takes these.
-        Done::Shown(..) => {}
+        // Whoever has the pictures and the saved file takes these.
+        Done::Shown(..) | Done::Saved(_) => {}
     }
     Vec::new()
 }
@@ -1900,6 +1927,21 @@ fn share(env: &mut Env, context: &Context, text: &str) -> Result<()> {
         .put_text(env, &name, &text)?;
     let chooser = Intent::create_chooser(env, &intent, JCharSequence::null())?;
     context.start_activity(env, &chooser)
+}
+
+/// Lets another app show a file in Downloads. It may read this one and nothing else.
+fn open_saved(env: &mut Env, context: &Context, saved: &Saved) -> Result<()> {
+    // The value of `Intent.FLAG_GRANT_READ_URI_PERMISSION`.
+    const READS: jint = 0x1;
+    let action = env.new_string(ACTION_VIEW)?;
+    // What the server found in it, and not what the sender said.
+    let kind = env.new_string(saved.mime.as_deref().unwrap_or("*/*"))?;
+    let at: &Uri = &saved.at;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .set_data_and_type(env, at, &kind)?
+        .add_flags(env, READS)?;
+    context.start_activity(env, &intent)
 }
 
 fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {

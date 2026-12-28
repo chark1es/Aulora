@@ -53,7 +53,7 @@ const JOINING: [Switch; 3] = [
     (
         "join_camera",
         "Join with camera on",
-        "Turn your camera on when you join a video call.",
+        "Turn your camera on when you join a call. Otherwise nobody sees you before you turn it on.",
         |all| &mut all.join_with_camera,
     ),
 ];
@@ -159,8 +159,9 @@ impl CallsView {
             .update(cx, |calling, cx| calling.set(change, cx));
     }
 
-    /// Everything but the devices themselves.
-    pub(super) fn tuning(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    /// Everything but the devices themselves. `behind` leaves out the background where it
+    /// stands somewhere else on the page.
+    pub(super) fn tuning(&self, behind: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         // The switches only borrow it to read.
         let mut now = self.calling.read(cx).settings(cx).clone();
         let noise = match now.suppression() {
@@ -169,11 +170,6 @@ impl CallsView {
             level => level,
         };
         let quality = now.video_resolution;
-        let calling = self.calling.read(cx);
-        let (has_own, problem) = (calling.has_cover(), calling.cover_problem());
-        let behind = Behind::of(&now, has_own);
-        let lacks =
-            now.background_effect == BackgroundEffect::Image && matches!(behind, Behind::Blur(_));
         let mut all = vec![self.heading("sound", "Sound", cx)];
         let choices = NOISE.map(|(key, words, level)| {
             let id = format!("tuning.noise.{key}");
@@ -201,6 +197,25 @@ impl CallsView {
             })
         });
         all.push(self.pick("quality", "Camera quality", choices, cx));
+        if behind {
+            all.extend(self.backgrounds(cx));
+        }
+        all.extend(JOINING.map(|switch| {
+            let on = *(switch.3)(&mut now);
+            self.switch(switch, on, cx)
+        }));
+        all
+    }
+
+    /// What others see behind this person.
+    pub(super) fn backgrounds(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut all = vec![];
+        let calling = self.calling.read(cx);
+        let now = calling.settings(cx);
+        let (has_own, problem) = (calling.has_cover(), calling.cover_problem());
+        let behind = Behind::of(now, has_own);
+        let lacks =
+            now.background_effect == BackgroundEffect::Image && matches!(behind, Behind::Blur(_));
         let own = has_own.then_some(("own", "My own picture", Behind::Own));
         let choices = BEHIND.into_iter().chain(own).map(|(key, words, choice)| {
             let id = format!("tuning.behind.{key}");
@@ -253,10 +268,6 @@ impl CallsView {
             let id = self.id("tuning.behind.problem");
             all.push(kit::status(self.host.colors(cx), id, why, true).into_any_element());
         }
-        all.extend(JOINING.map(|switch| {
-            let on = *(switch.3)(&mut now);
-            self.switch(switch, on, cx)
-        }));
         all
     }
 

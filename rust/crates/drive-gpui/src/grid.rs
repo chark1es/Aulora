@@ -861,6 +861,8 @@ pub trait Grids: Shows {
         let (first, second) = (cx.weak_entity(), cx.weak_entity());
         canvas(
             move |bounds, _, cx| {
+                #[cfg(feature = "fixtures")]
+                crate::fixtures::drawn(bounds);
                 if area.replace(bounds) == bounds {
                     return;
                 }

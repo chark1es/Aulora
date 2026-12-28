@@ -41,8 +41,10 @@ One `Runner` for each account, where its `Accounts` is, and one `Keeper` beside 
 4. `says` is for the views, in order.
 5. `wake` says when to call `Runner::tick`. It replaces the last one, also with none.
 
-After every use of `Accounts`, pass all of `Accounts::told` on to `Runner::told`. When the workspace's channels change,
-call `Drive::channels`, which erases the lists of those that are gone.
+After every use of `Accounts`, pass all of `Accounts::told` on to `Runner::told`. When the workspace's channels change
+and `Lists::has_all_channels` says yes, call `Drive::channels`, also with none. It erases the lists of those that are
+gone. Once the account's standing is `Outside`, call `Drive::leave`: nobody else says so if it happened while the app was
+closed. Both can come before the store has answered, and words that weren't saved are still offered with `Say::Rescue`.
 
 Lists, files and Google documents are opened by each view and closed by each. All views share them.
 

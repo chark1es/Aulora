@@ -132,6 +132,14 @@ impl App {
     }
 
     fn on(store: Store) -> Self {
+        let mut this = Self::beginning(store);
+        this.slow = false;
+        this.catch_up();
+        this
+    }
+
+    /// The store hasn't said anything yet, and doesn't before [`catch_up`](Self::catch_up).
+    fn beginning(store: Store) -> Self {
         let can = Can {
             edit: true,
             pdf: Pdf::Server,
@@ -145,7 +153,7 @@ impl App {
             wake: None,
             wants: vec![],
             says: vec![],
-            slow: false,
+            slow: true,
             jobs: std::collections::VecDeque::new(),
             works: false,
             full: false,
@@ -454,6 +462,38 @@ fn a_list_says_how_old_it_is_after_a_restart_and_goes_with_the_access() {
     let mut app = app.restart();
     app.call(|drive, now| drive.open_list(&shelf, now));
     assert!(app.names(&shelf).is_empty());
+}
+
+#[test]
+fn the_list_of_a_channel_goes_with_it_and_so_does_that_of_the_last_one() {
+    let shelf = Shelf::Channel(id("trail"));
+    let trail = aulora_account::fixtures::channel("trail", "text", 0);
+    let trail: aulora_api::access::Channel = serde_json::from_value(trail).unwrap();
+    // It was lost while the app was closed, and the app knows that before its own store or after.
+    for early in [false, true] {
+        let mut app = App::online();
+        app.call(|drive, now| drive.open_list(&shelf, now));
+        app.snapshot(
+            "files:channel:trail",
+            json!({"files": [file("a", 1)], "next": null}),
+        );
+        app.passes(5_000);
+        for (there, names) in [(vec![trail.clone()], vec!["a"]), (vec![], vec![])] {
+            let mut next = App::beginning(app.store);
+            if early {
+                next.call(|drive, now| drive.channels(&there, now));
+            }
+            next.slow = false;
+            next.catch_up();
+            if !early {
+                next.call(|drive, now| drive.channels(&there, now));
+            }
+            next.passes(5_000);
+            app = next.restart();
+            app.call(|drive, now| drive.open_list(&shelf, now));
+            assert_eq!(app.names(&shelf), names, "{early}");
+        }
+    }
 }
 
 #[test]
@@ -812,6 +852,40 @@ fn whoever_leaves_the_workspace_keeps_nothing_of_it() {
     app.call(|drive, now| drive.open_file(&id("a"), now));
     assert!(app.names(&Shelf::Mine).is_empty() && app.sheet("a").content().is_none());
     assert_eq!(app.drive.kept(&id("a")), None);
+}
+
+#[test]
+fn whoever_was_removed_while_the_app_was_closed_gets_their_words_and_nothing_else() {
+    for early in [true, false] {
+        let mut app = App::online();
+        app.open("a", 1, "secret");
+        edit_a(&mut app, "my words");
+        app.open_doc("tiles");
+        app.type_into_doc("tiles", "blue ");
+        let mut app = App::beginning(app.store);
+        // The device can say at any moment what was unfinished, and what that was comes later.
+        while !early && !app.drive.is_ready() {
+            let job = app.jobs.pop_front().unwrap();
+            app.store(job);
+        }
+        assert!(!app.jobs.is_empty() && app.rescued().is_empty());
+        app.call(Drive::leave);
+        app.slow = false;
+        app.catch_up();
+        let mut words = app.rescued();
+        words.sort();
+        assert_eq!(words, ["blue ", "my words"], "{early}");
+        app.passes(5_000);
+
+        let mut app = app.restart();
+        app.welcome(2);
+        app.passes(5_000);
+        assert!(app.rescued().is_empty());
+        assert_eq!((app.has("Edit"), app.has("EditGoogle")), (0, 0));
+        assert_eq!(app.drive.unsaved_mark(), None);
+        app.call(|drive, now| drive.open_file(&id("a"), now));
+        assert!(app.sheet("a").content().is_none());
+    }
 }
 
 /// Answers a request for bytes of a chosen file, and the server's for the part.

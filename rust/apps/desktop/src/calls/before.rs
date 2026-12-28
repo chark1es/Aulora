@@ -8,7 +8,7 @@ use aulora_media::{
     audio::device::Device,
     control::{CallKind, JoinTarget},
     engine::{CallView, Command, Problem, TileKey},
-    settings::Settings,
+    settings::{BackgroundEffect, Settings},
 };
 use aulora_ui_gpui::kit::{self, Kind, Row};
 use gpui::{
@@ -23,7 +23,10 @@ const METER: Duration = Duration::from_millis(100);
 pub struct Before {
     target: JoinTarget,
     channel: Option<Id>,
+    /// Their camera is open, and nobody else sees it.
     camera: bool,
+    /// They come in with it, or without. If they said nothing here, their settings count.
+    seen: Option<bool>,
     /// They want to see that the microphone works.
     microphone: bool,
 }
@@ -34,6 +37,7 @@ impl Before {
             target: JoinTarget::Call(call.id.as_str().into()),
             channel: call.channel.clone(),
             camera: false,
+            seen: None,
             microphone: false,
         }
     }
@@ -47,6 +51,7 @@ impl Before {
             },
             channel: Some(channel.clone()),
             camera: false,
+            seen: None,
             microphone: false,
         }
     }
@@ -122,6 +127,7 @@ impl CallsView {
         let on = self.command(Command::TestCamera(on), cx) && on;
         if let Some(before) = &mut self.before {
             before.camera = on;
+            before.seen = Some(on);
         }
         cx.notify();
     }
@@ -166,6 +172,7 @@ impl CallsView {
                 this.command(Command::Dismiss, cx);
                 if let Some(before) = &mut this.before {
                     before.camera = false;
+                    before.seen = Some(false);
                 }
             },
         );
@@ -178,10 +185,41 @@ impl CallsView {
         Some(question.into_any_element())
     }
 
+    /// Everybody sees their room, and nobody has told them yet that this can be changed. Said
+    /// once, in one line.
+    pub(super) fn background_offer(
+        &self,
+        view: &CallView,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let settings = self.calling.read(cx).settings(cx);
+        let shows_room = view.media.camera && settings.background_effect == BackgroundEffect::None;
+        if !shows_room || settings.background_offered {
+            return None;
+        }
+        let colors = self.host.colors(cx);
+        let words = "Others see your room. Under “Devices” you can put something behind you.";
+        let read = self.act("offer.read", "Dismiss", Kind::Other, cx, |this, _, cx| {
+            this.calling.update(cx, |calling, cx| {
+                calling.set(|settings| settings.background_offered = true, cx);
+            });
+        });
+        let offer = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(kit::status(colors, self.id("offer"), words, false))
+            .child(read);
+        Some(offer.into_any_element())
+    }
+
     fn enter(&mut self, cx: &mut Context<Self>) {
         let Some(before) = &self.before else { return };
-        let view = self.calling.read(cx).view();
-        let camera = before.camera && !view.is_some_and(asks_about_background);
+        let calling = self.calling.read(cx);
+        let asks = calling.view().is_some_and(asks_about_background);
+        let seen = before.seen.filter(|_| !asks);
+        let camera = seen.unwrap_or(!asks && calling.settings(cx).join_with_camera);
         let target = before.target.clone();
         let listens = before.microphone;
         let busy = self.calling.read(cx).is_busy();
@@ -198,8 +236,9 @@ impl CallsView {
         match joined {
             Ok(()) => {
                 self.unsent = None;
-                if camera && !busy {
-                    self.command(Command::Camera(true), cx);
+                // During another call that would be what the others there get.
+                if !busy {
+                    self.command(Command::Camera(camera), cx);
                 }
                 // The way back in, once the call is over.
                 self.before = self.channel.as_ref().map(Before::of_channel);
@@ -245,6 +284,7 @@ impl CallsView {
         });
         let settings = self.calling.read(cx).settings(cx);
         let muted = settings.join_muted;
+        let as_set = settings.join_with_camera;
         let busy = self.calling.read(cx).is_busy();
         let microphone = self.toggle(
             "before.mute",
@@ -257,7 +297,9 @@ impl CallsView {
                 });
             },
         );
-        let camera = before.camera && !view.is_some_and(asks_about_background);
+        let asks = view.is_some_and(asks_about_background);
+        let camera = before.camera && !asks;
+        let seen = !asks && before.seen.unwrap_or(as_set);
         // During another call the camera and the microphone are what the others there get.
         let checks = (!busy).then(|| {
             let listens = before.microphone;
@@ -265,10 +307,30 @@ impl CallsView {
             let check = self.toggle("before.check", words, listens, cx, move |this, _, cx| {
                 this.check_microphone(!listens, cx);
             });
-            let films = self.toggle("before.camera", "Camera", camera, cx, move |this, _, cx| {
-                this.check_camera(!camera, cx);
+            let films = self.toggle("before.camera", "Camera", seen, cx, move |this, _, cx| {
+                this.check_camera(!seen, cx);
             });
-            div().flex().flex_wrap().gap_2().child(films).child(check)
+            // Nothing opens a camera by itself, not even their own choice.
+            let looks = (seen && !camera).then(|| {
+                self.act(
+                    "before.look",
+                    "Show me my picture",
+                    Kind::Other,
+                    cx,
+                    |this, _, cx| this.check_camera(true, cx),
+                )
+            });
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(films)
+                .children(looks)
+                .child(check)
+        });
+        let unseen = (!busy && seen && !camera).then(|| {
+            let words = "Your camera goes on when you join.";
+            kit::note(colors, self.id("before.seen"), words)
         });
         let preview = camera.then(|| {
             let picture = self.pictures.read(cx).get(&TileKey::OwnCamera);
@@ -331,9 +393,14 @@ impl CallsView {
             kit::note(colors, self.id("before.who"), who).into_any_element(),
         ];
         all.extend(transcribed.map(IntoElement::into_any_element));
+        let looks = preview.is_some();
         all.extend(preview.map(IntoElement::into_any_element));
+        if looks {
+            all.extend(self.backgrounds(cx));
+        }
         all.push(microphone.into_any_element());
         all.extend(checks.map(IntoElement::into_any_element));
+        all.extend(unseen.map(IntoElement::into_any_element));
         all.extend(meter);
         all.extend(question);
         all.extend(problems);
@@ -350,7 +417,7 @@ impl CallsView {
             .aria_expanded(tunes);
         all.push(div().flex().child(more).into_any_element());
         if tunes {
-            all.extend(self.tuning(cx));
+            all.extend(self.tuning(!looks, cx));
         }
         all
     }

@@ -2,15 +2,15 @@
 //! and what the app keeps of it.
 //!
 //! The page has only what does something on a phone in this version. The system itself takes
-//! care of noise, echo and levels, and nobody can turn their camera on yet. What 1.x said about
-//! the camera is kept all the same, above all that someone hides what is behind them.
+//! care of noise, echo and levels. What 1.x said about the camera is kept all the same, above all
+//! that someone hides what is behind them.
 
-use aulora_media::settings::Settings;
+use aulora_media::settings::{CameraResolution, Settings};
 use serde_json::{Value, json};
 
 use crate::{
     Client,
-    calling::Act,
+    calling::{Act, Calling},
     chat::Hint,
     rows::List,
     view::{Action, Shape, Sign, View},
@@ -20,6 +20,9 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Tuning {
     pub settings: Settings,
+    /// Their camera goes on when they join. Nobody's does that on a phone without having chosen it
+    /// here, so this isn't the one of `settings`, which is on for everybody.
+    pub joins_seen: bool,
     /// Someone chose something in this version, or 1.x's choices are in it. Without that, the
     /// settings are only the defaults.
     is_own: bool,
@@ -45,6 +48,7 @@ impl Tuning {
                 Value::Null => Settings::unreadable(),
                 settings => Settings::from_json(&settings.to_string()),
             },
+            joins_seen: file["joinsSeen"] == true,
             is_own: file["isOwn"] != false,
             is_known: has_1x,
             has_1x,
@@ -55,6 +59,7 @@ impl Tuning {
     fn text(&self) -> String {
         json!({
             "settings": self.settings,
+            "joinsSeen": self.joins_seen,
             "isOwn": self.is_own,
             "hasChoicesOf1x": self.has_1x,
         })
@@ -84,21 +89,78 @@ impl Tuning {
     }
 }
 
-/// How someone comes into a call, here and right before one. `microphone` is what the system said
-/// about it, if it was asked.
-pub(crate) fn joining(
-    account: u64,
-    joins_muted: bool,
+/// The sizes of a camera's picture, with the names of the desktop.
+const QUALITY: [(CameraResolution, &str, &str); 3] = [
+    (CameraResolution::P360, "360p", "Uses the least data"),
+    (CameraResolution::P720, "720p", ""),
+    (CameraResolution::P1080, "1080p", "Uses the most data"),
+];
+
+impl Calling {
+    /// What can also be changed in the middle of a call. It counts at once.
+    pub(crate) fn choices(&self, account: u64, list: &mut List<'_>) {
+        let settings = &self.tuning.settings;
+        list.heading("Your voice");
+        let turn = Action::Call(account, Act::PushToTalk(!settings.push_to_talk));
+        let detail = "You’re only heard while you hold the button in the call. Your phone shows \
+            that the microphone is on all the same";
+        let row = list.tap("push to talk", "Push to talk", detail, turn, "Change");
+        row.check = Some(settings.push_to_talk);
+        row.sign = Sign::Switch;
+        if !self.camera.is_there() {
+            return;
+        }
+        list.heading("Camera quality");
+        for (size, name, detail) in QUALITY {
+            let choose = Action::Call(account, Act::Quality(size));
+            let row = list.tap(name, name, detail, choose, "Choose");
+            row.check = Some(settings.video_resolution == size);
+            row.sign = Sign::One;
+        }
+        list.heading("How you see yourself");
+        let turn = Action::Call(account, Act::Mirror(!settings.mirror_camera));
+        let detail = "Only you see yourself like that";
+        let row = list.tap("mirror", "Mirror my camera", detail, turn, "Change");
+        row.check = Some(settings.mirror_camera);
+        row.sign = Sign::Switch;
+    }
+
+    pub(crate) fn joining(&self) -> Joining {
+        let is_there = self.camera.is_there();
+        Joining {
+            muted: self.tuning.settings.join_muted,
+            seen: is_there.then_some(self.tuning.joins_seen),
+            microphone: self.microphone,
+        }
+    }
+}
+
+/// How someone comes into a call.
+#[derive(Clone, Copy)]
+pub(crate) struct Joining {
+    muted: bool,
+    /// With their camera on. Nothing if this app has none.
+    seen: Option<bool>,
+    /// What the system said about it, if it was asked.
     microphone: Option<bool>,
-    list: &mut List<'_>,
-) {
+}
+
+/// The choice of that, in the settings and right before a call.
+pub(crate) fn joining(account: u64, how: Joining, list: &mut List<'_>) {
     list.heading("Joining");
-    let turn = Action::Call(account, Act::JoinMuted(!joins_muted));
+    let turn = Action::Call(account, Act::JoinMuted(!how.muted));
     let detail = "Start every call with your microphone off";
     let row = list.tap("join muted", "Join muted", detail, turn, "Change");
-    row.check = Some(joins_muted);
+    row.check = Some(how.muted);
     row.sign = Sign::Switch;
-    if microphone == Some(false) {
+    if let Some(seen) = how.seen {
+        let turn = Action::Call(account, Act::JoinSeen(!seen));
+        let detail = "Turn your camera on when you join a call";
+        let row = list.tap("join seen", "Join with camera on", detail, turn, "Change");
+        row.check = Some(seen);
+        row.sign = Sign::Switch;
+    }
+    if how.microphone == Some(false) {
         let detail = "Nobody can hear you until you allow it in this phone’s settings";
         list.row("microphone", "The microphone isn’t allowed", detail);
     }
@@ -152,6 +214,35 @@ impl Client {
         self.keep_tuning();
     }
 
+    pub(crate) fn push_to_talk(&mut self, on: bool) {
+        // The engine lets go of the button too.
+        self.hold_to_talk(false);
+        self.calling.tuning.settings.push_to_talk = on;
+        self.calling.tuning.is_own = true;
+        self.keep_tuning();
+        self.follow_tuning();
+    }
+
+    pub(crate) fn choose_quality(&mut self, size: CameraResolution) {
+        self.calling.tuning.settings.video_resolution = size;
+        self.calling.tuning.is_own = true;
+        self.keep_tuning();
+        self.follow_tuning();
+    }
+
+    pub(crate) fn join_seen(&mut self, on: bool) {
+        self.calling.tuning.joins_seen = on;
+        self.calling.tuning.is_own = true;
+        self.keep_tuning();
+    }
+
+    pub(crate) fn mirror(&mut self, on: bool) {
+        self.calling.tuning.settings.mirror_camera = on;
+        self.calling.tuning.is_own = true;
+        self.keep_tuning();
+        self.follow_tuning();
+    }
+
     fn keep_tuning(&mut self) {
         let text = self.calling.tuning.text();
         // Only the last one matters.
@@ -163,9 +254,9 @@ impl Client {
     pub(crate) fn tuning_view(&mut self, account: u64, notice: Option<String>) -> Option<View> {
         let own = self.accounts.account(account)?;
         let mut list = List::new(own, &mut self.numbers, "tuning".into());
-        let joins_muted = self.calling.tuning.settings.join_muted;
-        joining(account, joins_muted, self.calling.microphone, &mut list);
-        list.heading("Your voice");
+        joining(account, self.calling.joining(), &mut list);
+        self.calling.choices(account, &mut list);
+        list.heading("What this phone does");
         let detail = "This phone reduces noise and echo, and keeps your level steady";
         list.row("sound", "Noise and echo", detail);
         Some(View {

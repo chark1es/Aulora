@@ -345,6 +345,12 @@ impl Sheets {
         self.open.get(id).is_some_and(|sheet| sheet.loading > 0)
     }
 
+    /// All of which that is still open.
+    pub fn loading(&self) -> Vec<Id> {
+        let open = self.open.values().filter(|sheet| sheet.loading > 0);
+        open.map(|sheet| sheet.id.clone()).collect()
+    }
+
     /// Whether what was typed here is newer than the content that the device keeps.
     pub fn is_newer(&self, id: &Id) -> bool {
         self.open
@@ -852,8 +858,10 @@ impl Sheets {
         }
     }
 
+    /// All but those that are still [`loading`](Self::loading).
     pub fn all_gone(&mut self, hub: &mut Hub, why: &str) {
-        let all: Vec<Id> = self.open.keys().cloned().collect();
+        let all = self.open.values().filter(|sheet| sheet.loading == 0);
+        let all: Vec<Id> = all.map(|sheet| sheet.id.clone()).collect();
         for id in all {
             self.gone(hub, &id, why);
         }

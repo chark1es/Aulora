@@ -93,6 +93,9 @@ struct Notice {
     shares: bool,
 }
 
+/// Behind another app nobody can hold the button.
+const HOLDS: &str = "The others hear you while you hold the button in the call.";
+
 impl Notice {
     /// `allowed` says whether the app may use the microphone. Without that, nobody can be asked
     /// from a notification, so it has no button for it.
@@ -102,6 +105,8 @@ impl Notice {
         } else {
             call.state.unwrap_or(if call.is_muted {
                 "You’re muted."
+            } else if call.holds {
+                HOLDS
             } else {
                 "The others can hear you."
             })
@@ -596,6 +601,9 @@ mod tests {
             stage: vec![],
             is_muted: true,
             is_deafened: false,
+            holds: false,
+            is_talking: false,
+            is_reduced: false,
             camera: None,
             can_float: false,
             screen: None,
@@ -622,6 +630,11 @@ mod tests {
         let notice = Notice::of(&heard, true, false);
         assert_eq!(notice.text, "The others can hear you.");
         assert_eq!(notice.mute, Some(true));
+        let holds = Call {
+            holds: true,
+            ..heard.clone()
+        };
+        assert_eq!(Notice::of(&holds, true, false).text, HOLDS);
         // Nobody hears them during a phone call, whatever they chose.
         let waits = Call {
             is_interrupted: true,

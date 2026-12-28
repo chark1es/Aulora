@@ -165,7 +165,8 @@ turned on.
 | 4 | V11 | Enhanced noise suppression, RNNoise in 1.x | The worklet of 2, and a small network in plain Rust, about 100 kB. Its crate and weights go into the license inventory | M | **No runtime,** but it has learned weights. I read Q1 as allowing it. Please confirm |
 | 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A thread beside the page with WebGL, tried with a drawn person before a green wall | M | No |
 | 6 | V13 | Finding the person in the picture | The model of 1.x, 250 kB, worked out by plain Rust in `rust/crates/person` | L | **No runtime,** decided on 28 December 2026 |
-| 7 | V12 | Voice isolation (Hush), with consent, download, cache and deletion | A model of 8.6 MB, a runtime of 6 MB and the worklet of 2 | L | **Q8, and then Q1** |
+
+Voice isolation (V12) isn't in 2.0.
 
 **V10 is built** (28 December 2026). What differs from the table, and from 1.x:
 

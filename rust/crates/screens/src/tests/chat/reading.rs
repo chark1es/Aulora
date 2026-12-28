@@ -125,3 +125,62 @@ fn a_reply_can_go_to_the_channel_too_and_only_that_one() {
         }
     }
 }
+
+#[test]
+fn someone_follows_a_thread_and_leaves_it_again() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.does("m1", Does::Thread);
+    let labels = |phone: &mut Phone| {
+        let buttons = view(&mut phone.client).shape.buttons.into_iter();
+        buttons.map(|one| one.label).collect::<Vec<_>>()
+    };
+    // Nobody knows yet whether they follow it.
+    assert!(labels(&mut phone).is_empty());
+    let replies =
+        json!({"messages": [message_in_thread(2, "theo")], "older": false, "newer": false});
+    let thread = json!({"root": message(1, "theo"), "replies": replies, "following": false});
+    assert!(phone.answer("/v2/query/chat.thread", thread));
+    assert_eq!(labels(&mut phone), ["Follow"]);
+
+    // It says what the server has, and not what someone has pressed.
+    phone.press("Follow");
+    assert_eq!(labels(&mut phone), ["Follow"]);
+    phone.refuse("chat.follow_thread", Code::NotFound);
+    assert_eq!(labels(&mut phone), ["Follow"]);
+    phone.out.clear();
+    phone.press("Follow");
+    let call = phone.left("chat.follow_thread").remove(0);
+    assert_eq!(call["args"], json!({"thread": "m1", "following": true}));
+    phone.done(&call, Value::Null);
+    assert_eq!(labels(&mut phone), ["Unfollow"]);
+    phone.out.clear();
+    phone.press("Unfollow");
+    let call = phone.left("chat.follow_thread").remove(0);
+    assert_eq!(call["args"], json!({"thread": "m1", "following": false}));
+    phone.done(&call, Value::Null);
+    assert_eq!(labels(&mut phone), ["Follow"]);
+
+    // What others write changes nothing, and neither does a change to an older reply.
+    phone.event(2, &message_in_thread(3, "theo"));
+    assert_eq!(labels(&mut phone), ["Follow"]);
+    // But whoever writes there follows it again, as on the server.
+    let own = message_in_thread(4, "mira");
+    phone.event(3, &own);
+    assert_eq!(labels(&mut phone), ["Unfollow"]);
+    phone.press("Unfollow");
+    let call = phone.left("chat.follow_thread").pop().unwrap();
+    phone.done(&call, Value::Null);
+    let edited = Message {
+        edited_at: Some(1),
+        ..own
+    };
+    phone.event(4, &edited);
+    assert_eq!(labels(&mut phone), ["Follow"]);
+}
+
+fn message_in_thread(seq: i64, author: &str) -> Message {
+    Message {
+        thread: Some(id("m1")),
+        ..message(seq, author)
+    }
+}

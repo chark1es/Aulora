@@ -225,6 +225,113 @@ fn the_camera_goes_off_on_every_way_out() {
 }
 
 #[test]
+fn whoever_chose_to_be_seen_joins_with_their_camera_on() {
+    let joined = |seen: bool, left: Option<&str>| {
+        let eyes = Eyes::default();
+        let own = eyes.clone();
+        let mut phone = in_a_call(
+            move |hosts| Hosts {
+                camera: Arc::new(own.clone()),
+                ..hosts
+            },
+            |client| {
+                client.with_camera();
+                client.calls_from_1x(left);
+                client.join_seen(seen);
+            },
+        );
+        // The question for the microphone still stands there, and the camera waits for it.
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(5));
+            phone.call(Client::calls_work);
+        }
+        assert!(!phone.client.hints().contains(&Hint::Camera));
+        phone.call(|client, now| client.microphone(true, now));
+        (phone, eyes)
+    };
+    let (mut phone, eyes) = joined(true, None);
+    assert_eq!(phone.client.hints(), [Hint::Camera]);
+    phone.call(|client, now| client.camera(true, now));
+    phone.until("the camera", |phone| eyes.are_open() && phone.sees_camera());
+    // Once off, it stays off in this call.
+    phone.camera(Act::Camera(false));
+    phone.until("its end", |phone| !eyes.are_open() && !phone.sees_camera());
+    phone.call(Client::calls_work);
+    assert!(phone.client.hints().is_empty());
+
+    let (mut phone, _) = joined(false, None);
+    assert!(phone.client.hints().is_empty(), "nobody has chosen that");
+
+    // What was hidden isn't shown without a question here either.
+    let blur = chose(&json!({"backgroundEffect": "blur"}));
+    let (mut phone, eyes) = joined(true, Some(&blur));
+    assert_eq!(view(&mut phone.client).shape.title, "Turn on the camera?");
+    assert!(!phone.client.hints().contains(&Hint::Camera) && !eyes.are_open());
+}
+
+#[test]
+fn whoever_holds_the_button_is_heard_only_as_long_as_that() {
+    let (mut phone, _) = connected();
+    phone.call(|client, now| client.microphone(true, now));
+    let sends = |phone: &mut Phone| {
+        let view = phone.client.engine().unwrap().view();
+        let view = view.borrow();
+        view.transmitting
+    };
+    phone.camera(Act::Mute(false));
+    phone.until("their voice", sends);
+    phone.camera(Act::PushToTalk(true));
+    phone.until("silence", |phone| !sends(phone));
+    let first = |phone: &Phone| phone.client.call().unwrap().buttons().remove(0);
+    assert_eq!(first(&phone).1, "Hold to talk");
+    phone.camera(Act::Talk(true));
+    phone.until("their voice", sends);
+    assert!(phone.client.call().unwrap().is_talking);
+    phone.camera(Act::Talk(false));
+    phone.until("silence", |phone| !sends(phone));
+    // The finger is gone in every other way too, and nobody is heard by themselves later.
+    let ways: [fn(&mut Phone); 3] = [
+        |phone| {
+            phone.camera(Act::Mute(true));
+            phone.camera(Act::Mute(false));
+        },
+        |phone| {
+            phone.call(|client, now| client.shown(false, now));
+            phone.call(|client, now| client.shown(true, now));
+        },
+        |phone| {
+            phone.camera(Act::PushToTalk(false));
+            phone.camera(Act::PushToTalk(true));
+        },
+    ];
+    for lets_go in ways {
+        phone.camera(Act::Talk(true));
+        phone.until("their voice", sends);
+        lets_go(&mut phone);
+        assert!(!phone.client.call().unwrap().is_talking);
+        phone.until("silence", |phone| !sends(phone));
+    }
+}
+
+#[test]
+fn someone_is_not_heard_by_one_person_alone() {
+    let (mut phone, _) = connected();
+    phone.press("Sound and people");
+    // The first row is the heading, and nobody else is here.
+    let theo = |phone: &mut Phone| view(&mut phone.client).rows.remove(1);
+    let row = theo(&mut phone);
+    assert_eq!((row.check, row.detail.as_str()), (Some(true), ""));
+    phone.act(&row.tap.unwrap().0);
+    let row = theo(&mut phone);
+    let quiet = (Some(false), "Only you don’t hear them");
+    assert_eq!((row.check, row.detail.as_str()), quiet);
+    // The page goes with the call.
+    phone.camera(Act::Leave);
+    phone.until("its end", |phone| phone.client.call().is_none());
+    assert_ne!(view(&mut phone.client).shape.title, "Sound and people");
+}
+
+#[test]
 fn whoever_left_the_app_is_told_that_their_camera_is_off() {
     let (mut phone, _) = filming();
     phone.call(|client, now| client.shown(false, now));

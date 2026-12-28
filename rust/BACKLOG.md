@@ -49,10 +49,12 @@ The measurements above still decide whether it is enough.
 - **Menus from a right click** are drawn by the app, not by the system. GPUI 0.3
   has no API for native context menus, and showing one runs a nested event loop
   while GPUI's state is borrowed.
-- **Shortcuts** can be changed in the model and stay changed after a restart, but
-  Settings only lists them. Matching physical keys (I-15) needs scancodes that
-  GPUI 0.3 doesn't pass on. So on Linux, Shift with a digit reaches a server only
-  on the keyboard layouts listed in `Shifted::named`, and does nothing on others.
+- **Shortcuts** follow the key's name and not its place (I-15), because GPUI 0.3 doesn't
+  pass scancodes on. So on Linux, Shift with a digit works only on the keyboard layouts
+  listed in `Shifted::named`, and does nothing on others.
+- **Keys inside a field or a page can't be changed,** such as those for copying, for bold in a
+  note or for the zoom of a file. They aren't in the registry. Settings refuses the usual ones
+  for a command, by a list of its own.
 - **Unsent messages** in the sample live only in memory, so quitting asks before
   it loses them. That question goes away once `account` stores drafts.
 - **Logging out on Linux** asks through the desktop portal, which GNOME and KDE have.
@@ -60,10 +62,8 @@ The measurements above still decide whether it is enough.
   work is lost there. Nobody has tried it on a real desktop yet, so check it at
   Checkpoint B. On macOS Aulora cancels the logout and asks. Windows waits for the
   answer and shows the reason.
-- **Nobody can change the shortcuts in Settings.** 1.x couldn't either. What is changed is stored already
-  (`Saved::keys`), and only the page for it is missing.
-- **Back from the tray,** conversations and notes go on in the same field, but not in the one over the list
-  of conversations. Boards, Drive, GitHub and Calendar begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
+- **Back from the tray,** conversations and notes go on in the same field.
+  Boards, Drive, GitHub and Calendar begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
 - **A tab let go outside its window on Wayland** goes to the window that the
   pointer enters within 0.2 seconds, and otherwise gets a window of its own.
   Wayland says neither where windows are nor where a drag ended, and GPUI's raw

@@ -290,6 +290,40 @@ impl Chord {
     }
 }
 
+/// Keys that every field has for its text, or a page for what someone writes there, on each
+/// platform. A command with one of them would run instead, so nobody could copy any more.
+/// They are held together with Ctrl or Command.
+const WRITING: [&str; 10] = ["a", "b", "c", "i", "s", "v", "x", "y", "z", "enter"];
+const MOVING: [&str; 8] = [
+    "left",
+    "right",
+    "up",
+    "down",
+    "home",
+    "end",
+    "backspace",
+    "delete",
+];
+
+impl Chord {
+    /// Whether these keys are for writing. See [`WRITING`].
+    fn writes(&self, platform: Platform) -> bool {
+        let is = |keys: &[&str]| keys.contains(&self.key.as_str());
+        let mac = platform == Platform::Mac;
+        let (held, other) = if mac {
+            (self.cmd, self.ctrl)
+        } else {
+            (self.ctrl, self.cmd)
+        };
+        let only_held = held && !other && !self.alt;
+        // Whole words, which a Mac goes over with Option.
+        let words = mac && self.alt && !self.cmd && !self.ctrl;
+        (only_held && !self.shift && is(&WRITING))
+            || (only_held && self.shift && self.key == "z")
+            || ((only_held || words) && is(&MOVING))
+    }
+}
+
 /// A command and the chords it starts with on each platform.
 #[derive(Debug)]
 pub struct Command {
@@ -434,6 +468,8 @@ pub enum Refused {
     NeedsModifier,
     /// The system or an input method takes it.
     Reserved,
+    /// Fields and pages need it, such as for copying.
+    Writing,
     /// This other command has it.
     Taken(&'static str),
 }
@@ -538,7 +574,41 @@ impl Keymap {
             .unwrap_or_default()
     }
 
-    /// Gives a command its only chord, or none.
+    /// What somebody has just pressed, as a label names it: Shift with the digit, and not the
+    /// symbol that a key press reports. Nothing for a key that no shortcut can have, such as one
+    /// for the volume.
+    pub fn recorded(&self, pressed: &Chord) -> Option<Chord> {
+        let Shifted(pairs) = &self.shifted;
+        // A symbol with a key of its own is that key, as in `rebuild`.
+        let has_key = pairs.iter().any(|(plain, _)| *plain == pressed.key);
+        let under = pairs.iter().find(|(_, symbol)| *symbol == pressed.key);
+        let chord = match under.filter(|_| !has_key) {
+            Some((plain, _)) => Chord {
+                shift: true,
+                key: plain.clone(),
+                ..pressed.clone()
+            },
+            None => pressed.clone(),
+        };
+        // It is stored as text.
+        let again = chord.to_string().parse().ok();
+        again.filter(|again| *again == chord)
+    }
+
+    /// Whether somebody has changed this command's shortcut, or taken it away.
+    pub fn is_changed(&self, id: &str) -> bool {
+        self.custom.contains_key(id)
+    }
+
+    /// The shortcut that a command has by itself, for a label.
+    pub fn usual(&self, id: &str) -> String {
+        let command = COMMANDS.iter().find(|command| command.id == id);
+        let first = command.and_then(|command| self.defaults(command).into_iter().next());
+        first.map_or_else(String::new, |chord| chord.label(self.platform))
+    }
+
+    /// Gives a command its only chord, or none. Its usual one is no change, and brings the
+    /// others back that it has beside that one.
     pub fn rebind(&mut self, id: &str, chord: Option<Chord>) -> Result<(), Refused> {
         let command = COMMANDS
             .iter()
@@ -554,8 +624,14 @@ impl Keymap {
             if chord.reserved(self.platform) {
                 return Err(Refused::Reserved);
             }
+            if chord.writes(self.platform) {
+                return Err(Refused::Writing);
+            }
             if let Some(owner) = self.command(chord).filter(|owner| *owner != command.id) {
                 return Err(Refused::Taken(owner));
+            }
+            if self.defaults(command).first() == Some(chord) && self.reset(id).is_ok() {
+                return Ok(());
             }
         }
         self.custom.insert(command.id, chord);
@@ -654,6 +730,7 @@ mod tests {
                     // still press Fn.
                     let replay = platform == Platform::Mac && chord.key == "f6";
                     assert!(replay || !chord.reserved(platform), "{chord} {platform:?}");
+                    assert!(!chord.writes(platform), "{chord} {platform:?}");
                     assert_eq!(keymap.command(&chord), Some(command.id));
                     // One key press can be written in two ways.
                     let other = seen.insert(chord.pressed(&keymap.shifted), command.id);
@@ -777,6 +854,11 @@ mod tests {
             (Platform::Windows, "ctrl-alt-j", Refused::Reserved),
             (Platform::Mac, "ctrl-space", Refused::Reserved),
             (Platform::Mac, "f5", Refused::Reserved),
+            (Platform::Linux, "ctrl-c", Refused::Writing),
+            (Platform::Windows, "ctrl-shift-left", Refused::Writing),
+            (Platform::Linux, "ctrl-enter", Refused::Writing),
+            (Platform::Mac, "shift-cmd-z", Refused::Writing),
+            (Platform::Mac, "alt-backspace", Refused::Writing),
             (Platform::Linux, "j", Refused::NeedsModifier),
             (Platform::Linux, "shift-j", Refused::NeedsModifier),
             (Platform::Linux, "shift-tab", Refused::NeedsModifier),
@@ -790,6 +872,65 @@ mod tests {
         assert_eq!(keymap.rebind("find", Some(chord("f4"))), Ok(()));
         assert_eq!(keymap.rebind("find-next", Some(chord("ctrl-f"))), Ok(()));
         assert_eq!(keymap.reset("find"), Err(Refused::Taken("find-next")));
+    }
+
+    /// As the page for shortcuts hears them.
+    #[test]
+    fn what_somebody_presses_becomes_what_a_label_says() {
+        let mut linux = Keymap::new(Platform::Linux);
+        let record = |keymap: &Keymap, text: &str| {
+            let chord = keymap.recorded(&chord(text))?;
+            Some(chord.label(Platform::Linux))
+        };
+        for (pressed, label) in [
+            ("ctrl-j", "Ctrl+J"),
+            ("ctrl-shift-j", "Ctrl+Shift+J"),
+            // Shift with 1, as a key press reports it.
+            ("ctrl-!", "Ctrl+Shift+1"),
+            ("alt-f9", "Alt+F9"),
+            ("ctrl-=", "Ctrl+="),
+        ] {
+            assert_eq!(record(&linux, pressed).as_deref(), Some(label));
+        }
+        // It works afterwards, by the same keys.
+        let bang = linux.recorded(&chord("alt-!")).unwrap();
+        linux.rebind("find", Some(bang)).unwrap();
+        assert_eq!(linux.command(&chord("alt-!")), Some("find"));
+        linux.set_shifted(Shifted::named("German"));
+        // Linux names this symbol, and it has no key of its own.
+        let section = Chord {
+            key: "section".into(),
+            ..chord("ctrl-shift-j")
+        };
+        let label = linux.recorded(&section).map(|own| own.to_string());
+        assert_eq!(label.as_deref(), Some("ctrl-shift-3"));
+        // This one has.
+        assert_eq!(record(&linux, "ctrl-+").as_deref(), Some("Ctrl++"));
+        let volume = Chord {
+            key: "audiomute".into(),
+            ..chord("ctrl-j")
+        };
+        assert_eq!(linux.recorded(&volume), None);
+    }
+
+    #[test]
+    fn the_usual_shortcut_is_no_change() {
+        let mut keymap = Keymap::new(Platform::Linux);
+        assert_eq!(keymap.usual("next-tab"), "Ctrl+Tab");
+        assert_eq!(keymap.usual("split-left"), "");
+        keymap.rebind("next-tab", Some(chord("ctrl-j"))).unwrap();
+        assert!(keymap.is_changed("next-tab"));
+        assert_eq!(keymap.command(&chord("ctrl-pagedown")), None);
+        keymap.rebind("next-tab", Some(chord("ctrl-tab"))).unwrap();
+        assert!(!keymap.is_changed("next-tab"));
+        assert_eq!(keymap.command(&chord("ctrl-pagedown")), Some("next-tab"));
+        assert_eq!(keymap.changes(), "");
+        // Another command can have taken one of the others meanwhile.
+        keymap.rebind("next-tab", None).unwrap();
+        keymap.rebind("find", Some(chord("ctrl-pagedown"))).unwrap();
+        keymap.rebind("next-tab", Some(chord("ctrl-tab"))).unwrap();
+        assert_eq!(keymap.command(&chord("ctrl-pagedown")), Some("find"));
+        assert_eq!(keymap.command(&chord("ctrl-tab")), Some("next-tab"));
     }
 
     #[test]

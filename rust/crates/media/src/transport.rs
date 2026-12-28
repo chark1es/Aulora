@@ -86,6 +86,10 @@ pub trait Connection: Send + Sync {
     fn set_deafened(&self, deafened: bool);
     /// Receives media from these seats and nobody else.
     fn admit(&self, seats: HashSet<SeatIdentity>);
+    /// Stops receiving the sound of these seats, and gives it back to all others. Only where
+    /// [`Transport::records`] is true: elsewhere the engine mixes the sound, and can make each
+    /// of them as loud as somebody wants.
+    fn hush(&self, _seats: HashSet<SeatIdentity>) {}
     /// The size a tile is drawn at, or `None` while it isn't. The server sends
     /// the layer that fits, or nothing.
     fn show(&self, track: &TrackKey, size: Option<(u32, u32)>);
