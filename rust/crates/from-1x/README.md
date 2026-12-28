@@ -15,6 +15,7 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
 | `work_of(user)` | What this person wrote |
 | `unowned()` | What 1.x knew no owner of. It belongs to no account and can only be copied |
 | `theme()`, `voice()`, `sounds()` | What somebody chose for this device. Never put it over a choice that was made in 2.0 |
+| `was_blurred()` | Whether their room was blurred in calls. 1.x says the same for a picture of their own, which stays there |
 | `chosen(part)` | 2.0 has saved this, or has a choice of its own. Until then it is offered again after each start |
 | `done(key)` | Somebody has taken it over, or doesn't want to see it any more |
 
