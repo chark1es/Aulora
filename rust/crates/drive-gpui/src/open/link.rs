@@ -49,8 +49,9 @@ impl FileView {
             .enumerate()
             .map(|(at, (id, link))| match link {
                 Some(link) => self.link(at, id, link, file, account, cx),
-                None => div().child(kit::muted(
+                None => div().child(kit::note(
                     self.host.colors(cx),
+                    self.id(&format!("link.{at}")),
                     "Linked to Google Drive. Loading how it stands…",
                 )),
             });
@@ -89,7 +90,7 @@ impl FileView {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(kit::muted(self.host.colors(cx), words))
+                .child(kit::note(self.host.colors(cx), self.id("copied"), words))
                 .children(own),
         )
     }
@@ -132,14 +133,22 @@ impl FileView {
                 words,
                 problem,
             ))
-            .children(link.reasons.iter().map(|it| kit::text(it.clone())))
-            .children(link.notices.iter().map(|it| kit::muted(colors, it.clone())))
-            .children(people.map(kit::text))
-            .children(purge.map(|it| kit::muted(colors, it)))
-            .children(copy.map(|it| kit::muted(colors, it)))
+            .children(link.reasons.iter().enumerate().map(|(nth, words)| {
+                kit::paragraph(self.id(&format!("link.{at}.reason.{nth}")), words.clone())
+            }))
+            .children(link.notices.iter().enumerate().map(|(nth, words)| {
+                let id = self.id(&format!("link.{at}.notice.{nth}"));
+                kit::note(colors, id, words.clone())
+            }))
+            .children(people.map(|it| kit::paragraph(self.id(&format!("link.{at}.people")), it)))
+            .children(purge.map(|it| kit::note(colors, self.id(&format!("link.{at}.purge")), it)))
+            .children(copy.map(|it| kit::note(colors, self.id(&format!("link.{at}.copy")), it)))
             .child(self.offered(&format!("link.{at}"), id, all, cx))
             .children(gaps)
-            .children(on_its_way.map(|_| kit::muted(colors, "Uploading the missing version…")))
+            .children(on_its_way.map(|_| {
+                let id = self.id(&format!("link.{at}.sending"));
+                kit::status(colors, id, "Uploading the missing version…", false)
+            }))
     }
 
     fn gap(&self, at: usize, link: &Id, gap: &Gap, file: &File, cx: &Context<Self>) -> Div {
@@ -148,7 +157,10 @@ impl FileView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(kit::text(gap.detail.clone()))
+            .child(kit::paragraph(
+                self.id(&format!("{name}.why")),
+                gap.detail.clone(),
+            ))
             .child(self.offered(&name, link, gap_offers(gap, file.can_edit), cx))
     }
 

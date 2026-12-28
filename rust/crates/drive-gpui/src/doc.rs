@@ -11,7 +11,7 @@ use aulora_client_files::{session::Stop, words::clean};
 use aulora_drive::{Doc, Drive, Fresh, Say, typed};
 use aulora_ui_gpui::{
     features::{Host, Place},
-    kit::{self, Kind, Row},
+    kit::{self, Row},
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
@@ -316,8 +316,9 @@ impl DocView {
                     self.id("copy-title"),
                     "Where does the copy go?",
                 ))
-                .child(kit::muted(
+                .child(kit::note(
                     colors,
+                    self.id("copy-note"),
                     "In a channel, everybody who sees it can read the copy.",
                 ))
                 .child(div().flex().flex_wrap().gap_2().children(places))
@@ -339,7 +340,13 @@ impl DocView {
             .border_color(kit::color(colors.border))
             .child(kit::title(self.id("title"), self.name(cx)))
             .child(kit::status(colors, self.id("state"), state, problem))
-            .children(notes.into_iter().flatten().map(|it| kit::muted(colors, it)))
+            .children(
+                notes
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(at, words)| kit::note(colors, self.id(&format!("note.{at}")), words)),
+            )
             .child(
                 div()
                     .flex()
@@ -392,7 +399,9 @@ impl DocView {
                 .px_6()
                 .py_3()
                 .child(kit::status(colors, self.id("stop"), words, true))
-                .children(both.into_iter().map(|it| kit::text(it).line_clamp(4)))
+                .children(both.into_iter().enumerate().map(|(at, words)| {
+                    kit::paragraph(self.id(&format!("both.{at}")), words).line_clamp(4)
+                }))
                 .child(
                     div()
                         .flex()

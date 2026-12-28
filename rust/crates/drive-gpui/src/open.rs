@@ -48,6 +48,7 @@ const LINES: usize = 40;
 /// So many pages are drawn at once.
 const PAGES: usize = 3;
 
+const ON_ITS_WAY: &str = "The new version is on its way. It is shown here once it is saved.";
 const TOO_LONG: &str = "This text is too long to be changed here.";
 const ODD_LINES: &str = "This text has line ends that can’t be changed here yet.";
 const APPROXIMATE: &str =
@@ -95,6 +96,8 @@ pub struct FileView {
     asking: Option<Adding>,
     /// The bytes of a version that Google Drive has lost.
     supplying: Option<Supplying>,
+    /// A new version was chosen here, so what is told next is about that.
+    replacing: bool,
     /// Where the question is.
     asks: FocusHandle,
     /// What gets the keyboard once it is drawn.
@@ -147,6 +150,7 @@ impl FileView {
             texts: (None, HashSet::new()),
             asking: None,
             supplying: None,
+            replacing: false,
             asks: cx.focus_handle(),
             next: None,
             said: None,
@@ -203,6 +207,9 @@ impl FileView {
                 self.said = Some(("Done.".into(), false));
             }
             Say::Speak(words) => self.said = Some((words.clone().into(), false)),
+            Say::Tell(why) if std::mem::take(&mut self.replacing) => {
+                self.said = Some((why.clone().into(), true));
+            }
             // Others' changes are in it. What is on screen is no longer what is saved.
             Say::Reread(file) if *file == self.id => self.paper.grows_old(),
             // The words are nowhere else any more. They stay on screen until someone took them.
@@ -427,6 +434,7 @@ impl FileView {
                 return;
             };
             let begun = this.update(cx, |this, cx| {
+                (this.replacing, this.said) = (true, None);
                 let id = this.id.clone();
                 this.files
                     .update(cx, |files, cx| files.replace(id, path, cx))
@@ -437,8 +445,10 @@ impl FileView {
                 if asks.is_some() {
                     this.asking = asks;
                     this.next = Some(this.asks.clone());
-                    cx.notify();
+                } else if this.replacing {
+                    this.said = Some((ON_ITS_WAY.into(), false));
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -454,6 +464,9 @@ impl FileView {
                 adding.answer(take);
                 let files = self.files.clone();
                 self.asking = files.update(cx, |files, cx| files.send(adding, cx));
+                if self.asking.is_none() && take != Take::Leave {
+                    self.said = Some((ON_ITS_WAY.into(), false));
+                }
             }
             None => self.said = Some((LEFT.into(), false)),
         }
@@ -494,8 +507,12 @@ impl FileView {
         let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
         if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
             self.answer(None, w, cx);
-        } else if !self.paper_key(event, w, cx) {
-            return;
+        } else {
+            // The field of a text has its own way of scrolling.
+            let writes = self.writing.is_some() && self.looking.is_none();
+            if writes || !self.paper_key(event, w, cx) {
+                return;
+            }
         }
         cx.stop_propagation();
     }
@@ -639,9 +656,15 @@ impl FileView {
             .border_b_1()
             .border_color(kit::color(colors.border))
             .child(kit::title(self.id("title"), self.name(cx)))
-            .children(by.map(|by| kit::muted(colors, by)))
+            .children(by.map(|by| kit::note(colors, self.id("by"), by)))
             .child(kit::status(colors, self.id("state"), state, problem))
-            .children(notes.into_iter().flatten().map(|it| kit::muted(colors, it)))
+            .children(
+                notes
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(at, words)| kit::note(colors, self.id(&format!("note.{at}")), words)),
+            )
             .child(
                 div()
                     .flex()
@@ -736,7 +759,10 @@ impl FileView {
                 .py_3()
                 .child(kit::status(colors, self.id("stop"), words, true))
                 .when(!own.is_empty(), |x| {
-                    x.child(kit::muted(colors, format!("You typed: {own}")).line_clamp(4))
+                    x.child(
+                        kit::note(colors, self.id("typed"), format!("You typed: {own}"))
+                            .line_clamp(4),
+                    )
                 })
                 .child(
                     div()
@@ -819,7 +845,10 @@ impl FileView {
                 .flex_col()
                 .gap_1()
                 .child(words)
-                .children(read.err().map(|why| kit::muted(colors, why.message())))
+                .children(read.err().map(|why| {
+                    let id = self.id(&format!("why.{revision}"));
+                    kit::note(colors, id, why.message())
+                }))
                 .child(
                     div()
                         .flex()
@@ -867,10 +896,11 @@ impl FileView {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(kit::text(format!(
-                    "Version {tip} waits beside the current one."
-                )))
-                .child(kit::muted(colors, from))
+                .child(kit::paragraph(
+                    self.id(&format!("waits.{id}")),
+                    format!("Version {tip} waits beside the current one."),
+                ))
+                .child(kit::note(colors, self.id(&format!("from.{id}")), from))
                 .child(self.button(
                     &format!("other.{id}"),
                     "Look at it",
@@ -971,10 +1001,14 @@ impl FileView {
             let wide = px(WIDE as f32 * 0.75);
             let drawn = match files.page(&self.id, number, WIDE) {
                 Some(Picture::Here(picture)) => img(picture.clone()).size_full().into_any_element(),
-                _ if !pages.readable(page) => {
-                    kit::text("This page can’t be read.").into_any_element()
+                _ if !pages.readable(page) => kit::paragraph(
+                    self.id(&format!("page.{page}.why")),
+                    "This page can’t be read.",
+                )
+                .into_any_element(),
+                Some(Picture::Failed) => {
+                    kit::paragraph(self.id(&format!("page.{page}.why")), BROKEN).into_any_element()
                 }
-                Some(Picture::Failed) => kit::text(BROKEN).into_any_element(),
                 _ => kit::text("Loading…").into_any_element(),
             };
             div()
@@ -1012,6 +1046,7 @@ impl FileView {
             .child(
                 div()
                     .id(self.id("pages"))
+                    .track_scroll(self.paper.scroll())
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -1046,15 +1081,20 @@ impl FileView {
         } else {
             ODD_LINES
         };
-        let why = (shown.edit && self.looking.is_none()).then(|| kit::muted(colors, why));
+        let why = (shown.edit && self.looking.is_none())
+            .then(|| kit::note(colors, self.id("why-not"), why));
         // Only the lines in view are drawn.
         let lines: Vec<SharedString> = text.lines().map(|it| it.to_owned().into()).collect();
-        let list = uniform_list(self.id("lines"), lines.len(), move |range, _, _| {
-            let shown = range.filter_map(|at| lines.get(at).cloned());
-            shown
-                .map(|line| div().whitespace_nowrap().child(line))
-                .collect::<Vec<_>>()
-        });
+        let own = self.id("lines");
+        let list = uniform_list(own.clone(), lines.len(), move |range, _, _| {
+            let shown = range.filter_map(|at| Some((at, lines.get(at)?.clone())));
+            let line = |(at, line): (usize, SharedString)| {
+                let id = SharedString::from(format!("{own}.{at}"));
+                div().whitespace_nowrap().child(kit::paragraph(id, line))
+            };
+            shown.map(line).collect::<Vec<_>>()
+        })
+        .track_scroll(self.paper.rows());
         div()
             .flex()
             .flex_col()

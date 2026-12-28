@@ -34,7 +34,12 @@ fn standing(state: State) -> (&'static str, Option<&'static str>) {
 impl Browser {
     /// Looks up what was picked, once for each time that somebody comes here.
     pub(super) fn look_for_picks(&mut self, cx: &mut Context<Self>) {
-        let connected = |drive: &Drive| drive.is_online() && drive.google().is_connected();
+        if !self.drive(cx).is_some_and(Drive::is_online) {
+            // An answer that was on its way never comes.
+            self.has_picks = false;
+            return;
+        }
+        let connected = |drive: &Drive| drive.google().is_connected();
         let ready = self.section == Section::Google && self.drive(cx).is_some_and(connected);
         if ready && !std::mem::replace(&mut self.has_picks, true) {
             self.files.update(cx, |files, cx| {
@@ -48,6 +53,7 @@ impl Browser {
             files.call(cx, |drive, now| drive.ask_terms(now));
         });
         self.form = Some(Form::Link(pick.clone(), None));
+        self.next = Some(self.forms.clone());
         cx.notify();
     }
 
@@ -55,6 +61,7 @@ impl Browser {
         let Some(Form::Link(pick, Some(place))) = self.form.take() else {
             return;
         };
+        self.next = Some(self.focus.clone());
         self.linking = self.files.update(cx, |files, cx| {
             files.with(cx, |drive, now| drive.link_pick(&pick, &place, &[], now))
         });
@@ -136,13 +143,13 @@ impl Browser {
         if google.is_connected() {
             all.push(self.heading("picks", "Picked in Google Drive"));
             match google.picks() {
-                None => all.push(kit::muted(colors, "Loading…").into_any_element()),
+                None => all.push(self.note("picks", "Loading…")),
                 Some([]) => {
                     let words = "Nothing yet. What you pick stays here for a day.";
-                    all.push(kit::muted(colors, words).into_any_element());
+                    all.push(self.note("picks", words));
                 }
                 Some(picks) => {
-                    all.push(kit::muted(colors, COPIES).into_any_element());
+                    all.push(self.note("picks", COPIES));
                     let rows = picks.iter().enumerate();
                     all.extend(rows.map(|(at, pick)| self.pick(at, pick, cx).into_any_element()));
                 }
@@ -150,7 +157,7 @@ impl Browser {
         }
         all.push(self.heading("documents", "Google documents"));
         if google.files().is_empty() {
-            all.push(kit::muted(colors, Section::Google.empty()).into_any_element());
+            all.push(self.note("documents", Section::Google.empty()));
         }
         let docs = google.files().iter();
         all.extend(docs.map(|one| self.google_doc(one, cx).into_any_element()));
@@ -165,6 +172,14 @@ impl Browser {
     fn heading(&self, name: &str, words: &'static str) -> AnyElement {
         kit::section(self.id(&format!("google.{name}")), words)
             .pt_4()
+            .into_any_element()
+    }
+
+    fn note(&self, name: &str, words: &'static str) -> AnyElement {
+        let id = self.id(&format!("google.{name}.note"));
+        div()
+            .text_size(kit::small())
+            .child(kit::paragraph(id, words))
             .into_any_element()
     }
 
@@ -210,8 +225,10 @@ impl Browser {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(kit::text(name.clone()))
-                    .children(why.map(|why| kit::muted(colors, why))),
+                    .child(kit::paragraph(self.id(&format!("pick.{at}")), name.clone()))
+                    .children(
+                        why.map(|why| kit::note(colors, self.id(&format!("pick.{at}.why")), why)),
+                    ),
             )
             .children(linked)
             .children(link)
@@ -236,7 +253,7 @@ impl Browser {
         };
         let entry = if one.connected {
             let (host, id) = (self.host.clone(), id.clone());
-            kit::entry(colors, own, format!("{name}, {words}"))
+            kit::entry(colors, own.clone(), format!("{name}, {words}"))
                 .child(line(div().w_full()))
                 .on_click(move |event: &ClickEvent, w, cx| {
                     if let Some(route) = route_to("google", &id) {
@@ -245,7 +262,12 @@ impl Browser {
                 })
                 .into_any_element()
         } else {
-            line(div().px_2().py_2()).into_any_element()
+            div()
+                .px_2()
+                .py_2()
+                .child(kit::paragraph(own.clone(), name.clone()))
+                .child(kit::note(colors, format!("{own}.why"), words.clone()))
+                .into_any_element()
         };
         let remove = self
             .button(
@@ -286,8 +308,14 @@ impl Browser {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .children(one.lines.iter().map(|line| kit::text(line.clone())))
-                    .child(kit::muted(colors, when)),
+                    .children(one.lines.iter().enumerate().map(|(row, line)| {
+                        kit::paragraph(self.id(&format!("notice.{at}.{row}")), line.clone())
+                    }))
+                    .child(kit::note(
+                        colors,
+                        self.id(&format!("notice.{at}.when")),
+                        when,
+                    )),
             )
             .child(self.opens(&format!("notice.{at}"), "Open the file", spoken, route, cx))
     }
@@ -331,15 +359,22 @@ impl Browser {
                 self.id("form-title"),
                 format!("Keep {name} linked with Google Drive"),
             ))
-            .children(terms.is_none().then(|| kit::muted(colors, "Loading…")))
+            .children(
+                terms
+                    .is_none()
+                    .then(|| kit::note(colors, self.id("terms"), "Loading…")),
+            )
             .children(
                 terms
                     .into_iter()
-                    .flat_map(|terms| &terms.text)
-                    .map(|text| kit::text(text.clone())),
+                    .flat_map(|terms| terms.text.iter().enumerate())
+                    .map(|(at, text)| {
+                        kit::paragraph(self.id(&format!("terms.{at}")), text.clone())
+                    }),
             )
-            .child(kit::muted(
+            .child(kit::note(
                 colors,
+                self.id("form-note"),
                 "Where does it go? In a channel, everybody who sees it can read the file.",
             ))
             .child(div().flex().flex_wrap().gap_2().children(places))

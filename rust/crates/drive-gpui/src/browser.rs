@@ -26,8 +26,8 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
-    Focusable, KeyDownEvent, Modifiers, PathPromptOptions, SharedString, Stateful, Subscription,
-    Window, div, prelude::*,
+    Focusable, KeyDownEvent, Modifiers, PathPromptOptions, Role, SharedString, Stateful,
+    Subscription, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 
@@ -95,6 +95,8 @@ pub struct Browser {
     asks: FocusHandle,
     /// What gets the keyboard once it is drawn.
     next: Option<FocusHandle>,
+    /// Where a form is.
+    forms: FocusHandle,
     /// What came of the last thing, and whether it is a problem.
     said: Option<(SharedString, bool)>,
     /// A file that was just deleted, to bring it back.
@@ -153,6 +155,7 @@ impl Browser {
             asking: VecDeque::new(),
             asks: cx.focus_handle(),
             next: None,
+            forms: cx.focus_handle(),
             said: None,
             deleted: None,
             making: None,
@@ -279,7 +282,7 @@ impl Browser {
             files.with(cx, |drive, now| drive.change(file, change, now))
         });
         self.acts.extend(act);
-        self.form = None;
+        self.close_form();
         if deletes {
             self.say("Deleted. You can bring it back for 30 days.", false);
             self.deleted = Some(file.clone());
@@ -403,6 +406,7 @@ impl Browser {
         let name = self.file(file, cx).and_then(|file| file.name.clone());
         let field = Field::line(self.id("rename"), "New name", cx);
         field.set_value(name.unwrap_or_default(), cx);
+        self.next = Some(field.focus_handle(cx));
         self.form = Some(Form::Rename(file.clone(), field));
         cx.notify();
     }
@@ -410,6 +414,7 @@ impl Browser {
     fn share(&mut self, file: &Id, cx: &mut Context<Self>) {
         let people = self.file(file, cx).map(|file| file.people.clone());
         let field = Field::line(self.id("people"), "Find people", cx);
+        self.next = Some(field.focus_handle(cx));
         self.form = Some(Form::Share(file.clone(), people.unwrap_or_default(), field));
         cx.notify();
     }
@@ -419,8 +424,18 @@ impl Browser {
         let ending = making::NEW.iter().find(|(own, ..)| *own == format);
         let ending = ending.map(|(_, _, ending)| *ending).unwrap_or_default();
         field.set_value(format!("New.{ending}"), cx);
+        self.next = Some(field.focus_handle(cx));
         self.form = Some(Form::New(format, field));
         cx.notify();
+    }
+
+    /// Whether there was one. The keyboard goes back to the page.
+    fn close_form(&mut self) -> bool {
+        let was = self.form.take().is_some();
+        if was {
+            self.next = Some(self.focus.clone());
+        }
+        was
     }
 
     /// Enter in the field of a form, or its button.
@@ -442,7 +457,7 @@ impl Browser {
                         drive.new_file(&name, format, &place, &[], now)
                     })
                 });
-                self.form = None;
+                self.close_form();
                 self.say("Making the file…", false);
                 cx.notify();
             }
@@ -471,7 +486,7 @@ impl Browser {
             }
             "escape" if self.asks.contains_focused(w, cx) => self.answer(None, w, cx),
             "escape" if self.form.is_some() || self.chosen.is_some() => {
-                if self.form.take().is_none() {
+                if !self.close_form() {
                     self.chosen = None;
                 }
                 cx.notify();
@@ -679,6 +694,7 @@ impl Browser {
                 act("rename-it", "Rename", rights.rename(), Self::rename),
                 act("move", "Move", rights.delete(), |this, id, cx| {
                     this.form = Some(Form::Move(id.clone()));
+                    this.next = Some(this.forms.clone());
                     cx.notify();
                 }),
                 act("share", "Share", rights.share(), Self::share),
@@ -706,7 +722,7 @@ impl Browser {
             .px_4()
             .py_2()
             .child(div().flex().flex_wrap().gap_2().children(bar))
-            .children(why.map(|why| kit::muted(colors, why.message())))
+            .children(why.map(|why| kit::note(colors, self.id("why-not"), why.message())))
     }
 
     fn form(&self, account: &Account, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -714,11 +730,17 @@ impl Browser {
         let title = |words: &'static str| kit::section(self.id("form-title"), words);
         let done = |words| self.button("form-send", words, true, cx, Self::send);
         let cancel = self.button("form-cancel", "Cancel", true, cx, |this, cx| {
-            this.form = None;
+            this.close_form();
             cx.notify();
         });
-        let frame = || {
+        let frame = |words: &'static str| {
+            let id = self.id("form");
             div()
+                .id(id.clone())
+                .accessibility_id(id)
+                .role(Role::Group)
+                .aria_label(words)
+                .track_focus(&self.forms)
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -731,12 +753,12 @@ impl Browser {
         };
         let ends = |done: Option<Stateful<Div>>| div().flex().gap_2().children(done).child(cancel);
         Some(match self.form.as_ref()? {
-            Form::Rename(_, field) => frame()
+            Form::Rename(_, field) => frame("Rename")
                 .child(title("Rename"))
                 .child(field.show(colors, w, cx))
                 .child(ends(Some(done("Rename"))))
                 .into_any_element(),
-            Form::New(_, field) => frame()
+            Form::New(_, field) => frame("New file")
                 .child(title("New file"))
                 .child(field.show(colors, w, cx))
                 .child(ends(Some(done("Make it"))))
@@ -767,17 +789,18 @@ impl Browser {
                         )
                     })
                     .collect();
-                frame()
+                frame("Move to")
                     .child(title("Move to"))
-                    .child(kit::muted(
+                    .child(kit::note(
                         colors,
+                        self.id("form-note"),
                         "In a channel, everybody who sees it can read the file.",
                     ))
                     .child(div().flex().flex_wrap().gap_2().children(places))
                     .child(ends(None))
                     .into_any_element()
             }
-            Form::Link(pick, to) => frame()
+            Form::Link(pick, to) => frame("Link a file")
                 .child(self.link_form(pick, to.as_ref(), account, cx))
                 .child(ends(None))
                 .into_any_element(),
@@ -795,7 +818,7 @@ impl Browser {
                 let rows: Vec<_> = offered
                     .map(|(id, name)| self.sharer(id, name, has(id), cx))
                     .collect();
-                frame()
+                frame("Share with")
                     .child(title("Share with"))
                     .child(field.show(colors, w, cx))
                     .children(rows)
@@ -936,6 +959,7 @@ impl Browser {
                     this.new_file(format, cx);
                 },
             )
+            .aria_label(format!("New file: {words}"))
         });
         let ways = adds.then(|| {
             [

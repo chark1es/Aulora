@@ -14,7 +14,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, KeyDownEvent, Modifiers, Role, ScrollHandle,
-    SharedString, Stateful, Window, div, prelude::*, uniform_list,
+    SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::look::{
@@ -78,6 +78,8 @@ pub struct Paper {
     /// What is saved reads differently than what is held.
     is_old: bool,
     scroll: ScrollHandle,
+    /// Of a table, or of the lines of a text.
+    rows: UniformListScrollHandle,
 }
 
 impl Paper {
@@ -90,6 +92,7 @@ impl Paper {
             part: None,
             is_old: false,
             scroll: ScrollHandle::new(),
+            rows: UniformListScrollHandle::new(),
         }
     }
 
@@ -112,6 +115,43 @@ impl Paper {
     pub fn take(&mut self, held: Held) {
         self.table = self.table.min(held.tables.len().saturating_sub(1));
         (self.held, self.editing, self.is_old) = (Some(held), None, false);
+    }
+
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    pub fn rows(&self) -> &UniformListScrollHandle {
+        &self.rows
+    }
+
+    /// Goes on by a page with Page Up and Page Down, and with the arrow keys by some lines.
+    fn turn(&self, key: &str) -> bool {
+        let in_rows = self.held.as_ref().is_some_and(|held| {
+            matches!(
+                held.content,
+                Content::Text(_) | Content::Grid(_) | Content::Workbook(_)
+            )
+        });
+        let scroll = if in_rows {
+            self.rows.0.borrow().base_handle.clone()
+        } else {
+            self.scroll.clone()
+        };
+        let (page, end) = (scroll.bounds().size.height, scroll.max_offset().y);
+        let mut offset = scroll.offset();
+        offset.y = match key {
+            "pageup" => offset.y + page,
+            "pagedown" => offset.y - page,
+            "up" => offset.y + kit::space(10),
+            "down" => offset.y - kit::space(10),
+            "home" => px(0.),
+            "end" => -end,
+            _ => return false,
+        }
+        .clamp(-end, px(0.));
+        scroll.set_offset(offset);
+        true
     }
 
     pub fn is_changing(&self) -> bool {
@@ -263,18 +303,25 @@ pub trait Shows: Sized + 'static {
     /// Whether a key was for the line or the cell that somebody changes.
     fn paper_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let stroke = &event.keystroke;
-        if stroke.modifiers != Modifiers::default() || event.is_held {
+        if stroke.modifiers != Modifiers::default() {
             return false;
         }
         let editing = self.paper().editing.as_ref();
         let Some(field) = editing.map(|it| it.field().clone()) else {
-            return false;
+            // Page keys work from everywhere on the page, and the others only from itself.
+            let key = stroke.key.as_str();
+            let turns = key.starts_with("page") || self.rest().is_focused(w);
+            let turned = turns && self.paper().turn(key);
+            if turned {
+                cx.notify();
+            }
+            return turned;
         };
         if !field.focus_handle(cx).is_focused(w) || field.is_composing(cx) {
             return false;
         }
         match stroke.key.as_str() {
-            "enter" => self.finish(w, cx),
+            "enter" if !event.is_held => self.finish(w, cx),
             "escape" => self.leave(w, cx),
             _ => return false,
         }
@@ -363,16 +410,27 @@ pub trait Shows: Sized + 'static {
                     },
                 ))
             }
-            None => div().id(id.clone()).accessibility_id(id).px_2(),
+            // Whoever can't change it still has to find it.
+            None => {
+                let line_of = div().id(id.clone()).accessibility_id(id).px_2();
+                match line.look {
+                    Look::Heading(level) => line_of
+                        .role(Role::Heading)
+                        .aria_level(usize::from(level.max(1))),
+                    Look::Slide(_) => line_of.role(Role::Heading).aria_level(2),
+                    _ => line_of.role(Role::Paragraph),
+                }
+                .aria_label(words.to_owned())
+            }
         };
         let locked = line.locked.clone().filter(|_| may);
         div()
             .w_full()
             .child(look(row).child(shown))
-            .children(
-                locked
-                    .map(|why| kit::muted(colors, format!("Can’t be changed here: {why}")).px_2()),
-            )
+            .children(locked.map(|why| {
+                let id = self.part(&format!("line.{at}.why"));
+                kit::note(colors, id, format!("Can’t be changed here: {why}")).px_2()
+            }))
             .into_any_element()
     }
 
@@ -419,8 +477,9 @@ pub trait Shows: Sized + 'static {
             }
         });
         let cut = (table.cut && paper.part.is_none()).then(|| {
-            kit::muted(
+            kit::note(
                 colors,
+                self.part("cut"),
                 "This table is larger than what is shown here. Save it to see all.",
             )
         });
@@ -434,7 +493,8 @@ pub trait Shows: Sized + 'static {
                     .map(|row| this.table_row(from + row, wide.clone(), cx))
                     .collect::<Vec<_>>()
             }),
-        );
+        )
+        .track_scroll(&paper.rows);
         let heads = columns.clone().map(|column| {
             div()
                 .flex_none()
