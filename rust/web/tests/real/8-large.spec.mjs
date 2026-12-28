@@ -110,18 +110,28 @@ test("a library with 2,000 notes opens and is filed", async ({ owner, member }) 
     view(page).getByRole("heading", { name: "Everything", level: 2 }),
   );
   expect(filed).toBeLessThan(3_000);
-  // The rows come as somebody goes on, and in the end each note is there.
+  await expect(view(page).getByRole("button", { name: /^Everything/ })).toContainText(
+    String(made.length),
+  );
+  // The rows come as somebody goes on, and in the end each note is there. The page itself is
+  // scrolled: Playwright's WebKit doesn't go to a link in a row that the browser skips.
   const rows = view(page).getByRole("list", { name: "Everything" }).getByRole("link");
   await expect(rows).toHaveCount(100);
+  const toEnd = () => view(page).evaluate((shown) => shown.scrollTo(0, shown.scrollHeight));
   await expect
     .poll(
       async () => {
-        await rows.last().scrollIntoViewIfNeeded();
+        await toEnd();
         return rows.count();
       },
       { timeout: 60_000, intervals: [50] },
     )
     .toBe(made.length);
+  await expect(view(page).getByText("More notes follow.")).toHaveCount(0);
+  await expect(async () => {
+    await toEnd();
+    await expect(rows.last()).toBeInViewport({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
   await all(made.map((note) => () => patiently(owner, "notes.delete", { note })));
   await patiently(owner, "notes.delete_folder", { folder });
 });
