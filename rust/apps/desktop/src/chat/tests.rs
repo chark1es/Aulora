@@ -344,13 +344,17 @@ impl Stage {
         self.answer("chat.locate", &located, cx);
     }
 
-    /// Everything that a screen reader finds in the window.
+    /// Everything that a screen reader finds in the window. On every page that a test looks at,
+    /// whatever can be used says what it is and what it does.
     pub(crate) fn page(&self, cx: &mut TestAppContext) -> String {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
-        view.update(|w, cx| {
+        let page = view.update(|w, cx| {
             w.simulate_next_frame(cx);
             w.debug_a11y_tree_json().unwrap()
-        })
+        });
+        let silent = silent(&page);
+        assert!(silent.is_empty(), "without a role or a name: {silent:#?}");
+        page
     }
 
     pub(crate) fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
@@ -409,6 +413,42 @@ impl Stage {
         let own = self.frames.iter().filter(|frame| frame["name"] == name);
         own.collect()
     }
+}
+
+/// What can be used in this window, and has no role or no name for a screen reader.
+fn silent(page: &str) -> Vec<String> {
+    let page: Value = serde_json::from_str(page).unwrap();
+    let nodes = page["nodes"].as_object().unwrap();
+    let mut silent = vec![];
+    for whole in nodes.values() {
+        let node = &whole["aria"];
+        // A status is empty until it has news.
+        if node["on_action"].is_null() || node["role"] == "Status" {
+            continue;
+        }
+        let role = node["role"].as_str().unwrap_or_default();
+        let name = node["label"].as_str().unwrap_or_default();
+        if name.trim().is_empty() || matches!(role, "" | "GenericContainer" | "Unknown") {
+            // It also says where in the code it comes from.
+            silent.push(whole.to_string());
+        }
+    }
+    silent
+}
+
+#[test]
+fn what_can_be_used_has_a_role_and_a_name() {
+    let node = |role: &str, label: &str, acts: Value| {
+        let page = json!({"nodes": {"1": {"aria": {"role": role, "label": label,
+            "on_action": acts}}}});
+        silent(&page.to_string()).len()
+    };
+    let acts = || json!(["Click"]);
+    assert_eq!(node("Button", "Send", acts()), 0);
+    assert_eq!(node("Button", " ", acts()), 1);
+    assert_eq!(node("GenericContainer", "Send", acts()), 1);
+    assert_eq!(node("Status", "", acts()), 0);
+    assert_eq!(node("GenericContainer", "", Value::Null), 0);
 }
 
 #[test]
