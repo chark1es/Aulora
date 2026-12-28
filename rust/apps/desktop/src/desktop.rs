@@ -15,6 +15,7 @@ use crate::{
 };
 use async_channel::Sender;
 use aulora_conversation::Say;
+use aulora_desktop_board::BoardFeature;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
     AccountRequest, CallRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand,
@@ -466,6 +467,8 @@ impl Desktop {
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
+        // Every section of its own, one a line.
+        features::register(BoardFeature::default());
         let calling = Calling::new(people.clone(), cx);
         features::register(CallsFeature(people.clone(), calling.clone()));
         let desktop = Rc::downgrade(self);

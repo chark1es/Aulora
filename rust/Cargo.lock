@@ -692,6 +692,23 @@ name = "aulora-board"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-boards"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-board",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-bot"
 version = "0.1.0"
 dependencies = [
@@ -861,8 +878,10 @@ dependencies = [
  "aulora-client-emoji",
  "aulora-client-files",
  "aulora-conversation",
+ "aulora-desktop-board",
  "aulora-desktop-notes",
  "aulora-feature",
+ "aulora-local-files",
  "aulora-media",
  "aulora-preferences",
  "aulora-prose",
@@ -885,6 +904,28 @@ dependencies = [
  "windows 0.62.2",
  "zbus 5.19.0",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-desktop-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-boards",
+ "aulora-client-board",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-prose",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
 ]
 
 [[package]]
@@ -1020,6 +1061,19 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower-http",
+]
+
+[[package]]
+name = "aulora-local-files"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-clean",
+ "aulora-client-files",
+ "aulora-conversation",
+ "gpui",
+ "image",
 ]
 
 [[package]]

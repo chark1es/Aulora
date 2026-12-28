@@ -1,15 +1,15 @@
 mod account;
+#[cfg(test)]
+mod board_tests;
 mod body;
 mod calls;
 mod chat;
 mod desktop;
-mod disk;
 mod instance;
 mod motion;
 #[cfg(test)]
 mod notes;
 mod people;
-mod picture;
 #[cfg(test)]
 mod services;
 mod session;

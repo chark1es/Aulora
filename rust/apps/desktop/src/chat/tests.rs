@@ -904,6 +904,52 @@ fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn someone_is_asked_before_a_place_can_leave(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("aulora-place-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // What cameras store without developing it can't be cleaned.
+    let source = folder.join("lake.tif");
+    let mut raw = b"II*\0\x08\0\0\0".to_vec();
+    raw.resize(64, 0);
+    std::fs::write(&source, raw).unwrap();
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "How was it?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add files", cx);
+    stage.press("enter", cx);
+    cx.simulate_path_prompt_response(move |_| Some(vec![source]));
+    stage.wait("the question", cx, |this, cx| {
+        this.page(cx).contains("Send anyway: lake.tif")
+    });
+    stage.tab_to("Message", cx);
+    type_in(stage.window, "At the lake", cx);
+    let asks = |stage: &Stage, cx: &mut TestAppContext| {
+        stage.press("enter", cx);
+        let there = stage.focused(cx);
+        assert!(there.starts_with("lake.tif. "), "{there}");
+        assert!(there.contains("leaves after your answer"), "{there}");
+        assert!(stage.left("attachments.start").is_empty());
+        assert!(!stage.page(cx).contains("Not sent yet"));
+    };
+    asks(&stage, cx);
+    // They change their mind, and everything is still there.
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(!stage.page(cx).contains("leaves after your answer"));
+    asks(&stage, cx);
+    stage.tab_to("Send anyway: lake.tif", cx);
+    stage.press("enter", cx);
+    stage.wait("the upload", cx, |this, _| {
+        !this.left("attachments.start").is_empty()
+    });
+    assert_eq!(stage.focused(cx), "Message");
+    let page = stage.page(cx);
+    assert!(page.contains("Not sent yet: At the lake"), "{page}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui::test]
 fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppContext) {
     let mut png = vec![];
     let picture = image::RgbaImage::from_pixel(3, 2, image::Rgba([9, 8, 7, 255]));
