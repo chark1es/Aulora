@@ -355,8 +355,8 @@ fn more_news(_: u64) {
 }
 
 /// Whether a check holds what comes from the disk and from the server, to look at the app before
-/// that. It does for as long as the file is there that `AULORA_HOLD` names. Only a build for checks
-/// knows of this.
+/// that. It does for as long as the file is there that `AULORA_HOLD` names, but lets the sign-ins
+/// through. Only a build for checks knows of this.
 #[cfg(debug_assertions)]
 fn is_held() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -393,8 +393,10 @@ fn news() {
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
     let mut has_more = false;
+    // Nothing is drawn before the sign-ins are here, and they come the same way.
+    let is_net_held = is_held && app.client.borrow().signed_in().is_some();
     let events = |most| {
-        if is_held {
+        if is_net_held {
             (vec![], false)
         } else {
             app.net.some_events(most)

@@ -1,7 +1,6 @@
 //! What VoiceOver says when something changes. It ignores all of this while it is off.
-use objc2::MainThreadMarker;
-use objc2::msg_send;
 use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
@@ -61,10 +60,22 @@ pub fn parts_changed(_: MainThreadMarker) {
 }
 
 /// Another screen is shown, and UIKit doesn't know it by itself. The focus goes to `first`.
+///
+/// The view that is named here is one that iOS looks into at once, by all that its log shows. A
+/// table without rows, or whose rows aren't laid out yet, stays empty for it then: see
+/// [`has_rows`]. So the rows get their places first, and an empty table isn't named.
 pub fn screen_changed(first: &UIView) {
-    // SAFETY: a constant on every iOS, with the view that it expects. The view says that this
-    // is the main thread.
+    // Before that, UIKit says it by itself once there is a window.
+    let Some(window) = first.window() else {
+        return;
+    };
+    window.layoutIfNeeded();
+    let is_out = first.accessibilityElementsHidden(first.mtm());
+    let first: &AnyObject = first;
+    let first = (!is_out).then_some(first);
+    // SAFETY: a constant on every iOS, with the view that it expects, or none for whatever iOS
+    // finds first. The view says that this is the main thread.
     unsafe {
-        UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, Some(first));
+        UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, first);
     }
 }
