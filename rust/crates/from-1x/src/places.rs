@@ -5,7 +5,7 @@ use std::path::PathBuf;
 pub(crate) const ID: &str = "dev.spwnd.aulora";
 
 /// A part of what 1.x's web view kept. Only this very name is removed, and never the folder.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Store {
     /// 1.x's own folder, in which it is.
     pub(crate) folder: PathBuf,

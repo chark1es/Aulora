@@ -63,6 +63,25 @@ struct Kept {
     gone: Vec<Gone>,
 }
 
+/// What 1.x may still have of accounts that were deleted, for a thread that may wait.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leftovers {
+    gone: Vec<Gone>,
+    theirs: Option<PathBuf>,
+    stores: Vec<Store>,
+}
+
+impl Leftovers {
+    /// Removes it as far as that is possible, see [`Past::forget`]. Give the outcome to
+    /// [`Past::removed`]. Never do this twice at once.
+    pub fn remove(&self, runs: bool) -> Removal {
+        if runs {
+            return Removal::Later;
+        }
+        remove(&self.gone, self.theirs.as_deref(), &self.stores)
+    }
+}
+
 pub struct Past {
     file: PathBuf,
     kept: Kept,
@@ -267,15 +286,52 @@ impl Past {
     ///
     /// If this can't be written down. Then the next start knows nothing of it.
     pub fn forget(&mut self, user: &Id, address: &str, runs: bool) -> io::Result<Removal> {
+        // First, in case the app ends meanwhile.
+        let saved = self.leave(user, address);
+        let how = self.remove_gone(runs)?;
+        saved.map(|()| how)
+    }
+
+    /// The first half of [`Past::forget`]. It only writes our own file, and what 1.x has is in
+    /// [`Past::leftovers`] from then on. For an app that can't give its `Past` away while a large
+    /// store goes.
+    ///
+    /// # Errors
+    ///
+    /// The same. It counts until the app ends.
+    pub fn leave(&mut self, user: &Id, address: &str) -> io::Result<()> {
         let gone = Gone::new(user.as_str(), address);
         if !self.kept.gone.contains(&gone) {
             self.kept.gone.push(gone);
         }
         self.hide_gone();
-        // First, in case the app ends meanwhile.
-        let saved = self.save();
-        let how = self.remove_gone(runs)?;
-        saved.map(|()| how)
+        self.save()
+    }
+
+    /// What 1.x may still have of deleted accounts. Look only after [`Past::returned`] for
+    /// everybody who is signed in, as for [`Past::forget_again`].
+    pub fn leftovers(&self) -> Option<Leftovers> {
+        let gone = &self.kept.gone;
+        (!gone.is_empty()).then(|| Leftovers {
+            gone: gone.clone(),
+            theirs: self.theirs.clone(),
+            stores: self.stores.clone(),
+        })
+    }
+
+    /// What came of [`Leftovers::remove`].
+    ///
+    /// # Errors
+    ///
+    /// If this can't be written down. Then the next start looks again, and finds nothing.
+    pub fn removed(&mut self, leftovers: &Leftovers, how: Removal) -> io::Result<()> {
+        if how != Removal::Done {
+            return Ok(());
+        }
+        // Somebody can have deleted another account meanwhile.
+        let gone = &mut self.kept.gone;
+        gone.retain(|one| !leftovers.gone.contains(one));
+        self.save()
     }
 
     /// Goes on with what [`Past::forget`] couldn't remove, and removes what 1.x has written
@@ -287,9 +343,6 @@ impl Past {
     ///
     /// The same.
     pub fn forget_again(&mut self, runs: bool) -> io::Result<()> {
-        if self.kept.gone.is_empty() {
-            return Ok(());
-        }
         self.remove_gone(runs).map(|_| ())
     }
 
@@ -320,14 +373,11 @@ impl Past {
     }
 
     fn remove_gone(&mut self, runs: bool) -> io::Result<Removal> {
-        if runs {
-            return Ok(Removal::Later);
-        }
-        let how = remove(&self.kept.gone, self.theirs.as_deref(), &self.stores);
-        if how == Removal::Done {
-            self.kept.gone.clear();
-            self.save()?;
-        }
+        let Some(leftovers) = self.leftovers() else {
+            return Ok(Removal::Done);
+        };
+        let how = leftovers.remove(runs);
+        self.removed(&leftovers, how)?;
         Ok(how)
     }
 

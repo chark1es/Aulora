@@ -400,6 +400,30 @@ fn a_workspace_on_the_same_host_stays_after_a_deletion() {
     assert_eq!(list["profiles"][0]["name"], "Two");
 }
 
+/// The desktop removes them away from its window, so both can happen at once.
+#[test]
+fn an_account_that_is_deleted_during_a_removal_is_still_to_do() {
+    let room = Room::new("gone-twice");
+    two_people(&room);
+    let mut past = room.open();
+    past.leave(&id("mira"), "https://b.example.com").unwrap();
+    let first = past.leftovers().unwrap();
+    past.leave(&id("theo"), "https://a.example.com").unwrap();
+    assert_eq!(first.remove(true), Removal::Later, "it runs");
+    let how = first.remove(false);
+    past.removed(&first, how).unwrap();
+    assert_eq!(texts(room.open().work()), ["Old"]);
+    let accounts = theirs(&room, "recovery.json");
+    assert_eq!(accounts["accounts"].as_array().unwrap().len(), 2);
+    let rest = past.leftovers().unwrap();
+    assert_ne!(rest, first);
+    let how = rest.remove(false);
+    past.removed(&rest, how).unwrap();
+    let accounts = theirs(&room, "recovery.json");
+    assert_eq!(accounts["accounts"].as_array().unwrap().len(), 1);
+    assert!(room.open().leftovers().is_none());
+}
+
 #[test]
 fn the_store_of_the_earlier_app_goes_with_its_last_account() {
     let room = Room::new("gone-alone");
