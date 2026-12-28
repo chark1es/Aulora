@@ -134,7 +134,8 @@ only draws `transcriber`, and offers these:
   before the first `Mute(false)`, and don't send that if the person refuses. Once open it
   stays open for the call, and muting stops the track.
 - **Microphones and speakers** are in `devices` during a call, or while
-  `TestMicrophone(true)` runs a meter for the settings page.
+  `TestMicrophone(true)` runs a meter for the settings page, and `TestCamera(true)` shows people
+  themselves before a call.
 - **Cameras and shareable screens** come from `hosts.camera.devices()` and
   `hosts.share.sources()`. Call both on a blocking thread, since they can take
   seconds. macOS needs `hosts.share.permission(true)` first, and `open_settings` if
