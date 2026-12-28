@@ -1,7 +1,7 @@
 // From an empty server to everyone's own account. This file runs first, because
 // a server is claimed only once.
 import { createHmac } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import {
   CODE,
   OWNER,
@@ -11,6 +11,7 @@ import {
   heading,
   mailed,
   stage,
+  test,
   test as withPeople,
   view,
 } from "./people.mjs";

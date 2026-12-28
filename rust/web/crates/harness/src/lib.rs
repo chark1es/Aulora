@@ -5,7 +5,7 @@ use aulora_api::{Command, Id};
 use aulora_storage::{
     Account, Change, Collection, DraftSave, Edge, Record, Saved, SearchText, Store, Submission,
 };
-use aulora_web_client::{Http, Live, StreamUpdate, Subscription, check};
+use aulora_web_client::{Http, Live, StreamUpdate, Subscription, check, notice_crashes};
 use aulora_web_storage::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -350,4 +350,11 @@ pub async fn say(body: String) -> String {
 #[wasm_bindgen]
 pub fn id_is_valid() -> bool {
     Id::new(aulora_web_client::new_id().as_str()).is_some()
+}
+
+/// Fails as the client's own code would.
+#[wasm_bindgen]
+pub fn crash() {
+    notice_crashes();
+    panic!("words that nobody may see");
 }
