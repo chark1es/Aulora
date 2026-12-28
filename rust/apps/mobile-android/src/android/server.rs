@@ -1,5 +1,6 @@
 //! What a connection to a server needs: whom Android trusts, keys that never leave the
-//! phone, whether there is a network, and the system browser.
+//! phone, whether there is a network, and the system browser. And how the phone writes a
+//! time.
 
 use super::*;
 
@@ -95,6 +96,11 @@ bind! { ConnectivityManager => "android.net.ConnectivityManager",
 
 bind! { Build => "android.os.Build",
     fields { static model { sig = JString, name = "MODEL", get = model } },
+}
+bind! { DateUtils => "android.text.format.DateUtils",
+    methods {
+        static fn format_date_time(context: Context, at: jlong, flags: jint) -> JString,
+    },
 }
 bind! { SystemClock => "android.os.SystemClock",
     methods { static fn elapsed_realtime() -> jlong },

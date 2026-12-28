@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use aulora_api::{
     Id,
     access::{
-        Access, Category, Channel, ChannelKind, Cursor, MemberChange, Page, Permission, Preference,
-        UserSnapshot, Workspace, WorkspaceSnapshot,
+        Access, Category, Channel, ChannelKind, Cursor, Me, MemberChange, Page, Permission,
+        Preference, UserSnapshot, Workspace, WorkspaceSnapshot,
     },
     people::{MAX_LOOKUP, Person},
 };
@@ -76,6 +76,8 @@ pub struct Lists {
     user: Option<Id>,
     standing: Standing,
     about: Option<Workspace>,
+    /// Their own rights in the workspace.
+    me: Option<Me>,
     categories: Vec<Category>,
     channels: BTreeMap<Id, Channel>,
     /// The conversations, newest first.
@@ -85,6 +87,8 @@ pub struct Lists {
     names: BTreeMap<Id, Option<String>>,
     /// Names that were asked for.
     asked: BTreeSet<Id>,
+    /// Grows whenever someone's name is another one.
+    renamed: u64,
     channel_pages: Pages,
     direct_pages: Pages,
 }
@@ -242,7 +246,9 @@ impl Lists {
     pub fn found(&mut self, wanted: &[Id], people: Vec<Person>) {
         // Whoever isn't in the answer has no name here.
         for user in wanted {
-            self.names.insert(user.clone(), None);
+            if !people.iter().any(|person| person.user == *user) {
+                self.call(user.clone(), None);
+            }
         }
         for person in people {
             self.meet(person);
@@ -251,7 +257,14 @@ impl Lists {
 
     fn meet(&mut self, person: Person) {
         let nickname = person.member.and_then(|member| member.nickname);
-        self.names.insert(person.user, nickname.or(person.name));
+        self.call(person.user, nickname.or(person.name));
+    }
+
+    fn call(&mut self, user: Id, name: Option<String>) {
+        if self.names.get(&user) != Some(&name) {
+            self.names.insert(user, name);
+            self.renamed += 1;
+        }
     }
 
     fn member(&mut self) -> Vec<Need> {
@@ -272,6 +285,7 @@ impl Lists {
             standing: Standing::Outside,
             channel_pages: std::mem::take(&mut self.channel_pages),
             direct_pages: std::mem::take(&mut self.direct_pages),
+            renamed: self.renamed + 1,
             ..Self::default()
         };
         match before {
@@ -285,6 +299,7 @@ impl Lists {
         if access.me.is_none() {
             return self.outside();
         }
+        self.me = access.me;
         let mut needs = self.member();
         if access.more && !access.channels.is_empty() {
             let after = access.channels.last().map(|channel| channel.id.clone());
@@ -324,7 +339,7 @@ impl Lists {
     }
 
     /// Asks for the names that nobody asked for yet.
-    fn ask(&mut self, people: Vec<Id>) -> Vec<Need> {
+    pub(crate) fn ask(&mut self, people: Vec<Id>) -> Vec<Need> {
         let mut wanted = vec![];
         for person in people {
             if self.user.as_ref() != Some(&person) && self.asked.insert(person.clone()) {
@@ -337,6 +352,43 @@ impl Lists {
             .collect()
     }
 
+    /// What to call someone. Dots stand in until the name is here, which
+    /// [`Accounts::ask_names`](crate::Accounts::ask_names) asks for.
+    pub fn called(&self, person: &Id) -> &str {
+        if self.user.as_ref() == Some(person) {
+            return "You";
+        }
+        match self.names.get(person) {
+            Some(Some(name)) => name,
+            Some(None) => "Former member",
+            None => "…",
+        }
+    }
+
+    /// Another number once anyone is called something else.
+    pub fn renamed(&self) -> u64 {
+        self.renamed
+    }
+
+    /// Everyone whose name is here.
+    pub fn people(&self) -> impl Iterator<Item = (&Id, &str)> {
+        let all = self.names.iter();
+        all.filter_map(|(id, name)| Some((id, name.as_deref()?)))
+    }
+
+    pub fn channel(&self, id: &Id) -> Option<&Channel> {
+        self.channels.get(id)
+    }
+
+    pub fn channels(&self) -> impl Iterator<Item = &Channel> {
+        self.channels.values()
+    }
+
+    /// Nothing until the workspace has said so.
+    pub fn me(&self) -> Option<&Me> {
+        self.me.as_ref()
+    }
+
     /// What this person calls a channel: its name, or the others in it.
     pub fn title(&self, channel: &Channel) -> String {
         if let Some(name) = &channel.name {
@@ -344,13 +396,7 @@ impl Lists {
         }
         let others = channel.people.iter();
         let others = others.filter(|person| Some(*person) != self.user.as_ref());
-        let names: Vec<&str> = others
-            .map(|person| match self.names.get(person) {
-                Some(Some(name)) => name,
-                Some(None) => "Former member",
-                None => "…",
-            })
-            .collect();
+        let names: Vec<&str> = others.map(|person| self.called(person)).collect();
         if names.is_empty() {
             "Just you".into()
         } else {

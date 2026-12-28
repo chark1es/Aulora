@@ -17,7 +17,7 @@ mod hands;
 mod lists;
 pub mod net;
 mod refusal;
-mod shelf;
+pub mod shelf;
 pub mod thread;
 mod vault;
 

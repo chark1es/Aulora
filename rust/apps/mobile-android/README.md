@@ -8,8 +8,15 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 | Adding a workspace: the server's address, password, second factor, registering, a provider in the system browser, a link for a new password | Written, with host tests for what it decides. Not checked on a device or against a real server yet |
 | Workspaces, and the channels and conversations of each | The same. Names, topics and order, without unread counts |
 | Signed-in devices, and signing them out | The same |
-| Chat, drafts and the outbox | Next |
+| Channels, conversations and threads: reading, writing, replies, reactions, edits, pins, drafts and the outbox | Written, with host tests and a check with the real server. Text is still plain: no formatting and no links to tap. Names can't be completed while typing, and there is no search field yet |
 | Joining a workspace with an invite link or code, or without one where that is allowed | The same |
+
+### Before a release
+
+- An app icon. There is none yet.
+- Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
+- The licences of everything in the app, on a screen under "About".
+- The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
 
 ## Servers and certificates
 
@@ -231,6 +238,9 @@ such as `io.netty` and `io.grpc`, belong to Android's Gradle plugin and only bui
 | `androidx.datastore`, Okio, `androidx.fragment`, `lifecycle` and others | Firebase and the row above need them | Apache-2.0, and BSD-3-Clause for a copy of protobuf |
 | Kotlin and its coroutines | The libraries are written in it | Apache-2.0 |
 
+The Android plugin would add a list of these libraries that only Google can read. That is switched off, and
+the checks refuse a package that has it.
+
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.
 
@@ -255,6 +265,7 @@ workspace. The [checks](device/checks/server.rs) then do what a person does:
 - A wrong password is explained. The right one leads to the channels and conversations, without the private
   channel of others. They are back after a restart, from what Android's key store sealed.
 - Without a network the app says so, and it goes on by itself once there is one again.
+- A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
 

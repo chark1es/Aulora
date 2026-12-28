@@ -14,9 +14,11 @@ use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::identity::Device;
 use aulora_screens::{
     Client,
+    chat::{Board, Hint, Room, Said},
+    stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
 };
-use aulora_ui_android::Host;
+use aulora_ui_android::{Host, widgets::say};
 use jni::{
     Env,
     errors::Result,
@@ -24,7 +26,11 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use crate::{android::*, net, ui};
+use crate::{
+    android::*,
+    net::{self, PhoneKeys},
+    ui,
+};
 
 /// The version that a server's minimum is compared with.
 pub const VERSION: &str = "2.0.0";
@@ -38,6 +44,9 @@ const CONNECTIVITY_SERVICE: &str = "connectivity";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
+const COPIED: &str = "Copied";
+const NOT_COPIED: &str = "Couldn’t copy the text";
+
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
@@ -45,6 +54,10 @@ thread_local! {
 pub struct App {
     client: RefCell<Client>,
     net: Net,
+    /// Nothing here waits for them. They have threads of their own.
+    stores: RefCell<Stores<PhoneKeys>>,
+    /// Calls [`App::news`] when something wants to happen later, and when that is.
+    timer: Timer,
     /// One for each activity that is there. A replacement can start before the old one
     /// ends.
     windows: RefCell<Vec<Rc<Window>>>,
@@ -52,12 +65,49 @@ pub struct App {
     view: RefCell<Option<Described>>,
     /// Where someone was typing, for an activity that takes over.
     cursor: Cell<Option<Cursor>>,
+    /// The same for the field of a conversation.
+    writing: RefCell<Option<Writing>>,
+    /// Where the list of messages has to go.
+    moves: RefCell<Vec<Hint>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Global<NetworkListener<'static>>>,
 }
 
 /// The field, the selection in it, and whether the keyboard was open.
 type Cursor = (Kind, (jint, jint), bool);
+type Writing = (Room, (jint, jint), bool);
+
+struct Timer {
+    handler: Global<Handler<'static>>,
+    notice: Global<NetNotice<'static>>,
+    at: Cell<Option<u64>>,
+}
+
+impl Timer {
+    fn new(env: &mut Env) -> Result<Self> {
+        let looper = Looper::get_main_looper(env)?;
+        let handler = Handler::new(env, &looper)?;
+        let notice = NetNotice::new(env, 0, 0)?;
+        Ok(Self {
+            handler: env.new_global_ref(&handler)?,
+            notice: env.new_global_ref(&notice)?,
+            at: Cell::new(None),
+        })
+    }
+
+    fn set(&self, env: &mut Env, at: Option<u64>) -> Result<()> {
+        if self.at.replace(at) == at {
+            return Ok(());
+        }
+        self.handler.remove_callbacks(env, &self.notice)?;
+        if let Some(at) = at {
+            let after = at.saturating_sub(now(env)?.ticks);
+            self.handler
+                .post_delayed(env, &self.notice, after.cast_signed())?;
+        }
+        Ok(())
+    }
+}
 
 struct Window {
     host: Rc<Host>,
@@ -101,6 +151,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
     let context: &Context = activity.as_ref();
     let folder = private_folder(env, context);
     let net = net::start(env, folder.as_deref())?;
+    let stores = net::stores(env, folder.as_deref())?;
     let device = Device {
         // Such as "Pixel 8". People see it in the list of their sessions.
         name: Build::model(env)?.try_to_string(env)?,
@@ -110,6 +161,10 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
+        stores: RefCell::new(stores),
+        timer: Timer::new(env)?,
+        writing: RefCell::new(None),
+        moves: RefCell::default(),
         windows: RefCell::default(),
         view: RefCell::new(None),
         cursor: Cell::new(None),
@@ -173,7 +228,14 @@ impl App {
                 order => self.net.order(order),
             }
         }
-        Ok(())
+        let (errands, wake) = {
+            let mut client = self.client.borrow_mut();
+            (client.errands(), client.wake())
+        };
+        for errand in errands {
+            self.stores.borrow_mut().carry_out(errand);
+        }
+        self.timer.set(env, wake)
     }
 
     /// Opens the page in whatever browser the person uses, never in a view of the app.
@@ -201,12 +263,124 @@ impl App {
         let (Some(view), Some(window)) = (view, self.newest()) else {
             return Ok(());
         };
+        let hints = self.client.borrow_mut().hints();
+        let mut after = Vec::new();
+        for hint in hints {
+            match hint {
+                Hint::Say(_) | Hint::Copy(_) => after.push(hint),
+                to => self.moves.borrow_mut().push(to),
+            }
+        }
         let same = window.shape.borrow().as_ref() == Some(&view.shape);
         if same {
-            return window.host.refresh(env);
+            window.host.refresh(env)?;
+        } else {
+            window.shape.replace(Some(view.shape.clone()));
+            ui::show(env, &window.host, self, &view)?;
         }
-        window.shape.replace(Some(view.shape.clone()));
-        ui::show(env, &window.host, self, &view)
+        let activity = &window.host.activity;
+        for hint in after {
+            let text = match hint {
+                Hint::Copy(text) if ui::set_clipboard(env, activity.as_ref(), &text).is_ok() => {
+                    COPIED.to_owned()
+                }
+                Hint::Copy(_) => {
+                    env.exception_clear();
+                    NOT_COPIED.to_owned()
+                }
+                Hint::Say(text) => text,
+                _ => continue,
+            };
+            let view = activity.get_window(env)?.get_decor_view(env)?;
+            say(env, &view, &text)?;
+        }
+        Ok(())
+    }
+
+    /// Where the list of this room has to go now.
+    pub fn moves(&self, room: &Room) -> Vec<Hint> {
+        let mut all = self.moves.take();
+        all.retain(|hint| {
+            matches!(hint, Hint::Show(own, _) | Hint::End(own) | Hint::Write(own) if own == room)
+        });
+        all
+    }
+
+    pub fn board(&self, env: &mut Env, room: &Room) -> Result<Option<Board>> {
+        let now = now(env)?;
+        Ok(self.client.borrow_mut().board(room, now))
+    }
+
+    /// One row of a room.
+    pub fn said(&self, room: &Room, at: usize) -> Option<Said> {
+        self.client.borrow().said(room, at)
+    }
+
+    pub fn write(self: &Rc<Self>, env: &mut Env, room: &Room, text: String) -> Result<()> {
+        self.run(env, |client, now| client.write(room, text, now))
+    }
+
+    pub fn send(self: &Rc<Self>, env: &mut Env, room: &Room) -> Result<()> {
+        self.run(env, |client, now| client.send(room, now))
+    }
+
+    pub fn cancel(self: &Rc<Self>, env: &mut Env, room: &Room) -> Result<()> {
+        self.run(env, |client, now| client.cancel(room, now))
+    }
+
+    /// The end of this row is the last in view.
+    pub fn look(self: &Rc<Self>, env: &mut Env, room: &Room, last: Option<jlong>) -> Result<()> {
+        self.run(env, |client, now| client.look(room, last, now))
+    }
+
+    pub fn wants_look(&self, room: &Room) -> bool {
+        self.client.borrow().wants_look(room)
+    }
+
+    /// Loads more where someone is near one end of the list, if there is any.
+    pub fn near(self: &Rc<Self>, env: &mut Env, room: &Room, start: bool, end: bool) -> Result<()> {
+        let (start, end) = {
+            let client = self.client.borrow();
+            (
+                start && client.has_older(room),
+                end && client.has_newer(room),
+            )
+        };
+        if !start && !end {
+            return Ok(());
+        }
+        self.run(env, |client, now| {
+            let mut todo = Vec::new();
+            if start {
+                todo.extend(client.near_start(room, now));
+            }
+            if end {
+                todo.extend(client.near_end(room, now));
+            }
+            todo
+        })
+    }
+
+    pub fn has_newer(&self, room: &Room) -> bool {
+        self.client.borrow().has_newer(room)
+    }
+
+    pub fn place(&self, room: &Room) -> Option<(jlong, f32)> {
+        self.client.borrow().reading(room)
+    }
+
+    pub fn leave_place(&self, room: &Room, top: Option<(jlong, f32)>) {
+        self.client.borrow_mut().leave_reading(room, top);
+    }
+
+    pub fn leave_writing(&self, writing: Writing) {
+        self.writing.replace(Some(writing));
+    }
+
+    /// Where someone was writing in this room, for an activity that takes over.
+    pub fn take_writing(&self, room: &Room) -> Option<((jint, jint), bool)> {
+        let (own, cursor, keyboard) = self.writing.take()?;
+        (own == *room).then_some((cursor, keyboard))
     }
 
     /// What a screen should show now.
@@ -244,14 +418,20 @@ impl App {
         self.run(env, |client, now| client.act(action, typed, now))
     }
 
-    /// The network thread has something to say.
+    /// The network or a store has something to say, or the timer is over.
     pub fn news(self: &Rc<Self>, env: &mut Env) -> Result<()> {
-        let events = self.net.events();
+        let (events, stored) = (self.net.events(), self.stores.borrow().events());
+        // Whatever still has to wait sets it again.
+        self.timer.at.set(None);
         self.run(env, |client, now| {
             let mut todo = Vec::new();
             for event in events {
                 todo.extend(client.handle(event, now));
             }
+            for event in stored {
+                todo.extend(client.stored(event, now));
+            }
+            todo.extend(client.tick(now));
             todo
         })
     }

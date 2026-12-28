@@ -126,5 +126,9 @@ bind! { Looper => "android.os.Looper",
 
 bind! { Handler => "android.os.Handler",
     constructors { fn new(looper: Looper) },
-    methods { fn post(work: Runnable) -> jboolean },
+    methods {
+        fn post(work: Runnable) -> jboolean,
+        fn post_delayed(work: Runnable, milliseconds: jlong) -> jboolean,
+        fn remove_callbacks(work: Runnable),
+    },
 }

@@ -62,7 +62,7 @@ await post("/v2/admin/mail/test", { to: email }, owner.token);
 await run(owner, "access.update_settings", { signupEnabled: true, inviteOnly: false });
 const theo = await register("Theo Park", "theo@example.test");
 const category = await run(owner, "access.create_category", { name: "Trips" });
-await run(owner, "access.create_channel", {
+const ridge = await run(owner, "access.create_channel", {
   kind: "text",
   name: "north-ridge",
   topic: "Huts and maps",
@@ -70,6 +70,8 @@ await run(owner, "access.create_channel", {
 });
 await run(owner, "access.create_channel", { kind: "text", name: "owners-only", private: true });
 await run(owner, "access.open_direct", { users: [theo.user] });
+
+await run(owner, "chat.send", { channel: ridge, body: "The hut is open until October." });
 
 // And from now on only with an invite.
 await run(owner, "access.update_settings", { inviteOnly: true });

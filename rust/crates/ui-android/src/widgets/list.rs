@@ -332,6 +332,27 @@ impl List {
         }))
     }
 
+    /// The last row whose end is in view, or was. One that is taller than the list counts
+    /// only once someone has reached its end.
+    pub fn last_ended(&self, env: &mut Env) -> Result<Option<usize>> {
+        let last = self.layout.find_last_visible_item_position(env)?;
+        let row = self.layout.find_view_by_position(env, last)?;
+        if last < 0 || row.is_null() {
+            return Ok(None);
+        }
+        let end = row.get_top(env)? + row.get_height(env)?;
+        let ended = end <= self.view().get_height(env)?;
+        Ok(usize::try_from(if ended { last } else { last - 1 }).ok())
+    }
+
+    /// Has the screen's `later` run soon, once its rows may change.
+    pub fn soon(&self, env: &mut Env) -> Result<()> {
+        if !self.waiting.replace(true) {
+            self.view().post(env, &self.later)?;
+        }
+        Ok(())
+    }
+
     /// The reader scrolls by touch, by keyboard, or with a screen reader. Going to
     /// a row from here doesn't count as scrolling.
     pub fn scroll_state(&self, env: &mut Env, state: jint) -> Result<()> {
@@ -358,8 +379,7 @@ impl List {
             let first = self.layout.find_first_visible_item_position(env)?;
             if (0..NEAR).contains(&first) {
                 // The adapter can't change while the list is moving.
-                self.waiting.set(true);
-                self.view().post(env, &self.later)?;
+                self.soon(env)?;
             }
         }
         Ok(())

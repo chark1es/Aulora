@@ -465,6 +465,12 @@ impl Account {
         Some(self.send(ask, Asked::Need(self.number, need), tickets))
     }
 
+    pub(crate) fn ask_names(&mut self, people: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
+        let needs = self.lists.ask(people);
+        let asks = needs.into_iter().filter_map(|need| self.ask(need, tickets));
+        asks.collect()
+    }
+
     pub(crate) fn ask_sessions(&mut self, tickets: &mut Tickets) -> Do {
         self.problem = None;
         self.send(query(&Sessions {}), Asked::Sessions(self.number), tickets)

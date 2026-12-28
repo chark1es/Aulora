@@ -834,3 +834,5 @@ fn the_next_run_opens_what_was_open() {
     let (mut client, _) = run(two()[..1].to_vec(), place);
     assert_eq!(stack(&mut client), ["team.example.com"]);
 }
+
+mod chat;

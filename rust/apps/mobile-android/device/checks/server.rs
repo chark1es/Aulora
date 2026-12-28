@@ -1,8 +1,11 @@
 //! The app itself with the real server, which `device/server/start.sh` starts and fills.
 //! `device/server/people.mjs` has the same names.
 
-use super::{accessibility::BUTTON, ensure};
-use crate::phone::{APP, MAIN, Outcome, Phone};
+use super::{
+    accessibility::{BUTTON, audit},
+    ensure,
+};
+use crate::phone::{APP, MAIN, Node, Outcome, Phone};
 
 const SERVER: &str = "localhost:38443";
 const PASSWORD: &str = "a-long-Fixture-passphrase-1";
@@ -15,6 +18,8 @@ const ADDRESS: &str = "Server address";
 const EMAIL: &str = "Email";
 const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
+const MESSAGE: &str = "Message";
+const CHANNEL: &str = "north-ridge";
 
 fn open(phone: &Phone) -> Outcome {
     phone.shell(&format!(
@@ -63,17 +68,104 @@ fn authority(phone: &Phone, what: &str) -> Outcome {
     Ok(())
 }
 
+/// The row of the channel, whatever waits in it.
+fn channel(phone: &Phone) -> Outcome<Node> {
+    phone.until("the channel", 20, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            label.starts_with(CHANNEL) && label.ends_with("Huts and maps")
+        }))
+    })
+}
+
+fn open_channel(phone: &Phone) -> Outcome {
+    let label = channel(phone)?.label().to_owned();
+    phone.press(&label)?;
+    field(phone, MESSAGE).map(drop)
+}
+
+/// The row of a message, which a screen reader reads as a whole.
+fn said(phone: &Phone, author: &str, text: &str) -> Outcome<Node> {
+    phone.until(&format!("“{text}” from {author}"), 20, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            // While it is on its way, more comes after the text.
+            label.contains(author) && label.ends_with(text)
+        }))
+    })
+}
+
+fn send(phone: &Phone, text: &str) -> Outcome {
+    phone.set_text(MESSAGE, text)?;
+    press_button(phone, "Send")?;
+    said(phone, "You", text)?;
+    let left = field(phone, MESSAGE)?;
+    ensure!(left.is_empty(), "the field still holds “{left}”");
+    Ok(())
+}
+
+/// A message goes to the server and stays, and so does what isn't sent yet.
+pub fn writes(phone: &Phone) -> Outcome {
+    const FIRST: &str = "The hut is open until October.";
+    const SECOND: &str = "Then I’ll book it";
+    const THIRD: &str = "For two nights";
+    signed_in(phone)?;
+    open_channel(phone)?;
+    said(phone, "Mira Solen", FIRST)?;
+    let room = [("Back", BUTTON), ("Send", BUTTON)];
+    audit(phone, "conversation", &room)?;
+    send(phone, SECOND)?;
+
+    // Everything that can be done with a message is behind a tap on it.
+    let own = said(phone, "You", SECOND)?.label().to_owned();
+    phone.press(&own)?;
+    audit(
+        phone,
+        "what to do",
+        &[("Reply", BUTTON), ("Delete", BUTTON)],
+    )?;
+    phone.picture("choices")?;
+    phone.press("Reply")?;
+    phone.find(&format!("Replying to You: {SECOND}"))?;
+    phone.picture("reply")?;
+    send(phone, THIRD)?;
+    let reply = said(phone, "You", THIRD)?;
+    ensure!(
+        reply
+            .label()
+            .contains(&format!("in reply to You: {SECOND}")),
+        "the reply is read as “{}”",
+        reply.label()
+    );
+
+    // The next process shows it all from its own store, and the draft too.
+    phone.set_text(MESSAGE, "And the maps")?;
+    phone.settled()?;
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    phone.shell(&format!("am force-stop {APP}"))?;
+    open(phone)?;
+    open_channel(phone)?;
+    for (author, text) in [("Mira Solen", FIRST), ("You", SECOND), ("You", THIRD)] {
+        said(phone, author, text)?;
+    }
+    phone.until("the draft", 20, || {
+        Ok((field(phone, MESSAGE)? == "And the maps").then_some(()))
+    })
+}
+
 /// Everything that Theo sees, in the order of the list.
 fn lists(phone: &Phone) -> Outcome {
     phone.find("Trips")?;
-    phone.find("north-ridge, Huts and maps")?;
+    channel(phone)?;
     // A name comes in a request of its own.
     phone.find("Mira Solen")?;
     let rows = phone.settled()?;
-    let place = |label: &str| rows.iter().position(|row| row.label() == label);
+    // How much is unread stands behind the name.
+    let place = |label: &str| rows.iter().position(|row| row.label().starts_with(label));
     ensure!(
-        place("Trips") < place("north-ridge, Huts and maps")
-            && place("north-ridge, Huts and maps") < place("Mira Solen"),
+        place("Trips") < place(CHANNEL) && place(CHANNEL) < place("Mira Solen"),
         "the list has another order"
     );
     let private = rows.iter().find(|row| row.label().contains("owners-only"));
@@ -197,7 +289,7 @@ pub fn joins(phone: &Phone) -> Outcome {
     phone.set_text(INVITE, "https://localhost:38443/invite/huts-2026")?;
     press_button(phone, "Join with an invite")?;
     // The lists come by themselves, on the connection that is there.
-    phone.find("north-ridge, Huts and maps")?;
+    channel(phone)?;
     phone.find("Ridgeline")?;
     Ok(())
 }

@@ -38,6 +38,7 @@ libraries = [f.split("/") for f in files if f.startswith("base/lib/")]
 need({f[2] for f in libraries} == set(abis), f"it has libraries for {sorted({f[2] for f in libraries})}")
 for abi in abis:
     need(["base", "lib", abi, "libaulora_mobile_android.so"] in libraries, f"our library lacks {abi}")
+need(not any(f.endswith("/dependencies.pb") for f in files), "it has a list of the libraries for Google")
 # The manifest is in the store's own format, which has every name as plain text.
 manifest = bundle.read("base/manifest/AndroidManifest.xml")
 for name in [

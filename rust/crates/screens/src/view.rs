@@ -1,7 +1,10 @@
 //! What a screen shows, as plain data. There are two kinds: a form, and a list. An app draws
 //! either one without knowing what it is about.
 
+use aulora_api::Id;
 use aulora_api_client::Secret;
+
+use crate::chat::{Does, Room};
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +57,10 @@ pub enum Action {
     Join,
     /// Asks first.
     EndSession(u64, String),
+    OpenChannel(u64, Id),
+    Message(Room, Id, Does),
+    /// What someone wrote for a conversation that is gone.
+    CopyRescued,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +118,9 @@ pub struct Shape {
     pub is_list: bool,
     /// Only for a list.
     pub spot: Option<Spot>,
+    /// The messages of this room, with a field below them. The app draws both from
+    /// [`Client::board`](crate::Client::board), and `rows` is empty.
+    pub room: Option<Room>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

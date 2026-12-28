@@ -1,0 +1,1018 @@
+//! An open channel, conversation or thread: its rows, its field, and what someone can do
+//! with a message. `aulora-conversation` keeps all of it current.
+
+use aulora_account::{Do, Lists, Now};
+use aulora_api::{
+    Id,
+    chat::{Message, System},
+};
+use aulora_client_chat::{Names, Rights, Unsent, text::Unsendable, typing};
+use aulora_conversation::{Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Client, Pane,
+    view::{Action, Button, Row, Shape, View},
+};
+
+const GONE: &str = "You can’t see this conversation any more.";
+const DELETED: &str = "Message deleted";
+const NO_CHANCE: &str = "This phone can’t make a new message right now. Try again.";
+/// The web client's first ones, for a list that a thumb can reach.
+const EMOJIS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "✅"];
+
+/// A channel or conversation that is open, or a thread in it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Room {
+    /// Each run of the app counts its accounts anew, so this isn't saved.
+    #[serde(skip)]
+    pub account: u64,
+    pub channel: Id,
+    /// The message that the thread is about.
+    pub thread: Option<Id>,
+}
+
+impl Room {
+    fn place(&self) -> Place {
+        self.thread.clone().map_or(Place::Channel, Place::Thread)
+    }
+
+    fn slot(&self) -> Slot {
+        self.thread.clone().map_or(Slot::Channel, Slot::Thread)
+    }
+
+    fn at(&self) -> (u64, &Id) {
+        (self.account, &self.channel)
+    }
+
+    /// Several rooms share a conversation, and this names the view of each.
+    fn view(&self) -> u32 {
+        u32::from(self.thread.is_some())
+    }
+}
+
+/// What someone does with a message, or with one that waits to be sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// Shows everything below.
+    Choose,
+    Reply,
+    Thread,
+    React(String, bool),
+    Copy,
+    Edit,
+    Pin(bool),
+    /// Asks first.
+    Delete,
+    Retry,
+    Discard,
+}
+
+/// What the app has to do at once, beyond drawing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// Have the screen reader say it.
+    Say(String),
+    Copy(String),
+    /// Bring this row into view.
+    Show(Room, i64),
+    /// Go to the end of the list.
+    End(Room),
+    /// Go to the field, and open the keyboard.
+    Write(Room),
+}
+
+/// Names a row while its message is there, with something that differs when it does.
+pub type Key = (i64, (u64, u64));
+
+/// All that a room shows, except for the rows themselves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Board {
+    pub keys: Vec<Key>,
+    /// Who is typing.
+    pub typing: Option<String>,
+    pub field: Field,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Field {
+    /// Put this into the field. Nothing while it has the right text already, so that a
+    /// keyboard which is composing is left alone.
+    pub fill: Option<String>,
+    /// What the text is for, if it isn't just a message.
+    pub cue: Option<String>,
+    pub is_edit: bool,
+    /// Why nobody can write here. It stands in place of the field.
+    pub refusal: Option<String>,
+    /// What is wrong with the text.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Text {
+    Message(String),
+    /// A line that the server wrote, with who did it.
+    Happened(String),
+    Deleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Here,
+    Sending,
+    Failed(String),
+}
+
+/// One message as a row shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub message: Id,
+    pub author: String,
+    /// It can stand under the name over the message before. Compare the days too.
+    pub joined: bool,
+    /// The unread messages begin here.
+    pub fresh: bool,
+    /// Unix milliseconds. Nothing while it waits to be sent.
+    pub at: Option<i64>,
+    /// The time of the message before.
+    pub before: Option<i64>,
+    /// Who wrote what this replies to, and how that begins.
+    pub quote: Option<(String, String)>,
+    pub text: Text,
+    /// Below the text, such as reactions.
+    pub notes: Vec<String>,
+    /// It names this person.
+    pub for_me: bool,
+    pub state: State,
+}
+
+impl Said {
+    /// What a screen reader says for the whole row. `time` is that of the message, as the
+    /// phone writes it.
+    pub fn spoken(&self, time: Option<&str>) -> String {
+        let mut out = String::new();
+        if self.fresh {
+            out.push_str("New. ");
+        }
+        out.push_str(&self.author);
+        if let Some(time) = time {
+            out.push_str(", ");
+            out.push_str(time);
+        }
+        if let Some((author, text)) = &self.quote {
+            out.push_str(&format!(", in reply to {author}: {text}"));
+        }
+        out.push_str(match self.text {
+            Text::Happened(_) => " ",
+            Text::Message(_) | Text::Deleted => ": ",
+        });
+        out.push_str(self.words());
+        for note in &self.notes {
+            out.push_str(". ");
+            out.push_str(note);
+        }
+        match &self.state {
+            State::Here => {}
+            State::Sending => out.push_str(". Sending"),
+            State::Failed(why) => out.push_str(&format!(". Not sent: {why}")),
+        }
+        out
+    }
+
+    pub fn words(&self) -> &str {
+        match &self.text {
+            Text::Message(text) | Text::Happened(text) => text,
+            Text::Deleted => DELETED,
+        }
+    }
+}
+
+fn many(count: u32, one: &str, more: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {more}")
+    }
+}
+
+fn happened(system: &System) -> String {
+    match system.kind.as_str() {
+        "pin" => "pinned a message",
+        // Another feature draws its own later.
+        _ => "did something that this version can’t show",
+    }
+    .into()
+}
+
+fn quote(lists: &Lists, author: &Id, excerpt: Option<&str>) -> (String, String) {
+    let text = match excerpt {
+        None => DELETED,
+        Some("") => "Earlier message",
+        Some(text) => text,
+    };
+    (lists.called(author).to_owned(), text.to_owned())
+}
+
+fn notes(lists: &Lists, message: &Message, in_thread: bool) -> Vec<String> {
+    let mut notes = vec![];
+    if message.pinned_at.is_some() {
+        notes.push("Pinned".into());
+    }
+    if message.edited_at.is_some() {
+        notes.push("Edited".into());
+    }
+    if !message.attachments.is_empty() {
+        let files = many(message.attachments.len() as u32, "file", "files");
+        notes.push(format!("{files}, which this version can’t show yet"));
+    }
+    if !message.reactions.is_empty() {
+        let each = message.reactions.iter().map(|one| {
+            let mine = if one.mine { " with yours" } else { "" };
+            format!("{} {}{mine}", one.emoji, one.count)
+        });
+        notes.push(each.collect::<Vec<_>>().join("  "));
+    }
+    if let Some(replies) = message.replies.as_ref().filter(|_| !in_thread) {
+        let people: Vec<&str> = replies.people.iter().map(|id| lists.called(id)).collect();
+        let count = many(replies.count, "reply", "replies");
+        notes.push(format!("{count} from {}", people.join(", ")));
+    }
+    notes
+}
+
+fn said(lists: &Lists, talk: &Conversation, room: &Room, at: usize) -> Option<Said> {
+    let line = line(talk, room)?;
+    let Some(row) = line.row(at) else {
+        let unsent = talk.unsent(&room.place()).nth(at - line.len())?;
+        return Some(unsent_row(unsent));
+    };
+    let message = row.message;
+    let before = at.checked_sub(1).and_then(|at| line.row(at));
+    let deleted = message.deleted_at.is_some();
+    let text = match (&message.system, &message.body) {
+        _ if deleted => Text::Deleted,
+        (Some(system), _) => Text::Happened(happened(system)),
+        (None, Some(body)) => Text::Message(body.clone()),
+        (None, None) => Text::Message("This message can’t be opened.".into()),
+    };
+    let reply = message.reply_to.as_ref().filter(|_| !deleted);
+    let mentions = &message.mentions;
+    Some(Said {
+        message: message.id.clone(),
+        author: lists.called(&message.author).to_owned(),
+        joined: row.joined,
+        fresh: row.fresh,
+        at: Some(message.at),
+        before: before.map(|row| row.message.at),
+        quote: reply.map(|reply| quote(lists, &reply.author, reply.excerpt.as_deref())),
+        text,
+        notes: if deleted {
+            vec![]
+        } else {
+            notes(lists, message, room.thread.is_some())
+        },
+        for_me: message.mentions_me || mentions.everyone || mentions.here,
+        state: State::Here,
+    })
+}
+
+fn unsent_row(unsent: &Unsent) -> Said {
+    Said {
+        message: unsent.id.clone(),
+        author: "You".into(),
+        joined: false,
+        fresh: false,
+        at: None,
+        before: None,
+        quote: None,
+        text: Text::Message(unsent.message.body.clone()),
+        notes: vec![],
+        for_me: false,
+        state: match &unsent.failed {
+            Some(why) => State::Failed(why.clone()),
+            None => State::Sending,
+        },
+    }
+}
+
+fn line<'a>(talk: &'a Conversation, room: &Room) -> Option<&'a Line> {
+    match &room.thread {
+        Some(root) => talk.thread(root).map(|thread| &thread.line),
+        None => Some(talk.messages()),
+    }
+}
+
+/// Everyone whose name this message shows.
+fn named(message: &Message) -> impl Iterator<Item = &Id> {
+    let quoted = message.reply_to.iter().map(|quote| &quote.author);
+    let replied = message.replies.iter().flat_map(|replies| &replies.people);
+    std::iter::once(&message.author)
+        .chain(quoted)
+        .chain(replied)
+}
+
+/// Whom and what a text can name, as far as this phone knows them.
+fn names(lists: &Lists, everyone: bool) -> Names {
+    Names {
+        people: lists
+            .people()
+            .map(|(id, name)| (id.clone(), name.to_owned()))
+            .collect(),
+        channels: lists
+            .channels()
+            .filter_map(|channel| Some((channel.id.clone(), channel.name.clone()?)))
+            .collect(),
+        everyone,
+        here: everyone,
+        ..Names::default()
+    }
+}
+
+impl Client {
+    fn talk(&self, room: &Room) -> Option<&Conversation> {
+        self.rooms.get(room.account, &room.channel)
+    }
+
+    fn lists(&self, room: &Room) -> Option<&Lists> {
+        self.accounts.account(room.account).map(|own| &own.lists)
+    }
+
+    fn rights<T>(&self, room: &Room, now: Now, ask: impl FnOnce(Rights<'_>) -> T) -> Option<T> {
+        let account = self.accounts.account(room.account)?;
+        Some(ask(Rights {
+            channel: account.lists.channel(&room.channel)?,
+            user: &account.kept.user,
+            timeout_until: account.lists.me()?.timeout_until,
+            now: account.server_time(now.ticks).unwrap_or(now.unix),
+        }))
+    }
+
+    /// The message that a room's field changes, or where a new one is written.
+    fn slot(&self, room: &Room) -> Slot {
+        match self.editing.get(room) {
+            Some(message) => Slot::Edit(message.clone()),
+            None => room.slot(),
+        }
+    }
+
+    fn with(
+        &mut self,
+        room: &Room,
+        now: Now,
+        decide: impl FnOnce(&mut Conversation, Clock) -> Out,
+    ) -> Vec<Do> {
+        let mut out = self.rooms.with(&mut self.accounts, room.at(), now, decide);
+        self.settled(&mut out, now);
+        out
+    }
+
+    fn wanted(&self) -> Vec<Room> {
+        self.panes.all().filter_map(Pane::room).cloned().collect()
+    }
+
+    /// Opens the conversations of whatever is open now, and closes the others. Then passes
+    /// on what they said, which can open something else.
+    pub(crate) fn sync(&mut self, now: Now) -> Vec<Do> {
+        let mut out = self.follow_panes(now);
+        while !self.rooms.says.is_empty() || self.wanted() != self.shown {
+            for (account, say) in std::mem::take(&mut self.rooms.says) {
+                out.extend(self.hear(account, say));
+            }
+            out.extend(self.follow_panes(now));
+        }
+        let panes = &self.panes;
+        self.rescued
+            .retain(|(account, _)| panes.open(account).contains(&Pane::Rescued));
+        out
+    }
+
+    fn follow_panes(&mut self, now: Now) -> Vec<Do> {
+        let wanted = self.wanted();
+        let mut out = vec![];
+        // A view that nobody sees any more reads nothing.
+        let top = self.panes.top().and_then(Pane::room).cloned();
+        let top = top.filter(|_| self.accounts.enter().is_none());
+        if let Some(seen) = self.seen.take_if(|seen| top.as_ref() != Some(&*seen)) {
+            let view = seen.view();
+            out.extend(
+                self.rooms
+                    .with(&mut self.accounts, seen.at(), now, |talk, now| {
+                        talk.hide(view, now)
+                    }),
+            );
+        }
+        for gone in self.shown.iter().filter(|room| !wanted.contains(room)) {
+            let still = wanted.iter().any(|room| room.at() == gone.at());
+            if let (Some(root), true) = (&gone.thread, still) {
+                let close = |talk: &mut Conversation, _| {
+                    talk.close_thread(root);
+                    Out::default()
+                };
+                let at = gone.at();
+                out.extend(self.rooms.with(&mut self.accounts, at, now, close));
+            } else if !still {
+                let accounts = &mut self.accounts;
+                let close = |talks: &mut Talks| talks.close(accounts, &gone.channel, now);
+                out.extend(self.rooms.act(gone.account, now, close));
+            }
+        }
+        for new in wanted.iter().filter(|room| !self.shown.contains(room)) {
+            let accounts = &mut self.accounts;
+            let open = |talks: &mut Talks| talks.open(accounts, &new.channel, now);
+            out.extend(self.rooms.act(new.account, now, open));
+            if let Some(root) = &new.thread {
+                let open = |talk: &mut Conversation, now| talk.open_thread(root.clone(), now);
+                let at = new.at();
+                out.extend(self.rooms.with(&mut self.accounts, at, now, open));
+            }
+        }
+        self.editing.retain(|room, _| wanted.contains(room));
+        self.written.retain(|room, _| wanted.contains(room));
+        self.problems.retain(|room, _| wanted.contains(room));
+        self.readings.retain(|room, _| wanted.contains(room));
+        self.shown = wanted;
+        out
+    }
+
+    fn hear(&mut self, account: u64, say: Say) -> Vec<Do> {
+        let room = |channel, place| Room {
+            account,
+            channel,
+            thread: match place {
+                Place::Channel => None,
+                Place::Thread(root) => Some(root),
+            },
+        };
+        match say {
+            Say::Rows {
+                channel,
+                place,
+                change: Change::Inserted { rows, .. },
+            } => {
+                let room = room(channel, place);
+                let talk = self.rooms.get(account, &room.channel);
+                let line = talk.and_then(|talk| line(talk, &room));
+                let Some(line) = line else { return vec![] };
+                let new = rows.iter().filter_map(|key| line.position(&key.id));
+                let new = new.filter_map(|at| Some(line.row(at)?.message));
+                let people = new.flat_map(named).cloned().collect();
+                return self.accounts.ask_names(account, people);
+            }
+            Say::Rows {
+                channel,
+                place,
+                change: Change::Changed { row, .. },
+            } => {
+                let room = room(channel, place);
+                let talk = self.rooms.get(account, &room.channel);
+                let line = talk.and_then(|talk| line(talk, &room));
+                let found = line.and_then(|line| line.row(line.position(&row.id)?));
+                let people = found.map(|row| named(row.message).cloned().collect());
+                return self.accounts.ask_names(account, people.unwrap_or_default());
+            }
+            Say::Rows { .. } | Say::Unsent | Say::Found => {}
+            Say::Show {
+                channel,
+                place,
+                message,
+            } => {
+                let room = room(channel, place);
+                // A link can lead into a thread that isn't open yet.
+                let mut panes = self.panes.open(&account).iter();
+                if !panes.any(|pane| pane.room() == Some(&room)) {
+                    self.panes.push(account, Pane::Room(room.clone()));
+                }
+                let talk = self.rooms.get(account, &room.channel);
+                let line = talk.and_then(|talk| line(talk, &room));
+                let found = line.and_then(|line| line.row(line.position(&message)?));
+                if let Some(row) = found {
+                    let seq = row.message.seq;
+                    self.hints.push(Hint::Show(room, seq));
+                }
+            }
+            Say::End { channel, place } => self.hints.push(Hint::End(room(channel, place))),
+            Say::Speak(message) => {
+                let lists = self.accounts.account(account).map(|own| &own.lists);
+                let author = lists.map_or("…", |lists| lists.called(&message.author));
+                let text = message.body.as_deref().unwrap_or_default();
+                self.hints.push(Hint::Say(format!("{author}: {text}")));
+            }
+            Say::Tell(text) => self.tell(&text),
+            Say::Rescue { words, .. } => {
+                let texts: Vec<String> = words.into_iter().map(|one| one.text).collect();
+                self.rescued.push((account, texts.join("\n\n")));
+                // Also behind whatever else is open now. Nobody is taken away from that.
+                self.panes.add(account, Pane::Rescued);
+            }
+        }
+        vec![]
+    }
+
+    /// What a room shows now.
+    pub fn board(&mut self, room: &Room, now: Now) -> Option<Board> {
+        let renamed = self.lists(room)?.renamed();
+        let talk = self.rooms.get(room.account, &room.channel)?;
+        let line = line(talk, room)?;
+        let mut keys: Vec<Key> = line
+            .keys()
+            .map(|key| (key.seq, (key.revision, renamed)))
+            .collect();
+        // What waits stands after the newest message, and not after an old page.
+        if !line.has_newer() {
+            let account = self.accounts.account(room.account)?;
+            for unsent in talk.unsent(&room.place()) {
+                let id = self.numbers.of(account, format!("unsent {}", unsent.id));
+                keys.push((-id - 1, (u64::from(unsent.failed.is_some()), 0)));
+            }
+        }
+        let clock = Clock {
+            ticks: now.ticks,
+            server: self.server_time(room, now),
+        };
+        let lists = self.lists(room)?;
+        let typists = talk.typing(&room.place(), clock);
+        let typists: Vec<String> = typists
+            .iter()
+            .map(|user| lists.called(user).to_owned())
+            .collect();
+        Some(Board {
+            keys,
+            typing: typing::line(&typists),
+            field: self.field(room, now)?,
+        })
+    }
+
+    fn server_time(&self, room: &Room, now: Now) -> i64 {
+        let account = self.accounts.account(room.account);
+        let known = account.and_then(|account| account.server_time(now.ticks));
+        known.unwrap_or(now.unix)
+    }
+
+    fn field(&self, room: &Room, now: Now) -> Option<Field> {
+        let talk = self.talk(room)?;
+        let slot = self.slot(room);
+        let text = talk.draft(&slot);
+        let has = self.written.get(room);
+        let is_there = has.is_some_and(|(own, written)| *own == slot && written == text);
+        let is_edit = matches!(slot, Slot::Edit(_));
+        let quoted = talk.quoted(&slot).map(|message| {
+            let lists = self.lists(room);
+            let author = lists.map_or("…", |lists| lists.called(&message.author));
+            let text = message.body.as_deref().unwrap_or_default();
+            format!("Replying to {author}: {text}")
+        });
+        let cue = if is_edit {
+            Some("Editing your message".to_owned())
+        } else if talk.awaits_quote(&slot) {
+            Some("Replying to an earlier message".to_owned())
+        } else {
+            quoted
+        };
+        let root = room.thread.as_ref().and_then(|root| talk.thread(root));
+        let root = root.and_then(|thread| thread.root.as_ref());
+        let refused = self.rights(room, now, |rights| match root {
+            Some(root) => rights.reply(root).err(),
+            None => rights.send().err(),
+        });
+        let refusal = if talk.is_closed() {
+            Some(GONE.to_owned())
+        } else {
+            refused
+                .flatten()
+                .filter(|_| !is_edit)
+                .map(|why| why.message().to_owned())
+        };
+        Some(Field {
+            fill: (!is_there).then(|| text.to_owned()),
+            cue,
+            is_edit,
+            refusal,
+            problem: self.problems.get(room).cloned(),
+        })
+    }
+
+    pub fn said(&self, room: &Room, at: usize) -> Option<Said> {
+        said(self.lists(room)?, self.talk(room)?, room, at)
+    }
+
+    /// The field has this text now, because someone typed it or because of [`Field::fill`].
+    pub fn write(&mut self, room: &Room, text: String, now: Now) -> Vec<Do> {
+        let slot = self.slot(room);
+        self.written
+            .insert(room.clone(), (slot.clone(), text.clone()));
+        let long = aulora_client_chat::text::check(&text).err();
+        match long.and_then(problem) {
+            Some(problem) => self.problems.insert(room.clone(), problem),
+            None => self.problems.remove(room),
+        };
+        self.with(room, now, |talk, now| talk.typed(slot, text, now))
+    }
+
+    /// The button beside the field.
+    pub fn send(&mut self, room: &Room, now: Now) -> Vec<Do> {
+        self.notice = None;
+        let slot = self.slot(room);
+        if let Slot::Edit(message) = &slot {
+            return self.save(room, message.clone(), now);
+        }
+        let in_thread = room.thread.is_some();
+        let everyone = self.rights(room, now, |rights| rights.mention_everyone(in_thread));
+        let names = self
+            .lists(room)
+            .map(|lists| names(lists, everyone.unwrap_or(false)))
+            .unwrap_or_default();
+        let Some(id) = self.accounts.new_id() else {
+            self.tell(NO_CHANCE);
+            return vec![];
+        };
+        let mut why = None;
+        let out = self.with(room, now, |talk, now| {
+            talk.send(&slot, id, None, &names, now)
+                .unwrap_or_else(|unsendable| {
+                    why = Some(unsendable);
+                    Out::default()
+                })
+        });
+        self.explain(room, why);
+        out
+    }
+
+    fn save(&mut self, room: &Room, message: Id, now: Now) -> Vec<Do> {
+        let mut why = None;
+        let out = self.with(room, now, |talk, now| {
+            talk.save_edit(&message, now).unwrap_or_else(|unsendable| {
+                why = Some(unsendable);
+                Out::default()
+            })
+        });
+        if why.is_none() {
+            self.editing.remove(room);
+        }
+        self.explain(room, why);
+        out
+    }
+
+    fn explain(&mut self, room: &Room, why: Option<Unsendable>) {
+        let said = why.map(|why| problem(why).unwrap_or_else(|| "Write a message first".into()));
+        if let Some(said) = said {
+            self.hints.push(Hint::Say(said));
+        } else {
+            self.problems.remove(room);
+        }
+    }
+
+    /// The row with this ID is the last whose end is in view. Call it whenever that is
+    /// another one, and with nothing when nobody sees the list.
+    pub fn look(&mut self, room: &Room, last: Option<i64>, now: Now) -> Vec<Do> {
+        if !self.is_open(room) {
+            return vec![];
+        }
+        // What waits to be sent comes after every message.
+        let last = last.and_then(|id| {
+            let line = line(self.talk(room)?, room)?;
+            if id < 0 {
+                line.last().map(|last| last.seq)
+            } else {
+                Some(id)
+            }
+        });
+        self.seen = Some(room.clone());
+        let (view, place) = (room.view(), room.place());
+        self.with(room, now, |talk, now| talk.look(view, place, last, now))
+    }
+
+    /// Whether someone has this room in front of them.
+    fn is_open(&self, room: &Room) -> bool {
+        let is_top = self.panes.top().and_then(Pane::room) == Some(room);
+        is_top && self.is_shown && self.accounts.enter().is_none()
+    }
+
+    /// Whether [`Client::look`] is due although the list hasn't moved, such as after the
+    /// app was away.
+    pub fn wants_look(&self, room: &Room) -> bool {
+        self.is_open(room) && self.seen.as_ref() != Some(room)
+    }
+
+    /// Someone goes away from the messages, and may come back. `top` is the first row in
+    /// view, and how much of it is above the list. Nothing means the end of the list.
+    pub fn leave_reading(&mut self, room: &Room, top: Option<(i64, f32)>) {
+        if self.shown.contains(room) {
+            self.readings.insert(room.clone(), top);
+        }
+    }
+
+    /// Where to begin: where someone was, or else at the first unread message.
+    pub fn reading(&self, room: &Room) -> Option<(i64, f32)> {
+        if let Some(place) = self.readings.get(room) {
+            return *place;
+        }
+        let line = line(self.talk(room)?, room)?;
+        let mut rows = (0..line.len()).filter_map(|at| line.row(at));
+        let fresh = rows.find(|row| row.fresh)?;
+        Some((fresh.message.seq, 0.))
+    }
+
+    /// Nobody sees this room any more.
+    pub(crate) fn leave(&mut self, room: &Room, now: Now) -> Vec<Do> {
+        let view = room.view();
+        self.with(room, now, |talk, now| talk.hide(view, now))
+    }
+
+    /// Android asks whether to look for older rows. False once there are none.
+    pub fn has_older(&self, room: &Room) -> bool {
+        let line = self.talk(room).and_then(|talk| line(talk, room));
+        line.is_some_and(Line::has_older)
+    }
+
+    pub fn has_newer(&self, room: &Room) -> bool {
+        let line = self.talk(room).and_then(|talk| line(talk, room));
+        line.is_some_and(Line::has_newer)
+    }
+
+    pub fn near_start(&mut self, room: &Room, now: Now) -> Vec<Do> {
+        self.with(room, now, |talk, now| talk.near_start(&room.place(), now))
+    }
+
+    pub fn near_end(&mut self, room: &Room, now: Now) -> Vec<Do> {
+        self.with(room, now, |talk, now| talk.near_end(&room.place(), now))
+    }
+
+    /// The reply or the edit is given up.
+    pub fn cancel(&mut self, room: &Room, now: Now) -> Vec<Do> {
+        self.problems.remove(room);
+        match self.editing.remove(room) {
+            Some(message) => self.with(room, now, |talk, now| talk.cancel_edit(&message, now)),
+            None => self.with(room, now, |talk, now| talk.quote(room.slot(), None, now)),
+        }
+    }
+
+    /// A tap on a message, or in the list of what to do with it.
+    pub(crate) fn does(&mut self, room: &Room, message: &Id, does: &Does, now: Now) -> Vec<Do> {
+        // Whatever was open to choose from is done with.
+        if *does != Does::Choose {
+            while matches!(self.panes.top(), Some(Pane::Message(..) | Pane::Delete(..))) {
+                self.panes.back();
+            }
+        }
+        let id = message.clone();
+        match does {
+            Does::Choose => {
+                let pane = Pane::Message(room.clone(), id);
+                self.panes.push(room.account, pane);
+                vec![]
+            }
+            Does::Reply => {
+                self.editing.remove(room);
+                self.hints.push(Hint::Write(room.clone()));
+                self.with(room, now, |talk, now| {
+                    talk.quote(room.slot(), Some(&id), now)
+                })
+            }
+            Does::Thread => {
+                let thread = Room {
+                    thread: Some(id),
+                    ..room.clone()
+                };
+                self.panes.push(room.account, Pane::Room(thread));
+                vec![]
+            }
+            Does::React(emoji, on) => {
+                let (emoji, on) = (emoji.clone(), *on);
+                self.with(room, now, |talk, now| talk.react(id, emoji, on, now))
+            }
+            Does::Copy => {
+                let text = self.body(room, message);
+                self.hints.extend(text.map(Hint::Copy));
+                vec![]
+            }
+            Does::Edit => {
+                self.editing.insert(room.clone(), message.clone());
+                self.hints.push(Hint::Write(room.clone()));
+                self.with(room, now, |talk, now| talk.start_edit(&id, now))
+            }
+            Does::Pin(pinned) => {
+                let pinned = *pinned;
+                self.with(room, now, |talk, now| talk.pin(id, pinned, now))
+            }
+            Does::Delete => {
+                let pane = Pane::Delete(room.clone(), id);
+                self.panes.push(room.account, pane);
+                vec![]
+            }
+            Does::Retry => {
+                let Some(new) = self.accounts.new_id() else {
+                    self.tell(NO_CHANCE);
+                    return vec![];
+                };
+                let retry = |talks: &mut Talks| talks.retry(id, new, now);
+                self.rooms.act(room.account, now, retry)
+            }
+            Does::Discard => {
+                let discard = |talks: &mut Talks| talks.discard(id, now);
+                self.rooms.act(room.account, now, discard)
+            }
+        }
+    }
+
+    pub(crate) fn delete(&mut self, room: &Room, message: Id, now: Now) -> Vec<Do> {
+        self.with(room, now, |talk, now| talk.delete(message, now))
+    }
+
+    fn body(&self, room: &Room, message: &Id) -> Option<String> {
+        let (talk, place) = (self.talk(room)?, room.place());
+        let mut unsent = talk.unsent(&place);
+        if let Some(own) = unsent.find(|own| own.id == *message) {
+            return Some(own.message.body.clone());
+        }
+        find(talk, room, message)?.body.clone()
+    }
+
+    /// Everything that someone can do with a message, as a list.
+    pub(crate) fn choices(&self, room: &Room, message: &Id, now: Now) -> View {
+        let mut rows = vec![];
+        let mut add = |title: String, does: Does, spoken: &'static str| {
+            rows.push(Row {
+                id: rows.len() as i64,
+                title,
+                detail: String::new(),
+                is_heading: false,
+                badge: None,
+                tap: Some((Action::Message(room.clone(), message.clone(), does), spoken)),
+            });
+        };
+        let (talk, place) = (self.talk(room), room.place());
+        let waits = talk.and_then(|talk| {
+            let mut unsent = talk.unsent(&place);
+            unsent.find(|own| own.id == *message)
+        });
+        let found = talk.and_then(|talk| find(talk, room, message));
+        let mut status = None;
+        if let Some(unsent) = waits {
+            status.clone_from(&unsent.failed);
+            if unsent.failed.is_some() {
+                add("Try again".into(), Does::Retry, "Send");
+                add("Discard".into(), Does::Discard, "Discard");
+            }
+            add("Copy text".into(), Does::Copy, "Copy");
+        } else if let Some(found) = found {
+            let may = |ask: fn(&Rights<'_>, &Message) -> bool| {
+                self.rights(room, now, |rights| ask(&rights, found)) == Some(true)
+            };
+            if may(|rights, _| rights.send().is_ok()) {
+                add("Reply".into(), Does::Reply, "Reply");
+            }
+            if room.thread.is_none()
+                && (found.replies.is_some() || may(|rights, found| rights.reply(found).is_ok()))
+            {
+                add("Open thread".into(), Does::Thread, "Open");
+            }
+            if may(|rights, found| rights.react(found).is_ok()) {
+                for emoji in EMOJIS {
+                    let mine = |one: &aulora_api::chat::Reaction| one.emoji == emoji && one.mine;
+                    let on = !found.reactions.iter().any(mine);
+                    let title = if on {
+                        format!("React with {emoji}")
+                    } else {
+                        format!("Take back {emoji}")
+                    };
+                    add(title, Does::React(emoji.into(), on), "React");
+                }
+            }
+            if found.body.is_some() {
+                add("Copy text".into(), Does::Copy, "Copy");
+            }
+            let own = self.accounts.account(room.account);
+            let is_own = own.is_some_and(|own| own.kept.user == found.author);
+            if is_own && may(|rights, found| rights.edit(found).is_ok()) {
+                add("Edit".into(), Does::Edit, "Edit");
+            }
+            if may(|rights, found| rights.pin(found).is_ok()) {
+                let pin = found.pinned_at.is_none();
+                let title = if pin { "Pin" } else { "Unpin" };
+                add(title.into(), Does::Pin(pin), "Change");
+            }
+            if may(|rights, found| rights.delete(found).is_ok()) {
+                add("Delete".into(), Does::Delete, "Delete");
+            }
+        } else {
+            status = Some("This message isn’t here any more.".into());
+        }
+        if rows.is_empty() && status.is_none() {
+            status = Some("There is nothing that you can do with this message.".into());
+        }
+        View {
+            shape: Shape {
+                title: "Message".into(),
+                text: None,
+                fields: vec![],
+                buttons: vec![],
+                goes_back: true,
+                is_list: true,
+                spot: None,
+                room: None,
+            },
+            status,
+            busy: false,
+            rows,
+        }
+    }
+
+    /// The frame of a room. Its rows and its field are in [`Client::board`].
+    pub(crate) fn room(&self, room: &Room, notice: Option<String>, status: Option<String>) -> View {
+        let lists = self.lists(room);
+        let channel = lists.and_then(|lists| Some((lists, lists.channel(&room.channel)?)));
+        let title = channel.map_or_else(|| "…".into(), |(lists, channel)| lists.title(channel));
+        let talk = self.talk(room);
+        let line = talk.and_then(|talk| line(talk, room));
+        let thread = room.thread.as_ref();
+        let thread = thread.and_then(|root| talk?.thread(root));
+        let own = if talk.is_some_and(Conversation::is_closed) {
+            Some(GONE.to_owned())
+        } else if let Some(problem) = thread.and_then(|thread| thread.problem.clone()) {
+            Some(problem)
+        } else if !line.is_some_and(Line::is_loaded) {
+            Some("Loading…".to_owned())
+        } else if talk.is_some_and(Conversation::is_delayed) {
+            Some("New messages take longer than usual.".to_owned())
+        } else if line.is_some_and(Line::is_empty) {
+            Some("No messages yet.".to_owned())
+        } else {
+            None
+        };
+        View {
+            shape: Shape {
+                title: if room.thread.is_some() {
+                    format!("Thread in {title}")
+                } else {
+                    title
+                },
+                text: None,
+                fields: vec![],
+                buttons: vec![],
+                goes_back: true,
+                is_list: true,
+                spot: None,
+                room: Some(room.clone()),
+            },
+            status: notice.or(status).or(own),
+            busy: false,
+            rows: vec![],
+        }
+    }
+}
+
+/// Asks before something is gone for everyone.
+pub(crate) fn deleting() -> View {
+    form(
+        "Delete this message?",
+        "Its text, files and reactions are gone for everyone.".into(),
+        vec![
+            Button::main(Action::Continue, "Delete"),
+            Button::other(Action::Back, "Cancel"),
+        ],
+    )
+}
+
+/// Words that nobody received. This is the only place where they still are.
+pub(crate) fn rescued(words: &str) -> View {
+    form(
+        "Not sent",
+        format!("You can’t see that conversation any more. This is what you wrote:\n\n{words}"),
+        vec![
+            Button::main(Action::CopyRescued, "Copy"),
+            Button::other(Action::Back, "Discard"),
+        ],
+    )
+}
+
+fn form(title: &str, text: String, buttons: Vec<Button>) -> View {
+    View {
+        shape: Shape {
+            title: title.into(),
+            text: Some(text),
+            fields: vec![],
+            buttons,
+            goes_back: true,
+            is_list: false,
+            spot: None,
+            room: None,
+        },
+        status: None,
+        busy: false,
+        rows: vec![],
+    }
+}
+
+fn find<'a>(talk: &'a Conversation, room: &Room, message: &Id) -> Option<&'a Message> {
+    let line = line(talk, room)?;
+    Some(line.row(line.position(message)?)?.message)
+}
+
+/// An empty field needs no words before someone wants to send it.
+fn problem(why: Unsendable) -> Option<String> {
+    match why {
+        Unsendable::Empty => None,
+        Unsendable::TooLong(1) => Some("This is one character too long.".into()),
+        Unsendable::TooLong(over) => Some(format!("This is {over} characters too long.")),
+    }
+}

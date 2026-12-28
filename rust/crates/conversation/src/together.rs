@@ -1,0 +1,568 @@
+//! Whole conversations, from the field to the server and back: with a real store in memory,
+//! real accounts, and a server that says what the test wants it to.
+
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
+
+use aulora_account::{Accounts, Chance, Do, Event, Kept as SignedIn, Now as Clock, Saved, Timer};
+use aulora_api::{
+    Code, Failure, Server,
+    chat::{self, ChannelSnapshot},
+    identity::Device,
+};
+use aulora_api_client::{Origin, Reply, Secret};
+use aulora_client_chat::Names;
+use aulora_storage::{Account, MemoryBackend, Options, Store, VaultKeys};
+use serde_json::{Value, json};
+
+use crate::{
+    stored::{Time, Vault},
+    tests::{id, message, window},
+    *,
+};
+
+const START: i64 = 1_800_000_000_000;
+
+/// Never the same twice, so that every operation has an ID of its own.
+fn chance() -> Chance {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    Chance {
+        unit: || 1.,
+        bytes: || {
+            let mut bytes = [0; 64];
+            bytes[..8].copy_from_slice(&LAST.fetch_add(1, Relaxed).to_be_bytes());
+            Some(bytes)
+        },
+    }
+}
+
+/// The same messages in another channel.
+fn of(channel: &str, mut window: chat::Window) -> chat::Window {
+    for message in &mut window.messages {
+        message.channel = id(channel);
+    }
+    window
+}
+
+/// Mira's app, with one account.
+struct App {
+    accounts: Accounts,
+    number: u64,
+    socket: u64,
+    talks: Talks,
+    drawer: Drawer,
+    store: Store,
+    time: Time,
+    wake: Option<u64>,
+    /// When its connection wants to try again.
+    retry: Option<Timer>,
+    /// The disk is slow, and does nothing until it isn't.
+    slow: bool,
+    jobs: VecDeque<Job>,
+    says: Vec<Say>,
+    /// What went over the connection about conversations.
+    frames: Vec<Value>,
+    /// Requests, with their tickets.
+    asked: Vec<(u64, String)>,
+}
+
+impl App {
+    /// Not connected yet.
+    fn new() -> Self {
+        let (mut accounts, _) = Accounts::new(Device::default(), chance());
+        let now = Clock {
+            ticks: 0,
+            unix: START,
+        };
+        accounts.shown(true, now);
+        let mira = SignedIn {
+            origin: Origin::parse("https://chat.example.org").unwrap(),
+            user: id("mira"),
+            session: id("s1"),
+            token: Secret::new("t0ken"),
+        };
+        let saved = Saved {
+            accounts: vec![mira],
+            visit: None,
+        };
+        let first = accounts.handle(Event::Recalled(Ok(saved)), now);
+        let number = accounts.all()[0].number;
+        let time = Time::default();
+        let mut store = Store::open_with_clock(
+            MemoryBackend::default(),
+            VaultKeys(Vault::default()),
+            Account::new("https://chat.example.org", "mira").unwrap(),
+            Options::default(),
+            time.clone(),
+        )
+        .unwrap();
+        store.authorize().unwrap();
+        let (talks, step) = Talks::new(number, id("mira"));
+        let mut this = Self {
+            accounts,
+            number,
+            socket: 0,
+            talks,
+            drawer: Drawer::default(),
+            store,
+            time,
+            wake: None,
+            retry: None,
+            slow: false,
+            jobs: VecDeque::new(),
+            says: vec![],
+            frames: vec![],
+            asked: vec![],
+        };
+        this.carry(first);
+        this.take(step);
+        this.settle();
+        this
+    }
+
+    fn online() -> Self {
+        let mut this = Self::new();
+        this.welcome(START);
+        this
+    }
+
+    /// The app ends and starts again, on the same device.
+    fn restart(&mut self) {
+        let (talks, step) = Talks::new(self.number, id("mira"));
+        self.talks = talks;
+        self.drawer = Drawer::default();
+        self.jobs.clear();
+        self.says.clear();
+        self.frames.clear();
+        self.take(step);
+        self.settle();
+    }
+
+    fn now(&self) -> Clock {
+        let ticks = self.time.0.load(Relaxed);
+        Clock {
+            ticks,
+            unix: START + ticks as i64,
+        }
+    }
+
+    fn carry(&mut self, dos: Vec<Do>) {
+        for one in dos {
+            match one {
+                Do::Open { socket, .. } => self.socket = socket,
+                Do::Frame { socket, text } => {
+                    assert_eq!(socket, self.socket);
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    let about_chat = |key: &str| {
+                        let text = frame[key].as_str().unwrap_or_default();
+                        text.starts_with("chat:") || text.starts_with("chat.")
+                    };
+                    if about_chat("stream") || about_chat("name") {
+                        self.frames.push(frame);
+                    }
+                }
+                Do::Send { ticket, ask, .. } => self.asked.push((ticket, ask.path)),
+                Do::Wake {
+                    timer: timer @ Timer::Live(_),
+                    ..
+                } => self.retry = Some(timer),
+                _ => {}
+            }
+        }
+    }
+
+    fn take(&mut self, step: Step) {
+        self.carry(step.dos);
+        self.says.extend(step.says);
+        self.wake = step.wake.map(|after| self.now().ticks + after);
+        self.jobs.extend(step.jobs);
+    }
+
+    /// Until nobody has anything left to do.
+    fn settle(&mut self) {
+        loop {
+            let told = self.accounts.told();
+            let nothing = told.is_empty();
+            for told in told {
+                let now = self.now();
+                let step = self.talks.told(&mut self.accounts, &told, now);
+                self.take(step);
+            }
+            if !nothing {
+                continue;
+            }
+            let job = if self.slow {
+                None
+            } else {
+                self.jobs.pop_front()
+            };
+            let Some(job) = job else { return };
+            let backs = self.drawer.run(&mut self.store, job);
+            let now = self.now();
+            let step = self.talks.back(&mut self.accounts, backs, now);
+            self.take(step);
+        }
+    }
+
+    fn call(&mut self, call: impl FnOnce(&mut Talks, &mut Accounts, Clock) -> Step) {
+        let now = self.now();
+        let step = call(&mut self.talks, &mut self.accounts, now);
+        self.take(step);
+        self.settle();
+    }
+
+    fn open(&mut self, channel: &str) {
+        self.call(|talks, accounts, now| talks.open(accounts, &id(channel), now));
+    }
+
+    fn with(&mut self, channel: &str, use_it: impl FnOnce(&mut Conversation, Now) -> Out) {
+        self.call(|talks, accounts, now| talks.with(accounts, &id(channel), now, use_it));
+    }
+
+    fn write(&mut self, channel: &str, text: &str) {
+        self.with(channel, |talk, now| {
+            talk.typed(Slot::Channel, text.into(), now)
+        });
+    }
+
+    fn send(&mut self, channel: &str, own: &str, text: &str) {
+        self.write(channel, text);
+        self.with(channel, |talk, now| {
+            talk.send(&Slot::Channel, id(own), None, &Names::default(), now)
+                .unwrap()
+        });
+    }
+
+    fn happens(&mut self, event: Event) {
+        let now = self.now();
+        let dos = self.accounts.handle(event, now);
+        self.carry(dos);
+        self.settle();
+    }
+
+    fn hear(&mut self, frame: Server) {
+        let socket = self.socket;
+        self.happens(Event::Received { socket, frame });
+    }
+
+    fn welcome(&mut self, epoch: i64) {
+        self.hear(Server::Welcome {
+            epoch,
+            user: id("mira"),
+            session: id("s1"),
+        });
+    }
+
+    fn cut(&mut self) {
+        let socket = self.socket;
+        self.happens(Event::Closed {
+            socket,
+            refused: None,
+        });
+    }
+
+    /// Another connection, which the server gives another epoch.
+    fn reconnect(&mut self, epoch: i64) {
+        let old = self.socket;
+        self.time.0.fetch_add(60_000, Relaxed);
+        let timer = self.retry.take().unwrap();
+        self.happens(Event::Woke(timer));
+        assert_ne!(old, self.socket);
+        self.welcome(epoch);
+    }
+
+    /// The server has these messages in a channel, and nothing else happens in it.
+    fn has(&mut self, channel: &str, head: i64, window: chat::Window) {
+        let window = of(channel, window);
+        let stream = format!("chat:{channel}");
+        let data = serde_json::to_value(ChannelSnapshot { window, read: 0 }).unwrap();
+        self.hear(Server::Snapshot {
+            stream: stream.clone(),
+            head,
+            data,
+        });
+        let cursor = head;
+        self.hear(Server::Ready { stream, cursor });
+    }
+
+    fn done(&mut self, op: &str, output: Value) {
+        let op = id(op);
+        self.hear(Server::Done { op, output });
+    }
+
+    fn arrived(&mut self, op: &str) {
+        self.done(op, json!({"id": "m900", "seq": 900, "at": 0}));
+    }
+
+    /// Answers the last request of this kind.
+    fn answer(&mut self, query: &str, body: &Value) {
+        let path = format!("/v2/query/{query}");
+        let at = self.asked.iter().rposition(|(_, to)| *to == path);
+        let (ticket, _) = self.asked.remove(at.unwrap());
+        self.happens(Event::Replied {
+            ticket,
+            reply: Some(Reply {
+                status: 200,
+                body: body.to_string(),
+            }),
+            refused: None,
+        });
+    }
+
+    fn is_asked(&self, query: &str) -> bool {
+        self.asked.iter().any(|(_, to)| to.ends_with(query))
+    }
+
+    /// Lets time pass, a wake at a time.
+    fn pass(&mut self, time: u64) {
+        let end = self.now().ticks + time;
+        while let Some(at) = self.wake.filter(|at| *at <= end) {
+            self.time.0.fetch_max(at, Relaxed);
+            self.call(Talks::tick);
+        }
+        self.time.0.store(end, Relaxed);
+    }
+
+    /// The operations with this name that left, in order.
+    fn left(&self, name: &str) -> Vec<&str> {
+        let own = self.frames.iter().filter(|frame| frame["name"] == name);
+        own.map(|frame| frame["op"].as_str().unwrap()).collect()
+    }
+
+    fn waits(&self) -> Vec<&str> {
+        let unsent = self.talks.unsent().iter();
+        unsent.map(|unsent| unsent.id.as_str()).collect()
+    }
+
+    fn talk(&self, channel: &str) -> &Conversation {
+        self.talks.get(&id(channel)).unwrap()
+    }
+}
+
+#[test]
+fn a_message_goes_from_the_field_to_the_server() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    assert_eq!(app.talk("c").messages().len(), 3);
+    app.send("c", "o1", "hello");
+    assert_eq!(app.left("chat.send"), ["o1"]);
+    assert_eq!(app.waits(), ["o1"]);
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "");
+    // The next one waits for the answer.
+    app.send("c", "o2", "again");
+    assert_eq!(app.left("chat.send"), ["o1"]);
+    app.arrived("o1");
+    assert_eq!(app.waits(), ["o2"]);
+    assert_eq!(app.left("chat.send"), ["o1", "o2"]);
+    app.arrived("o2");
+    assert!(app.waits().is_empty());
+}
+
+#[test]
+fn what_is_written_offline_leaves_with_the_connection() {
+    let mut app = App::new();
+    app.open("c");
+    app.send("c", "o1", "hello");
+    assert_eq!(app.waits(), ["o1"]);
+    assert!(app.left("chat.send").is_empty());
+    app.welcome(START);
+    assert_eq!(app.left("chat.send"), ["o1"]);
+}
+
+/// The store has found what has to leave, and the connection is another one by the time it
+/// says so.
+#[test]
+fn a_slow_disk_never_sends_with_an_earlier_connection() {
+    let mut app = App::online();
+    app.open("c");
+    app.slow = true;
+    app.send("c", "o1", "hello");
+    app.cut();
+    app.reconnect(START + 1);
+    assert!(app.left("chat.send").is_empty());
+    app.slow = false;
+    app.settle();
+    assert_eq!(app.left("chat.send"), ["o1"]);
+    let sent = app.frames.iter().find(|frame| frame["name"] == "chat.send");
+    assert_eq!(sent.unwrap()["epoch"], START + 1);
+}
+
+/// The store was asked over the old connection, and its answer comes during the new one.
+#[test]
+fn an_answer_for_an_earlier_connection_goes_back() {
+    let mut app = App::online();
+    app.open("c");
+    app.send("c", "o1", "hello");
+    app.arrived("o1");
+    app.frames.clear();
+    app.slow = true;
+    app.send("c", "o2", "again");
+    // Everything but the last job, which looks for what has to leave.
+    while app.waits().is_empty() {
+        let job = app.jobs.pop_front().unwrap();
+        let backs = app.drawer.run(&mut app.store, job);
+        let now = app.now();
+        let step = app.talks.back(&mut app.accounts, backs, now);
+        app.take(step);
+    }
+    let backs: Vec<Back> = app
+        .jobs
+        .drain(..)
+        .flat_map(|job| app.drawer.run(&mut app.store, job))
+        .collect();
+    app.cut();
+    app.reconnect(START + 1);
+    app.call(|talks, accounts, now| talks.back(accounts, backs, now));
+    assert!(app.left("chat.send").is_empty());
+    app.slow = false;
+    app.settle();
+    // Once, and only after the store was asked again. It keeps the epoch that the store bound
+    // it to before, because every copy of an operation has to be the same. The server takes
+    // that for two weeks.
+    assert_eq!(app.left("chat.send"), ["o2"]);
+    let sent = app.frames.iter().find(|frame| frame["name"] == "chat.send");
+    let sent = sent.unwrap();
+    assert_eq!(
+        (&sent["type"], &sent["epoch"]),
+        (&json!("command"), &json!(START))
+    );
+}
+
+#[test]
+fn each_conversation_gets_its_own_answers() {
+    let mut app = App::online();
+    for channel in ["c", "d"] {
+        app.open(channel);
+        app.has(channel, 100, window(50..=60, true, false));
+    }
+    app.says.clear();
+    let near = |talk: &mut Conversation, now: Now| talk.near_start(&Place::Channel, now);
+    app.with("d", near);
+    app.answer(
+        "chat.history",
+        &json!(of("d", window(40..=49, false, false))),
+    );
+    assert_eq!(app.talk("d").messages().len(), 21);
+    assert_eq!(app.talk("c").messages().len(), 11);
+    let own = |say: &Say| matches!(say, Say::Rows { channel, .. } if *channel == id("d"));
+    assert!(!app.says.is_empty() && app.says.iter().all(own));
+
+    let react = |talk: &mut Conversation, now: Now| talk.react(id("m55"), "🌲".into(), true, now);
+    app.with("c", react);
+    let op = id(app.left("chat.react")[0]);
+    app.says.clear();
+    let error = Failure {
+        code: Code::Denied,
+        message: "Not here.".into(),
+        retry_after_ms: None,
+    };
+    app.hear(Server::Failed { op, error });
+    assert_eq!(app.says, [Say::Tell("Not here.".into())]);
+}
+
+#[test]
+fn a_closed_conversation_hears_nothing_more() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(50..=60, true, false));
+    app.write("c", "a thought");
+    app.with("c", |talk, now| talk.near_start(&Place::Channel, now));
+    app.call(|talks, accounts, now| talks.close(accounts, &id("c"), now));
+    app.says.clear();
+    app.answer("chat.history", &json!(window(40..=49, false, false)));
+    assert!(app.says.is_empty() && app.wake.is_none());
+    // What was written is there the next time.
+    app.open("c");
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "a thought");
+}
+
+#[test]
+fn the_next_start_goes_on_where_the_last_one_ended() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.restart();
+    app.open("c");
+    let talk = app.talk("c");
+    assert_eq!(talk.messages().len(), 3);
+    assert_eq!(talk.draft(&Slot::Channel), "a thought");
+}
+
+#[test]
+fn lost_access_hands_the_words_back_and_leaves_nothing() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.says.clear();
+    let error = Failure {
+        code: Code::Denied,
+        message: "No.".into(),
+        retry_after_ms: None,
+    };
+    let stream = "chat:c".into();
+    app.hear(Server::Closed { stream, error });
+    let rescued = app.says.iter().find_map(|say| match say {
+        Say::Rescue { words, .. } => Some(words),
+        _ => None,
+    });
+    assert_eq!(rescued.unwrap()[0].text, "a thought");
+    assert!(app.talk("c").is_closed());
+    app.restart();
+    app.open("c");
+    assert!(app.talk("c").messages().is_empty());
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "");
+}
+
+#[test]
+fn the_search_finds_what_nobody_has_opened() {
+    let mut app = App::online();
+    app.call(|talks, accounts, now| talks.read_ahead(accounts, vec![(id("c"), Some(60))], now));
+    let follows = |app: &App| {
+        let mut frames = app.frames.iter();
+        frames.any(|frame| frame["type"] == "subscribe" && frame["stream"] == "chat:c")
+    };
+    assert!(follows(&app));
+    app.has("c", 100, window(50..=60, true, false));
+    app.pass(5_000);
+    assert!(app.is_asked("chat.archive"));
+    let old = chat::Message {
+        body: Some("The lighthouse is open".into()),
+        ..message(7, "nina")
+    };
+    app.answer("chat.archive", &json!({"messages": [old], "before": null}));
+    app.pass(5_000);
+    assert_eq!(app.talks.searched(), (1, 1));
+
+    app.call(|talks, _, now| talks.look_for("lighthouse", vec![id("c")], now));
+    assert!(app.talks.search().is_busy);
+    // Someone may have changed it since, so only the server's word counts.
+    app.answer("chat.messages", &json!([old]));
+    let search = app.talks.search();
+    assert_eq!(search.messages, [old]);
+    assert!(search.is_done && !search.is_busy);
+}
+
+#[test]
+fn lost_access_also_clears_what_isnt_open() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.call(|talks, accounts, now| talks.close(accounts, &id("c"), now));
+    let error = Failure {
+        code: Code::Denied,
+        message: "No.".into(),
+        retry_after_ms: None,
+    };
+    let stream = "chat:c".into();
+    app.hear(Server::Closed { stream, error });
+    app.restart();
+    app.open("c");
+    assert!(app.talk("c").messages().is_empty());
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "");
+}
