@@ -234,6 +234,9 @@ def untrusted(text):
             yield f"{used[1]} isn't pinned"
         if "cache" in name:
             yield f"{name} is a cache"
+        # The actions that set something up keep a cache if they are asked to.
+        elif not name.startswith("./") and re.search(r"(?:^ +|[{,] *)cache: *(?!\"?false\b)\S", step, re.M):
+            yield f"{name} is asked for a cache"
         if name in KEEPS and KEEPS[name] not in step:
             yield f"{name} lacks {KEEPS[name]}"
 
@@ -265,6 +268,10 @@ class Keys(unittest.TestCase):
             (f"uses: actions/cache/restore@{pinned}", "actions/cache/restore is a cache"),
             (f"name: Rust\n        uses: Swatinem/rust-cache@{pinned}", "Swatinem/rust-cache is a cache"),
             (f"uses: oven-sh/setup-bun@{pinned}", "oven-sh/setup-bun lacks no-cache: true"),
+            (f"uses: actions/setup-python@{pinned}\n        with:\n          cache: pip",
+             "actions/setup-python is asked for a cache"),
+            (f"uses: actions/setup-java@{pinned}\n        with: {{ java-version: '21', cache: gradle }}",
+             "actions/setup-java is asked for a cache"),
             ("uses: ./.github/actions/setup-js", './.github/actions/setup-js lacks cache: "false"'),
         ]:
             self.assertEqual(list(untrusted(f"    steps:\n      - {step}\n      - run: true\n")), [said])
