@@ -6,7 +6,7 @@ use aulora_client_notes::Which;
 use aulora_notebook::{Doing, words};
 
 use super::{
-    Act, Ask, Name, Pane, Seen,
+    Act, Name, Pane, Seen, Sure,
     desks::{Desk, Desks, Naming, Writing},
     listed,
 };
@@ -14,7 +14,7 @@ use crate::{
     input::Held,
     paper::{Field, Page, Paper},
     rows::List,
-    view::{Button, View},
+    view::{Button, Sign, View},
 };
 
 impl Name {
@@ -64,6 +64,7 @@ impl Seen<'_> {
                 let act = self.act(Act::Color(code.to_owned()));
                 let row = list.tap(&format!("color {code}"), words, "", act, "Choose");
                 row.check = Some(naming.color == code);
+                row.sign = Sign::One;
                 row.color = Some(code.to_owned());
             }
         }
@@ -107,11 +108,11 @@ impl Seen<'_> {
         let done = Act::Done(id.clone());
         let copy = Act::Copy(id.clone());
         let buttons = if page.is_gone() && page.is_unsaved() {
-            let ask = Pane::Ask(Ask::Discard(id.clone()));
+            let discard = self.ask(Sure::Discard(id.clone()));
             vec![
                 main(Act::AsNew(id.clone()), "Make a new note of it"),
                 other(copy, "Copy"),
-                other(Act::Open(ask), "Discard"),
+                Button::danger(discard, "Discard"),
             ]
         } else if page.is_contested() {
             let conflict = Pane::Conflict(id.clone());

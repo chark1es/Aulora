@@ -18,6 +18,7 @@ use aulora_screens::{
     Client,
     chat::{Board, Hint, Room, Said},
     pictures::{Key, Pictures},
+    reacting::{Picker, Support, Tone},
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
 };
@@ -191,7 +192,12 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         name: Build::model(env)?.try_to_string(env)?,
         platform: "android".into(),
     };
-    let (client, first) = Client::new(device, CHANCE, AUTHORITY);
+    let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    match emojis(env) {
+        Ok(support) => client.draws_emojis(support),
+        // Then all are offered, also those that this phone shows as a box.
+        Err(_) => env.exception_clear(),
+    }
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
@@ -226,6 +232,33 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
         env.exception_clear();
     }
     path.ok().map(PathBuf::from)
+}
+
+/// Which emojis this phone can draw. A sequence that it doesn't know falls apart into several
+/// pictures next to each other, so the width counts as well.
+fn emojis(env: &mut Env) -> Result<Support> {
+    const PIXELS: f32 = 64.;
+    let paint = Paint::new(env)?;
+    paint.set_text_size(env, PIXELS)?;
+    let face = env.new_string("😀")?;
+    let width = paint.measure_text(env, &face)?;
+    let mut problem = None;
+    let support = Support::probe(|text| {
+        let drawn = draws(env, &paint, text, width);
+        drawn.unwrap_or_else(|error| {
+            problem = Some(error);
+            false
+        })
+    });
+    match problem {
+        Some(error) => Err(error),
+        None => Ok(support),
+    }
+}
+
+fn draws(env: &mut Env, paint: &Paint, text: &str, width: f32) -> Result<bool> {
+    let text = env.new_string(text)?;
+    Ok(paint.has_glyph(env, &text)? && paint.measure_text(env, &text)? < width * 1.5)
 }
 
 /// For photos while they are being taken. What an earlier run left goes.
@@ -729,6 +762,33 @@ impl App {
     /// What is in the field of the search.
     pub fn searched(&self) -> String {
         self.client.borrow().searched().to_owned()
+    }
+
+    /// What the emoji screen shows, while it is open.
+    pub fn picker<T>(&self, read: impl FnOnce(&Picker) -> T) -> Option<T> {
+        self.client.borrow().picker().map(read)
+    }
+
+    pub fn find_emoji(self: &Rc<Self>, env: &mut Env, words: &str) -> Result<()> {
+        self.run(env, |client, now| {
+            client.find_emoji(words, now);
+            Vec::new()
+        })
+    }
+
+    pub fn emoji_columns(self: &Rc<Self>, env: &mut Env, columns: usize) -> Result<()> {
+        self.run(env, |client, _| {
+            client.emoji_columns(columns);
+            Vec::new()
+        })
+    }
+
+    pub fn emoji_tone(self: &Rc<Self>, env: &mut Env, tone: Option<Tone>) -> Result<()> {
+        self.run(env, |client, now| client.emoji_tone(tone, now))
+    }
+
+    pub fn pick_emoji(self: &Rc<Self>, env: &mut Env, emoji: &str) -> Result<()> {
+        self.run(env, |client, now| client.pick_emoji(emoji, now))
     }
 
     pub fn search(self: &Rc<Self>, env: &mut Env, words: &str) -> Result<()> {

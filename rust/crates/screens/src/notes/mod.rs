@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use self::desks::Desk;
 pub(crate) use self::desks::Desks;
 use crate::{
+    asking,
     rows::List,
-    view::{Action, Button, Row, Shape, View},
+    view::{Action, Row, Shape, View},
 };
 
 /// What someone gives a name to.
@@ -36,8 +37,8 @@ pub enum Name {
 }
 
 /// Something that can't be undone, so someone is asked first.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Ask {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sure {
     DeleteNote(Id),
     DeleteFolder(Id),
     DeleteTag(Id),
@@ -75,7 +76,6 @@ pub enum Pane {
     History(Id),
     Version(Id, i64),
     Name(Name),
-    Ask(Ask),
 }
 
 impl Pane {
@@ -86,11 +86,6 @@ impl Pane {
             self,
             Self::Home | Self::List(_) | Self::Note(_) | Self::Write(_)
         )
-    }
-
-    /// It is only there to choose from, and closes with the choice.
-    fn is_menu(&self) -> bool {
-        matches!(self, Self::Menu(_) | Self::Ask(_))
     }
 
     /// The note that has to be open for it.
@@ -105,13 +100,7 @@ impl Pane {
             | Self::Links(note)
             | Self::Conflict(note)
             | Self::History(note)
-            | Self::Version(note, _)
-            | Self::Ask(
-                Ask::DeleteNote(note)
-                | Ask::Discard(note)
-                | Ask::TakeTheirs(note)
-                | Ask::Restore(note, _),
-            ) => Some(note),
+            | Self::Version(note, _) => Some(note),
             _ => None,
         }
     }
@@ -150,7 +139,7 @@ pub enum Act {
     /// Opens this address in the browser.
     Browse(String),
     /// Someone was asked, and is sure.
-    Sure(Ask),
+    Sure(Sure),
 }
 
 pub(crate) fn action(account: u64, act: Act) -> Action {
@@ -247,7 +236,8 @@ impl Seen<'_> {
         listed("Notes", vec![words.into()], vec![])
     }
 
-    fn asks(&self, ask: &Ask) -> View {
+    /// Asks before this happens.
+    fn ask(&self, sure: Sure) -> Action {
         let note = |id: &Id| {
             let page = self.book.page(id).map(|page| page.title());
             let summary = self.book.summary(id).map(|note| note.title.as_str());
@@ -255,53 +245,46 @@ impl Seen<'_> {
             words::named(title, "note")
         };
         let place = |which| words::place(self.book, &which);
-        let (title, text, sure) = match ask {
-            Ask::DeleteNote(id) => (
+        let (title, text, word) = match &sure {
+            Sure::DeleteNote(id) => (
                 format!("Delete “{}”?", note(id)),
                 "Its history goes with it. It can’t be brought back. An archived note can.",
                 "Delete",
             ),
-            Ask::DeleteFolder(id) => (
+            Sure::DeleteFolder(id) => (
                 format!("Delete “{}”?", place(Which::Folder(id.clone()))),
                 "The folder is empty.",
                 "Delete",
             ),
-            Ask::DeleteTag(id) => (
+            Sure::DeleteTag(id) => (
                 format!("Delete “{}”?", place(Which::Tag(id.clone()))),
                 "Every note loses this tag. The notes stay.",
                 "Delete",
             ),
-            Ask::Discard(_) => (
+            Sure::Discard(_) => (
                 "Discard what you wrote?".into(),
                 "Nothing brings it back.",
                 "Discard",
             ),
-            Ask::TakeTheirs(_) => (
+            Sure::TakeTheirs(_) => (
                 "Take their version?".into(),
                 "What you wrote here since the last save is lost.",
                 "Take theirs",
             ),
-            Ask::Restore(..) => (
+            Sure::Restore(..) => (
                 "Bring this version back?".into(),
                 "The note gets this title and text again. What it has now stays in the history.",
                 "Bring it back",
             ),
         };
-        View {
-            shape: Shape {
-                title,
-                text: Some(text.into()),
-                buttons: vec![
-                    Button::main(self.act(Act::Sure(ask.clone())), sure),
-                    Button::other(Action::Back, "Cancel"),
-                ],
-                goes_back: true,
-                ..Shape::default()
-            },
-            status: None,
-            busy: false,
-            rows: vec![],
-        }
+        let ask = asking::Ask {
+            title,
+            text: text.into(),
+            word: word.into(),
+            is_danger: !matches!(sure, Sure::Restore(..)),
+            then: self.act(Act::Sure(sure)),
+        };
+        Action::Ask(self.account.number, Box::new(ask))
     }
 
     /// One screen of notes.
@@ -313,7 +296,7 @@ impl Seen<'_> {
             Pane::Into(folder) => self.targets(list, folder),
             Pane::Search => self.search(list),
             Pane::Note(note) => self.reading(list, note),
-            Pane::Preview(note) => self.preview(note),
+            Pane::Preview(note) => self.preview(list, note),
             Pane::Details(note) => self.details(list, note),
             Pane::Folder(note) => self.folders(list, note),
             Pane::Tags(note) => self.tags(list, note),
@@ -323,7 +306,6 @@ impl Seen<'_> {
             Pane::Version(note, number) => self.version(list, note, *number),
             Pane::Write(note) => self.write_view(note),
             Pane::Name(name) => self.name_view(list, name),
-            Pane::Ask(ask) => self.asks(ask),
         }
     }
 }

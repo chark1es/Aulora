@@ -87,12 +87,6 @@ pub(crate) trait Part {
     /// The system lets the app go on after all.
     fn go_on(&mut self, accounts: &mut Accounts, now: Now) -> Outcome;
 
-    /// Whether someone wrote something here that the server doesn't have. Signing out would
-    /// delete it.
-    fn has_unsaved(&self, _: u64) -> bool {
-        false
-    }
-
     // Only for a section where someone writes. It gets its own papers and no others.
 
     /// What the screen shows. Nothing if there is no such text any more.
@@ -163,10 +157,6 @@ impl Sections {
 
     pub fn tick(&mut self, accounts: &mut Accounts, now: Now) -> Outcome {
         self.each(|part| part.tick(accounts, now))
-    }
-
-    pub fn has_unsaved(&self, account: u64) -> bool {
-        self.all().iter().any(|part| part.has_unsaved(account))
     }
 
     pub fn is_busy(&self) -> bool {

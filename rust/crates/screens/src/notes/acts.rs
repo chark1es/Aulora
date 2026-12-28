@@ -9,7 +9,7 @@ use aulora_client_notes::Which;
 use aulora_notebook::{Act as Command, Against, Doing, Notebook, Now, Out};
 
 use super::{
-    Act, Ask, Name, Pane, Seen,
+    Act, Name, Pane, Seen, Sure,
     desks::{After, is_note},
 };
 use crate::{Client, chat::Hint, rows::List, view::View};
@@ -147,7 +147,7 @@ impl Client {
     pub(crate) fn notes_act(&mut self, account: u64, act: &Act, now: Clock) -> Vec<Do> {
         self.notice = None;
         // Whatever was open to choose from is done with.
-        while self.notes_top(account).is_some_and(Pane::is_menu) {
+        if let Some(Pane::Menu(_)) = self.notes_top(account) {
             self.panes.back_in(&account);
         }
         let open = crate::Pane::Notes;
@@ -247,7 +247,7 @@ impl Client {
                 self.hints.push(Hint::Open(address.clone()));
                 vec![]
             }
-            Act::Sure(ask) => self.sure(account, ask, now),
+            Act::Sure(sure) => self.sure(account, sure, now),
         }
     }
 
@@ -261,33 +261,33 @@ impl Client {
         self.ask_notes(account, now, after, |book, now| book.act(command, now))
     }
 
-    fn sure(&mut self, account: u64, ask: &Ask, now: Clock) -> Vec<Do> {
-        match ask {
-            Ask::DeleteNote(note) => {
+    fn sure(&mut self, account: u64, sure: &Sure, now: Clock) -> Vec<Do> {
+        match sure {
+            Sure::DeleteNote(note) => {
                 let note = note.clone();
                 self.command(account, DeleteNote { note }, After::Close(is_note), now)
             }
-            Ask::DeleteFolder(folder) => {
+            Sure::DeleteFolder(folder) => {
                 let folder = folder.clone();
                 // Its list has nothing to show any more.
                 self.close_notes(account, &Pane::List(Which::Folder(folder.clone())));
                 self.command(account, DeleteFolder { folder }, After::Nothing, now)
             }
-            Ask::DeleteTag(tag) => {
+            Sure::DeleteTag(tag) => {
                 let tag = tag.clone();
                 self.close_notes(account, &Pane::List(Which::Tag(tag.clone())));
                 self.command(account, DeleteTag { tag }, After::Nothing, now)
             }
-            Ask::Discard(note) => {
+            Sure::Discard(note) => {
                 let out = self.with_notes(account, now, |book, now| book.discard(note, now));
                 self.panes.cut_in(&account, is_note);
                 out
             }
-            Ask::TakeTheirs(note) => {
+            Sure::TakeTheirs(note) => {
                 self.close_notes(account, &Pane::Conflict(note.clone()));
                 self.with_notes(account, now, |book, now| book.take_theirs(note, now))
             }
-            Ask::Restore(note, _) => self.ask_notes(account, now, After::Nothing, |book, now| {
+            Sure::Restore(note, _) => self.ask_notes(account, now, After::Nothing, |book, now| {
                 book.restore(note, now)
             }),
         }

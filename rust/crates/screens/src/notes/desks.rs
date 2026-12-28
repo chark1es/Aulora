@@ -587,11 +587,6 @@ impl Part for Desks {
         self.all(accounts, now, Notebook::tick)
     }
 
-    fn has_unsaved(&self, account: u64) -> bool {
-        let desk = self.desks.get(&account);
-        desk.is_some_and(|desk| desk.book().unsaved().next().is_some())
-    }
-
     fn page(&self, accounts: &Accounts, at: (u64, &Paper), now: Clock) -> Option<Page> {
         self.page_of(accounts, at, now)
     }

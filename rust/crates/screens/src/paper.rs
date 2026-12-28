@@ -11,7 +11,7 @@ use std::ops::Range;
 use aulora_account::{Do, Now};
 
 use aulora_api::Id;
-pub use aulora_client_notes::Mark as Sign;
+pub use aulora_client_notes::Mark as Format;
 
 use crate::{
     Client,
@@ -31,14 +31,14 @@ pub enum Paper {
 }
 
 /// The buttons for Markdown, with their names.
-pub const SIGNS: [(Sign, &str); 7] = [
-    (Sign::Bold, "Bold"),
-    (Sign::Italic, "Italic"),
-    (Sign::Heading, "Heading"),
-    (Sign::List, "List"),
-    (Sign::Ticks, "To-do list"),
-    (Sign::Quote, "Quote"),
-    (Sign::Code, "Code"),
+pub const FORMATS: [(Format, &str); 7] = [
+    (Format::Bold, "Bold"),
+    (Format::Italic, "Italic"),
+    (Format::Heading, "Heading"),
+    (Format::List, "List"),
+    (Format::Ticks, "To-do list"),
+    (Format::Quote, "Quote"),
+    (Format::Code, "Code"),
 ];
 
 /// One field of a screen: the account, what is written there, and which of its fields.
@@ -50,7 +50,7 @@ pub struct Page {
     /// Always the same ones on one screen.
     pub fields: Vec<Field>,
     pub buttons: Vec<Button>,
-    /// Whether to offer [`SIGNS`] above the keyboard, for the last field.
+    /// Whether to offer [`FORMATS`] above the keyboard, for the last field.
     pub has_marks: bool,
 }
 
@@ -121,11 +121,11 @@ impl Client {
         }
     }
 
-    /// Someone chose one of [`SIGNS`]. The app puts the change into its field as if someone had
+    /// Someone chose one of [`FORMATS`]. The app puts the change into its field as if someone had
     /// typed it, so that the system can undo it, and then reports it with [`Client::wrote_page`].
     /// Nothing in the middle of a word that the keyboard composes.
-    pub fn mark(&mut self, at: At<'_>, sign: Sign) -> Option<Change> {
-        self.held(at)?.mark(sign)
+    pub fn mark(&mut self, at: At<'_>, format: Format) -> Option<Change> {
+        self.held(at)?.mark(format)
     }
 
     fn held(&mut self, at: At<'_>) -> Option<&mut Held> {

@@ -228,6 +228,8 @@ struct Room {
     refuse: Mutex<Option<TransportError>>,
     /// Connecting never ends, one way or the other.
     stall: Mutex<bool>,
+    /// The system records by itself, as on a phone.
+    records: Mutex<bool>,
     /// How many times it still refuses the microphone.
     mute: Mutex<u32>,
     admitted: Mutex<HashSet<SeatIdentity>>,
@@ -247,6 +249,14 @@ impl Room {
             .iter()
             .filter(|l| *l == line)
             .count()
+    }
+    /// Whether the microphone's track was last told to stop, and how often it was
+    /// published.
+    fn microphone(&self) -> (Option<bool>, usize) {
+        let log = self.log.lock().unwrap();
+        let told = |line: &String| line.strip_prefix("muted ").map(|muted| muted == "true");
+        let opened = log.iter().filter(|line| line.starts_with("mic")).count();
+        (log.iter().rev().find_map(told), opened)
     }
     fn event(&self, event: LinkEvent) {
         self.events
@@ -279,6 +289,9 @@ impl VideoSink for Sink {
 impl Transport for FakeTransport {
     fn decodes(&self) -> Vec<VideoCodec> {
         DECODES.to_vec()
+    }
+    fn records(&self) -> bool {
+        *self.0.records.lock().unwrap()
     }
     fn connect(
         &self,
@@ -537,6 +550,54 @@ fn a_call_from_joining_to_leaving() {
         assert_eq!(server.count("join"), 1);
         rig.seen("the room closed", || room.count("close") == 1)
             .await;
+    });
+}
+
+#[test]
+fn what_someone_chooses_while_joining_counts() {
+    limited(Clock::Paused, || async {
+        // The server hasn't answered the first command when the second one comes.
+        let join = || Command::Join(JoinTarget::Call("c1".into()));
+        let connected = |view: &CallView| view.phase == Phase::Connected;
+
+        let mut rig = Rig::new(plain());
+        rig.engine.send(join());
+        rig.engine.send(Command::Mute(true));
+        rig.engine.send(join());
+        let view = rig.until("coming in muted", connected).await;
+        assert!(view.media.muted && !view.transmitting);
+
+        // It was for that call only.
+        rig.engine.send(Command::Leave);
+        rig.until("leaving", |view| view.phase == Phase::Idle).await;
+        rig.engine.send(join());
+        let view = rig.until("coming again", connected).await;
+        assert!(!view.media.muted);
+
+        let mut rig = Rig::new(Settings {
+            join_muted: true,
+            ..plain()
+        });
+        rig.engine.send(join());
+        rig.engine.send(Command::Mute(false));
+        let view = rig.until("coming in heard", connected).await;
+        assert!(!view.media.muted);
+
+        let mut rig = Rig::new(plain());
+        rig.engine.send(join());
+        rig.engine.send(Command::Deafen(true));
+        let view = rig.until("coming in deafened", connected).await;
+        assert!(view.media.muted && view.media.deafened);
+
+        // Turning the sound on again doesn't turn the microphone on.
+        let mut rig = Rig::new(Settings {
+            join_muted: true,
+            ..plain()
+        });
+        rig.engine.send(join());
+        rig.engine.send(Command::Deafen(false));
+        let view = rig.until("coming in muted", connected).await;
+        assert!(view.media.muted && !view.media.deafened);
     });
 }
 
@@ -917,6 +978,46 @@ fn the_newest_share_wins() {
 }
 
 #[test]
+fn someone_can_see_themselves_before_the_call_and_nobody_else_does() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        let room = Arc::clone(&rig.room);
+        let show = Command::Show(TileKey::OwnCamera, Some((320, 180)));
+        rig.engine.send(show.clone());
+        rig.engine.send(Command::TestCamera(true));
+        let engine = rig.engine.clone();
+        let sees = || engine.picture(&TileKey::OwnCamera).is_some();
+        rig.seen("themselves", sees).await;
+        rig.until("the cameras", |view| !view.cameras.is_empty())
+            .await;
+        // In a call by voice, it closes unless they say so.
+        rig.join().await;
+        rig.engine.send(show.clone());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!sees() && !rig.view.borrow().media.camera);
+        assert_eq!(*room.pictures.lock().unwrap(), 0);
+        rig.engine.send(Command::Leave);
+        rig.until("leaving", |view| view.phase == Phase::Idle).await;
+
+        rig.engine.send(show);
+        rig.engine.send(Command::TestCamera(true));
+        rig.seen("themselves again", sees).await;
+        rig.engine
+            .send(Command::Join(JoinTarget::Call("c1".into())));
+        rig.engine.send(Command::Camera(true));
+        rig.until("the camera in the call", |view| view.media.camera)
+            .await;
+        rig.seen("pictures", || *room.pictures.lock().unwrap() > 0)
+            .await;
+        // The check was over with the call, and this ends nothing.
+        rig.engine.send(Command::TestCamera(false));
+        rig.engine.send(Command::Mute(true));
+        let view = rig.until("muting", |view| view.media.muted).await;
+        assert!(view.media.camera && view.problems.is_empty());
+    });
+}
+
+#[test]
 fn an_unplugged_camera_is_off_and_says_why() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());
@@ -1283,5 +1384,87 @@ fn a_choice_from_another_device_is_kept_until_it_is_taken_back() {
         assert_eq!(state, TranscriberState::KeptOut);
         let _line = dictation(&mut rig).await;
         assert_eq!(server.count("out false"), 1);
+    });
+}
+
+// Phones, whose system records by itself.
+
+#[test]
+fn a_phone_opens_the_microphone_only_once_someone_can_be_heard() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(Settings {
+            join_muted: true,
+            ..plain()
+        });
+        *rig.room.records.lock().unwrap() = true;
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(room.microphone(), (Some(true), 0), "they only listen");
+        rig.engine.send(Command::Mute(false));
+        rig.seen("it open", || room.microphone() == (Some(false), 1))
+            .await;
+        rig.engine.send(Command::Mute(true));
+        rig.seen("it stopped", || room.microphone() == (Some(true), 1))
+            .await;
+        rig.engine.send(Command::Mute(false));
+        rig.seen("it going on", || room.microphone() == (Some(false), 1))
+            .await;
+    });
+}
+
+#[test]
+fn a_phone_is_silent_until_the_notice_has_stood_and_the_key_is_down() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(Settings {
+            push_to_talk: true,
+            ..plain()
+        });
+        *rig.room.records.lock().unwrap() = true;
+        *rig.server.transcript.lock().unwrap() = Some("t1".into());
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        rig.engine.send(Command::Talk(true));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(room.microphone(), (Some(true), 0), "nobody was told");
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        rig.seen("it open", || room.microphone() == (Some(false), 1))
+            .await;
+        rig.engine.send(Command::Talk(false));
+        rig.seen("the key up", || room.microphone() == (Some(true), 1))
+            .await;
+        // They chose nothing, so others see them as they were.
+        assert!(!rig.view.borrow().media.muted);
+    });
+}
+
+#[test]
+fn an_interruption_keeps_what_the_person_chose() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        rig.until("being heard", |view| view.transmitting).await;
+        let (room, server) = (Arc::clone(&rig.room), Arc::clone(&rig.server));
+        rig.engine.send(Command::Interrupted(true));
+        let view = rig.until("the interruption", |view| view.interrupted).await;
+        assert!(!view.transmitting && !view.media.muted && !view.media.deafened);
+        rig.seen("silence", || {
+            room.microphone().0 == Some(true) && room.count("deafened true") == 1
+        })
+        .await;
+        rig.seen("others knowing", || server.count("muted true") == 1)
+            .await;
+
+        // Muted during it, and still muted after it.
+        rig.engine.send(Command::Mute(true));
+        rig.engine.send(Command::Interrupted(false));
+        let view = rig.until("the end", |view| !view.interrupted).await;
+        assert!(view.media.muted && !view.transmitting);
+        assert_eq!(room.microphone().0, Some(true));
+        rig.engine.send(Command::Mute(false));
+        rig.until("being heard again", |view| view.transmitting)
+            .await;
+        rig.seen("sound", || room.microphone().0 == Some(false))
+            .await;
     });
 }

@@ -4,10 +4,10 @@ use aulora_api::{Id, notes::NoteSummary};
 use aulora_client_notes::{Branch, Which};
 use aulora_notebook::{Doing, words};
 
-use super::{Act, Ask, Name, Pane, Seen, depth, listed, many};
+use super::{Act, Name, Pane, Seen, Sure, depth, listed, many};
 use crate::{
     rows::List,
-    view::{Button, Kind, View},
+    view::{Button, Kind, Sign, View},
 };
 
 /// One note in a list.
@@ -238,8 +238,8 @@ impl Seen<'_> {
                 }
                 let empty = self.book.shelves().is_some_and(|all| all.is_empty(id));
                 if deletes && empty {
-                    let ask = self.open(Pane::Ask(Ask::DeleteFolder(id.clone())));
-                    list.tap("delete", "Delete", "", ask, "Delete");
+                    let ask = self.ask(Sure::DeleteFolder(id.clone()));
+                    list.tap("delete", "Delete", "", ask, "Delete").is_danger = true;
                 } else if deletes {
                     let words = "Only an empty folder can be deleted. Archived notes count too.";
                     list.row("delete", "Delete", words);
@@ -251,8 +251,8 @@ impl Seen<'_> {
                     list.tap("edit", "Change its name or color", "", edit, "Change");
                 }
                 if deletes {
-                    let ask = self.open(Pane::Ask(Ask::DeleteTag(id.clone())));
-                    list.tap("delete", "Delete", "", ask, "Delete");
+                    let ask = self.ask(Sure::DeleteTag(id.clone()));
+                    list.tap("delete", "Delete", "", ask, "Delete").is_danger = true;
                 }
             }
             Which::All | Which::Unfiled | Which::Archived => {}
@@ -274,6 +274,7 @@ impl Seen<'_> {
             let act = self.act(Act::MoveFolder(folder.clone(), parent));
             let row = list.tap(key, name, "", act, "Move here");
             row.check = Some(here);
+            row.sign = Sign::One;
             row.depth = depth(inside);
         };
         add("top", "Not in another folder".into(), None, 0);

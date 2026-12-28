@@ -1,0 +1,1933 @@
+@11.0 12.0 12.1 13.0 13.1 14.0 15.0 15.1 16.0 17.0 18.0
+#Smileys & Emotion
+😀	grinning face	cheerful cheery happy laugh nice smile smiling teeth	grinning
+😃	grinning face with big eyes	awesome happy mouth open smile smiling teeth yay	smiley
+😄	grinning face with smiling eyes	happy laugh lol mouth open smile	smile
+😁	beaming face with smiling eyes	grinning happy nice smile teeth	grin
+😆	grinning squinting face	closed eyes hahaha happy laugh lol mouth open rofl smile smiling	laughing satisfied
+😅	grinning face with sweat	cold dejected excited mouth nervous open smile smiling stressed	sweat_smile
+🤣	rolling on the floor laughing	crying face funny haha happy hehe hilarious joy lmao lol roflmao tear	rofl
+😂	face with tears of joy	crying feels funny haha happy hehe hilarious laugh lmao lol roflmao	joy
+🙂	slightly smiling face	happy smile	=
+🙃	upside-down face	hehe smile	=
+🫠	melting face	disappear dissolve embarrassed haha heat hot liquid lol sarcasm sarcastic	=	g
+🫫	cracking face	breaking crumbling masking resilience reveal tension transformation	=	l
+😉	winking face	flirt heartbreaker sexy slide tease winks	wink
+😊	smiling face with smiling eyes	blush glad satisfied smile	blush
+😇	smiling face with halo	angelic angels blessed fairytale fantasy happy innocent peaceful smile spirit tale	innocent
+🥰	smiling face with hearts	3 adore crush ily love romance smile you	smiling_face_with_three_hearts	b
+😍	smiling face with heart-eyes	143 bae eye feels hearts ily kisses love romance romantic smile xoxo	heart_eyes
+🤩	star-struck	excited eyes face grinning smile starry -eyed wow	=
+😘	face blowing a kiss	adorbs bae flirt heart ily lover miss muah romantic smooch xoxo you	kissing_heart
+😗	kissing face	143 date dating flirt ily love smooches xoxo you	kissing
+☺️	smiling face	happy outlined relaxed smile	relaxed
+😚	kissing face with closed eyes	143 bae blush date dating flirt ily kisses smooches xoxo	kissing_closed_eyes
+😙	kissing face with smiling eyes	143 closed date dating flirt ily kisses love night smile	kissing_smiling_eyes
+🥲	smiling face with tear	glad grateful happy joy pain proud relieved smiley touched	=	e
+😋	face savoring food	delicious eat full hungry smile smiling tasty um yummy	yum
+😛	face with tongue	awesome cool nice party stuck -out sweet	stuck_out_tongue
+😜	winking face with tongue	crazy epic eye funny joke loopy nutty party stuck -out wacky weirdo yolo	stuck_out_tongue_winking_eye
+🤪	zany face	crazy eyes goofy large small	=
+😝	squinting face with tongue	closed eyes gross horrible omg stuck -out taste whatever yolo	stuck_out_tongue_closed_eyes
+🤑	money-mouth face	mouth paid	=
+🤗	smiling face with open hands	hugging	hugs
+🤭	face with hand over mouth	giggle giggling oops realization secret shock sudden surprise whoops	hand_over_mouth
+🫢	face with open eyes and hand over mouth	amazement awe disbelief embarrass gasp omg quiet scared shock surprise	=	g
+🫣	face with peeking eye	captivated embarrass hide hiding peep scared shy stare	=	g
+🤫	shushing face	quiet shh	=
+🤔	thinking face	chin consider hmm pondering wondering	thinking
+🫡	saluting face	good luck maam ok respect salute sir troops yes	=	g
+🤐	zipper-mouth face	keep mouth quiet secret shut	=
+🤨	face with raised eyebrow	disapproval disbelief distrust emoji hmm mild skeptical skepticism surprise what	raised_eyebrow
+😐	neutral face	awkward blank deadpan expressionless fine jealous meh oh shade straight unamused unhappy unimpressed whatever	=
+😑	expressionless face	awkward dead fine inexpressive jealous meh not oh omg straight uh unhappy unimpressed whatever	expressionless
+😶	face without mouth	awkward blank expressionless mouthless mute quiet secret silence silent speechless	no_mouth
+🫥	dotted line face	depressed disappear hidden hide introvert invisible meh whatever wtv	=	g
+😶‍🌫️	face in clouds	absentminded fog head	=	f
+😏	smirking face	boss dapper flirt homie kidding leer shade slick sly smug snicker suave suspicious swag	smirk
+😒	unamused face	bored fine jealous jelly pissed smh ugh uhh unhappy weird whatever	unamused
+🙄	face with rolling eyes	eyeroll shade ugh whatever	roll_eyes
+😬	grimacing face	awkward dentist grimace grinning smile smiling	grimacing
+😮‍💨	face exhaling	blowing exhale exhausted gasp groan relief sigh smiley smoke whisper whistle	=	f
+🤥	lying face	liar lie pinocchio	=
+🫨	shaking face	crazy daze earthquake omg panic shock surprise vibrate whoa wow	=	h
+🙂‍↔️	head shaking horizontally	no shake	=	i
+🙂‍↕️	head shaking vertically	nod yes	=	i
+😌	relieved face	calm peace relief zen	relieved
+😔	pensive face	awful bored dejected died disappointed losing lost sad sucks	pensive
+😪	sleepy face	crying good night sad sleeping tired	sleepy
+🤤	drooling face		=
+😴	sleeping face	bedtime goodnight nap night tired whatever yawn zzz	sleeping
+🫩	face with bags under eyes	bored exhausted fatigued late sleepy tired weary	=	j
+😷	face with medical mask	cold dentist dermatologist doctor dr germs medicine sick	mask
+🤒	face with thermometer	ill sick	=
+🤕	face with head-bandage	bandage hurt injury ouch	=
+🤢	nauseated face	gross nasty sick vomit	=
+🤮	face vomiting	barf ew gross puke sick spew throw up	vomiting_face
+🤧	sneezing face	fever flu gesundheit sick sneeze	=
+🥵	hot face	dying feverish heat panting red -faced stroke sweating tongue	=	b
+🥶	cold face	blue -faced freezing frostbite icicles subzero teeth	=	b
+🥴	woozy face	dizzy drunk eyes intoxicated mouth tipsy uneven wavy	=	b
+😵	face with crossed-out eyes	dead dizzy feels knocked out sick tired	dizzy_face
+😵‍💫	face with spiral eyes	confused dizzy hypnotized omg smiley trouble whoa woah woozy	=	f
+🤯	exploding head	blown explode mindblown no shocked way	=
+🤠	cowboy hat face	cowgirl	=
+🥳	partying face	bday birthday celebrate celebration excited happy hat hooray horn	=	b
+🥸	disguised face	eyebrow glasses incognito moustache mustache nose person spy tache tash	=	e
+😎	smiling face with sunglasses	awesome beach bright bro chilling cool rad relaxed shades slay smile style swag win	sunglasses
+🤓	nerd face	brainy clever expert geek gifted glasses intelligent smart	=
+🧐	face with monocle	classy fancy rich stuffy wealthy	monocle_face
+😕	confused face	befuddled confusing dunno frown hm meh not sad sorry sure	confused
+🫤	face with diagonal mouth	confused confusion disappointed doubtful frustrated frustration meh skeptical unsure whatever wtv	=	g
+😟	worried face	anxious butterflies nerves nervous sad stressed surprised worry	worried
+🙁	slightly frowning face	sad	=
+☹️	frowning face	sad	=
+😮	face with open mouth	believe forgot omg shocked surprised sympathy unbelievable unreal whoa wow you	open_mouth
+😯	hushed face	epic omg stunned surprised whoa woah	hushed
+😲	astonished face	cost no omg shocked totally way	astonished
+😳	flushed face	amazed awkward crazy dazed dead disbelief embarrassed geez heat hot impressed jeez what wow	flushed
+🫪	distorted face	anxiety bloated panic shocked surprised vulnerable	=	k
+🥺	pleading face	begging big eyes mercy not please pretty puppy sad why	=	b
+🥹	face holding back tears	admiration aww cry embarrassed feelings grateful gratitude joy please proud resist sad	=	g
+😦	frowning face with open mouth	caught guard scared scary surprise what wow	frowning
+😧	anguished face	forgot scared scary stressed surprise unhappy what wow	anguished
+😨	fearful face	afraid anxious blame scared worried	fearful
+😰	anxious face with sweat	blue cold eek mouth nervous open rushed scared yikes	cold_sweat
+😥	sad but relieved face	anxious call close complicated disappointed not sweat time whew	disappointed_relieved
+😢	crying face	awful feels miss sad tear triste unhappy	cry
+😭	loudly crying face	bawling sad sob tears unhappy	sob
+😱	face screaming in fear	epic fearful munch scared screamer shocked surprised woah	scream
+😖	confounded face	annoyed confused cringe distraught feels frustrated mad sad	confounded
+😣	persevering face	concentrate concentration focus headache persevere	persevere
+😞	disappointed face	awful blame dejected fail losing sad unhappy	disappointed
+😓	downcast face with sweat	close cold feels headache nervous sad scared yikes	sweat
+😩	weary face	crying fail feels hungry mad nooo sad sleepy tired unhappy	weary
+😫	tired face	cost feels nap sad sneeze	=
+🥱	yawning face	bedtime bored goodnight nap night sleepy tired whatever zzz	=	c
+😤	face with steam from nose	anger angry feels fume fuming furious fury mad triumph unhappy won	triumph
+😡	enraged face	anger angry feels maddening pouting rage red shade unhappy upset	rage pout
+😠	angry face	anger blame feels frustrated maddening rage shade unhappy upset	angry
+🤬	face with symbols on mouth	censor cursing cussing mad pissed swearing	cursing_face
+😈	smiling face with horns	demon devil evil fairytale fantasy purple shade smile tale	smiling_imp
+👿	angry face with horns	demon devil evil fairytale fantasy imp mischievous purple shade tale	imp
+💀	skull	body dead death face fairytale im lmao monster tale yolo	=
+☠️	skull and crossbones	bone dead death face monster	=
+💩	pile of poo	bs comic doo dung face fml monster poop smelly smh stinks stinky turd	hankey poop shit
+🤡	clown face		=
+👹	ogre	creature devil face fairytale fantasy mask monster scary tale	japanese_ogre
+👺	goblin	angry creature face fairytale fantasy mask mean monster tale	japanese_goblin
+👻	ghost	boo creature excited face fairytale fantasy halloween haunting monster scary silly tale	=
+👽	alien	creature extraterrestrial face fairytale fantasy monster space tale ufo	=
+👾	alien monster	creature extraterrestrial face fairytale fantasy gamer games pixelated space tale ufo	space_invader
+🤖	robot	face monster	=
+😺	grinning cat	animal face mouth open smile smiling	smiley_cat
+😸	grinning cat with smiling eyes	animal face smile	smile_cat
+😹	cat with tears of joy	animal face laughing lol	joy_cat
+😻	smiling cat with heart-eyes	animal eye face love smile	heart_eyes_cat
+😼	cat with wry smile	animal face ironic	smirk_cat
+😽	kissing cat	animal closed eyes face	=
+🙀	weary cat	animal face oh surprised	scream_cat
+😿	crying cat	animal face sad tear	crying_cat_face
+😾	pouting cat	animal face	=
+🙈	see-no-evil monkey	embarrassed evil face forbidden forgot gesture hide no omg prohibited scared secret smh watch	see_no_evil
+🙉	hear-no-evil monkey	animal ears evil face forbidden gesture listen not prohibited secret shh tmi	hear_no_evil
+🙊	speak-no-evil monkey	animal evil face forbidden gesture not oops prohibited quiet secret stealth	speak_no_evil
+💌	love letter	heart mail romance valentine	=
+💘	heart with arrow	143 adorbs cupid date emotion ily love romance valentine	cupid
+💝	heart with ribbon	143 anniversary emotion ily kisses valentine xoxo	gift_heart
+💖	sparkling heart	143 emotion excited good ily kisses morning night sparkle xoxo	=
+💗	growing heart	143 emotion excited heartpulse ily kisses muah nervous pulse xoxo	heartpulse
+💓	beating heart	143 cardio emotion heartbeat ily love pulsating pulse	heartbeat
+💞	revolving hearts	143 adorbs anniversary emotion	=
+💕	two hearts	143 anniversary date dating emotion ily kisses love loving xoxo	=
+💟	heart decoration	143 emotion hearth purple white	=
+❣️	heart exclamation	bang heavy mark punctuation	heavy_heart_exclamation
+💔	broken heart	break crushed emotion heartbroken lonely sad	=
+❤️‍🔥	heart on fire	burn love lust sacred	=	f
+❤️‍🩹	mending heart	healthier improving recovering recuperating well	=	f
+❤️	red heart	emotion love	heart
+🩷	pink heart	143 adorable cute emotion ily like love special sweet	=	h
+🧡	orange heart	143	=
+💛	yellow heart	143 cardiac emotion ily love	=
+💚	green heart	143 emotion ily love romantic	=
+💙	blue heart	143 emotion ily love romance	=
+🩵	light blue heart	143 cute cyan emotion ily like love sky special teal	=	h
+💜	purple heart	143 bestest emotion ily love	=
+🤎	brown heart	143	=	c
+🖤	black heart	evil wicked	=
+🩶	grey heart	143 emotion gray ily love silver slate special	=	h
+🤍	white heart	143	=	c
+💋	kiss mark	dating emotion heart kissing lips romance sexy	kiss
+💯	hundred points	100 agree clearly definitely faithful fleek full keep perfect score true truth yup	100
+💢	anger symbol	angry comic mad upset	anger
+🫯	fight cloud	argument brawl debate disagreement ruckus wrestle	=	k
+💥	collision	bomb boom collide comic explode	boom =
+💫	dizzy	comic shining shooting stars	=
+💦	sweat droplets	comic drip drops splashing squirt water wet workout	sweat_drops
+💨	dashing away	cloud comic fart fast gone gotta running smoke	dash
+🕳️	hole		=
+💬	speech balloon	bubble comic dialog message sms talk text typing	=
+👁️‍🗨️	eye in speech bubble	balloon witness	eye_speech_bubble
+🗨️	left speech bubble	balloon dialog	=
+🗯️	right anger bubble	angry balloon mad	=
+💭	thought balloon	bubble cartoon cloud comic daydream decisions dream idea invention realize think thoughts wonder	=
+💤	ZZZ	comic goodnight night sleeping sleepy tired	=
+#People & Body
+👋	waving hand	bye cya g2g greetings gtg hello hey hi later outtie ttfn ttyl wave you	wave		1
+🤚	raised back of hand	backhand	=		1
+🖐️	hand with fingers splayed	raised stop	raised_hand_with_fingers_splayed		1
+✋	raised hand	5 five high stop	hand =		1
+🖖	vulcan salute	finger hands	=		1
+🫱	rightwards hand	handshake hold reach shake	=	g	1g
+🫲	leftwards hand	handshake hold reach shake	=	g	1g
+🫳	palm down hand	dismiss dropped pick shoo up	=	g	1g
+🫴	palm up hand	beckon catch come hold know lift me offer tell	=	g	1g
+🫷	leftwards pushing hand	block five halt high hold pause refuse slap stop wait	=	h	1h
+🫸	rightwards pushing hand	block five halt high hold pause refuse slap stop wait	=	h	1h
+👌	OK hand	awesome bet dope fleek fosho gotcha legit okay pinch rad sure sweet three	=		1
+🤌	pinched fingers	gesture hand hold huh interrogation patience relax sarcastic ugh what zip	=	e	1e
+🤏	pinching hand	amount bit fingers little small sort	=	c	1c
+✌️	victory hand	peace	v		1
+🤞	crossed fingers	hand luck	=		1
+🫰	hand with index finger and thumb crossed	3 expensive heart love money snap	=	g	1g
+🤟	love-you gesture	fingers hand ily three you	=		1
+🤘	sign of the horns	finger hand rock -on	metal		1
+🤙	call me hand	hang loose shaka	=		1
+👈	backhand index pointing left	finger hand	point_left		1
+👉	backhand index pointing right	finger hand	point_right		1
+👆	backhand index pointing up	finger hand	point_up_2		1
+🖕	middle finger	hand	= fu		1
+👇	backhand index pointing down	finger hand	point_down		1
+☝️	index pointing up	finger hand	point_up		1
+🫵	index pointing at the viewer	finger hand poke you	=	g	1g
+👍	thumbs up	+1 good hand like yes	+1 thumbsup		1
+👎	thumbs down	-1 bad dislike good hand nope	-1 thumbsdown		1
+🫹	leftwards thumb sign	grip neutral point	=	l	1l
+🫺	rightwards thumb sign	grip neutral point	=	l	1l
+✊	raised fist	clenched hand punch solidarity	fist_raised fist		1
+👊	oncoming fist	absolutely agree boom bro bruh bump clenched correct hand knuckle pound punch rock ttyl	fist_oncoming facepunch punch		1
+🤛	left-facing fist	leftwards	fist_left		1
+🤜	right-facing fist	rightwards	fist_right		1
+👏	clapping hands	applause approval awesome congrats congratulations excited good great homie job nice prayed well yay	clap		1
+🙌	raising hands	celebration gesture hooray praise raised	raised_hands		1
+🫶	heart hands	3 love you	=	g	1g
+👐	open hands	hug jazz swerve	=		1
+🤲	palms up together	cupped dua hands prayer wish	=		1
+🤝	handshake	agreement deal meeting shake	=		1g 🫱‍🫲g
+🙏	folded hands	appreciate ask beg blessed bow cmon five gesture high please pray thanks thx	pray		1
+✍️	writing hand	write	=		1
+💅	nail polish	bored care cosmetics done makeup manicure whatever	nail_care		1
+🤳	selfie	camera phone	=		1
+💪	flexed biceps	arm beast bench bodybuilder bro curls gains gym jacked muscle press ripped strong weightlift	muscle		1
+🦾	mechanical arm	accessibility prosthetic	=	c
+🦿	mechanical leg	accessibility prosthetic	=	c
+🦵	leg	bent foot kick knee limb	=	b	1b
+🦶	foot	ankle feet kick stomp	=	b	1b
+👂	ear	body ears hearing listening sound	=		1
+🦻	ear with hearing aid	accessibility hard	=	c	1c
+👃	nose	body noses nosey odor smells	=		1
+🧠	brain	intelligent smart	=
+🫀	anatomical heart	beat cardiology heartbeat organ pulse real red	=	e
+🫁	lungs	breathe exhalation inhalation organ respiration	=	e
+🦷	tooth	dentist pearly teeth white	=	b
+🦴	bone	bones dog skeleton wishbone	=	b
+👀	eyes	body face googly looking omg peep seeing	=
+👁️	eye	1 body one	=
+👅	tongue	body lick slurp	=
+👄	mouth	beauty body kissing lipstick	lips
+🫦	biting lip	anxious bite fear flirting kiss lipstick nervous sexy uncomfortable worried worry	=	g
+👶	baby	babies children goo infant newborn pregnant young	=		1
+🧒	child	bright -eyed grandchild kid younger	=		1
+👦	boy	bright -eyed child grandson kid son younger	=		1
+👧	girl	bright -eyed child daughter granddaughter kid virgo younger zodiac	=		1
+🧑	person	adult	adult		1
+👱	person: blond hair	-haired human	blond_haired_person		1
+👨	man	adult bro	=		1
+🧔	person: beard	bearded whiskers	bearded_person		1
+🧔‍♂️	man: beard	bearded whiskers	=	f	1f
+🧔‍♀️	woman: beard	bearded whiskers	=	f	1f
+👨‍🦰	man: red hair	adult bro	red_haired_man	b	1b
+👨‍🦱	man: curly hair	adult bro	curly_haired_man	b	1b
+👨‍🦳	man: white hair	adult bro	white_haired_man	b	1b
+👨‍🦲	man: bald	adult bro	bald_man	b	1b
+👩	woman	adult lady	=		1
+👩‍🦰	woman: red hair	adult lady	red_haired_woman	b	1b
+🧑‍🦰	person: red hair	adult	=	d	1d
+👩‍🦱	woman: curly hair	adult lady	curly_haired_woman	b	1b
+🧑‍🦱	person: curly hair	adult	=	d	1d
+👩‍🦳	woman: white hair	adult lady	white_haired_woman	b	1b
+🧑‍🦳	person: white hair	adult	=	d	1d
+👩‍🦲	woman: bald	adult lady	bald_woman	b	1b
+🧑‍🦲	person: bald	adult	=	d	1d
+👱‍♀️	woman: blond hair	-haired blonde	blond_haired_woman blonde_woman		1
+👱‍♂️	man: blond hair	-haired	blond_haired_man		1
+🧓	older person	adult elderly grandparent wise	older_adult		1
+👴	old man	adult bald elderly gramps grandfather grandpa wise	older_man		1
+👵	old woman	adult elderly grandma grandmother granny lady wise	older_woman		1
+🙍	person frowning	annoyed disappointed disgruntled disturbed frustrated gesture irritated upset	frowning_person		1
+🙍‍♂️	man frowning	annoyed disappointed disgruntled disturbed frustrated gesture irritated upset	frowning_man		1
+🙍‍♀️	woman frowning	annoyed disappointed disgruntled disturbed frustrated gesture irritated upset	frowning_woman		1
+🙎	person pouting	disappointed downtrodden frown grimace scowl sulk upset whine	pouting_face		1
+🙎‍♂️	man pouting	disappointed downtrodden frown grimace scowl sulk upset whine	pouting_man		1
+🙎‍♀️	woman pouting	disappointed downtrodden frown grimace scowl sulk upset whine	pouting_woman		1
+🙅	person gesturing NO	forbidden gesture hand not prohibit	no_good		1
+🙅‍♂️	man gesturing NO	forbidden gesture hand not prohibit	no_good_man ng_man		1
+🙅‍♀️	woman gesturing NO	forbidden gesture hand not prohibit	no_good_woman ng_woman		1
+🙆	person gesturing OK	exercise gesture hand omg	ok_person		1
+🙆‍♂️	man gesturing OK	exercise gesture hand omg	ok_man		1
+🙆‍♀️	woman gesturing OK	exercise gesture hand omg	ok_woman		1
+💁	person tipping hand	fetch flick flip gossip sarcasm sarcastic sassy seriously whatever	tipping_hand_person information_desk_person		1
+💁‍♂️	man tipping hand	fetch flick flip gossip sarcasm sarcastic sassy seriously whatever	tipping_hand_man sassy_man		1
+💁‍♀️	woman tipping hand	fetch flick flip gossip sarcasm sarcastic sassy seriously whatever	tipping_hand_woman sassy_woman		1
+🙋	person raising hand	gesture here know me pick question raise	raising_hand		1
+🙋‍♂️	man raising hand	gesture here know me pick question raise	raising_hand_man		1
+🙋‍♀️	woman raising hand	gesture here know me pick question raise	raising_hand_woman		1
+🧏	deaf person	accessibility ear gesture hear	=	c	1c
+🧏‍♂️	deaf man	accessibility ear gesture hear	=	c	1c
+🧏‍♀️	deaf woman	accessibility ear gesture hear	=	c	1c
+🙇	person bowing	apology ask beg favor forgive gesture meditate meditation pity regret sorry	bow		1
+🙇‍♂️	man bowing	apology ask beg favor forgive gesture meditate meditation pity regret sorry	bowing_man		1
+🙇‍♀️	woman bowing	apology ask beg favor forgive gesture meditate meditation pity regret sorry	bowing_woman		1
+🤦	person facepalming	again bewilder disbelief exasperation not oh omg shock smh	facepalm		1
+🤦‍♂️	man facepalming	again bewilder disbelief exasperation not oh omg shock smh	=		1
+🤦‍♀️	woman facepalming	again bewilder disbelief exasperation not oh omg shock smh	=		1
+🤷	person shrugging	doubt dunno guess idk ignorance indifference knows maybe whatever who	shrug		1
+🤷‍♂️	man shrugging	doubt dunno guess idk ignorance indifference knows maybe whatever who	=		1
+🤷‍♀️	woman shrugging	doubt dunno guess idk ignorance indifference knows maybe whatever who	=		1
+🧑‍⚕️	health worker	doctor healthcare nurse therapist	=	d	1d
+👨‍⚕️	man health worker	doctor healthcare nurse therapist	=		1
+👩‍⚕️	woman health worker	doctor healthcare nurse therapist	=		1
+🧑‍🎓	student	graduate	=	d	1d
+👨‍🎓	man student	graduate	=		1
+👩‍🎓	woman student	graduate	=		1
+🧑‍🏫	teacher	instructor lecturer professor	=	d	1d
+👨‍🏫	man teacher	instructor lecturer professor	=		1
+👩‍🏫	woman teacher	instructor lecturer professor	=		1
+🧑‍⚖️	judge	justice law scales	=	d	1d
+👨‍⚖️	man judge	justice law scales	=		1
+👩‍⚖️	woman judge	justice law scales	=		1
+🧑‍🌾	farmer	gardener rancher	=	d	1d
+👨‍🌾	man farmer	gardener rancher	=		1
+👩‍🌾	woman farmer	gardener rancher	=		1
+🧑‍🍳	cook	chef	=	d	1d
+👨‍🍳	man cook	chef	=		1
+👩‍🍳	woman cook	chef	=		1
+🧑‍🔧	mechanic	electrician plumber tradesperson	=	d	1d
+👨‍🔧	man mechanic	electrician plumber tradesperson	=		1
+👩‍🔧	woman mechanic	electrician plumber tradesperson	=		1
+🧑‍🏭	factory worker	assembly industrial	=	d	1d
+👨‍🏭	man factory worker	assembly industrial	=		1
+👩‍🏭	woman factory worker	assembly industrial	=		1
+🧑‍💼	office worker	architect business manager white -collar	=	d	1d
+👨‍💼	man office worker	architect business manager white -collar	=		1
+👩‍💼	woman office worker	architect business manager white -collar	=		1
+🧑‍🔬	scientist	biologist chemist engineer mathematician physicist	=	d	1d
+👨‍🔬	man scientist	biologist chemist engineer mathematician physicist	=		1
+👩‍🔬	woman scientist	biologist chemist engineer mathematician physicist	=		1
+🧑‍💻	technologist	coder computer developer inventor software	=	d	1d
+👨‍💻	man technologist	coder computer developer inventor software	=		1
+👩‍💻	woman technologist	coder computer developer inventor software	=		1
+🧑‍🎤	singer	actor entertainer rockstar star	=	d	1d
+👨‍🎤	man singer	actor entertainer rockstar star	=		1
+👩‍🎤	woman singer	actor entertainer rockstar star	=		1
+🧑‍🎨	artist	palette	=	d	1d
+👨‍🎨	man artist	palette	=		1
+👩‍🎨	woman artist	palette	=		1
+🧑‍✈️	pilot	plane	=	d	1d
+👨‍✈️	man pilot	plane	=		1
+👩‍✈️	woman pilot	plane	=		1
+🧑‍🚀	astronaut	rocket space	=	d	1d
+👨‍🚀	man astronaut	rocket space	=		1
+👩‍🚀	woman astronaut	rocket space	=		1
+🧑‍🚒	firefighter	firetruck	=	d	1d
+👨‍🚒	man firefighter	firetruck	=		1
+👩‍🚒	woman firefighter	firetruck	=		1
+👮	police officer	apprehend arrest citation cop law over pulled undercover	= cop		1
+👮‍♂️	man police officer	apprehend arrest citation cop law over pulled undercover	policeman		1
+👮‍♀️	woman police officer	apprehend arrest citation cop law over pulled undercover	policewoman		1
+🕵️	detective	sleuth spy	=		1
+🕵️‍♂️	man detective	sleuth spy	male_detective		1
+🕵️‍♀️	woman detective	sleuth spy	female_detective		1
+💂	guard	buckingham helmet london palace	=		1
+💂‍♂️	man guard	buckingham helmet london palace	guardsman		1
+💂‍♀️	woman guard	buckingham helmet london palace	guardswoman		1
+🥷	ninja	assassin fighter hidden person secret skills sly soldier stealth war	=	e	1e
+👷	construction worker	build fix hardhat hat man person rebuild remodel repair	=		1
+👷‍♂️	man construction worker	build fix hardhat hat rebuild remodel repair	construction_worker_man		1
+👷‍♀️	woman construction worker	build fix hardhat hat man rebuild remodel repair	construction_worker_woman		1
+🫅	person with crown	monarch noble regal royalty	=	g	1g
+🤴	prince	crown fairytale fantasy king royalty tale	=		1
+👸	princess	crown fairytale fantasy queen royalty tale	=		1
+👳	person wearing turban		person_with_turban		1
+👳‍♂️	man wearing turban		man_with_turban		1
+👳‍♀️	woman wearing turban		woman_with_turban		1
+👲	person with skullcap	cap chinese guapi hat mao pi	man_with_gua_pi_mao		1
+🧕	woman with headscarf	bandana hijab kerchief mantilla tichel	=		1
+🤵	person in tuxedo	formal wedding	=		1
+🤵‍♂️	man in tuxedo	formal groom wedding	=	e	1e
+🤵‍♀️	woman in tuxedo	formal wedding	=	e	1e
+👰	person with veil	wedding	=		1
+👰‍♂️	man with veil	wedding	=	e	1e
+👰‍♀️	woman with veil	bride wedding	= bride_with_veil	e	1e
+🤰	pregnant woman		=		1
+🫃	pregnant man	belly bloated full overeat	=	g	1g
+🫄	pregnant person	belly bloated full overeat stuffed	=	g	1g
+🤱	breast-feeding	baby feeding mom mother nursing woman	=		1
+👩‍🍼	woman feeding baby	mom mother nanny newborn nursing	=	e	1e
+👨‍🍼	man feeding baby	dad father nanny newborn nursing	=	e	1e
+🧑‍🍼	person feeding baby	nanny newborn nursing parent	=	e	1e
+👼	baby angel	church face fairytale fantasy tale	angel		1
+🎅	Santa Claus	celebration christmas fairy fantasy father holiday merry tale xmas	santa		1
+🤶	Mrs. Claus	celebration christmas fairy fantasy holiday merry mother santa tale xmas	=		1
+🧑‍🎄	Mx Claus	celebration christmas fairy fantasy holiday merry santa tale xmas	=	e	1e
+🦸	superhero	good hero superpower	=	b	1b
+🦸‍♂️	man superhero	good hero superpower	superhero_man	b	1b
+🦸‍♀️	woman superhero	good heroine superpower	superhero_woman	b	1b
+🦹	supervillain	bad criminal evil superpower villain	=	b	1b
+🦹‍♂️	man supervillain	bad criminal evil superpower villain	supervillain_man	b	1b
+🦹‍♀️	woman supervillain	bad criminal evil superpower villain	supervillain_woman	b	1b
+🧙	mage	fantasy magic play sorcerer sorceress sorcery spell summon witch wizard	=		1
+🧙‍♂️	man mage	fantasy magic play sorcerer sorceress sorcery spell summon witch wizard	mage_man		1
+🧙‍♀️	woman mage	fantasy magic play sorcerer sorceress sorcery spell summon witch wizard	mage_woman		1
+🧚	fairy	fairytale fantasy myth person pixie tale wings	=		1
+🧚‍♂️	man fairy	fairytale fantasy myth oberon person pixie puck tale wings	fairy_man		1
+🧚‍♀️	woman fairy	fairytale fantasy myth person pixie tale titania wings	fairy_woman		1
+🧛	vampire	blood dracula fangs halloween scary supernatural teeth undead	=		1
+🧛‍♂️	man vampire	blood fangs halloween scary supernatural teeth undead	vampire_man		1
+🧛‍♀️	woman vampire	blood fangs halloween scary supernatural teeth undead	vampire_woman		1
+🧜	merperson	creature fairytale folklore ocean sea siren trident	=		1
+🧜‍♂️	merman	creature fairytale folklore neptune ocean poseidon sea siren trident triton	=		1
+🧜‍♀️	mermaid	creature fairytale folklore merwoman ocean sea siren trident	=		1
+🧝	elf	elves enchantment fantasy folklore magical myth	=		1
+🧝‍♂️	man elf	elves enchantment fantasy folklore magical myth	elf_man		1
+🧝‍♀️	woman elf	elves enchantment fantasy folklore magical myth	elf_woman		1
+🧞	genie	djinn fantasy jinn lamp myth rub wishes	=
+🧞‍♂️	man genie	djinn fantasy jinn lamp myth rub wishes	genie_man
+🧞‍♀️	woman genie	djinn fantasy jinn lamp myth rub wishes	genie_woman
+🧟	zombie	apocalypse dead halloween horror scary undead walking	=
+🧟‍♂️	man zombie	apocalypse dead halloween horror scary undead walking	zombie_man
+🧟‍♀️	woman zombie	apocalypse dead halloween horror scary undead walking	zombie_woman
+🧌	troll	fairy fantasy monster tale trolling	=	g
+🫈	hairy creature	bigfoot cryptid forest giant sasquatch woodwose yeti	=	k
+💆	person getting massage	face headache relaxing salon soothe spa tension therapy treatment	massage		1
+💆‍♂️	man getting massage	face headache relaxing salon soothe spa tension therapy treatment	massage_man		1
+💆‍♀️	woman getting massage	face headache relaxing salon soothe spa tension therapy treatment	massage_woman		1
+💇	person getting haircut	barber beauty chop cosmetology cut groom parlor shears style	haircut		1
+💇‍♂️	man getting haircut	barber beauty chop cosmetology cut groom parlor person shears style	haircut_man		1
+💇‍♀️	woman getting haircut	barber beauty chop cosmetology cut groom parlor person shears style	haircut_woman		1
+🚶	person walking	amble gait hike man pace pedestrian stride stroll	walking		1
+🚶‍♂️	man walking	amble gait hike pace pedestrian stride stroll	walking_man		1
+🚶‍♀️	woman walking	amble gait hike man pace pedestrian stride stroll	walking_woman		1
+🚶‍➡️	person walking: facing right	amble gait hike man pace pedestrian stride stroll	=	i	1i
+🚶‍♀️‍➡️	woman walking: facing right	amble gait hike man pace pedestrian stride stroll	=	i	1i
+🚶‍♂️‍➡️	man walking: facing right	amble gait hike pace pedestrian stride stroll	=	i	1i
+🧍	person standing		standing_person	c	1c
+🧍‍♂️	man standing		standing_man	c	1c
+🧍‍♀️	woman standing		standing_woman	c	1c
+🧎	person kneeling	knees	kneeling_person	c	1c
+🧎‍♂️	man kneeling	knees	kneeling_man	c	1c
+🧎‍♀️	woman kneeling	knees	kneeling_woman	c	1c
+🧎‍➡️	person kneeling: facing right	knees	=	i	1i
+🧎‍♀️‍➡️	woman kneeling: facing right	knees	=	i	1i
+🧎‍♂️‍➡️	man kneeling: facing right	knees	=	i	1i
+🧑‍🦯	person with white cane	accessibility blind probing	person_with_probing_cane	d	1d
+🧑‍🦯‍➡️	person with white cane: facing right	accessibility blind probing	=	i	1i
+👨‍🦯	man with white cane	accessibility blind probing	man_with_probing_cane	c	1c
+👨‍🦯‍➡️	man with white cane: facing right	accessibility blind probing	=	i	1i
+👩‍🦯	woman with white cane	accessibility blind probing	woman_with_probing_cane	c	1c
+👩‍🦯‍➡️	woman with white cane: facing right	accessibility blind probing	=	i	1i
+🧑‍🦼	person in motorized wheelchair	accessibility	=	d	1d
+🧑‍🦼‍➡️	person in motorized wheelchair: facing right	accessibility	=	i	1i
+👨‍🦼	man in motorized wheelchair	accessibility	=	c	1c
+👨‍🦼‍➡️	man in motorized wheelchair: facing right	accessibility	=	i	1i
+👩‍🦼	woman in motorized wheelchair	accessibility	=	c	1c
+👩‍🦼‍➡️	woman in motorized wheelchair: facing right	accessibility	=	i	1i
+🧑‍🦽	person in manual wheelchair	accessibility	=	d	1d
+🧑‍🦽‍➡️	person in manual wheelchair: facing right	accessibility	=	i	1i
+👨‍🦽	man in manual wheelchair	accessibility	=	c	1c
+👨‍🦽‍➡️	man in manual wheelchair: facing right	accessibility	=	i	1i
+👩‍🦽	woman in manual wheelchair	accessibility	=	c	1c
+👩‍🦽‍➡️	woman in manual wheelchair: facing right	accessibility	=	i	1i
+🏃	person running	fast hurry marathon move quick race racing rush speed	runner running		1
+🏃‍♂️	man running	fast hurry marathon move quick race racing rush speed	running_man		1
+🏃‍♀️	woman running	fast hurry marathon move quick race racing rush speed	running_woman		1
+🏃‍➡️	person running: facing right	fast hurry marathon move quick race racing rush speed	=	i	1i
+🏃‍♀️‍➡️	woman running: facing right	fast hurry marathon move quick race racing rush speed	=	i	1i
+🏃‍♂️‍➡️	man running: facing right	fast hurry marathon move quick race racing rush speed	=	i	1i
+🧑‍🩰	ballet dancer		=	k	1k
+💃	woman dancing	dancer elegant festive flair flamenco groove lets salsa tango	= dancer		1
+🕺	man dancing	dancer elegant festive flair flamenco groove lets salsa tango	=		1
+🕴️	person in suit levitating	business	business_suit_levitating		1
+👯	people with bunny ears	bestie bff counterpart dancer double identical pair partying soulmate twinsies	dancers		1k 🧑‍🐰‍🧑k
+👯‍♂️	men with bunny ears	bestie bff counterpart dancer double identical pair partying people soulmate twinsies	dancing_men		1k 👨‍🐰‍👨k
+👯‍♀️	women with bunny ears	bestie bff counterpart dancer double identical pair partying people soulmate twinsies	dancing_women		1k 👩‍🐰‍👩k
+🧖	person in steamy room	day luxurious pamper relax sauna spa steambath unwind	sauna_person		1
+🧖‍♂️	man in steamy room	day luxurious pamper relax sauna spa steambath unwind	sauna_man		1
+🧖‍♀️	woman in steamy room	day luxurious pamper relax sauna spa steambath unwind	sauna_woman		1
+🧗	person climbing	climber mountain rock scale up	climbing		1
+🧗‍♂️	man climbing	climber mountain rock scale up	climbing_man		1
+🧗‍♀️	woman climbing	climber mountain rock scale up	climbing_woman		1
+🤺	person fencing	fencer sword	=
+🏇	horse racing	jockey racehorse riding sport	=		1
+⛷️	skier	snow	=
+🏂	snowboarder	ski sport	=		1
+🏌️	person golfing	ball birdie caddy driving green pga putt range tee	golfing		1
+🏌️‍♂️	man golfing	ball birdie caddy driving green pga putt range tee	golfing_man		1
+🏌️‍♀️	woman golfing	ball birdie caddy driving green pga putt range tee	golfing_woman		1
+🏄	person surfing	beach ocean sport surfer swell waves	surfer		1
+🏄‍♂️	man surfing	beach ocean sport surfer swell waves	surfing_man		1
+🏄‍♀️	woman surfing	beach ocean person sport surfer swell waves	surfing_woman		1
+🚣	person rowing boat	canoe cruise fishing lake oar paddle raft river rowboat	rowboat		1
+🚣‍♂️	man rowing boat	canoe cruise fishing lake oar paddle raft river rowboat	rowing_man		1
+🚣‍♀️	woman rowing boat	canoe cruise fishing lake oar paddle raft river rowboat	rowing_woman		1
+🏊	person swimming	freestyle sport swimmer triathlon	swimmer		1
+🏊‍♂️	man swimming	freestyle sport swimmer triathlon	swimming_man		1
+🏊‍♀️	woman swimming	freestyle man sport swimmer triathlon	swimming_woman		1
+⛹️	person bouncing ball	athletic basketball championship dribble net player throw	bouncing_ball_person		1
+⛹️‍♂️	man bouncing ball	athletic basketball championship dribble net player throw	bouncing_ball_man basketball_man		1
+⛹️‍♀️	woman bouncing ball	athletic basketball championship dribble net player throw	bouncing_ball_woman basketball_woman		1
+🏋️	person lifting weights	barbell bodybuilder deadlift lifter powerlifting weightlifter workout	weight_lifting		1
+🏋️‍♂️	man lifting weights	barbell bodybuilder deadlift lifter powerlifting weightlifter workout	weight_lifting_man		1
+🏋️‍♀️	woman lifting weights	barbell bodybuilder deadlift lifter powerlifting weightlifter workout	weight_lifting_woman		1
+🚴	person biking	bicycle bicyclist bike cycle cyclist riding sport	bicyclist		1
+🚴‍♂️	man biking	bicycle bicyclist bike cycle cyclist riding sport	biking_man		1
+🚴‍♀️	woman biking	bicycle bicyclist bike cycle cyclist riding sport	biking_woman		1
+🚵	person mountain biking	bicycle bicyclist bike cycle cyclist riding sport	mountain_bicyclist		1
+🚵‍♂️	man mountain biking	bicycle bicyclist bike cycle cyclist riding sport	mountain_biking_man		1
+🚵‍♀️	woman mountain biking	bicycle bicyclist bike cycle cyclist riding sport	mountain_biking_woman		1
+🤸	person cartwheeling	active excited flip gymnastics happy somersault	cartwheeling		1
+🤸‍♂️	man cartwheeling	active excited flip gymnastics happy somersault	=		1
+🤸‍♀️	woman cartwheeling	active excited flip gymnastics happy somersault	=		1
+🤼	people wrestling	combat duel grapple ring tournament wrestle	wrestling		1k 🧑‍🫯‍🧑k
+🤼‍♂️	men wrestling	combat duel grapple ring tournament wrestle	=		1k 👨‍🫯‍👨k
+🤼‍♀️	women wrestling	combat duel grapple ring tournament wrestle	=		1k 👩‍🫯‍👩k
+🤽	person playing water polo	sport swimming waterpolo	water_polo		1
+🤽‍♂️	man playing water polo	sport swimming waterpolo	=		1
+🤽‍♀️	woman playing water polo	sport swimming waterpolo	=		1
+🤾	person playing handball	athletics ball catch chuck hurl lob pitch sport throw toss	handball_person		1
+🤾‍♂️	man playing handball	athletics ball catch chuck hurl lob pitch sport throw toss	=		1
+🤾‍♀️	woman playing handball	athletics ball catch chuck hurl lob pitch sport throw toss	=		1
+🤹	person juggling	act balance balancing handle juggle manage multitask skill	juggling_person		1
+🤹‍♂️	man juggling	act balance balancing handle juggle manage multitask skill	=		1
+🤹‍♀️	woman juggling	act balance balancing handle juggle manage multitask skill	=		1
+🧘	person in lotus position	cross legged legs meditation peace relax serenity yoga yogi zen	lotus_position		1
+🧘‍♂️	man in lotus position	cross legged legs meditation peace relax serenity yoga yogi zen	lotus_position_man		1
+🧘‍♀️	woman in lotus position	cross legged legs meditation peace relax serenity yoga yogi zen	lotus_position_woman		1
+🛀	person taking bath	bathtub tub	bath		1
+🛌	person in bed	bedtime goodnight hotel nap night sleep tired zzz	sleeping_bed		1
+🧑‍🤝‍🧑	people holding hands	bae bestie bff couple dating flirt friends twins	=	c	2d
+👭	women holding hands	bae bestie bff couple dating flirt friends girls sisters twins	two_women_holding_hands		1c 👩‍🤝‍👩d
+👫	woman and man holding hands	bae bestie bff couple dating flirt friends twins	couple		1c 👩‍🤝‍👨c
+👬	men holding hands	bae bestie bff boys brothers couple dating flirt friends twins	two_men_holding_hands		1c 👨‍🤝‍👨d
+💏	kiss	anniversary babe bae couple date dating heart love mwah person romance together xoxo	couplekiss		1f 🧑‍❤️‍💋‍🧑f
+👩‍❤️‍💋‍👨	kiss: woman, man, light skin tone	anniversary babe bae couple date dating heart love mwah person romance together xoxo	couplekiss_man_woman		2f
+👨‍❤️‍💋‍👨	kiss: man, man, light skin tone	anniversary babe bae couple date dating heart love mwah person romance together xoxo	couplekiss_man_man		2f
+👩‍❤️‍💋‍👩	kiss: woman, woman, light skin tone	anniversary babe bae couple date dating heart love mwah person romance together xoxo	couplekiss_woman_woman		2f
+💑	couple with heart	anniversary babe bae dating kiss love person relationship romance together you	=		1f 🧑‍❤️‍🧑f
+👩‍❤️‍👨	couple with heart: woman, man, light skin tone	anniversary babe bae dating kiss love person relationship romance together you	couple_with_heart_woman_man		2f
+👨‍❤️‍👨	couple with heart: man, man, light skin tone	anniversary babe bae dating kiss love person relationship romance together you	couple_with_heart_man_man		2f
+👩‍❤️‍👩	couple with heart: woman, woman, light skin tone	anniversary babe bae dating kiss love person relationship romance together you	couple_with_heart_woman_woman		2f
+👨‍👩‍👦	family: man, woman, boy	child	=
+👨‍👩‍👧	family: man, woman, girl	child	=
+👨‍👩‍👧‍👦	family: man, woman, girl, boy	child	=
+👨‍👩‍👦‍👦	family: man, woman, boy, boy	child	=
+👨‍👩‍👧‍👧	family: man, woman, girl, girl	child	=
+👨‍👨‍👦	family: man, man, boy	child	=
+👨‍👨‍👧	family: man, man, girl	child	=
+👨‍👨‍👧‍👦	family: man, man, girl, boy	child	=
+👨‍👨‍👦‍👦	family: man, man, boy, boy	child	=
+👨‍👨‍👧‍👧	family: man, man, girl, girl	child	=
+👩‍👩‍👦	family: woman, woman, boy	child	=
+👩‍👩‍👧	family: woman, woman, girl	child	=
+👩‍👩‍👧‍👦	family: woman, woman, girl, boy	child	=
+👩‍👩‍👦‍👦	family: woman, woman, boy, boy	child	=
+👩‍👩‍👧‍👧	family: woman, woman, girl, girl	child	=
+👨‍👦	family: man, boy	child	=
+👨‍👦‍👦	family: man, boy, boy	child	=
+👨‍👧	family: man, girl	child	=
+👨‍👧‍👦	family: man, girl, boy	child	=
+👨‍👧‍👧	family: man, girl, girl	child	=
+👩‍👦	family: woman, boy	child	=
+👩‍👦‍👦	family: woman, boy, boy	child	=
+👩‍👧	family: woman, girl	child	=
+👩‍👧‍👦	family: woman, girl, boy	child	=
+👩‍👧‍👧	family: woman, girl, girl	child	=
+🗣️	speaking head	face silhouette	=
+👤	bust in silhouette	mysterious shadow	=
+👥	busts in silhouette	bff everyone friends people	=
+🫂	people hugging	comfort embrace farewell friendship goodbye hello love thanks	=	e
+👪	family	child	=
+🧑‍🧑‍🧒	family: adult, adult, child		=	i
+🧑‍🧑‍🧒‍🧒	family: adult, adult, child, child		=	i
+🧑‍🧒	family: adult, child		=	i
+🧑‍🧒‍🧒	family: adult, child, child		=	i
+👣	footprints	barefoot clothing omw print walk	=
+🫆	fingerprint	clue crime detective forensics identity mystery print safety trace	=	j
+#Animals & Nature
+🐵	monkey face	animal banana	=
+🐒	monkey	animal banana	=
+🦍	gorilla	animal	=
+🦧	orangutan	animal ape monkey	=	c
+🐶	dog face	adorbs animal pet puppies puppy	dog
+🐕	dog	animals dogs pet	dog2
+🦮	guide dog	accessibility animal blind	=	c
+🐕‍🦺	service dog	accessibility animal assistance	=	c
+🐩	poodle	animal dog fluffy	=
+🐺	wolf	animal face	=
+🦊	fox	animal face	fox_face
+🦝	raccoon	animal curious sly	=	b
+🐱	cat face	animal kitten kitty pet	cat
+🐈	cat	animals cats kitten pet	cat2
+🐈‍⬛	black cat	animal feline halloween meow unlucky	=	e
+🦁	lion	alpha animal face leo mane order rawr roar safari strong zodiac	=
+🐯	tiger face	animal big cat predator	tiger
+🐅	tiger	animal big cat predator zoo	tiger2
+🐆	leopard	animal big cat predator zoo	=
+🐴	horse face	animal dressage equine farm horses	horse
+🫎	moose	alces animal antlers elk mammal	=	h
+🫏	donkey	animal ass burro hinny mammal mule stubborn	=	h
+🐎	horse	animal equestrian farm racehorse racing	racehorse
+🦄	unicorn	face	=
+🦓	zebra	animal stripe	=
+🦌	deer	animal	=
+🦬	bison	animal buffalo herd wisent	=	e
+🐮	cow face	animal farm milk moo	cow
+🐂	ox	animals bull farm taurus zodiac	=
+🐃	water buffalo	animal zoo	=
+🐄	cow	animals farm milk moo	cow2
+🐷	pig face	animal bacon farm pork	pig
+🐖	pig	animal bacon farm pork sow	pig2
+🐗	boar	animal pig	=
+🐽	pig nose	animal face farm smell snout	=
+🐏	ram	animal aries horns male sheep zodiac zoo	=
+🐑	ewe	animal baa farm female fluffy lamb sheep wool	sheep
+🐐	goat	animal capricorn farm milk zodiac	=
+🐪	camel	animal desert dromedary hump one	dromedary_camel
+🐫	two-hump camel	animal bactrian desert hump	camel
+🦙	llama	alpaca animal guanaco vicuna wool	=	b
+🦒	giraffe	animal spots	=
+🐘	elephant	animal	=
+🦣	mammoth	animal extinction large tusk wooly	=	e
+🦏	rhinoceros	animal	=
+🦛	hippopotamus	animal	=	b
+🐭	mouse face	animal	mouse
+🐁	mouse	animals	mouse2
+🐀	rat	animal	=
+🐹	hamster	animal face pet	=
+🐰	rabbit face	animal bunny pet	rabbit
+🐇	rabbit	animal bunny pet	rabbit2
+🐿️	chipmunk	animal squirrel	=
+🦫	beaver	animal dam teeth	=	e
+🦔	hedgehog	animal spiny	=
+🦇	bat	animal vampire	=
+🐻	bear	animal face grizzly growl honey	=
+🐻‍❄️	polar bear	animal arctic white	=	e
+🐨	koala	animal australia bear down face marsupial under	=
+🐼	panda	animal bamboo face	panda_face
+🦥	sloth	lazy slow	=	c
+🦦	otter	animal fishing playful	=	c
+🦨	skunk	animal stink	=	c
+🦘	kangaroo	animal joey jump marsupial	=	b
+🦡	badger	animal honey pester	=	b
+🐾	paw prints	feet paws	feet =
+🦃	turkey	bird gobble thanksgiving	=
+🐔	chicken	animal bird ornithology	=
+🐓	rooster	animal bird ornithology	=
+🐣	hatching chick	animal baby bird egg	=
+🐤	baby chick	animal bird ornithology	=
+🐥	front-facing baby chick	animal bird newborn ornithology	hatched_chick
+🐦	bird	animal ornithology	=
+🐧	penguin	animal antarctica bird ornithology	=
+🕊️	dove	bird fly ornithology peace	=
+🦅	eagle	animal bird ornithology	=
+🦆	duck	animal bird ornithology	=
+🦢	swan	animal bird cygnet duckling ornithology ugly	=	b
+🦉	owl	animal bird ornithology wise	=
+🦤	dodo	animal bird extinction large ornithology	=	e
+🪶	feather	bird flight light plumage	=	e
+🦩	flamingo	animal bird flamboyant ornithology tropical	=	c
+🦚	peacock	animal bird colorful ornithology ostentatious peahen pretty proud	=	b
+🦜	parrot	animal bird ornithology pirate talk	=	b
+🪽	wing	angelic ascend aviation bird flying heavenly mythology soar	=	h
+🐦‍⬛	black bird	animal beak caw corvid crow ornithology raven rook	=	h
+🪿	goose	animal bird duck flock fowl gaggle gander geese honk ornithology silly	=	h
+🐦‍🔥	phoenix	ascend ascension emerge fantasy firebird glory immortal rebirth reincarnation reinvent renewal revival revive rise transform	=	i
+🐸	frog	animal face	=
+🐊	crocodile	animal zoo	=
+🐢	turtle	animal terrapin tortoise	=
+🦎	lizard	animal reptile	=
+🐍	snake	animal bearer ophiuchus serpent zodiac	=
+🐲	dragon face	animal fairytale tale	=
+🐉	dragon	animal fairytale knights tale	=
+🦕	sauropod	brachiosaurus brontosaurus dinosaur diplodocus	=
+🦖	T-Rex	dinosaur rex tyrannosaurus	t-rex
+🐳	spouting whale	animal beach face ocean	whale
+🐋	whale	animal beach ocean	whale2
+🐬	dolphin	animal beach flipper ocean	= flipper
+🫍	orca	marine ocean whale	=	k
+🦭	seal	animal lion ocean	=	e
+🐟	fish	animal dinner fishes fishing pisces zodiac	=
+🐠	tropical fish	animal fishes	=
+🐡	blowfish	animal fish	=
+🦈	shark	animal fish	=
+🐙	octopus	animal creature ocean	=
+🐚	spiral shell	animal beach conch sea	shell
+🪸	coral	change climate ocean reef sea	=	g
+🪼	jellyfish	animal aquarium burn invertebrate life marine ocean ouch plankton sea stinger tentacles	=	h
+🦀	crab	cancer zodiac	=
+🦞	lobster	animal bisque claws seafood	=	b
+🦐	shrimp	food shellfish small	=
+🦑	squid	animal food mollusk	=
+🦪	oyster	diving pearl	=	c
+🐌	snail	animal escargot garden nature slug	=
+🦋	butterfly	insect pretty	=
+🫌	monarch butterfly	caterpillar change fragile hope insect metamorphosis migration transformation	=	l
+🐛	bug	animal garden insect	=
+🐜	ant	animal garden insect	=
+🐝	honeybee	animal bee bumblebee insect nature spring	bee =
+🪲	beetle	animal bug insect	=	e
+🐞	lady beetle	animal garden insect ladybird ladybug nature	=
+🦗	cricket	animal bug grasshopper insect orthoptera	=
+🪳	cockroach	animal insect pest roach	=	e
+🕷️	spider	animal insect	=
+🕸️	spider web		=
+🦂	scorpion	scorpius zodiac	=
+🦟	mosquito	bite disease fever insect malaria pest virus	=	b
+🪰	fly	animal disease insect maggot pest rotting	=	e
+🪱	worm	animal annelid earthworm parasite	=	e
+🦠	microbe	amoeba bacteria science virus	=	b
+💐	bouquet	anniversary birthday date flower love plant romance	=
+🌸	cherry blossom	flower plant springtime	=
+💮	white flower		=
+🪷	lotus	beauty buddhism calm flower hinduism peace purity serenity	=	g
+🏵️	rosette	plant	=
+🌹	rose	beauty elegant flower love plant red valentine	=
+🥀	wilted flower	dying	=
+🌺	hibiscus	flower plant	=
+🌻	sunflower	flower outdoors plant	=
+🌼	blossom	buttercup dandelion flower plant	=
+🌷	tulip	blossom flower growth plant	=
+🪻	hyacinth	bloom bluebonnet flower indigo lavender lilac lupine plant purple shrub snapdragon spring violet	=	h
+🌱	seedling	plant sapling sprout young	=
+🪴	potted plant	decor grow house nurturing	=	e
+🌲	evergreen tree	christmas forest pine	=
+🌳	deciduous tree	forest green habitat shedding	=
+🌴	palm tree	beach plant tropical	=
+🌵	cactus	desert drought nature plant	=
+🌾	sheaf of rice	ear grains plant	ear_of_rice
+🌿	herb	leaf plant	=
+☘️	shamrock	irish plant	=
+🍀	four leaf clover	4 -leaf irish lucky plant	=
+🍁	maple leaf	falling	=
+🍂	fallen leaf	autumn falling	=
+🍃	leaf fluttering in wind	blow	leaves
+🪹	empty nest	branch home nesting	=	g
+🪺	nest with eggs	bird branch nesting	=	g
+🍄	mushroom	fungus toadstool	=
+🪾	leafless tree	bare barren branches dead drought trunk winter wood	=	j
+#Food & Drink
+🍇	grapes	dionysus fruit	=
+🍈	melon	cantaloupe fruit	=
+🍉	watermelon	fruit	=
+🍊	tangerine	citrus fruit nectarine orange vitamin	= orange mandarin
+🍋	lemon	citrus fruit sour	=
+🍋‍🟩	lime	acidity citrus cocktail fruit garnish key margarita mojito refreshing salsa sour tangy tequila tropical zest	=	i
+🍌	banana	fruit potassium	=
+🍍	pineapple	colada fruit pina tropical	=
+🥭	mango	food fruit tropical	=	b
+🍎	red apple	diet food fruit health ripe	apple
+🍏	green apple	fruit	=
+🍐	pear	fruit	=
+🍑	peach	fruit	=
+🍒	cherries	berries cherry fruit red	=
+🍓	strawberry	berry fruit	=
+🫐	blueberries	berries berry bilberry blueberry food fruit	=	e
+🥝	kiwi fruit	food	=
+🍅	tomato	food fruit vegetable	=
+🫒	olive	food	=	e
+🥥	coconut	colada palm pina	=
+🥑	avocado	food fruit	=
+🍆	eggplant	aubergine vegetable	=
+🥔	potato	food vegetable	=
+🥕	carrot	food vegetable	=
+🌽	ear of corn	crops farm maize maze	corn
+🌶️	hot pepper		=
+🫑	bell pepper	capsicum food vegetable	=	e
+🥒	cucumber	food pickle vegetable	=
+🫝	pickle	brine condiment cucumber ferment gherkin relish trouble	=	l
+🥬	leafy green	bok burgers cabbage choy kale lettuce salad	=	b
+🥦	broccoli	cabbage wild	=
+🧄	garlic	flavoring	=	c
+🧅	onion	flavoring	=	c
+🥜	peanuts	food nut vegetable	=
+🫘	beans	food kidney legume small	=	g
+🌰	chestnut	almond plant	=
+🫚	ginger root	beer health herb natural spice	=	h
+🫛	pea pod	beanstalk edamame legume soybean vegetable veggie	=	h
+🍄‍🟫	brown mushroom	food fungi fungus nature pizza portobello shiitake shroom spore sprout toppings truffle vegetable vegetarian veggie	=	i
+🫜	root vegetable	beet food garden radish salad turnip vegetarian	=	j
+🍞	bread	carbs food grain loaf restaurant toast wheat	=
+🥐	croissant	bread breakfast crescent food french roll	=
+🥖	baguette bread	food french	=
+🫓	flatbread	arepa bread food gordita lavash naan pita	=	e
+🥨	pretzel	convoluted twisted	=
+🥯	bagel	bakery bread breakfast schmear	=	b
+🥞	pancakes	breakfast crepe food hotcake	=
+🧇	waffle	breakfast indecisive iron	=	c
+🧀	cheese wedge		cheese
+🍖	meat on bone		=
+🍗	poultry leg	bone chicken drumstick hungry turkey	=
+🥩	cut of meat	chop lambchop porkchop red steak	=
+🥓	bacon	breakfast food meat	=
+🍔	hamburger	burger eat fast food hungry	=
+🍟	french fries	fast food	fries
+🍕	pizza	cheese food hungry pepperoni slice	=
+🌭	hot dog	frankfurter hotdog sausage	hotdog
+🥪	sandwich	bread	=
+🌮	taco	mexican	=
+🌯	burrito	mexican wrap	=
+🫔	tamale	food mexican pamonha wrapped	=	e
+🥙	stuffed flatbread	falafel food gyro kebab	=
+🧆	falafel	chickpea meatball	=	c
+🥚	egg	breakfast food	=
+🍳	cooking	breakfast easy egg frying over pan restaurant side sunny up	fried_egg
+🥘	shallow pan of food	casserole paella	=
+🍲	pot of food	soup stew	stew
+🫕	fondue	cheese chocolate food melted pot ski	=	e
+🥣	bowl with spoon	breakfast cereal congee oatmeal porridge	=
+🥗	green salad	food	=
+🍿	popcorn	corn movie	=
+🧈	butter	dairy	=	c
+🧂	salt	condiment flavor mad salty shaker taste upset	=	b
+🥫	canned food		=
+🍱	bento box	food	bento
+🍘	rice cracker	food	=
+🍙	rice ball	food japanese	=
+🍚	cooked rice	food	rice
+🍛	curry rice	food	curry
+🍜	steaming bowl	chopsticks food noodle pho ramen soup	ramen
+🍝	spaghetti	food meatballs pasta restaurant	=
+🍠	roasted sweet potato	food	sweet_potato
+🍢	oden	food kebab restaurant seafood skewer stick	=
+🍣	sushi	food	=
+🍤	fried shrimp	prawn tempura	=
+🍥	fish cake with swirl	food pastry restaurant	fish_cake
+🥮	moon cake	autumn festival yuebing	=	b
+🍡	dango	dessert japanese skewer stick sweet	=
+🥟	dumpling	empanada gyoza jiaozi pierogi potsticker	=
+🥠	fortune cookie	prophecy	=
+🥡	takeout box	chopsticks delivery food oyster pail	=
+🍦	soft ice cream	dessert food icecream restaurant serve sweet	icecream
+🍧	shaved ice	dessert restaurant sweet	=
+🍨	ice cream	dessert food restaurant sweet	=
+🍩	doughnut	breakfast dessert donut food sweet	=
+🍪	cookie	chip chocolate dessert sweet	=
+🎂	birthday cake	bday celebration dessert happy pastry sweet	birthday
+🍰	shortcake	cake dessert pastry slice sweet	cake
+🧁	cupcake	bakery dessert sprinkles sugar sweet treat	=	b
+🥧	pie	apple filling fruit meat pastry pumpkin slice	=
+🍫	chocolate bar	candy dessert halloween sweet tooth	=
+🍬	candy	cavities dessert halloween restaurant sweet tooth wrapper	=
+🍭	lollipop	candy dessert food restaurant sweet	=
+🍮	custard	dessert pudding sweet	=
+🍯	honey pot	barrel bear food honeypot jar sweet	=
+🍼	baby bottle	babies birth born drink infant milk newborn	=
+🥛	glass of milk	drink	milk_glass
+☕	hot beverage	cafe caffeine chai coffee drink morning steaming tea	coffee
+🫖	teapot	brew drink food pot	=	e
+🍵	teacup without handle	beverage cup drink oolong	tea
+🍶	sake	bar beverage bottle cup drink restaurant	=
+🍾	bottle with popping cork	bar drink	champagne
+🍷	wine glass	alcohol bar beverage booze club drinking drinks restaurant	=
+🍸	cocktail glass	alcohol bar booze club drinking drinks mad martini men	cocktail
+🍹	tropical drink	alcohol bar booze club cocktail drinking drinks drunk mai party tai tropics	=
+🍺	beer mug	alcohol ale bar booze drinking drinks octoberfest oktoberfest pint stein summer	beer
+🍻	clinking beer mugs	alcohol bar booze bottoms cheers drinking drinks	beers
+🥂	clinking glasses	celebrate drink	=
+🥃	tumbler glass	liquor scotch shot whiskey whisky	=
+🫗	pouring liquid	accident drink empty glass oops spill water	=	g
+🥤	cup with straw	drink juice malt soda soft water	=
+🧋	bubble tea	boba food milk pearl	=	e
+🧃	beverage box	juice straw sweet	=	c
+🧉	mate	drink	=	c
+🧊	ice	cold cube iceberg	ice_cube	c
+🥢	chopsticks	hashi jeotgarak kuaizi	=
+🍽️	fork and knife with plate	cooking dinner eat	plate_with_cutlery
+🍴	fork and knife	breakfast breaky cooking cutlery delicious dinner eat feed food hungry lunch restaurant yummy	=
+🥄	spoon	eat tableware	=
+🔪	kitchen knife	chef cooking hocho tool weapon	hocho knife
+🫙	jar	condiment container empty nothing sauce store	=	g
+🏺	amphora	aquarius cooking drink jug tool weapon zodiac	=
+#Travel & Places
+🌍	globe showing Europe-Africa	africa earth world	earth_africa
+🌎	globe showing Americas	earth world	earth_americas
+🌏	globe showing Asia-Australia	australia earth world	earth_asia
+🌐	globe with meridians	earth internet web worldwide	=
+🗺️	world map		=
+🗾	map of Japan		japan
+🧭	compass	direction magnetic navigation orienteering	=	b
+🏔️	snow-capped mountain	cold	mountain_snow
+⛰️	mountain		=
+🛘	landslide	avalanche danger disaster earthquake mountain mudslide rocks	=	k
+🌋	volcano	eruption mountain nature	=
+🗻	mount fuji	mountain nature	=
+🏕️	camping		=
+🏖️	beach with umbrella		beach_umbrella
+🏜️	desert		=
+🏝️	desert island		=
+🏞️	national park		=
+🏟️	stadium		=
+🏛️	classical building		=
+🏗️	building construction	crane	=
+🧱	brick	bricks clay mortar wall	bricks	b
+🪨	rock	boulder heavy solid stone tough	=	e
+🪵	wood	log lumber timber	=	e
+🛖	hut	home house roundhouse shelter yurt	=	e
+🏘️	houses		=
+🏚️	derelict house	home	=
+🏠	house	building country heart home ranch settle simple suburban suburbia where	=
+🏡	house with garden	building country heart home ranch settle simple suburban suburbia where	=
+🏢	office building	city cubical job	office
+🏣	Japanese post office	building	post_office
+🏤	post office	building european	european_post_office
+🏥	hospital	building doctor medicine	=
+🏦	bank	building	=
+🏨	hotel	building	=
+🏩	love hotel	building	=
+🏪	convenience store	24 building hours	=
+🏫	school	building	=
+🏬	department store	building	=
+🏭	factory	building	=
+🏯	Japanese castle	building	=
+🏰	castle	building european	european_castle
+💒	wedding	chapel hitched nuptials romance	=
+🗼	Tokyo tower		=
+🗽	Statue of Liberty	new nyc york	=
+⛪	church	bless chapel christian cross religion	=
+🕌	mosque	islam masjid muslim religion	=
+🛕	hindu temple		=	c
+🕍	synagogue	jewish judaism religion temple	=
+⛩️	shinto shrine	religion	=
+🕋	kaaba	hajj islam muslim religion umrah	=
+⛲	fountain		=
+⛺	tent	camping	=
+🌁	foggy		=
+🌃	night with stars		=
+🏙️	cityscape		=
+🌄	sunrise over mountains	morning	=
+🌅	sunrise	morning nature	=
+🌆	cityscape at dusk	building evening landscape sunset	city_sunset
+🌇	sunset	building dusk	city_sunrise
+🌉	bridge at night		=
+♨️	hot springs	hotsprings steaming	hotsprings
+🎠	carousel horse	entertainment	=
+🛝	playground slide	amusement park playing sliding theme	=	g
+🎡	ferris wheel	amusement park theme	=
+🎢	roller coaster	amusement park theme	=
+💈	barber pole	cut fresh haircut shave	barber
+🎪	circus tent		=
+🚂	locomotive	caboose engine railway steam trains travel	steam_locomotive
+🚃	railway car	electric train tram travel trolleybus	=
+🚄	high-speed train	railway shinkansen speed	bullettrain_side
+🚅	bullet train	high -speed nose railway shinkansen speed travel	bullettrain_front
+🚆	train	arrived choo railway	train2
+🚇	metro	subway travel	=
+🚈	light rail	arrived monorail railway	=
+🚉	station	railway train	=
+🚊	tram	trolleybus	=
+🚝	monorail	vehicle	=
+🚞	mountain railway	car trip	=
+🚋	tram car	bus trolleybus	train
+🚌	bus	school vehicle	=
+🚍	oncoming bus	cars	=
+🚎	trolleybus	bus tram	=
+🚐	minibus	bus drive van vehicle	=
+🚑	ambulance	emergency vehicle	=
+🚒	fire engine	truck	=
+🚓	police car	5 0 cops patrol	=
+🚔	oncoming police car		=
+🚕	taxi	cabbie car drive vehicle yellow	=
+🚖	oncoming taxi	cabbie cars drove hail yellow	=
+🚗	automobile	car driving vehicle	car red_car
+🚘	oncoming automobile	cars drove vehicle	=
+🚙	sport utility vehicle	car drive recreational sportutility	blue_car
+🛻	pickup truck	automobile car flatbed -up transportation	=	e
+🚚	delivery truck	car drive vehicle	truck
+🚛	articulated lorry	car drive move semi truck vehicle	=
+🚜	tractor	vehicle	=
+🏎️	racing car	zoom	=
+🏍️	motorcycle	racing	=
+🛵	motor scooter		=
+🦽	manual wheelchair	accessibility	=	c
+🦼	motorized wheelchair	accessibility	=	c
+🛺	auto rickshaw	tuk	=	c
+🚲	bicycle	bike class cycle cycling cyclist gang ride spinning	bike
+🛴	kick scooter		=
+🛹	skateboard	board skater wheels	=	b
+🛼	roller skate	blades skates sport	=	e
+🚏	bus stop	busstop	busstop
+🛣️	motorway	highway road	=
+🛤️	railway track	train	=
+🛢️	oil drum		=
+⛽	fuel pump	diesel fuelpump gasoline station	fuelpump
+🛞	wheel	car circle tire turn vehicle	=	g
+🚨	police car light	alarm alert beacon emergency revolving siren	rotating_light
+🚥	horizontal traffic light	intersection signal stoplight	traffic_light
+🚦	vertical traffic light	drove intersection signal stoplight	=
+🛑	stop sign	octagonal	=
+🚧	construction	barrier	=
+🛙	lighthouse	beacon enlightenment guidance hope maritime navigation sea signal	=	l
+⚓	anchor	ship tool	=
+🛟	ring buoy	float lifesaver preserver rescue safety saver swim	=	g
+⛵	sailboat	boat resort sailing sea yacht	boat =
+🛶	canoe	boat	=
+🚤	speedboat	billionaire boat lake luxury millionaire summer travel	=
+🛳️	passenger ship		=
+⛴️	ferry	boat passenger	=
+🛥️	motor boat	motorboat	=
+🚢	ship	boat passenger travel	=
+✈️	airplane	aeroplane flying jet plane travel	=
+🛩️	small airplane	aeroplane plane	=
+🛫	airplane departure	aeroplane check -in departures plane	flight_departure
+🛬	airplane arrival	aeroplane arrivals arriving landing plane	flight_arrival
+🪂	parachute	hang -glide parasail skydive	=	c
+💺	seat	chair	=
+🚁	helicopter	copter roflcopter travel vehicle	=
+🚟	suspension railway		=
+🚠	mountain cableway	gondola lift ski	=
+🚡	aerial tramway	cable car gondola ropeway	=
+🛰️	satellite	space	artificial_satellite
+🚀	rocket	launch rockets space travel	=
+🛸	flying saucer	aliens extra terrestrial ufo	=
+🛎️	bellhop bell	hotel	=
+🧳	luggage	bag packing roller suitcase travel	=	b
+⌛	hourglass done	sand timer	hourglass
+⏳	hourglass not done	flowing hours sand timer waiting yolo	hourglass_flowing_sand
+⌚	watch	clock time	=
+⏰	alarm clock	hours hrs late time waiting	=
+⏱️	stopwatch	clock time	=
+⏲️	timer clock		=
+🕰️	mantelpiece clock	time	=
+🕛	twelve o’clock	12 00 clock time	clock12
+🕧	twelve-thirty	12 30 clock thirty time	clock1230
+🕐	one o’clock	1 00 clock time	clock1
+🕜	one-thirty	1 30 clock thirty time	clock130
+🕑	two o’clock	2 00 clock time	clock2
+🕝	two-thirty	2 30 clock thirty time	clock230
+🕒	three o’clock	3 00 clock time	clock3
+🕞	three-thirty	30 clock thirty time	clock330
+🕓	four o’clock	4 00 clock time	clock4
+🕟	four-thirty	30 4 clock thirty time	clock430
+🕔	five o’clock	5 00 clock time	clock5
+🕠	five-thirty	30 5 clock thirty time	clock530
+🕕	six o’clock	6 00 clock time	clock6
+🕡	six-thirty	30 6 clock thirty	clock630
+🕖	seven o’clock	7 00 clock	clock7
+🕢	seven-thirty	30 7 clock thirty	clock730
+🕗	eight o’clock	8 00 clock time	clock8
+🕣	eight-thirty	30 8 clock thirty time	clock830
+🕘	nine o’clock	9 00 clock time	clock9
+🕤	nine-thirty	30 9 clock thirty time	clock930
+🕙	ten o’clock	10 00 clock	clock10
+🕥	ten-thirty	10 30 clock thirty time	clock1030
+🕚	eleven o’clock	11 00 clock time	clock11
+🕦	eleven-thirty	11 30 clock thirty time	clock1130
+🌑	new moon	dark space	=
+🌒	waxing crescent moon	dreams space	=
+🌓	first quarter moon	space	=
+🌔	waxing gibbous moon	space	moon =
+🌕	full moon	space	=
+🌖	waning gibbous moon	space	=
+🌗	last quarter moon	space	=
+🌘	waning crescent moon	space	=
+🌙	crescent moon	ramadan space	=
+🌚	new moon face	space	new_moon_with_face
+🌛	first quarter moon face	space	first_quarter_moon_with_face
+🌜	last quarter moon face	dreams	last_quarter_moon_with_face
+🌡️	thermometer	weather	=
+☀️	sun	bright rays space sunny weather	sunny
+🌝	full moon face	bright	full_moon_with_face
+🌞	sun with face	beach bright day heat shine sunny sunshine weather	=
+🪐	ringed planet	saturnine	=	c
+⭐	star	astronomy medium stars white	=
+🌟	glowing star	glittery night shining sparkle win	star2
+🌠	shooting star	falling night space	stars
+🌌	milky way	space	=
+☁️	cloud	weather	=
+⛅	sun behind cloud	cloudy weather	partly_sunny
+⛈️	cloud with lightning and rain	thunderstorm	=
+🌤️	sun behind small cloud	weather	=
+🌥️	sun behind large cloud	weather	=
+🌦️	sun behind rain cloud	weather	=
+🌧️	cloud with rain	weather	=
+🌨️	cloud with snow	cold weather	=
+🌩️	cloud with lightning	weather	=
+🌪️	tornado	cloud weather whirlwind	=
+🌫️	fog	cloud weather	=
+🌬️	wind face	blow cloud	=
+🌀	cyclone	dizzy hurricane twister typhoon weather	=
+🌈	rainbow	gay genderqueer glbtq lesbian lgbtqia nature pride queer transgender weather	=
+🌂	closed umbrella	clothing rain	=
+☂️	umbrella	clothing rain	open_umbrella
+☔	umbrella with rain drops	clothing weather	umbrella
+⛱️	umbrella on ground	rain sun	parasol_on_ground
+⚡	high voltage	danger electricity lightning nature thunderbolt zap	zap
+❄️	snowflake	cold weather	=
+☃️	snowman	cold man	snowman_with_snow
+⛄	snowman without snow	cold man	snowman
+☄️	comet	space	=
+🪋	meteor	apocalypse falling fireball gravity rock space star	=	l
+🔥	fire	af burn flame hot litaf tool	=
+💧	droplet	cold comic nature sad sweat tear water weather	=
+🌊	water wave	nature ocean surfer surfing	ocean
+#Activities
+🎃	jack-o-lantern	celebration halloween lantern pumpkin	=
+🎄	Christmas tree	celebration	=
+🎆	fireworks	boom celebration entertainment yolo	=
+🎇	sparkler	boom celebration fireworks	=
+🧨	firecracker	dynamite explosive fireworks light popping spark	=	b
+✨	sparkles	magic star	=
+🎈	balloon	birthday celebrate celebration	=
+🎉	party popper	awesome birthday celebrate celebration excited hooray tada woohoo	tada
+🎊	confetti ball	celebrate celebration party woohoo	=
+🎋	tanabata tree	banner celebration japanese	=
+🎍	pine decoration	bamboo celebration japanese plant	bamboo
+🎎	Japanese dolls	celebration festival	dolls
+🎏	carp streamer	celebration	flags
+🎐	wind chime	bell celebration	=
+🎑	moon viewing ceremony	celebration	rice_scene
+🧧	red envelope	gift good hongbao lai luck money see	=	b
+🎀	ribbon	celebration	=
+🎁	wrapped gift	birthday bow box celebration christmas present surprise	gift
+🎗️	reminder ribbon	celebration	=
+🎟️	admission tickets		tickets
+🎫	ticket	admission stub	=
+🎖️	military medal	award celebration	medal_military
+🏆	trophy	champion champs prize slay sport victory winning	=
+🏅	sports medal	award gold winner	medal_sports
+🥇	1st place medal	first gold	=
+🥈	2nd place medal	second silver	=
+🥉	3rd place medal	bronze third	=
+⚽	soccer ball	football futbol sport	soccer
+⚾	baseball	ball sport	=
+🥎	softball	ball glove sports underarm	=	b
+🏀	basketball	ball hoop sport	=
+🏐	volleyball	ball game	=
+🏈	american football	ball bowl sport super	football
+🏉	rugby football	ball sport	=
+🎾	tennis	ball racquet sport	=
+🥏	flying disc	ultimate	=	b
+🎳	bowling	ball game sport strike	=
+🏏	cricket game	ball bat	=
+🏑	field hockey	ball game stick	=
+🏒	ice hockey	game puck stick	=
+🥍	lacrosse	ball goal sports stick	=	b
+🏓	ping pong	ball bat game paddle pingpong table tennis	=
+🏸	badminton	birdie game racquet shuttlecock	=
+🥊	boxing glove		=
+🥋	martial arts uniform	judo karate taekwondo	=
+🥅	goal net		=
+⛳	flag in hole	golf sport	golf
+⛸️	ice skate	skating	=
+🎣	fishing pole	entertainment sport	fishing_pole_and_fish
+🤿	diving mask	scuba snorkeling	=	c
+🎽	running shirt	athletics sash	running_shirt_with_sash
+🎿	skis	snow sport	ski
+🛷	sled	luge sledge sleigh snow toboggan	=
+🥌	curling stone	game rock	=
+🎯	bullseye	dart direct entertainment game hit target	dart
+🪀	yo-yo	fluctuate toy	=	c
+🪁	kite	fly soar	=	c
+🔫	water pistol	gun handgun revolver tool weapon	gun
+🎱	pool 8 ball	8ball billiard eight game	8ball
+🔮	crystal ball	fairytale fantasy fortune future magic tale tool	=
+🪄	magic wand	magician witch wizard	=	e
+🎮	video game	controller entertainment	=
+🕹️	joystick	game videogame	=
+🎰	slot machine	casino gamble gambling game slots	=
+🎲	game die	dice entertainment	=
+🧩	puzzle piece	clue interlocking jigsaw	jigsaw	b
+🧸	teddy bear	plaything plush stuffed toy	=	b
+🪅	piñata	candy celebrate celebration cinco de festive mayo party pinada	=	e
+🪩	mirror ball	dance disco glitter party	=	g
+🪆	nesting dolls	babooshka baboushka babushka matryoshka russia	=	e
+♠️	spade suit	card game	spades
+♥️	heart suit	card emotion game hearts	hearts
+♦️	diamond suit	card game	diamonds
+♣️	club suit	card clubs game	clubs
+♟️	chess pawn	dupe expendable	=	b
+🃏	joker	card game wildcard	black_joker
+🀄	mahjong red dragon	game	mahjong
+🎴	flower playing cards	game japanese	=
+🎭	performing arts	actor actress entertainment mask theater theatre thespian	=
+🖼️	framed picture	art museum painting	=
+🎨	artist palette	artsy arty colorful creative entertainment museum painter painting	art
+🧵	thread	needle sewing spool string	=	b
+🪡	sewing needle	embroidery stitches sutures tailoring thread	=	e
+🧶	yarn	ball crochet knit	=	b
+🪢	knot	cord rope tangled tie twine twist	=	e
+#Objects
+👓	glasses	clothing eyeglasses eyewear	eyeglasses
+🕶️	sunglasses	dark eyewear glasses	dark_sunglasses
+🥽	goggles	dive eye protection scuba swimming welding	=	b
+🥼	lab coat	clothes doctor dr experiment jacket scientist white	=	b
+🦺	safety vest	emergency	=	c
+👔	necktie	clothing employed serious shirt tie	=
+👕	t-shirt	blue casual clothes clothing collar dressed shirt shopping tshirt weekend	shirt tshirt
+👖	jeans	blue casual clothes clothing denim dressed pants shopping trousers weekend	=
+🧣	scarf	bundle cold neck up	=
+🧤	gloves	hand	=
+🧥	coat	brr bundle cold jacket up	=
+🧦	socks	stocking	=
+👗	dress	clothes clothing dressed fancy shopping	=
+👘	kimono	clothing comfortable	=
+🥻	sari	clothing dress	=	c
+🩱	one-piece swimsuit	bathing suit	=	c
+🩲	briefs	bathing one -piece suit swimsuit underwear	swim_brief	c
+🩳	shorts	bathing pants suit swimsuit underwear	=	c
+👙	bikini	bathing beach clothing pool suit swim	=
+👚	woman’s clothes	blouse clothing collar dressed lady shirt shopping	womans_clothes
+🪭	folding hand fan	clack clap cooling dance flirt flutter hot shy	=	h
+👛	purse	clothes clothing coin dress fancy handbag shopping	=
+👜	handbag	bag clothes clothing dress lady purse shopping	=
+👝	clutch bag	clothes clothing dress handbag pouch purse	pouch
+🛍️	shopping bags	hotel	shopping
+🎒	backpack	backpacking bag bookbag education rucksack satchel school	school_satchel
+🩴	thong sandal	beach flip flop sandals shoe thongs zori	=	e
+👞	man’s shoe	brown clothes clothing feet foot kick shoes shopping	mans_shoe shoe
+👟	running shoe	athletic clothes clothing fast kick shoes shopping sneaker tennis	athletic_shoe
+🥾	hiking boot	backpacking brown camping outdoors shoe	=	b
+🥿	flat shoe	ballet comfy flats -on slipper	=	b
+👠	high-heeled shoe	clothes clothing dress fashion heels shoes shopping stiletto woman	high_heel
+👡	woman’s sandal	clothing shoe	sandal
+🩰	ballet shoes	dance	=	c
+👢	woman’s boot	clothes clothing dress shoes shopping	boot
+🪮	hair pick	afro comb groom	=	h
+👑	crown	clothing family king medieval queen royalty win	=
+👒	woman’s hat	clothes clothing garden hats party	womans_hat
+🎩	top hat	clothes clothing fancy formal magic tophat	tophat
+🎓	graduation cap	celebration clothing education hat scholar	mortar_board
+🧢	billed cap	baseball bent dad hat	=
+🪖	military helmet	army soldier warrior	=	e
+⛑️	rescue worker’s helmet	aid cross face hat	rescue_worker_helmet
+📿	prayer beads	clothing necklace religion	=
+💄	lipstick	cosmetics date makeup	=
+💍	ring	diamond engaged engagement married romance shiny sparkling wedding	=
+💎	gem stone	diamond engagement jewel money romance wedding	gem
+🔇	muted speaker	quiet silent sound	mute
+🔈	speaker low volume	soft sound	speaker
+🔉	speaker medium volume	sound	sound
+🔊	speaker high volume	loud music sound	loud_sound
+📢	loudspeaker	address communication public sound	=
+📣	megaphone	cheering sound	mega
+📯	postal horn		=
+🔔	bell	break church sound	=
+🔕	bell with slash	forbidden mute not prohibited quiet silent sound	no_bell
+🎼	musical score	note	=
+🎵	musical note	sound	=
+🎶	musical notes	sound	notes
+🎙️	studio microphone	music	=
+🎚️	level slider	music	=
+🎛️	control knobs	music	=
+🎤	microphone	karaoke music sing sound	=
+🎧	headphone	earbud sound	headphones
+📻	radio	entertainment tbt video	=
+🎷	saxophone	instrument music	=
+🎺	trumpet	instrument music	=
+🪊	trombone	brass instrument jazz music sad slide	=	k
+🪗	accordion	box concertina instrument music squeezebox	=	e
+🎸	guitar	instrument music strat	=
+🎹	musical keyboard	instrument piano	=
+🎻	violin	instrument music	=
+🪕	banjo	music stringed	=	c
+🥁	drum	drumsticks music	=
+🪘	long drum	beat conga instrument rhythm	=	e
+🪇	maracas	cha dance instrument music party percussion rattle shaker	=	h
+🪈	flute	band fife flautist instrument marching music orchestra piccolo pipe recorder woodwind	=	h
+🪉	harp	cupid instrument love music orchestra	=	j
+📱	mobile phone	cell communication telephone	iphone
+📲	mobile phone with arrow	build call cell communication receive telephone	calling
+☎️	telephone	phone	phone =
+📞	telephone receiver	communication phone voip	=
+📟	pager	communication	=
+📠	fax machine	communication	fax
+🔋	battery		=
+🪫	low battery	drained electronic energy power	=	g
+🔌	electric plug	electricity	=
+💻	laptop	computer office pc personal	computer
+🖥️	desktop computer	monitor	=
+🖨️	printer	computer	=
+⌨️	keyboard	computer	=
+🖱️	computer mouse		=
+🖲️	trackball	computer	=
+💽	computer disk	minidisk optical	minidisc
+💾	floppy disk	computer	=
+💿	optical disk	blu -ray cd computer dvd	cd
+📀	dvd	blu -ray cd computer disk optical	=
+🧮	abacus	calculation calculator	=	b
+🎥	movie camera	bollywood cinema film hollywood record	=
+🎞️	film frames	cinema movie	film_strip
+📽️	film projector	cinema movie video	=
+🎬	clapper board	action movie	clapper
+📺	television	tv video	tv
+📷	camera	photo selfie snap tbt trip video	=
+📸	camera with flash	video	camera_flash
+📹	video camera	camcorder tbt	=
+📼	videocassette	old school tape vcr vhs	vhs
+🔍	magnifying glass tilted left	lab -pointing science search tool	mag
+🔎	magnifying glass tilted right	contact lab -pointing science search tool	mag_right
+🕯️	candle	light	=
+💡	light bulb	comic electric idea	bulb
+🔦	flashlight	electric light tool torch	=
+🏮	red paper lantern	bar light restaurant	izakaya_lantern lantern
+🪔	diya lamp	light oil	=	c
+📔	notebook with decorative cover	book decorated education school writing	=
+📕	closed book	education	=
+📖	open book	education fantasy knowledge library novels reading	book =
+📗	green book	education fantasy library reading	=
+📘	blue book	education fantasy library reading	=
+📙	orange book	education fantasy library reading	=
+📚	books	education fantasy knowledge library novels reading school study	=
+📓	notebook		=
+📒	ledger	notebook	=
+📃	page with curl	document paper	=
+📜	scroll	paper	=
+📄	page facing up	document paper	=
+📰	newspaper	communication paper	=
+🗞️	rolled-up newspaper	paper	newspaper_roll
+📑	bookmark tabs	marker	=
+🔖	bookmark	mark	=
+🏷️	label	tag	=
+🪙	coin	dollar euro gold metal money rich silver treasure	=	e
+💰	money bag	bank bet billion cash cost dollar gold million moneybag paid paying pot rich win	moneybag
+🪎	treasure chest	gem gold jewels loot money prize silver valuables wealth	=	k
+💴	yen banknote	bill currency money note	yen
+💵	dollar banknote	bill currency money note	dollar
+💶	euro banknote	100 bill currency money note rich	euro
+💷	pound banknote	billion cash currency money note pounds	pound
+💸	money with wings	banknote billion cash dollar fly million note pay	=
+💳	credit card	bank cash charge money pay	=
+🧾	receipt	accounting bookkeeping evidence invoice proof	=	b
+💹	chart increasing with yen	bank currency graph growth market money rise trend upward	chart
+✉️	envelope	-mail email letter	=
+📧	e-mail	email letter mail	email e-mail
+📨	incoming envelope	delivering -mail email letter mail receive sent	=
+📩	envelope with arrow	communication down -mail email letter mail outgoing send sent	=
+📤	outbox tray	box email letter mail sent	=
+📥	inbox tray	box email letter mail receive zero	=
+📦	package	box communication delivery parcel shipping	=
+📫	closed mailbox with raised flag	communication postbox	mailbox
+📪	closed mailbox with lowered flag	postbox	mailbox_closed
+📬	open mailbox with raised flag	postbox	mailbox_with_mail
+📭	open mailbox with lowered flag	postbox	mailbox_with_no_mail
+📮	postbox	mailbox	=
+🗳️	ballot box with ballot		ballot_box
+✏️	pencil		pencil2
+✒️	black nib	pen	=
+🖋️	fountain pen		=
+🖊️	pen	ballpoint	=
+🖌️	paintbrush	painting	=
+🖍️	crayon		=
+📝	memo	communication media notes pencil	= pencil
+🪌	eraser	correction delete drawing error mistake remove rub undo writing	=	l
+💼	briefcase	office	=
+📁	file folder		=
+📂	open file folder		=
+🗂️	card index dividers		=
+📅	calendar	date	date
+📆	tear-off calendar		calendar
+🗒️	spiral notepad	pad	=
+🗓️	spiral calendar	pad	=
+📇	card index	old rolodex school	=
+📈	chart increasing	data graph growth right trend upward	chart_with_upwards_trend
+📉	chart decreasing	data downward graph negative trend	chart_with_downwards_trend
+📊	bar chart	data graph	=
+📋	clipboard	do list notes	=
+📌	pushpin	collage pin	=
+📍	round pushpin	location map pin	=
+📎	paperclip		=
+🖇️	linked paperclips		paperclips
+📏	straight ruler	angle edge math straightedge	=
+📐	triangular ruler	angle math set slide triangle	=
+✂️	scissors	cutting paper tool	=
+🗃️	card file box		=
+🗄️	file cabinet	filing paper	=
+🗑️	wastebasket	can garbage trash	=
+🔒	locked	closed private	lock
+🔓	unlocked	cracked lock open	unlock
+🔏	locked with pen	ink nib privacy	lock_with_ink_pen
+🔐	locked with key	bike closed secure	closed_lock_with_key
+🔑	key	keys lock major password unlock	=
+🗝️	old key	clue lock	=
+🪍	net with handle	catch collect mesh trap	=	l
+🔨	hammer	home improvement repairs tool	=
+🪓	axe	chop hatchet split wood	=	c
+⛏️	pick	hammer mining tool	=
+⚒️	hammer and pick	tool	=
+🛠️	hammer and wrench	spanner tool	=
+🗡️	dagger	knife weapon	=
+⚔️	crossed swords	weapon	=
+💣	bomb	boom comic dangerous explosion hot	=
+🪃	boomerang	rebound repercussion weapon	=	e
+🏹	bow and arrow	archery sagittarius tool weapon zodiac	=
+🛡️	shield	weapon	=
+🪚	carpentry saw	carpenter cut lumber tool trim	=	e
+🔧	wrench	home improvement spanner tool	=
+🪛	screwdriver	flathead handy tool	=	e
+🔩	nut and bolt	home improvement tool	=
+⚙️	gear	cogwheel tool	=
+🗜️	clamp	compress tool vice	=
+⚖️	balance scale	justice libra scales tool weight zodiac	=
+🦯	white cane	accessibility blind probing	probing_cane	c
+🔗	link	links	=
+⛓️‍💥	broken chain	breaking cuffs freedom	=	i
+⛓️	chains		=
+🪝	hook	catch crook curve ensnare point selling	=	e
+🧰	toolbox	box chest mechanic red	=	b
+🧲	magnet	attraction horseshoe magnetic negative positive shape u	=	b
+🪜	ladder	climb rung step	=	e
+🪏	shovel	bury dig garden hole plant scoop snow spade	=	j
+⚗️	alembic	chemistry tool	=
+🧪	test tube	chemistry experiment lab science	=	b
+🧫	petri dish	bacteria biologist biology culture lab	=	b
+🧬	dna	biologist evolution genetics life	=	b
+🔬	microscope	experiment lab science tool	=
+🔭	telescope	contact extraterrestrial science tool	=
+📡	satellite antenna	aliens contact dish science	satellite
+💉	syringe	doctor flu medicine needle shot sick tool vaccination	=
+🩸	drop of blood	bleed donation injury medicine menstruation	=	c
+💊	pill	doctor drugs medicated medicine pills sick vitamin	=
+🩹	adhesive bandage		=	c
+🩼	crutch	aid cane disability help hurt injured mobility stick	=	g
+🩺	stethoscope	doctor heart medicine	=	c
+🩻	x-ray	bones doctor medical skeleton skull xray	=	g
+🚪	door	back closet front	=
+🛗	elevator	accessibility hoist lift	=	e
+🪞	mirror	makeup reflection reflector speculum	=	e
+🪟	window	air frame fresh opening transparent view	=	e
+🛏️	bed	hotel sleep	=
+🛋️	couch and lamp	hotel	=
+🪑	chair	seat sit	=	c
+🚽	toilet	bathroom	=
+🪠	plunger	cup force plumber poop suction toilet	=	e
+🚿	shower	water	=
+🛁	bathtub		=
+🪤	mouse trap	bait cheese lure mousetrap snare	=	e
+🪒	razor	sharp shave	=	c
+🧴	lotion bottle	moisturizer shampoo sunscreen	=	b
+🧷	safety pin	diaper punk rock	=	b
+🧹	broom	cleaning sweeping witch	=	b
+🧺	basket	farming laundry picnic	=	b
+🧻	roll of paper	toilet towels	=	b
+🪣	bucket	cask pail vat	=	e
+🧼	soap	bar bathing cleaning lather soapdish	=	b
+🫧	bubbles	burp clean floating pearl soap underwater	=	g
+🪥	toothbrush	bathroom brush clean dental hygiene teeth toiletry	=	e
+🧽	sponge	absorbing cleaning porous soak	=	b
+🧯	fire extinguisher	quench	=	b
+🛒	shopping cart	trolley	=
+🚬	cigarette	smoking	smoking
+⚰️	coffin	dead death vampire	=
+🪦	headstone	cemetery dead graveyard memorial rip tombstone	=	e
+⚱️	funeral urn	ashes death	=
+🧿	nazar amulet	bead blue charm evil -eye talisman	=	b
+🪬	hamsa	amulet fatima fortune guide hand mary miriam palm protection	=	g
+🗿	moai	face moyai statue stoneface travel	moyai
+🪧	placard	card demonstration notice picket plaque protest sign	=	e
+🪪	identification card	credentials document license security	=	g
+#Symbols
+🏧	ATM sign	automated bank cash money teller	atm
+🚮	litter in bin sign	litterbin	put_litter_in_its_place
+🚰	potable water	drinking	=
+♿	wheelchair symbol	access handicap	wheelchair
+🚹	men’s room	bathroom lavatory man restroom toilet wc	mens
+🚺	women’s room	bathroom lavatory restroom toilet wc woman	womens
+🚻	restroom	bathroom lavatory toilet wc	=
+🚼	baby symbol	changing	=
+🚾	water closet	bathroom lavatory restroom toilet wc	wc
+🛂	passport control		=
+🛃	customs	packing	=
+🛄	baggage claim	arrived bags case checked journey packing plane ready travel trip	=
+🛅	left luggage	baggage case locker	=
+⚠️	warning	caution	=
+🚸	children crossing	pedestrian traffic	=
+⛔	no entry	do fail forbidden not pass prohibited traffic	=
+🚫	prohibited	entry forbidden not smoke	no_entry_sign
+🚳	no bicycles	bike forbidden not prohibited	=
+🚭	no smoking	forbidden not prohibited smoke	=
+🚯	no littering	forbidden not prohibited	do_not_litter
+🚱	non-potable water	dry -drinking prohibited	non-potable_water
+🚷	no pedestrians	forbidden not prohibited	=
+📵	no mobile phones	cell forbidden not prohibited telephone	=
+🔞	no one under eighteen	18 age forbidden not prohibited restriction underage	underage
+☢️	radioactive	sign	=
+☣️	biohazard	sign	=
+⬆️	up arrow	cardinal direction north	arrow_up
+↗️	up-right arrow	direction intercardinal northeast	arrow_upper_right
+➡️	right arrow	cardinal direction east	arrow_right
+↘️	down-right arrow	direction intercardinal southeast	arrow_lower_right
+⬇️	down arrow	cardinal direction south	arrow_down
+↙️	down-left arrow	direction intercardinal southwest	arrow_lower_left
+⬅️	left arrow	cardinal direction west	arrow_left
+↖️	up-left arrow	direction intercardinal northwest	arrow_upper_left
+↕️	up-down arrow		arrow_up_down
+↔️	left-right arrow		=
+↩️	right arrow curving left		leftwards_arrow_with_hook
+↪️	left arrow curving right		arrow_right_hook
+⤴️	right arrow curving up		arrow_heading_up
+⤵️	right arrow curving down		arrow_heading_down
+🔃	clockwise vertical arrows	refresh reload	arrows_clockwise
+🔄	counterclockwise arrows button	again anticlockwise deja refresh rewindershins vu	arrows_counterclockwise
+🔙	BACK arrow		back
+🔚	END arrow		end
+🔛	ON! arrow	mark	on
+🔜	SOON arrow	brb omw	soon
+🔝	TOP arrow	homie up	top
+🛐	place of worship	pray religion	=
+⚛️	atom symbol	atheist	=
+🕉️	om	hindu religion	=
+✡️	star of David	jewish judaism religion	=
+☸️	wheel of dharma	buddhist religion	=
+☯️	yin yang	difficult lives religion taoist total yinyang	=
+✝️	latin cross	christian religion	=
+☦️	orthodox cross	christian religion	=
+☪️	star and crescent	islam muslim ramadan religion	=
+☮️	peace symbol	healing peaceful	=
+🕎	menorah	candelabrum candlestick hanukkah jewish judaism religion	=
+🔯	dotted six-pointed star	fortune jewish judaism	six_pointed_star
+🪯	khanda	deg fateh khalsa religion sikhism tegh	=	h
+♈	Aries	horoscope ram zodiac	=
+♉	Taurus	bull horoscope ox zodiac	=
+♊	Gemini	horoscope twins zodiac	=
+♋	Cancer	crab horoscope zodiac	=
+♌	Leo	horoscope lion zodiac	=
+♍	Virgo	horoscope zodiac	=
+♎	Libra	balance horoscope justice scales zodiac	=
+♏	Scorpio	horoscope scorpion scorpius zodiac	scorpius
+♐	Sagittarius	archer horoscope zodiac	=
+♑	Capricorn	goat horoscope zodiac	=
+♒	Aquarius	bearer horoscope water zodiac	=
+♓	Pisces	fish horoscope zodiac	=
+⛎	Ophiuchus	bearer serpent snake zodiac	=
+🔀	shuffle tracks button	arrow crossed	twisted_rightwards_arrows
+🔁	repeat button	arrow clockwise	repeat
+🔂	repeat single button	arrow clockwise once	repeat_one
+▶️	play button	arrow right triangle	arrow_forward
+⏩	fast-forward button	arrow double forward	fast_forward
+⏭️	next track button	arrow scene triangle	=
+⏯️	play or pause button	arrow right triangle	=
+◀️	reverse button	arrow left triangle	arrow_backward
+⏪	fast reverse button	arrow double rewind	rewind
+⏮️	last track button	arrow previous scene triangle	previous_track_button
+🔼	upwards button	arrow red	arrow_up_small
+⏫	fast up button	arrow double	arrow_double_up
+🔽	downwards button	arrow red	arrow_down_small
+⏬	fast down button	arrow double	arrow_double_down
+⏸️	pause button	bar double vertical	=
+⏹️	stop button	square	=
+⏺️	record button	circle	=
+⏏️	eject button		=
+🎦	cinema	camera film movie	=
+🔅	dim button	brightness low	low_brightness
+🔆	bright button	brightness light	high_brightness
+📶	antenna bars	cell communication mobile phone signal telephone	signal_strength
+🛜	wireless	broadband computer connectivity hotspot internet network router smartphone -fi wifi wlan	=	h
+📳	vibration mode	cell communication mobile phone telephone	=
+📴	mobile phone off	cell telephone	=
+♀️	female sign	woman	=
+♂️	male sign	man	=
+⚧️	transgender symbol		=	e
+✖️	multiply	cancel multiplication sign x	heavy_multiplication_x
+➕	plus		heavy_plus_sign
+➖	minus	heavy math sign	heavy_minus_sign
+➗	divide	division heavy math sign	heavy_division_sign
+🟰	heavy equals sign	answer equality math	=	g
+♾️	infinity	forever unbounded universal	=	b
+‼️	double exclamation mark	bangbang punctuation	bangbang
+⁉️	exclamation question mark	interrobang punctuation	interrobang
+❓	red question mark	punctuation	question
+❔	white question mark	outlined punctuation	grey_question
+❕	white exclamation mark	bang outlined punctuation	grey_exclamation
+❗	red exclamation mark	bang punctuation	exclamation heavy_exclamation_mark
+〰️	wavy dash	punctuation	=
+💱	currency exchange	bank money	=
+💲	heavy dollar sign	billion cash charge currency million money pay	=
+⚕️	medical symbol	aesculapius medicine staff	=
+♻️	recycling symbol	recycle	recycle
+⚜️	fleur-de-lis	knights	=
+🔱	trident emblem	anchor poseidon ship tool	trident
+📛	name badge		=
+🔰	Japanese symbol for beginner	chevron green leaf tool yellow	beginner
+⭕	hollow red circle	heavy large o	o
+✅	check mark button	checked checkmark completed done fixed tick	white_check_mark
+☑️	check box with check	ballot checked done off tick	ballot_box_with_check
+✔️	check mark	checked checkmark done heavy tick	heavy_check_mark
+❌	cross mark	cancel multiplication multiply x	x
+❎	cross mark button	multiplication multiply square x	negative_squared_cross_mark
+➰	curly loop		=
+➿	double curly loop		loop
+〽️	part alternation mark		=
+✳️	eight-spoked asterisk		=
+✴️	eight-pointed star		eight_pointed_black_star
+❇️	sparkle		=
+©️	copyright		=
+®️	registered		=
+™️	trade mark	tm trademark	tm
+🫟	splatter	drip holi ink liquid mess paint spill stain	=	j
+#️⃣	keycap: #		hash
+*️⃣	keycap: *		asterisk
+0️⃣	keycap: 0	zero	zero
+1️⃣	keycap: 1	one	one
+2️⃣	keycap: 2	two	two
+3️⃣	keycap: 3	three	three
+4️⃣	keycap: 4	four	four
+5️⃣	keycap: 5	five	five
+6️⃣	keycap: 6	six	six
+7️⃣	keycap: 7	seven	seven
+8️⃣	keycap: 8	eight	eight
+9️⃣	keycap: 9	nine	nine
+🔟	keycap: 10		keycap_ten
+🔠	input latin uppercase	abcd letters	capital_abcd
+🔡	input latin lowercase	abcd letters	abcd
+🔢	input numbers	1234	1234
+🔣	input symbols		symbols
+🔤	input latin letters	abc alphabet	abc
+🅰️	A button (blood type)		a
+🆎	AB button (blood type)		ab
+🅱️	B button (blood type)		b
+🆑	CL button		cl
+🆒	COOL button		cool
+🆓	FREE button		free
+ℹ️	information		information_source
+🆔	ID button	identity	id
+Ⓜ️	circled M		m
+🆕	NEW button		new
+🆖	NG button		ng
+🅾️	O button (blood type)		o2
+🆗	OK button	okay	ok
+🅿️	P button	parking	parking
+🆘	SOS button	help	sos
+🆙	UP! button	mark	up
+🆚	VS button	versus	vs
+🈁	Japanese “here” button	katakana	koko
+🈂️	Japanese “service charge” button	katakana	sa
+🈷️	Japanese “monthly amount” button	ideograph	u6708
+🈶	Japanese “not free of charge” button	ideograph	u6709
+🈯	Japanese “reserved” button	ideograph	u6307
+🉐	Japanese “bargain” button	ideograph	ideograph_advantage
+🈹	Japanese “discount” button	ideograph	u5272
+🈚	Japanese “free of charge” button	ideograph	u7121
+🈲	Japanese “prohibited” button	ideograph	u7981
+🉑	Japanese “acceptable” button	ideograph	accept
+🈸	Japanese “application” button	ideograph	u7533
+🈴	Japanese “passing grade” button	ideograph	u5408
+🈳	Japanese “vacancy” button	ideograph	u7a7a
+㊗️	Japanese “congratulations” button	ideograph	congratulations
+㊙️	Japanese “secret” button	ideograph	secret
+🈺	Japanese “open for business” button	ideograph	u55b6
+🈵	Japanese “no vacancy” button	ideograph	u6e80
+🔴	red circle	geometric	=
+🟠	orange circle		=	c
+🟡	yellow circle		=	c
+🟢	green circle		=	c
+🔵	blue circle	geometric	large_blue_circle
+🟣	purple circle		=	c
+🟤	brown circle		=	c
+⚫	black circle	geometric	=
+⚪	white circle	geometric	=
+🟥	red square	card penalty	=	c
+🟧	orange square		=	c
+🟨	yellow square	card penalty	=	c
+🟩	green square		=	c
+🟦	blue square		=	c
+🟪	purple square		=	c
+🟫	brown square		=	c
+⬛	black large square	geometric	=
+⬜	white large square	geometric	=
+◼️	black medium square	geometric	=
+◻️	white medium square	geometric	=
+◾	black medium-small square	geometric	=
+◽	white medium-small square	geometric	=
+▪️	black small square	geometric	=
+▫️	white small square	geometric	=
+🔶	large orange diamond	geometric	=
+🔷	large blue diamond	geometric	=
+🔸	small orange diamond	geometric	=
+🔹	small blue diamond	geometric	=
+🔺	red triangle pointed up	geometric	small_red_triangle
+🔻	red triangle pointed down	geometric	small_red_triangle_down
+💠	diamond with a dot	comic geometric	diamond_shape_with_a_dot_inside
+🔘	radio button	geometric	=
+🔳	white square button	geometric outlined	=
+🔲	black square button	geometric	=
+#Flags
+🏁	chequered flag	checkered finish flags game race racing sport win	checkered_flag
+🚩	triangular flag	construction golf post	triangular_flag_on_post
+🎌	crossed flags	celebration japanese	=
+🏴	black flag	waving	=
+🏳️	white flag	waving	=
+🏳️‍🌈	rainbow flag	bisexual gay genderqueer glbtq lesbian lgbtqia pride queer transgender	=
+🏳️‍⚧️	transgender flag	blue light pink white	=	e
+🏴‍☠️	pirate flag	jolly plunder roger treasure	=	b
+🇦🇨	flag: Ascension Island		ascension_island
+🇦🇩	flag: Andorra		andorra
+🇦🇪	flag: United Arab Emirates		united_arab_emirates
+🇦🇫	flag: Afghanistan		afghanistan
+🇦🇬	flag: Antigua & Barbuda		antigua_barbuda
+🇦🇮	flag: Anguilla		anguilla
+🇦🇱	flag: Albania		albania
+🇦🇲	flag: Armenia		armenia
+🇦🇴	flag: Angola		angola
+🇦🇶	flag: Antarctica		antarctica
+🇦🇷	flag: Argentina		argentina
+🇦🇸	flag: American Samoa		american_samoa
+🇦🇹	flag: Austria		austria
+🇦🇺	flag: Australia		australia
+🇦🇼	flag: Aruba		aruba
+🇦🇽	flag: Åland Islands		aland_islands
+🇦🇿	flag: Azerbaijan		azerbaijan
+🇧🇦	flag: Bosnia & Herzegovina		bosnia_herzegovina
+🇧🇧	flag: Barbados		barbados
+🇧🇩	flag: Bangladesh		bangladesh
+🇧🇪	flag: Belgium		belgium
+🇧🇫	flag: Burkina Faso		burkina_faso
+🇧🇬	flag: Bulgaria		bulgaria
+🇧🇭	flag: Bahrain		bahrain
+🇧🇮	flag: Burundi		burundi
+🇧🇯	flag: Benin		benin
+🇧🇱	flag: St. Barthélemy		st_barthelemy
+🇧🇲	flag: Bermuda		bermuda
+🇧🇳	flag: Brunei		brunei
+🇧🇴	flag: Bolivia		bolivia
+🇧🇶	flag: Caribbean Netherlands		caribbean_netherlands
+🇧🇷	flag: Brazil		brazil
+🇧🇸	flag: Bahamas		bahamas
+🇧🇹	flag: Bhutan		bhutan
+🇧🇻	flag: Bouvet Island		bouvet_island
+🇧🇼	flag: Botswana		botswana
+🇧🇾	flag: Belarus		belarus
+🇧🇿	flag: Belize		belize
+🇨🇦	flag: Canada		canada
+🇨🇨	flag: Cocos (Keeling) Islands		cocos_islands
+🇨🇩	flag: Congo - Kinshasa		congo_kinshasa
+🇨🇫	flag: Central African Republic		central_african_republic
+🇨🇬	flag: Congo - Brazzaville		congo_brazzaville
+🇨🇭	flag: Switzerland		switzerland
+🇨🇮	flag: Côte d’Ivoire		cote_divoire
+🇨🇰	flag: Cook Islands		cook_islands
+🇨🇱	flag: Chile		chile
+🇨🇲	flag: Cameroon		cameroon
+🇨🇳	flag: China		cn
+🇨🇴	flag: Colombia		colombia
+🇨🇵	flag: Clipperton Island		clipperton_island
+🇨🇶	flag: Sark		=	j
+🇨🇷	flag: Costa Rica		costa_rica
+🇨🇺	flag: Cuba		cuba
+🇨🇻	flag: Cape Verde		cape_verde
+🇨🇼	flag: Curaçao		curacao
+🇨🇽	flag: Christmas Island		christmas_island
+🇨🇾	flag: Cyprus		cyprus
+🇨🇿	flag: Czechia		czech_republic
+🇩🇪	flag: Germany		de
+🇩🇬	flag: Diego Garcia		diego_garcia
+🇩🇯	flag: Djibouti		djibouti
+🇩🇰	flag: Denmark		denmark
+🇩🇲	flag: Dominica		dominica
+🇩🇴	flag: Dominican Republic		dominican_republic
+🇩🇿	flag: Algeria		algeria
+🇪🇦	flag: Ceuta & Melilla		ceuta_melilla
+🇪🇨	flag: Ecuador		ecuador
+🇪🇪	flag: Estonia		estonia
+🇪🇬	flag: Egypt		egypt
+🇪🇭	flag: Western Sahara		western_sahara
+🇪🇷	flag: Eritrea		eritrea
+🇪🇸	flag: Spain		es
+🇪🇹	flag: Ethiopia		ethiopia
+🇪🇺	flag: European Union		eu european_union
+🇫🇮	flag: Finland		finland
+🇫🇯	flag: Fiji		fiji
+🇫🇰	flag: Falkland Islands		falkland_islands
+🇫🇲	flag: Micronesia		micronesia
+🇫🇴	flag: Faroe Islands		faroe_islands
+🇫🇷	flag: France		fr
+🇬🇦	flag: Gabon		gabon
+🇬🇧	flag: United Kingdom		gb uk
+🇬🇩	flag: Grenada		grenada
+🇬🇪	flag: Georgia		georgia
+🇬🇫	flag: French Guiana		french_guiana
+🇬🇬	flag: Guernsey		guernsey
+🇬🇭	flag: Ghana		ghana
+🇬🇮	flag: Gibraltar		gibraltar
+🇬🇱	flag: Greenland		greenland
+🇬🇲	flag: Gambia		gambia
+🇬🇳	flag: Guinea		guinea
+🇬🇵	flag: Guadeloupe		guadeloupe
+🇬🇶	flag: Equatorial Guinea		equatorial_guinea
+🇬🇷	flag: Greece		greece
+🇬🇸	flag: South Georgia & South Sandwich Islands		south_georgia_south_sandwich_islands
+🇬🇹	flag: Guatemala		guatemala
+🇬🇺	flag: Guam		guam
+🇬🇼	flag: Guinea-Bissau		guinea_bissau
+🇬🇾	flag: Guyana		guyana
+🇭🇰	flag: Hong Kong SAR China		hong_kong
+🇭🇲	flag: Heard Island & McDonald Islands		heard_mcdonald_islands
+🇭🇳	flag: Honduras		honduras
+🇭🇷	flag: Croatia		croatia
+🇭🇹	flag: Haiti		haiti
+🇭🇺	flag: Hungary		hungary
+🇮🇨	flag: Canary Islands		canary_islands
+🇮🇩	flag: Indonesia		indonesia
+🇮🇪	flag: Ireland		ireland
+🇮🇱	flag: Israel		israel
+🇮🇲	flag: Isle of Man		isle_of_man
+🇮🇳	flag: India		india
+🇮🇴	flag: British Indian Ocean Territory		british_indian_ocean_territory
+🇮🇶	flag: Iraq		iraq
+🇮🇷	flag: Iran		iran
+🇮🇸	flag: Iceland		iceland
+🇮🇹	flag: Italy		it
+🇯🇪	flag: Jersey		jersey
+🇯🇲	flag: Jamaica		jamaica
+🇯🇴	flag: Jordan		jordan
+🇯🇵	flag: Japan		jp
+🇰🇪	flag: Kenya		kenya
+🇰🇬	flag: Kyrgyzstan		kyrgyzstan
+🇰🇭	flag: Cambodia		cambodia
+🇰🇮	flag: Kiribati		kiribati
+🇰🇲	flag: Comoros		comoros
+🇰🇳	flag: St. Kitts & Nevis		st_kitts_nevis
+🇰🇵	flag: North Korea		north_korea
+🇰🇷	flag: South Korea		kr
+🇰🇼	flag: Kuwait		kuwait
+🇰🇾	flag: Cayman Islands		cayman_islands
+🇰🇿	flag: Kazakhstan		kazakhstan
+🇱🇦	flag: Laos		laos
+🇱🇧	flag: Lebanon		lebanon
+🇱🇨	flag: St. Lucia		st_lucia
+🇱🇮	flag: Liechtenstein		liechtenstein
+🇱🇰	flag: Sri Lanka		sri_lanka
+🇱🇷	flag: Liberia		liberia
+🇱🇸	flag: Lesotho		lesotho
+🇱🇹	flag: Lithuania		lithuania
+🇱🇺	flag: Luxembourg		luxembourg
+🇱🇻	flag: Latvia		latvia
+🇱🇾	flag: Libya		libya
+🇲🇦	flag: Morocco		morocco
+🇲🇨	flag: Monaco		monaco
+🇲🇩	flag: Moldova		moldova
+🇲🇪	flag: Montenegro		montenegro
+🇲🇫	flag: St. Martin		st_martin
+🇲🇬	flag: Madagascar		madagascar
+🇲🇭	flag: Marshall Islands		marshall_islands
+🇲🇰	flag: North Macedonia		macedonia
+🇲🇱	flag: Mali		mali
+🇲🇲	flag: Myanmar (Burma)		myanmar
+🇲🇳	flag: Mongolia		mongolia
+🇲🇴	flag: Macao SAR China		macau
+🇲🇵	flag: Northern Mariana Islands		northern_mariana_islands
+🇲🇶	flag: Martinique		martinique
+🇲🇷	flag: Mauritania		mauritania
+🇲🇸	flag: Montserrat		montserrat
+🇲🇹	flag: Malta		malta
+🇲🇺	flag: Mauritius		mauritius
+🇲🇻	flag: Maldives		maldives
+🇲🇼	flag: Malawi		malawi
+🇲🇽	flag: Mexico		mexico
+🇲🇾	flag: Malaysia		malaysia
+🇲🇿	flag: Mozambique		mozambique
+🇳🇦	flag: Namibia		namibia
+🇳🇨	flag: New Caledonia		new_caledonia
+🇳🇪	flag: Niger		niger
+🇳🇫	flag: Norfolk Island		norfolk_island
+🇳🇬	flag: Nigeria		nigeria
+🇳🇮	flag: Nicaragua		nicaragua
+🇳🇱	flag: Netherlands		netherlands
+🇳🇴	flag: Norway		norway
+🇳🇵	flag: Nepal		nepal
+🇳🇷	flag: Nauru		nauru
+🇳🇺	flag: Niue		niue
+🇳🇿	flag: New Zealand		new_zealand
+🇴🇲	flag: Oman		oman
+🇵🇦	flag: Panama		panama
+🇵🇪	flag: Peru		peru
+🇵🇫	flag: French Polynesia		french_polynesia
+🇵🇬	flag: Papua New Guinea		papua_new_guinea
+🇵🇭	flag: Philippines		philippines
+🇵🇰	flag: Pakistan		pakistan
+🇵🇱	flag: Poland		poland
+🇵🇲	flag: St. Pierre & Miquelon		st_pierre_miquelon
+🇵🇳	flag: Pitcairn Islands		pitcairn_islands
+🇵🇷	flag: Puerto Rico		puerto_rico
+🇵🇸	flag: Palestinian Territories		palestinian_territories
+🇵🇹	flag: Portugal		portugal
+🇵🇼	flag: Palau		palau
+🇵🇾	flag: Paraguay		paraguay
+🇶🇦	flag: Qatar		qatar
+🇷🇪	flag: Réunion		reunion
+🇷🇴	flag: Romania		romania
+🇷🇸	flag: Serbia		serbia
+🇷🇺	flag: Russia		ru
+🇷🇼	flag: Rwanda		rwanda
+🇸🇦	flag: Saudi Arabia		saudi_arabia
+🇸🇧	flag: Solomon Islands		solomon_islands
+🇸🇨	flag: Seychelles		seychelles
+🇸🇩	flag: Sudan		sudan
+🇸🇪	flag: Sweden		sweden
+🇸🇬	flag: Singapore		singapore
+🇸🇭	flag: St. Helena, Ascension & Tristan da Cunha		st_helena
+🇸🇮	flag: Slovenia		slovenia
+🇸🇯	flag: Svalbard & Jan Mayen		svalbard_jan_mayen
+🇸🇰	flag: Slovakia		slovakia
+🇸🇱	flag: Sierra Leone		sierra_leone
+🇸🇲	flag: San Marino		san_marino
+🇸🇳	flag: Senegal		senegal
+🇸🇴	flag: Somalia		somalia
+🇸🇷	flag: Suriname		suriname
+🇸🇸	flag: South Sudan		south_sudan
+🇸🇹	flag: São Tomé & Príncipe		sao_tome_principe
+🇸🇻	flag: El Salvador		el_salvador
+🇸🇽	flag: Sint Maarten		sint_maarten
+🇸🇾	flag: Syria		syria
+🇸🇿	flag: Eswatini		swaziland
+🇹🇦	flag: Tristan da Cunha		tristan_da_cunha
+🇹🇨	flag: Turks & Caicos Islands		turks_caicos_islands
+🇹🇩	flag: Chad		chad
+🇹🇫	flag: French Southern and Antarctic Lands		french_southern_territories
+🇹🇬	flag: Togo		togo
+🇹🇭	flag: Thailand		thailand
+🇹🇯	flag: Tajikistan		tajikistan
+🇹🇰	flag: Tokelau		tokelau
+🇹🇱	flag: Timor-Leste		timor_leste
+🇹🇲	flag: Turkmenistan		turkmenistan
+🇹🇳	flag: Tunisia		tunisia
+🇹🇴	flag: Tonga		tonga
+🇹🇷	flag: Türkiye		tr
+🇹🇹	flag: Trinidad & Tobago		trinidad_tobago
+🇹🇻	flag: Tuvalu		tuvalu
+🇹🇼	flag: Taiwan		taiwan
+🇹🇿	flag: Tanzania		tanzania
+🇺🇦	flag: Ukraine		ukraine
+🇺🇬	flag: Uganda		uganda
+🇺🇲	flag: U.S. Outlying Islands		us_outlying_islands
+🇺🇳	flag: United Nations		united_nations
+🇺🇸	flag: United States		us
+🇺🇾	flag: Uruguay		uruguay
+🇺🇿	flag: Uzbekistan		uzbekistan
+🇻🇦	flag: Vatican City		vatican_city
+🇻🇨	flag: St. Vincent & Grenadines		st_vincent_grenadines
+🇻🇪	flag: Venezuela		venezuela
+🇻🇬	flag: British Virgin Islands		british_virgin_islands
+🇻🇮	flag: U.S. Virgin Islands		us_virgin_islands
+🇻🇳	flag: Vietnam		vietnam
+🇻🇺	flag: Vanuatu		vanuatu
+🇼🇫	flag: Wallis & Futuna		wallis_futuna
+🇼🇸	flag: Samoa		samoa
+🇽🇰	flag: Kosovo		kosovo
+🇾🇪	flag: Yemen		yemen
+🇾🇹	flag: Mayotte		mayotte
+🇿🇦	flag: South Africa		south_africa
+🇿🇲	flag: Zambia		zambia
+🇿🇼	flag: Zimbabwe		zimbabwe
+🏴󠁧󠁢󠁥󠁮󠁧󠁿	flag: England		england
+🏴󠁧󠁢󠁳󠁣󠁴󠁿	flag: Scotland		scotland
+🏴󠁧󠁢󠁷󠁬󠁳󠁿	flag: Wales		wales

@@ -32,6 +32,15 @@ The measurements above still decide whether it is enough.
   If a key takes more than about 50 ms with one, keep the description of the lines that didn't change, as
   `input/shape.rs` does for shaping.
 
+- **Typing in a long note on a phone, before 2.0.** This prints how long the part that both phones share takes for
+  a key, in a note of 500 paragraphs beside 2,000 others:
+
+  ```sh
+  cargo test --release --locked -p aulora-screens --lib how_long_a_key_takes -- --ignored --nocapture
+  ```
+
+  A phone is several times slower than a runner. The field and the lists of the app come on top.
+
 ## Desktop shell (M1)
 
 - **Menus from a right click** are drawn by the app, not by the system. GPUI 0.3

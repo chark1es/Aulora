@@ -4,11 +4,11 @@ use aulora_api::Id;
 use aulora_client_notes::{Kind as Change, Which};
 use aulora_notebook::{Against, Compared, Doing, Page, Row as Piece, Saving, words};
 
-use super::{Act, Ask, Name, Pane, Seen, depth, listed};
+use super::{Act, Name, Pane, Seen, Sure, depth, listed};
 use crate::{
     prose::{Kind, Line, Prose},
     rows::List,
-    view::{Button, Row, View},
+    view::{Button, Row, Sign, View},
 };
 
 /// The lines of a text have numbers below zero, so that they are never those of another row.
@@ -128,22 +128,13 @@ impl Seen<'_> {
         words::place(self.book, &which)
     }
 
-    /// A line of the text. A tap on it ticks its box, or opens its link.
-    fn line(&self, id: &Id, at: usize, line: &Line, edits: bool) -> Row {
+    /// What a tap on a line of the text does: it ticks its box, or opens its link.
+    fn tap(&self, row: &mut Row, id: &Id, line: &Line, edits: bool) {
         let links = line.prose.links();
         let link = match links[..] {
             [] => None,
             [link] => Some((self.act(Act::Browse(link.to_owned())), "Open the link")),
             _ => Some((self.open(Pane::Links(id.clone())), "Show the links")),
-        };
-        let mut row = Row {
-            id: number(at),
-            detail: line.words.clone(),
-            is_heading: line.prose.is_heading(),
-            check: line.tick.map(|tick| tick.done),
-            depth: line.depth,
-            prose: Some(line.prose.clone()),
-            ..Row::default()
         };
         match line.tick.filter(|_| edits) {
             Some(tick) => {
@@ -153,7 +144,6 @@ impl Seen<'_> {
             }
             None => row.tap = link,
         }
-        row
     }
 
     pub(super) fn reading(&self, mut list: List<'_>, id: &Id) -> View {
@@ -174,8 +164,9 @@ impl Seen<'_> {
                 self.act(Act::Copy(id.clone())),
                 "Copy",
             );
-            let ask = self.open(Pane::Ask(Ask::Discard(id.clone())));
-            list.tap("discard", "Discard it", "", ask, "Discard");
+            let ask = self.ask(Sure::Discard(id.clone()));
+            list.tap("discard", "Discard it", "", ask, "Discard")
+                .is_danger = true;
         } else if page.is_contested() {
             let words = "See what differs, and choose. Until then your version isn’t saved.";
             let conflict = self.open(Pane::Conflict(id.clone()));
@@ -186,7 +177,16 @@ impl Seen<'_> {
         if shows {
             self.about(&mut list, id, page);
             let lines = self.desk.lines(id).iter().enumerate();
-            let lines = lines.map(|(at, line)| self.line(id, at, line, edits));
+            // Their keys are only numbers, because all of them are made with every letter that
+            // someone types above this screen.
+            let lines = lines.map(|(at, line)| {
+                let mut row = Row {
+                    id: number(at),
+                    ..line.clone().into()
+                };
+                self.tap(&mut row, id, line, edits);
+                row
+            });
             list.rows.extend(lines);
             if page.body().trim().is_empty() {
                 status.push("This note is empty.".into());
@@ -210,7 +210,7 @@ impl Seen<'_> {
         view
     }
 
-    pub(super) fn preview(&self, id: &Id) -> View {
+    pub(super) fn preview(&self, mut list: List<'_>, id: &Id) -> View {
         let Some(page) = self.page(id) else {
             return self.nothing();
         };
@@ -219,11 +219,11 @@ impl Seen<'_> {
             .map(|(words, _)| words)
             .into_iter()
             .collect();
-        let lines = self.desk.lines(id).iter().enumerate();
-        let rows: Vec<Row> = lines
-            .map(|(at, line)| self.line(id, at, line, false))
-            .collect();
-        if rows.is_empty() {
+        for (at, line) in self.desk.lines(id).iter().enumerate() {
+            let row = list.line(&format!("line {at}"), line.clone());
+            self.tap(row, id, line, false);
+        }
+        if list.rows.is_empty() {
             status.push("This note is empty.".into());
         }
         let title = if page.title().trim().is_empty() {
@@ -231,7 +231,7 @@ impl Seen<'_> {
         } else {
             page.title()
         };
-        listed(title, status, rows)
+        listed(title, status, list.rows)
     }
 
     /// What is set on a note, and everything else that can be done with it.
@@ -299,8 +299,8 @@ impl Seen<'_> {
             list.tap("archive", title, "", act, "Change");
         }
         if deletes {
-            let ask = self.open(Pane::Ask(Ask::DeleteNote(id.clone())));
-            list.tap("delete", "Delete", "", ask, "Delete");
+            let ask = self.ask(Sure::DeleteNote(id.clone()));
+            list.tap("delete", "Delete", "", ask, "Delete").is_danger = true;
         }
         list.row("readers", "", words::READERS);
         let why = self.refusal(Doing::Edit);
@@ -320,6 +320,7 @@ impl Seen<'_> {
             let name = words::place(self.book, &which);
             let row = list.tap(key, name, "", act, "Choose");
             row.check = Some(here);
+            row.sign = Sign::One;
             row.depth = depth(inside);
         };
         add("none", Which::Unfiled, None, 0);
@@ -430,9 +431,10 @@ impl Seen<'_> {
         let keep = self.act(Act::KeepMine(id.clone()));
         let detail = "Theirs stays in the history of the note.";
         list.tap("mine", "Keep mine", detail, keep, "Choose");
-        let take = self.open(Pane::Ask(Ask::TakeTheirs(id.clone())));
+        let take = self.ask(Sure::TakeTheirs(id.clone()));
         let detail = "What you wrote since the last save is lost.";
-        list.tap("theirs", "Take theirs", detail, take, "Choose");
+        list.tap("theirs", "Take theirs", detail, take, "Choose")
+            .is_danger = true;
         if self.may(Doing::Create) {
             let new = self.act(Act::AsNew(id.clone()));
             let detail = "This one stays as they wrote it.";
@@ -502,7 +504,7 @@ impl Seen<'_> {
         let act = self.act(Act::Turn(id.clone(), version));
         list.tap("turn", turn, "", act, "Compare");
         if self.may(Doing::Edit) && history.version().is_some() {
-            let ask = self.open(Pane::Ask(Ask::Restore(id.clone(), version)));
+            let ask = self.ask(Sure::Restore(id.clone(), version));
             let detail = "The note gets this title and text again.";
             list.tap("restore", "Bring this version back", detail, ask, "Choose");
         }

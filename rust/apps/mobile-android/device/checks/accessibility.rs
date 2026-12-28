@@ -17,12 +17,22 @@ pub fn audit(phone: &Phone, screen: &str, expected: &[(&str, &str)]) -> Outcome 
     let least = (TARGET * phone.density()?).floor() as i32;
     let nodes = phone.app()?;
     let list = nodes.iter().find(|node| node.is_list());
-    // A row that is partly scrolled away reports only what is in view.
+    let lines: Vec<&Node> = nodes
+        .iter()
+        .filter(|node| node.class.ends_with("HorizontalScrollView"))
+        .collect();
+    // A row that is partly scrolled away reports only what is in view, and so does a button in
+    // a line that scrolls sideways.
     let cut = |node: &Node| {
-        list.is_some_and(|list| {
+        let above = list.is_some_and(|list| {
             list.bounds.contains(node.bounds)
                 && (node.bounds.top <= list.bounds.top || node.bounds.bottom >= list.bounds.bottom)
-        })
+        });
+        let beside = lines.iter().any(|line| {
+            line.bounds.contains(node.bounds)
+                && (node.bounds.left <= line.bounds.left || node.bounds.right >= line.bounds.right)
+        });
+        above || beside
     };
     let controls: Vec<&Node> = nodes
         .iter()
