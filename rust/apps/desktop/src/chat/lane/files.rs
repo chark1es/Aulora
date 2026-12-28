@@ -1,12 +1,10 @@
 //! Files in a list of messages: those that someone adds, and those that are there.
 use super::{Lane, OpenPicture};
-use crate::{
-    people::{NO_DIALOG, Picture, Saving},
-    picture::is_picture,
-};
+use crate::people::{NO_DIALOG, Picture, Saving};
 use aulora_api::{Id, attachments::Attachment, chat::Message};
 use aulora_client_files::words::{clean, fit, shape, size};
 use aulora_conversation::{About, Added, Going};
+use aulora_local_files::picture::is_picture;
 use aulora_ui_gpui::kit::{self, Kind};
 use gpui::{
     App, Context, Div, ExternalPaths, KeyDownEvent, ObjectFit, PathPromptOptions, Stateful, div,
@@ -24,6 +22,7 @@ const UNKNOWN: (f32, f32) = (240., 160.);
 fn state(one: &Added) -> (String, bool) {
     match &one.going {
         Going::Preparing => ("Getting ready…".into(), false),
+        Going::Asks => (size(one.size.unwrap_or(0)), false),
         Going::Sending { done, all, waits } => {
             let word = if *waits { "Waiting" } else { "Sending" };
             (format!("{word}, {} of {}", size(*done), size(*all)), false)

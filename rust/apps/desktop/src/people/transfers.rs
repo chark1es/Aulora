@@ -1,10 +1,10 @@
 //! Files of messages between the disk, the screen and the server. `aulora-conversation`
 //! decides about all of them. This only reads, writes and draws, away from the main thread.
 use super::{People, Talking};
-use crate::{disk, picture};
 use aulora_api::{Id, attachments::Variant};
 use aulora_client_files::words::clean;
 use aulora_conversation::{About, Added, Part, Read, Slot};
+use aulora_local_files::{disk, picture};
 use gpui::{Context, RenderImage};
 use std::{
     path::{Path, PathBuf},
@@ -129,7 +129,15 @@ impl People {
         for read in reads {
             let wanted = read.clone();
             let executor = cx.background_executor();
-            let reads = executor.spawn(async move { disk::read(&wanted) });
+            let reads = executor.spawn(async move {
+                let Read {
+                    source,
+                    variant,
+                    bytes,
+                    ..
+                } = wanted;
+                disk::read(&source, variant, bytes)
+            });
             cx.spawn(async move |this, cx| {
                 let bytes = reads.await;
                 let _ = this.update(cx, |this, cx| {
