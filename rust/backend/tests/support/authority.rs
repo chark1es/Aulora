@@ -11,7 +11,10 @@ use ring::{
     signature::{KeyPair, RSA_PKCS1_SHA256, RsaKeyPair},
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
 use tokio::sync::Notify;
 
 /// The example key that `ring` publishes with its source, as
@@ -82,6 +85,8 @@ pub struct Tricks {
     pub claims: Value,
     /// Answers a report with something else than an acceptance.
     pub refuses_reports: bool,
+    /// The push relay's own token, if it isn't `synthetic`.
+    pub relay_token: Option<String>,
 }
 
 /// Lets a test do something while a request is under way.
@@ -93,9 +98,12 @@ pub struct Gate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
+    pub method: String,
     pub url: String,
     pub bearer: Option<String>,
+    /// Null if it isn't JSON.
     pub body: Value,
+    pub raw: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -104,6 +112,8 @@ pub struct Authority {
     pub tricks: Mutex<Tricks>,
     pub gate: Mutex<Option<Arc<Gate>>>,
     asked: Mutex<Vec<Asked>>,
+    /// How many phones the push relay would have woken.
+    pub woken: AtomicUsize,
 }
 
 impl Authority {
@@ -137,8 +147,9 @@ impl Authority {
         if let Some(status) = tricks.status {
             return reply(status, Value::Null);
         }
-        if asked.url == format!("{RELAY}/health") {
-            return reply(200, json!({}));
+        if let Some(path) = asked.url.strip_prefix(RELAY) {
+            let (status, body) = self.relay(asked, path, tricks.relay_token.as_deref());
+            return reply(status, body);
         }
         if asked.url == format!("{LIVEKIT}/twirp/livekit.RoomService/ListRooms") {
             return reply(200, json!({"rooms": []}));
@@ -156,6 +167,28 @@ impl Authority {
             }
             _ => reply(404, Value::Null),
         }
+    }
+
+    /// Answers as `infra/push-relay/src/server.mjs` does, in the same order.
+    fn relay(&self, asked: &Asked, path: &str, token: Option<&str>) -> (u16, Value) {
+        if path.split('?').next() != Some("/v1/wake") {
+            return (404, json!({"error": "not-found"}));
+        }
+        if asked.method != "POST" {
+            return (405, json!({"error": "method-not-allowed"}));
+        }
+        if asked.bearer.as_deref() != Some(token.unwrap_or("synthetic")) {
+            return (401, json!({"error": "unauthorized"}));
+        }
+        if serde_json::from_slice::<Value>(&asked.raw).is_err() {
+            return (
+                400,
+                json!({"error": "bad-request", "message": "body is not JSON"}),
+            );
+        }
+        // From here on it would look for a phone.
+        self.woken.fetch_add(1, Ordering::SeqCst);
+        (202, json!({"accepted": true, "provider": "fake"}))
     }
 
     fn claims(&self, asked: &Asked, changes: &Value) -> Value {
@@ -182,9 +215,11 @@ impl HttpClient for Authority {
             (*name == "authorization").then(|| value.to_owned())
         });
         let asked = Asked {
+            method: request.method.to_string(),
             url: request.url,
             bearer,
             body: serde_json::from_slice(&request.body).unwrap_or(Value::Null),
+            raw: request.body,
         };
         self.asked.lock().unwrap().push(asked.clone());
         let gate = self.gate.lock().unwrap().take();

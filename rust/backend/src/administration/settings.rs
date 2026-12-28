@@ -117,10 +117,9 @@ pub(crate) async fn environment(state: &State, db: &mut PgConnection) -> Result<
 pub(crate) struct PushRelay {
     /// Without a slash at the end.
     pub url: String,
-    #[allow(dead_code)] // For whoever sends the wakes.
     pub token: String,
     /// What phones compare to know which server woke them.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // For whoever sends the wakes.
     pub server: String,
 }
 
