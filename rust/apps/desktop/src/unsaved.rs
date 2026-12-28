@@ -17,7 +17,7 @@ struct Place {
     mark: fn(u64, &App) -> Option<u64>,
 }
 
-const COUNT: usize = 3;
+const COUNT: usize = 5;
 static PLACES: [Place; COUNT] = [
     Place {
         names: &["notes"],
@@ -29,6 +29,16 @@ static PLACES: [Place; COUNT] = [
         names: &["notes"],
         store: |store, me| aulora_desktop_people::has_unsaved(store, &format!("user:{me}")),
         mark: aulora_desktop_people::unsaved_mark,
+    },
+    Place {
+        names: &["boards"],
+        store: |store, _| aulora_desktop_board::has_unsaved(store),
+        mark: aulora_desktop_board::unsaved_mark,
+    },
+    Place {
+        names: &["Drive"],
+        store: |store, _| aulora_drive::has_unsaved(store),
+        mark: aulora_drive_gpui::unsaved_mark,
     },
     Place {
         names: &["GitHub", "Calendar", "Meetings"],
@@ -77,12 +87,14 @@ mod tests {
     #[test]
     fn the_question_names_every_place_once() {
         assert_eq!(words([false; COUNT]), None);
-        for notes in [[true, false, false], [true, true, false]] {
-            let said = words(notes).unwrap();
+        for notes in [[true, false], [false, true], [true, true]] {
+            let mut there = [false; COUNT];
+            there[..2].copy_from_slice(&notes);
+            let said = words(there).unwrap();
             assert_eq!(said, "What isn’t saved yet in notes will be lost.");
         }
         let all = words([true; COUNT]).unwrap();
-        let names = "notes, GitHub, Calendar or Meetings";
+        let names = "notes, boards, Drive, GitHub, Calendar or Meetings";
         assert_eq!(
             all,
             format!("What isn’t saved yet in {names} will be lost.")

@@ -942,6 +942,7 @@ dependencies = [
  "aulora-desktop-board",
  "aulora-desktop-notes",
  "aulora-desktop-people",
+ "aulora-drive",
  "aulora-drive-gpui",
  "aulora-feature",
  "aulora-for-you",
