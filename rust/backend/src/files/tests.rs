@@ -675,14 +675,25 @@ async fn each_kind_of_file_is_what_it_says() {
     world.server.close().await;
 }
 
-/// Puts the text of each comment before the end of the file.
-struct Appending;
+/// Puts the text of each comment before the end of the file, and counts its calls.
+#[derive(Default)]
+struct Appending(std::sync::atomic::AtomicUsize);
+
+impl Appending {
+    fn called(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn count(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl Editor for Appending {
     fn edits(&self, format: Format) -> bool {
         format == Format::Pdf
     }
     fn view(&self, _: Format, _: TextKind, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Refusal> {
+        self.count();
         let part = format!(
             "{{\"kind\":\"text\",\"holds\":{{\"text\":[\"{}\"]}}}}",
             bytes.len()
@@ -690,6 +701,7 @@ impl Editor for Appending {
         Ok(vec![part.into_bytes()])
     }
     fn apply(&self, change: &Change) -> Result<Changed, Refusal> {
+        self.count();
         let Edits::Pdf(marks) = &change.edits else {
             return Err(Refusal::No("nothing was asked for".into()));
         };
@@ -735,7 +747,9 @@ async fn an_edit_goes_into_the_current_version_or_nowhere() {
     let made = world
         .make("mira", 1, open_channel(), vec![person("vera", false)])
         .await;
-    use_editors(&world.server.state, vec![std::sync::Arc::new(Appending)]);
+    let editor = std::sync::Arc::new(Appending::default());
+    let shared: std::sync::Arc<dyn Editor> = editor.clone();
+    use_editors(&world.server.state, vec![shared]);
     let edit = |save: &str, texts: &[&str]| Edit {
         file: file(1),
         once: once(&world, save),
@@ -805,12 +819,27 @@ async fn an_edit_goes_into_the_current_version_or_nowhere() {
     let (beside, _) = saved_as(world.act("theo", &late).await.unwrap());
     assert_eq!(beside.head, second.head);
     assert!(beside.conflict.is_some());
-    // Reading isn't enough, and nothing is made of no change.
-    let refused = world.act("vera", &edit("v", &["x"])).await.unwrap_err();
-    assert_eq!(refused.code, Code::NotFound);
+    // Nothing is made of no change.
     let same = world.act("mira", &edit("n", &[])).await.unwrap();
     assert_eq!(saved_as(same).0.revision, second.head);
     assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 4);
+
+    // Vera may only read this one, because its channel is hidden from them. They learn that
+    // before an editor starts, and before anything of the file is fetched.
+    let made = world
+        .make("mira", 2, secret(), vec![person("vera", false)])
+        .await;
+    let file = world.open("vera", 2).await.unwrap().file;
+    assert!(!file.can_edit);
+    let before = (editor.called(), world.bucket.count("GET"));
+    for beside in [false, true] {
+        let mut wanted = edit("v", &["x"]);
+        (wanted.file, wanted.base, wanted.beside) = (file.id.clone(), made.head, beside);
+        let refused = world.act("vera", &wanted).await.unwrap_err();
+        assert_eq!(refused.code, Code::NotFound, "{beside}");
+    }
+    assert_eq!((editor.called(), world.bucket.count("GET")), before);
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 5);
     world.server.close().await;
 }
 
