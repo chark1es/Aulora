@@ -127,7 +127,7 @@ impl Receiver {
     /// For a sealed file. Whoever has this can read every push.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let secret = Zeroizing::new(self.secret.to_bytes());
-        Zeroizing::new([secret.as_slice(), &self.auth].concat())
+        Zeroizing::new([&secret[..], &self.auth].concat())
     }
 
     pub fn recipient(&self) -> Recipient {
