@@ -80,8 +80,9 @@ fn token(headers: &HeaderMap) -> Result<&str> {
 }
 
 /// A place at the database for a request with this token.
-async fn turn(state: &State, headers: &HeaderMap) -> Result<Turn> {
-    state.guests().turn(Some(&hash(token(headers)?))).await
+async fn turn(state: &State, from: &Address, headers: &HeaderMap) -> Result<Turn> {
+    let token = hash(token(headers)?);
+    state.guests().turn(from, Some(&token)).await
 }
 
 /// One moment of the database, and the time just before it.
@@ -178,7 +179,7 @@ async fn preview(
     from: Address,
     Body(wire): Body<LinkCode>,
 ) -> Result<Private<Preview>> {
-    let _turn = state.guests().turn(None).await?;
+    let _turn = state.guests().turn(&from, None).await?;
     slow_down(&state, &from, "preview", 60).await?;
     let (mut tx, now) = moment(&state).await?;
     is_on(&mut tx).await?;
@@ -198,7 +199,7 @@ async fn knock(
     headers: HeaderMap,
     Body(wire): Body<Knock>,
 ) -> Result<Private<()>> {
-    let _turn = state.guests().turn(None).await?;
+    let _turn = state.guests().turn(&from, None).await?;
     slow_down(&state, &from, "knock", 60).await?;
     let secret = token(&headers)?;
     let name = one_line(&wire.name);
@@ -345,8 +346,8 @@ async fn room(
 }
 
 /// What a guest sees now, and the call and the meeting that this is about.
-async fn look(state: &State, token: &str) -> Result<(GuestView, Vec<Id>)> {
-    let _turn = state.guests().turn(Some(&hash(token))).await?;
+async fn look(state: &State, from: &Address, token: &str) -> Result<(GuestView, Vec<Id>)> {
+    let _turn = state.guests().turn(from, Some(&hash(token))).await?;
     let (mut tx, now) = moment(state).await?;
     let db = &mut *tx;
     is_on(db).await?;
@@ -404,6 +405,7 @@ fn concerns(wake: &Wake, about: &[Id]) -> bool {
 
 async fn watch(
     Shared(state): Shared<State>,
+    from: Address,
     headers: HeaderMap,
     Body(wire): Body<Watch>,
 ) -> Result<Private<GuestView>> {
@@ -413,17 +415,22 @@ async fn watch(
         biased;
         // Whoever has that many pages open comes back later. After a reload nobody hears this.
         () = watching.is_over() => Err(Error::rate_limited(PATIENCE.as_millis() as u64)),
-        view = news(&state, token, wire.known.as_deref()) => Ok(Private(view?)),
+        view = news(&state, &from, token, wire.known.as_deref()) => Ok(Private(view?)),
     }
 }
 
 /// What a guest sees, once it is something else than `known`, or after a while.
-async fn news(state: &State, token: &str, known: Option<&str>) -> Result<GuestView> {
+async fn news(
+    state: &State,
+    from: &Address,
+    token: &str,
+    known: Option<&str>,
+) -> Result<GuestView> {
     // Before the first look, so that nothing falls in between.
     let mut wakes = state.hub().subscribe();
     let until = Instant::now() + PATIENCE;
     loop {
-        let (view, about) = look(state, token).await?;
+        let (view, about) = look(state, from, token).await?;
         if known != Some(view.version.as_str()) {
             return Ok(view);
         }
@@ -434,15 +441,19 @@ async fn news(state: &State, token: &str, known: Option<&str>) -> Result<GuestVi
                 Ok(Err(RecvError::Lagged(_))) => break,
                 Err(_) | Ok(Err(RecvError::Closed)) => {
                     // Read again: a request or a visit may just have run out.
-                    return Ok(look(state, token).await?.0);
+                    return Ok(look(state, from, token).await?.0);
                 }
             }
         }
     }
 }
 
-async fn grant(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Private<Granted>> {
-    let _turn = turn(&state, &headers).await?;
+async fn grant(
+    Shared(state): Shared<State>,
+    from: Address,
+    headers: HeaderMap,
+) -> Result<Private<Granted>> {
+    let _turn = turn(&state, &from, &headers).await?;
     let (mut tx, now) = moment(&state).await?;
     let guest = admitted(&mut tx, &headers, now).await?;
     Ok(Private(
@@ -450,8 +461,12 @@ async fn grant(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Priva
     ))
 }
 
-async fn relay(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Private<Option<Relay>>> {
-    let _turn = turn(&state, &headers).await?;
+async fn relay(
+    Shared(state): Shared<State>,
+    from: Address,
+    headers: HeaderMap,
+) -> Result<Private<Option<Relay>>> {
+    let _turn = turn(&state, &from, &headers).await?;
     let (mut tx, now) = moment(&state).await?;
     let guest = admitted(&mut tx, &headers, now).await?;
     let relay = calls::guest_relay(&state, &mut tx, &guest.id, now).await?;
@@ -460,10 +475,11 @@ async fn relay(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Priva
 
 async fn media(
     Shared(state): Shared<State>,
+    from: Address,
     headers: HeaderMap,
     Body(wire): Body<GuestMedia>,
 ) -> Result<Private<SeatState>> {
-    let _turn = turn(&state, &headers).await?;
+    let _turn = turn(&state, &from, &headers).await?;
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
     let guest = admitted(ctx.db(), &headers, now).await?;
@@ -479,8 +495,12 @@ async fn media(
     Ok(Private(state))
 }
 
-async fn report(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Private<SeatState>> {
-    let _turn = turn(&state, &headers).await?;
+async fn report(
+    Shared(state): Shared<State>,
+    from: Address,
+    headers: HeaderMap,
+) -> Result<Private<SeatState>> {
+    let _turn = turn(&state, &from, &headers).await?;
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
     let guest = admitted(ctx.db(), &headers, now).await?;
@@ -489,8 +509,12 @@ async fn report(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Priv
     Ok(Private(state))
 }
 
-async fn ticket(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Private<AudioTicket>> {
-    let _turn = turn(&state, &headers).await?;
+async fn ticket(
+    Shared(state): Shared<State>,
+    from: Address,
+    headers: HeaderMap,
+) -> Result<Private<AudioTicket>> {
+    let _turn = turn(&state, &from, &headers).await?;
     let (mut tx, now) = moment(&state).await?;
     let guest = admitted(&mut tx, &headers, now).await?;
     let call = guest.call.ok_or_else(unusable)?;
@@ -500,10 +524,11 @@ async fn ticket(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Priv
 
 async fn opt_out(
     Shared(state): Shared<State>,
+    from: Address,
     headers: HeaderMap,
     Body(wire): Body<GuestOptOut>,
 ) -> Result<Private<()>> {
-    let _turn = turn(&state, &headers).await?;
+    let _turn = turn(&state, &from, &headers).await?;
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
     let guest = admitted(ctx.db(), &headers, now).await?;
@@ -516,8 +541,12 @@ async fn opt_out(
 }
 
 /// Leaves the lobby or the call. A second try finds nothing to do.
-async fn leave(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Private<()>> {
-    let _turn = turn(&state, &headers).await?;
+async fn leave(
+    Shared(state): Shared<State>,
+    from: Address,
+    headers: HeaderMap,
+) -> Result<Private<()>> {
+    let _turn = turn(&state, &from, &headers).await?;
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
     let Some(guest) = by_token(ctx.db(), token(&headers)?).await? else {
