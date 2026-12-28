@@ -1,7 +1,7 @@
 # aulora-ui-gpui
 
 The desktop shell: windows, panes, tabs, the rail, Jump, menus and the sample
-screens. The binary in [`apps/desktop`](../../apps/desktop) adds what belongs to
+screens. The binary in [`apps/desktop`](../../apps/desktop/src/main.rs) adds what belongs to
 the operating system, such as the tray and links.
 
 ## Adding a feature
