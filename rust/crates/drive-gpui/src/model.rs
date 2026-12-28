@@ -20,7 +20,8 @@ use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, o
 use aulora_feature::{Access, Sending};
 use aulora_local_files::{disk, download, picture};
 use gpui::{
-    App, Context, Entity, EventEmitter, Global, RenderImage, SharedString, Subscription, Task,
+    App, AppContext as _, Context, Entity, EventEmitter, Global, RenderImage, SharedString,
+    Subscription, Task,
 };
 
 use crate::{
