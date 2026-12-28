@@ -86,14 +86,18 @@ fn open_channel(phone: &Phone) -> Outcome {
     field(phone, MESSAGE).map(drop)
 }
 
-/// The row of a message, which a screen reader reads as a whole.
+/// The row of a message, which a screen reader reads as a whole. A space at the end of the text
+/// makes no difference, such as the one after a name that was completed.
 fn said(phone: &Phone, author: &str, text: &str) -> Outcome<Node> {
+    // The time follows. The line that a reply quotes has the name and the text too, but not
+    // this.
+    let author_and_time = format!("{author}, ");
     phone.until(&format!("“{text}” from {author}"), 20, || {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
             let label = node.label();
             // While it is on its way, more comes after the text.
-            label.contains(author) && label.ends_with(text)
+            label.contains(&author_and_time) && label.trim_end().ends_with(text)
         }))
     })
 }
@@ -104,7 +108,17 @@ fn send(phone: &Phone, text: &str) -> Outcome {
     said(phone, "You", text)?;
     let left = field(phone, MESSAGE)?;
     ensure!(left.is_empty(), "the field still holds “{left}”");
-    Ok(())
+    sending(phone, false)
+}
+
+/// Waits until the button beside the field can be pressed, or can't be.
+fn sending(phone: &Phone, possible: bool) -> Outcome {
+    let word = if possible { "enabled" } else { "disabled" };
+    phone.until(&format!("button “Send” that is {word}"), 10, || {
+        let mut nodes = phone.app()?.into_iter();
+        let button = nodes.find(|node| node.class == BUTTON && node.label() == "Send");
+        Ok(button.filter(|button| button.enabled == possible).map(drop))
+    })
 }
 
 /// A message goes to the server and stays, and so does what isn't sent yet.
@@ -115,6 +129,10 @@ pub fn writes(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     open_channel(phone)?;
     said(phone, "Mira Solen", FIRST)?;
+    // There is nothing to send yet, and the button says so.
+    sending(phone, false)?;
+    phone.set_text(MESSAGE, SECOND)?;
+    sending(phone, true)?;
     let room = [("Back", BUTTON), ("Send", BUTTON)];
     audit(phone, "conversation", &room)?;
     send(phone, SECOND)?;

@@ -653,6 +653,7 @@ impl Talk {
             is_edit,
             refusal,
             problem,
+            can_send,
             caret,
             offers,
             files,
@@ -668,6 +669,10 @@ impl Talk {
             let title = if is_edit { "Save" } else { "Send" };
             look.setTitle(Some(&string(title)));
             parts.send.setConfiguration(Some(&look));
+        }
+        if parts.send.isEnabled() != can_send {
+            // UIKit also shows it, and has VoiceOver say so.
+            parts.send.setEnabled(can_send);
         }
         let is_new = parts.refusal.say(refusal.as_deref());
         say(refusal.as_ref(), is_new);
