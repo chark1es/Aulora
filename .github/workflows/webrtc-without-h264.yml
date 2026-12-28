@@ -141,6 +141,8 @@ jobs:
         with:
           name: webrtc-${{ matrix.target.name }}-without-h264
           path: out/
-          retention-days: 30
+          # Anyone with a GitHub account can download these. It is no release: the
+          # owner decides about that. LICENSE.md is in each archive.
+          retention-days: 1
           if-no-files-found: error
           compression-level: 0
