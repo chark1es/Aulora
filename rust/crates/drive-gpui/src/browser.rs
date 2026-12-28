@@ -26,8 +26,8 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
-    Focusable, KeyDownEvent, Modifiers, PathPromptOptions, SharedString, Stateful,
-    Subscription, Window, div, prelude::*,
+    Focusable, KeyDownEvent, Modifiers, PathPromptOptions, SharedString, Stateful, Subscription,
+    Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 

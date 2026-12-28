@@ -8,7 +8,7 @@ use aulora_api::{
     files::{File, FilePlace, Person},
 };
 use aulora_client_files::rights::{Allowed, Rights};
-use aulora_drive::{Ask, Change, Drive, Say, Take};
+use aulora_drive::{Ask, Change, Say, Take};
 use aulora_ui_gpui::{
     Field,
     kit::{self, Kind},
