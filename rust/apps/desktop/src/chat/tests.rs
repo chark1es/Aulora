@@ -26,11 +26,11 @@ use jiff::civil::date;
 use serde_json::{Value, json};
 use std::{rc::Rc, time::Duration};
 
-fn id(text: &str) -> Id {
+pub(crate) fn id(text: &str) -> Id {
     fixtures::id(text)
 }
 
-fn message(seq: i64, author: &str, body: &str) -> Message {
+pub(crate) fn message(seq: i64, author: &str, body: &str) -> Message {
     Message {
         id: id(&format!("m{seq}")),
         channel: id("general"),
@@ -55,18 +55,18 @@ fn message(seq: i64, author: &str, body: &str) -> Message {
 
 /// Mira's app, with a window on the channel `general`.
 pub(crate) struct Stage {
-    desktop: Rc<Desktop>,
-    people: Entity<People>,
+    pub(crate) desktop: Rc<Desktop>,
+    pub(crate) people: Entity<People>,
     pub(crate) window: WindowHandle<Shell>,
-    socket: u64,
+    pub(crate) socket: u64,
     /// What went to the server on the connection.
-    frames: Vec<Value>,
+    pub(crate) frames: Vec<Value>,
     /// Requests that wait for an answer: ticket and path.
     pub(crate) asked: Vec<(u64, String)>,
     /// Parts of files on their way to the server: ticket and bytes.
-    puts: Vec<(u64, Vec<u8>)>,
+    pub(crate) puts: Vec<(u64, Vec<u8>)>,
     /// Tickets of files that were asked for.
-    fetches: Vec<u64>,
+    pub(crate) fetches: Vec<u64>,
     _events: async_channel::Receiver<crate::Event>,
 }
 
@@ -147,7 +147,7 @@ impl Stage {
     }
 
     /// The account's name in the shell.
-    fn server(&self, cx: &mut TestAppContext) -> SharedString {
+    pub(crate) fn server(&self, cx: &mut TestAppContext) -> SharedString {
         cx.update(|cx| id_of(&self.people.read(cx).accounts().all()[0]).unwrap())
     }
 
@@ -206,7 +206,7 @@ impl Stage {
     }
 
     /// The channel has these messages, and Mira has read up to `read`.
-    fn has(&self, messages: Vec<Message>, read: i64, cx: &mut TestAppContext) {
+    pub(crate) fn has(&self, messages: Vec<Message>, read: i64, cx: &mut TestAppContext) {
         let window = Messages {
             messages,
             older: false,
@@ -216,7 +216,7 @@ impl Stage {
         self.snapshot("chat:general", 10, data, cx);
     }
 
-    fn event(&self, seq: i64, message: &Message, cx: &mut TestAppContext) {
+    pub(crate) fn event(&self, seq: i64, message: &Message, cx: &mut TestAppContext) {
         let frame = Server::Event {
             stream: "chat:general".into(),
             seq,
@@ -250,13 +250,13 @@ impl Stage {
         }
     }
 
-    fn name_everyone(&mut self, cx: &mut TestAppContext) {
+    pub(crate) fn name_everyone(&mut self, cx: &mut TestAppContext) {
         let all = json!([fixtures::person("theo", "Theo Park", None)]);
         self.answer("people.by_id", &all, cx);
     }
 
     /// The server says where a message is that a tab goes to.
-    fn locate(&mut self, message: Message, root: Message, cx: &mut TestAppContext) {
+    pub(crate) fn locate(&mut self, message: Message, root: Message, cx: &mut TestAppContext) {
         let first = root.clone();
         let next = super::tests::message(first.seq + 1, "theo", "See you there");
         let window = Messages {
