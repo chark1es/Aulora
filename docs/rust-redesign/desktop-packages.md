@@ -63,8 +63,10 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
 - **Version.** Higher than the installed one, without a `v`.
 - **The updater checks nothing else.** Not the system's version, not the processor's features, not whether the
   new app starts. A computer that ran 1.x but can't run 2.0 loses its app. 2.0 needs more than 1.x did: macOS 12
-  instead of 10.15, and Windows 10 version 1809. The feed can't hold it back for them, so **1.9.2 has to look at the
-  system itself before it offers 2.0.** On Windows the installer refuses too, but a Mac takes every bundle.
+  instead of 10.15, and Windows 10 version 1809. So `needs` in
+  [`parts.json`](../../rust/deploy/release/parts.json) goes into the feed, and **1.9.2 compares it with the
+  system before it offers 2.0.** Apps before 1.9.2 never see this feed. On Windows the installer refuses too,
+  but a Mac takes every bundle.
 - **It doesn't go back.** Once the new package is in place, 1.x is gone.
 - **Data stays**, because no installer touches it. 2.0 keeps its own in `dev.spwnd.aulora/2`, inside of 1.x's folder and
   apart from its files. Whoever goes back finds everything as it was. 2.0 reads `migration/v1` in the folder of `dev.spwnd.aulora`
