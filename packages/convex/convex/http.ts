@@ -1,10 +1,10 @@
 import { WELL_KNOWN_PATH, type WellKnown } from "@aulora/core";
 import { httpRouter } from "convex/server";
 import { api } from "./_generated/api";
-import { httpAction } from "./_generated/server";
 import { authComponent, createAuth } from "./auth";
 import { registerBotRoutes } from "./botHttp";
 import { registerBotMcpRoutes } from "./botMcpHttp";
+import { httpAction, httpActionWhileFrozen } from "./lib/functions";
 import { registerNativeAuthRoutes } from "./nativeAuth";
 import { registerTranscriptionRoutes } from "./transcriptionHttp";
 import { registerWebhookRoutes } from "./webhookHttp";
@@ -37,7 +37,7 @@ registerTranscriptionRoutes(http);
 http.route({
   path: WELL_KNOWN_PATH,
   method: "GET",
-  handler: httpAction(async (ctx, request) => {
+  handler: httpActionWhileFrozen(async (ctx, request) => {
     const config = await ctx.runQuery(api.server.publicConfig, {});
     // The web gateway proxies both discovery and the client API. Clients that
     // reached it can use that same origin instead of a separate API hostname.
@@ -84,7 +84,7 @@ http.route({
 http.route({
   path: "/files/download",
   method: "GET",
-  handler: httpAction(async (ctx, request) => {
+  handler: httpActionWhileFrozen(async (ctx, request) => {
     const params = new URL(request.url).searchParams;
     const token = params.get("token");
     if (token === null || token.length === 0) {

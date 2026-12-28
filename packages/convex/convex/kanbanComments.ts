@@ -1,7 +1,7 @@
 import { hasPermission, Permission } from "@aulora/core";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { mutation, query } from "./lib/functions";
 import { requireBoard } from "./lib/kanban";
 import { activity, cardAccess, text } from "./lib/kanbanCards";
 import { enforceRateLimit, userRateLimitKey } from "./lib/rateLimit";

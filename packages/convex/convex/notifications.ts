@@ -2,6 +2,10 @@ import { Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { requireAuth } from "./lib/auth";
+import { broadcastJoinedAt, mentionsViewer } from "./lib/broadcastMentions";
+import { requireChannelAccess } from "./lib/channels";
+import { settleInChunks } from "./lib/concurrency";
 import {
   action,
   internalAction,
@@ -9,11 +13,7 @@ import {
   internalQuery,
   mutation,
   query,
-} from "./_generated/server";
-import { requireAuth } from "./lib/auth";
-import { broadcastJoinedAt, mentionsViewer } from "./lib/broadcastMentions";
-import { requireChannelAccess } from "./lib/channels";
-import { settleInChunks } from "./lib/concurrency";
+} from "./lib/functions";
 import {
   resolveBroadcastRecipients,
   resolveMessageRecipients,

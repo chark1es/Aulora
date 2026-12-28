@@ -10,9 +10,9 @@ import { BOT_ENTRY_FILES, BOT_LIMITS, type BotLanguage } from "@aulora/core";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { internalMutation, internalQuery } from "./_generated/server";
 import { generateBotToken, hashBotToken } from "./lib/botAuth";
 import { botLogContext, clipToBytes, openBotEnv, openBotFileContent } from "./lib/botFiles";
+import { internalMutation, internalQuery } from "./lib/functions";
 import { sealString } from "./lib/sse";
 
 const MAX_STATUS_MESSAGE = 500;

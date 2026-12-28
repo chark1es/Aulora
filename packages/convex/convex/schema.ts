@@ -122,6 +122,22 @@ export default defineSchema({
     processed: v.number(),
     skippedReferences: v.number(),
   }).index("by_key", ["key"]),
+  /**
+   * The 2.0 cutover freeze; see `lib/freeze.ts`. No row means normal operation.
+   * The export carries this row as proof that it was taken while frozen.
+   */
+  bridgeFreeze: defineTable({
+    phase: v.union(v.literal("draining"), v.literal("frozen")),
+    drainingAt: v.number(),
+    frozenAt: v.optional(v.number()),
+  }),
+  /** Scheduled jobs taken out of the scheduler by the freeze; restored by a rollback. */
+  bridgeHeldJobs: defineTable({
+    jobId: v.string(),
+    name: v.string(),
+    scheduledTime: v.number(),
+    argsCiphertext: v.string(),
+  }),
   server: defineTable({
     name: v.string(),
     iconSeed: v.string(),
