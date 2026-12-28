@@ -1,7 +1,7 @@
 //! The smallest app that uses the real keychain code. It shows that an app which is only
 //! signed ad hoc has a keychain in the simulator, and gives the checks a window to look at. Two
-//! things in that nobody can use, so that an audit has something to find.
-//! See `prove.sh`.
+//! things in that nobody can use, and no text grows with the letters that someone has chosen.
+//! So an audit has something to find, and `prove.sh` knows what.
 
 #[cfg(target_os = "ios")]
 fn main() {

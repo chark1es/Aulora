@@ -206,10 +206,21 @@ can_fail() {
   [[ "$passed/$failed" == 0/1 ]] && grep -q "doesn't show" "$1/summary.json"
 }
 
-# <folder> <simulator> <app>. The audit has to find what is wrong with the probe.
+# What the audit has to find in the probe. The order differs between versions of iOS.
+faults='“Contrast failed” “Hardly to be seen”
+“Dynamic Type font sizes are unsupported” “Hardly to be seen”
+“Dynamic Type font sizes are unsupported” “Ready”
+“Element has no description” “”'
+
+# <folder> <simulator> <app>. The audit finds all that is wrong with the probe, and nothing else.
 finds_faults() {
+  local found
   run_checks "$1" "$2" "$3" "" AuloraProbeChecks/testAudit
-  [[ "$passed/$failed" == 0/1 ]] && grep -q "the audit found" "$1/summary.json"
+  found=$(sed -nE 's/.*checks: the audit found (“[^”]*”) .*, about (“[^”]*”), element type .*/\1 \2/p' "$log" |
+    LC_ALL=C sort -u)
+  [[ "$passed/$failed" == 0/1 && "$found" == "$faults" ]] && return 0
+  printf 'It found:\n%s\n' "$found"
+  return 1
 }
 
 # <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
