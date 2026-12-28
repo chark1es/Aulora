@@ -5,11 +5,12 @@ use crate::{
 };
 use aulora_api::{
     Code, Command, Id,
-    access::RemoveChannelMember,
+    access::{Permission, Permissions, RemoveChannelMember},
     calls::{
         CallChange, CallStatus, Calls, EndCall, LeaveCall, PutOutBecause, RemoveFromCall, Silence,
     },
     meetings::*,
+    notes::{DeleteNote, GetNote},
 };
 use aulora_backend::{Ctx, Handle, Module, Result};
 use serde::{Deserialize, Serialize};
@@ -87,6 +88,87 @@ async fn a_plan_that_is_sent_twice_is_one_meeting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_meeting_has_one_note_that_is_found_again() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let sam = hall.person("sam").await;
+    let wish = |plan: &mut CreateMeeting| {
+        (plan.invite_only, plan.people) = (true, vec![id("theo"), id("sam")]);
+        plan.channel = None;
+    };
+    let meeting = hall.plan(&mira, wish).await;
+    let note = NoteOfMeeting {
+        meeting: meeting.clone(),
+    };
+    let get = GetMeeting {
+        meeting: meeting.clone(),
+    };
+    let bits = |list: &[Permission]| Permissions::of(list).bits();
+    let see = bits(&[Permission::ViewNotes]);
+    let make = bits(&[
+        Permission::ViewNotes,
+        Permission::CreateNotes,
+        Permission::DeleteNotes,
+    ]);
+    hall.sql(&format!(
+        "INSERT INTO roles (id, name, position, permissions) VALUES
+            ('seers', 'seers', 5, {see}), ('makers', 'makers', 6, {make});
+         INSERT INTO member_roles VALUES ('mira', 'makers'), ('theo', 'seers');"
+    ))
+    .await;
+    // The addon is off, or the right is missing.
+    assert_eq!(code(hall.run(&mira, &note).await), Code::Denied);
+    hall.addon("notes", true).await;
+    for person in [&theo, &sam] {
+        assert_eq!(code(hall.run(person, &note).await), Code::Denied);
+    }
+    assert_eq!(hall.count("SELECT count(*) FROM notes").await, 0);
+
+    let made = hall.twice(&mira, &note).await;
+    let made: Vec<_> = made.into_iter().map(Result::unwrap).collect();
+    assert_eq!(made[0], made[1]);
+    let first = hall.run(&mira, &note).await.unwrap();
+    // Theo may only read notes, and that is enough for one that is there.
+    assert_eq!(hall.run(&theo, &note).await.unwrap(), first);
+    assert_eq!(hall.count("SELECT count(*) FROM notes").await, 1);
+    let found = hall.ask(&theo, &get).await.unwrap();
+    assert_eq!(found.note, Some(first.clone()));
+    let read = GetNote {
+        note: first.clone(),
+    };
+    let read = hall.ask(&theo, &read).await.unwrap();
+    assert_eq!(read.summary.title, "Plan");
+    // Sam sees the meeting and no notes.
+    assert_eq!(hall.ask(&sam, &get).await.unwrap().note, None);
+    assert_eq!(code(hall.run(&sam, &note).await), Code::Denied);
+
+    // Without the note there can be another one.
+    let mut socket = hall.server.connect(&theo.token).await;
+    open::<Meetings>(&mut socket, "meetings").await;
+    let gone = DeleteNote {
+        note: first.clone(),
+    };
+    hall.run(&mira, &gone).await.unwrap();
+    let change: MeetingChange = event(&mut socket, "meeting").await;
+    assert_eq!(change.meeting.unwrap().note, None);
+    assert_ne!(hall.run(&mira, &note).await.unwrap(), first);
+
+    // Whoever can't see the meeting learns nothing.
+    let hidden = NoteOfMeeting {
+        meeting: hall
+            .plan(&mira, |plan| {
+                (plan.channel, plan.people) = (None, vec![id("sam")])
+            })
+            .await,
+    };
+    hall.run(&mira, &hidden).await.unwrap();
+    assert_eq!(code(hall.run(&theo, &hidden).await), Code::NotFound);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_plans_at_once_cannot_pass_the_limit() {
     let Some(hall) = Hall::new().await else {
         return;
@@ -123,6 +205,7 @@ async fn nobody_sees_a_meeting_that_does_not_concern_them() {
     let all = ListMeetings {
         from: None,
         until: None,
+        after: None,
         limit: None,
     };
     assert_eq!(hall.ask(&theo, &all).await.unwrap().len(), 2);
@@ -181,11 +264,50 @@ async fn a_long_list_has_no_gaps_for_what_is_hidden() {
     let list = |limit| ListMeetings {
         from: None,
         until: None,
+        after: None,
         limit: Some(limit),
     };
     let found = hall.ask(&sam, &list(1)).await.unwrap();
     assert_eq!(found[0].id, seen);
     assert_eq!(hall.ask(&mira, &list(70)).await.unwrap().len(), 70);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_lose_no_meeting_when_many_start_at_once() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    hall.plan(&mira, |_| {}).await;
+    // More than a page at one moment, and some before that.
+    hall.sql(
+        "INSERT INTO meetings (id, title, starts_at, lead_minutes, channel_id, invite_only,
+            created_by, status, created_at, updated_at)
+         SELECT 'p' || n, title, CASE WHEN n <= 60 THEN 5000 ELSE 5000 - n END, 5, 'voice', false,
+            'mira', 'ended', 1, 1
+         FROM meetings, generate_series(1, 65) n",
+    )
+    .await;
+    let (mut found, mut until, mut after) = (Vec::new(), 6000, None);
+    loop {
+        let list = ListMeetings {
+            from: Some(0),
+            until: Some(until),
+            after,
+            limit: Some(25),
+        };
+        let page = hall.ask(&mira, &list).await.unwrap();
+        let Some(last) = page.last() else { break };
+        (until, after) = (last.starts_at, Some(last.id.clone()));
+        found.extend(
+            page.into_iter()
+                .map(|meeting| (meeting.starts_at, meeting.id)),
+        );
+        assert!(found.len() <= 65, "a page came again");
+    }
+    assert_eq!(found.len(), 65);
+    assert!(found.is_sorted_by(|a, b| a > b));
     hall.close().await;
 }
 

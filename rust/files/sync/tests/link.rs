@@ -2,7 +2,7 @@
 
 mod common;
 
-use aulora_drive_sync::{LinkState, Pick};
+use aulora_drive_sync::{Error, LinkState, Pick};
 use aulora_files::Member;
 use common::*;
 
@@ -87,6 +87,35 @@ both!(a_grant_reaches_only_what_it_picked, |shared| {
         ..again(&world, &"0".repeat(32))
     };
     assert!(world.engine.pick(&theo, pick).await.is_err());
+});
+
+both!(a_history_without_an_end_is_not_read_for_ever, |shared| {
+    let world = World::new(shared).await;
+    {
+        // Drive deletes old versions at 100 of them. This one keeps more, one on each page.
+        let mut state = world.fake.state();
+        (state.page_size, state.purge_at) = (1, 1000);
+    }
+    let edit = |at: usize| {
+        let bytes = pdf(&format!("synthetic-{at}"));
+        world.fake.edit(&world.drive_file, &bytes);
+    };
+    // With the one from the beginning.
+    (0..99).for_each(edit);
+    let before = world.fake.calls(Kind::List);
+    let pick = again(&world, &"0".repeat(32));
+    world.engine.pick(&world.mira, pick).await.unwrap();
+    assert_eq!(world.fake.calls(Kind::List) - before, 100, "all of it");
+
+    edit(99);
+    let before = world.fake.calls(Kind::List);
+    let pick = again(&world, &"1".repeat(32));
+    let refused = world.engine.pick(&world.mira, pick).await.unwrap_err();
+    assert!(
+        matches!(refused, Error::Invalid(why) if why.contains("too long")),
+        "{refused:?}"
+    );
+    assert_eq!(world.fake.calls(Kind::List) - before, 100);
 });
 
 both!(another_members_grant_cannot_be_borrowed, |shared| {
@@ -284,15 +313,102 @@ both!(a_pull_draws_five_retries, |shared| {
     world.check().await;
 });
 
-both!(a_push_that_cannot_start_in_time_pauses, |shared| {
-    let world = World::new(shared).await;
-    world.save(&pdf(U)).await;
+/// A save that is queued while no worker comes, such as with the server off.
+async fn queued(world: &World, text: &str) {
+    world.save(&pdf(text)).await;
     world.engine.schedule().await.unwrap();
-    world.clock.advance(11 * MINUTE);
+}
+
+both!(
+    a_push_that_waited_for_its_turn_says_so_and_is_sent,
+    |shared| {
+        let world = World::single(shared).await;
+        let since = world.clock.now();
+        queued(&world, U).await;
+        world.clock.advance(9 * MINUTE);
+        assert_eq!(world.status().await.waiting_since, None);
+        world.clock.advance(6 * MINUTE);
+        assert_eq!(world.status().await.waiting_since, Some(since));
+        // The ten minutes begin now.
+        world.run().await;
+        let status = world.status().await;
+        assert_eq!(
+            (status.state, status.waiting_since),
+            (LinkState::Active, None)
+        );
+        assert!(status.notices.is_empty(), "{status:?}");
+        assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+        assert_eq!(world.fake.calls(Kind::Final), 1);
+        world.check().await;
+    }
+);
+
+both!(what_changed_during_the_wait_stops_the_push, |shared| {
+    let changes = [
+        (
+            "INSERT INTO file_grants(file_id,member,editor) SELECT id,'vera',false FROM files",
+            "audience",
+        ),
+        (
+            "UPDATE file_grants SET revoked_at=now() WHERE member='mira'",
+            "no longer edit",
+        ),
+        ("UPDATE drive_grants SET revoked=true", "disconnected"),
+    ];
+    for (change, why) in changes {
+        let world = World::single(shared).await;
+        queued(&world, U).await;
+        world.clock.advance(15 * MINUTE);
+        let pool = &world.base.pool;
+        sqlx::query(change).execute(pool).await.unwrap();
+        world.run().await;
+        let reasons = "SELECT reason FROM drive_halts WHERE link_id=$1 AND closed_at IS NULL";
+        let reasons = world.texts(reasons).await;
+        assert!(reasons.iter().any(|r| r.contains(why)), "{reasons:?}");
+        assert_eq!(world.fake.calls(Kind::StartUpload), 0, "{why}");
+    }
+});
+
+both!(an_edit_in_drive_during_the_wait_is_a_conflict, |shared| {
+    let world = World::single(shared).await;
+    queued(&world, U).await;
+    world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
+    world.clock.advance(15 * MINUTE);
     world.run().await;
     let status = world.status().await;
-    assert!(status.notices.iter().any(|n| n.contains("deadline")));
-    assert_eq!(world.fake.calls(Kind::StartUpload), 0);
+    assert!(status.reasons[0].starts_with("diverged"), "{status:?}");
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf("synthetic-B"));
+    assert!(world.fake.aulora_writes(&world.drive_file).is_empty());
+    assert_eq!(world.head_bytes().await, pdf(U));
+    world.check().await;
+});
+
+both!(of_saves_that_waited_only_the_newest_is_sent, |shared| {
+    let world = World::single(shared).await;
+    for text in ["synthetic-1", "synthetic-2", U] {
+        queued(&world, text).await;
+        world.clock.advance(5 * MINUTE);
+    }
+    world.run().await;
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+    assert_eq!(world.fake.aulora_writes(&world.drive_file).len(), 1);
+    let files = &world.base.files;
+    let history = files.history(&world.mira, &world.file, 0).await.unwrap();
+    assert_eq!(history.len(), 4, "the log has each of them");
+    world.check().await;
+});
+
+both!(a_push_goes_on_after_a_death_and_a_long_outage, |shared| {
+    let mut world = World::single(shared).await;
+    world.save(&pdf(U)).await;
+    assert!(world.die_at("answer start upload", 0).await);
+    world.clock.advance(15 * MINUTE);
+    world.run().await;
+    let status = world.status().await;
+    assert_eq!(status.state, LinkState::Active, "{status:?}");
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+    assert_eq!(world.fake.aulora_writes(&world.drive_file).len(), 1);
+    world.check().await;
 });
 
 both!(a_failed_earlier_chunk_ends_that_session_only, |shared| {
