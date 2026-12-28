@@ -122,15 +122,15 @@ fn read(local: &Local, stream: &str, end: Option<&Record>, limit: usize) -> Opti
         }
         found.truncate(limit);
         found.reverse();
-        for at in 0..found.len() {
-            if let Some(quote) = &found[at].reply_to {
+        for message in &mut found {
+            if let Some(quote) = &message.reply_to {
                 let quoted = store
                     .record(stream, Collection::MESSAGES, quote.id.as_str())
                     .ok()
                     .flatten()
                     .and_then(|r| serde_json::from_slice::<Message>(&r.body).ok());
                 let quote = quoted.map_or_else(|| unknown(quote), |m| quote_of(&m));
-                found[at].reply_to = Some(quote);
+                message.reply_to = Some(quote);
             }
         }
         let first = found.first()?.seq;

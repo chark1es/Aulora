@@ -331,7 +331,7 @@ impl Room {
         });
     }
 
-    pub fn to_first_unread(&self) {
+    pub fn jump_to_first_unread(&self) {
         let reader = self.shell.user().get_untracked();
         let row = reader.and_then(|reader| self.main.first_unread(&reader));
         match row {
