@@ -1293,6 +1293,7 @@ dependencies = [
  "aulora-from-1x",
  "aulora-from-1x-phone",
  "aulora-media",
+ "aulora-media-kind",
  "aulora-notices",
  "aulora-storage",
  "serde",

@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
 };
 
 use aulora_account::{Accounts, Bytes, Do, Now};
@@ -22,6 +23,7 @@ pub use aulora_conversation::{Part, Picked, Read};
 use crate::{
     Client,
     chat::{Hint, Room},
+    playing::Stage,
     view::{Action, Button, Shape, View},
 };
 
@@ -310,6 +312,16 @@ pub enum Chore {
     /// Someone signed out. Delete all copies of this account. It doesn't come if the server
     /// ended the session: the store stays then, with what still waits for its files.
     Clear { owner: String },
+    /// Keep what comes under this load for a player.
+    Fetch {
+        account: u64,
+        load: u64,
+        owner: String,
+    },
+    /// Nobody waits for the rest of it any more.
+    Drop { account: u64, load: u64 },
+    /// No player needs this copy any more.
+    Forget { path: PathBuf },
 }
 
 impl Client {
@@ -498,6 +510,7 @@ impl Client {
 
     /// The app is done with the last part, so the next one can come.
     pub fn wrote(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+        self.count_part(account, load);
         self.files(account, now, |talks, accounts| {
             talks.wrote(accounts, load, now)
         })
@@ -579,17 +592,42 @@ impl Client {
     pub(crate) fn file(&self, account: u64, id: &Id, notice: Option<String>) -> View {
         let talks = self.rooms.talks(account);
         let about = talks.map_or(About::Gone, |talks| talks.file(id));
+        let all = match &about {
+            About::Here(file) => file.size,
+            _ => 0,
+        };
         let file = File::new(id, about);
+        let plays = matches!(file.kind, Some(Kind::Video | Kind::Sound));
         let more = match file.kind {
-            None | Some(Kind::Picture) => None,
+            None | Some(Kind::Picture | Kind::Video | Kind::Sound) => None,
             Some(Kind::Pdf) => Some(OF_PDF),
             Some(_) => Some(OF_OTHERS),
         };
         let text = more.map(|more| format!("{}\n\n{more}", file.detail));
         let mut buttons = vec![];
+        let mut status = None;
+        let stage = plays.then(|| self.stage(account, id, all));
+        let is_there = matches!(stage, Some(Stage::There));
+        let play = Action::Play(account, id.clone());
+        match stage {
+            Some(Stage::Idle) => buttons.push(Button::main(play, "Play")),
+            Some(Stage::Loading(words)) => {
+                status = Some(words);
+                buttons.push(Button::other(Action::StopPlaying, "Stop"));
+            }
+            Some(Stage::Failed(why)) => {
+                status = Some(why);
+                buttons.push(Button::other(play, "Try again"));
+            }
+            Some(Stage::There) | None => {}
+        }
         if file.kind.is_some() {
             let save = Action::SaveFile(account, id.clone());
-            buttons.push(Button::main(save, "Save"));
+            buttons.push(if plays {
+                Button::other(save, "Save")
+            } else {
+                Button::main(save, "Save")
+            });
         }
         View {
             shape: Shape {
@@ -601,9 +639,10 @@ impl Client {
                 is_list: false,
                 spot: None,
                 picture: (file.kind == Some(Kind::Picture)).then(|| (account, id.clone())),
+                plays: is_there.then(|| (account, id.clone())),
                 ..Shape::default()
             },
-            status: notice,
+            status: notice.or(status),
             busy: false,
             rows: vec![],
         }

@@ -20,6 +20,7 @@ pub mod naming;
 pub mod panes;
 pub mod paper;
 pub mod pictures;
+pub mod playing;
 #[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
 pub mod reacting;
@@ -29,6 +30,7 @@ mod rooms;
 mod rows;
 mod sections;
 mod sharing;
+pub mod standing;
 pub mod stores;
 pub mod text;
 pub mod view;
@@ -57,6 +59,7 @@ use self::{
     files::Coming,
     finding::{Ahead, Finding},
     panes::Panes,
+    playing::Playing,
     reacting::Emojis,
     review::Review,
     rooms::Rooms,
@@ -229,6 +232,8 @@ pub struct Client {
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
     arriving: Arriving,
+    /// The film or the sound that someone plays.
+    playing: Option<Playing>,
     /// The server of the offline demo. It does nothing until someone enters its address.
     review: Review,
     /// The accounts that still write something down after [`Client::pause`].
@@ -280,6 +285,7 @@ impl Client {
             calling: Calling::default(),
             sharing: None,
             arriving: Arriving::default(),
+            playing: None,
             review: Review::default(),
             resting: BTreeSet::new(),
             pauses: false,
@@ -331,6 +337,7 @@ impl Client {
         self.check_rest();
         self.check_call();
         self.check_arriving();
+        self.check_playing();
         out.append(&mut self.owed);
         self.ask_demo(out, now);
     }
@@ -764,6 +771,11 @@ impl Client {
                 self.hints.extend(hint);
                 return vec![];
             }
+            Action::Play(account, file) => return self.play(*account, file, now),
+            Action::StopPlaying => {
+                self.stop_playing();
+                return vec![];
+            }
             Action::CopyRescued => {
                 let here = self.panes.here();
                 let own = self.rescued.iter().filter(|(own, _)| Some(own) == here);
@@ -842,6 +854,7 @@ impl Client {
     pub fn settle(&mut self, account: u64, screens: usize) {
         if !self.panes.settle(&account, screens).is_empty() {
             self.notice = None;
+            self.check_playing();
         }
     }
 

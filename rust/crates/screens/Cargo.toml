@@ -19,6 +19,7 @@ aulora-from-1x = { path = "../from-1x" }
 aulora-from-1x-phone = { path = "../from-1x-phone" }
 # Without its features it is plain Rust. The apps add LiveKit.
 aulora-media = { path = "../media", default-features = false }
+aulora-media-kind = { path = "../media-kind" }
 aulora-notices = { path = "../../licenses/notices" }
 aulora-storage = { path = "../storage" }
 serde = { version = "1", features = ["derive"] }
@@ -26,3 +27,4 @@ serde_json = "1"
 
 [dev-dependencies]
 aulora-account = { path = "../account", features = ["fixtures"] }
+aulora-media-kind = { path = "../media-kind", features = ["fixtures"] }

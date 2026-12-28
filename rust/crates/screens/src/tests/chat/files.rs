@@ -5,7 +5,10 @@ use aulora_api::attachments::Variant;
 use aulora_conversation::{Picked, Read};
 
 use super::*;
-use crate::files::{Chore, Fetched, Kind as Of, Lost, WARNING};
+use crate::{
+    files::{Chore, Fetched, Kind as Of, Lost, WARNING},
+    playing::Track,
+};
 
 /// Smaller than one part.
 const CONTENT: &[u8] = b"sound";
@@ -375,4 +378,140 @@ fn the_system_hears_when_everything_is_written_down() {
     phone.client.hints();
     phone.call(Client::pause);
     assert_eq!(phone.client.hints(), [Hint::Rested]);
+}
+
+/// A phone where these two are in a message, with the screen of the first one open.
+fn at_a_film() -> Phone {
+    let mut phone = Phone::with(vec![with_files(&["a1", "a2"])]);
+    // What it is called and what the server calls it only decide what is offered.
+    let film = about("a1", "Lake.mp4", "video/mp4");
+    let sound = about("a2", "Waves.mp3", "audio/mpeg");
+    phone.described(json!([film, sound]));
+    phone.does("m1", Does::OpenFile(id("a1")));
+    phone.client.chores();
+    phone
+}
+
+fn words(phone: &mut Phone) -> Vec<String> {
+    let buttons = view(&mut phone.client).shape.buttons;
+    buttons.into_iter().map(|button| button.label).collect()
+}
+
+impl Phone {
+    /// Presses Play, and returns the number of the load.
+    fn play(&mut self, file: &str) -> u64 {
+        self.act(&Action::Play(self.account, id(file)));
+        let chores = self.client.chores();
+        // It comes before the first part, or that would be lost.
+        let Some(Chore::Fetch { load, account, .. }) = chores.first() else {
+            panic!("{chores:?}")
+        };
+        assert_eq!(*account, self.account);
+        *load
+    }
+
+    fn arrives(&mut self, load: u64) -> std::path::PathBuf {
+        let path = std::path::PathBuf::from(format!("{load}.mp4"));
+        let film = aulora_media_kind::samples::film(b"avc1", 1, false);
+        let kind = aulora_media_kind::kind(&mut std::io::Cursor::new(film));
+        let track = Track {
+            path: path.clone(),
+            kind: kind.unwrap().unwrap(),
+        };
+        let account = self.account;
+        self.call(|client, now| client.loaded_track(account, load, Ok(track), now));
+        path
+    }
+}
+
+#[test]
+fn a_film_is_loaded_when_someone_presses_play_and_goes_with_its_screen() {
+    let mut phone = at_a_film();
+    assert_eq!(words(&mut phone), ["Play", "Save"]);
+    assert_eq!(view(&mut phone.client).shape.plays, None);
+    assert!(!phone.client.may_play());
+    let load = phone.play("a1");
+    assert_eq!(status(&mut phone.client), "Loading, 0% of 2.4 MB");
+    assert_eq!(words(&mut phone), ["Stop", "Save"]);
+    let path = phone.arrives(load);
+    let shape = view(&mut phone.client).shape;
+    assert_eq!(shape.plays, Some((phone.account, id("a1"))));
+    assert_eq!(phone.client.track().unwrap().path, path);
+    assert!(phone.client.may_play());
+    // Another app is in front, and it doesn't go on by itself behind that.
+    phone.call(|client, now| client.shown(false, now));
+    assert!(!phone.client.may_play() && phone.client.track().is_some());
+    phone.call(|client, now| client.shown(true, now));
+    // Somebody adds a workspace on top of it.
+    phone.act(&Action::AddWorkspace);
+    assert!(!phone.client.may_play());
+    phone.act(&Action::Back);
+
+    phone.client.chores();
+    phone.act(&Action::Back);
+    assert!(phone.client.track().is_none());
+    assert_eq!(phone.client.chores(), [Chore::Forget { path }]);
+}
+
+#[test]
+fn only_one_of_them_plays() {
+    let mut phone = at_a_film();
+    let load = phone.play("a1");
+    let first = phone.arrives(load);
+    phone.does("m1", Does::OpenFile(id("a2")));
+    // The other one is still open below, and waits.
+    assert!(!phone.client.may_play());
+    phone.act(&Action::Play(phone.account, id("a2")));
+    let chores = phone.client.chores();
+    assert!(
+        chores.contains(&Chore::Forget { path: first }),
+        "{chores:?}"
+    );
+    assert!(phone.client.track().is_none());
+    let load = chores.iter().find_map(|chore| match chore {
+        Chore::Fetch { load, .. } => Some(*load),
+        _ => None,
+    });
+    // Someone would rather not wait. What comes after that finds nobody, and doesn't stay.
+    phone.act(&Action::StopPlaying);
+    let (account, load) = (phone.account, load.unwrap());
+    assert_eq!(phone.client.chores(), [Chore::Drop { account, load }]);
+    let late = phone.arrives(load);
+    assert!(phone.client.track().is_none());
+    assert_eq!(phone.client.chores(), [Chore::Forget { path: late }]);
+}
+
+#[test]
+fn what_can_not_be_played_says_why_and_can_be_saved() {
+    let mut phone = at_a_film();
+    let account = phone.account;
+    let load = phone.play("a1");
+    let why = "Aulora can’t play this kind of file.";
+    phone.call(|client, now| client.loaded_track(account, load, Err(why.into()), now));
+    assert_eq!(status(&mut phone.client), why);
+    assert_eq!(words(&mut phone), ["Try again", "Save"]);
+    // This phone's own player doesn't know what is in it.
+    let load = phone.play("a1");
+    let path = phone.arrives(load);
+    phone.client.cannot_play();
+    assert!(status(&mut phone.client).contains("H.264 video and AAC sound"));
+    assert!(phone.client.track().is_none());
+    assert_eq!(phone.client.chores(), [Chore::Forget { path }]);
+}
+
+#[test]
+fn a_film_goes_with_the_right_to_see_it() {
+    let mut phone = at_a_film();
+    let load = phone.play("a1");
+    let path = phone.arrives(load);
+    phone.hear(Server::Closed {
+        stream: "chat:general".into(),
+        error: Failure {
+            code: Code::Denied,
+            message: "No.".into(),
+            retry_after_ms: None,
+        },
+    });
+    assert!(phone.client.track().is_none());
+    assert!(phone.client.chores().contains(&Chore::Forget { path }));
 }

@@ -21,6 +21,7 @@ use aulora_conversation::{Part, Read};
 use crate::{
     copies::{Copies, Kept},
     files::{Chore, Lost},
+    playing::Track,
     stores::Desk,
 };
 
@@ -51,6 +52,8 @@ pub enum Goal {
     Memory,
     /// A file that the app hands to [`Helper::forget`] once it is done with it.
     File,
+    /// The same for a player. [`Chore::Fetch`] asks for it, and [`Done::Track`] brings it.
+    Player,
 }
 
 #[derive(Debug, PartialEq)]
@@ -83,6 +86,13 @@ pub enum Done {
         account: u64,
         load: u64,
         what: Result<Loaded, String>,
+    },
+    /// A film or a sound is there and can go to a player, or why not. Hand it to
+    /// [`Client::loaded_track`](crate::Client::loaded_track).
+    Track {
+        account: u64,
+        load: u64,
+        what: Result<Track, String>,
     },
 }
 
@@ -252,6 +262,7 @@ fn lost(error: &io::Error) -> Lost {
 /// Something of which a part is there.
 struct Writing {
     owner: String,
+    goal: Goal,
     size: u64,
     into: Into,
 }
@@ -265,7 +276,7 @@ impl Writing {
     fn new(loads: &Path, account: u64, load: u64, owner: String, goal: Goal) -> io::Result<Self> {
         let into = match goal {
             Goal::Memory => Into::Memory(vec![]),
-            Goal::File => {
+            Goal::File | Goal::Player => {
                 let folder = loads.join(&owner);
                 fs::create_dir_all(&folder)?;
                 let path = folder.join(format!("{account}-{load}"));
@@ -274,6 +285,7 @@ impl Writing {
         };
         Ok(Self {
             owner,
+            goal,
             size: 0,
             into,
         })
@@ -327,31 +339,71 @@ impl Worker {
                     load,
                     owner,
                     goal,
-                } => match Writing::new(&self.loads, account, load, owner, goal) {
-                    Ok(writing) => {
-                        self.writing.insert((account, load), writing);
-                    }
-                    Err(_) => self.fail(account, load, NO_ROOM.into()),
-                },
-                Order::Drop { account, load } => {
-                    if let Some(writing) = self.writing.remove(&(account, load)) {
-                        writing.give_up();
-                    }
-                }
-                // Only what is in this folder is ours to delete.
-                Order::Forget(path) if path.starts_with(&self.loads) => {
-                    let _ = fs::remove_file(path);
-                }
-                Order::Forget(_) => {}
+                } => self.collect(account, load, owner, goal),
+                Order::Drop { account, load } => self.drop_load(account, load),
+                Order::Forget(path) => self.forget(&path),
             }
         }
     }
 
-    fn fail(&self, account: u64, load: u64, why: String) {
-        self.desk.tell(Done::Loaded {
-            account,
-            load,
-            what: Err(why),
+    fn collect(&mut self, account: u64, load: u64, owner: String, goal: Goal) {
+        match Writing::new(&self.loads, account, load, owner, goal) {
+            Ok(writing) => {
+                self.writing.insert((account, load), writing);
+            }
+            Err(_) => self.fail(account, load, goal, NO_ROOM.into()),
+        }
+    }
+
+    fn drop_load(&mut self, account: u64, load: u64) {
+        if let Some(writing) = self.writing.remove(&(account, load)) {
+            writing.give_up();
+        }
+    }
+
+    /// Only what is in this folder is ours to delete.
+    fn forget(&self, path: &Path) {
+        if path.starts_with(&self.loads) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    fn fail(&self, account: u64, load: u64, goal: Goal, why: String) {
+        self.desk.tell(if goal == Goal::Player {
+            Done::Track {
+                account,
+                load,
+                what: Err(why),
+            }
+        } else {
+            Done::Loaded {
+                account,
+                load,
+                what: Err(why),
+            }
+        });
+    }
+
+    /// All of it is there.
+    fn finish(&self, account: u64, load: u64, writing: Writing) {
+        let goal = writing.goal;
+        self.desk.tell(match writing.done() {
+            Loaded::File(path) if goal == Goal::Player => {
+                let what = Track::of(path.clone());
+                if what.is_err() {
+                    self.forget(&path);
+                }
+                Done::Track {
+                    account,
+                    load,
+                    what,
+                }
+            }
+            loaded => Done::Loaded {
+                account,
+                load,
+                what: Ok(loaded),
+            },
         });
     }
 
@@ -372,6 +424,13 @@ impl Worker {
                 });
             }
             Chore::Part { account, part } => self.write(account, part),
+            Chore::Fetch {
+                account,
+                load,
+                owner,
+            } => self.collect(account, load, owner, Goal::Player),
+            Chore::Drop { account, load } => self.drop_load(account, load),
+            Chore::Forget { path } => self.forget(&path),
             Chore::Free { owner, source } => {
                 self.copies.free(&owner, &source);
             }
@@ -393,14 +452,11 @@ impl Worker {
         };
         let written = part.bytes.and_then(|b| writing.write(part.from, &b.0));
         if let Err(why) = written {
+            let goal = writing.goal;
             writing.give_up();
-            self.fail(account, load, why);
+            self.fail(account, load, goal, why);
         } else if part.is_last {
-            self.desk.tell(Done::Loaded {
-                account,
-                load,
-                what: Ok(writing.done()),
-            });
+            self.finish(account, load, writing);
         } else {
             self.writing.insert((account, load), writing);
             self.desk.tell(Done::Wrote { account, load });
@@ -623,5 +679,68 @@ mod tests {
         helper.carry_out(part(0, b"", true));
         wait(&helper);
         assert!(!copies.join(MIRA).exists() && !loads.join(MIRA).exists());
+    }
+
+    #[test]
+    fn a_player_gets_a_copy_with_the_right_ending_or_a_reason() {
+        use aulora_media_kind::samples;
+
+        let phone = Phone::new("player");
+        let helper = phone.helper();
+        let fetch = || Chore::Fetch {
+            account: 1,
+            load: 5,
+            owner: MIRA.into(),
+        };
+        let play = |bytes: &[u8]| {
+            helper.carry_out(fetch());
+            helper.carry_out(part(0, bytes, true));
+            let Done::Track { what, .. } = wait(&helper) else {
+                panic!("no track")
+            };
+            what
+        };
+        let film = samples::film(b"hvc1", 1, true);
+        let track = play(&film).unwrap();
+        assert!(track.kind.is_film);
+        assert_eq!(track.path.extension().unwrap(), "mp4");
+        assert_eq!(fs::read(&track.path).unwrap(), film);
+        // Whatever somebody called it, it is a sound.
+        let sound = play(&samples::silence()).unwrap();
+        assert_eq!((sound.kind.ending, sound.kind.is_film), ("wav", false));
+        for bad in [
+            samples::reference(),
+            b"#EXTM3U\nhttps://example.org/a.ts".to_vec(),
+        ] {
+            assert!(play(&bad).unwrap_err().contains("play"));
+        }
+        // No player has them any more, and those without one left nothing.
+        for path in [track.path.clone(), sound.path] {
+            helper.carry_out(Chore::Forget { path });
+        }
+        helper.carry_out(fetch());
+        helper.carry_out(part(0, b"half", false));
+        assert_eq!(
+            wait(&helper),
+            Done::Wrote {
+                account: 1,
+                load: 5
+            }
+        );
+        helper.carry_out(Chore::Drop {
+            account: 1,
+            load: 5,
+        });
+        // It ends with a word of its own when the bytes don't fit together.
+        helper.carry_out(fetch());
+        helper.carry_out(part(7, b"late", true));
+        let failed = Done::Track {
+            account: 1,
+            load: 5,
+            what: Err(CUT.into()),
+        };
+        assert_eq!(wait(&helper), failed);
+        let left = fs::read_dir(track.path.parent().unwrap()).unwrap();
+        assert_eq!(left.count(), 0);
     }
 }
