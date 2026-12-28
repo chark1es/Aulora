@@ -5,7 +5,7 @@ use super::mentions::names;
 use crate::{
     Answer, Ctx, Error, Handle, Result, View,
     access::{Permission, Permissions, Scope, allowed, require, visible_channels},
-    stored_id,
+    notifications, stored_id,
 };
 use aulora_api::{
     Id,
@@ -80,6 +80,7 @@ impl Handle for MarkRead {
                 seq,
             };
             told(ctx, &user, "read", Some(mark));
+            notifications::read(ctx).await?;
         }
         Ok(())
     }
