@@ -75,8 +75,8 @@ offered 2.0, although its server may still run 1.x, and 2.0 can't talk to that. 
 `publish` keeps `apps-stable` and `server-stable` up to date, only for final versions **and in this order**: a 1.9.2 app
 leads people to the apps as soon as its server says that it is a 2.x. It goes on to the servers only once the feed, the page and
 every package can be fetched. **Both names are
-built into programs that are out. Never rename or delete them.** Until 2.0.0 the page `apps-stable` doesn't exist, and
-nobody is sent there, because no server requires 2.0.0 before.
+built into programs that are out. Never rename or delete them.** Until 2.0.0 the page `apps-stable` doesn't exist. Only
+people whose server runs a preview are sent there before.
 
 ### Conditions for 1.x
 
