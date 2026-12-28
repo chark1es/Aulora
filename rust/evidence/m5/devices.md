@@ -32,7 +32,8 @@ device heard nothing for 20 seconds.
 
 **The last row doesn't compare the two states.** Each ran on a machine of its own, in another region. The one that
 measured "now" also took a third longer to compile (6:42 minutes instead of 4:59). Both states open a stream in the same
-way. Since then the workflow measures both on one machine, one after the other.
+way. Now the workflow measures only one state, unless somebody names another commit. Then both run on one machine, one
+after the other.
 
 ## Opening everything
 
