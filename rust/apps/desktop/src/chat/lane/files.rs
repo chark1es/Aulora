@@ -159,7 +159,11 @@ impl Lane {
             .items_center()
             .gap_2()
             .py_1()
-            .child(kit::text(name.clone()).min_w_0().truncate())
+            .child(
+                kit::paragraph(self.id(&format!("added.name.{file}")), name.clone())
+                    .min_w_0()
+                    .truncate(),
+            )
             .child(status)
             .when(again, |x| {
                 x.child(button("Try again", "again").on_click(cx.listener(
