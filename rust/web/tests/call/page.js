@@ -1030,7 +1030,7 @@ const trial = {
   async cover_writes() {
     const named = (name) => document.querySelector(`meta[name=${name}]`).content;
     const worker = new Worker(named("cover"));
-    const picture = await createImageBitmap(known());
+    const picture = known().getContext("2d").getImageData(0, 0, 1280, 720);
     const wall = new OffscreenCanvas(1280, 720);
     const pen = wall.getContext("2d");
     pen.fillStyle = "rgb(190, 190, 190)";
@@ -1065,7 +1065,7 @@ const trial = {
     worker.onerror = () => all.reject(new Error("the thread stopped"));
     const stream = { readable, writable };
     const message = { program: named("cover-program"), behind: { picture }, stream };
-    worker.postMessage(message, [picture, readable, writable]);
+    worker.postMessage(message, [readable, writable]);
     try {
       await Promise.race([
         all.promise,
@@ -1105,6 +1105,11 @@ const trial = {
     } finally {
       own.stop();
     }
+  },
+
+  /** As a browser does by itself, after the computer has slept or has gone offline. */
+  async closes_connections(name) {
+    for (const connection of find(name).call.connections()) connection.close();
   },
 
   /** What the threads complained about since the last look. */

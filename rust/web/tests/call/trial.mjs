@@ -504,7 +504,8 @@ const scenarios = {
     });
     await room.show("b", "a", "camera", 1280, 720);
     await room
-      .sees("b", "a", { size: (width) => width >= 1280, most: 25_000 })
+      // CI's Mac draws one or two pictures a second at times, and LiveKit moves up in steps.
+      .sees("b", "a", { size: (width) => width >= 1280, most: 45_000 })
       .catch(explained(room, "b", "a", "camera", false));
     await room.show("b", "a", "camera", 0, 0);
     await until("no pictures for a hidden tile", async () => {
@@ -578,7 +579,7 @@ const scenarios = {
       const words =
         `${gives.rate.toFixed(1)}/s sent at ${gives.each.toFixed(1)} ms, ${gets.came.toFixed(1)}/s arrive, ` +
         `${gets.rate.toFixed(1)}/s shown at ${gets.each.toFixed(1)} ms`;
-      return { rate: gets.rate, words };
+      return { rate: gets.rate, came: gets.came, words };
     };
     const first = await flow();
     // Somebody comes who can't show it.
@@ -587,10 +588,11 @@ const scenarios = {
     await arrives("video/vp8");
     await room.sees(viewer, sharer, { source: "share" });
     const took = Date.now() - began;
-    // A slow machine is slow with both, and then it isn't the codec.
+    // Only to compare: how many pictures are drawn at all changes with whatever else runs.
     const second = await flow();
     const pace = `${sharp ? "VP9" : "VP8"}: ${first.words}; then VP8: ${second.words}`;
-    if (sharp && first.rate < second.rate * 0.7) {
+    // Whoever watches falls behind if they show fewer than arrive.
+    if (sharp && first.rate < first.came * 0.7) {
       throw new Error(`VP9 is much slower to watch. ${pace}`);
     }
     // And leaves again. Another interruption isn't worth it.
@@ -872,6 +874,19 @@ const scenarios = {
     equal("the seats", (await stage.present(room.name)).map((each) => each.sid).sort(), before);
     await room.stayed("b", "a");
     return `${took} ms`;
+  },
+
+  /** Firefox throws at whoever asks such a connection about itself. */
+  async "connections that the browser has closed are made anew"(room) {
+    await room.pair();
+    await room.do("a", "closes_connections");
+    stage.cut(room.id("a"));
+    const back = async () => {
+      const states = await room.states("a");
+      return (states.length > 2 && states.at(-1) === "connected") || states;
+    };
+    await until("a is back", back, 30_000);
+    await room.both();
   },
 
   async "a connection that is dead without saying so"(room) {

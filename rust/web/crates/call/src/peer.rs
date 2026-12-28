@@ -14,7 +14,7 @@ use web_sys::{
     MediaStream, MediaStreamTrack, RtcConfiguration, RtcIceCandidateInit, RtcIceTransportPolicy,
     RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent, RtcPeerConnectionState,
     RtcRtpCapabilities, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver, RtcSdpType,
-    RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
+    RtcSessionDescription, RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
 };
 
 // The same calls as in web-sys, but these can fail.
@@ -31,6 +31,13 @@ extern "C" {
     type Choosing;
     #[wasm_bindgen(method, catch, js_name = setCodecPreferences)]
     fn set_codec_preferences(this: &Choosing, codecs: &Array) -> Result<(), JsValue>;
+
+    // Firefox throws at whoever asks a connection that is closed.
+    type Describing;
+    #[wasm_bindgen(method, getter, catch, js_name = localDescription)]
+    fn local(this: &Describing) -> Result<Option<RtcSessionDescription>, JsValue>;
+    #[wasm_bindgen(method, getter, catch, js_name = remoteDescription)]
+    fn remote(this: &Describing) -> Result<Option<RtcSessionDescription>, JsValue>;
 }
 
 /// What became of an answer of the server.
@@ -132,16 +139,20 @@ impl Peer {
         self.raw.connection_state()
     }
 
+    /// The browser has closed it by itself, as after the computer has slept. Nothing brings it
+    /// back.
+    pub fn is_closed(&self) -> bool {
+        self.state() == RtcPeerConnectionState::Closed
+            || self.raw.signaling_state() == RtcSignalingState::Closed
+    }
+
     /// The browser's newest descriptions: ours, and the server's.
     pub fn descriptions(&self) -> (Option<String>, Option<String>) {
-        (
-            self.raw
-                .local_description()
-                .map(|description| description.sdp()),
-            self.raw
-                .remote_description()
-                .map(|description| description.sdp()),
-        )
+        let raw = self.raw.unchecked_ref::<Describing>();
+        let sdp = |found: Result<Option<RtcSessionDescription>, JsValue>| {
+            found.ok().flatten().map(|description| description.sdp())
+        };
+        (sdp(raw.local()), sdp(raw.remote()))
     }
 
     pub fn configure(&self, configuration: &RtcConfiguration) {
@@ -184,7 +195,7 @@ impl Peer {
         let Ok(candidate) = JSON::parse(candidate) else {
             return;
         };
-        if self.restarting || self.raw.remote_description().is_none() {
+        if self.restarting || self.descriptions().1.is_none() {
             self.early.push(candidate);
         } else {
             self.reach(&candidate).await;
