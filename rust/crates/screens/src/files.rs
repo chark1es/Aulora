@@ -22,6 +22,8 @@ pub use aulora_conversation::{Part, Picked, Read};
 use crate::{
     Client,
     chat::{Hint, Room},
+    drive,
+    pictures::What,
     view::{Action, Button, Shape, View},
 };
 
@@ -478,15 +480,20 @@ impl Client {
         })
     }
 
-    /// Loads a file of a message, or the small picture of it. [`Chore::Part`] brings the
-    /// bytes, under this number. There is none if the account is gone.
+    /// Loads something. [`Chore::Part`] brings the bytes, under this number. There is none if
+    /// the account is gone. `side` is the longest side of a picture on the screen, in pixels.
+    /// Only a page of a PDF needs it.
     pub fn load(
         &mut self,
         account: u64,
-        file: &Id,
-        variant: Variant,
+        what: &What,
+        side: u32,
         now: Now,
     ) -> (Option<u64>, Vec<Do>) {
+        let What::Message(file, variant) = what else {
+            return self.load_of_drive(account, what, side, now);
+        };
+        let variant = *variant;
         let mut load = None;
         let out = self.files(account, now, |talks, accounts| {
             let (number, step) = talks.load(accounts, file, variant, now);
@@ -498,14 +505,21 @@ impl Client {
 
     /// The app is done with the last part, so the next one can come.
     pub fn wrote(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+        if drive::is_load(load) {
+            return self.wrote_of_drive(account, load, now);
+        }
         self.files(account, now, |talks, accounts| {
             talks.wrote(accounts, load, now)
         })
     }
 
     /// Nobody wants the rest any more.
-    pub fn stop(&mut self, account: u64, load: u64) {
+    pub fn stop(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+        if drive::is_load(load) {
+            return self.stop_of_drive(account, load, now);
+        }
         self.rooms.stop(account, load);
+        vec![]
     }
 
     /// Says on whatever is open what became of saving a file, which only the app knows.
@@ -568,7 +582,7 @@ impl Client {
         };
         Some(Hint::Save {
             account,
-            file: id.clone(),
+            file: What::message(id),
             name: clean(about.name.as_deref().unwrap_or_default()),
             mime: about.mime.clone(),
             size: about.size,
@@ -600,7 +614,7 @@ impl Client {
                 goes_back: true,
                 is_list: false,
                 spot: None,
-                picture: (file.kind == Some(Kind::Picture)).then(|| (account, id.clone())),
+                picture: (file.kind == Some(Kind::Picture)).then(|| (account, What::message(id))),
                 ..Shape::default()
             },
             status: notice,

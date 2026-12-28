@@ -30,8 +30,8 @@ pub enum Place {
 pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewController> {
     if let Some(room) = &view.shape.room {
         Retained::into_super(Talk::new(view, room, mtm))
-    } else if let Some((account, file)) = &view.shape.picture {
-        Retained::into_super(Look::new(view, place, *account, file, mtm))
+    } else if let Some((account, what)) = &view.shape.picture {
+        Retained::into_super(Look::new(view, place, *account, what, mtm))
     } else if view.shape.call {
         Retained::into_super(CallScreen::new(view, place, mtm))
     } else if view.shape.emojis {

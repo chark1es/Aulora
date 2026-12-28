@@ -10,11 +10,28 @@ const MOST: usize = 48 * 1024 * 1024;
 /// How many are loaded at once.
 const AT_ONCE: usize = 4;
 
+/// Something that an app loads, with [`Client::load`](crate::Client::load).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum What {
+    /// A file of a message, or the small picture of it.
+    Message(Id, Variant),
+    /// This version of a file in Drive.
+    Drive(Id, i64),
+    /// A page of such a PDF, from zero, which the server draws.
+    Page(Id, i64, u32),
+}
+
+impl What {
+    /// A file of a message as it is.
+    pub fn message(file: &Id) -> Self {
+        Self::Message(file.clone(), Variant::Original)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
     pub account: u64,
-    pub file: Id,
-    pub variant: Variant,
+    pub what: What,
     /// The longest side that it needs, in pixels.
     pub side: i32,
 }
@@ -156,8 +173,7 @@ mod tests {
     fn key(file: &str) -> Key {
         Key {
             account: 1,
-            file: Id::new(file).unwrap(),
-            variant: Variant::Thumbnail,
+            what: What::Message(Id::new(file).unwrap(), Variant::Thumbnail),
             side: 480,
         }
     }

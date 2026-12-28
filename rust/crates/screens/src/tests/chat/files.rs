@@ -5,7 +5,10 @@ use aulora_api::attachments::Variant;
 use aulora_conversation::{Picked, Read};
 
 use super::*;
-use crate::files::{Chore, Fetched, Kind as Of, Lost, WARNING};
+use crate::{
+    files::{Chore, Fetched, Kind as Of, Lost, WARNING},
+    pictures::What,
+};
 
 /// Smaller than one part.
 const CONTENT: &[u8] = b"sound";
@@ -336,12 +339,12 @@ fn a_picture_in_a_message_is_opened_and_saved() {
     let shown = view(&mut phone.client);
     let (account, file) = (phone.account, id("a1"));
     assert_eq!(shown.shape.title, "Lakegnp.exe");
-    assert_eq!(shown.shape.picture, Some((account, file.clone())));
+    assert_eq!(shown.shape.picture, Some((account, What::message(&file))));
     phone.client.hints();
     phone.act(&Action::SaveFile(account, file.clone()));
     let save = Hint::Save {
         account,
-        file,
+        file: What::message(&file),
         name: "Lakegnp.exe".into(),
         mime: Some("image/png".into()),
         size: 2_400_000,

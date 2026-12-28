@@ -1,7 +1,7 @@
 //! What a screen shows, as plain data. There are two kinds: a form, and a list. An app draws
 //! either one without knowing what it is about.
 
-use aulora_api::{Id, attachments::Variant, people::Status};
+use aulora_api::{Id, people::Status};
 use aulora_api_client::Secret;
 use aulora_client_avatars::{self as avatars, Drawing};
 use aulora_client_notices::{Cue, Place};
@@ -14,7 +14,7 @@ use crate::{
     chat::{Does, Room},
     paper::Paper,
     people,
-    pictures::Key,
+    pictures::{Key, What},
     prose::Prose,
     reacting::in_words,
     setting,
@@ -233,7 +233,7 @@ pub struct Shape {
     /// [`Client::board`](crate::Client::board), and `rows` is empty.
     pub room: Option<Room>,
     /// The app loads and draws this picture, by its account, and lets someone make it larger.
-    pub picture: Option<(u64, Id)>,
+    pub picture: Option<(u64, What)>,
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,
@@ -387,9 +387,8 @@ impl Face {
         let (account, file) = self.picture.clone()?;
         Some(Key {
             account,
-            file,
             // The server has no small one of these.
-            variant: Variant::Original,
+            what: What::message(&file),
             side,
         })
     }

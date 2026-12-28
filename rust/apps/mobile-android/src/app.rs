@@ -15,13 +15,13 @@ use std::{
 };
 
 use aulora_account::{Chance, Do, Now, thread::Net};
-use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
+use aulora_api::{Id, identity::Device, notifications::PushTarget};
 use aulora_screens::{
     Client,
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
     paper::{Page, Typing},
-    pictures::{Key, Pictures},
+    pictures::{Key, Pictures, What},
     reacting::{Picker, Support, Tone},
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
@@ -399,7 +399,7 @@ impl App {
             let mut todo = Vec::new();
             for key in wanted {
                 let account = key.account;
-                let (load, out) = client.load(account, &key.file, key.variant, now);
+                let (load, out) = client.load(account, &key.what, key.side.unsigned_abs(), now);
                 let owner = client.owner(account).map(str::to_owned);
                 if let (Some(load), Some(owner)) = (load, owner) {
                     self.files.show((account, load), owner, key.side);
@@ -770,11 +770,11 @@ impl App {
         self: &Rc<Self>,
         env: &mut Env,
         account: u64,
-        file: &Id,
+        what: &What,
         (name, mime): (String, Option<String>),
     ) -> Result<()> {
         self.run(env, |client, now| {
-            let (load, out) = client.load(account, file, Variant::Original, now);
+            let (load, out) = client.load(account, what, 0, now);
             let owner = client.owner(account).map(str::to_owned);
             if let (Some(load), Some(owner)) = (load, owner) {
                 client.inform(SAVING);
@@ -1240,8 +1240,9 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Portrait(account, picture) => return client.portrait(account, picture, now),
         Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
-            client.stop(account, load);
+            let todo = client.stop(account, load, now);
             client.inform(&why);
+            return todo;
         }
         // Whoever has the pictures takes these.
         Done::Shown(..) => {}

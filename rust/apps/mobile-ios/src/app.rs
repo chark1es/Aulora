@@ -9,14 +9,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
-use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_api::{Id, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_screens::{
     Client, Place,
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
     paper::{At, Page, Paper, Typing},
-    pictures::Key,
+    pictures::{Key, What},
     reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
     view::{Action, Face, Kind, Open, Typed},
@@ -941,8 +941,7 @@ pub fn preview(account: u64, file: &Shown) -> Preview {
     };
     let key = Key {
         account,
-        file: file.id.clone(),
-        variant,
+        what: What::Message(file.id.clone(), variant),
         side: SMALL,
     };
     picture(&app, &key)
@@ -991,7 +990,7 @@ fn fetch() {
         let mut todo = Vec::new();
         for key in wanted {
             let purpose = Purpose::Small(key.side.unsigned_abs());
-            let (load, out) = app.load(client, key.account, &key.file, key.variant, purpose, now);
+            let (load, out) = app.load(client, key.account, &key.what, purpose, now);
             app.files.small().borrow_mut().begun(&key, load);
             todo.extend(out);
         }
@@ -1001,19 +1000,12 @@ fn fetch() {
 
 /// Loads the picture that this screen is for, and gives it the number of that. Nothing is
 /// drawn, because that is going on.
-pub fn look_at(look: &Look, account: u64, file: &Id) -> Option<u64> {
+pub fn look_at(look: &Look, account: u64, what: &What) -> Option<u64> {
     let app = running()?;
     let purpose = Purpose::Large(Weak::new(look));
     let (load, todo) = {
         let mut client = app.client.borrow_mut();
-        app.load(
-            &mut client,
-            account,
-            file,
-            Variant::Original,
-            purpose,
-            now(),
-        )
+        app.load(&mut client, account, what, purpose, now())
     };
     app.carry_out(todo);
     load
@@ -1023,7 +1015,8 @@ pub fn look_at(look: &Look, account: u64, file: &Id) -> Option<u64> {
 pub fn look_away(account: u64, load: u64) {
     if let Some(app) = running() {
         app.files.drop_load((account, load));
-        app.client.borrow_mut().stop(account, load);
+        let todo = app.client.borrow_mut().stop(account, load, now());
+        app.carry_out(todo);
     }
 }
 
@@ -1104,8 +1097,7 @@ impl App {
         &self,
         client: &mut Client,
         account: u64,
-        file: &Id,
-        variant: Variant,
+        what: &What,
         purpose: Purpose,
         now: Now,
     ) -> (Option<u64>, Vec<Do>) {
@@ -1113,19 +1105,23 @@ impl App {
         let Some(owner) = owner else {
             return (None, vec![]);
         };
-        let (load, todo) = client.load(account, file, variant, now);
+        let side = match purpose {
+            Purpose::Small(side) => side,
+            Purpose::Large(_) | Purpose::Save(_) => 0,
+        };
+        let (load, todo) = client.load(account, what, side, now);
         if let Some(load) = load {
             self.files.collect((account, load), owner, purpose);
         }
         (load, todo)
     }
 
-    /// Someone wants to have a file of a message. The sheet for that comes once it is here.
-    fn save(&self, account: u64, file: &Id, name: String) {
+    /// Someone wants to have a file. The sheet for that comes once it is here.
+    fn save(&self, account: u64, what: &What, name: String) {
         self.run(|client, now| {
             client.inform("Loading the file…");
             let purpose = Purpose::Save(name);
-            let (_, todo) = self.load(client, account, file, Variant::Original, purpose, now);
+            let (_, todo) = self.load(client, account, what, purpose, now);
             todo
         });
     }

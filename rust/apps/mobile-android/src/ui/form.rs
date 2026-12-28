@@ -2,7 +2,6 @@
 
 use std::rc::Rc;
 
-use aulora_api::attachments::Variant;
 use aulora_screens::{
     pictures::Key,
     view::{self, Action, Kind, Typed},
@@ -81,7 +80,7 @@ impl Form {
             add(env, &column, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         }
         let mut picture = None;
-        if let Some((account, file)) = &shape.picture {
+        if let Some((account, what)) = &shape.picture {
             let image = ImageView::new(env, context)?;
             // As wide as the screen, and as high as that makes it.
             image.set_adjust_view_bounds(env, true)?;
@@ -90,8 +89,7 @@ impl Form {
             style.gap_below(env, context, &column)?;
             let key = Key {
                 account: *account,
-                file: file.clone(),
-                variant: Variant::Original,
+                what: what.clone(),
                 side: LARGE,
             };
             picture = Some((key, env.new_global_ref(&image)?));

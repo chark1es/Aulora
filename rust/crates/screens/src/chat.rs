@@ -21,6 +21,7 @@ use crate::{
     Client, Pane,
     files::{self, File, Going},
     naming::Offer,
+    pictures::What,
     reacting::in_words,
     text::{self, Mark},
     view::{Action, Button, Row, Shape, View},
@@ -117,7 +118,7 @@ pub enum Hint {
     /// Load this file, and save it where someone finds it. The name is safe to use.
     Save {
         account: u64,
-        file: Id,
+        file: What,
         name: String,
         mime: Option<String>,
         size: u64,
