@@ -13,6 +13,7 @@ mod sign_in;
 mod spare;
 mod tray;
 mod trust;
+mod undrawn;
 mod window;
 mod workspace;
 
@@ -224,6 +225,11 @@ fn open(
         let result = opened.await;
         if let Err(error) = &result {
             report("windows", format!("Could not open a window: {error}"));
+            if cx.update(undrawn::give_up) {
+                return;
+            }
+        } else {
+            undrawn::opened();
         }
         if cx.update(|cx| windows.finish_opening(place, cx)) {
             return;
