@@ -1,0 +1,32 @@
+name: Rust release part (Android)
+
+# The place for the signed APK and AAB. Its worker replaces the
+# job below, and then sets "ready" in rust/deploy/release/parts.json. Until then the
+# release leaves it out.
+#
+# What it has to do:
+#   - upload one artifact `part-android` with exactly the files that parts.json names,
+#   - sign with the identities of 1.x, so that apps can update in place, in an
+#     environment that holds those secrets,
+#   - publish nothing. Stores and feeds follow after the release.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Such as 2.0.0, without a v
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo "::error::Nobody has written the Android part of $VERSION yet, so parts.json must not call it ready"
+          exit 1

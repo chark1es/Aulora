@@ -1,0 +1,451 @@
+name: Rust release
+
+# Builds everything that belongs to a release of 2.0. docs/rust-redesign/releasing-2.md
+# explains it.
+#
+# It starts only by hand, and by itself it is a DRY RUN: it builds, installs what it
+# built on both processors, and keeps the files as artifacts. Nothing leaves the run.
+#
+# It publishes only if somebody starts it on a tag, types that tag, every check has
+# passed on exactly that commit, and a reviewer of the environment `rust-release` then
+# lets it go on. No merge and no push starts it.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Leave this empty for a dry run. To publish, type the tag, such as v2.0.0
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  # Never two at once, and never one that is cut off halfway.
+  group: rust-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # The checks of this commit, and who reviews the environment.
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      date: ${{ steps.plan.outputs.date }}
+      publish: ${{ steps.plan.outputs.publish }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 -B -m unittest -v test_release
+        working-directory: rust/deploy/release
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRMED: ${{ inputs.publish }}
+          AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+          TZ: UTC
+        run: |
+          git fetch -q origin main:refs/remotes/origin/main
+          python3 -B rust/deploy/release/release.py plan
+
+  images:
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # A builder of its own writes OCI archives. No cache, because another run could
+      # have put something into it.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/images"
+          for target in server tools proxy; do
+            docker buildx build -f rust/deploy/Dockerfile --target "$target" \
+              --platform "linux/$ARCH" --provenance=false --sbom=false \
+              --build-arg AULORA_VERSION="$VERSION" --build-arg AULORA_RELEASE_KEYS="$KEYS" \
+              --label org.opencontainers.image.title="aulora-$target" \
+              --label org.opencontainers.image.source="$SOURCE" \
+              --label org.opencontainers.image.version="$VERSION" \
+              --label org.opencontainers.image.revision="$GITHUB_SHA" \
+              --label org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0 \
+              --output "type=oci,dest=$RUNNER_TEMP/images/$target-$ARCH.tar" rust
+          done
+          ls -lh "$RUNNER_TEMP/images"
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+        with:
+          syft-version: v1.58.0
+      - name: List what is in the images
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/inventory"
+          for target in server tools proxy; do
+            "$SYFT" scan "oci-archive:$RUNNER_TEMP/images/$target-$ARCH.tar" \
+              -o "spdx-json=$RUNNER_TEMP/inventory/aulora-$target-$ARCH.spdx.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/images
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inventory-${{ matrix.arch }}
+          path: ${{ runner.temp }}/inventory
+          if-no-files-found: error
+          retention-days: 3
+
+  programs:
+    # auloractl. On Linux without any library of the system, so that it runs on old ones.
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        include:
+          - { name: auloractl-linux-x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, runs: true }
+          - { name: auloractl-linux-aarch64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, runs: true }
+          - { name: auloractl-macos-aarch64, runner: macos-latest, target: aarch64-apple-darwin, runs: true }
+          - { name: auloractl-macos-x86_64, runner: macos-latest, target: x86_64-apple-darwin, runs: false }
+          - { name: auloractl-windows-x86_64.exe, runner: windows-latest, target: x86_64-pc-windows-msvc, runs: true }
+    env:
+      NAME: ${{ matrix.name }}
+      TARGET: ${{ matrix.target }}
+      AULORA_VERSION: ${{ needs.plan.outputs.version }}
+      AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --target "$TARGET"
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        # Otherwise it needs a library that a fresh Windows lacks.
+        run: echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
+      - name: Build
+        working-directory: rust
+        run: |
+          cargo build --release --locked -p aulora-operator --target "$TARGET"
+          mkdir -p "$RUNNER_TEMP/programs"
+          built=target/$TARGET/release/auloractl
+          if [ "$RUNNER_OS" = Windows ]; then built=$built.exe; fi
+          cp "$built" "$RUNNER_TEMP/programs/$NAME"
+      - if: matrix.runs
+        run: test "$("$RUNNER_TEMP/programs/$NAME" version | tr -d '\r')" = "$AULORA_VERSION"
+      - if: runner.os == 'Linux'
+        run: |
+          if ldd "$RUNNER_TEMP/programs/$NAME" 2>&1 | grep '=>'; then
+            echo '::error::it needs libraries of this system'; exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-${{ matrix.name }}
+          path: ${{ runner.temp }}/programs
+          if-no-files-found: error
+          retention-days: 3
+
+  inventory:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Compare the licence inventory with what is used
+        working-directory: rust
+        run: |
+          cargo xtask license-drift
+          cargo deny check licenses
+          (cd files && cargo deny --config ../deny.toml check licenses)
+      - name: Write the licence texts and what is inside
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cargo fetch --locked --manifest-path rust/Cargo.toml
+          TARGETS='x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu' \
+            python3 -B rust/deploy/release/release.py crates aulora-backend "$RUNNER_TEMP/inventory"
+          TARGETS='x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc' \
+            python3 -B rust/deploy/release/release.py crates aulora-operator "$RUNNER_TEMP/inventory"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inventory-programs
+          path: ${{ runner.temp }}/inventory
+          if-no-files-found: error
+          retention-days: 3
+
+  # The places of the other platforms. Each brings the files that release/parts.json
+  # names for it, as an artifact `part-<name>`. Until its worker sets "ready" there, it is
+  # left out, and then only a preview such as 2.0.0-rc.1 can go out.
+  desktop:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'desktop')
+    uses: ./.github/workflows/rust-release-desktop.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+  android:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'android')
+    uses: ./.github/workflows/rust-release-android.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+  ios:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'ios')
+    uses: ./.github/workflows/rust-release-ios.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+
+  assemble:
+    needs: [plan, images, programs, inventory, desktop, android, ios]
+    # Those that aren't ready are skipped. One that failed stops everything.
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DATE: ${{ needs.plan.outputs.date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: image-*, merge-multiple: true, path: "${{ runner.temp }}/archives" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: program-*, merge-multiple: true, path: "${{ runner.temp }}/in/programs" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: inventory-*, merge-multiple: true, path: "${{ runner.temp }}/in/inventory" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: part-*, path: "${{ runner.temp }}/downloaded" }
+      - name: Put everything together
+        run: |
+          mkdir -p "$RUNNER_TEMP/in/parts" "$RUNNER_TEMP/downloaded"
+          for part in "$RUNNER_TEMP"/downloaded/part-*; do
+            if [ -d "$part" ]; then mv "$part" "$RUNNER_TEMP/in/parts/${part##*/part-}"; fi
+          done
+          python3 -B rust/deploy/release/release.py images "$RUNNER_TEMP/archives" "$RUNNER_TEMP/in/images"
+          python3 -B rust/deploy/release/release.py assemble "$RUNNER_TEMP/in" "$RUNNER_TEMP/release"
+          ls -lh "$RUNNER_TEMP/release"
+          { echo '## Files'; echo '```'; cat "$RUNNER_TEMP/release/SHA256SUMS"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # Without this the many small files take minutes to upload.
+          tar -C "$RUNNER_TEMP/in/images" -cf "$RUNNER_TEMP/images.tar" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-images
+          path: ${{ runner.temp }}/images.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  try:
+    # Installs exactly these files, with a registry and a signing key of this job.
+    needs: [plan, assemble]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, program: auloractl-linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, program: auloractl-linux-aarch64 }
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PROGRAM: ${{ matrix.program }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-files, path: "${{ runner.temp }}/release" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-images, path: "${{ runner.temp }}" }
+      - name: Install the release
+        run: |
+          python3 -B rust/deploy/release/release.py sums "$RUNNER_TEMP/release" --check
+          if ! command -v skopeo; then sudo apt-get update; sudo apt-get install -y skopeo; fi
+          mkdir -p "$RUNNER_TEMP/images" "$RUNNER_TEMP/share" "$RUNNER_TEMP/work"
+          tar -C "$RUNNER_TEMP/images" -xf "$RUNNER_TEMP/images.tar"
+          rm -f -- "${RUNNER_TEMP:?}/images.tar"
+          export SHARE=$RUNNER_TEMP/share WORK=$RUNNER_TEMP/work
+          export RELEASE=$RUNNER_TEMP/release IMAGES=$RUNNER_TEMP/images
+          bash rust/deploy/test/release-smoke.sh
+      - name: Show what happened
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP/work/site"
+          docker compose --profile '*' ps -a
+          docker compose --profile '*' logs --no-color --tail=100
+
+  publish:
+    needs: [plan, assemble, try]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # A person has to let this go on, and only here is the signing key.
+    environment: rust-release
+    permissions:
+      contents: write # The release and its files.
+      packages: write # The images.
+      id-token: write # Who built this, for the provenance.
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-files, path: "${{ runner.temp }}/release" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-images, path: "${{ runner.temp }}" }
+      - name: Look again, because the approval can come days later
+        run: |
+          python3 -B rust/deploy/release/release.py sums "$RUNNER_TEMP/release" --check
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo true)" != true ]; then
+            echo "::error::$TAG is out already"; exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/images"
+          tar -C "$RUNNER_TEMP/images" -xf "$RUNNER_TEMP/images.tar"
+      - name: Sign what servers look at
+        env:
+          AULORA_RELEASE_PRIVATE_KEY: ${{ secrets.AULORA_RELEASE_PRIVATE_KEY }}
+        run: |
+          test -n "$AULORA_RELEASE_PRIVATE_KEY"
+          cd "$RUNNER_TEMP/release"
+          chmod +x auloractl-linux-x86_64
+          ./auloractl-linux-x86_64 release sign aulora-server.json
+      - name: Check it with the key that is built in
+        run: |
+          cd "$RUNNER_TEMP/release"
+          # This is what every installed server will do.
+          ./auloractl-linux-x86_64 release show --url "file://$PWD/aulora-server.json" | tee shown
+          grep -qx "AULORA_VERSION=$VERSION" shown
+          rm shown
+          python3 -B "$GITHUB_WORKSPACE/rust/deploy/release/release.py" sums .
+      - name: Push the images
+        id: push
+        run: |
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          owner=$(tr '[:upper:]' '[:lower:]' <<< "$GITHUB_REPOSITORY_OWNER")
+          for image in server tools proxy; do
+            to=ghcr.io/$owner/aulora-$image
+            want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
+            if there=$(skopeo inspect --raw "docker://$to:$VERSION" 2>/dev/null | sha256sum) &&
+              [ "$(skopeo inspect --raw "docker://$to:$VERSION" 2>/dev/null | wc -c)" != 0 ] &&
+              [ "sha256:${there%% *}" != "$want" ]; then
+              echo "::error::$to:$VERSION is another image already"; exit 1
+            fi
+            skopeo copy --all --preserve-digests --retry-times 3 \
+              "oci:$RUNNER_TEMP/images/$image:$VERSION" "docker://$to:$VERSION"
+            echo "$image=$want" >> "$GITHUB_OUTPUT"
+          done
+          skopeo logout ghcr.io
+          echo "owner=$owner" >> "$GITHUB_OUTPUT"
+          # A new package on ghcr.io is private, and then nobody could install this.
+          for image in server tools proxy; do
+            want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
+            skopeo inspect --no-creds --raw "docker://ghcr.io/$owner/aulora-$image@$want" > /dev/null || {
+              echo "::error::aulora-$image can't be read without an account. Make the package public on GitHub, then run this job again"
+              exit 1
+            }
+          done
+      - name: Say where the images come from (server)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-server
+          subject-digest: ${{ steps.push.outputs.server }}
+          push-to-registry: false
+      - name: Say where the images come from (tools)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-tools
+          subject-digest: ${{ steps.push.outputs.tools }}
+          push-to-registry: false
+      - name: Say where the images come from (proxy)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-proxy
+          subject-digest: ${{ steps.push.outputs.proxy }}
+          push-to-registry: false
+      - name: Say where the files come from
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/release/SHA256SUMS
+      - name: Publish
+        run: |
+          cd "$RUNNER_TEMP/release"
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "Aulora $VERSION" --notes-file RELEASE_NOTES.md
+          fi
+          gh release upload "$TAG" --clobber ./*
+          # What GitHub gives back has to be what was approved.
+          gh release download "$TAG" --dir "$RUNNER_TEMP/back"
+          python3 -B "$GITHUB_WORKSPACE/rust/deploy/release/release.py" sums "$RUNNER_TEMP/back" --check
+          if [ "$PRERELEASE" = true ]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+            exit
+          fi
+          # `latest` is where the desktop apps of 1.x and 2.0 look, so it needs their feed.
+          test -s latest.json
+          gh release edit "$TAG" --draft=false --prerelease=false --latest
+      - name: Tell the servers
+        if: needs.plan.outputs.prerelease == 'false'
+        run: |
+          # An address of their own, because `latest` can become another release of 1.x.
+          cd "$RUNNER_TEMP/release"
+          if ! gh release view server-stable > /dev/null 2>&1; then
+            gh release create server-stable --latest=false --title 'Update address of 2.x servers' --target "$GITHUB_SHA" \
+              --notes 'Servers of 2.x read here which version is the newest. Nobody has to download anything from this page.'
+          fi
+          gh release upload server-stable aulora-server.json.sig aulora-server.json --clobber
