@@ -36,10 +36,10 @@ const GRACE: u64 = 20_000;
 /// after the other, so more would only make every reconnect a burst.
 pub const WINDOW: usize = 8;
 /// What [`Connection::command`] keeps at most, sent or not: as many operations,
-/// and as many bytes. That is four of the largest frames, or sixty of the
-/// longest messages.
+/// and as many bytes. That is four whole documents of the largest size, such as
+/// notes that were changed without a connection.
 pub const MAX_WAITING: usize = 100;
-pub const MAX_WAITING_BYTES: usize = 4 * MAX_CLIENT_FRAME;
+pub const MAX_WAITING_BYTES: usize = 4 * MAX_LARGE_FRAME;
 /// How often an operation is sent again while the server says `Unavailable` or
 /// nothing at all.
 const TRIES: u32 = 5;
@@ -1556,10 +1556,10 @@ mod tests {
         assert_eq!(commands(&c.transmit(call, 7)), ["stored"]);
 
         // By size too.
-        let big = json!("x".repeat(MAX_CLIENT_FRAME - 1000));
+        let big = json!("x".repeat(MAX_LARGE_FRAME - 1000));
         c.closed(8);
         let fit = (0..10).take_while(|n| {
-            c.command(id(&format!("big-{n}")), "a.b", big.clone(), 8)
+            c.large_command(id(&format!("big-{n}")), "a.b", big.clone(), 8)
                 .is_empty()
         });
         assert_eq!(fit.count(), 4);
@@ -1584,6 +1584,15 @@ mod tests {
         let huge = json!("x".repeat(MAX_LARGE_FRAME));
         let out = c.large_command(id("huge"), "a.b", huge, 1);
         assert_eq!(refused(&out), Some(Code::Invalid));
+        // Two of the largest that there are wait for a connection beside the first one.
+        c.closed(2);
+        let long = json!({"body": "🌲".repeat(225_000)});
+        for op in ["one", "two"] {
+            assert!(c.large_command(id(op), "a.b", long.clone(), 3).is_empty());
+        }
+        c.nudge(4);
+        let out = c.received(welcome(2000), 5);
+        assert_eq!(commands(&out), ["large", "one", "two"]);
     }
 
     #[test]
