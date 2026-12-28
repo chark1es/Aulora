@@ -52,14 +52,28 @@ register(Board { /* … */ });
 - **Calls.** The app that runs a call says so with `Shell::show_call`, every second and in any window: all of
   them show it, and the tray and the menus follow. Mute, Deafen and Leave come back as a `CallRequest` event
   of the shell where they were chosen, also from the tray without a window. The shell changes nothing by itself.
-- **Restart.** `Feature::restore` says whether a tab reopens on the same object
-  (the default), on the feature's home, or not at all. A tab that moves to
+- **Something urgent,** such as someone who calls, goes into the view that the app gave each window with
+  `Shell::set_float`. It lies over the corner, also while a window is covered, and takes no focus.
+- **Space** belongs to push-to-talk while a `Call` says so, in the whole window and before any screen sees it. It stays
+  a space in every field, because those have the key context `Typing`: give it to a field of your own too.
+- **While the shell calls you,** it is being changed: in `Feature::open` and `Feature::search`, and in
+  `Screen::show`, `find` and `restore_draft`. `Host::server`, `colors` and `link` work there, and so does the
+  account of `aulora-feature`. Titles, requests and announcements follow right after. Only `Host::is_shown` can't be
+  answered: a debug build panics and names the feature, and a release says false. Ask that while drawing.
+- **Restart.** `Feature::restore` says whether a tab reopens on the same object,
+  on the feature's home (the default), or not at all. The file with the open tabs
+  isn't sealed, so `Restore::Reopen` is only for routes whose ID tells nothing by
+  itself, such as one that the server made. The name of a repository does, and so
+  would an address or a date of birth. Signing out and losing the workspace take a
+  server's tabs out of that file. A tab that moves to
   another window keeps its object either way. Rights can change while
   the app is closed, so the server must be asked again before a screen shows
   anything. If the reader may not see an object, show the same screen as for one
   that doesn't exist.
 - **Places.** `Screen::anchor` returns the ID of a place to come back to, such as
   the top row. It is written to disk, so return an ID and never content.
+- **What is in front.** `Shell::in_front` says what someone sees in a window, so that no notice comes for it. If a
+  screen shows a part of its object, such as a thread, `Screen::within` names it, or says that something covers it all.
 - **Unsaved work.** Every feature that takes input follows this contract:
   1. `Screen::unsaved` says whether the screen holds work that is nowhere else.
      The shell then asks before the screen is closed or replaced, and the app
@@ -78,6 +92,9 @@ register(Board { /* … */ });
   5. A screen that says `unsaved` without a `draft` can't move. The shell refuses,
      and closing its window asks, even if the app goes on in the tray. After
      "Discard" the work is gone, and nobody asks again.
+- **Work on its way.** A change that waits for the server's answer belongs to the feature and not to a tab, so closing
+  the tab loses nothing. `Feature::busy` says so in one sentence, and the app asks before it ends and before someone
+  signs out.
 - **Late answers.** A `Host` belongs to one screen. `set_title`, `open` and `close`
   do nothing once the tab shows another one, also on the same route.
 - **Two tabs on one object** call `Feature::open` twice. Keep the object in one
@@ -89,6 +106,10 @@ register(Board { /* … */ });
   between frames: `.stable(host.control_id("send"))`. The ID includes the tab,
   because one screen can be open twice side by side. The tests fail for a control
   without an ID and for an ID that is on screen twice.
+
+- **When something with the keyboard goes,** such as a button that was pressed, the shell gives the keyboard to the
+  nearest thing around it that can have it, or else to the screen. So track `Screen::focus_handle` on what is always
+  there, like the page.
 
 - **Text fields.** Use [`Field`](src/fields.rs) for a line, for text over several
   lines, for a document and for a password. It brings the keys, the input

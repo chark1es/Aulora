@@ -1,7 +1,9 @@
 //! Waking people's devices when something happens. See the README beside this
 //! file for how other features send a notice.
 mod devices;
+mod for_you;
 mod hooks;
+mod hush;
 mod import;
 mod meetings;
 mod preferences;
@@ -11,6 +13,8 @@ mod spread;
 mod tests;
 mod wakes;
 
+pub(crate) use for_you::{Entry, add as wait_for};
+pub(crate) use hush::read;
 #[allow(unused_imports)] // For the board and connected accounts.
 pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};
 
@@ -30,9 +34,23 @@ pub fn module() -> Module {
             "notifications of services",
             include_str!("../../migrations/0611_notification_services.sql"),
         )
+        .migration(
+            612,
+            "for you",
+            include_str!("../../migrations/0612_for_you.sql"),
+        )
+        .migration(
+            613,
+            "silent push",
+            include_str!("../../migrations/0613_silent_push.sql"),
+        )
         .sealed("devices", "address", devices::ADDRESS, "id")
         .job::<spread::Deliver>()
         .job::<spread::Sweep>()
+        .job::<for_you::Trim>()
+        .job::<hush::Look>()
+        .job::<hush::Hush>()
+        .stream::<for_you::List>()
         .cleanup::<Personal>()
         .watch_meetings::<meetings::Reminders>()
         .message_hook::<hooks::Messages>()
@@ -45,11 +63,15 @@ pub fn module() -> Module {
         .command::<api::SetDnd>()
         .command::<api::SetReviews>()
         .command::<api::SetConnections>()
+        .command::<api::SeeForYou>()
         .command::<api::RevokeDevice>()
+        .command::<api::DeviceQuiet>()
         .query::<api::GetPreferences>()
+        .query::<api::GetForYou>()
         .query::<api::Devices>()
         .query::<api::GetPushSettings>()
         .query::<api::GetWake>()
+        .query::<api::SeenNotices>()
         .routes(
             Router::new()
                 .route(api::REGISTER_DEVICE, post(devices::register))
@@ -80,6 +102,10 @@ impl Cleanup for Personal {
                 .execute(ctx.db())
                 .await?;
         }
-        Ok(())
+        for_you::end_account(ctx, user).await
+    }
+
+    async fn access(ctx: &mut Ctx, user: Option<&Id>) -> Result<()> {
+        for_you::look_again(ctx, user).await
     }
 }

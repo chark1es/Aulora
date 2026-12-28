@@ -458,12 +458,22 @@ query!(Content, "files.content", String);
 /// Where the bytes are, for a token.
 pub const CONTENT: &str = "/v2/files/content";
 
+/// What has pages: everything after the question for them is the same for both.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PageSource {
+    /// A version of a file.
+    File { file: Id, revision: i64 },
+    /// What a message or a card carries. Whoever may download it gets its pages too, and
+    /// nobody but its uploader once its last message is deleted.
+    Attachment { attachment: Id },
+}
+
 /// The pages of a PDF, drawn by the server, for a client that can't draw them itself.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetPages {
-    pub file: Id,
-    pub revision: i64,
+    pub of: PageSource,
 }
 action!(GetPages, "/v2/files/pages", Pages);
 
@@ -488,8 +498,7 @@ pub struct Pages {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetPageText {
-    pub file: Id,
-    pub revision: i64,
+    pub of: PageSource,
     /// From zero.
     pub page: u32,
 }
@@ -498,13 +507,19 @@ action!(GetPageText, "/v2/files/page-text", PageText);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageText {
-    /// In the order in which the page draws it.
+    /// In the order in which the page draws it, and between it what fields and text boxes
+    /// say. A box to tick is `\u{2611}` or `\u{2610}`.
     pub text: String,
     /// For each `char`: left, top, right and bottom in points from the page's top left
-    /// corner. All 0 for a space or a line end that isn't drawn.
+    /// corner. All 0 for a space or a line end that isn't drawn. The letters of a field share
+    /// its place in equal parts.
     pub boxes: Vec<[f32; 4]>,
     /// False if the page has more letters than are given.
     pub complete: bool,
+    /// Some characters can't be drawn, because their font isn't in the file. **Say so beside
+    /// the page**, or somebody takes the holes for what is in it.
+    #[serde(default)]
+    pub missing: bool,
 }
 
 // --- Google Drive ---
@@ -874,6 +889,67 @@ pub enum Refreshed {
     },
 }
 
+// --- Before others can read a picture ---
+
+/// Whether a file says where it was taken, or when and with what. **Ask this before a file goes
+/// where others can read it**, by moving or sharing it, and ask the person first if it does or
+/// if nobody can tell. Drive keeps what somebody uploaded, so nothing is taken out by itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetTells {
+    pub file: Id,
+}
+action!(GetTells, "/v2/files/tells", Told);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Told {
+    /// The current version when it was looked at, for [`CopyClean`].
+    pub revision: i64,
+    pub current: Finding,
+    /// All other versions together that are still kept. Whoever may read the file can open
+    /// them too, so sharing the file as it is shares what they say.
+    pub older: Finding,
+}
+
+/// Nothing of it is set if the picture says nothing, and for a file that is no picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Finding {
+    /// Where it was taken.
+    pub place: bool,
+    /// When, with what, or by whom.
+    pub camera: bool,
+    /// Something couldn't be looked at for certain, so it can say either.
+    pub unsure: bool,
+}
+
+impl Finding {
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+}
+
+/// Copies one version of a picture into a new file without place and camera data. The original
+/// and all of its versions stay as they are and where they are, so **say that there are two
+/// files then**. The copy has no history and no link to Drive. A picture that can't be cleaned
+/// for certain is refused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyClean {
+    pub file: Id,
+    /// From [`Told::revision`].
+    pub revision: i64,
+    /// Of the new file, as in [`Create`].
+    pub copy: Id,
+    pub once: Once,
+    pub name: String,
+    pub place: FilePlace,
+    #[serde(default)]
+    pub people: Vec<Person>,
+}
+action!(CopyClean, "/v2/files/copy-clean", Saved);
+
 /// Keeps a file that was picked in Drive the same here and there. The pick must not have
 /// ended, see [`GetPicked`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1028,5 +1104,26 @@ mod tests {
             }
         ));
         assert_eq!(Save::PATH, "/v2/files/save");
+    }
+
+    #[test]
+    fn a_file_and_an_attachment_are_asked_for_in_the_same_way() {
+        let id = |text: &str| Id::new(text).unwrap();
+        let file = PageSource::File {
+            file: id("f1"),
+            revision: 3,
+        };
+        let attachment = PageSource::Attachment {
+            attachment: id("a1"),
+        };
+        let json_of = |of| serde_json::to_value(GetPages { of }).unwrap();
+        assert_eq!(
+            json_of(file),
+            json!({"of": {"kind": "file", "file": "f1", "revision": 3}})
+        );
+        assert_eq!(
+            json_of(attachment),
+            json!({"of": {"kind": "attachment", "attachment": "a1"}})
+        );
     }
 }

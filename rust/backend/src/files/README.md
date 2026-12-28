@@ -16,6 +16,7 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
 | [`native.rs`](native.rs) | Google Docs, Sheets and Slides: a list, a look, and copies |
 | [`live`](live/README.md) | Google Docs, Sheets and Slides read and edited in Google |
+| [`tells.rs`](tells.rs) | Whether a picture says where it was taken, and a copy that doesn't |
 | [`picked.rs`](picked.rs) | What somebody picked in Drive, and copies of it |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
@@ -83,13 +84,14 @@ the library that draws them. Other clients ask the server for both.
 
 ## Pages of a PDF
 
-[`pages.rs`](pages.rs) draws them for the web, iOS and Android, so that none of them has to bring a renderer.
+[`pages.rs`](pages.rs) draws them for the web, iOS and Android, so that none of them has to bring a renderer. `of` says
+of what: a version of a file, or a PDF that a message or a card carries. Notes carry no files.
 
 | Request | Answer |
 | --- | --- |
 | `GetPages` | The size of every page, and an address for the pictures |
 | `GET {url}/{page}/{width}` | A picture of one page, at least that wide, up to 2,048 pixels |
-| `GetPageText` | What the page says, with the place of every letter, to select, search and read aloud |
+| `GetPageText` | What the page and its fields say, with the place of every letter, to select, search and read aloud |
 
 - **PDFium never runs in the server's process.** It is C++ and reads files from strangers. Each open file has a
   process of its own, which gives up files, network, programs and unlisted system calls before it gets the
@@ -102,13 +104,19 @@ the library that draws them. Other clients ask the server for both.
   is deleted. So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and
   a map of 100,000 lines half a second.
 - **Access** is checked for each request, also if the picture is still in memory, and once more after drawing.
-  The address ends after five minutes and with the session, as for downloads.
+  The address ends after five minutes and with the session, as for downloads. For an attachment the rights are those of
+  its download: whoever reads the channel or the board, and once its last message is deleted only its uploader. Every
+  server hears of that at once and drops its pages. Guests of a call read no attachments, and so no pages.
 - Text comes as WebP without any loss, and scans and photographs as JPEG.
 
 `PDF_PREVIEWS=false` turns it off. `aulora doctor` draws an empty page and says whether that works, and what
 keeps the process in.
 
-**Not here:** fonts that a file names and doesn't bring, forms to fill in, links, and files with a password.
+**Fonts.** Two are in the image, for files that name a font without bringing it: one for Chinese, Japanese and Korean,
+and one for Greek, Cyrillic and Hebrew. Arabic has none, since PDFium doesn't join its letters. If
+characters are missing all the same, `PageText::missing` says so, and the viewer has to say it beside the page.
+
+**Not here:** filling in forms, whose fields are drawn as they are, links, and files with a password.
 Word, Excel and PowerPoint: the engines say what is in a file, and not where it goes on a page.
 
 ## Seams for other packages
@@ -167,6 +175,23 @@ files. Run it again.
 - Both databases use one bucket, and what the restored one doesn't know counts as left over. So no object
   may be deleted while the replaced database exists. `NoBackup::hold` keeps that rule, and every deletion
   here goes through it. `files::measure` then gives those objects their size, so that the quota sees them.
+
+## Place and camera data
+
+Drive keeps what somebody uploaded, so nothing is taken out of a file by itself. Before a file goes where others
+can read it, a client asks the person, if it says something. For a new file the device looks. For one that is
+here, the server does, so that no client has to fetch it for a question:
+
+- `GetTells` looks at the current version and at every other one that is kept, because whoever may read a file can
+  open all of them. A picture that was cropped here says nothing any more, and its first version still can. Only
+  people who may read the file get an answer.
+- `CopyClean` makes a new file of one version without that data. The caller has to be able to read the one and to
+  add files at the other's place. A picture that can't be cleaned for certain is refused.
+
+[`client-clean`](../../../crates/client-clean/README.md) does both. It is safe Rust without dependencies, reads at most
+256 KiB at once, and decodes nothing, so it runs in this process, away from the requests. At most 100 versions and
+200 MB are looked at. What is beyond that, damaged or unknown counts as unsure, and never as clean. Office files and PDFs
+aren't looked at: their authors and the pictures in them stay.
 
 ## Google Drive
 

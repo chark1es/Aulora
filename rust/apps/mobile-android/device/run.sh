@@ -10,7 +10,8 @@ trap 'echo "run.sh: line $LINENO stopped: $BASH_COMMAND" >&2' ERR
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 app=$1 tests=$2 out=$3 suite=${4:-trial}
-package=dev.spwnd.aulora.rustspike
+package=dev.spwnd.aulora.preview
+checks=dev.spwnd.aulora.device
 for apk in "$app" "$tests"; do
     [[ -s $apk ]] || { echo "run.sh: there is no APK at $apk" >&2; exit 1; }
 done
@@ -88,7 +89,7 @@ adb logcat -c
     echo "root: $(adb shell su 0 id 2>&1 | head -n 1 || true)"
 } | tee -a "$out/device.txt"
 
-timeout 2400 adb shell am instrument -w -e suite "$suite" "$package.device/.DeviceTests" | tee "$out/report.txt" ||
+timeout 2400 adb shell am instrument -w -e suite "$suite" "$checks/.DeviceTests" | tee "$out/report.txt" ||
     problems+=("the tests ended with status $? (124 is the 40-minute limit)")
 
 adb logcat -d >"$out/logcat.txt" || true
@@ -105,7 +106,8 @@ grep -q 'ALL .* DEVICE CHECKS PASSED' "$out/report.txt" ||
 # A crash that a restart hid is still a crash. Only the app and its tests count:
 # the emulator's own apps crash too. A native crash, which includes any misuse of
 # JNI that Android detects, names its process between angle brackets.
-crashes="AndroidRuntime: Process: $package|>>> $package|ANR in $package"
+own="($package|$checks)"
+crashes="AndroidRuntime: Process: $own|>>> $own|ANR in $own"
 [[ -s $out/logcat.txt ]] || problems+=("there is no log to look for crashes in")
 if grep -aE "$crashes" "$out/logcat.txt"; then
     problems+=("the app or its tests crashed. See logcat.txt")

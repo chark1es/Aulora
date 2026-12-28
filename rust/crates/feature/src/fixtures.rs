@@ -27,7 +27,7 @@ use aulora_conversation::{Drawer, Say, Step, Talks};
 use aulora_storage::{
     Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store,
 };
-use gpui::{App, AppContext as _, Context, Entity, WeakEntity};
+use gpui::{App, AppContext as _, Context, Entity, SharedString, WeakEntity};
 use serde_json::Value;
 
 use crate::{Backend, Decide, Order, Work, install, tell, touch, written};
@@ -106,6 +106,10 @@ impl Backend for Stand {
         let played = self.read(cx)?;
         let here = played.accounts.account(played.number).is_some();
         (server == SERVER && here).then_some(played.number)
+    }
+    fn server(&self, number: u64, cx: &App) -> Option<SharedString> {
+        self.read(cx)?.accounts.account(number)?;
+        Some(SERVER.into())
     }
     fn accounts<'a>(&self, cx: &'a App) -> Option<&'a Accounts> {
         Some(&self.read(cx)?.accounts)
@@ -417,6 +421,17 @@ impl Played {
         self.happens(fetched, cx);
     }
 
+    /// Refuses it, as an address does that has ended.
+    pub fn refuse_part(&mut self, cx: &mut Context<Self>) {
+        let (ticket, ..) = self.fetches.remove(0);
+        let refused = Event::Fetched {
+            ticket,
+            status: 403,
+            bytes: None,
+        };
+        self.happens(refused, cx);
+    }
+
     /// The network goes.
     pub fn cut(&mut self, cx: &mut Context<Self>) {
         let socket = self.socket;
@@ -431,6 +446,12 @@ impl Played {
         let timer = self.retry.take().expect("it was cut");
         self.happens(Event::Woke(timer), cx);
         self.welcome(cx);
+    }
+
+    /// Time goes by for the accounts, in milliseconds. The window's timers have a clock of their
+    /// own, so call `advance_clock` too, and after this.
+    pub fn pass(&mut self, time: u64) {
+        self.ticks += time;
     }
 
     /// Somebody signs out here.

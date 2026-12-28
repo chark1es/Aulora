@@ -120,9 +120,11 @@ people, so never put internal detail or private text in it.
 - **Revocation** (replaces the M0b delivery leases). A batch must be written within two seconds
   of the moment before its access check. A revoking command answers three seconds after its commit.
   Signing oneself out is the exception and [answers at once](src/identity/README.md#sessions).
-  Nothing that was allowed before can still be written then, and no write needs a row in the
-  database. As in M0b, this assumes that no process is paused for longer than the one-second
-  margin between a deadline check and its write.
+  A socket keeps that answer beside its loop and goes on with everything else. So answers can
+  overtake each other, and the changes that a command made can arrive before its answer.
+  Nothing that was allowed before can still be written after the answer, and no write needs a row
+  in the database. As in M0b, this assumes that no process is paused for longer than the
+  one-second margin between a deadline check and its write.
 - **Wakes** use one Postgres `NOTIFY` for each changed stream in a transaction. They only say
   that something changed, so losing one delays delivery until the next 30-second check. The M2 and
   M5 [benchmark](../../docs/rust-redesign/architecture.md#backend-benchmark) compares this with

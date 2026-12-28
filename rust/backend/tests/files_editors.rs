@@ -5,6 +5,8 @@ mod bucket;
 #[path = "files_editors/pages.rs"]
 mod pages;
 mod support;
+#[path = "files_editors/tells.rs"]
+mod tells;
 
 use aulora_api::{
     Code, Failure, Id,
@@ -209,8 +211,12 @@ impl World {
     }
 
     async fn upload(&self, user: &str, bytes: &[u8]) -> Id {
+        self.upload_to(user, Place::Own, bytes).await
+    }
+
+    async fn upload_to(&self, user: &str, place: Place, bytes: &[u8]) -> Id {
         let start = Start {
-            place: Place::Own,
+            place,
             name: "upload".into(),
             mime: "application/octet-stream".into(),
             size: bytes.len() as u64,

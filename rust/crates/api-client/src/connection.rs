@@ -1014,9 +1014,10 @@ impl Connection {
                 }
             }
             Server::Invalid => {
-                // It names nothing. The server answers in order, so it can be
-                // about the oldest operation, or about a frame that has no
-                // answer. If no other answer comes, sending it again is no use.
+                // It names nothing. It can be about the oldest operation, about a
+                // newer one, because some answers wait for seconds, or about a
+                // frame that has no answer. If the oldest gets no other answer,
+                // sending it again is no use.
                 let waiting = self.pending.iter_mut().filter(|p| p.sent.is_some());
                 if let Some(oldest) = waiting.min_by_key(|p| p.sent) {
                     oldest.tries = TRIES;
@@ -1804,6 +1805,54 @@ mod tests {
             matches!(&failed[..], [News::Failed { error, .. }] if error.code == Code::Unavailable)
         );
         assert_eq!(c.link(), Link::Online);
+    }
+
+    /// The server holds back the answer to a command that takes access away, and
+    /// goes on with everything else, also with what that command changed.
+    #[test]
+    fn an_answer_may_come_after_later_answers_and_its_own_events() {
+        let done = |op: &str| Server::Done {
+            op: id(op),
+            output: json!(op),
+        };
+        let news = |op: &str| News::Done {
+            op: id(op),
+            output: json!(op),
+        };
+        let mut c = online();
+        follow(&mut c, None);
+        c.received(snapshot(0), 0);
+        c.command(id("kick"), "a.b", json!({}), 1);
+        let kept = Call {
+            op: id("kept"),
+            epoch: 1000,
+            name: "a.b".into(),
+            args: json!({}),
+        };
+        c.transmit(kept.clone(), 2);
+        c.check(kept, 3);
+        c.command(id("later"), "a.b", json!({}), 4);
+        let mut out = c.received(event(1), 5);
+        out.extend(c.received(done("later"), 6));
+        out.extend(c.received(event(2), 7));
+        assert_eq!(told(&out).len(), 3);
+        assert_eq!(told(&out)[1], news("later"));
+        assert!(commands(&out).is_empty());
+        // Other things arrive all the time, so nothing is sent again.
+        for at in [1000, 2000, 3000] {
+            assert!(commands(&c.tick(at)).is_empty());
+            assert!(told(&c.received(Server::Pong, at)).is_empty());
+        }
+        assert_eq!(told(&c.received(done("kick"), 3001)), [news("kick")]);
+        // Sent and asked about: each has its own answer.
+        for at in [3002, 3003] {
+            assert_eq!(told(&c.received(done("kept"), at)), [news("kept")]);
+        }
+        for op in ["kick", "kept", "later"] {
+            assert!(told(&c.received(done(op), 3004)).is_empty());
+        }
+        let out = busy(&mut c, 4000, 2 * PATIENCE);
+        assert!(commands(&out).is_empty());
     }
 
     #[test]

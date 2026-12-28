@@ -142,6 +142,7 @@ impl Client {
                     is_heading: true,
                     badge: None,
                     tap: None,
+                    ..Row::default()
                 });
                 above = own;
             }
@@ -153,6 +154,7 @@ impl Client {
                 is_heading: false,
                 badge: None,
                 tap: Some((Action::ShareIn(number, entry.id), "Share here")),
+                ..Row::default()
             });
         }
         let waits = all.iter().any(|account| account.lists.name().is_none());
@@ -174,8 +176,7 @@ impl Client {
                 goes_back: true,
                 is_list: true,
                 spot: Some(Spot::Sharing),
-                room: None,
-                picture: None,
+                ..Shape::default()
             },
             status: notice.or(status.map(str::to_owned)),
             busy: false,

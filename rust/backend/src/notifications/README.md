@@ -58,10 +58,31 @@ narrower circle must name only the people in it.
    mentioned channel hears of it by the settings of that channel.
 4. Do Not Disturb silences broadcasts and comments on cards that one follows, and more if the person
    wants that.
-5. Someone who unfollowed a thread hears only of replies that name them, directly or through a role. Being
-   named makes them follow it again, which chat decides.
+5. A reply in a thread that names nobody is only for those who follow it: they wrote in it, began it, were
+   named in it or chose to. And for those who set this channel to `all`, which isn't the same as `all` for
+   the workspace. Someone who unfollowed it hears only of replies that name them, directly or
+   through a role. Being named makes them follow it again, which chat decides.
 6. Someone who switched off reviews or lost connections hears nothing of those.
 7. Whoever may see it at that moment.
+
+## For you
+
+[`for_you.rs`](for_you.rs) keeps what waits for someone beside the messages: missed calls, meetings, cards,
+reviews and lost connections. It works without any push settings.
+
+- **An entry** has the kind, the ID of the thing, what happened last, who did it and when. There is one for each
+  thing, and something new about it makes it unseen again. It has no title and no text.
+- **Put something there** with `wait_for(ctx, &Entry { .. }, &people)` in the transaction of what happened, beside
+  `notify`. `withdraw` for everyone takes it away, such as with a deleted card or at the end of a meeting.
+- **Rights** are asked each time that it is read, once for each kind of thing. So there is nothing to clean up
+  when someone loses a board or a channel. After such a change the open lists are sent again.
+- **Read it** as the snapshot of `for_you:<user>` or with `notifications.for_you`. Events are `entry`, `seen` and
+  `list`. Nobody can follow another person's.
+- **Seen** is `notifications.see_for_you`: some entries or all of them, and never what is newer than the time that
+  the client names.
+- **Limits:** the newest 200 for each person, for 90 days. `notifications.trim` removes the rest once an hour.
+- **Not on it:** messages, which have marks of their own, someone at the door of a meeting, which its hosts see for
+  as long as it lasts, and notes, which tell nobody anything.
 
 ## Delivery
 
@@ -76,6 +97,22 @@ back of the queue. The row in `wakes` keeps a device from being woken twice.
 - **The end:** a ring lasts 60 seconds and everything else a day.
 - **The sweep** revives a job that gave up, and removes notices after 29 days and devices that weren't used
   for `DEVICE_RETENTION_DAYS` (180, and 0 keeps them).
+
+## When a notice is over
+
+[`hush.rs`](hush.rs) tells phones to take away what they still show, because it was read on another device or
+taken back. Only a phone that was woken for it hears of it, and browsers never do.
+
+- **What counts as read:** messages in a channel up to its mark, and replies in a thread up to the thread's.
+  `withdraw` covers the rest: deleted messages, calls that stopped ringing, meetings and cards.
+- **It says nothing:** the push has the kind `seen` or `ended` and a random ID. The phone then asks
+  `notifications.seen`, which knows it for a week, and hides those notices. Asking twice does no harm.
+- **Bundled:** it waits 10 seconds, and a phone gets one in 5 minutes at most. Only `ended`, for a call that
+  stopped ringing, leaves at once.
+- **Never in a pause:** the app tells the server its pause and its quiet hours with `notifications.device_quiet`.
+  It gets one push when that is over. During Do Not Disturb the server looks again every 30 minutes.
+- **Never twice:** nothing is sent again, whatever became of it. It is a best effort, and Apple drops some.
+- **An older relay** answers 400, because it doesn't know these kinds. Then nobody gets one for a day.
 
 ## What leaves the server
 
@@ -108,6 +145,10 @@ next one, also for wakes that are waiting for another try. The other variables b
 
 - `POST /v2/push/device` at every start. A session has one device. An address belongs to the last session
   that registered it. Signing out removes the device.
+- After a push of the kind `seen` or `ended`, and when the app opens, ask `notifications.seen` and hide those
+  notices. Show nothing.
+- `notifications.device_quiet` after registering, and whenever the pause, the quiet hours or the phone's time zone
+  change.
 - Decide about sounds, alerts and badges with `Effective` and `Dnd`, like the server.
 - Unread counts are chat's. For a badge, add up its counts and leave out what `Effective` doesn't want.
 - `user:<id>` has the event `notifications` with the channel's ID, or `null` for the workspace.
@@ -121,3 +162,4 @@ next one, also for wakes that are waiting for another try. The other variables b
 | `notificationPrefs` | `notification_preferences`. A `muteUntil` decades away is forever, and its level `nothing` is dropped. `hidden` and `pinned` belong to access |
 | `devices` | `devices` without a session. It is woken once the device has signed in and registered again. An address that two had goes to the one used last |
 | `notificationDeliveryClaims` | Isn't imported, so nobody is notified twice |
+| Nothing | "For you" begins empty. 1.x didn't keep what would be in it |

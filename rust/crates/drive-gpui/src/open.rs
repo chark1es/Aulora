@@ -1,0 +1,1180 @@
+//! An open file: what it is, whether what was typed is saved, its versions, and what it holds.
+
+use aulora_account::Account;
+use aulora_api::{
+    Id,
+    documents::{Content, Edits},
+    files::{Decision, Side},
+};
+use aulora_client_edit::{
+    look::{text_change, with_steps},
+    told::{did, fits_anywhere},
+};
+use aulora_client_files::{
+    history,
+    rights::Rights,
+    session::{State, Stop},
+    viewer::{Pdf, Shown, Viewer},
+    words::{clean, size},
+};
+use aulora_drive::{Drive, Fresh, Say, Sheet, Take, typed};
+use aulora_ui_gpui::{
+    Field,
+    features::{Host, Place},
+    kit::{self, Kind},
+};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
+    Modifiers, ObjectFit, PathPromptOptions, Role, SharedString, Stateful, Subscription, Window,
+    div, img, prelude::*, px, uniform_list,
+};
+use jiff::tz::TimeZone;
+
+use self::{frame::Frame, link::Supplying, marks::Sheets};
+use crate::{
+    adding::{Adding, LEFT},
+    browser::save_as,
+    model::{Files, Heard, MOST_SHOWN, Picture},
+    paper::{Held, Paper, Shows, Works},
+    route_to,
+    section::{age, moment},
+};
+
+mod frame;
+mod link;
+mod marks;
+
+/// Longer texts are shown, and changed elsewhere.
+const MOST_TYPED: usize = 200_000;
+/// So many lines of a text are in view.
+const LINES: usize = 40;
+
+const SIGNED_OUT: &str = "You aren’t signed in here any more.";
+const ON_ITS_WAY: &str = "The new version is on its way. It is shown here once it is saved.";
+const TOO_LONG: &str = "This text is too long to be changed here.";
+const ODD_LINES: &str = "This text has line ends that can’t be changed here yet.";
+const APPROXIMATE: &str =
+    "Lines and pages can break elsewhere than in the program it was made with.";
+const CHARTS: &str = "Charts in this file show the old numbers until Excel opens it.";
+const TOO_LARGE: &str = "This picture is too large to be shown. You can still save it.";
+pub const RESCUED: &str = "What you typed couldn’t be saved. It is in your clipboard.";
+const BROKEN: &str = "This can’t be shown. You can still save the file.";
+
+/// What is beside the content.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    History,
+    Conflicts,
+    /// Those of a PDF.
+    Comments,
+}
+
+/// Someone types into a text.
+struct Writing {
+    field: Field,
+    /// What the shared state knows of it.
+    known: String,
+    _follows: Subscription,
+}
+
+pub struct FileView {
+    files: Entity<Files>,
+    host: Host,
+    id: Id,
+    /// The title that the tab has.
+    named: SharedString,
+    beside: Option<Beside>,
+    /// An older version that is shown instead of the current one.
+    looking: Option<i64>,
+    paper: Paper,
+    writing: Option<Writing>,
+    /// The version of a picture that somebody wants to turn, until its size is here.
+    framing: Option<i64>,
+    frame: Option<Frame>,
+    /// The picture's version, and its number in the model.
+    picture: Option<(i64, u64)>,
+    /// The pages of a PDF, and what is marked on them.
+    pdf: Option<Sheets>,
+    /// A new version that waits for an answer.
+    asking: Option<Adding>,
+    /// The bytes of a version that Google Drive has lost.
+    supplying: Option<Supplying>,
+    /// A new version was chosen here, so what is told next is about that.
+    replacing: bool,
+    /// Where the question is.
+    asks: FocusHandle,
+    /// What gets the keyboard once it is drawn.
+    next: Option<FocusHandle>,
+    said: Option<(SharedString, bool)>,
+    acts: Vec<u64>,
+    zone: TimeZone,
+    focus: FocusHandle,
+    _follows: [Subscription; 3],
+}
+
+impl FileView {
+    pub fn new(files: Entity<Files>, host: Host, id: Id, cx: &mut Context<Self>) -> Self {
+        files.update(cx, |files, cx| {
+            files.call(cx, |drive, now| drive.open_file(&id, now));
+        });
+        let follows = [
+            cx.observe(&files, |this, _, cx| {
+                this.follow(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
+            cx.on_release(|this, cx| {
+                this.forget_frame(cx);
+                let (id, picture) = (this.id.clone(), this.picture);
+                this.files.update(cx, |files, cx| {
+                    if let Some((_, view)) = picture {
+                        files.close_picture(view, cx);
+                    }
+                    files.call(cx, |drive, now| drive.close_file(&id, now));
+                });
+            }),
+        ];
+        // The shell opens the screen, and can't be asked until it is done.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, Self::follow);
+        });
+        Self {
+            files,
+            host,
+            id,
+            named: SharedString::default(),
+            beside: None,
+            looking: None,
+            paper: Paper::new(),
+            writing: None,
+            framing: None,
+            frame: None,
+            picture: None,
+            pdf: None,
+            asking: None,
+            supplying: None,
+            replacing: false,
+            asks: cx.focus_handle(),
+            next: None,
+            said: None,
+            acts: vec![],
+            zone: TimeZone::system(),
+            focus: cx.focus_handle().tab_stop(true),
+            _follows: follows,
+        }
+    }
+
+    fn id(&self, name: &str) -> SharedString {
+        self.host.control_id(&format!("file.{name}"))
+    }
+
+    fn sheet<'a>(&self, cx: &'a App) -> Option<&'a Sheet> {
+        self.files.read(cx).drive(cx)?.file(&self.id)
+    }
+
+    fn name(&self, cx: &App) -> String {
+        let name = self.sheet(cx).and_then(|sheet| sheet.file()?.name.clone());
+        clean(&name.unwrap_or_default())
+    }
+
+    fn call(
+        &self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Drive, aulora_drive::Now) -> aulora_drive::Out,
+    ) {
+        self.files.update(cx, |files, cx| files.call(cx, call));
+    }
+
+    fn act(
+        &mut self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Drive, aulora_drive::Now) -> (u64, aulora_drive::Out),
+    ) {
+        let act = self.files.update(cx, |files, cx| files.with(cx, call));
+        self.acts.extend(act);
+        self.said = None;
+        cx.notify();
+    }
+
+    fn hear(&mut self, say: &Say, cx: &mut Context<Self>) {
+        match say {
+            Say::Acted { act, result } if self.acts.contains(act) => {
+                self.acts.retain(|own| own != act);
+                if let Err(why) = result {
+                    self.said = Some((why.clone().into(), true));
+                }
+            }
+            Say::Saved { act, .. } if self.acts.contains(act) => {
+                self.acts.retain(|own| own != act);
+                (self.looking, self.beside) = (None, None);
+                self.said = Some(("Done.".into(), false));
+            }
+            Say::Speak(words) => self.said = Some((words.clone().into(), false)),
+            Say::Tell(why) if std::mem::take(&mut self.replacing) => {
+                self.said = Some((why.clone().into(), true));
+            }
+            // Others' changes are in it. What is on screen is no longer what is saved.
+            Say::Reread(file) if *file == self.id => self.paper.grows_old(cx),
+            // The words are nowhere else any more. They stay on screen until someone took them.
+            Say::Rescue(all) => {
+                let own = all.iter().find(|one| one.file == self.id);
+                let Some(own) = own else { return };
+                let typed = self.paper.typed(cx);
+                self.paper.clear();
+                let all = [Some(own.text.clone()), typed].into_iter().flatten();
+                let all: Vec<String> = all.chain(self.close_pdf(cx)).collect();
+                cx.write_to_clipboard(ClipboardItem::new_string(all.join("\n")));
+                self.said = Some((RESCUED.into(), true));
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Takes over what the shared state has: the title, and the content once it is whole.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet(cx) else {
+            // Nobody is signed in there any more.
+            self.paper.clear();
+            self.writing = None;
+            self.forget_frame(cx);
+            self.close_pdf(cx);
+            return;
+        };
+        if sheet.fresh().is_gone() {
+            // `Say::Rescue` has taken it along if there was more.
+            let typed: Vec<String> = self
+                .paper
+                .typed(cx)
+                .into_iter()
+                .chain(self.close_pdf(cx))
+                .collect();
+            self.paper.clear();
+            self.writing = None;
+            self.forget_frame(cx);
+            if !typed.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(typed.join("\n")));
+                self.said = Some((RESCUED.into(), true));
+            }
+            cx.notify();
+            return;
+        }
+        let revision = self
+            .looking
+            .or(sheet.content().map(|(revision, _)| revision));
+        let content = revision.and_then(|revision| {
+            let (there, all) = sheet.progress(revision);
+            let whole = all == Some(there);
+            // Of a picture and a PDF something else is shown than what can be read.
+            let shown = |content: &&Content| {
+                whole && !matches!(content, Content::Picture(_) | Content::Pdf(_))
+            };
+            Some((revision, sheet.content_of(revision).filter(shown)?))
+        });
+        let known = self.paper.held.as_ref().map(|held| held.version.clone());
+        // Whoever types has more on screen than the server. That comes with a later version.
+        let types = sheet.unsaved().is_some() && sheet.stop().is_none() && known.is_some();
+        let types = types || self.paper.is_changing(cx);
+        let new = content.map(|(revision, content)| (revision.to_string(), content));
+        let new = new.filter(|(version, _)| known.as_ref() != Some(version) && !types);
+        let unsaved = sheet.unsaved();
+        let may = sheet.shown().is_some_and(|shown| shown.edit);
+        let picture = self.wanted_picture(sheet);
+        if let Some((version, content)) = new {
+            let held = Held::new(version, content);
+            let looks = self.looking.is_some();
+            if let Content::Text(text) = &held.content {
+                let text = text.text.concat();
+                let steps = unsaved.as_ref().and_then(|edits| with_steps(&text, edits));
+                self.write(text, steps, may && !looks, cx);
+            }
+            self.paper.take(held);
+        }
+        if let Some(revision) = picture {
+            let id = self.id.clone();
+            let old = self.picture.take();
+            let view = self.files.update(cx, |files, cx| {
+                if let Some((_, old)) = old {
+                    files.close_picture(old, cx);
+                }
+                files.open_picture(&id, revision, cx)
+            });
+            self.picture = Some((revision, view));
+        }
+        self.follow_frame(cx);
+        self.follow_pdf(cx);
+        let name: SharedString = self.name(cx).into();
+        if name != self.named {
+            self.named = name.clone();
+            self.host.set_title(name, cx);
+        }
+    }
+
+    /// The version whose picture has to be loaded, if it is another one than before.
+    fn wanted_picture(&self, sheet: &Sheet) -> Option<i64> {
+        // Whoever turns a picture goes on with the one that they see.
+        if self.frame.is_some() || self.framing.is_some() {
+            return None;
+        }
+        let (file, shown) = (sheet.file()?, sheet.shown()?);
+        let wanted = self.looking.unwrap_or(file.revision);
+        let is_new = self.picture.is_none_or(|(revision, _)| revision != wanted);
+        let fits = file.size <= MOST_SHOWN;
+        (shown.viewer == Viewer::Picture && shown.bytes && is_new && fits).then_some(wanted)
+    }
+
+    // Typing into a text.
+
+    /// Shows a text in a field, with what wasn't saved before. A field that changes the text by
+    /// itself isn't used for typing.
+    fn write(&mut self, text: String, steps: Option<String>, may: bool, cx: &mut Context<Self>) {
+        let fits = may && text.len() <= MOST_TYPED;
+        if !fits {
+            self.writing = None;
+            return;
+        }
+        let shown = steps.unwrap_or_else(|| text.clone());
+        let field = match &self.writing {
+            Some(writing) => writing.field.clone(),
+            None => Field::text(self.id("text"), "Text of the file", LINES, cx),
+        };
+        // Known first, so that this isn't taken for typing.
+        if let Some(writing) = &mut self.writing {
+            writing.known.clone_from(&shown);
+        }
+        if *field.value(cx) != *shown {
+            field.set_value(shown.clone(), cx);
+        }
+        if *field.value(cx) != *shown {
+            self.writing = None;
+            return;
+        }
+        if self.writing.is_none() {
+            let follows = field.observe(cx, Self::typed);
+            self.writing = Some(Writing {
+                field,
+                known: shown,
+                _follows: follows,
+            });
+        }
+    }
+
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        let Some(writing) = &mut self.writing else {
+            return;
+        };
+        let value = writing.field.value(cx);
+        let Some(edits) = text_change(&writing.known, &value) else {
+            return;
+        };
+        let before = std::mem::replace(&mut writing.known, value.to_string());
+        if let Err(why) = self.edit(edits, cx) {
+            // It can't be kept, so it must not look as if it were.
+            if let Some(writing) = &mut self.writing {
+                writing.known.clone_from(&before);
+                let field = writing.field.clone();
+                field.set_value(before, cx);
+            }
+            self.said = Some((why.into(), true));
+        }
+        cx.notify();
+    }
+
+    fn edit(&self, edits: Edits, cx: &mut Context<Self>) -> Result<(), String> {
+        let id = self.id.clone();
+        let result = self.files.update(cx, |files, cx| {
+            files.with(cx, |drive, now| drive.edit(&id, edits, now))
+        });
+        result.unwrap_or_else(|| Err(SIGNED_OUT.into()))
+    }
+
+    // What someone does beside that.
+
+    fn replace(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Upload".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let begun = this.update(cx, |this, cx| {
+                (this.replacing, this.said) = (true, None);
+                let id = this.id.clone();
+                this.files
+                    .update(cx, |files, cx| files.replace(id, path, cx))
+            });
+            let Ok(begun) = begun else { return };
+            let asks = begun.await;
+            let _ = this.update(cx, |this, cx| {
+                if asks.is_some() {
+                    this.asking = asks;
+                    this.next = Some(this.asks.clone());
+                } else if this.replacing {
+                    this.said = Some((ON_ITS_WAY.into(), false));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Someone answers the question about a new version that says where it was taken.
+    fn answer(&mut self, take: Option<Take>, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut adding) = self.asking.take() else {
+            return;
+        };
+        match take {
+            Some(take) => {
+                adding.answer(take);
+                let files = self.files.clone();
+                self.asking = files.update(cx, |files, cx| files.send(adding, cx));
+                if self.asking.is_none() && take != Take::Leave {
+                    self.said = Some((ON_ITS_WAY.into(), false));
+                }
+            }
+            None => self.said = Some((LEFT.into(), false)),
+        }
+        self.next = Some(self.focus.clone());
+        cx.notify();
+    }
+
+    fn open_side(&mut self, side: Beside, cx: &mut Context<Self>) {
+        self.beside = (self.beside != Some(side)).then_some(side);
+        if self.looking.take().is_some() {
+            self.paper.clear();
+        }
+        if self.beside == Some(Beside::History) {
+            let id = self.id.clone();
+            self.call(cx, |drive, now| drive.history(&id, now));
+        }
+        self.follow(cx);
+        cx.notify();
+    }
+
+    /// Shows an older version, or the current one again.
+    fn look_at(&mut self, revision: Option<i64>, cx: &mut Context<Self>) {
+        if self.is_busy(cx) || self.has_marks(cx) {
+            return;
+        }
+        self.looking = revision;
+        let shown = self.sheet(cx).and_then(Sheet::shown);
+        let is_picture =
+            shown.is_some_and(|it| matches!(it.viewer, Viewer::Picture | Viewer::Pages(_)));
+        // The bytes of a picture are loaded as soon as another version is wanted.
+        if let Some(revision) = revision.filter(|_| !is_picture) {
+            let id = self.id.clone();
+            self.call(cx, |drive, now| drive.read_version(&id, revision, now));
+        }
+        self.paper.clear();
+        self.follow(cx);
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
+        if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
+            self.answer(None, w, cx);
+        } else if plain && self.marks_key(event, w, cx) {
+            // It was for a mark.
+        } else {
+            // The field of a text has its own way of scrolling.
+            let writes = self.writing.is_some() && self.looking.is_none();
+            if writes || !self.paper_key(event, w, cx) {
+                return;
+            }
+        }
+        cx.stop_propagation();
+    }
+
+    fn decide(&mut self, conflict: i64, keep: Option<Side>, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet(cx) else { return };
+        let (Some(compared), Some(file)) = (sheet.compare(conflict), sheet.file().cloned()) else {
+            return;
+        };
+        self.act(cx, |drive, now| {
+            let decision = match (keep, drive.new_id()) {
+                (Some(side), _) => Decision::Keep { side },
+                (None, Some(new)) => {
+                    let name = file.name.clone().unwrap_or_default();
+                    let name = aulora_client_files::conflict::name_beside(&name, "other version");
+                    compared.keep_both(Side::Current, new, name, &file)
+                }
+                (None, None) => return (0, drive.tick(now)),
+            };
+            drive.decide(&compared, decision, now)
+        });
+    }
+
+    /// Somebody else was faster. `mine` puts what was typed over the version that is shown now.
+    fn settle(&mut self, mine: bool, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        let now_there = self.sheet(cx).and_then(|sheet| match sheet.content()?.1 {
+            Content::Text(text) => Some(text.text.concat()),
+            _ => None,
+        });
+        let own = self.writing.as_ref().map(|writing| writing.known.clone());
+        let edits = match (mine, now_there, own) {
+            (true, Some(there), Some(own)) => text_change(&there, &own),
+            _ => None,
+        };
+        let id = self.id.clone();
+        self.call(cx, |drive, now| drive.go_on(&id, edits, now));
+        self.paper.clear();
+        self.follow(cx);
+        cx.notify();
+    }
+}
+
+/// What stands beside the name, about what was typed.
+pub fn state_words(state: State, online: bool) -> (&'static str, bool) {
+    match state {
+        State::Saved => ("Saved", false),
+        State::Unsaved | State::Saving if online => ("Saving…", false),
+        State::Unsaved | State::Saving | State::Waiting(_) => (
+            "Not saved yet. It is kept on this computer and saved later.",
+            false,
+        ),
+        State::SignIn => ("Not saved yet. Sign in again to save it.", true),
+        State::Stopped => ("Not saved. Look at it below.", true),
+    }
+}
+
+impl FileView {
+    fn button(
+        &self,
+        name: &str,
+        words: impl Into<SharedString>,
+        enabled: bool,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let colors = self.host.colors(cx);
+        kit::button(colors, self.id(name), words, Kind::Other, enabled).when(enabled, |x| {
+            x.on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+        })
+    }
+
+    fn head(&self, sheet: &Sheet, account: &Account, cx: &Context<Self>) -> Div {
+        let colors = self.host.colors(cx);
+        let files = self.files.read(cx);
+        let now = files.server_time(cx);
+        let online = files.drive(cx).is_some_and(Drive::is_online);
+        let file = sheet.file();
+        let rights = file.map(|file| Rights {
+            file,
+            user: &account.kept.user,
+        });
+        let may = |of: fn(&Rights<'_>) -> bool| rights.as_ref().is_some_and(of);
+        let (state, problem) = state_words(sheet.saving(), online);
+        let by = file.map(|file| {
+            let by = if file.saved_by == account.kept.user {
+                "you"
+            } else {
+                account.lists.called(&file.saved_by)
+            };
+            let bytes = size(u64::try_from(file.size).unwrap_or_default());
+            format!(
+                "Saved by {by}, {}, {bytes}",
+                moment(file.saved_at, now, &self.zone)
+            )
+        });
+        let shown = sheet.shown();
+        let notes = [
+            age(sheet.fresh(), now, &self.zone),
+            shown.and_then(|shown| shown.why.as_ref().map(|why| why.message().to_owned())),
+            shown
+                .is_some_and(|it| it.approximate)
+                .then(|| APPROXIMATE.into()),
+            sheet.has_stale_charts().then(|| CHARTS.into()),
+            sheet
+                .is_behind()
+                .then(|| "There is a newer version. It is being loaded.".into()),
+            self.looking
+                .map(|it| format!("You are looking at version {it}. It can’t be changed.")),
+        ];
+        let conflicts = sheet.conflicts().len();
+        let conflicts = (conflicts > 0).then(|| {
+            let words = format!("Decide between versions ({conflicts})");
+            self.button("conflicts", words, true, cx, |this, cx| {
+                this.open_side(Beside::Conflicts, cx);
+            })
+        });
+        let is_pdf = shown.is_some_and(|it| matches!(it.viewer, Viewer::Pages(_)));
+        let comments = is_pdf.then(|| {
+            self.button("comments", "Comments", true, cx, |this, cx| {
+                this.open_side(Beside::Comments, cx);
+            })
+        });
+        let turns = self
+            .can_frame(sheet, online)
+            .then(|| self.button("frame-begin", "Turn or crop", true, cx, Self::begin_frame));
+        let back = self.looking.map(|_| {
+            self.button(
+                "current",
+                "Back to the current version",
+                true,
+                cx,
+                |this, cx| {
+                    this.look_at(None, cx);
+                },
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_2()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(kit::color(colors.border))
+            .child(kit::title(self.id("title"), self.name(cx)))
+            .children(by.map(|by| kit::note(colors, self.id("by"), by)))
+            .child(kit::status(colors, self.id("state"), state, problem))
+            .children(
+                notes
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(at, words)| kit::note(colors, self.id(&format!("note.{at}")), words)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(back)
+                    .child(self.button(
+                        "save",
+                        "Save to this computer",
+                        may(|it| it.read().is_ok()),
+                        cx,
+                        |this, cx| {
+                            let name = this.name(cx);
+                            save_as(&this.files, this.id.clone(), this.looking, &name, cx);
+                        },
+                    ))
+                    .child(self.button(
+                        "replace",
+                        "Upload a new version",
+                        may(|it| it.save().is_ok()) && online,
+                        cx,
+                        Self::replace,
+                    ))
+                    .child(
+                        self.button("history", "Versions", file.is_some(), cx, |this, cx| {
+                            this.open_side(Beside::History, cx);
+                        }),
+                    )
+                    .children(turns)
+                    .children(comments)
+                    .children(conflicts),
+            )
+            .children(self.links(sheet, account, cx))
+    }
+
+    /// Why nothing is saved, and what can be done about it.
+    fn stopped(&self, stop: &Stop, sheet: &Sheet, cx: &Context<Self>) -> Option<Div> {
+        let colors = self.host.colors(cx);
+        let words: String = match stop {
+            // It goes on by itself once the new version is here.
+            Stop::Read { review } if review.is_empty() && sheet.unsaved().is_none() => return None,
+            Stop::Read { .. } => {
+                "Others have changed this file too. Look at it as it is now.".into()
+            }
+            Stop::Moved { why, .. } => format!("Somebody was faster. {why}"),
+            Stop::Conflict(_) => "Your version is saved beside the current one.".into(),
+            Stop::Unsure => "Nobody can say whether your change arrived.".into(),
+            Stop::Refused(why) => why.clone(),
+            Stop::Gone => return None,
+        };
+        let own = sheet
+            .unsaved()
+            .map(|edits| typed(&edits))
+            .unwrap_or_default();
+        let is_text = self.writing.is_some();
+        let conflict = matches!(stop, Stop::Conflict(_));
+        let unsaved = sheet.unsaved();
+        // Everything that isn't there is named, also what isn't a word, such as a turn.
+        let done = unsaved.as_ref().map(did).unwrap_or_default();
+        let again = unsaved.filter(|edits| !conflict && fits_anywhere(edits));
+        let ways = [
+            (is_text && !conflict).then(|| {
+                self.button("mine", "Put my text over it", true, cx, |this, cx| {
+                    this.settle(true, cx);
+                })
+            }),
+            again.map(|edits| {
+                self.button(
+                    "again",
+                    "Do it on this version",
+                    true,
+                    cx,
+                    move |this, cx| {
+                        let (id, edits) = (this.id.clone(), edits.clone());
+                        this.call(cx, |drive, now| drive.go_on(&id, Some(edits), now));
+                        cx.notify();
+                    },
+                )
+            }),
+            matches!(stop, Stop::Moved { .. }).then(|| {
+                self.button("beside", "Save mine beside it", true, cx, |this, cx| {
+                    let id = this.id.clone();
+                    this.files.update(cx, |files, cx| {
+                        files.with(cx, |drive, now| drive.save_beside(&id, now));
+                    });
+                })
+            }),
+            (!own.is_empty()).then(|| {
+                let words = own.clone();
+                self.button("copy", "Copy what I typed", true, cx, move |this, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
+                    this.said = Some(("Copied.".into(), false));
+                    cx.notify();
+                })
+            }),
+            Some(self.button(
+                "theirs",
+                if conflict { "Go on" } else { "Drop mine" },
+                true,
+                cx,
+                |this, cx| this.settle(false, cx),
+            )),
+        ];
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_2()
+                .px_6()
+                .py_3()
+                .child(kit::status(colors, self.id("stop"), words, true))
+                .children(done.into_iter().enumerate().map(|(at, words)| {
+                    kit::note(colors, self.id(&format!("did.{at}")), words).line_clamp(4)
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(ways.into_iter().flatten()),
+                ),
+        )
+    }
+
+    fn side(&self, sheet: &Sheet, account: &Account, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let colors = self.host.colors(cx);
+        let name = match self.beside? {
+            Beside::History => "Versions",
+            Beside::Conflicts => "Decide between versions",
+            Beside::Comments => "Comments",
+        };
+        let rows: Vec<Div> = match self.beside? {
+            Beside::History => self.history(sheet, account, cx),
+            Beside::Conflicts => self.conflicts(sheet, cx),
+            Beside::Comments => self.comments(cx),
+        };
+        let id = self.id("side");
+        Some(
+            div()
+                .id(id)
+                .role(Role::Group)
+                .aria_label(name)
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(kit::space(80))
+                .h_full()
+                .overflow_y_scroll()
+                .gap_3()
+                .p_4()
+                .border_l_1()
+                .border_color(kit::color(colors.border))
+                .child(kit::section(self.id("side-title"), name))
+                .children(rows),
+        )
+    }
+
+    fn history(&self, sheet: &Sheet, account: &Account, cx: &Context<Self>) -> Vec<Div> {
+        let colors = self.host.colors(cx);
+        let (Some(versions), Some(file)) = (sheet.versions(), sheet.file()) else {
+            return vec![];
+        };
+        let now = self.files.read(cx).server_time(cx);
+        let user = &account.kept.user;
+        let is_picture = sheet
+            .shown()
+            .is_some_and(|it| matches!(it.viewer, Viewer::Picture | Viewer::Pages(_)));
+        let has_content = is_picture || sheet.content().is_some() || self.paper.held.is_some();
+        let row = |version: &aulora_api::files::Version| {
+            let rights = Rights { file, user };
+            let read = history::read(version, rights);
+            let restore = history::restore(version, rights);
+            let by = if version.author == *user {
+                "You"
+            } else {
+                account.lists.called(&version.author)
+            };
+            let revision = version.revision;
+            let when = moment(version.at, now, &self.zone);
+            let words = format!("Version {revision}, {by}, {when}");
+            let button = |name: &str,
+                          words: &'static str,
+                          enabled,
+                          act: fn(&mut Self, i64, &mut Context<Self>)| {
+                self.button(
+                    &format!("{name}.{revision}"),
+                    words,
+                    enabled,
+                    cx,
+                    move |this, cx| {
+                        act(this, revision, cx);
+                    },
+                )
+                .aria_label(format!("{words}, version {revision}"))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(words)
+                .children(read.err().map(|why| {
+                    let id = self.id(&format!("why.{revision}"));
+                    kit::note(colors, id, why.message())
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .when(has_content, |x| {
+                            x.child(button("look", "Look", read.is_ok(), |this, at, cx| {
+                                this.look_at(Some(at), cx);
+                            }))
+                        })
+                        .child(button("keep", "Save", read.is_ok(), |this, at, cx| {
+                            let name = this.name(cx);
+                            save_as(&this.files, this.id.clone(), Some(at), &name, cx);
+                        }))
+                        .child(button(
+                            "restore",
+                            "Make current",
+                            restore.is_ok(),
+                            |this, at, cx| {
+                                let id = this.id.clone();
+                                this.act(cx, |drive, now| drive.restore(&id, at, now));
+                            },
+                        )),
+                )
+        };
+        versions.latest_first().map(row).collect()
+    }
+
+    fn conflicts(&self, sheet: &Sheet, cx: &Context<Self>) -> Vec<Div> {
+        let colors = self.host.colors(cx);
+        let may = sheet.file().is_some_and(|file| file.can_edit);
+        let row = |conflict: &aulora_api::files::Conflict| {
+            let (id, tip) = (conflict.id, conflict.tip);
+            let from = if conflict.from_drive {
+                "It comes from Google Drive."
+            } else {
+                "Somebody saved it over an older version."
+            };
+            let keep = |name: &str, words: &'static str, side: Option<Side>| {
+                self.button(&format!("{name}.{id}"), words, may, cx, move |this, cx| {
+                    this.decide(id, side, cx);
+                })
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(kit::paragraph(
+                    self.id(&format!("waits.{id}")),
+                    format!("Version {tip} waits beside the current one."),
+                ))
+                .child(kit::note(colors, self.id(&format!("from.{id}")), from))
+                .child(self.button(
+                    &format!("other.{id}"),
+                    "Look at it",
+                    true,
+                    cx,
+                    move |this, cx| {
+                        this.look_at(Some(tip), cx);
+                    },
+                ))
+                .child(keep("current", "Keep the current one", Some(Side::Current)))
+                .child(keep("tip", "Keep the other one", Some(Side::Other)))
+                .child(keep("both", "Keep both, as two files", None))
+        };
+        sheet.conflicts().iter().map(row).collect()
+    }
+
+    // The content.
+
+    fn body(&self, sheet: &Sheet, w: &Window, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let say = |words: SharedString, problem| {
+            let status = kit::status(colors, self.id("body"), words, problem);
+            div().p_6().child(status).into_any_element()
+        };
+        let Some(shown) = sheet.shown() else {
+            return say("Loading…".into(), false);
+        };
+        let revision = self.looking.or(sheet.file().map(|file| file.revision));
+        let problem = revision.and_then(|revision| sheet.problem(revision));
+        let by_itself = matches!(shown.viewer, Viewer::Picture | Viewer::Pages(_));
+        if let Some(why) = problem.filter(|_| !by_itself) {
+            return say(why.to_owned().into(), true);
+        }
+        match shown.viewer {
+            Viewer::Picture => match &self.frame {
+                Some(frame) => self.drawn_frame(frame, sheet, cx),
+                None => self.drawn_picture(sheet, say, cx),
+            },
+            Viewer::Pages(Pdf::Server) => self.drawn_pdf(sheet, w, cx),
+            Viewer::Pages(_) | Viewer::Nothing => say(BROKEN.into(), false),
+            Viewer::Text(_) | Viewer::Grid | Viewer::Word | Viewer::Workbook | Viewer::Deck => {
+                let Some(held) = &self.paper.held else {
+                    return say("Loading…".into(), false);
+                };
+                match &held.content {
+                    Content::Text(text) => self.drawn_text(text.text.concat(), shown, w, cx),
+                    Content::Grid(_) | Content::Workbook(_) => self.drawn_table(held, w, cx),
+                    _ => self.drawn_lines(held, w, cx),
+                }
+            }
+        }
+    }
+
+    fn drawn_picture(
+        &self,
+        sheet: &Sheet,
+        say: impl Fn(SharedString, bool) -> AnyElement,
+        cx: &App,
+    ) -> AnyElement {
+        if sheet.file().is_some_and(|file| file.size > MOST_SHOWN) {
+            return say(TOO_LARGE.into(), true);
+        }
+        let picture = self
+            .picture
+            .and_then(|(_, view)| self.files.read(cx).picture(view));
+        match picture {
+            Some(Picture::Here(picture)) => div()
+                .id(self.id("picture"))
+                .role(Role::Image)
+                .aria_label(format!("Picture {}", self.name(cx)))
+                .size_full()
+                .p_4()
+                .child(
+                    img(picture.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::ScaleDown),
+                )
+                .into_any_element(),
+            Some(Picture::Loading) => say("Loading…".into(), false),
+            Some(Picture::Failed) => say(BROKEN.into(), true),
+            None => say(
+                "This picture can’t be shown without a connection.".into(),
+                false,
+            ),
+        }
+    }
+
+    fn drawn_text(
+        &self,
+        text: String,
+        shown: &Shown,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let colors = self.host.colors(cx);
+        if let Some(writing) = self.writing.as_ref().filter(|_| self.looking.is_none()) {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p_4()
+                .child(writing.field.show_bare(colors, w, cx))
+                .into_any_element();
+        }
+        let why = if text.len() > MOST_TYPED {
+            TOO_LONG
+        } else {
+            ODD_LINES
+        };
+        let why = (shown.edit && self.looking.is_none())
+            .then(|| kit::note(colors, self.id("why-not"), why));
+        // Only the lines in view are drawn.
+        let lines: Vec<SharedString> = text.lines().map(|it| it.to_owned().into()).collect();
+        let own = self.id("lines");
+        let list = uniform_list(own.clone(), lines.len(), move |range, _, _| {
+            let shown = range.filter_map(|at| Some((at, lines.get(at)?.clone())));
+            let line = |(at, line): (usize, SharedString)| {
+                let id = SharedString::from(format!("{own}.{at}"));
+                div().whitespace_nowrap().child(kit::paragraph(id, line))
+            };
+            shown.map(line).collect::<Vec<_>>()
+        })
+        .track_scroll(self.paper.rows());
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .p_4()
+            .gap_2()
+            .children(why)
+            .child(list.flex_1().w_full())
+            .into_any_element()
+    }
+}
+
+impl Shows for FileView {
+    fn at(&self) -> &Host {
+        &self.host
+    }
+
+    fn part(&self, name: &str) -> SharedString {
+        self.id(name)
+    }
+
+    fn paper(&self) -> &Paper {
+        &self.paper
+    }
+
+    fn paper_mut(&mut self) -> &mut Paper {
+        &mut self.paper
+    }
+
+    fn title(&self, cx: &App) -> String {
+        self.name(cx)
+    }
+
+    fn may_change(&self, cx: &App) -> bool {
+        let shown = self.sheet(cx).and_then(Sheet::shown);
+        self.looking.is_none() && shown.is_some_and(|shown| shown.edit)
+    }
+
+    fn may_restructure(&self, cx: &App) -> bool {
+        let online = self.files.read(cx).drive(cx).is_some_and(Drive::is_online);
+        let held = self.paper.held.as_ref().map(|held| held.version.as_str());
+        let newest = self.sheet(cx).is_some_and(|sheet| {
+            let now = sheet.file().map(|file| file.revision.to_string());
+            sheet.saving() == State::Saved && now.as_deref() == held
+        });
+        online && newest && self.may_change(cx)
+    }
+
+    fn send(&mut self, edits: Edits, cx: &mut Context<Self>) -> Result<(), String> {
+        // The places in it are those of the version on screen, which others can have replaced.
+        let held = self.paper.held.as_ref();
+        let Some(seen) = held.and_then(|held| held.version.parse().ok()) else {
+            return self.edit(edits, cx);
+        };
+        let id = self.id.clone();
+        let result = self.files.update(cx, |files, cx| {
+            files.with(cx, |drive, now| drive.edit_seen(&id, seen, edits, now))
+        });
+        result.unwrap_or_else(|| Err(SIGNED_OUT.into()))
+    }
+
+    fn complain(&mut self, why: String) {
+        self.said = Some((why.into(), true));
+    }
+
+    fn caught_up(&mut self, cx: &mut Context<Self>) {
+        self.follow(cx);
+    }
+
+    fn rest(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Works for FileView {
+    fn revision(&self, cx: &App) -> u64 {
+        // A new version that waits for an answer is nowhere else either.
+        let waits = self.asking.is_some() || self.frame.as_ref().is_some_and(Frame::is_changed);
+        self.paper.revision(cx) + u64::from(waits) + self.marks_revision(cx)
+    }
+
+    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        self.find_in_pdf(w, cx)
+    }
+}
+
+impl Focusable for FileView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let writing = self.writing.as_ref();
+        let own = writing.map(|it| it.field.focus_handle(cx));
+        own.or_else(|| self.pdf_focus(cx))
+            .unwrap_or_else(|| self.focus.clone())
+    }
+}
+
+impl Render for FileView {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whoever types elsewhere meanwhile goes on there.
+        if let Some(next) = self
+            .next
+            .take()
+            .filter(|_| self.focus.contains_focused(w, cx))
+        {
+            w.focus(&next, cx);
+        }
+        let cx = &*cx;
+        let colors = self.host.colors(cx);
+        let page = div()
+            .id(self.id("page"))
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(kit::color(colors.chat))
+            .on_key_down(cx.listener(Self::key));
+        let files = self.files.read(cx);
+        let (Some(account), Some(sheet)) = (files.account(cx), self.sheet(cx)) else {
+            return page;
+        };
+        let said = self.said.clone().map(|(words, problem)| {
+            let status = kit::status(colors, self.id("said"), words, problem);
+            div().px_6().py_2().child(status)
+        });
+        if let Fresh::Gone(why) = sheet.fresh() {
+            let status = kit::status(colors, self.id("gone"), why.clone(), true);
+            return page.children(said).child(div().p_6().child(status));
+        }
+        let stop = sheet.stop().and_then(|stop| self.stopped(stop, sheet, cx));
+        page.child(self.head(sheet, account, cx))
+            .children(said)
+            .children(self.asking.as_ref().and_then(|asking| {
+                asking.draw(colors, |name| self.id(name), &self.asks, cx, Self::answer)
+            }))
+            .children(stop)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.body(sheet, w, cx)),
+                    )
+                    .children(self.side(sheet, account, cx)),
+            )
+    }
+}

@@ -1,0 +1,122 @@
+name: Rust typing times
+
+# How long the apps need for one letter in a long note. It runs by hand, and when this file
+# changes. The tests that it needs can be on a branch that isn't merged yet:
+#
+#   gh workflow run rust-typing.yml --ref <a branch with this file> -f measured=<the branch to measure>
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rust-typing.yml"
+  workflow_dispatch:
+    inputs:
+      measured:
+        description: The branch, tag or commit to measure. Empty means the one that this runs on
+        default: ""
+
+concurrency:
+  group: rust-typing-${{ github.ref }}-${{ inputs.measured }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  typing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.measured }}
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev xvfb xauth mesa-vulkan-drivers
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: typing-v1
+      - name: Measure each part that is here
+        # Less than the job has, so that the report below always gets its turn.
+        timeout-minutes: 45
+        run: |
+          set -o pipefail
+          status=0
+          for crate in ui-gpui screens; do
+            if ! grep -rqs 'fn how_long_a_key_takes' "crates/$crate/src"; then
+              echo "missing: $crate" >> "$RUNNER_TEMP/typing.txt"
+              continue
+            fi
+            # One that doesn't compile doesn't hide the other's result.
+            own=$RUNNER_TEMP/$crate.txt
+            if ! cargo test --release --locked -p "aulora-$crate" --lib how_long_a_key_takes -- --ignored --nocapture --test-threads=1 2>&1 | tee "$own" || ! grep -q 'typing: ' "$own"; then
+              echo "failed: $crate" >> "$RUNNER_TEMP/typing.txt"
+              status=1
+            fi
+            cat "$own" >> "$RUNNER_TEMP/typing.txt"
+          done
+          exit "$status"
+      - name: Report, also after a failure
+        if: ${{ !cancelled() }}
+        env:
+          MEASURED: ${{ inputs.measured || github.ref_name }}
+        run: |
+          cat > "$RUNNER_TEMP/report.py" <<'EOF'
+          import os, pathlib, re, subprocess, sys
+
+          # One frame at 60 pictures a second, in microseconds.
+          FRAME = 1_000_000 / 60
+          PARTS = {"ui-gpui": "Desktop", "screens": "Shared part of the phones"}
+
+          def first(command):
+              done = subprocess.run(command, shell=True, capture_output=True, text=True)
+              return done.stdout.strip() or "unknown"
+
+          file = pathlib.Path(sys.argv[1])
+          text = file.read_text() if file.exists() else ""
+          rows, slow = [], []
+          # The first line stands behind the name of its test.
+          for what, paragraphs, times in re.findall(r"typing: (.+?) \| (\d+) \| ([\d ]+)", text):
+              times = sorted(map(int, times.split()))
+              if not times:
+                  continue
+              at = lambda percent: times[-(-len(times) * percent // 100) - 1]
+              middle, most, worst = (f"{time / 1000:.1f} ms" for time in (at(50), at(95), times[-1]))
+              verdict = "yes" if at(95) <= FRAME else "**no**"
+              if at(95) > FRAME:
+                  slow.append(what)
+              rows.append(f"| {what} | {paragraphs} | {len(times)} | {middle} | {most} | {worst} | {verdict} |")
+
+          print("## How long one letter takes in a long note\n")
+          print(f"Measured: `{os.environ['MEASURED']}`, commit `{first('git rev-parse HEAD')}`\n")
+          if rows:
+              print("| | Paragraphs | Letters | Median | 95th percentile | Worst | Within a frame |")
+              print("| --- | ---: | ---: | ---: | ---: | ---: | --- |")
+              print("\n".join(rows))
+              print()
+          for name, words in re.findall(r"^(missing|failed): (\S+)$", text, re.M):
+              why = "has no measurement in this source" if name == "missing" else "**didn't run to its end**, see the log"
+              print(f"- {PARTS[words]} {why}.")
+          machine = first("lscpu | sed -n 's/^Model name: *//p' | head -n 1")
+          print(f"\nThe machine: {machine}, {os.cpu_count()} processors, {os.environ.get('ImageOS', 'unknown')} {os.environ.get('ImageVersion', '')}")
+          print("\nGitHub's machines vary, so small differences between two runs mean nothing. A phone is several times slower than this, and its own field and lists come on top.")
+          print(f"\nThe limit is one frame at 60 pictures a second in the 95th percentile, {FRAME / 1000:.1f} ms.")
+
+          if slow:
+              print("::error::Longer than a frame in the 95th percentile: " + "; ".join(slow), file=sys.stderr)
+          elif not rows and os.environ["GITHUB_EVENT_NAME"] == "pull_request" and "failed: " not in text:
+              # The job can be there before the tests are.
+              print("::notice::This source has nothing to measure yet", file=sys.stderr)
+          elif not rows:
+              print("::error::Nothing was measured", file=sys.stderr)
+              sys.exit(1)
+          sys.exit(bool(slow))
+          EOF
+          set -o pipefail
+          python3 -I "$RUNNER_TEMP/report.py" "$RUNNER_TEMP/typing.txt" | tee -a "$GITHUB_STEP_SUMMARY"

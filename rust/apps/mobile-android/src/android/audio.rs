@@ -61,6 +61,7 @@ bind! { AudioFocusRequestBuilder => "android.media.AudioFocusRequest$Builder",
     constructors { fn new(gain: jint) },
     methods {
         fn build() -> AudioFocusRequest,
+        fn set_accepts_delayed_focus_gain(accepts: jboolean) -> AudioFocusRequestBuilder,
         fn set_audio_attributes(attributes: AudioAttributes) -> AudioFocusRequestBuilder,
         fn set_on_audio_focus_change_listener(listener: OnAudioFocusChangeListener) -> AudioFocusRequestBuilder,
         fn set_will_pause_when_ducked(pause: jboolean) -> AudioFocusRequestBuilder,

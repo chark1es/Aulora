@@ -10,6 +10,7 @@ use super::{
 use crate::{
     Answer, Ctx, Error, Handle, Result, View,
     access::{Permission, Scope, readable_channels, require},
+    notifications,
 };
 use aulora_api::{
     Id,
@@ -20,7 +21,7 @@ use aulora_api::{
     },
 };
 use sqlx::PgConnection;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const PAGE: usize = 50;
 
@@ -142,6 +143,7 @@ impl Handle for SeeThreads {
         .await?;
         if seen.rows_affected() > 0 {
             told(ctx, &user, "threads", None);
+            notifications::read(ctx).await?;
         }
         Ok(())
     }
@@ -165,6 +167,7 @@ impl Handle for SeeThread {
         .await?;
         if seen.rows_affected() > 0 {
             told(ctx, &user, "threads", None);
+            notifications::read(ctx).await?;
         }
         Ok(())
     }
@@ -191,16 +194,16 @@ impl Handle for FollowThread {
     }
 }
 
-/// Those of these people who chose not to follow a thread. Whoever has nothing
-/// to do with it isn't among them.
-pub(crate) async fn unfollowed(
+/// Whether each of these people follows a thread. Whoever has nothing to do with it isn't
+/// among them.
+pub(crate) async fn followers(
     db: &mut PgConnection,
     thread: &Id,
     people: &[String],
-) -> Result<HashSet<String>> {
-    let users: Vec<String> = sqlx::query_scalar(
-        "SELECT user_id FROM thread_participants
-         WHERE thread_id = $1 AND user_id = ANY($2) AND NOT following",
+) -> Result<HashMap<String, bool>> {
+    let users: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT user_id, following FROM thread_participants
+         WHERE thread_id = $1 AND user_id = ANY($2)",
     )
     .bind(thread.as_str())
     .bind(people)
