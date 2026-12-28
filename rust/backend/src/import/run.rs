@@ -1,7 +1,7 @@
 //! Copies and verifies, one bounded transaction at a time.
 use super::{
     Options, Progress, check,
-    meter::Meter,
+    meter::{EVERY, Meter, watched},
     plain, progress,
     report::Report,
     source::{BATCH_ROWS, Batch, STORAGE, Source},
@@ -23,7 +23,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// One import or verification at a time on one database.
@@ -413,6 +413,7 @@ async fn copy(
         Ok(Target::new(tx, source.clone(), settings.clock.now()))
     };
     let mut meter = stored_files(source, table, "copying", position).await?;
+    let mut reached = position;
     let mut batches = source.batches(table, position.unsigned_abs(), entry.batch);
     while let Some(batch) = batches.recv().await {
         let batch = batch?;
@@ -427,15 +428,37 @@ async fn copy(
             .map_err(plain)
             .with_context(|| format!("{feature} couldn't import {table}"))?;
         commit(to, entry, Some(next), fuse).await?;
+        reached = next;
         if let Some(meter) = &mut meter {
             meter.add(bytes);
         }
     }
+    // Work on the stored rows. What an earlier run has done isn't named any more.
+    let failed = || format!("{feature} couldn't finish {table}");
     let mut to = target().await?;
-    (entry.finish)(&mut to)
-        .await
-        .map_err(plain)
-        .with_context(|| format!("{feature} couldn't finish {table}"))?;
+    let what = format!("{feature}: {table}, looking what is left to connect");
+    let parts = watched(&what, (entry.parts)(&mut to)).await;
+    let parts = parts.map_err(plain).with_context(failed)?;
+    drop(to);
+    let total: u64 = parts.iter().map(|part| part.rows).sum();
+    let (mut done, mut said) = (0, Instant::now());
+    for part in parts {
+        let rows = part.rows;
+        let what = format!("{feature}: {table}, connecting {rows} rows");
+        let mut to = target().await?;
+        let result = watched(&what, (entry.part)(&mut to, part)).await;
+        result.map_err(plain).with_context(failed)?;
+        commit(to, entry, Some(reached), fuse).await?;
+        done += rows;
+        if said.elapsed() >= EVERY || done == total {
+            said = Instant::now();
+            eprintln!("{feature}: {table}, {done} of {total} rows are connected");
+        }
+    }
+    let mut to = target().await?;
+    let what = format!("{feature}: {table}, the last step");
+    let result = watched(&what, (entry.finish)(&mut to)).await;
+    result.map_err(plain).with_context(failed)?;
     commit(to, entry, None, fuse).await?;
     let rows = source.manifest.rows(table);
     if rows > 0 {

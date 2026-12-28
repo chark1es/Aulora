@@ -1,17 +1,16 @@
 //! Moves chat from 1.x, once. `docs/rust-redesign/import.md` has the procedure.
 //!
-//! A message can name another one that comes later in the export. So all of them
-//! are stored first, and [`Messages::finish`] connects and numbers them. Until
-//! then three columns that it fills anyway hold what it needs:
+//! A message can name another one that comes later in the export, and has its place
+//! only once its whole channel is here. So all of them wait in `message_imports`.
+//! Then [`Messages::part`] writes some channels at a time into `messages`, each message
+//! once and complete, in a transaction that also takes them off the waiting table.
 //!
-//! - `seq` is negative, and only there to be different within the channel.
-//! - `last_reply_at` is the exact time, in steps of 1/4096 milliseconds.
-//! - `repliers` is the first message of the thread and the quoted message, each
-//!   empty if there is none.
+//! **The plans of these statements can't rely on statistics.** The tables have just
+//! been filled, and the server's role may not be allowed to analyze them.
 use super::store::emoji_context;
 use crate::{
     Result, State,
-    import::{Check, Import, Ms, Old, Reference, Target},
+    import::{Check, Import, Ms, Old, Part, Reference, Target},
 };
 use aulora_api::Id;
 use aulora_crypto::{Context, Keyring, is_sealed};
@@ -26,21 +25,82 @@ const QUOTE_GONE: &str = "the message that it quotes is gone";
 /// Convex adds fractions to its times, and orders by them. No float of this
 /// size has a finer one.
 const STEPS: f64 = 4096.0;
+/// Messages that are connected in one transaction, unless a single channel has more.
+const PART: u64 = 20_000;
 
 /// Someone whose account 1.x deleted has a row in `users` because of what they
 /// wrote. Nothing personal is stored for them.
 const PRESENT: &str = "NOT EXISTS (SELECT 1 FROM import_rows f WHERE f.feature = 'import'
     AND f.source = 'former' AND f.id = u.id)";
 
-/// What `message_mentions` has to hold.
-fn named() -> String {
+/// What `message_mentions` has to hold for these messages.
+fn named(messages: &str) -> String {
     format!(
-        "SELECT m.id AS message_id, u.id AS user_id, m.channel_id, m.seq,
-            coalesce(m.thread_id, m.id) AS thread_id
-         FROM messages m CROSS JOIN LATERAL unnest(m.mention_users) AS n(id)
-         JOIN users u ON u.id = n.id WHERE u.id <> m.author_id AND {PRESENT}"
+        "SELECT n.message_id, u.id AS user_id, n.channel_id, n.seq, n.thread_id
+         FROM (SELECT id AS message_id, author_id, channel_id, seq,
+                coalesce(thread_id, id) AS thread_id, unnest(mention_users) AS person
+            FROM messages {messages}) n
+         JOIN users u ON u.id = n.person WHERE u.id <> n.author_id AND {PRESENT}"
     )
 }
+
+/// Several small channels together, and a large one alone. The largest come first.
+fn parts(channels: Vec<(String, u64)>) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    for (channel, rows) in channels {
+        match parts.last_mut() {
+            Some(part) if part.rows + rows <= PART => {
+                part.of.push(channel);
+                part.rows += rows;
+            }
+            _ => parts.push(Part {
+                of: vec![channel],
+                rows,
+            }),
+        }
+    }
+    parts
+}
+
+/// Numbers the messages of these channels, connects them and writes them. Returns each
+/// one that named something that is gone, and whether that was its thread or its quote.
+const PLACE: &str = "WITH mine AS MATERIALIZED (
+        SELECT id, channel_id, author_id, created_at, deleted_at, thread, quote,
+            row_number() OVER (PARTITION BY channel_id ORDER BY place, id) AS seq
+        FROM message_imports WHERE channel_id = ANY($1)
+    ), linked AS MATERIALIZED (
+        SELECT m.id, m.channel_id, m.author_id, m.created_at, m.deleted_at, m.seq,
+            t.id AS thread_id, q.id AS reply_to,
+            m.thread IS NOT NULL AND t.id IS NULL AS no_thread,
+            m.quote IS NOT NULL AND q.id IS NULL AS no_quote
+        FROM mine m
+        LEFT JOIN mine t ON t.id = m.thread AND t.channel_id = m.channel_id AND t.thread IS NULL
+        LEFT JOIN mine q ON q.id = m.quote AND q.channel_id = m.channel_id
+    ), repliers AS (
+        -- 1.x also counted replies that were deleted later.
+        SELECT thread_id, author_id, count(*) AS count, max(created_at) AS last, max(seq) AS seq
+        FROM linked WHERE thread_id IS NOT NULL AND deleted_at IS NULL
+        GROUP BY thread_id, author_id
+    ), threads AS (
+        SELECT thread_id, sum(count)::integer AS count, max(last) AS last,
+            (array_agg(author_id ORDER BY seq DESC))[1:4] AS people
+        FROM repliers GROUP BY thread_id
+    ), stored AS (
+        INSERT INTO messages (id, channel_id, seq, author_id, created_at, body, thread_id,
+            reply_to, attachments, mention_users, mention_channels, mention_categories,
+            mention_everyone, mention_here, edited_at, deleted_at, pinned_at, system_kind,
+            system_target, reply_count, last_reply_at, repliers)
+        SELECT i.id, i.channel_id, l.seq, i.author_id, i.created_at, i.body, l.thread_id,
+            l.reply_to, i.attachments, i.mention_users, i.mention_channels,
+            i.mention_categories, i.mention_everyone, i.mention_here, i.edited_at,
+            i.deleted_at, i.pinned_at, i.system_kind, i.system_target, coalesce(t.count, 0),
+            t.last, coalesce(t.people, '{}')
+        FROM message_imports i JOIN linked l ON l.id = i.id
+        LEFT JOIN threads t ON t.thread_id = i.id
+        WHERE i.channel_id = ANY($1)
+        ORDER BY i.channel_id, l.seq
+    )
+    SELECT id, no_thread, no_quote FROM linked WHERE no_thread OR no_quote";
 
 /// The IDs that 2.0 can read, each once and in their order.
 fn ids(list: &[String]) -> Vec<&str> {
@@ -155,13 +215,10 @@ impl Import for Messages {
             }
             let mut record = row.columns(created_at);
             record["id"] = id.as_str().into();
-            record["time"] = ((row.time * STEPS).round() as i64).into();
+            record["place"] = ((row.time * STEPS).round() as i64).into();
             // A deleted message quotes nothing, but still belongs to its thread.
-            let quoted = row.reply_to_id.filter(|_| row.deleted_at.is_none());
-            record["names"] = json!([
-                row.thread_root_id.unwrap_or_default(),
-                quoted.unwrap_or_default()
-            ]);
+            record["thread"] = json!(row.thread_root_id);
+            record["quote"] = json!(row.reply_to_id.filter(|_| row.deleted_at.is_none()));
             if row.deleted_at.is_none() {
                 let context = Context::message(row.channel_id.as_str());
                 record["body"] = to.sealed(&id, "its text", &context, row.ciphertext)?.into();
@@ -169,22 +226,16 @@ impl Import for Messages {
             records.push(record);
         }
         sqlx::query(
-            "INSERT INTO messages (id, channel_id, seq, author_id, created_at, body, attachments,
-                mention_users, mention_channels, mention_categories, mention_everyone,
-                mention_here, edited_at, deleted_at, pinned_at, system_kind, system_target,
-                last_reply_at, repliers)
-             SELECT r.id, r.channel_id,
-                least((SELECT min(seq) FROM messages m WHERE m.channel_id = r.channel_id), 0)
-                    - row_number() OVER (PARTITION BY r.channel_id ORDER BY r.id),
-                r.author_id, r.created_at, r.body, r.attachments, r.mention_users,
-                r.mention_channels, r.mention_categories, r.mention_everyone, r.mention_here,
-                r.edited_at, r.deleted_at, r.pinned_at, r.system_kind, r.system_target, r.time,
-                r.names
-             FROM jsonb_to_recordset($1) AS r(id text, channel_id text, author_id text,
-                created_at bigint, body text, attachments text[], mention_users text[],
-                mention_channels text[], mention_categories text[], mention_everyone boolean,
-                mention_here boolean, edited_at bigint, deleted_at bigint, pinned_at bigint,
-                system_kind text, system_target text, \"time\" bigint, names text[])",
+            "INSERT INTO message_imports (id, channel_id, place, thread, quote, author_id,
+                created_at, body, attachments, mention_users, mention_channels,
+                mention_categories, mention_everyone, mention_here, edited_at, deleted_at,
+                pinned_at, system_kind, system_target)
+             SELECT * FROM jsonb_to_recordset($1) AS r(id text, channel_id text, place bigint,
+                thread text, quote text, author_id text, created_at bigint, body text,
+                attachments text[], mention_users text[], mention_channels text[],
+                mention_categories text[], mention_everyone boolean, mention_here boolean,
+                edited_at bigint, deleted_at bigint, pinned_at bigint, system_kind text,
+                system_target text)",
         )
         .bind(Value::Array(records))
         .execute(to.db())
@@ -192,66 +243,87 @@ impl Import for Messages {
         Ok(())
     }
 
-    async fn finish(to: &mut Target) -> Result<()> {
-        // The same conditions as in the update below, for the report.
-        let lost: Vec<(String, bool)> = sqlx::query_as(
-            "SELECT m.id, true FROM messages m WHERE m.repliers[1] <> '' AND NOT EXISTS (
-                SELECT 1 FROM messages r WHERE r.id = m.repliers[1]
-                AND r.channel_id = m.channel_id AND r.repliers[1] = '')
-             UNION ALL
-             SELECT m.id, false FROM messages m WHERE m.repliers[2] <> '' AND NOT EXISTS (
-                SELECT 1 FROM messages q WHERE q.id = m.repliers[2]
-                AND q.channel_id = m.channel_id)",
+    /// The channels that still wait.
+    async fn parts(to: &mut Target) -> Result<Vec<Part>> {
+        let channels: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT channel_id, count(*) FROM message_imports GROUP BY channel_id
+             ORDER BY count(*) DESC, channel_id",
         )
         .fetch_all(to.db())
         .await?;
-        for (id, thread) in lost {
-            to.unresolved(&id, if thread { THREAD_GONE } else { QUOTE_GONE });
+        let channels = channels.into_iter();
+        Ok(parts(
+            channels
+                .map(|(channel, rows)| (channel, rows.unsigned_abs()))
+                .collect(),
+        ))
+    }
+
+    async fn part(to: &mut Target, part: Part) -> Result<()> {
+        // Every join here is between sets of about the same size. If Postgres takes one
+        // of them for tiny, it compares each row with each other one, for hours.
+        // Compiling a plan never pays off either, and wrong costs could ask for it.
+        for setting in ["SET LOCAL enable_nestloop = off", "SET LOCAL jit = off"] {
+            sqlx::query(setting).execute(to.db()).await?;
         }
-        for sql in [
-            // Every place so far is negative, so none is taken twice meanwhile.
-            "UPDATE messages m SET seq = n.seq, last_reply_at = NULL, repliers = '{}',
-                thread_id = (SELECT r.id FROM messages r WHERE r.id = m.repliers[1]
-                    AND r.channel_id = m.channel_id AND r.repliers[1] = ''),
-                reply_to = (SELECT q.id FROM messages q WHERE q.id = m.repliers[2]
-                    AND q.channel_id = m.channel_id)
-             FROM (SELECT id, row_number() OVER (PARTITION BY channel_id
-                ORDER BY last_reply_at, id) AS seq FROM messages) n
-             WHERE n.id = m.id",
-            "INSERT INTO chat_channels (channel_id, last_seq, last_at)
-             SELECT channel_id, max(seq), max(created_at) FROM messages GROUP BY channel_id",
-            // 1.x also counted replies that were deleted later.
-            "UPDATE messages r SET reply_count = t.count, last_reply_at = t.last,
-                repliers = ARRAY(SELECT author_id FROM messages
-                    WHERE thread_id = r.id AND deleted_at IS NULL
-                    GROUP BY author_id ORDER BY max(seq) DESC LIMIT 4)
-             FROM (SELECT thread_id, count(*)::integer AS count, max(created_at) AS last
-                FROM messages WHERE thread_id IS NOT NULL AND deleted_at IS NULL
-                GROUP BY thread_id) t
-             WHERE t.thread_id = r.id",
-        ] {
-            sqlx::query(sql).execute(to.db()).await?;
+        // Each statement is planned anew: a plan from when the tables were small would
+        // read all of `messages` for each part.
+        let lost: Vec<(String, bool, bool)> = sqlx::query_as(PLACE)
+            .persistent(false)
+            .bind(&part.of)
+            .fetch_all(to.db())
+            .await?;
+        for (id, no_thread, no_quote) in lost {
+            if no_thread {
+                to.unresolved(&id, THREAD_GONE);
+            }
+            if no_quote {
+                to.unresolved(&id, QUOTE_GONE);
+            }
         }
-        let sql = format!(
-            "INSERT INTO message_mentions (message_id, user_id, channel_id, seq, thread_id)
-             {}",
-            named()
-        );
-        sqlx::query(&sql).execute(to.db()).await?;
-        // 1.x kept a list of who takes part, but not from the beginning. All of
-        // these count as seen, until [`Participants`] says otherwise.
-        let sql = format!(
-            "INSERT INTO thread_participants
+        // 1.x kept a list of who takes part in a thread, but not from the beginning. All
+        // of these count as seen, until [`Participants`] says otherwise.
+        let people = format!(
+            "WITH named AS (
+                INSERT INTO message_mentions (message_id, user_id, channel_id, seq, thread_id)
+                {} RETURNING user_id, channel_id, seq, thread_id
+             ), replies AS MATERIALIZED (
+                SELECT thread_id, channel_id, author_id FROM messages
+                WHERE channel_id = ANY($1) AND thread_id IS NOT NULL
+             )
+             INSERT INTO thread_participants
                 (thread_id, user_id, channel_id, replied, mentioned_seq, seen_seq)
-             SELECT r.id, u.id, r.channel_id, bool_or(w.replied), max(w.seq), max(w.seq)
-             FROM (SELECT thread_id, author_id AS user_id, true AS replied, 0::bigint AS seq
-                    FROM messages WHERE thread_id IS NOT NULL
-                UNION ALL SELECT thread_id, user_id, false, seq FROM message_mentions) w
-             JOIN messages r ON r.id = w.thread_id JOIN users u ON u.id = w.user_id
-             WHERE {PRESENT} AND EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = r.id)
-             GROUP BY r.id, u.id"
+             SELECT w.thread_id, u.id, w.channel_id, bool_or(w.replied), max(w.seq), max(w.seq)
+             FROM (SELECT thread_id, channel_id, author_id AS user_id, true AS replied,
+                    0::bigint AS seq FROM replies
+                UNION ALL SELECT thread_id, channel_id, user_id, false, seq FROM named) w
+             JOIN users u ON u.id = w.user_id
+             WHERE {PRESENT} AND w.thread_id IN (SELECT thread_id FROM replies)
+             GROUP BY w.thread_id, u.id, w.channel_id",
+            named("WHERE channel_id = ANY($1)")
         );
-        sqlx::query(&sql).execute(to.db()).await?;
+        for sql in [
+            people.as_str(),
+            "INSERT INTO chat_channels (channel_id, last_seq, last_at)
+             SELECT channel_id, max(seq), max(created_at) FROM messages
+             WHERE channel_id = ANY($1) GROUP BY channel_id",
+            "DELETE FROM message_imports WHERE channel_id = ANY($1)",
+        ] {
+            sqlx::query(sql)
+                .persistent(false)
+                .bind(&part.of)
+                .execute(to.db())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// For the verification and the first hours of the server. If the role may not do
+    /// this, Postgres skips it, and does it by itself a little later.
+    async fn finish(to: &mut Target) -> Result<()> {
+        sqlx::query("ANALYZE messages, message_mentions, thread_participants")
+            .execute(to.db())
+            .await?;
         Ok(())
     }
 
@@ -637,7 +709,7 @@ impl Check for Places {
     const FEATURE: &'static str = FEATURE;
 
     async fn run(_: &State, to: &mut Target) -> Result<String> {
-        let named = named();
+        let named = named("");
         let named = format!(
             "SELECT DISTINCT message_id FROM (
                 ({named} EXCEPT SELECT message_id, user_id, channel_id, seq, thread_id
@@ -648,6 +720,10 @@ impl Check for Places {
              ) x"
         );
         for (sql, what) in [
+            (
+                "SELECT DISTINCT channel_id FROM message_imports",
+                "messages of this channel still wait for their place",
+            ),
             (
                 "SELECT coalesce(c.channel_id, m.channel_id) FROM chat_channels c
                  FULL JOIN (SELECT channel_id, count(*) AS count, min(seq) AS first,
@@ -689,5 +765,23 @@ impl Check for Places {
         Ok(format!(
             "The order, replies and mentions of {messages} messages in {channels} channels."
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_channels_share_a_part_and_none_is_split() {
+        let sizes = [PART * 9, PART, PART / 2, PART / 2, PART / 2, 3, 2];
+        let channels = sizes.iter().enumerate();
+        let channels = channels.map(|(n, rows)| (n.to_string(), *rows)).collect();
+        let parts = parts(channels);
+        let of: Vec<&[String]> = parts.iter().map(|part| part.of.as_slice()).collect();
+        let expected: [&[&str]; 4] = [&["0"], &["1"], &["2", "3"], &["4", "5", "6"]];
+        assert_eq!(of, expected);
+        let rows: u64 = parts.iter().map(|part| part.rows).sum();
+        assert_eq!(rows, sizes.iter().sum::<u64>());
     }
 }

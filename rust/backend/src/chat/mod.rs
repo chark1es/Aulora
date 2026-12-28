@@ -40,6 +40,11 @@ use sqlx::PgConnection;
 pub fn module() -> Module {
     Module::new()
         .migration(400, "chat", include_str!("../../migrations/0400_chat.sql"))
+        .migration(
+            401,
+            "message imports",
+            include_str!("../../migrations/0401_message_imports.sql"),
+        )
         .stream::<stream::Chat>()
         .stream::<stream::Activity>()
         .job::<cleanup::Forget>()
