@@ -144,7 +144,7 @@ pub fn highlight(
     };
     let quads = lines.map(|line| space.quad(*line)).filter(lies_there);
     let quads: Vec<Quad> = quads.collect();
-    (!quads.is_empty()).then(|| Mark::Highlight {
+    (!quads.is_empty()).then_some(Mark::Highlight {
         page,
         quads,
         color: shade.color,
@@ -179,7 +179,7 @@ pub fn ink(
     let strokes: Vec<Vec<Point>> = strokes.iter().map(thinned).collect();
     let strokes: Vec<_> = strokes.into_iter().filter(|it| !it.is_empty()).collect();
     let width = (f64::from(width) * space.unit.0).clamp(THINNEST, THICKEST);
-    (!strokes.is_empty()).then(|| Mark::Ink {
+    (!strokes.is_empty()).then_some(Mark::Ink {
         page,
         strokes,
         width,

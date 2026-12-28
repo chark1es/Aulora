@@ -644,11 +644,11 @@ impl Sheets {
             Ok(edited) => session.answered(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered(Err(Some(why)), now.ticks),
         };
-        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, base_of(session)) {
-            // Nothing but this person's own changes lies between the two.
-            if !moves {
-                sheet.own.insert(old, new);
-            }
+        // Nothing but this person's own changes lies between the two.
+        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, base_of(session))
+            && !moves
+        {
+            sheet.own.insert(old, new);
         }
         let stop = session.stop().cloned();
         sheet.write_down(hub);

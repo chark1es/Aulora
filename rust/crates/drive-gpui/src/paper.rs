@@ -630,7 +630,7 @@ pub trait Shows: Sized + 'static {
             return None;
         }
         let may = self.may_restructure(cx);
-        let name = |key, words, new| {
+        let name = |key: &str, words: &'static str, new: bool| {
             self.press(key, words, may, cx, move |this, w, cx| {
                 this.enter_sheet(new, w, cx);
             })
@@ -773,7 +773,7 @@ pub trait Shows: Sized + 'static {
             let name = name_of(row, column);
             let note = cell.note.as_ref().map(|note| format!(". {note}"));
             let spoken = format!("{name}: {}{}", cell.shown, note.unwrap_or_default());
-            let marked = cell.note.is_some();
+            let has_note = cell.note.is_some();
             let own = kit::frame(colors, self.part(&format!("cell.{name}")), spoken)
                 .role(if may { Role::GridCell } else { Role::Cell })
                 .aria_row_index(row + 1)
@@ -787,7 +787,7 @@ pub trait Shows: Sized + 'static {
                 .border_color(kit::color(colors.border))
                 .overflow_hidden()
                 .child(marked(div().truncate(), cell.marks).child(cell.shown.clone()))
-                .when(marked, |x| x.child("*"));
+                .when(has_note, |x| x.child("*"));
             own.when(may && !cell.locked, |x| {
                 x.on_click(cx.listener(move |this, _, w, cx| this.enter_cell(row, column, w, cx)))
             })
