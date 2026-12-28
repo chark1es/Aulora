@@ -59,7 +59,8 @@ narrower circle must name only the people in it.
 4. Do Not Disturb silences broadcasts and comments on cards that one follows, and more if the person
    wants that.
 5. A reply in a thread that names nobody is only for those who follow it: they wrote in it, began it, were
-   named in it or chose to. Someone who unfollowed it hears only of replies that name them, directly or
+   named in it or chose to. And for those who set this channel to `all`, which isn't the same as `all` for
+   the workspace. Someone who unfollowed it hears only of replies that name them, directly or
    through a role. Being named makes them follow it again, which chat decides.
 6. Someone who switched off reviews or lost connections hears nothing of those.
 7. Whoever may see it at that moment.

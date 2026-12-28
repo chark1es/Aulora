@@ -11,7 +11,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    notifications::{self as api, Effective, GetWake, NoticeKind, Woken},
+    notifications::{self as api, Effective, GetWake, Level, NoticeKind, Woken},
 };
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
@@ -226,8 +226,10 @@ pub(super) async fn wanted(
             _ => false,
         };
         let named = to.people.contains(&user);
-        let elsewhere =
-            to.thread.is_some() && !concerns(reached.reason, follow.get(name).copied(), named);
+        // What they chose for this channel, and not what applies there by itself.
+        let all = place.is_some_and(|place| place.level == Some(Level::All));
+        let follows = follow.get(name).copied();
+        let elsewhere = to.thread.is_some() && !concerns(reached.reason, follows, named, all);
         let silent = notice.withdrawn.contains(name)
             || unwanted
             || elsewhere
@@ -243,11 +245,12 @@ pub(super) async fn wanted(
 }
 
 /// Whether a reply in a thread is for someone. If it names nobody, only for whoever follows the
-/// thread. Whoever unfollowed it hears only of their own name.
-fn concerns(reason: Reason, follows: Option<bool>, named: bool) -> bool {
+/// thread or wants `all` messages of its channel. Whoever unfollowed it hears only of their own
+/// name, whatever they chose for the channel.
+fn concerns(reason: Reason, follows: Option<bool>, named: bool, all: bool) -> bool {
     match (reason, follows) {
         (_, Some(false)) => named,
-        (Reason::Message, None) => false,
+        (Reason::Message, None) => all,
         _ => true,
     }
 }
@@ -313,13 +316,17 @@ mod tests {
 
     #[test]
     fn a_reply_is_for_those_who_follow_the_thread() {
-        assert!(concerns(Reason::Message, Some(true), false));
-        assert!(!concerns(Reason::Message, None, false));
-        assert!(!concerns(Reason::Message, Some(false), false));
+        assert!(concerns(Reason::Message, Some(true), false, false));
+        assert!(!concerns(Reason::Message, None, false, false));
+        assert!(!concerns(Reason::Message, Some(false), false, false));
         // A mention of the channel names whoever is in it, unless they said no.
-        assert!(concerns(Reason::Mention, None, false));
-        assert!(!concerns(Reason::Mention, Some(false), false));
-        assert!(concerns(Reason::Mention, Some(false), true));
+        assert!(concerns(Reason::Mention, None, false, false));
+        assert!(!concerns(Reason::Mention, Some(false), false, false));
+        assert!(concerns(Reason::Mention, Some(false), true, false));
+        // All messages of a channel are also those in its threads. One can still leave a
+        // single thread.
+        assert!(concerns(Reason::Message, None, false, true));
+        assert!(!concerns(Reason::Message, Some(false), false, true));
     }
 
     #[test]

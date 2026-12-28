@@ -1729,6 +1729,53 @@ async fn a_real_call_rings_and_is_missed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whoever_wants_all_messages_of_a_channel_hears_of_its_replies_too() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira", "theo", "zoe"]).await;
+    let post = say("general", "root", chat::Mentions::default());
+    let thread = world.run("mira", post).await.unwrap().id;
+    drain(&world.server.state).await;
+    world.services.take();
+    let woken = async || {
+        let reply = chat::SendMessage {
+            thread: Some(thread.clone()),
+            ..say("general", "a reply", chat::Mentions::default())
+        };
+        world.run("theo", reply).await.unwrap();
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let level = async |channel: Option<&str>, level: Option<Level>| {
+        let channel = channel.map(id);
+        let set = SetLevel { channel, level };
+        world.run("zoe", set).await.unwrap();
+    };
+    // What applies everywhere isn't a choice for this channel.
+    level(None, Some(Level::All)).await;
+    assert_eq!(woken().await, ["mira"]);
+    level(Some("general"), Some(Level::All)).await;
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    // Of this one thread she has had enough.
+    let leave = chat::FollowThread {
+        thread: thread.clone(),
+        following: false,
+    };
+    world.run("zoe", leave).await.unwrap();
+    assert_eq!(woken().await, ["mira"]);
+    let back = chat::FollowThread {
+        thread: thread.clone(),
+        following: true,
+    };
+    world.run("zoe", back).await.unwrap();
+    level(Some("general"), Some(Level::Mentions)).await;
+    assert_eq!(woken().await, ["mira"]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reply_wakes_whom_it_names_and_whoever_follows_the_thread() {
     let Some(world) = world().await else {
         return;

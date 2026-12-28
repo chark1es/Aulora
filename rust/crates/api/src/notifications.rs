@@ -338,7 +338,8 @@ macro_rules! requests {
 // event `notifications` on `user:<id>`, with the channel's ID.
 requests! { Command:
     /// Without a level, a channel follows the workspace and the workspace is
-    /// at [`Level::All`].
+    /// at [`Level::All`]. If a channel is set to that itself, every reply in its threads
+    /// is announced as well, and not only those in threads that the person follows.
     SetLevel("notifications.set_level") -> () {
         channel: Option<Id>,
         level: Option<Level>,
