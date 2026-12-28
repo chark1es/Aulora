@@ -441,6 +441,8 @@ impl Live {
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
+            // The views keep what they show, and the rest comes by itself.
+            News::Delayed { .. } => {}
             News::Link(_) | News::Welcome { .. } | News::OtherAccount { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();

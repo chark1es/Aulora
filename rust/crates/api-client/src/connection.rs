@@ -75,10 +75,16 @@ pub enum News {
         kind: String,
         data: Value,
     },
-    /// The stream is over. Only [`Code::Denied`] and [`Code::NotFound`] mean
-    /// that access is gone: then purge what was held for it. A server that
-    /// can't serve it for now is asked again, and nothing is told.
+    /// Access to the stream is gone for certain, and it is over: `error` is
+    /// [`Code::Denied`] or [`Code::NotFound`]. Purge what was held for it.
     Closed {
+        stream: String,
+        error: Failure,
+    },
+    /// The server couldn't serve the stream, for any other reason. This says
+    /// nothing about access, so keep everything. The connection asks again by
+    /// itself, from the last event, until `Ready` or `Closed`.
+    Delayed {
         stream: String,
         error: Failure,
     },
@@ -774,16 +780,18 @@ impl Connection {
                 }
             }
             Server::Closed { stream, error } => {
-                let busy = matches!(error.code, Code::Unavailable | Code::RateLimited);
-                if busy && let Some(held) = self.streams.get_mut(&stream) {
+                if matches!(error.code, Code::Denied | Code::NotFound) {
+                    if self.streams.remove(&stream).is_some() {
+                        out.push(Effect::Tell(News::Closed { stream, error }));
+                    }
+                } else if let Some(held) = self.streams.get_mut(&stream) {
                     if !held.resting {
                         // The server asks for at least this long.
                         let least = error.retry_after_ms.unwrap_or(0);
                         held.after = Some(now + pause(held.tries, self.random).max(least));
                         held.tries += 1;
                     }
-                } else if self.streams.remove(&stream).is_some() {
-                    out.push(Effect::Tell(News::Closed { stream, error }));
+                    out.push(Effect::Tell(News::Delayed { stream, error }));
                 }
             }
             Server::Done { op, output } => {
@@ -1044,9 +1052,9 @@ mod tests {
         let mut c = online();
         follow(&mut c, None);
         c.received(snapshot(4), 0);
-        // Nobody hears of it, because it says nothing about access.
+        // It is said for what it is, and not as the end of access.
         let out = c.received(closed(Code::Unavailable, None), 0);
-        assert!(told(&out).is_empty());
+        assert!(matches!(told(&out)[..], [News::Delayed { .. }]));
         assert_eq!(wake(&out), FIRST_DELAY);
         assert!(sent(&c.tick(FIRST_DELAY - 1)).is_empty());
         assert_eq!(sent(&c.tick(FIRST_DELAY)), std::slice::from_ref(&again));
@@ -1069,6 +1077,43 @@ mod tests {
         let out = c.received(closed(Code::Denied, None), 3000);
         assert!(matches!(told(&out)[..], [News::Closed { .. }]));
         assert!(sent(&c.tick(20_000)).is_empty());
+    }
+
+    #[test]
+    fn only_two_reasons_end_a_stream() {
+        for code in [
+            Code::Invalid,
+            Code::SignInRequired,
+            Code::Denied,
+            Code::ConfirmRequired,
+            Code::NotFound,
+            Code::Conflict,
+            Code::Expired,
+            Code::RateLimited,
+            Code::Unavailable,
+        ] {
+            let mut c = online();
+            follow(&mut c, None);
+            c.received(snapshot(4), 0);
+            let error = failure(code, "why");
+            let stream = "chat:a".to_owned();
+            let closed = Server::Closed {
+                stream: stream.clone(),
+                error: error.clone(),
+            };
+            let out = c.received(closed, 0);
+            let over = matches!(code, Code::Denied | Code::NotFound);
+            let news = if over {
+                News::Closed { stream, error }
+            } else {
+                News::Delayed { stream, error }
+            };
+            assert_eq!(told(&out), [news]);
+            let again = sent(&c.tick(FIRST_DELAY));
+            assert_eq!(again.is_empty(), over, "{code:?}");
+            // The view that is open still counts, and hears the rest.
+            assert_eq!(told(&c.received(event(5), 600)).len(), usize::from(!over));
+        }
     }
 
     #[test]
