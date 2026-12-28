@@ -22,8 +22,9 @@ use aulora_api_client::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use self::account::Kept;
 use self::{
-    account::{Account, Kept},
+    account::Account,
     enter::{Enter, Outcome},
     lists::Need,
     view::{Action, Button, Kind, Row, Shape, Typed, View},
@@ -33,6 +34,10 @@ use self::{
 pub const VERSION: &str = "2.0.0";
 
 const RESET: &str = "This phone can’t open its saved sign-ins any more. Sign in again.";
+const BUSY: &str = "This phone’s secure storage doesn’t answer, so your sign-ins can’t be opened now. \
+    They’re still there.";
+const UNSAVED: &str = "This phone couldn’t save your sign-in. You’ll have to sign in again after a \
+    restart.";
 const UNTOLD: &str = "You’re signed out on this phone, but the server couldn’t be told. End the \
     session from another device.";
 const UNANSWERED: &str = "The server didn’t answer. Try again.";
@@ -149,12 +154,22 @@ pub enum Do {
     Browse(String),
 }
 
+/// Why the saved sign-ins can't be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unopened {
+    /// Not now. Another try may work.
+    Busy,
+    /// Never again, such as after the phone's secure storage was reset.
+    Lost,
+}
+
 /// What happened.
 pub enum Event {
-    /// `Err` if there is something that can't be opened.
-    Recalled(Result<Saved, ()>),
+    Recalled(Result<Saved, Unopened>),
     Saved {
         ticket: u64,
+        /// False if it lasts only until the app ends.
+        kept: bool,
     },
     Checked {
         ticket: u64,
@@ -258,6 +273,10 @@ pub struct Client {
     notice: Option<String>,
     /// Whether the saved sign-ins are here.
     ready: bool,
+    /// They are there and can't be opened now.
+    stuck: bool,
+    /// Whether a window is shown.
+    visible: bool,
     /// The way back from the browser, if it came before they were.
     arrived: Option<(String, i64)>,
 }
@@ -281,6 +300,8 @@ impl Client {
             place: Place::Workspaces,
             notice: None,
             ready: false,
+            stuck: false,
+            visible: false,
             arrived: None,
         };
         (this, vec![Do::Recall])
@@ -336,9 +357,15 @@ impl Client {
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
         match event {
             Event::Recalled(saved) => self.recalled(saved, now),
-            Event::Saved { ticket } => match self.tickets.waiting.remove(&ticket) {
+            Event::Saved { ticket, kept } => match self.tickets.waiting.remove(&ticket) {
+                // Without the file it still works, unless Android ends the app meanwhile.
                 Some(Asked::Browse(page)) => vec![Do::Browse(page)],
-                _ => vec![],
+                _ => {
+                    if !kept && !self.accounts.is_empty() {
+                        self.tell(UNSAVED);
+                    }
+                    vec![]
+                }
             },
             Event::Checked {
                 ticket,
@@ -378,7 +405,11 @@ impl Client {
         }
     }
 
-    fn recalled(&mut self, saved: Result<Saved, ()>, now: Now) -> Vec<Do> {
+    fn recalled(&mut self, saved: Result<Saved, Unopened>, now: Now) -> Vec<Do> {
+        self.stuck = saved == Err(Unopened::Busy);
+        if self.stuck {
+            return vec![];
+        }
         self.ready = true;
         let notice = saved.is_err().then(|| RESET.to_owned());
         let saved = saved.unwrap_or_default();
@@ -409,7 +440,11 @@ impl Client {
     fn add(&mut self, kept: Kept, now: Now) -> (u64, Vec<Do>) {
         let number = self.tickets.next();
         let mut account = Account::new(number, kept, self.chance.unit);
-        let out = account.start(now.ticks, &mut self.tickets);
+        let mut out = account.start(now.ticks, &mut self.tickets);
+        if !self.visible {
+            // The app was left before the sign-ins were here.
+            out.extend(account.background(now.ticks, &mut self.tickets));
+        }
         self.accounts.push(account);
         (number, out)
     }
@@ -541,6 +576,7 @@ impl Client {
 
     /// A window is shown, or none is any more.
     pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
+        self.visible = shown;
         self.everyone(|account, tickets| {
             if shown {
                 account.foreground(now.ticks, tickets)
@@ -574,6 +610,14 @@ impl Client {
     }
 
     pub fn act(&mut self, action: &Action, typed: &Typed, now: Now) -> Vec<Do> {
+        if self.stuck {
+            self.stuck = false;
+            return match action {
+                Action::Retry => vec![Do::Recall],
+                // Someone would rather start over. The next sign-in replaces the file.
+                _ => self.recalled(Err(Unopened::Lost), now),
+            };
+        }
         match action {
             Action::Back => {
                 self.back();
@@ -681,6 +725,9 @@ impl Client {
     /// What is on screen now. Nothing until the saved sign-ins are here, which takes an
     /// instant.
     pub fn view(&mut self) -> Option<View> {
+        if self.stuck {
+            return Some(stuck());
+        }
         if !self.ready {
             return None;
         }
@@ -760,13 +807,35 @@ fn channels(account: &mut Account, notice: Option<String>) -> View {
     }
 }
 
+fn stuck() -> View {
+    View {
+        shape: Shape {
+            title: "Aulora".into(),
+            text: Some(BUSY.into()),
+            fields: vec![],
+            buttons: vec![
+                Button::main(Action::Retry, "Try again"),
+                Button::other(Action::Continue, "Sign in again instead"),
+            ],
+            goes_back: false,
+            is_list: false,
+        },
+        status: None,
+        busy: false,
+        rows: vec![],
+    }
+}
+
 /// The devices that are signed in, this one first.
-fn devices(account: &Account) -> View {
-    let mut sessions: Vec<&identity::Session> = account.sessions.iter().flatten().collect();
-    sessions.sort_by_key(|session| !session.current);
-    let rows = sessions.iter().enumerate().map(|(at, session)| Row {
-        // The list is asked for anew each time, and only shrinks while it is open.
-        id: at as i64,
+fn devices(account: &mut Account) -> View {
+    let ids = account.number_sessions();
+    let mut sessions: Vec<(i64, &identity::Session)> = ids
+        .into_iter()
+        .zip(account.sessions.iter().flatten())
+        .collect();
+    sessions.sort_by_key(|(_, session)| !session.current);
+    let rows = sessions.iter().map(|(id, session)| Row {
+        id: *id,
         title: device_name(session),
         detail: if session.current {
             "This phone".into()

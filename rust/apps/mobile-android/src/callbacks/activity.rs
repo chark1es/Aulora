@@ -47,7 +47,9 @@ pub fn on_create<'local>(
 ) -> Result<()> {
     let activity = env.cast_local::<Activity>(activity)?;
     let file = session_file(env, &activity);
-    let (store, model) = match RETAINED.take() {
+    // Without saved state this is a new start, and what a rotation left behind is old.
+    let retained = RETAINED.take().filter(|_| !state.is_null());
+    let (store, model) = match retained {
         Some((model, unread)) => (Store::resume(file, unread), model),
         None => {
             let (store, chat, edit, audio) = if state.is_null() {

@@ -110,14 +110,7 @@ fn judge(
         .collect();
     let host = server_name.to_str();
     // Without an answer from Android, nobody is trusted.
-    let verdict = with_env(|env| {
-        let trusted = trusts(env, &chain, &host);
-        if trusted.is_ok() {
-            return Ok(Ok(()));
-        }
-        Ok(Err(classify(&thrown(env)?)))
-    });
-    verdict.unwrap_or(Err(Refusal::Unreadable))?;
+    with_env(|env| trusts(env, &chain, &host)).map_err(|thrown| classify(&thrown))?;
     // Android checks the chain, and leaves the name to whoever asks.
     let certificate = ParsedCertificate::try_from(end_entity).map_err(|_| Refusal::Unreadable)?;
     verify_server_name(&certificate, server_name).map_err(|_| Refusal::WrongName)
@@ -147,20 +140,6 @@ fn trusts(env: &mut Env, chain: &[&[u8]], host: &str) -> Result<()> {
     let host = env.new_string(host)?;
     manager.check_server_trusted(env, &array, &exchange, &host)?;
     Ok(())
-}
-
-/// The class of the pending exception, and those of what caused it.
-fn thrown(env: &mut Env) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    let mut next = env.exception_occurred();
-    env.exception_clear();
-    while let Some(exception) = next.filter(|_| names.len() < 10) {
-        let class = env.get_object_class(&exception)?;
-        names.push(class.get_name(env)?.try_to_string(env)?);
-        let cause = exception.get_cause(env)?;
-        next = (!cause.is_null()).then_some(cause);
-    }
-    Ok(names)
 }
 
 fn classify(thrown: &[String]) -> Refusal {

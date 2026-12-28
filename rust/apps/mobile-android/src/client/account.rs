@@ -1,6 +1,6 @@
 //! Someone who is signed in to one server: the live connection, and what it brings.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use aulora_api::{
     Code, Failure, Id, Query, Server,
@@ -38,6 +38,8 @@ pub struct Account {
     pub lists: Lists,
     /// The devices that are signed in to this account, once someone looks at them.
     pub sessions: Option<Vec<identity::Session>>,
+    /// Row ids by session, which stay while others leave the list.
+    numbers: BTreeMap<Id, i64>,
     /// The operation that ends the session of another device, and that session.
     pub ending: Option<(Id, Id)>,
     /// Why the last question about the sessions failed.
@@ -63,6 +65,7 @@ impl Account {
             lists: Lists::new(kept.user.clone()),
             kept,
             sessions: None,
+            numbers: BTreeMap::new(),
             ending: None,
             problem: None,
             over: false,
@@ -83,6 +86,16 @@ impl Account {
 
     pub fn name(&self) -> &str {
         self.lists.name().unwrap_or(self.host())
+    }
+
+    /// A row id for each of `sessions`, in their order.
+    pub fn number_sessions(&mut self) -> Vec<i64> {
+        let mut ids = Vec::new();
+        for session in self.sessions.iter().flatten() {
+            let next = self.numbers.len() as i64;
+            ids.push(*self.numbers.entry(session.id.clone()).or_insert(next));
+        }
+        ids
     }
 
     pub fn is_ending(&self, session: &Id) -> bool {

@@ -23,7 +23,7 @@ fn chance() -> Chance {
     }
 }
 
-fn started(saved: Result<Saved, ()>) -> (Client, Vec<Do>) {
+fn started(saved: Result<Saved, Unopened>) -> (Client, Vec<Do>) {
     let device = Device {
         name: "Pixel 8".into(),
         platform: "android".into(),
@@ -31,6 +31,7 @@ fn started(saved: Result<Saved, ()>) -> (Client, Vec<Do>) {
     let (mut client, first) = Client::new(device, chance());
     assert!(matches!(first[..], [Do::Recall]));
     assert!(client.view().is_none());
+    assert!(client.shown(true, NOW).is_empty());
     let out = client.handle(Event::Recalled(saved), NOW);
     (client, out)
 }
@@ -301,7 +302,13 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
         panic!("{out:?}")
     };
     assert!(saved.visit.is_some());
-    let out = client.handle(Event::Saved { ticket: *ticket }, NOW);
+    let out = client.handle(
+        Event::Saved {
+            ticket: *ticket,
+            kept: true,
+        },
+        NOW,
+    );
     let [Do::Browse(page)] = &out[..] else {
         panic!("{out:?}")
     };
@@ -463,7 +470,63 @@ fn another_device_is_signed_out_after_a_question() {
 
 #[test]
 fn a_damaged_file_means_signing_in_again() {
-    let (mut client, out) = started(Err(()));
+    let (mut client, out) = started(Err(Unopened::Lost));
     assert!(out.is_empty());
     assert_eq!(status(&mut client), RESET);
+}
+
+#[test]
+fn a_busy_key_store_takes_nobodys_sign_ins() {
+    let (mut client, out) = started(Err(Unopened::Busy));
+    assert!(out.is_empty());
+    assert_eq!(view(&mut client).shape.text.as_deref(), Some(BUSY));
+    let out = client.act(&Action::Retry, &Typed::default(), NOW);
+    assert!(matches!(out[..], [Do::Recall]));
+    let saved = Saved {
+        accounts: vec![kept("mira")],
+        visit: None,
+    };
+    socket(&client.handle(Event::Recalled(Ok(saved)), NOW));
+
+    // Nothing touches the file until someone signs in again.
+    let (mut client, _) = started(Err(Unopened::Busy));
+    assert!(
+        client
+            .act(&Action::Continue, &Typed::default(), NOW)
+            .is_empty()
+    );
+    assert_eq!(view(&mut client).shape.fields, [Kind::Address]);
+}
+
+#[test]
+fn a_sign_in_that_wont_last_is_said() {
+    let (mut client, _) = one_account();
+    let Do::Keep { ticket, .. } = client.keep(None, Asked::Nothing) else {
+        panic!("nothing to keep")
+    };
+    let event = Event::Saved {
+        ticket,
+        kept: false,
+    };
+    assert!(client.handle(event, NOW).is_empty());
+    assert_eq!(status(&mut client), UNSAVED);
+}
+
+#[test]
+fn a_phone_that_was_put_away_early_doesnt_look_active() {
+    let (mut client, _) = Client::new(Device::default(), chance());
+    client.shown(true, NOW);
+    client.shown(false, NOW);
+    let saved = Saved {
+        accounts: vec![kept("mira")],
+        visit: None,
+    };
+    let out = client.handle(Event::Recalled(Ok(saved)), NOW);
+    let socket = socket(&out);
+    let out = frame(&mut client, socket, welcome());
+    let away = r#"{"type":"activity","active":false}"#;
+    assert!(
+        out.iter()
+            .any(|one| matches!(one, Do::Frame { text, .. } if text == away))
+    );
 }

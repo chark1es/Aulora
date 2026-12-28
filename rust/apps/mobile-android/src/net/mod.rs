@@ -8,7 +8,9 @@ mod vault;
 
 use std::{
     collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
+    process::abort,
     rc::Rc,
     sync::{
         Arc,
@@ -23,7 +25,7 @@ use aulora_api_client::{Gate, Origin, check};
 use jni::{
     Env, JavaVM,
     errors::{Error, Result},
-    refs::Global,
+    refs::{Global, Reference as _},
 };
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -63,7 +65,14 @@ impl Net {
         let file = folder.map(|folder| folder.join("accounts"));
         thread::Builder::new()
             .name("network".into())
-            .spawn(move || run(received, desk, file))
+            .spawn(move || {
+                // Without this thread nothing ever happens again, so a crash that Android
+                // reports is better than an app that hangs.
+                let ran = catch_unwind(AssertUnwindSafe(|| run(received, desk, file)));
+                if !matches!(ran, Ok(true)) {
+                    abort();
+                }
+            })
             .map_err(|_| Error::NullPtr("network thread"))?;
         Ok(Self {
             orders,
@@ -100,31 +109,52 @@ impl Desk {
             return;
         }
         let posted = with_env(|env| self.handler.post(env, &self.notice));
-        if posted != Some(true) {
+        if posted != Ok(true) {
             self.posted.store(false, SeqCst);
         }
     }
 }
 
-/// Calls Android from this thread. A Java exception ends here.
-fn with_env<T>(call: impl FnOnce(&mut Env) -> Result<T>) -> Option<T> {
-    let vm = JavaVM::singleton().ok()?;
+/// Calls Android from this thread. A Java exception ends here, as the names of its class
+/// and of the classes of what caused it. There is none if something else went wrong.
+fn with_env<T>(call: impl FnOnce(&mut Env) -> Result<T>) -> std::result::Result<T, Vec<String>> {
+    let Ok(vm) = JavaVM::singleton() else {
+        return Err(Vec::new());
+    };
     let result = vm.attach_current_thread(|env| {
         let result = call(env);
-        if result.is_err() {
-            env.exception_clear();
-        }
-        result
+        Ok::<_, Error>(match result {
+            Ok(found) => Ok(found),
+            Err(_) => {
+                let names = thrown(env);
+                env.exception_clear();
+                Err(names.unwrap_or_default())
+            }
+        })
     });
-    result.ok()
+    result.unwrap_or_else(|_| Err(Vec::new()))
 }
 
-fn run(orders: UnboundedReceiver<Do>, desk: Desk, file: Option<PathBuf>) {
+fn thrown(env: &mut Env) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let mut next = env.exception_occurred();
+    env.exception_clear();
+    while let Some(exception) = next.filter(|_| names.len() < 10) {
+        let class = env.get_object_class(&exception)?;
+        names.push(class.get_name(env)?.try_to_string(env)?);
+        let cause = exception.get_cause(env)?;
+        next = (!cause.is_null()).then_some(cause);
+    }
+    Ok(names)
+}
+
+/// False if it couldn't begin.
+fn run(orders: UnboundedReceiver<Do>, desk: Desk, file: Option<PathBuf>) -> bool {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
     let Ok(runtime) = runtime else {
-        return;
+        return false;
     };
     let worker = Worker {
         desk: Rc::new(desk),
@@ -134,6 +164,7 @@ fn run(orders: UnboundedReceiver<Do>, desk: Desk, file: Option<PathBuf>) {
         timers: BTreeMap::new(),
     };
     LocalSet::new().block_on(&runtime, worker.serve(orders));
+    true
 }
 
 struct Worker {
@@ -170,8 +201,8 @@ impl Worker {
             // should happen before it is done.
             Do::Recall => desk.tell(Event::Recalled(self.vault.read())),
             Do::Keep { ticket, saved } => {
-                self.vault.write(&saved);
-                desk.tell(Event::Saved { ticket });
+                let kept = self.vault.write(&saved);
+                desk.tell(Event::Saved { ticket, kept });
             }
             Do::Check { ticket, origin } => {
                 let server = self.server(&origin);

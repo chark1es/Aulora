@@ -26,8 +26,12 @@ know.
 ## Where sign-ins are kept
 
 In `accounts` in `getNoBackupFilesDir()`, sealed with AES-256-GCM under a key that Android's key store
-made and never gives out. If the key store fails, nothing is written, and the sign-ins last until the
-app ends. After the last sign-out both the file and its key are gone.
+made and never gives out. After the last sign-out both the file and its key are gone.
+
+The key store is a service of its own and can fail for a moment, so the app tries three times. If the
+sign-ins still can't be opened, it says so and offers another try, and leaves the file alone. If they
+can't be saved, it says that they won't last. An earlier file stays then, unless it would bring back an
+account that left this phone. Nothing is ever written in the clear.
 
 When the server ends a session, the account and everything that it showed disappear at once.
 
