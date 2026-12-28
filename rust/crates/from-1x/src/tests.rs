@@ -211,14 +211,7 @@ fn what_somebody_chose_is_offered_once() {
         (&chose["format"], &json!(1))
     );
     assert!(voice.get("theme").is_none() && voice.get("sounds").is_none());
-    let sounds = past.sounds().unwrap();
-    assert!(sounds.enabled && (sounds.volume - 0.5).abs() < f32::EPSILON);
-    let events: Vec<_> = sounds
-        .events
-        .iter()
-        .map(|(name, on)| (&**name, *on))
-        .collect();
-    assert_eq!(events, [("call-ring", false), ("message", true)]);
+    assert_eq!(past.sounds(), Some(&chose["sounds"]));
     // Taken over, one part is over, and the others wait for whoever has them.
     past.chosen(Part::Theme).unwrap();
     let mut past = room.open();
@@ -232,11 +225,11 @@ fn what_somebody_chose_is_offered_once() {
     let _ = fs::remove_dir_all(room.0.join("ours"));
     chose["theme"] = json!("purple");
     chose["voice"] = Value::Null;
-    chose["sounds"]["volume"] = json!(40);
+    chose["sounds"] = Value::Null;
     room.leave("choices.json", chose.to_string());
     let past = room.open();
     assert!(past.theme().is_none() && past.voice().is_none());
-    assert!((past.sounds().unwrap().volume - 2.).abs() < f32::EPSILON);
+    assert!(past.sounds().is_none());
     chose["sounds"] = json!("loud");
     room.leave("choices.json", chose.to_string());
     assert!(room.open().sounds().is_none());

@@ -1,5 +1,5 @@
 //! What somebody chose for this device in 1.x. Each part goes to the part of 2.0 that has it.
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -13,17 +13,6 @@ pub enum Theme {
     System,
     Dark,
     Light,
-}
-
-/// The sounds of notices and calls.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Sounds {
-    pub enabled: bool,
-    /// From 0 to 2, where 1 leaves a sound as it is.
-    pub volume: f32,
-    /// A switch for each that 1.x named: `message`, `mention`, `call-ring`, `call-connect`,
-    /// `call-join` and `call-leave`. One can be missing.
-    pub events: BTreeMap<String, bool>,
 }
 
 /// A part of the choices. See [`Past::chosen`](crate::Past::chosen).
@@ -49,18 +38,7 @@ impl Part {
 pub(crate) struct Choices {
     pub theme: Option<Theme>,
     pub voice: Option<String>,
-    pub sounds: Option<Sounds>,
-}
-
-fn sounds(value: &Value) -> Option<Sounds> {
-    let volume = value["volume"].as_f64().filter(|it| it.is_finite());
-    let events = value["events"].as_object().into_iter().flatten();
-    let events = events.filter_map(|(name, on)| Some((name.clone(), on.as_bool()?)));
-    Some(Sounds {
-        enabled: value["enabled"].as_bool()?,
-        volume: volume.unwrap_or(1.).clamp(0., 2.) as f32,
-        events: events.collect(),
-    })
+    pub sounds: Option<Value>,
 }
 
 /// A file like that of 1.x with nothing else in it, because that is what reads it. Empty if it
@@ -87,7 +65,7 @@ pub(crate) fn choices(folder: &Path) -> Choices {
                 _ => None,
             },
             voice: voice(value),
-            sounds: sounds(&value["sounds"]),
+            sounds: Some(value["sounds"].clone()).filter(Value::is_object),
         })
     });
     match found {

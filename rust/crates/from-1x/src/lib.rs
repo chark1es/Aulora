@@ -12,6 +12,7 @@ use std::{
 
 use aulora_api::Id;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 mod choices;
 mod places;
@@ -20,7 +21,7 @@ mod read;
 use choices::Choices;
 use read::Found;
 pub use {
-    choices::{Part, Sounds, Theme},
+    choices::{Part, Theme},
     places::Places,
     read::{State, Work, Workspace},
 };
@@ -160,7 +161,9 @@ impl Past {
         voice.filter(|_| self.waits(Part::Voice))
     }
 
-    pub fn sounds(&self) -> Option<&Sounds> {
+    /// The sounds of notices and calls as 1.x wrote them, for `Sounds::of_1x` of
+    /// `aulora-notices`, which checks every value.
+    pub fn sounds(&self) -> Option<&Value> {
         let sounds = self.choices.sounds.as_ref();
         sounds.filter(|_| self.waits(Part::Sounds))
     }
