@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 risky='(^|[^[:alnum:]_])diff [^|]*[|][^|]|[^|][|] *(head|grep +([^|]* )?-[[:alpha:]]*[qm])'
 found=0
-for script in install.sh proxy/*.sh release/*.sh test/*.sh; do
+for script in install.sh proxy/*.sh release/*.sh tools/*.sh test/*.sh; do
   if [ "$script" = test/check.sh ]; then continue; fi
   if grep -nE "$risky" "$script" > /dev/null; then
     grep -nE "$risky" "$script" | sed "s|^|$script:|"

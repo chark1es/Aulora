@@ -103,11 +103,10 @@ server {
 CONF
 fi
 
-# What the health check asks for: the page, under the name that people use. Its
-# certificate is for that name and not for this address.
-{
-  printf 'url = "%s"\nnoproxy = "*"\ninsecure\n' "$front"
-  if [ -n "$site" ]; then printf 'header = "Host: %s"\n' "$site"; fi
-} > /tmp/aulora/health
+# What the health check runs: it asks for the page, under the name that people use. Its
+# certificate is for that name and not for this address. `site` has only letters, digits
+# and a few signs, as was seen above, so a shell reads nothing into it.
+echo "exec wget -q -T 4 -Y off --no-check-certificate -O /dev/null ${site:+--header 'Host: $site'} $front" \
+  > /tmp/aulora/health
 
 exec nginx -g 'daemon off;'

@@ -42,48 +42,28 @@ WORKERS = 6
 # Where a package says its licence only in prose, or in a word that names none. Read by
 # hand in the copyright file or the recipe. A new version keeps its entry.
 READ = {
-    ("debian", "debian-archive-keyring"): ["GPL-2+", "public-domain"],
     ("debian", "gcc-14"): ["GPL-3+ with GCC-exception-3.1", "LGPL-2.1+"],
-    ("debian", "gnutls28"): ["LGPL-2.1+", "GPL-3+"],
     ("debian", "krb5"): ["MIT", "BSD-3-Clause", "CC-BY-SA-3.0"],
-    ("debian", "libgcrypt20"): ["LGPL-2.1+", "GPL-2+"],
-    ("debian", "libksba"): ["LGPL-3+ or GPL-2+", "GPL-3+"],
-    ("debian", "libtasn1-6"): ["LGPL-2.1+", "GPL-3+"],
-    ("debian", "libxcrypt"): ["LGPL-2.1+"],
-    ("debian", "libxslt"): ["MIT"],
     ("debian", "media-types"): ["public-domain"],
-    ("alpine", "aom"): ["BSD-2-Clause", "AOM Patent License 1.0"],
-    ("alpine", "libmd"): ["BSD-3-Clause", "BSD-2-Clause", "ISC", "Beerware", "public-domain"],
     ("nginx", "nginx"): ["BSD-2-Clause"],
-    ("nginx", "nginx-module-acme"): ["Apache-2.0"],
-    ("nginx", "nginx-module-geoip"): ["BSD-2-Clause"],
-    ("nginx", "nginx-module-image-filter"): ["BSD-2-Clause"],
-    ("nginx", "nginx-module-njs"): ["BSD-2-Clause"],
-    ("nginx", "nginx-module-xslt"): ["BSD-2-Clause"],
 }
-# Packages of nginx.org name no recipe. The version of a module follows that of nginx.
-NGINX = "https://nginx.org/download/nginx-{nginx}.tar.gz"
-UPSTREAM = {
-    "nginx-module-acme": "https://github.com/nginx/nginx-acme/releases/download/v{own}/nginx-acme-{own}.tar.gz",
-    "nginx-module-njs": "https://github.com/nginx/njs/archive/refs/tags/{own}.tar.gz",
-}
+# Packages of nginx.org name no recipe.
+NGINX = "https://nginx.org/download/"
+# What each image is made from. `tools` is the server's image with a few packages out of
+# the image of Postgres, which tools/collect.sh finds. The check of the built image says
+# if these are others.
+STAGES = {"proxy": ("proxy",), "server": ("server",), "tools": ("server", "postgres")}
+COLLECTED = set("""
+    libcom-err2 libgssapi-krb5-2 libk5crypto3 libkeyutils1 libkrb5-3 libkrb5support0
+    libldap2 liblz4-1 libpq5 libsasl2-2 libxxhash0 postgresql-client-17
+""".split())
 # What belongs to no package, by its path. A program or a library that isn't here stops
-# the check. The other files are named so that people find their licence.
-OWN = "Aulora itself. aulora-backend-licenses.txt of the release names what is in it"
-LOOSE = {
-    "proxy": {},
-    "server": {
-        "aulora": OWN,
-        "usr/lib/aulora/libpdfium.so": "PDFium, BSD-3-Clause and others, with the texts in /licenses/pdfium",
-    },
-    "tools": {
-        "aulora": OWN,
-        "etc/ssl/certs/ca-certificates.crt": "The certificates of Debian's ca-certificates, MPL-2.0. The source "
-        "archive has that package",
-        "usr/local/bin/gosu": "gosu, Apache-2.0, from https://github.com/tianon/gosu. It comes with the image "
-        "of Postgres, and nothing here uses it",
-    },
+# the check.
+SERVER = {
+    "aulora": "Aulora itself. aulora-backend-licenses.txt of the release names what is in it",
+    "usr/lib/aulora/libpdfium.so": "PDFium, BSD-3-Clause and others, with the texts in /licenses/pdfium",
 }
+LOOSE = {"proxy": {}, "server": SERVER, "tools": SERVER}
 
 
 class Refused(Exception):
@@ -297,15 +277,16 @@ def key(one):
 
 
 def bases(dockerfile):
-    """What each of our images is made from."""
+    """The images of others that ours are made from, by the name of their stage."""
+    stages = {stage for used in STAGES.values() for stage in used}
     found = {}
     for ref, name in re.findall(r"^FROM (\S+) AS (\w+)$", dockerfile, re.M):
-        if name in IMAGES:
+        if name in stages:
             if not re.search(r"@sha256:[0-9a-f]{64}$", ref):
                 raise Refused(f"{name} is made from {ref}, which can change")
             found[name] = ref
-    if set(found) != set(IMAGES):
-        raise Refused(f"the Dockerfile has no {', '.join(sorted(set(IMAGES) - set(found)))}")
+    if set(found) != stages:
+        raise Refused(f"the Dockerfile has no {', '.join(sorted(stages - set(found)))}")
     return found
 
 
@@ -635,19 +616,12 @@ def from_alpine(source):
 
 
 def from_nginx(source):
-    version = source["version"].rpartition("-r")[0]
-    nginx = ".".join(version.split(".")[:3])
-    own = version.removeprefix(nginx + ".")
-    urls = [NGINX.format(nginx=nginx)]
-    if source["name"] in UPSTREAM:
-        urls.append(UPSTREAM[source["name"]].format(own=own))
-    parts = []
-    for url in urls:
-        content = get(url)
-        folder, _, file = url.rpartition("/")
-        digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
-        parts.append({"at": [folder + "/"], "files": {file: [len(content), digest]}})
-    return parts
+    if source["name"] != "nginx":
+        raise Refused("nobody has said where nginx.org has its source")
+    file = f"nginx-{source['version'].rpartition('-r')[0]}.tar.gz"
+    content = get(NGINX + file)
+    digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
+    return [{"at": [NGINX], "files": {file: [len(content), digest]}}]
 
 
 FROM = {
@@ -662,17 +636,23 @@ def renew():
     made = bases(DOCKERFILE.read_text())
     before = json.loads(LOCK.read_text())["sources"] if LOCK.is_file() else []
     before = {key(source): source["parts"] for source in before}
-    both = [(image, arch) for image in IMAGES for arch in ARCHES]
+    both = [(stage, arch) for stage in made for arch in ARCHES]
     with concurrent.futures.ThreadPoolExecutor(WORKERS) as threads:
         trees = list(threads.map(lambda one: pull(made[one[0]], one[1]), both))
         found, wrong = {}, []
-        for (image, _), tree in zip(both, trees):
-            wrong += [f"{image}: /{path} belongs to no package" for path in loose(tree) if path not in LOOSE[image]]
-            for one in packages(tree):
+        for (stage, arch), tree in zip(both, trees):
+            there = packages(tree)
+            if stage == "postgres":
+                there = [one for one in there if one["package"] in COLLECTED]
+                lacks = COLLECTED - {one["package"] for one in there}
+                wrong += [f"the image of Postgres for {arch} has no {name}" for name in sorted(lacks)]
+            images = [image for image, stages in STAGES.items() if stage in stages]
+            for one in there:
                 source = found.setdefault(key(one), {**one, "packages": {}})
-                names = source["packages"].setdefault(image, [])
-                if one["package"] not in names:
-                    names.append(one["package"])
+                for image in images:
+                    names = source["packages"].setdefault(image, [])
+                    if one["package"] not in names:
+                        names.append(one["package"])
                 source["licences"] = sorted({*source["licences"], *one["licences"]}, key=by_name)
 
         def resolve(source):

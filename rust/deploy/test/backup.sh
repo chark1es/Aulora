@@ -13,7 +13,11 @@ object() {
 }
 url() { echo "http://$(address):9000/aulora/$1"; }
 trial() { operator restore "$1" > "$work/report"; }
-in_backups() { compose run --rm -T --entrypoint sh backup -c "$1"; }
+# As README.md tells operators, because our own image has no shell.
+in_backups() {
+  docker run --rm --network none --user 999:999 -v aulora_backup:/backup \
+    "$(docker inspect -f '{{.Config.Image}}' "$(compose ps -q postgres)")" sh -c "$1"
+}
 newest() { ctl backup list | grep -v 'off site' | tail -n 1; }
 step 'a clean installation with an owner and a second factor'
 answers > "$work/answers"

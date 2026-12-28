@@ -99,7 +99,7 @@ proxy_ready() { wait_for 60 'the proxy' get -o /dev/null http://localhost:8080/;
 proxy_healthy() {
   [ "$(docker inspect -f '{{.State.Health.Status}}' "$(compose ps -q proxy)")" = healthy ]
 }
-proxy_asks_itself() { compose exec -T proxy curl -fsS -m 4 -o /dev/null -K /tmp/aulora/health; }
+proxy_asks_itself() { compose exec -T proxy sh /tmp/aulora/health; }
 server_ready() { wait_for 180 'the server' aulora health; }
 
 # The server notes when the watcher last asked.

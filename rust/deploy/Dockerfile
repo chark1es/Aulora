@@ -46,18 +46,25 @@ USER 65532:65532
 EXPOSE 38200
 ENTRYPOINT ["/aulora"]
 
-# The same program next to pg_dump and pg_restore of the bundled Postgres.
-FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f AS tools
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /aulora /aulora
-COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
+# pg_dump and pg_restore of the bundled Postgres, and the few libraries that they need.
+FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f AS postgres
+COPY deploy/tools/collect.sh /collect.sh
+RUN --mount=from=server,source=/var/lib/dpkg/status.d,target=/server /collect.sh
+
+# The server's image with them. It has no shell either.
+FROM server AS tools
+COPY --from=postgres /out/ /
 COPY deploy/licenses/tools.txt /licenses/packages.txt
-RUN install -d -o postgres -g postgres -m 0700 /backup
-USER postgres
+# The server's folder is closed to this user, who has always owned the backups.
+WORKDIR /
+USER 999:999
+# A library that is missing or too old ends the build here.
+RUN ["/usr/bin/pg_dump", "--version"]
+RUN ["/usr/bin/pg_restore", "--version"]
 ENTRYPOINT ["/aulora"]
 CMD ["help"]
 
-FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883 AS proxy
+FROM nginx:1.30.0-alpine-slim@sha256:2fb5d772cea6ef1a8dab525df1b9485289eee167d26af9613fce27a12c060caa AS proxy
 COPY deploy/proxy/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/proxy/files.conf deploy/proxy/fresh.conf deploy/proxy/headers.conf \
   deploy/proxy/legacy.conf deploy/proxy/legacy-host.conf deploy/proxy/page.conf deploy/proxy/server.conf \

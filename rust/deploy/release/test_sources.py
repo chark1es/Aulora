@@ -195,7 +195,7 @@ class Lock(unittest.TestCase):
         other = dockerfile.replace("FROM postgres:17.11@sha256:ff", "FROM postgres:17.11@sha256:00")
         self.assertIn("other base images", sources.faults(self.lock(), other)[0])
         with self.assertRaisesRegex(Refused, "which can change"):
-            sources.bases("FROM postgres:17 AS tools\n")
+            sources.bases("FROM postgres:17 AS postgres\n")
 
     def test_the_real_lock_and_lists_are_up_to_date(self):
         sources.check([])
@@ -212,7 +212,14 @@ class Lock(unittest.TestCase):
         text = sources.listing("tools", self.lock())
         self.assertIn("bash 5.2-2\n    GPL-3+\n", text)
         self.assertIn("libncursesw6 6.5-2\n    from the source ncurses\n", text)
-        self.assertIn("/usr/local/bin/gosu\n    gosu, Apache-2.0", text)
+        self.assertIn("/aulora\n    Aulora itself", text)
+
+    def test_the_tools_are_the_server_and_a_little_more(self):
+        lock = json.loads(sources.LOCK.read_text())
+        has = {image: {name for s in lock["sources"] for name in s["packages"].get(image, [])}
+               for image in sources.IMAGES}
+        self.assertEqual(has["tools"] - has["server"], sources.COLLECTED)
+        self.assertLessEqual(has["server"], has["tools"])
 
 
 class Archive(unittest.TestCase):
@@ -282,17 +289,12 @@ class Archives(unittest.TestCase):
         with self.assertRaises(Refused):
             sources.described(b"Format: 3.0\n")
 
-    def test_modules_of_nginx_have_two_versions(self):
-        asked = []
-        with mock.patch.object(sources, "get", lambda url: asked.append(url) or b"x"):
-            parts = sources.from_nginx({"name": "nginx-module-njs", "version": "1.30.0.0.9.6-r1"})
-            sources.from_nginx({"name": "nginx", "version": "1.30.0-r1"})
-        self.assertEqual(len(parts), 2)
-        self.assertEqual(asked, [
-            "https://nginx.org/download/nginx-1.30.0.tar.gz",
-            "https://github.com/nginx/njs/archive/refs/tags/0.9.6.tar.gz",
-            "https://nginx.org/download/nginx-1.30.0.tar.gz",
-        ])
+    def test_nginx_comes_from_its_own_page(self):
+        with mock.patch.object(sources, "get", lambda url: url.encode()):
+            part = sources.from_nginx({"name": "nginx", "version": "1.30.0-r1"})[0]
+        self.assertEqual((part["at"], list(part["files"])), ([sources.NGINX], ["nginx-1.30.0.tar.gz"]))
+        with self.assertRaisesRegex(Refused, "nobody has said"):
+            sources.from_nginx({"name": "nginx-module-njs", "version": "1.30.0.0.9.6-r1"})
 
 
 if __name__ == "__main__":

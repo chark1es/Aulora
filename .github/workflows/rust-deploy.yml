@@ -75,7 +75,7 @@ jobs:
           AULORA_DB_BACKUP_PASSWORD: fixture
           S3_SECRET_KEY: fixture-secret
         run: |
-          shellcheck -x -P SCRIPTDIR -S warning deploy/install.sh deploy/proxy/*.sh deploy/test/*.sh
+          shellcheck -x -P SCRIPTDIR -S warning deploy/install.sh deploy/proxy/*.sh deploy/tools/*.sh deploy/test/*.sh
           bash deploy/test/check.sh
           docker compose -f deploy/compose.yaml --profile '*' config --quiet
           for name in POSTGRES DBOWNER DBSERVER DBBACKUP STORAGE LIVEKIT TURN; do
@@ -279,7 +279,7 @@ jobs:
           if-no-files-found: error
 
   sources:
-    # Whether every source can still be fetched. That is about 1 GB from other people's
+    # Whether every source can still be fetched. That is about 320 MB from other people's
     # servers, so only when somebody starts this by hand. Nothing of it is kept.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04

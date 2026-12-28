@@ -319,7 +319,7 @@ services:
       server: { condition: service_healthy }
     healthcheck:
       # Asks for the page under the name that people use. start.sh writes how.
-      test: ["CMD", "curl", "-fsS", "-m", "4", "-o", "/dev/null", "-K", "/tmp/aulora/health"]
+      test: ["CMD", "sh", "/tmp/aulora/health"]
       interval: 10s
       timeout: 5s
       retries: 6

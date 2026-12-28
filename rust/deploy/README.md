@@ -33,7 +33,7 @@ backups don't contain it.
 | `postgres`, `minio` | Data and files, in a network that nothing outside can reach |
 | `setup` | Runs before each start: roles, database, migrations, rights, bucket. Then it ends |
 | `certificate` | Runs before each start and at a renewal: gives the proxy and the relay their own copies |
-| `backup` | Makes the nightly backup and those that owners ask for |
+| `backup` | Makes the nightly backup and those that owners ask for. Like `server`, it has no shell |
 | `livekit`, `coturn`, `vault` | Optional: `--calls`, `--relay` and `auloractl vault setup` |
 | `transcriber` | Optional: `auloractl transcriber on` |
 
@@ -216,6 +216,18 @@ auloractl go-live
   belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
   until `--forget`, or until an owner raises the limit.
 - **On a new machine:** install with the old `.env`, then `auloractl backup fetch <name>` and restore.
+
+**To look into the folder yourself**, borrow the shell of Postgres, whose image is here anyway. Ours has none,
+only the server's program, `pg_dump` and `pg_restore`. In the folder `aulora`:
+
+```sh
+image=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q postgres)")
+docker run --rm -it --network none --user 999:999 -v aulora_backup:/backup "$image" bash
+docker compose exec postgres psql -U postgres aulora    # for the database
+```
+
+`aulora_backup` begins with `COMPOSE_PROJECT_NAME`. If `BACKUP_PATH` is a folder of this machine, look there. The
+files belong to the user 999, as before.
 
 ## When something is wrong
 
