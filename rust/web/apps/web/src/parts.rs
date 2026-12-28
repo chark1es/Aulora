@@ -64,4 +64,6 @@ part!(
     ADMIN,
     feature!(aulora_web_workspace::Admin)
 );
-part!(board, draw_board, BOARD, feature!(aulora_web_board::Boards));
+pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards { card: CARD };
+part!(board, draw_board, BOARD, feature!(BOARDS));
+part!(card, draw_card, CARD, |_, _| aulora_web_board::card());

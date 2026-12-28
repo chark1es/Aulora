@@ -10,6 +10,9 @@ use std::{pin::Pin, time::Duration};
 /// Leaves the network to the first screen.
 const BACKGROUND: Duration = Duration::from_secs(3);
 
+const FAILED: &str = "This part of Aulora couldn't be loaded. Check your connection and try again. \
+                      If the server has just been updated, reload the page.";
+
 /// Draws something of a part. Only a feature's view has a place.
 pub type Draw = fn(Shell, Option<Place>) -> AnyView;
 /// `None` if the part couldn't be loaded. Asking again tries again.
@@ -101,9 +104,7 @@ pub fn later(shell: Shell, title: &'static str, part: Part, place: Option<Place>
         State::Failed => around(
             view! {
                 <h1>{title}</h1>
-                <p role="alert">
-                    "This part of Aulora couldn't be loaded. Check your connection and try again. If the server has just been updated, reload the page."
-                </p>
+                <p role="alert">{FAILED}</p>
                 <p>
                     <button class="button primary" type="button" on:click=move |_| load(true)>
                         "Try again"
@@ -120,6 +121,43 @@ pub fn later(shell: Shell, title: &'static str, part: Part, place: Option<Place>
             }
             .into_any(),
         ),
+    })
+    .into_any()
+}
+
+/// Draws a part inside a view that is there already, such as a card beside its
+/// board. What it needs is in the context. Until it is here, `class` holds its
+/// place.
+pub fn piece(shell: Shell, part: Part, class: &'static str) -> AnyView {
+    let state = RwSignal::new(State::Loading);
+    let load = move || {
+        state.set(State::Loading);
+        spawn_local(async move {
+            let found = part().await;
+            // Its view can be gone by now.
+            state.try_set(found.map_or(State::Failed, State::Here));
+        });
+    };
+    load();
+    (move || match state.get() {
+        State::Here(draw) => untrack(|| draw(shell, None)),
+        State::Loading => view! {
+            <div class=class>
+                <p class="hint" role="status">
+                    "Loading…"
+                </p>
+            </div>
+        }
+        .into_any(),
+        State::Failed => view! {
+            <div class=class>
+                <p role="alert">{FAILED}</p>
+                <button class="button" type="button" on:click=move |_| load()>
+                    "Try again"
+                </button>
+            </div>
+        }
+        .into_any(),
     })
     .into_any()
 }

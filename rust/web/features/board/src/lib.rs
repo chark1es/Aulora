@@ -17,12 +17,18 @@ mod settings;
 mod tile;
 mod words;
 
+pub use panel::card;
+
 use aulora_api::access::{Addon, Permission};
-use aulora_web_shell::{Feature, Place, Route, Shell, View};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View};
 use aulora_web_workspace::{for_members, workspace};
 use leptos::prelude::*;
 
-pub struct Boards;
+/// The open card weighs as much as all the rest, so it is a part of its own.
+/// `card` is the one that draws [`card`](card()).
+pub struct Boards {
+    pub card: Part,
+}
 
 impl Feature for Boards {
     fn name(&self) -> &'static str {
@@ -52,7 +58,10 @@ impl View for Boards {
     fn view(&self, shell: Shell, place: Place) -> AnyView {
         match place.route.get_untracked() {
             Route::Board(id) | Route::Card { board: id, .. } => {
-                for_members(shell, move || columns::board(shell, place, id.clone()))
+                let card = self.card;
+                for_members(shell, move || {
+                    columns::board(shell, place, id.clone(), card)
+                })
             }
             _ => for_members(shell, move || boards::boards(shell)),
         }

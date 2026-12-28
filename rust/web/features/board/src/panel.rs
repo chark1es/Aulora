@@ -14,12 +14,35 @@ use aulora_api::{
 use aulora_client_board::Change;
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
-use aulora_web_ui::{Confirm, fresh_id};
+use aulora_web_ui::{Confirm, Show, fresh_id};
 use aulora_web_workspace::copy;
 use leptos::{html, prelude::*};
 
+/// What a card gets from its board, through the context.
+#[derive(Clone)]
+pub struct Opened {
+    pub open: Open,
+    pub board: Id,
+    pub card: Id,
+    pub moving: RwSignal<Option<Id>>,
+}
+
+/// Draws the open card. The board has said which one that is.
+pub fn card() -> AnyView {
+    let Some(opened) = use_context::<Opened>() else {
+        return ().into_any();
+    };
+    let Opened {
+        open,
+        board,
+        card,
+        moving,
+    } = opened;
+    view! { <CardPanel open board card moving /> }.into_any()
+}
+
 #[component]
-pub fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> impl IntoView {
+fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> impl IntoView {
     let shell = open.shell;
     let whole = Whole::new(open, card);
     let board = StoredValue::new(board);

@@ -165,6 +165,11 @@ the message that quotes it.
 
 ## Budget
 
+Most of a view's weight is generic code that the compiler writes again for each use. So take
+[`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
+`parse::<f64>()`, which brings 13 kB of tables. `tests/weigh.sh` shows what a part consists of.
+
+
 | Part | Limit, Brotli |
 | --- | --- |
 | First screen of the signed-in client, Wasm | 550 kB (now 541 kB) |
@@ -174,7 +179,8 @@ the message that quotes it.
 | Later: people and invites | 33 kB (now 30 kB) |
 | Later: settings | 43 kB (now 39 kB) |
 | Later: administration | 65 kB (now 60 kB) |
-| Later: boards | 60 kB (not measured yet) |
+| Later: boards | 80 kB (not measured yet) |
+| Later: one card | 80 kB (not measured yet) |
 | Later: what these share | 42 kB (was 19 kB before the parser for addresses moved here) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
