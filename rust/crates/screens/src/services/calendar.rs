@@ -3,19 +3,22 @@
 //! page of one event, the form for one, and which calendars there are.
 
 use aulora_api::{
-    calendar::{Calendar, Event, Guest, Role},
+    calendar::{Calendar, Event, Guest, LIMITED_NOTICE, MAIL_NOTICE, Reach, Role},
     connections::{Access, Service, State},
 };
 use aulora_client_connections::{
-    calendar::{Change, Entry, REMINDERS, Span, View as Days, answer, plan, writable},
+    calendar::{
+        Change, Entry, REMINDERS, Span, View as Days, answer, missing as lacks, plan, writable,
+    },
     connect::name,
     day::{Date, Offset, clock, local},
+    invite::{self, Invite},
     words::length,
 };
 use aulora_connections::{Letter, Services, Standing, Wish};
 
 use super::{
-    Act, Line, Pane, Put, Text, action, may_plan, open,
+    Act, Line, Pane, Put, Reply, Text, action, may_plan, open,
     seen::{Seen, listed, unread},
     times::DayList,
 };
@@ -90,10 +93,10 @@ fn lead(minutes: Option<u16>) -> String {
 
 fn guest(one: &Guest) -> String {
     let said = answer(one.answer);
-    if one.organizer {
-        format!("{said}, organizer")
-    } else {
-        said.to_owned()
+    let organizer = if one.organizer { ", organizer" } else { "" };
+    match one.note.as_deref().unwrap_or_default().trim() {
+        "" => format!("{said}{organizer}"),
+        note => format!("{said}{organizer}. “{note}”"),
     }
 }
 
@@ -252,13 +255,8 @@ impl Seen<'_> {
         let Some(there) = there.and_then(|there| there.get()) else {
             return;
         };
-        if there.more {
-            let words = "There is more than fits here. Look at fewer days to see all of it.";
-            list.row("more", "", words);
-        } else if let Some(since) = there.since.filter(|since| *since > range.0) {
-            let day = local(since, self.offset).0.short(self.today());
-            let words = format!("Events before {day} aren’t read from Google.");
-            list.row("since", "", words);
+        if let Some(words) = lacks(there, range, self.today(), self.offset) {
+            list.row("missing", "", words);
         }
         if there.events.iter().any(|event| event.incomplete) {
             let words = "Some repeating events have rules that Aulora doesn’t know, so other \
@@ -433,21 +431,131 @@ impl Seen<'_> {
             let title = one.name.clone().unwrap_or_else(|| one.email.clone());
             list.row(&format!("guest {at}"), title, guest(one));
         }
-        let own = services.letters().iter().filter(|letter| {
-            let (Wish::Update { event: id, .. } | Wish::Delete { event: id, .. }) = &letter.wish
-            else {
-                return false;
-            };
-            *id == event.event
-        });
+        let own = services
+            .letters()
+            .iter()
+            .filter(|letter| match &letter.wish {
+                Wish::Update { event: id, .. }
+                | Wish::Delete { event: id, .. }
+                | Wish::Respond { event: id, .. } => *id == event.event,
+                Wish::Create { .. } | Wish::Comment { .. } => false,
+            });
         self.on_the_way(own, &mut list);
+        self.inviting(event, (day, mark), &mut list);
         self.changing(&one, event, (day, mark), &mut list);
         let mut view = listed(one.title.clone(), None, list);
-        if Change::of(event, access(services)) == Change::Allow {
+        let allows = Change::of(event, access(services)) == Change::Allow;
+        if allows || Invite::of(event, access(services)) == Invite::Allow {
             view.shape.buttons.push(self.allowing());
         }
         view.status = self.stage().map(str::to_owned).or(age);
         view
+    }
+
+    /// The three answers to an invitation, and which of them it is.
+    fn inviting(&self, event: &Event, (day, mark): (Date, &str), list: &mut List<'_>) {
+        let can = match Invite::of(event, access(&self.desk.services)) {
+            Invite::No => return,
+            Invite::Allow => false,
+            Invite::Yes => true,
+        };
+        list.heading("Do you come?");
+        if !can {
+            list.row("answer allow", "", "Allow changes first to answer here.");
+            return;
+        }
+        let now = invite::own(event).map(|own| own.answer);
+        for (answer, words) in invite::ANSWERS {
+            let to = self.act(Act::Answers(day, mark.into(), answer));
+            let row = list.tap(&format!("answer {words}"), words, "", to, "Answer");
+            row.check = Some(now == Some(answer));
+        }
+    }
+
+    /// The answer that someone gives. Its note is written above.
+    pub fn reply(&self, numbers: &mut Numbers) -> View {
+        let services = &self.desk.services;
+        let Some(own) = &self.desk.reply else {
+            return unread("Your answer");
+        };
+        let mut list = self.list(numbers, "reply");
+        let put = |reply: Reply| self.act(Act::Reply(reply));
+        for (answer, words) in invite::ANSWERS {
+            let to = put(Reply::Answer(answer));
+            let row = list.tap(&format!("reply {words}"), words, "", to, "Choose");
+            row.check = Some(own.answer == answer);
+        }
+        let reaches = invite::answerable(&own.event);
+        if !reaches.is_empty() {
+            list.heading("For");
+        }
+        for reach in reaches {
+            let words = invite::reach(*reach);
+            let to = put(Reply::Reach(*reach));
+            let row = list.tap(&format!("reach {words}"), words, "", to, "Choose");
+            row.check = Some(own.reach == *reach);
+        }
+        list.heading("Mail");
+        let turn = put(Reply::Notify(!own.notify));
+        let words = invite::TELL_ORGANIZER;
+        let row = list.tap("reply notify", words, MAIL_NOTICE, turn, "Change");
+        row.check = Some(own.notify);
+        row.sign = Sign::Switch;
+        let offline = (!services.is_online()).then(|| {
+            let words = "You’re offline. It is sent to Google once you’re connected.";
+            words.to_owned()
+        });
+        View {
+            shape: Shape {
+                title: "Do you come?".into(),
+                goes_back: true,
+                paper: Some((self.account.number, Paper::Services(Text::Reply))),
+                ..Shape::default()
+            },
+            status: offline,
+            busy: false,
+            rows: list.rows,
+        }
+    }
+
+    /// Asks before something is deleted. Google writes to the guests only if someone wants that.
+    fn deleting(
+        &self,
+        one: &Entry,
+        event: &Event,
+        (day, mark): (Date, &str),
+        reach: Option<Reach>,
+    ) -> Action {
+        let account = self.account.number;
+        let delete = |tells| {
+            let reach = reach.unwrap_or_default();
+            self.act(Act::DeleteEvent(day, mark.into(), reach, tells))
+        };
+        let title = format!("Delete “{}”?", one.title);
+        let text = match reach {
+            None => "It goes from Google Calendar too.",
+            Some(_) => invite::delete(reach),
+        };
+        if invite::has_guests(event) {
+            let pick = Pick {
+                title,
+                text: Some(format!("{text} {MAIL_NOTICE}")),
+                options: vec![
+                    Choice::new("Delete and tell the guests", false, delete(true)),
+                    Choice::new("Delete without a mail", false, delete(false)),
+                ],
+            };
+            Action::Pick(account, Box::new(pick))
+        } else {
+            let ask = Ask {
+                title,
+                text: text.into(),
+                word: "Delete".into(),
+                is_danger: true,
+                then: delete(false),
+            };
+            Action::Ask(account, Box::new(ask))
+        }
     }
 
     /// What someone can do with an event, and why not more.
@@ -460,27 +568,19 @@ impl Seen<'_> {
         if change == Change::Yes {
             let to = self.act(Act::ChangeEvent(day, mark.into()));
             list.tap("change", "Change", "", to, "Change");
-            let delete = |tells| self.act(Act::DeleteEvent(day, mark.into(), tells));
-            let title = format!("Delete “{}”?", one.title);
-            let ask = if event.guests.iter().any(|guest| !guest.own) {
+            let ask = if event.reaches.is_empty() {
+                self.deleting(one, event, (day, mark), None)
+            } else {
+                let options = event.reaches.iter().map(|reach| {
+                    let then = self.deleting(one, event, (day, mark), Some(*reach));
+                    Choice::new(invite::reach(*reach), false, then)
+                });
                 let pick = Pick {
-                    title,
-                    text: Some("It goes from Google Calendar too.".into()),
-                    options: vec![
-                        Choice::new("Delete and tell the guests", false, delete(true)),
-                        Choice::new("Delete without a mail", false, delete(false)),
-                    ],
+                    title: format!("Delete “{}”?", one.title),
+                    text: None,
+                    options: options.collect(),
                 };
                 Action::Pick(self.account.number, Box::new(pick))
-            } else {
-                let ask = Ask {
-                    title,
-                    text: "It goes from Google Calendar too.".into(),
-                    word: "Delete".into(),
-                    is_danger: true,
-                    then: delete(false),
-                };
-                Action::Ask(self.account.number, Box::new(ask))
             };
             list.tap("delete", "Delete", "", ask, "Delete").is_danger = true;
         }
@@ -511,6 +611,22 @@ impl Seen<'_> {
         let (times, is_new) = (&rough.form.times, rough.of.is_none());
         let today = self.today();
         let mut list = self.list(numbers, "event form");
+        if !rough.reaches.is_empty() {
+            list.heading("What changes");
+        }
+        for reach in &rough.reaches {
+            let words = invite::reach(*reach);
+            let to = self.act(Act::Put(Put::Reach(*reach)));
+            let row = list.tap(&format!("reach {words}"), words, "", to, "Choose");
+            row.check = Some(rough.reach == *reach);
+        }
+        let moves = rough.form.moves(self.offset);
+        if let Some(words) = invite::besides(rough.reach, moves, rough.guests) {
+            list.row("besides", "", words);
+        }
+        if !rough.reaches.is_empty() {
+            list.heading("When");
+        }
         let whole = self.act(Act::Put(Put::Whole(!times.whole)));
         let row = list.tap("whole", "Whole days", "", whole, "Change");
         row.check = Some(times.whole);
@@ -546,14 +662,8 @@ impl Seen<'_> {
         }
         if rough.guests {
             let turn = self.act(Act::Put(Put::Notify(!rough.notify)));
-            let words = "Google sends it to everyone who is invited";
-            let row = list.tap(
-                "notify",
-                "Mail the guests about the change",
-                words,
-                turn,
-                "Change",
-            );
+            let words = invite::TELL_GUESTS;
+            let row = list.tap("notify", words, MAIL_NOTICE, turn, "Change");
             row.check = Some(rough.notify);
             row.sign = Sign::Switch;
         }
@@ -589,10 +699,14 @@ impl Seen<'_> {
         if self.has_calendar() {
             list.heading("Shown in Aulora");
             for one in known.get().into_iter().flatten() {
-                let note = if one.role == Role::FreeBusy {
-                    "It only says when someone is busy, which Aulora can’t show yet."
+                let note = if one.needs_access {
+                    "Connect Google Calendar again to see when others are busy."
                 } else if one.selected && one.synced_at.is_none() {
                     "It is being read from Google for the first time."
+                } else if one.selected && one.limited {
+                    LIMITED_NOTICE
+                } else if one.role == Role::FreeBusy {
+                    "It only says when somebody is busy."
                 } else {
                     ""
                 };
