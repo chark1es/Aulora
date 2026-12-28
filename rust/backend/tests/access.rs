@@ -1868,3 +1868,37 @@ async fn many_guesses_at_once_dont_stop_the_server() {
     assert_eq!(code(wrong), Code::RateLimited);
     server.close().await;
 }
+
+/// Its channels would lose what the category denies, so this asks for as much as moving them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_category_with_channels_goes_only_by_whoever_may_move_them() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let make = async |name: &str| {
+        let made = run(&server, "owner", CreateCategory { name: name.into() });
+        made.await.unwrap()
+    };
+    let (full, empty) = (make("full").await, make("empty").await);
+    let hidden = CreateChannel {
+        category: Some(full.clone()),
+        ..text("hidden")
+    };
+    run(&server, "owner", hidden).await.unwrap();
+    // Theo manages both categories, and nothing else.
+    for category in [&full, &empty] {
+        let theirs =
+            format!("INSERT INTO overrides VALUES ('{category}', NULL, NULL, 'theo', 2, 0)");
+        sql(&server, &theirs).await;
+    }
+    let delete = |category: &Id| DeleteCategory {
+        category: category.clone(),
+    };
+    assert_eq!(
+        code(run(&server, "theo", delete(&full)).await),
+        Code::Denied
+    );
+    run(&server, "theo", delete(&empty)).await.unwrap();
+    run(&server, "owner", delete(&full)).await.unwrap();
+    server.close().await;
+}

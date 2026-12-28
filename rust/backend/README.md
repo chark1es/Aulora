@@ -133,6 +133,8 @@ people, so never put internal detail or private text in it.
   Nothing that was allowed before can still be written after the answer, and no write needs a row
   in the database. As in M0b, this assumes that no process is paused for longer than the
   one-second margin between a deadline check and its write.
+  The answer to a query has no deadline. If it took more than two seconds, it counts only if nobody's access has
+  changed meanwhile that concerns its reader. Otherwise the client asks again.
 - **Wakes** use one Postgres `NOTIFY` for each changed stream in a transaction. They only say
   that something changed, so losing one delays delivery until the next 30-second check. The M2 and
   M5 [benchmark](../../docs/rust-redesign/architecture.md#backend-benchmark) compares this with

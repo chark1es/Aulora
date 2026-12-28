@@ -1,7 +1,7 @@
-use crate::{Caller, Error, Result, State, limit};
+use crate::{Caller, Error, Result, State, limit, socket::WRITE};
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 
 /// A read-only transaction that sees one moment, for one account.
 pub struct View {
@@ -44,6 +44,15 @@ pub async fn query(state: &State, caller: &Caller, name: &str, args: Value) -> R
         .get(name)
         .ok_or_else(|| Error::invalid("This server doesn't know that query."))?;
     limit::guess(state, caller, entry.guesses).await?;
+    // An answer says what its reader might see when it began. A revoking command answers
+    // after [`SETTLE`](crate::SETTLE), and nothing from before may arrive later than that.
+    // Few answers take so long. One that does counts only if nobody's access has changed
+    // meanwhile, and otherwise the client asks again.
+    let began = Instant::now();
     let mut view = View::open(state, caller).await?;
-    (entry.run)(&mut view, args).await
+    let answer = (entry.run)(&mut view, args).await?;
+    if began.elapsed() > WRITE && state.hub().access_changed(&caller.user, began) {
+        return Err(Error::busy());
+    }
+    Ok(answer)
 }

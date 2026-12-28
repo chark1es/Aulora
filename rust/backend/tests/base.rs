@@ -914,14 +914,19 @@ async fn a_long_absence_in_one_stream_holds_up_nothing_else() {
 
 /// A question that takes its time.
 #[derive(Serialize, Deserialize)]
-struct Ponder {}
+struct Ponder {
+    seconds: f64,
+}
 impl Query for Ponder {
     const NAME: &'static str = "test.ponder";
     type Output = ();
 }
 impl Answer for Ponder {
     async fn run(self, view: &mut View) -> Result<()> {
-        sqlx::query("SELECT pg_sleep(1)").execute(view.db()).await?;
+        sqlx::query("SELECT pg_sleep($1)")
+            .bind(self.seconds)
+            .execute(view.db())
+            .await?;
         Ok(())
     }
 }
@@ -936,7 +941,8 @@ async fn one_account_leaves_room_for_the_others() {
     let mut asked = tokio::task::JoinSet::new();
     for _ in 0..24 {
         let (state, mira) = (server.state.clone(), mira.clone());
-        asked.spawn(async move { query(&state, &mira, "test.ponder", json!({})).await });
+        let args = json!({"seconds": 1.0});
+        asked.spawn(async move { query(&state, &mira, "test.ponder", args).await });
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     let started = Instant::now();
@@ -970,5 +976,36 @@ async fn one_account_leaves_room_for_the_others() {
         assert!(Instant::now() < end, "the places never came back");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_answer_doesnt_arrive_after_a_revocation_has_answered() {
+    let Some(server) = server(vec![feature().query::<Ponder>()]).await else {
+        return;
+    };
+    allow(&server, "a", "theo").await;
+    let mut people = Vec::new();
+    for user in ["mira", "theo", "zoe"] {
+        people.push(server.sign_in(user).await.0);
+    }
+    let state = &server.state;
+    let slow = async |who: usize| {
+        let args = json!({"seconds": 3.5});
+        query(state, &people[who], "test.ponder", args).await
+    };
+    let remove = Remove {
+        list: "a".into(),
+        user: Id::new("theo").unwrap(),
+    };
+    let remove = call("remove", server.now(), &remove);
+    let revoked = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        execute(state, &people[0], &remove).await.unwrap();
+    };
+    let (theo, zoe, ()) = tokio::join!(slow(1), slow(2), revoked);
+    // He asks again and gets what he may see now. Nothing has changed for her.
+    assert_eq!(theo.unwrap_err().code(), Code::Unavailable);
+    zoe.unwrap();
     server.close().await;
 }
