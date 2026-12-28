@@ -174,7 +174,8 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   text. A new use needs only `<EmojiPicker open on_choose />`. Two different skin tones for two people can't be
   chosen yet.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
-  second. Each hit is read from the server before it is shown.
+  second. Each hit is read from the server before it is shown. What fills it is in a part of its own. A
+  search that comes first says that it waits, and goes on without it if it can't be loaded.
 
 - **The list.** Channels and categories [move](features/chat/src/arrange.rs) by dragging, with Alt and the
   arrow keys, and from the menu. [`arranged()`](features/workspace/src/order.rs) shows a move at once and
@@ -274,6 +275,8 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: going somewhere by name | 18 kB (now 14 kB) |
 | Later: who is here | 32 kB (now 28 kB) |
 | Later: emojis, of which the list is 31 kB | 66 kB (now 65 kB) |
+| Later: joining | 12 kB (not measured yet) |
+| Later: one's threads, and filling the index | 25 kB (not measured yet) |
 | Later: administration | 47 kB (now 43 kB) |
 | Later: invites, bans and the audit log | 45 kB (now 36 kB) |
 | Later: the server, for its owners | 51.5 kB (now 49 kB) |
@@ -314,6 +317,10 @@ opens it. If one can type into it at once, as in a search, only what stands belo
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
 loaded, its page says so and offers another try.
+
+An open channel stays in the first screen. As a part of its own it saved 133 kB there, but the messages of a
+channel came 90 to 237 ms later on a first visit with 80 ms to the server and back
+([run 52308862116](https://github.com/chark1es/Aulora/actions/runs/52308862116)).
 
 Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
 four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a

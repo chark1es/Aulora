@@ -62,6 +62,34 @@ impl<F: View> View for Later<F> {
 /// Draws a part once it is here. Until then, and if it can't be loaded, it says
 /// so under `title`.
 pub fn later(shell: Shell, title: &'static str, part: Part, place: Option<Place>) -> AnyView {
+    later_in(shell, part, place, move |inside| {
+        if place.is_some() {
+            view! {
+                <div class="page">
+                    <h1>{title}</h1>
+                    {inside}
+                </div>
+            }
+            .into_any()
+        } else {
+            view! {
+                <main class="starting">
+                    <h1>{title}</h1>
+                    {inside}
+                </main>
+            }
+            .into_any()
+        }
+    })
+}
+
+/// As [`later`], in the frame that `around` draws, with exactly one `<h1>`.
+pub fn later_in(
+    shell: Shell,
+    part: Part,
+    place: Option<Place>,
+    around: impl Fn(AnyView) -> AnyView + Send + Sync + 'static,
+) -> AnyView {
     let state = RwSignal::new(State::Loading);
     let load = move |again: bool| {
         state.set(State::Loading);
@@ -84,26 +112,12 @@ pub fn later(shell: Shell, title: &'static str, part: Part, place: Option<Place>
         });
     };
     load(false);
-    let around = move |inside: AnyView| {
-        if place.is_some() {
-            view! { <div class="page">{inside}</div> }.into_any()
-        } else {
-            view! { <main class="starting">{inside}</main> }.into_any()
-        }
-    };
     (move || match state.get() {
         // It isn't drawn again for what it reads on its way.
         State::Here(draw) => untrack(|| draw(shell, place)),
-        State::Loading => around(
-            view! {
-                <h1>{title}</h1>
-                <p role="status">"Loading…"</p>
-            }
-            .into_any(),
-        ),
+        State::Loading => around(view! { <p role="status">"Loading…"</p> }.into_any()),
         State::Failed => around(
             view! {
-                <h1>{title}</h1>
                 <p role="alert">{FAILED}</p>
                 <p>
                     <button class="button primary" type="button" on:click=move |_| load(true)>

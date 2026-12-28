@@ -28,6 +28,9 @@ const limits = [
   ["Later: settings", /^part-settings\./, 48_000],
   ["Later: going somewhere by name", /^part-jump\./, 18_000],
   ["Later: who is here", /^part-here\./, 32_000],
+  // For an account that isn't a member yet, and for whoever has an invite.
+  ["Later: joining", /^part-join\./, 12_000],
+  ["Later: one's threads, and filling the index", /^part-threads\./, 25_000],
   // Half of it is the list: 1,923 emojis with their names, codes and search words.
   ["Later: emojis", /^part-emoji\./, 66_000],
   ["Later: administration", /^part-admin\./, 47_000],

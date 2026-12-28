@@ -34,7 +34,7 @@ mod worker;
 pub use {
     draft::Draft,
     frame::{Options, Section, run},
-    part::{Draw, Later, Loading, Part, later, on_first_use, piece},
+    part::{Draw, Later, Loading, Part, later, later_in, on_first_use, piece},
     session::pause,
     shared::Shared,
     shell::{Phase, Shell, Storage},

@@ -82,9 +82,42 @@ impl Index {
         channels
     }
 
-    /// Brings the index up to date, one step after the other. It ends when
-    /// there is nothing left, or without a connection.
+    /// Brings the index up to date.
     pub fn run(&self) {
+        let index = *self;
+        spawn_local(async move {
+            index.begin().await;
+        });
+    }
+
+    /// Returns once that goes on, or false if it can't. What does it is in a part of the
+    /// client, because opening a channel needs none of it.
+    async fn begin(&self) -> bool {
+        let shell = self.workspace.shell();
+        let Some(fill) = (parts().fill)().await else {
+            return false;
+        };
+        // It draws nothing.
+        drop(fill(shell, None));
+        true
+    }
+
+    /// Says how far it is, before anything new is read.
+    fn look(&self) {
+        let Some(local) = self.workspace.shell().local() else {
+            return;
+        };
+        let streams: Vec<String> = self.channels().iter().map(chat_stream).collect();
+        let names: Vec<&str> = streams.iter().map(String::as_str).collect();
+        if let Ok(progress) = local.with(|store| store.search_progress(&names)) {
+            self.progress.set((progress.complete, progress.streams));
+        }
+    }
+
+    /// One step after the other. It ends when there is nothing left, or without a
+    /// connection.
+    pub(crate) fn fill(&self) {
+        self.look();
         if self.running.get_value() {
             return;
         }
@@ -318,11 +351,17 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
     let shell = workspace().shell();
     let found = RwSignal::new(None::<Result<Found, String>>);
     let round = StoredValue::new(0_u32);
+    // Whether the index goes on. A search can come before that is known, and waits for it.
+    let goes_on = RwSignal::new(None::<bool>);
+    spawn_local(async move {
+        goes_on.try_set(Some(index().begin().await));
+    });
+    let text = move || Some(hunt.text.get()).filter(|text| !text.trim().is_empty());
+    let waits = move || goes_on.get().is_none() && text().is_some();
     Effect::new(move |_| {
-        let text = hunt.text.get();
-        if text.trim().is_empty() {
+        let Some(text) = text().filter(|_| goes_on.get().is_some()) else {
             return;
-        }
+        };
         round.update_value(|r| *r += 1);
         let own = round.get_value();
         spawn_local(async move {
@@ -391,7 +430,13 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
                         )
                     })
             }}
+            {move || {
+                (goes_on.get() == Some(false))
+                    .then_some("New messages can't be added to the search right now. Some may be missing.")
+            }}
         </p>
-        <div role="status">{results}</div>
+        <div role="status">
+            {move || waits().then(|| view! { <p>"Getting the search ready…"</p> })} {results}
+        </div>
     }
 }

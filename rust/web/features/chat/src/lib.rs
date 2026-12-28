@@ -24,16 +24,19 @@ pub use dialogs::dialog;
 pub use here::here;
 pub use jump::{above, jump};
 
-use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View};
+use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, piece};
 use aulora_web_workspace::for_members;
 use directory::Directory;
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
 use std::cell::Cell;
-use thread::ThreadList;
 
 /// What is loaded when somebody opens it.
 #[derive(Clone, Copy)]
 pub struct Parts {
+    /// Draws [`threads`].
+    pub threads: Part,
+    /// Runs [`fill`].
+    pub fill: Part,
     /// Draws [`jump`](jump()).
     pub jump: Part,
     /// Draws [`here`](here()).
@@ -58,6 +61,23 @@ pub fn begin(shell: Shell, parts: Parts) {
     counts::begin();
     outbox::begin(shell);
     search::begin(shell);
+    // The start page has one below the channels. It can come while the connection is made.
+    let path = window().location().pathname();
+    if matches!(path.as_deref(), Ok("/" | "/chat")) {
+        spawn_local(async move {
+            let _ = (parts.threads)().await;
+        });
+    }
+}
+
+/// The threads that someone follows. Only for the part, as the next one.
+pub fn threads(shell: Shell) -> AnyView {
+    view! { <thread::ThreadList shell /> }.into_any()
+}
+
+/// Goes on filling the index for the search.
+pub fn fill() {
+    search::index().fill();
 }
 
 pub struct Chat;
@@ -104,7 +124,8 @@ fn home(shell: Shell) -> AnyView {
             <div class="narrow">
                 <Directory />
             </div>
-            <ThreadList shell />
+            // Opening a channel needs none of this.
+            {piece(shell, parts().threads, "stack")}
         </div>
     }
     .into_any()

@@ -50,11 +50,21 @@ part!(
     feature!(aulora_web_workspace::People)
 );
 part!(
-    people,
+    join,
     draw_invitation,
     INVITATION,
     feature!(aulora_web_workspace::Invitation)
 );
+part!(join, draw_join, JOIN, |shell, _| {
+    aulora_web_workspace::join(shell)
+});
+part!(threads, draw_threads, THREADS, |shell, _| {
+    aulora_web_chat::threads(shell)
+});
+part!(threads, fill_index, INDEX, |_, _| {
+    aulora_web_chat::fill();
+    ().into_any()
+});
 part!(jump, draw_jump, JUMP, |shell, _| {
     aulora_web_chat::jump(shell)
 });
@@ -75,6 +85,8 @@ pub const EMOJIS: aulora_web_workspace::EmojiParts = aulora_web_workspace::Emoji
     list: EMOJI_LIST,
 };
 pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
+    threads: THREADS,
+    fill: INDEX,
     jump: JUMP,
     here: HERE,
     dialogs: MESSAGE_DIALOGS,

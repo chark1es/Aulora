@@ -19,7 +19,9 @@ test.describe("without a service worker", () => {
   test("the first screen comes without the parts, and they follow", async ({ owner }) => {
     const page = await owner.open("/chat");
     await expect(heading(page)).toHaveText("Chat");
-    expect(await loaded(page)).toEqual([]);
+    // The start page draws only one of them itself.
+    const early = await loaded(page);
+    expect(early.filter((name) => name !== "threads" && !name.startsWith("chunk_"))).toEqual([]);
     await expect
       .poll(async () => (await loaded(page)).sort())
       .toEqual(expect.arrayContaining(["admin", "people", "settings", "sign_in"]));
@@ -34,12 +36,14 @@ test.describe("without a service worker", () => {
   test("a part that can't be loaded says so, and can be tried again", async ({ owner }) => {
     await stage(owner.context, "lose", { file: "part-" });
     const page = await owner.open("/chat");
+    // The list of threads is in a part, and the channels are there without it.
+    await expect(failed(view(page))).toBeVisible();
     await rail(page).getByRole("link", { name: "Settings" }).click();
     await expect(heading(page)).toHaveText("Settings");
-    await expect(failed(page)).toBeVisible();
+    await expect(failed(view(page))).toBeVisible();
     await expect(view(page).getByRole("button", { name: "Reload" })).toBeVisible();
     await view(page).getByRole("button", { name: "Try again" }).click();
-    await expect(failed(page)).toBeVisible();
+    await expect(failed(view(page))).toBeVisible();
     // The rest of the client goes on.
     await rail(page).getByRole("link", { name: /^Chat/ }).click();
     await expect(heading(page)).toHaveText("Chat");
@@ -47,8 +51,46 @@ test.describe("without a service worker", () => {
     await stage(owner.context, "lose");
     await view(page).getByRole("button", { name: "Try again" }).click();
     await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
-    await expect(failed(page)).toHaveCount(0);
+    await expect(failed(view(page))).toHaveCount(0);
     await expect(heading(page)).toBeFocused();
+  });
+
+  test("a search before its index goes on says so and waits", async ({ owner, newChannel }) => {
+    const id = await newChannel("search-early");
+    const word = `Lantern${Date.now()}`;
+    await owner.say(id, `${word} in the shed`);
+    let letThrough;
+    const gate = new Promise((open) => (letThrough = open));
+    await owner.context.route(/\/assets\/part-threads\./, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    // The open channel keeps its own messages in the index.
+    const page = await owner.open(`/chat/${id}`);
+    await expect(view(page).getByText(`${word} in the shed`)).toBeVisible();
+    await view(page).getByRole("button", { name: "Search here" }).click();
+    const search = page.getByRole("dialog", { name: "Search in this channel" });
+    await search.getByRole("textbox", { name: "Words" }).fill(word);
+    await page.keyboard.press("Enter");
+    await expect(search.getByText("Getting the search ready…")).toBeVisible();
+    letThrough();
+    await expect(search.getByRole("article")).toContainText(`${word} in the shed`);
+    await expect(search.getByText("Getting the search ready…")).toHaveCount(0);
+  });
+
+  test("a search goes on without what fills its index", async ({ owner, newChannel }) => {
+    const id = await newChannel("search-old");
+    const word = `Kettle${Date.now()}`;
+    await owner.say(id, `${word} on the stove`);
+    await stage(owner.context, "lose", { file: "part-threads" });
+    const page = await owner.open(`/chat/${id}`);
+    await expect(view(page).getByText(`${word} on the stove`)).toBeVisible();
+    await view(page).getByRole("button", { name: "Search here" }).click();
+    const search = page.getByRole("dialog", { name: "Search in this channel" });
+    await search.getByRole("textbox", { name: "Words" }).fill(word);
+    await page.keyboard.press("Enter");
+    await expect(search.getByRole("article")).toContainText(`${word} on the stove`);
+    await expect(search.getByText(/^New messages can't be added to the search right now/)).toBeVisible();
   });
 
   test("a part that was cut off while it was loaded ahead comes when it is needed", async ({
