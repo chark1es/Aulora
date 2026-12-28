@@ -21,6 +21,7 @@ use crate::{
     Client, Pane,
     files::{self, File, Going},
     naming::Offer,
+    people::Ink,
     reacting::in_words,
     text::{self, Mark},
     view::{Action, Button, Face, Row, Shape, View},
@@ -228,14 +229,6 @@ pub struct Reaction {
     pub tap: Option<Action>,
 }
 
-/// The color of a name, `#rrggbb`, for a light and for a dark background. Nothing where it
-/// couldn't be read.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Ink {
-    pub light: Option<String>,
-    pub dark: Option<String>,
-}
-
 /// One message as a row shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Said {
@@ -432,10 +425,11 @@ fn said(
     Some(Said {
         message: message.id.clone(),
         author: lists.called(&message.author).to_owned(),
-        // These three come with the crates that know them.
-        label: None,
+        // `Client::said` knows the next two.
         face: None,
         ink: None,
+        // This comes with the names of bots and webhooks.
+        label: None,
         joined: row.joined,
         fresh: row.fresh,
         at: Some(message.at),
@@ -751,10 +745,9 @@ impl Client {
                 let files = row.map_or(0, |row| files::seen(talks, row.message));
                 // Its reactions become buttons, or stop being any.
                 let may = row.is_some_and(|row| may_react(row.message));
-                (
-                    key.seq,
-                    (key.revision, renamed, files << 1 | u64::from(may)),
-                )
+                let look = row.map_or(0, |row| self.look_of(room.account, &row.message.author));
+                let who = renamed.wrapping_add(look);
+                (key.seq, (key.revision, who, (files << 1) | u64::from(may)))
             })
             .collect();
         // What waits stands after the newest message, and not after an old page.
@@ -928,6 +921,15 @@ impl Client {
         if said.state != State::Here {
             let going = talks.waits_for(&said.message);
             said.going = files::going(&self.coming, room.account, &going);
+            return Some(said);
+        }
+        let row = line(self.talk(room)?, room).and_then(|line| line.row(at));
+        if let Some(row) = row {
+            let author = &row.message.author;
+            said.ink = self.ink(room.account, author);
+            if !said.joined {
+                said.face = self.face(room.account, author);
+            }
         }
         Some(said)
     }

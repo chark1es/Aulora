@@ -16,8 +16,8 @@ fn answered() -> Message {
         serde_json::from_value(json!({"id": "m1", "author": "theo", "excerpt": "text 1"})).unwrap(),
     );
     second.reactions = serde_json::from_value(json!([
-        {"emoji": "👍", "count": 2, "mine": true, "people": []},
-        {"emoji": "🎉", "count": 1, "mine": false, "people": []},
+        {"emoji": "👍", "count": 2, "mine": true, "users": []},
+        {"emoji": "🎉", "count": 1, "mine": false, "users": []},
     ]))
     .unwrap();
     let replies = json!({"count": 3, "lastAt": 0, "people": ["theo"]});
