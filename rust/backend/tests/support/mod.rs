@@ -1,0 +1,181 @@
+//! A server on a database of its own. Features use this for their tests too.
+#![allow(dead_code)]
+use aulora_api::{Call, Client, Command, Id, Server};
+use aulora_backend::{Caller, Clock, Module, Settings, State, new_id, start, token_hash};
+use futures_util::{SinkExt, StreamExt};
+use sqlx::PgPool;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+pub const ORIGIN: &str = "https://team.example";
+pub const NOW: i64 = 1_800_000_000_000;
+
+pub struct Fixture {
+    pub state: State,
+    pub address: String,
+    clock: Arc<AtomicI64>,
+    admin: PgPool,
+    database: String,
+}
+
+/// `None` without a test database. CI's quick job always has one.
+pub async fn server(modules: Vec<Module>) -> Option<Fixture> {
+    let url = match std::env::var("AULORA_TEST_DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            eprintln!("skipped: AULORA_TEST_DATABASE_URL isn't set");
+            return None;
+        }
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let database = format!("test_{:032x}", rand::random::<u128>());
+    // Only the generated hexadecimal name goes into the statement.
+    sqlx::query(&format!("CREATE DATABASE {database}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .database(&database);
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(12)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let clock = Arc::new(AtomicI64::new(NOW));
+    let settings = Settings {
+        clock: Clock::Manual(clock.clone()),
+        ..Settings::new(ORIGIN)
+    };
+    let (router, state) = start(pool, settings, modules).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Some(Fixture {
+        state,
+        address,
+        clock,
+        admin,
+        database,
+    })
+}
+
+impl Fixture {
+    pub fn now(&self) -> i64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+    pub fn advance(&self, ms: i64) {
+        self.clock.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    /// A new session for the user, who is created if missing. The token is the
+    /// session's ID with a prefix.
+    pub async fn sign_in(&self, user: &str) -> (Caller, String) {
+        sqlx::query("INSERT INTO users (id, created_at) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+            .bind(user)
+            .bind(self.now())
+            .execute(self.state.pool())
+            .await
+            .unwrap();
+        let session = new_id(self.now());
+        let token = format!("token-{session}");
+        sqlx::query(
+            "INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(session.as_str())
+        .bind(user)
+        .bind(token_hash(&token))
+        .bind(self.now())
+        .bind(self.now() + 365 * 24 * 60 * 60 * 1000)
+        .execute(self.state.pool())
+        .await
+        .unwrap();
+        let mut db = self.state.pool().acquire().await.unwrap();
+        let caller = Caller::authenticate(&mut db, &token, self.now())
+            .await
+            .unwrap();
+        (caller, token)
+    }
+
+    pub async fn connect(&self, token: &str) -> Socket {
+        let mut request = format!("ws://{}/v2/sync", self.address)
+            .into_client_request()
+            .unwrap();
+        let bearer = format!("Bearer {token}").parse().unwrap();
+        request.headers_mut().insert("authorization", bearer);
+        let (ws, _) = connect_async(request).await.unwrap();
+        let mut socket = Socket { ws, epoch: 0 };
+        let Some(Server::Welcome { epoch, .. }) = socket.next().await else {
+            panic!("no welcome");
+        };
+        socket.epoch = epoch;
+        socket
+    }
+
+    pub async fn close(self) {
+        self.state.pool().close().await;
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
+            .execute(&self.admin)
+            .await
+            .unwrap();
+    }
+}
+
+pub fn call<C: Command>(op: &str, epoch: i64, command: &C) -> Call {
+    Call::new(Id::new(op).unwrap(), epoch, command).unwrap()
+}
+
+pub struct Socket {
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    pub epoch: i64,
+}
+
+impl Socket {
+    pub async fn send(&mut self, frame: &Client) {
+        let text = serde_json::to_string(frame).unwrap();
+        self.ws.send(Message::Text(text.into())).await.unwrap();
+    }
+
+    /// The next frame, or `None` once the server has closed the socket.
+    pub async fn next(&mut self) -> Option<Server> {
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(20), self.ws.next());
+            match next.await.expect("the server stayed silent") {
+                Some(Ok(Message::Text(text))) => {
+                    return Some(serde_json::from_str(&text).unwrap());
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether nothing arrives for this long.
+    pub async fn quiet(&mut self, time: Duration) -> bool {
+        let until = tokio::time::Instant::now() + time;
+        loop {
+            match tokio::time::timeout_at(until, self.ws.next()).await {
+                Err(_) => return true,
+                Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
+                Ok(_) => return false,
+            }
+        }
+    }
+
+    pub async fn subscribe(&mut self, stream: &str, cursor: Option<i64>) {
+        let stream = stream.into();
+        self.send(&Client::Subscribe { stream, cursor }).await;
+    }
+}

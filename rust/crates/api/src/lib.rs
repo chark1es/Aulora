@@ -1,0 +1,150 @@
+//! The 2.0 wire contract, shared by the server and every client.
+//!
+//! Each feature adds a module with its own commands, queries and event data.
+//! Nothing here needs a central list, so features can grow side by side.
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+mod frame;
+mod id;
+pub use frame::{Client, Server};
+pub use id::Id;
+
+pub const API_VERSION: u32 = 2;
+pub const DISCOVERY: &str = "/.well-known/aulora-v2.json";
+pub const CONFIG: &str = "/v2/config";
+pub const SYNC: &str = "/v2/sync";
+/// `POST /v2/command` with a [`Call`] and `POST /v2/query/<name>` with its arguments.
+pub const COMMAND: &str = "/v2/command";
+pub const QUERY: &str = "/v2/query";
+/// The largest frame that a client may send.
+pub const MAX_CLIENT_FRAME: usize = 256 * 1024;
+/// The largest frame that the server sends.
+pub const MAX_SERVER_FRAME: usize = 4 * 1024 * 1024;
+/// How long an epoch accepts new operations. Receipts outlive it.
+pub const EPOCH_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// A change of durable state, applied at most once for each operation ID.
+pub trait Command: Serialize + DeserializeOwned + Send + 'static {
+    /// `feature.action`, for example `chat.send`.
+    const NAME: &'static str;
+    type Output: Serialize + DeserializeOwned + Send;
+}
+
+/// A read. It has no effect and needs no operation ID.
+pub trait Query: Serialize + DeserializeOwned + Send + 'static {
+    const NAME: &'static str;
+    type Output: Serialize + DeserializeOwned + Send;
+}
+
+/// One command as sent. A retry repeats every field except `epoch`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Call {
+    pub op: Id,
+    /// From the `Welcome` of the connection that sends it.
+    pub epoch: i64,
+    pub name: String,
+    pub args: Value,
+}
+
+impl Call {
+    pub fn new<C: Command>(op: Id, epoch: i64, command: &C) -> serde_json::Result<Self> {
+        Ok(Self {
+            op,
+            epoch,
+            name: C::NAME.into(),
+            args: serde_json::to_value(command)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    /// The request itself is wrong. Sending it again can't help.
+    Invalid,
+    /// The session is missing, expired or revoked.
+    SignInRequired,
+    /// Signed in, and not allowed.
+    Denied,
+    /// Missing, or hidden from this account. The two are never told apart.
+    NotFound,
+    /// It lost to another change, or the operation ID was used for something else.
+    Conflict,
+    /// The operation's epoch has ended and nothing was committed under its ID.
+    Expired,
+    RateLimited,
+    /// Try again with the same operation ID.
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Failure {
+    pub code: Code,
+    /// Safe to show. It never carries internal detail.
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Discovery {
+    pub api_version: u32,
+    pub sync_path: String,
+    pub config_path: String,
+}
+
+impl Default for Discovery {
+    fn default() -> Self {
+        Self {
+            api_version: API_VERSION,
+            sync_path: SYNC.into(),
+            config_path: CONFIG.into(),
+        }
+    }
+}
+
+/// Public facts about the server, readable before signing in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    pub api_version: u32,
+    pub version: String,
+    pub min_client_version: String,
+    pub recommended_client_version: Option<String>,
+    /// Each feature adds its own names, for example `calls`.
+    pub capabilities: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_has_exactly_the_three_agreed_fields() {
+        assert_eq!(
+            serde_json::to_value(Discovery::default()).unwrap(),
+            serde_json::json!({"apiVersion":2,"syncPath":"/v2/sync","configPath":"/v2/config"})
+        );
+    }
+
+    #[test]
+    fn frames_round_trip_and_refuse_unknown_fields() {
+        let call = Call {
+            op: Id::new("op-1").unwrap(),
+            epoch: 7,
+            name: "chat.send".into(),
+            args: serde_json::json!({"body":"hi"}),
+        };
+        let text = serde_json::to_string(&Client::Command(call.clone())).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Client>(&text).unwrap(),
+            Client::Command(call)
+        );
+        let extra = r#"{"type":"subscribe","stream":"a","cursor":null,"admin":true}"#;
+        assert!(serde_json::from_str::<Client>(extra).is_err());
+    }
+}
