@@ -27,7 +27,7 @@ or with real accounts at Google, GitHub or Apple yet.**
 | Chat, attachments, people, notifications and push, "For you" | Done |
 | Calls, meetings, guests, transcripts | Done. The transcriber is still the Python program of 1.x |
 | Boards, notes, GitHub, Google Calendar | Done, without a test against the real services |
-| Files with a history, Office, PDF, pictures and text, Google Drive, Docs, Sheets and Slides | Done, without a test against Google or in Microsoft Office |
+| Files of every kind with a history, Office, PDF, pictures, text, films and sounds, Google Drive, Docs, Sheets and Slides | Done, without a test against Google or in Microsoft Office |
 | Administration, licensing, backups, restore, updates, Coolify | Done |
 | Bots, their API, MCP and webhooks | Done, but [no program that runs bots inside the server](../../rust/deploy/README.md) |
 | Import from 1.x | Done. Only rehearsals work until the last release of 1.x is named in `RELEASE` |
