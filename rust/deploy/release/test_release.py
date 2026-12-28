@@ -201,7 +201,13 @@ class Files(unittest.TestCase):
         for entry in apps["platforms"].values():
             self.assertTrue(entry["url"].startswith(base) and entry["signature"])
             self.assertTrue((out / entry["url"].removeprefix(base)).is_file())
+        self.assertEqual(set(apps["needs"]), {"macos", "windows", "android", "ios"})
         page = (out / "aulora-apps.md").read_text()
+        for need in apps["needs"].values():
+            self.assertRegex(need["version"], r"^\d+(\.\d+)*$")
+            # 1.9.2 takes a longer name for no name.
+            self.assertTrue(0 < len(need["name"]) <= 60)
+            self.assertIn(need["name"], page)
         for name in re.findall(re.escape(base) + r"([^)]+)", page):
             self.assertTrue((out / name).is_file(), name)
         self.assertEqual(page.count(base), 5)
@@ -211,6 +217,18 @@ class Files(unittest.TestCase):
         (out / "install.sh").write_text("another")
         with self.assertRaises(Refused):
             release.sums(out, check=True)
+
+    def test_the_feed_asks_for_what_the_packages_need(self):
+        parts = json.loads((release.HERE / "parts.json").read_text())
+        needs = {kind: need["version"] for kind, need in release.oldest(parts).items()}
+        root = release.ROOT
+        mac = (root / ".github/workflows/rust-release-desktop.yml").read_text()
+        self.assertEqual(re.findall(r'MACOSX_DEPLOYMENT_TARGET: "([\d.]+)"', mac), [needs["macos"]])
+        windows = (root / "rust/apps/desktop/packaging/aulora.nsi").read_text()
+        self.assertIn(needs["windows"].rsplit(".", 1)[1], windows)
+        phone = (root / "rust/apps/mobile-ios/ios/Info.plist").read_text()
+        found = re.search(r"<key>MinimumOSVersion</key>\s*<string>([\d.]+)</string>", phone)
+        self.assertEqual(found[1], needs["ios"])
 
     def test_the_scripts_find_their_program(self):
         out = self.assemble("2.0.0-rc.1", ready=False)
