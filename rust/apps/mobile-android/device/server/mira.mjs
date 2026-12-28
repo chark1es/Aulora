@@ -1,0 +1,206 @@
+// Mira, for the checks of calls. She is in a browser, with LiveKit's own client, so a fault of
+// our engine can't hide behind the same fault on her side. checks/call.rs tells her over a line
+// what to do, and asks what she sees and hears.
+//
+// It also puts TLS in front of LiveKit, with the certificate of the stage. A phone in the world
+// only ever gets such an address, and has to find out itself whether to trust it.
+//
+// usage: mira.mjs <folder with cert.pem, key.pem and conversation.json>
+// Needs NODE_EXTRA_CA_CERTS with the authority of the stage's certificate.
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import { createRequire } from "node:module";
+import net from "node:net";
+import { dirname, join } from "node:path";
+import tls from "node:tls";
+import { PASSWORD, post as send } from "./people.mjs";
+
+const FRONT = 38444;
+const LINE = 38445;
+const PAGE = 38446;
+/** What she plays, in hertz. */
+const TONE = 440;
+const RATE = 48_000;
+
+const folder = process.argv[2];
+const read = (name) => readFileSync(join(folder, name), "utf8");
+const { channel } = JSON.parse(read("conversation.json"));
+// Bun decides where they are.
+const own = createRequire(join(import.meta.dirname, "../../../../../apps/web/package.json"));
+
+tls
+  .createServer({ cert: read("cert.pem"), key: read("key.pem") }, (phone) => {
+    const livekit = net.connect(7880, "127.0.0.1");
+    phone.pipe(livekit).pipe(phone);
+    for (const [one, other] of [[phone, livekit], [livekit, phone]]) {
+      one.on("error", () => other.destroy()).on("close", () => other.destroy());
+    }
+  })
+  .on("tlsClientError", (error) => console.log(`a client gave up: ${error.message}`))
+  .listen(FRONT, "127.0.0.1");
+
+const client = join(dirname(own.resolve("livekit-client")), "livekit-client.esm.mjs");
+http
+  .createServer((request, reply) => {
+    const isClient = request.url === "/livekit-client.mjs";
+    reply.writeHead(200, { "content-type": isClient ? "text/javascript" : "text/html" });
+    reply.end(isClient ? readFileSync(client) : "<!doctype html><title>Mira</title>");
+  })
+  .listen(PAGE, "127.0.0.1");
+
+let token;
+const post = (path, data) => send(path, data, token);
+const ask = (name, args) => post(`/v2/query/${name}`, args);
+const run = (name, args) => post("/v2/command", { op: randomUUID(), epoch: Date.now(), name, args });
+
+const me = await post("/v2/auth/sign-in", { email: "owner@example.test", password: PASSWORD });
+token = me.token;
+
+const browser = await own("@playwright/test").chromium.launch({
+  channel: "chromium",
+  args: ["--autoplay-policy=no-user-gesture-required"],
+});
+const page = await browser.newPage({ ignoreHTTPSErrors: true });
+page.on("console", (line) => console.log(`page: ${line.text()}`));
+page.on("pageerror", (error) => console.log(`page: ${error}`));
+await page.goto(`http://localhost:${PAGE}/`);
+
+/** In the page. */
+async function comes({ url, token, tone }) {
+  const { Room, Track } = await import("/livekit-client.mjs");
+  const audio = new AudioContext();
+  await audio.resume();
+  const room = new Room();
+  // Chromium decodes only what something plays.
+  room.on("trackSubscribed", (track) => track.attach());
+  await room.connect(url, token);
+  const oscillator = new OscillatorNode(audio, { frequency: tone });
+  const volume = new GainNode(audio, { gain: 0.4 });
+  const out = audio.createMediaStreamDestination();
+  oscillator.connect(volume).connect(out);
+  oscillator.start();
+  await room.localParticipant.publishTrack(out.stream.getAudioTracks()[0], {
+    source: Track.Source.Microphone,
+    dtx: false,
+  });
+  window.seat = { room, audio };
+}
+
+/** In the page: what comes from the phone within a second. */
+async function listens() {
+  const [other] = window.seat?.room.remoteParticipants.values() ?? [];
+  const publication = other?.getTrackPublication("microphone");
+  const track = publication?.track;
+  if (!track) return { packets: 0, mutedThere: publication?.isMuted ?? null };
+  const packets = async () => {
+    const all = [...(await track.receiver.getStats()).values()];
+    return all.find((entry) => entry.type === "inbound-rtp")?.packetsReceived ?? 0;
+  };
+  const { audio } = window.seat;
+  const source = audio.createMediaStreamSource(new MediaStream([track.mediaStreamTrack]));
+  const analyser = new AnalyserNode(audio, { fftSize: 8192, smoothingTimeConstant: 0 });
+  source.connect(analyser);
+  const before = await packets();
+  await new Promise((done) => setTimeout(done, 1000));
+  const bins = new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(bins);
+  source.disconnect();
+  let peak = 1;
+  for (let at = 1; at < bins.length; at += 1) if (bins[at] > bins[peak]) peak = at;
+  return {
+    packets: (await packets()) - before,
+    mutedThere: publication.isMuted,
+    hertz: Math.round((peak * audio.sampleRate) / 8192),
+    // Silence has no level, and JSON no infinity.
+    decibels: Number.isFinite(bins[peak]) ? Math.round(bins[peak]) : null,
+  };
+}
+
+/** How much of what the emulator's speaker plays is her tone, in thousandths, over a second. */
+async function speaker() {
+  const recorder = spawn("parec", [
+    "--device=phone_out.monitor", "--raw", "--format=s16le", `--rate=${RATE}`, "--channels=1",
+  ]);
+  const parts = [];
+  recorder.stdout.on("data", (part) => parts.push(part));
+  const failed = new Promise((_, fail) => recorder.once("error", fail));
+  await Promise.race([new Promise((done) => setTimeout(done, 1500)), failed]);
+  recorder.kill();
+  const bytes = Buffer.concat(parts);
+  const count = Math.min(RATE, bytes.length >> 1);
+  let [real, imaginary, power] = [0, 0, 0];
+  for (let at = 0; at < count; at += 1) {
+    const sample = bytes.readInt16LE(2 * at);
+    const angle = (2 * Math.PI * TONE * at) / RATE;
+    real += sample * Math.cos(angle);
+    imaginary += sample * Math.sin(angle);
+    power += sample * sample;
+  }
+  const share = power ? (2 * (real ** 2 + imaginary ** 2)) / (count * power) : 0;
+  return { samples: count, tone: Math.round(1000 * share) };
+}
+
+let seat = null;
+const start = () => run("calls.start", { channel, kind: "voice", client: "mira-in-a-browser" });
+const does = {
+  /** Starts the call of the conversation with Theo, or comes into the one that there is. */
+  async enter() {
+    const entry = await start();
+    if (entry.type !== "joined") throw new Error(`she can't come in: ${entry.type}`);
+    seat = { call: entry.call.id, generation: entry.generation };
+    const granted = await ask("calls.grant", seat);
+    if (granted.type !== "grant") throw new Error(`she gets no way in: ${granted.type}`);
+    const { url, token } = granted.grant;
+    await page.evaluate(comes, { url, token, tone: TONE });
+    await run("calls.set_media", { ...seat, muted: false });
+    return { created: entry.created };
+  },
+  /** What the server says about the phone, and what arrives from it. */
+  async look() {
+    const { participants } = await ask("calls.get", { call: seat.call });
+    const others = participants.filter(({ user }) => user !== me.user);
+    const muted = others[0]?.media.muted ?? null;
+    return { people: others.length, muted, ...(await page.evaluate(listens)) };
+  },
+  speaker,
+  async leave() {
+    if (!seat) return {};
+    const old = seat;
+    seat = null;
+    await page.evaluate(async () => {
+      await window.seat?.room.disconnect();
+      await window.seat?.audio.close();
+      window.seat = null;
+    });
+    await run("calls.leave", old);
+    return {};
+  },
+  /** Ends the conversation's call for everyone. Nothing says whether there is one, so she
+   * goes in, or starts it, which rings on the phone for a moment. */
+  async end() {
+    await does.leave();
+    const entry = await start();
+    if (entry.type !== "joined") throw new Error(`she can't come in: ${entry.type}`);
+    await run("calls.end", { call: entry.call.id });
+    return { left: !entry.created };
+  },
+};
+
+net
+  .createServer((line) => {
+    let text = "";
+    line.on("error", () => {});
+    line.on("data", async (part) => {
+      text += part;
+      if (!text.endsWith("\n")) return;
+      const wish = text.trim();
+      const answer = await Promise.resolve()
+        .then(() => does[wish]())
+        .catch((error) => ({ error: String(error) }));
+      console.log(`${wish}: ${JSON.stringify(answer)}`);
+      line.end(JSON.stringify(answer));
+    });
+  })
+  .listen(LINE, "127.0.0.1", () => console.log("Mira is there"));

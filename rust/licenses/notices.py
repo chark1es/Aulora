@@ -49,7 +49,7 @@ SYSTEMS = {
 }
 # What people get has calls. The usual build leaves them out.
 FEATURES = {package: ["--features", "calls"]
-            for package in ("aulora-desktop", "aulora-mobile-ios")}
+            for package in ("aulora-desktop", "aulora-mobile-android", "aulora-mobile-ios")}
 PHONES, DESKTOP = {"android", "ios"}, {"linux", "macos", "windows"}
 EVERYWHERE = PHONES | DESKTOP
 
