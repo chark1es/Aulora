@@ -2,7 +2,6 @@
 //! menus and links from outside.
 use crate::{
     Event,
-    account::AccountFeature,
     instance::Handed,
     motion, notices, open,
     people::{Heard, People, id_of},
@@ -16,6 +15,8 @@ use async_channel::Sender;
 use aulora_account::Accounts;
 use aulora_client_notices::Badge;
 use aulora_conversation::Say;
+use aulora_desktop_board::BoardFeature;
+use aulora_drive_gpui::DriveFeature;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
     AccountRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, Which,
@@ -470,10 +471,36 @@ impl Desktop {
     }
 
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
-        features::register(AccountFeature(people.clone()));
+        aulora_settings_desktop::register();
         features::register(WorkspaceFeature(people.clone()));
+        // Every section of its own, one a line.
+        features::register(BoardFeature::default());
+        features::register(DriveFeature);
+        aulora_ui_connections::install();
         let desktop = Rc::downgrade(self);
-        cx.observe(&people, move |_, cx| {
+        let rescue = move |words: Vec<String>, cx: &mut App| {
+            if let Some(desktop) = desktop.upgrade() {
+                let words = words.into_iter().map(SharedString::from);
+                desktop.refused.borrow_mut().extend(words);
+                desktop.go_on(cx);
+            }
+        };
+        aulora_desktop_notes::register(rescue, cx);
+        let desktop = Rc::downgrade(self);
+        let mut kept: Vec<u64> = vec![];
+        cx.observe(&people, move |people, cx| {
+            // This runs often, and the accounts are mostly the same.
+            let all = people.read(cx).accounts().all();
+            if !all
+                .iter()
+                .map(|account| account.number)
+                .eq(kept.iter().copied())
+            {
+                kept = all.iter().map(|account| account.number).collect();
+                for server in all.iter().filter_map(id_of).collect::<Vec<_>>() {
+                    aulora_ui_connections::keep(&server, cx);
+                }
+            }
             if let Some(desktop) = desktop.upgrade() {
                 desktop.follow_people(cx);
             }
@@ -553,6 +580,10 @@ impl Desktop {
             return;
         };
         let profile = people.read(cx).profile();
+        for server in &profile.servers {
+            // Sends what an earlier start couldn't save, and loads nothing else.
+            aulora_desktop_notes::attend(&server.id, cx);
+        }
         let shown = self.servers.borrow().as_ref() == Some(&profile);
         if !shown && let Some(peer) = self.peer() {
             self.servers.replace(Some(profile.clone()));
@@ -1272,6 +1303,9 @@ impl Desktop {
         let before = self.menus.replace(Some(state));
         if before == Some(state) {
             return;
+        }
+        if state.call.active && !before.is_some_and(|it| it.call.active) {
+            aulora_player::pause_all(cx);
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if before.map(|it| it.call) != Some(state.call)

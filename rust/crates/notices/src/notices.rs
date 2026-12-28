@@ -6,14 +6,14 @@ use aulora_account::{Do, Now, Told};
 use aulora_api::{
     Command, Id,
     chat::{MarkRead, SeeThread, SeeThreads},
-    notifications::{SetBroadcasts, SetConnections, SetDnd, SetLevel, SetMute, SetReviews},
+    notifications::{Reason, SetBroadcasts, SetConnections, SetDnd, SetLevel, SetMute, SetReviews},
     people::SetStatus,
 };
 use aulora_api_client::News;
 use aulora_client_chat::unread::Total;
 
 use crate::{
-    Back, Choices, Edit, Host, Inbox, Outcome, Place, Settings, Step, View,
+    Back, Choices, Cue, Edit, Host, Inbox, Outcome, Place, Settings, Step, View,
     account::{Cx, One, Shared},
     choices::{One as Single, split},
 };
@@ -364,6 +364,17 @@ impl Notices {
     /// Until when this device is quiet, in Unix milliseconds.
     pub fn quiet_until(&self, now: Now) -> Option<i64> {
         self.shared.settings.quiet_until(now.unix, self.shared.zone)
+    }
+
+    /// How loud a call of this account may ring now, in percent. Nothing if it has to be silent:
+    /// for quiet hours, a pause, Do Not Disturb, or because its sound is off.
+    pub fn ringtone(&self, number: u64, now: Now) -> Option<u8> {
+        let Shared { settings, zone, .. } = &self.shared;
+        let one = self.ones.get(&number)?;
+        let is_silent = !settings.sounds.has(Cue::Ring)
+            || settings.silences(Reason::Call, now.unix, *zone)
+            || one.choices.disturbs(Reason::Call);
+        (!is_silent).then_some(settings.sounds.volume)
     }
 
     /// Nothing without the account.

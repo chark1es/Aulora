@@ -10,6 +10,10 @@ use std::collections::BTreeSet;
 /// With more news than this at once the list is read again as a whole.
 const FEW: usize = 8;
 
+/// [`Shelf::Recent`] has no stream. Read it again when it is opened, after a connection comes
+/// back, after news of any other list, and this often while somebody looks at it.
+pub const RECENT_MS: u64 = 60_000;
+
 /// Where a person finds files. The server has no folders.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {

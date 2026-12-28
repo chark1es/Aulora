@@ -1,0 +1,343 @@
+//! All notes, by folder and by tag.
+use crate::{
+    actions::{
+        FolderDialog, NewFolder, NewNote, NewTag, NoteDialog, TagDialog, folder_name, note_title,
+    },
+    search::Search,
+    shelf::Shelf,
+};
+use aulora_api::{
+    Id,
+    notes::{Folder, NoteSummary, Tag},
+};
+use aulora_client_notes::{Branch, Which};
+use aulora_web_identity::moment;
+use aulora_web_shell::{Route, Shell};
+use aulora_web_ui::{For, Show, fresh_id};
+use aulora_web_workspace::workspace;
+use leptos::{ev::DragEvent, prelude::*};
+
+pub fn library(shell: Shell) -> AnyView {
+    let shelf = Shelf::new(shell);
+    let which = RwSignal::new(Which::All);
+    // A note on its way to a folder.
+    let dragged = RwSignal::new(None::<Id>);
+    let (new_note, new_folder, new_tag, searching) = (
+        RwSignal::new(false),
+        RwSignal::new(false),
+        RwSignal::new(false),
+        RwSignal::new(false),
+    );
+    let chosen = RwSignal::new(None::<Id>);
+    let (folder, tag) = (RwSignal::new(None::<Folder>), RwSignal::new(None::<Tag>));
+    let here = Signal::derive(move || match which.get() {
+        Which::Folder(id) => Some(id),
+        _ => None,
+    });
+    Effect::new(move |_| {
+        // What was chosen can be deleted by someone else.
+        let gone = which.with(|which| match which {
+            Which::Folder(id) => shelf.read(|s| s.folder(id).is_none()),
+            Which::Tag(id) => shelf.read(|s| s.tags().iter().all(|tag| tag.id != *id)),
+            _ => Some(false),
+        });
+        if gone == Some(true) {
+            which.set(Which::All);
+        }
+    });
+    let creates = Memo::new(move |_| shelf.may(|rights| rights.create().is_ok()));
+    let edits = Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok()));
+    let here_name = move || {
+        let named = which.with(|which| match which {
+            Which::All => Some(Some("All notes".to_owned())),
+            Which::Unfiled => Some(Some("Without a folder".into())),
+            Which::Archived => Some(Some("Archived".into())),
+            Which::Folder(id) => shelf.read(|s| s.folder(id).map(|own| folder_name(&own.name))),
+            Which::Tag(id) => shelf.read(|s| {
+                let tags = s.tags();
+                let own = tags.into_iter().find(|tag| tag.id == *id)?;
+                Some(own.name.clone())
+            }),
+        });
+        named.flatten().unwrap_or_default()
+    };
+    let notes = Memo::new(move |_| {
+        let found = which
+            .with(|which| shelf.read(|s| s.notes(which).into_iter().cloned().collect::<Vec<_>>()));
+        found.unwrap_or_default()
+    });
+    let loading = move || shelf.read(|_| ()).is_none() && !shelf.closed.get();
+    let coming = move || shelf.read(|shelves| shelves.next().is_some()) == Some(true);
+    let heading = fresh_id("notes");
+    let row = move |note: NoteSummary| {
+        view! { <Row shelf note edits=edits chosen dragged /> }
+    };
+    view! {
+        <div class="library">
+            <header>
+                <h1>"Notes"</h1>
+                <button class="button" type="button" on:click=move |_| searching.set(true)>
+                    "Search"
+                </button>
+                <Show when=move || creates.get()>
+                    <button
+                        class="button primary"
+                        type="button"
+                        on:click=move |_| new_note.set(true)
+                    >
+                        "New note"
+                    </button>
+                    <button class="button" type="button" on:click=move |_| new_folder.set(true)>
+                        "New folder"
+                    </button>
+                </Show>
+                <Show when=move || edits.get()>
+                    <button class="button" type="button" on:click=move |_| new_tag.set(true)>
+                        "New tag"
+                    </button>
+                </Show>
+            </header>
+            <Show when=move || shelf.closed.get()>
+                <p>"You can't see any notes."</p>
+            </Show>
+            <Show when=loading>
+                <p class="hint" role="status">
+                    "Loading…"
+                </p>
+            </Show>
+            <Show when=move || shelf.read(|_| ()).is_some()>
+                <div class="shelves">
+                    <Places shelf which dragged folder tag edits />
+                    <section aria-labelledby=heading.clone()>
+                        <h2 id=heading.clone()>{here_name}</h2>
+                        <Show when=move || notes.with(Vec::is_empty) && !coming()>
+                            <p class="hint">"There is no note here."</p>
+                        </Show>
+                        <ul role="list" class="note-list" aria-labelledby=heading.clone()>
+                            <For
+                                each=move || notes.get()
+                                key=|note| {
+                                    (note.id.clone(), note.revision, note.updated_at)
+                                }
+                                children=row
+                            />
+                        </ul>
+                        <Show when=coming>
+                            <p class="hint" role="status">
+                                "Loading older notes…"
+                            </p>
+                        </Show>
+                    </section>
+                </div>
+            </Show>
+            <NewNote open=new_note shelf folder=here />
+            <NewFolder open=new_folder shelf parent=here />
+            <NewTag open=new_tag shelf />
+            <NoteDialog shelf chosen />
+            <FolderDialog shelf chosen=folder />
+            <TagDialog shelf chosen=tag />
+            <Search open=searching shell />
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn Row(
+    shelf: Shelf,
+    note: NoteSummary,
+    edits: Memo<bool>,
+    chosen: RwSignal<Option<Id>>,
+    dragged: RwSignal<Option<Id>>,
+) -> impl IntoView {
+    let id = StoredValue::new(note.id.clone());
+    let title = note_title(&note);
+    let named = title.clone();
+    let editor = note.last_editor.clone();
+    let tags = note.tags.clone();
+    let tags = move || {
+        let all = shelf.read(|shelves| {
+            let mut own = shelves.tags();
+            own.retain(|tag| tags.contains(&tag.id));
+            own.into_iter().cloned().collect::<Vec<Tag>>()
+        });
+        let label = |tag: Tag| {
+            view! {
+                <li class="tag label" style=("--label", tag.color)>
+                    {tag.name}
+                </li>
+            }
+        };
+        all.unwrap_or_default()
+            .into_iter()
+            .map(label)
+            .collect_view()
+    };
+    let begin = move |event: DragEvent| {
+        if !edits.get_untracked() {
+            return;
+        }
+        // Some browsers drag nothing without data.
+        if let Some(data) = event.data_transfer() {
+            let _ = data.set_data("text/plain", &id.with_value(ToString::to_string));
+        }
+        dragged.set(Some(id.get_value()));
+    };
+    view! {
+        <li class="note-row" on:dragstart=begin on:dragend=move |_| dragged.set(None)>
+            <a href=Route::Note(note.id).to_string()>{title}</a>
+            <p class="hint preview">{note.preview}</p>
+            <ul role="list" class="labels" aria-label="Tags">
+                {tags}
+            </ul>
+            <p class="hint">
+                {move || workspace().name(&editor)} " · " {moment(note.updated_at)}
+            </p>
+            <button
+                class="more"
+                type="button"
+                aria-haspopup="dialog"
+                aria-label=format!("Actions for {named}")
+                on:click=move |_| chosen.set(Some(id.get_value()))
+            >
+                "⋯"
+            </button>
+        </li>
+    }
+}
+
+/// The folders, the tags and the other views, with how much is in each.
+#[component]
+fn Places(
+    shelf: Shelf,
+    which: RwSignal<Which>,
+    dragged: RwSignal<Option<Id>>,
+    folder: RwSignal<Option<Folder>>,
+    tag: RwSignal<Option<Tag>>,
+    edits: Memo<bool>,
+) -> impl IntoView {
+    // A folder takes a note that is dropped on it, and so does "no folder".
+    let over = RwSignal::new(None::<Which>);
+    let entry = move |own: Which, name: String, depth: usize| {
+        let own = StoredValue::new(own);
+        let count = Memo::new(move |_| {
+            let count = own.with_value(|own| shelf.read(|shelves| shelves.count(own)));
+            count.unwrap_or(0)
+        });
+        let takes = move || {
+            let holds = own.with_value(|own| matches!(own, Which::Folder(_) | Which::Unfiled));
+            holds && dragged.with_untracked(Option::is_some)
+        };
+        let drop = move |event: DragEvent| {
+            if !takes() {
+                return;
+            }
+            event.prevent_default();
+            over.set(None);
+            let to = own.with_value(|own| match own {
+                Which::Folder(id) => Some(id.clone()),
+                _ => None,
+            });
+            let note = dragged.get_untracked().and_then(|id| shelf.note(&id));
+            if let Some(note) = note.filter(|note| note.folder != to) {
+                shelf.file(&note, move |_, change| change.folder = Some(to.clone()));
+            }
+        };
+        view! {
+            <button
+                class="place"
+                type="button"
+                style=("--depth", depth.to_string())
+                aria-current=move || {
+                    which.with(|now| own.with_value(|own| now == own)).then_some("true")
+                }
+                class:over=move || over.with(|o| own.with_value(|own| o.as_ref() == Some(own)))
+                on:click=move |_| which.set(own.get_value())
+                on:dragover=move |event| {
+                    if takes() {
+                        event.prevent_default();
+                        over.set(Some(own.get_value()));
+                    }
+                }
+                on:dragleave=move |_| over.set(None)
+                on:drop=drop
+            >
+                <span>{name}</span>
+                <span class="hint">{move || count.get()}</span>
+            </button>
+        }
+    };
+    let tree = Memo::new(move |_| shelf.read(|shelves| shelves.tree()).unwrap_or_default());
+    let folders = move |one: Branch| {
+        let name = folder_name(&one.folder.name);
+        let label = format!("Actions for the folder {name}");
+        let own = StoredValue::new(one.folder.clone());
+        view! {
+            <li class="item">
+                {entry(Which::Folder(one.folder.id), name, one.depth)}
+                <Show when=move || edits.get()>
+                    <button
+                        class="more"
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-label=label.clone()
+                        on:click=move |_| folder.set(Some(own.get_value()))
+                    >
+                        "⋯"
+                    </button>
+                </Show>
+            </li>
+        }
+    };
+    let tags = Memo::new(move |_| {
+        let all = shelf.read(|shelves| shelves.tags().into_iter().cloned().collect::<Vec<Tag>>());
+        all.unwrap_or_default()
+    });
+    let labels = move |one: Tag| {
+        let label = format!("Actions for the tag {}", one.name);
+        let own = StoredValue::new(one.clone());
+        view! {
+            <li class="item">
+                {entry(Which::Tag(one.id), one.name, 0)}
+                <Show when=move || edits.get()>
+                    <button
+                        class="more"
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-label=label.clone()
+                        on:click=move |_| tag.set(Some(own.get_value()))
+                    >
+                        "⋯"
+                    </button>
+                </Show>
+            </li>
+        }
+    };
+    view! {
+        <nav class="places" aria-label="Folders and tags">
+            {entry(Which::All, "All notes".into(), 0)}
+            {entry(Which::Unfiled, "Without a folder".into(), 0)}
+            <Show when=move || !tree.with(Vec::is_empty)>
+                <h2>"Folders"</h2>
+            </Show>
+            <ul role="list" aria-label="Folders">
+                <For
+                    each=move || tree.get()
+                    key=|one| (one.folder.id.clone(), one.folder.name.clone(), one.depth)
+                    children=folders
+                />
+            </ul>
+            <Show when=move || !tags.with(Vec::is_empty)>
+                <h2>"Tags"</h2>
+            </Show>
+            <ul role="list" aria-label="Tags">
+                <For
+                    each=move || tags.get()
+                    key=|one| (one.id.clone(), one.name.clone(), one.color.clone())
+                    children=labels
+                />
+            </ul>
+            {entry(Which::Archived, "Archived".into(), 0)}
+        </nav>
+    }
+}

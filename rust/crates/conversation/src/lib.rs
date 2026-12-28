@@ -5,11 +5,13 @@
 //! and answers with [`Out`]: what to do about it, and which rows look different now. The
 //! rules for messages are those of `aulora-client-chat`.
 
+pub mod codes;
 mod conversation;
 mod drawer;
 mod files;
 mod line;
 mod naming;
+pub mod offering;
 mod post;
 mod search;
 mod shelf;
@@ -39,7 +41,7 @@ pub use self::{
     post::{Leave, Post},
     search::{Archives, Fill, Find, Found, Index, Next, Search},
     shelf::{Edge, Keep, Kept, Shelf, Unfinished},
-    talks::{Say, Step, Talks},
+    talks::{Pressed, Say, Step, Talks},
 };
 
 /// Two clocks. `ticks` is in milliseconds, from any start, and never goes back. `server` is

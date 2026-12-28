@@ -16,9 +16,11 @@ have been through several rounds with the real server. The web client still has 
 | [`Post`](src/post.rs) | Messages on their way, one for each account |
 | [`Index`, `Archives`](src/search.rs) | Fill the search on the device: first what each channel had since the last time, then its past, a page at a time |
 | [`Talks`](src/talks.rs) | All open conversations of one account and its search, together with its store and connection. An app talks to this one |
+| [`Talks::recent`](src/talks.rs), [`codes`](src/codes.rs) | The emojis that someone used last, from the store of the account, and `:codes:` while they write. The list and the picker are in [`aulora-client-emoji`](../client-emoji/README.md) |
 | [`Talks::post`](src/talks.rs) | The outbox for the commands of every other feature. They leave with the messages, and in the order of their stream |
 | [`Drawer`](src/drawer.rs) | Does what `Talks` wants from the store, in the store's thread |
 | [`nameable`, `named`](src/naming.rs) | Whom and what someone can name in a conversation, and what the names in a message stand for |
+| [`offering::Naming`](src/offering.rs) | What a field offers while someone writes a name. Comments on cards and notes use it too |
 | [`Added`, `Going`, `Picked`, `About`](src/files.rs) | Files in messages: on their way to the server, what is known of them there, and their bytes on the way back |
 | [`Search`](src/search.rs) | One search field. The server is asked about every hit before it is shown |
 
@@ -83,6 +85,13 @@ Nothing in here ever holds a whole file.
 2. `Say::Added` means that `Talks::added` and `Talks::waits_for` say something else than before.
 3. `Step::frees` names sources that nobody needs any more. After a start wait for `Say::Sources`, and delete
    every copy that isn't in `Talks::sources`.
+
+**One that may say where it was taken.** Clean photos and films with `aulora-client-clean` before `picked`. If that
+can't be done, call `Talks::ask_about` instead. The file stays with `Going::Asks`, also after a restart, and nothing of it
+leaves before the person has answered: `Talks::send_anyway`, or `Talks::remove`. Whoever presses Send meanwhile keeps
+their text. So ask `Talks::press_send` first: it names the file that needs the focus, and remembers the wish. `Say::Send`
+comes after the last answer, and then the app sends as usual. Three things take the wish back: a change of the text, a
+second press on Send, and `Talks::take_back`, for Escape on the question. After that they press Send again.
 
 **Sending.** A message can be sent before its files are there. It waits for them, also after a restart, and
 stays at the end of `unsent`, while later messages go ahead. It only gets into the outbox with a connection and

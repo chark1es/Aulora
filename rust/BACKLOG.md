@@ -20,6 +20,19 @@ The measurements above still decide whether it is enough.
   who there is, and to begin a conversation.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
+- **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
+  each system's player would need a source of its own that waits for the missing parts.
+
+- **Typing in a very long note with a screen reader on, before 2.0.** Every frame describes the whole text to the
+  screen reader again: up to 100,000 characters, each with its place. **Not measured yet.** This prints the time of
+  a key with a screen reader and without one:
+
+  ```sh
+  cargo test --release --locked -p aulora-ui-gpui --lib how_long_a_key_takes -- --ignored --nocapture
+  ```
+
+  If a key takes more than about 50 ms with one, keep the description of the lines that didn't change, as
+  `input/shape.rs` does for shaping.
 
 ## Desktop shell (M1)
 
@@ -106,6 +119,14 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - Acrobat has not opened any output.
 - An annotation that was saved can't be removed or changed.
 - Text that only a font program explains reads as unknown.
+
+## Files section of the native apps
+
+1.x has neither of these, and the feature audit asks for neither.
+
+- **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
+  (`GoogleChange::AddTab` and the two after it).
+- **Two versions side by side.** Someone who decides between two versions looks at one after the other.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 

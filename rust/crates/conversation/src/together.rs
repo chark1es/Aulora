@@ -784,6 +784,28 @@ fn a_change_of_another_feature_survives_a_restart_too() {
     assert!(app.talks.posted().is_empty());
 }
 
+#[test]
+fn the_last_emojis_stay_on_this_device() {
+    let mut app = App::online();
+    let tone = aulora_client_emoji::Tone::ALL[0];
+    app.call(|talks, _, now| talks.used("🎉", "party popper", now));
+    app.call(|talks, _, now| talks.set_tone(Some(tone), now));
+    assert!(app.says.contains(&Say::Recent));
+    // The next start is slow, and someone chooses one before the store has answered.
+    app.slow = true;
+    app.restart();
+    assert!(app.talks.recent().emojis().is_empty());
+    app.call(|talks, _, now| talks.used("👀", "eyes", now));
+    assert_eq!(app.talks.recent().emojis(), ["👀"], "it counts at once");
+    app.slow = false;
+    app.settle();
+    assert_eq!(app.talks.recent().emojis(), ["👀", "🎉"]);
+    assert_eq!(app.talks.recent().tone, Some(tone));
+    assert_eq!(app.talks.recent().quick(2)[1], ("🎉", "party popper"));
+    app.restart();
+    assert_eq!(app.talks.recent().emojis(), ["👀", "🎉"]);
+}
+
 // Files.
 
 /// One full part and a small one.
@@ -1041,6 +1063,155 @@ fn a_file_that_cant_be_read_says_so_and_can_be_tried_again() {
     assert_eq!(app.frees, ["copy-1"]);
     let sent = app.talk("c").draft(&Slot::Channel).is_empty();
     assert!(sent && app.added().is_empty() && !app.talks.is_busy());
+}
+
+impl App {
+    /// A photo that may say where it was taken.
+    fn asks(&mut self) -> u64 {
+        let file = self.add("lake.dng");
+        self.call(|talks, accounts, now| talks.ask_about(accounts, file, picture("copy-1"), now));
+        assert_eq!(self.added()[0].going, Going::Asks);
+        file
+    }
+
+    /// Someone presses Send.
+    fn press_send(&mut self) -> Pressed {
+        let mut pressed = None;
+        self.call(|talks, accounts, now| {
+            let (means, step) = talks.press_send(accounts, &id("c"), &Slot::Channel, now);
+            pressed = Some(means);
+            step
+        });
+        pressed.unwrap()
+    }
+
+    fn is_wanted(&self) -> bool {
+        self.talks.is_wanted(&id("c"), &Slot::Channel)
+    }
+
+    /// Whether the app has to send it now.
+    fn has_to_send(&mut self) -> bool {
+        let sends = |say: &Say| {
+            matches!(
+                say,
+                Say::Send {
+                    slot: Slot::Channel,
+                    ..
+                }
+            )
+        };
+        std::mem::take(&mut self.says).iter().any(sends)
+    }
+}
+
+#[test]
+fn a_message_waits_for_the_answer_about_its_photo_also_after_a_restart() {
+    let mut app = App::in_c();
+    app.write("c", "the lake");
+    assert_eq!(app.press_send(), Pressed::Send, "nothing is in the way");
+    let file = app.asks();
+    assert_eq!(app.press_send(), Pressed::Asks(file));
+    assert!(app.is_wanted() && !app.has_to_send());
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "the lake");
+    assert!(!app.talks.is_busy(), "it waits for the person");
+    app.starts_again();
+    app.open("c");
+    assert!(app.is_wanted() && !app.has_to_send());
+    assert!(app.calls("attachments.start").is_empty());
+    let file = app.added()[0].file;
+    app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
+    assert!(app.has_to_send() && !app.is_wanted());
+    app.send("c", "o1", "the lake");
+    app.arrives("a1");
+    let message = &app.calls("chat.send")[0]["args"];
+    assert_eq!(message["body"], "the lake");
+    assert_eq!(message["attachments"], json!(["a1"]));
+}
+
+#[test]
+fn an_answer_can_come_before_the_conversation_is_open_again() {
+    let mut app = App::in_c();
+    app.write("c", "the lake");
+    app.asks();
+    app.press_send();
+    app.starts_again();
+    let file = app.added()[0].file;
+    app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
+    assert!(!app.has_to_send(), "nobody could send it");
+    // It opens, and its draft is still on the way.
+    app.slow = true;
+    app.open("c");
+    assert!(!app.has_to_send());
+    app.slow = false;
+    app.settle();
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "the lake");
+    assert!(app.has_to_send());
+    app.call(|talks, accounts, now| talks.pause(accounts, now));
+    assert!(!app.has_to_send(), "only once");
+}
+
+#[test]
+fn a_message_stays_if_someone_goes_on_writing_or_takes_it_back() {
+    // They change the text, press Send again, or press Escape on the question.
+    for how in ["writes", "presses", "escapes"] {
+        let mut app = App::in_c();
+        let file = app.asks();
+        app.write("c", "the lake");
+        assert_eq!(app.press_send(), Pressed::Asks(file));
+        assert!(app.is_wanted());
+        match how {
+            "writes" => app.write("c", "the lake at"),
+            "presses" => assert_eq!(app.press_send(), Pressed::TakenBack),
+            _ => app.call(|talks, accounts, now| {
+                talks.take_back(accounts, &id("c"), &Slot::Channel, now)
+            }),
+        }
+        assert!(!app.is_wanted(), "{how}");
+        assert_eq!(
+            app.added()[0].going,
+            Going::Asks,
+            "the question is still there"
+        );
+        // The next press is a first one again, with the text as it is now.
+        assert_eq!(app.press_send(), Pressed::Asks(file));
+        assert!(app.is_wanted());
+        app.write("c", "the lake at noon");
+        app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
+        assert!(!app.has_to_send(), "{how}");
+        assert_eq!(app.talk("c").draft(&Slot::Channel), "the lake at noon");
+        assert_eq!(app.press_send(), Pressed::Send);
+    }
+}
+
+#[test]
+fn without_the_photo_a_message_goes_only_if_something_is_left() {
+    for (text, goes) in [("the lake", true), ("", false)] {
+        let mut app = App::in_c();
+        app.write("c", text);
+        let file = app.asks();
+        app.press_send();
+        app.call(|talks, accounts, now| talks.remove(accounts, file, now));
+        assert_eq!(app.has_to_send(), goes, "{text:?}");
+        assert_eq!(app.frees, ["copy-1"]);
+        assert!(app.calls("attachments.start").is_empty());
+    }
+}
+
+#[test]
+fn a_question_can_come_after_its_message_was_sent() {
+    let mut app = App::in_c();
+    let file = app.add("lake.dng");
+    app.send("c", "o1", "the lake");
+    app.call(|talks, accounts, now| talks.ask_about(accounts, file, picture("copy-1"), now));
+    assert_eq!(app.talks.waits_for(&id("o1"))[0].going, Going::Asks);
+    assert!(app.talks.unsent()[0].failed.is_none() && !app.talks.is_busy());
+    // The next message has nothing to do with it.
+    app.write("c", "and");
+    assert_eq!(app.press_send(), Pressed::Send);
+    app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
+    app.arrives("a1");
+    let message = &app.calls("chat.send")[0];
+    assert_eq!(message["op"], "o1");
 }
 
 #[test]

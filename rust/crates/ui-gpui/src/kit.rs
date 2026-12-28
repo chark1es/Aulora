@@ -164,6 +164,32 @@ pub fn choice(
         .child(tiny(about).text_color(c(colors.text_muted)))
 }
 
+/// One sign of many, such as an emoji in a grid. The keyboard stays with the grid, so say what
+/// is `chosen` with [`spoken`]. `name` is for screen readers.
+pub fn cell(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    sign: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+    chosen: bool,
+) -> Stateful<Div> {
+    let id = id.into();
+    super::row()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::GridCell)
+        .aria_label(name)
+        .aria_selected(chosen)
+        .cursor_pointer()
+        .flex_none()
+        .justify_center()
+        .rounded(s(1))
+        .text_size(fs(FontSize::Title))
+        .hover(|x| x.bg(c(colors.surface_2)))
+        .when(chosen, |x| x.bg(c(colors.surface_3)))
+        .child(sign.into())
+}
+
 /// A button that shows what the caller puts into it, such as a picture. `spoken` says what a
 /// press does.
 pub fn frame(
@@ -386,4 +412,161 @@ pub fn row(
         .when(look.count == 0 && look.strong, |x| {
             x.child(navigation::dot(colors))
         })
+}
+
+/// Where a [`slider`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    pub at: f64,
+    pub most: f64,
+    /// How far one press of an arrow key goes.
+    pub step: f64,
+}
+
+impl Slide {
+    /// Where a key leads. Nothing for all others.
+    fn by_key(self, key: &str) -> Option<f64> {
+        let to = match key {
+            "left" | "down" => self.at - self.step,
+            "right" | "up" => self.at + self.step,
+            "pagedown" => self.at - self.step * 5.,
+            "pageup" => self.at + self.step * 5.,
+            "home" => 0.,
+            "end" => self.most,
+            _ => return None,
+        };
+        Some(self.within(to))
+    }
+
+    fn within(self, to: f64) -> f64 {
+        to.clamp(0., self.most.max(0.))
+    }
+
+    fn part(self) -> f64 {
+        if self.most > 0. {
+            (self.at / self.most).clamp(0., 1.)
+        } else {
+            0.
+        }
+    }
+}
+
+/// A bar to pull at, from 0 to the most, with the mouse, the arrow keys or a screen reader.
+/// `spoken` says what it is for, and `value` where it is, in words. `change` gets the new
+/// place, and draws it by itself.
+pub fn slider(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    spoken: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    slide: Slide,
+    change: impl Fn(f64, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let id = id.into();
+    let change = std::rc::Rc::new(change);
+    let bar = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let measured = bar.clone();
+    let pull = {
+        let change = change.clone();
+        move |x: Pixels, w: &mut Window, cx: &mut App| {
+            let bar = bar.get();
+            if bar.size.width > px(0.) {
+                let part = f64::from((x - bar.origin.x) / bar.size.width);
+                change(slide.within(part * slide.most), w, cx);
+            }
+        }
+    };
+    let pulled = pull.clone();
+    let (keys, set, more, less) = (change.clone(), change.clone(), change.clone(), change);
+    let line = |part: f64| {
+        div()
+            .h(s(1))
+            .rounded_full()
+            .w(relative(part as f32))
+            .bg(c(colors.control))
+    };
+    div()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::Slider)
+        .aria_label(spoken)
+        .aria_value(value)
+        .aria_numeric_value(slide.at)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(slide.most)
+        .aria_numeric_value_step(slide.step)
+        .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
+            if let Some(accesskit::ActionData::NumericValue(to)) = data {
+                set(slide.within(*to), w, cx);
+            }
+        })
+        .on_a11y_action(AccessibleAction::Increment, move |_, w, cx| {
+            more(slide.within(slide.at + slide.step), w, cx);
+        })
+        .on_a11y_action(AccessibleAction::Decrement, move |_, w, cx| {
+            less(slide.within(slide.at - slide.step), w, cx);
+        })
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .relative()
+        .flex()
+        .items_center()
+        .h(s(6))
+        .min_w(s(16))
+        .rounded(s(1))
+        .focus_visible(|x| x.shadow(ring(colors)))
+        .on_key_down(move |event, w, cx| {
+            let stroke = &event.keystroke;
+            if stroke.modifiers != Modifiers::default() {
+                return;
+            }
+            if let Some(to) = slide.by_key(&stroke.key) {
+                keys(to, w, cx);
+                cx.stop_propagation();
+            }
+        })
+        .on_mouse_down(MouseButton::Left, move |event, w, cx| {
+            pull(event.position.x, w, cx);
+        })
+        .on_mouse_move(move |event, w, cx| {
+            if event.dragging() {
+                pulled(event.position.x, w, cx);
+            }
+        })
+        .child(
+            div()
+                .w_full()
+                .h(s(1))
+                .rounded_full()
+                .bg(c(colors.surface_3))
+                .child(line(slide.part())),
+        )
+        .child(
+            canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                .absolute()
+                .size_full(),
+        )
+}
+
+#[cfg(test)]
+mod slider_tests {
+    use super::Slide;
+
+    #[test]
+    fn keys_move_a_slider_within_its_ends() {
+        let slide = Slide {
+            at: 7.,
+            most: 20.,
+            step: 5.,
+        };
+        assert_eq!(slide.by_key("right"), Some(12.));
+        assert_eq!(slide.by_key("pageup"), Some(20.));
+        assert_eq!(slide.by_key("home"), Some(0.));
+        assert_eq!(slide.by_key("pagedown"), Some(0.));
+        assert_eq!(slide.by_key("a"), None);
+        assert!((slide.part() - 0.35).abs() < 1e-9);
+        let empty = Slide { most: 0., ..slide };
+        assert_eq!((empty.part(), empty.by_key("end")), (0., Some(0.)));
+    }
 }

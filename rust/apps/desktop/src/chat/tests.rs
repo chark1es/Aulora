@@ -475,7 +475,7 @@ fn everything_about_a_message_works_with_the_keyboard(cx: &mut TestAppContext) {
         stage.focused(cx).contains("Ready?"),
         "Tab goes on from there"
     );
-    stage.tab_to("Heart", cx);
+    stage.tab_to("red heart", cx);
     stage.press("enter", cx);
     stage.wait("the reaction", cx, |this, _| {
         !this.left("chat.react").is_empty()
@@ -808,6 +808,59 @@ fn other_features_use_the_account_of_their_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    // For a reaction.
+    stage.press("shift-tab", cx);
+    stage.tab_to("React with an emoji", cx);
+    stage.press("enter", cx);
+    stage.tab_to("More emojis", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Search emojis");
+    type_in(stage.window, "rocket", cx);
+    assert!(stage.page(cx).contains("found. rocket"));
+    stage.press("enter", cx);
+    stage.wait("the reaction", cx, |this, _| {
+        !this.left("chat.react").is_empty()
+    });
+    assert_eq!(stage.left("chat.react")[0]["args"]["emoji"], "🚀");
+    let there = stage.focused(cx);
+    assert!(there.contains("Ready?"), "{there}");
+    // It is among the few on a message now.
+    stage.tab_to("React with an emoji", cx);
+    stage.press("enter", cx);
+    stage.tab_to("rocket", cx);
+
+    // In the grid, for the composer. The one from before comes first.
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    stage.press("down", cx);
+    assert_eq!(stage.focused(cx), "Emojis");
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    // A code at its second colon, and one from the list.
+    type_in(stage.window, " :tada: :eye", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("🚀 🎉 :eye"), "{page}");
+    assert!(page.contains(":eye:, eye, 1 of "), "{page}");
+    stage.press("escape", cx);
+    stage.press("enter", cx);
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    assert_eq!(stage.left("chat.send")[0]["args"]["body"], "🚀 🎉 :eye");
+
+    // Escape leads back without a choice.
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
+}
+
+#[gpui::test]
 fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("aulora-chat-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -903,6 +956,168 @@ fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(&target).unwrap(), b"slate");
     assert!(stage.page(cx).contains("Saved"));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui::test]
+fn someone_is_asked_before_a_place_can_leave(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("aulora-place-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // What cameras store without developing it can't be cleaned.
+    let source = folder.join("lake.tif");
+    let mut raw = b"II*\0\x08\0\0\0".to_vec();
+    raw.resize(64, 0);
+    std::fs::write(&source, raw).unwrap();
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "How was it?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add files", cx);
+    stage.press("enter", cx);
+    cx.simulate_path_prompt_response(move |_| Some(vec![source]));
+    stage.wait("the question", cx, |this, cx| {
+        this.page(cx).contains("Send anyway: lake.tif")
+    });
+    stage.tab_to("Message", cx);
+    type_in(stage.window, "At the lake", cx);
+    let asks = |stage: &Stage, cx: &mut TestAppContext| {
+        stage.press("enter", cx);
+        let there = stage.focused(cx);
+        assert!(there.starts_with("lake.tif. "), "{there}");
+        assert!(there.contains("leaves after your answer"), "{there}");
+        assert!(stage.left("attachments.start").is_empty());
+        assert!(!stage.page(cx).contains("Not sent yet"));
+    };
+    asks(&stage, cx);
+    // They change their mind, and everything is still there.
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(!stage.page(cx).contains("leaves after your answer"));
+    asks(&stage, cx);
+    stage.tab_to("Send anyway: lake.tif", cx);
+    stage.press("enter", cx);
+    stage.wait("the upload", cx, |this, _| {
+        !this.left("attachments.start").is_empty()
+    });
+    assert_eq!(stage.focused(cx), "Message");
+    let page = stage.page(cx);
+    assert!(page.contains("Not sent yet: At the lake"), "{page}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui::test]
+fn a_film_plays_in_its_row_until_a_call_begins_or_its_message_goes(cx: &mut TestAppContext) {
+    use aulora_player::{Frame, Look, Order, State, fixtures};
+    // From here on no player of this computer is asked.
+    assert!(fixtures::played().is_empty());
+    let film = fixtures::samples::film(b"avc1", 1, false);
+    let mut stage = Stage::new(cx);
+    let theirs = Message {
+        attachments: vec![id("f1"), id("f2")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![theirs.clone()], 1, cx);
+    stage.name_everyone(cx);
+    let about = |id: &str, name: &str, size: usize| {
+        json!({"id": id, "uploader": "theo", "size": size, "name": name,
+            "mime": "video/mp4", "dimensions": null, "blurhash": null, "createdAt": 0,
+            "url": format!("/v2/attachments/content/{id}"), "thumbnailUrl": null})
+    };
+    let list = b"#EXTM3U\nhttps://example.org/a.ts\n".to_vec();
+    let all = json!([
+        about("f1", "lake.mp4", film.len()),
+        about("f2", "list.mp4", list.len())
+    ]);
+    stage.answer("attachments.get", &all, cx);
+    stage.page(cx);
+    let arrives = |stage: &mut Stage, bytes: Vec<u8>, cx: &mut TestAppContext| {
+        stage.wait("the download", cx, |this, _| !this.fetches.is_empty());
+        let event = Event::Fetched {
+            ticket: stage.fetches.remove(0),
+            status: 206,
+            bytes: Some(Bytes(bytes)),
+        };
+        stage.happens(event, cx);
+    };
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    // The keyboard stays where the button was.
+    assert_eq!(stage.focused(cx), "Stop loading lake.mp4");
+    arrives(&mut stage, film, cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    let player = fixtures::played().remove(0);
+    assert_eq!(player.orders().last(), Some(&Order::Play));
+    // Nothing of the name that somebody sent is on the disk.
+    let copy = player.path();
+    assert!(copy.ends_with("Aulora.mp4") && copy.exists());
+    player.says(Look {
+        state: State::Playing,
+        at: 12.,
+        length: Some(60.),
+        ..Look::default()
+    });
+    player.shows(Frame {
+        wide: 2,
+        high: 2,
+        bytes: vec![9; 16],
+    });
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    let page = stage.page(cx);
+    assert!(page.contains("0:12 of 1:00"), "{page}");
+    assert_eq!(stage.focused(cx), "Pause lake.mp4");
+    stage.press("enter", cx);
+    assert_eq!(player.orders(), [Order::Pause]);
+    stage.tab_to("Position in lake.mp4", cx);
+    stage.press("right", cx);
+    assert_eq!(player.orders(), [Order::Seek(17.)]);
+    stage.tab_to("Volume", cx);
+    stage.press("home", cx);
+    assert_eq!(player.orders(), [Order::Volume(0.)]);
+
+    // A list of addresses with the name of a film never reaches a player.
+    stage.tab_to("Play list.mp4", cx);
+    stage.press("enter", cx);
+    arrives(&mut stage, list, cx);
+    stage.wait("the refusal", cx, |this, cx| {
+        this.page(cx).contains("can’t play this kind of file")
+    });
+    assert_eq!(fixtures::played().len(), 1);
+    assert_eq!(stage.focused(cx), "Try again list.mp4");
+
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    player.orders();
+    let begins = aulora_ui_gpui::CallState {
+        active: true,
+        ..Default::default()
+    };
+    let call = aulora_ui_gpui::Call {
+        state: begins,
+        place: "Tiles".into(),
+        server: "s".into(),
+        route: aulora_workspace::Route::home("chat").unwrap(),
+        elapsed: Duration::ZERO,
+    };
+    let window = stage.window;
+    window
+        .update(cx, |shell, _, cx| shell.show_call(Some(call), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(player.orders(), [Order::Pause]);
+
+    let gone = Message {
+        deleted_at: Some(1_800_000_900_000),
+        body: None,
+        attachments: vec![],
+        ..theirs
+    };
+    stage.event(11, &gone, cx);
+    stage.page(cx);
+    cx.run_until_parked();
+    assert!(!player.is_open() && !copy.exists());
 }
 
 #[gpui::test]
