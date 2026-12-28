@@ -174,8 +174,8 @@ pub fn ends(link: &DriveLink) -> Option<Ends> {
     let seen = link.ending?;
     let mut text = vec![
         "Both files stay as they are, here and in Google Drive. Nothing goes back and forth \
-         between them any more. The versions that Aulora has stay here. If this server clears \
-         away old ones, it still keeps a few that the link needed, and they go on using space.",
+         between them any more. The versions that Aulora has stay here, as those of any other \
+         file do.",
         "This can’t be undone. If you link the file again later, that makes a new file here.",
     ];
     let open = [
@@ -386,7 +386,7 @@ mod tests {
             "stay as they are",
             "back and forth",
             "stay here",
-            "using space",
+            "any other file",
         ] {
             assert!(plain.text[0].contains(words), "{words}");
         }

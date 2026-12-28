@@ -87,6 +87,24 @@ pub(crate) async fn end_links(
     Ok(())
 }
 
+/// What links that have ended still hold, with the file: nothing of theirs is sent, inspected or
+/// captured any more, and a conflict keeps its versions by itself. A push that still has to be
+/// judged comes first.
+pub(crate) async fn held_by_ended(db: &mut PgConnection) -> Result<Vec<(String, String)>, Error> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT v.file_id, h.holder FROM file_holds h
+         JOIN file_revisions v ON v.id=h.revision_id JOIN drive_links l ON l.file_id=v.file_id
+         WHERE l.ended_at IS NOT NULL AND (h.holder IN (l.id, 'copy:'||l.id)
+           OR EXISTS (SELECT FROM drive_pushes p WHERE p.link_id=l.id AND p.operation=h.holder)
+           OR EXISTS (SELECT FROM drive_divergences d
+             WHERE d.link_id=l.id AND 'delivery:'||d.id=h.holder))
+         AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=l.id AND j.kind='push'
+           AND j.state='queued') ORDER BY 1,2",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

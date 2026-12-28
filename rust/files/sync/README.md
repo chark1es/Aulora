@@ -305,8 +305,8 @@ by then, nothing happens and they look again.
   it too. Whoever picks the file again gets a new Aulora file with a link of its own.
 - The ledger, the digests, the gaps and the pins stay (RT6). A late upload of the old link
   that shows up under a new one is an ordinary change from Drive there.
-- What the old link held for a push, a conflict or an inspection is never released, so
-  retention keeps those few versions.
+- What the old link held for a push, a conflict or an inspection is let go, once a push whose
+  last bytes had left is judged. An open conflict keeps its versions by itself.
 - If somebody else ended it, the holder and whoever linked the file get a notice. It names
   the conflicted copy if there is one, since only its holder can still end who sees it.
 

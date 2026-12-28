@@ -251,8 +251,6 @@ owner's accounts.
 - The adapter does not combine redundant reads, and holds a chunk in memory twice.
 - Linking an existing Aulora file and approval of a workspace link by a manager are not
   built.
-- An ended link never releases the versions that it held for a push, a conflict or an
-  inspection, so retention keeps them.
 - The simulations drive no supplied bytes and no disconnect. Those have only their
   named cases.
 - Each proof reads a link's whole observation ledger. An observation also makes a
