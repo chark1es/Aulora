@@ -118,6 +118,26 @@ async function listens() {
   };
 }
 
+/** In the page: how many pictures come from the phone's camera within a second, and their size the
+ * right way up. */
+async function watches() {
+  const [other] = window.seat?.room.remoteParticipants.values() ?? [];
+  const track = other?.getTrackPublication("camera")?.track;
+  if (!track) return { frames: 0, width: 0, height: 0 };
+  const frames = async () => {
+    const all = [...(await track.receiver.getStats()).values()];
+    return all.find((entry) => entry.type === "inbound-rtp")?.framesDecoded ?? 0;
+  };
+  const before = await frames();
+  await new Promise((done) => setTimeout(done, 1000));
+  const [video] = track.attachedElements;
+  return {
+    frames: (await frames()) - before,
+    width: video?.videoWidth ?? 0,
+    height: video?.videoHeight ?? 0,
+  };
+}
+
 /** In the page: a camera that sees nothing but green. */
 async function shows() {
   const { Track } = await import("/livekit-client.mjs");
@@ -185,6 +205,12 @@ const does = {
     const others = participants.filter(({ user }) => user !== me.user);
     const muted = others[0]?.media.muted ?? null;
     return { people: others.length, muted, ...(await page.evaluate(listens)) };
+  },
+  /** The same about the phone's camera. */
+  async watch() {
+    const { participants } = await ask("calls.get", { call: seat.call });
+    const other = participants.find(({ user }) => user !== me.user);
+    return { camera: other?.media.camera ?? null, ...(await page.evaluate(watches)) };
   },
   speaker,
   async camera() {

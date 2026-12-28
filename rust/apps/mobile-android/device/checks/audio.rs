@@ -29,7 +29,7 @@ const SWITCH: &str = "Audio output";
 pub fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
     let button = match (question, allow) {
         // Android 11 was the first to offer it for one time only.
-        ("microphone", true) if since(30) => "permission_allow_foreground_only_button",
+        ("microphone" | "camera", true) if since(30) => "permission_allow_foreground_only_button",
         (_, true) => "permission_allow_button",
         (_, false) => "permission_deny_button",
     };
@@ -37,6 +37,7 @@ pub fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
     // change is lost. So this waits for the words, and until they are gone.
     let words = match question {
         "microphone" => "record audio",
+        "camera" => "take pictures",
         _ => "send you notifications",
     };
     let mut asked = false;

@@ -415,6 +415,8 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - It goes on for ten seconds behind the home screen, where Android takes the microphone from other apps.
 - After leaving, the other person is alone, and the app holds neither the sound nor its service.
 - The color of the other person's camera is on the screen, also after someone has turned the phone.
+- The phone's own camera asks first. The other person sees it from either side, the right way up however the phone
+  is held, and it goes off when someone leaves the app.
 - A call that comes in is answered on its card.
 
 Every one of these is also looked at in its opposite state, so a check that always says yes would fail. Whether a tone
@@ -464,6 +466,7 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | `src/model` | What the app knows and what each action does to it, without any Android types |
 | `src/screens` | One module for each screen |
 | `src/voice` | The foreground audio service and its audio thread |
+| `src/camera.rs` | The phone's two cameras for a call, through the NDK and without any Java |
 | `src/canvas.rs` | The pictures of others in a call, on their way from the engine to the screen. Neither the engine nor the main thread ever waits for a window |
 | `device` | The device tests, in an APK of their own |
 | `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |

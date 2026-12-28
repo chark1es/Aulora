@@ -48,9 +48,23 @@ fn mira(wish: &str) -> Outcome<Value> {
 
 /// Waits until it is for Mira as `wanted` says.
 fn until_she(phone: &Phone, what: &str, wanted: impl Fn(&Value) -> bool) -> Outcome<Value> {
+    until_wish(phone, "look", what, wanted)
+}
+
+/// The same for the phone's camera.
+fn until_she_sees(phone: &Phone, what: &str, wanted: impl Fn(&Value) -> bool) -> Outcome<Value> {
+    until_wish(phone, "watch", what, wanted)
+}
+
+fn until_wish(
+    phone: &Phone,
+    wish: &str,
+    what: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Outcome<Value> {
     let mut last = Value::Null;
     let seen = phone.until(what, 40, || {
-        last = mira("look")?;
+        last = mira(wish)?;
         Ok(wanted(&last).then(|| last.clone()))
     });
     seen.map_err(|error| format!("Mira has {last}: {error}"))
@@ -226,6 +240,62 @@ pub fn sees(phone: &Phone) -> Outcome {
         Ok((!phone.shows(HER_CAMERA)?).then_some(()))
     })?;
     sees_her(phone, HER)?;
+    leaves(phone)
+}
+
+/// Pictures of the phone's camera come, and they are higher than wide or the other way round.
+fn films(now: &Value, is_high: bool) -> bool {
+    let side = |name: &str| now[name].as_i64().unwrap_or(0);
+    let (width, height) = (side("width"), side("height"));
+    now["camera"] == true
+        && side("frames") > 0
+        && width > 0
+        && height > 0
+        && (height > width) == is_high
+}
+
+fn is_dark(now: &Value) -> bool {
+    now["camera"] == false && now["frames"] == 0
+}
+
+/// Theo's camera goes on after two questions, films with either side however the phone is held,
+/// and goes off with the app.
+pub fn shows(phone: &Phone) -> Outcome {
+    mira("leave")?;
+    signed_in(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    until_she_sees(phone, "no camera yet", is_dark)?;
+
+    press_button(phone, "Turn camera on")?;
+    // Nobody has told this app yet whether they hid their room in 1.x, so it asks.
+    phone.find("Turn on the camera?")?;
+    until_she_sees(phone, "no camera before the answer", is_dark)?;
+    press_button(phone, "Turn on the camera anyway")?;
+    answer(phone, "camera", true)?;
+    phone.find("Turn camera off")?;
+    until_she_sees(phone, "the front camera, upright", |now| films(now, true))?;
+    phone.picture("films")?;
+    phone.rotate(1)?;
+    until_she_sees(phone, "the front camera, sideways", |now| films(now, false))?;
+    press_button(phone, "Use the back camera")?;
+    phone.find("Use the front camera")?;
+    until_she_sees(phone, "the back camera, sideways", |now| films(now, false))?;
+    phone.rotate(0)?;
+    until_she_sees(phone, "the back camera, upright", |now| films(now, true))?;
+
+    // Nobody looks at the app then, so nobody would know that others see them.
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    until_she_sees(phone, "the end of the camera", is_dark)?;
+    until_she(phone, "the sound without the camera", is_heard)?;
+    open(phone)?;
+    phone.find_start("Your camera went off because you left the app.")?;
+    phone.find("Turn camera on")?;
+    until_she_sees(phone, "no camera by itself", is_dark)?;
     leaves(phone)
 }
 
