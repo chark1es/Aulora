@@ -64,6 +64,31 @@ fn a_tab_with_an_unfinished_form_asks_before_it_closes() {
     }
 }
 
+/// An answer to something else than what is in the tab by then.
+#[test]
+fn a_tab_that_changed_while_it_asked_asks_again() {
+    let (mut v, s) = shell();
+    let write = |v: &mut VisualTestContext, text: &'static str| {
+        v.update(|_, cx| s.update(cx, |s, cx| put(&field(s, BOARD), text, cx)));
+        v.run_until_parked();
+    };
+    v.update(|w, cx| s.update(cx, |s, cx| s.command(Command::Activate(BOARD), w, cx)));
+    v.run_until_parked();
+    write(&mut v, "Bring a lamp");
+    press(&mut v, CLOSE);
+    // Such as from a change that arrives, since the keyboard is in the question.
+    write(&mut v, "Bring two lamps");
+    v.simulate_prompt_answer("Discard");
+    v.run_until_parked();
+    assert!(is_open(&mut v, &s, BOARD) && v.has_pending_prompt());
+    answer(&mut v, "Keep editing");
+    // With nothing left to lose, the answer is enough.
+    press(&mut v, CLOSE);
+    write(&mut v, "");
+    answer(&mut v, "Discard");
+    assert!(!is_open(&mut v, &s, BOARD));
+}
+
 #[test]
 fn a_message_edit_counts_also_after_its_tab_has_moved_on() {
     let (mut v, s) = shell();

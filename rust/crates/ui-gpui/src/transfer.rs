@@ -634,7 +634,8 @@ impl Shell {
     /// its servers, tabs and closed tabs, with what was typed into them. Call
     /// this after [`Self::join_desktop`] with the same shell, which brings the
     /// call and the drafts. Returns the work that a new screen refused, in words.
-    /// What can't move at all isn't in it: closing the window asked about that.
+    /// What can't move at all isn't in it, nor what someone has let go: closing
+    /// the window asked about both.
     #[must_use]
     pub fn take_over(
         &mut self,
@@ -650,17 +651,20 @@ impl Shell {
             if server != old.server && matches!(cargo.scroll, Some(Scroll::Message(..))) {
                 cargo.scroll = None;
             }
+            if old.let_go.contains(&old.work_in(server, tab, cx)) {
+                cargo.form = None;
+                return (None, cargo);
+            }
             let moves = old.unsaved_in(tab, cx) && !old.stuck_in(tab, cx);
             let words = moves.then(|| old.work_in_words(tab, cx)).flatten();
             (words, cargo)
         };
         let cargo: Vec<_> = old.open_tabs().into_iter().map(pack).collect();
-        let layout = old.window_layout(cx);
+        let (layout, waiting) = (old.window_layout(cx), old.absent.clone());
         if !layout.is_some_and(|layout| self.apply_layout(&layout, usize::MAX, w, cx)) {
             return cargo.into_iter().filter_map(|(words, _)| words).collect();
         }
         self.views.closed = parked.update(cx, |old, _| std::mem::take(&mut old.views.closed));
-        self.follow_profile(cx);
         // One layout, so both have their tabs in the same order.
         let tabs = self.open_tabs();
         let same = tabs.len() == cargo.len();
@@ -676,6 +680,9 @@ impl Shell {
                 refused.extend(words);
             }
         }
+        // Only now, since these can open more tabs.
+        self.absent = waiting;
+        self.follow_profile(cx);
         cx.notify();
         refused
     }
@@ -1058,6 +1065,29 @@ mod tests {
                 assert_eq!(s.stuck(cx), gives.is_none());
             });
         }
+    }
+
+    /// What someone needs to enter it again.
+    #[test]
+    fn an_appointment_in_words_has_all_of_it() {
+        let (mut first, _) = pair();
+        first.change(|s, w, cx| {
+            s.visit(CALENDAR, false, false, false, w, cx);
+            let tab = s.workspace.current().active();
+            let view = s.views.schedules.get_mut(&tab).unwrap();
+            view.day = aulora_schedule::TODAY;
+            view.length = 2;
+            view.meeting = true;
+            let texts = ["", "Pack the maps", "Boat house", "14:00"];
+            for (field, text) in view.fields().into_iter().zip(texts) {
+                field.update(cx, |f, cx| f.restore(text.into(), cx));
+            }
+            let day = aulora_schedule::TODAY;
+            assert_eq!(
+                s.work_in_words(tab, cx).unwrap(),
+                format!("Pack the maps\nMeeting on {day}, 14:00, 2 h\nBoat house")
+            );
+        });
     }
 
     #[test]

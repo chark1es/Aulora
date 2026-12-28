@@ -473,6 +473,30 @@ fn unsaved_work_keeps_its_tab_open_and_travels_with_it() {
     assert_ne!(rig.active(), tab);
 }
 
+/// The tab has gone on to another screen by the time of the answer.
+#[test]
+fn an_answer_about_one_screen_leaves_the_next_alone() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let tab = rig.active();
+    rig.dirty.set(true);
+    let s = rig.s.clone();
+    rig.v
+        .update(|w, cx| s.update(cx, |s, cx| s.command(Command::Close(tab), w, cx)));
+    rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            // What any way of changing the route does.
+            let route = s.views.routes[&tab];
+            let screen = s.open_screen(route, tab, cx).unwrap();
+            s.views.screens.insert(tab, screen);
+        })
+    });
+    rig.v.simulate_prompt_answer("Discard");
+    rig.v.run_until_parked();
+    assert_eq!(rig.active(), tab);
+    assert!(!rig.v.has_pending_prompt());
+}
+
 #[test]
 fn a_screen_opens_other_destinations_and_renames_its_tab() {
     let mut rig = rig();

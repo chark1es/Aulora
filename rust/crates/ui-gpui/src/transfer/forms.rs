@@ -58,7 +58,20 @@ impl Form {
         match self {
             Self::Board { fields, .. } => join(&fields[1..]),
             Self::Notes(fields) => join(fields),
-            Self::Schedule { fields, .. } => join(&fields[1..]),
+            Self::Schedule {
+                day,
+                length,
+                meeting,
+                fields: [_, title, place, start],
+                ..
+            } => {
+                let kind = if *meeting { "Meeting" } else { "Event" };
+                let length = schedule::LENGTHS[*length].0;
+                let when = [&format!("{kind} on {day}"), start.trim(), length];
+                let when = when.into_iter().filter(|part| !part.is_empty());
+                let when = when.collect::<Vec<_>>().join(", ");
+                join(&[title.clone(), when.into(), place.clone()])
+            }
             Self::Messages(edits) => {
                 let edits = edits.iter().map(|(_, edit)| edit.body().into());
                 join(&edits.collect::<Vec<SharedString>>())

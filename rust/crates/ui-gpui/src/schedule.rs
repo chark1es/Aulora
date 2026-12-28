@@ -14,7 +14,7 @@ const SIDE: f32 = t::space(72);
 /// A narrower day shows a dot for each entry, not its title.
 const TITLED_DAY: f32 = t::space(24);
 const AGENDA_MAX: f32 = t::space(180);
-const LENGTHS: [(&str, Option<u16>); 4] = [
+pub(super) const LENGTHS: [(&str, Option<u16>); 4] = [
     ("30 min", Some(30)),
     ("1 h", Some(60)),
     ("2 h", Some(120)),

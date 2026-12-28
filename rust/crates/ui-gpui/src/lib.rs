@@ -24,7 +24,7 @@ mod notes;
 mod overlay;
 mod schedule;
 pub mod settings;
-pub use commands::{CloseRequested, QuitRequested, Work};
+pub use commands::{CloseRequested, QuitRequested, Which, Work};
 use overlay::{Menu, Opener, Popup};
 mod preview;
 pub mod profile;
@@ -258,6 +258,8 @@ pub struct Shell {
     notes: Entity<Vec<aulora_notes::Notes>>,
     schedules: Entity<Vec<aulora_schedule::Schedule>>,
     move_pending: bool,
+    /// Unsaved work that someone has agreed to lose.
+    let_go: Vec<commands::Work>,
     /// The question about unsaved work is on screen, so don't ask it twice.
     asking: bool,
     /// The pane command came from an arrow key, which stops at the edge.
@@ -406,6 +408,7 @@ impl Shell {
             schedules: cx.new(|_| Default::default()),
             move_pending: false,
             asking: false,
+            let_go: Vec::new(),
             arrow_pane: false,
             refocus: false,
             held: false,

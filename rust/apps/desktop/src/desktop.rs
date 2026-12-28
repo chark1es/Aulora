@@ -4,7 +4,8 @@ use crate::{Event, instance::Handed, motion, open, session, tray, window::Window
 use async_channel::Sender;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run};
 use aulora_ui_gpui::{
-    CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, Work, bind_menu_keys,
+    CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, Which, Work,
+    bind_menu_keys,
     diagnostics::{Level, record},
     dock_menu, menu_bar,
     settings::{Saved, Settings, System},
@@ -419,7 +420,15 @@ impl Desktop {
         };
         let work = |shell: &Entity<Shell>| {
             let id = shell.entity_id();
-            let work = shell.read(cx).work(!is_parked(shell), cx);
+            let which = if is_parked(shell) {
+                Which::Movable
+            } else if closing.is_some() && last && !quits {
+                // The next window goes on with the rest.
+                Which::Stuck
+            } else {
+                Which::All
+            };
+            let work = shell.read(cx).work(which, cx);
             work.into_iter().map(move |work| (id, work))
         };
         let work: Vec<_> = shells.iter().flat_map(work).collect();
@@ -543,6 +552,11 @@ impl Desktop {
                 };
                 let (_, now) = desktop.losing(Some(&shell), cx);
                 if asked.covers(&now) || !desktop.ask(Some(&shell), window, cx) {
+                    // It can have become the last window, which the next one
+                    // goes on with.
+                    let work = asked.work.into_iter();
+                    let work = work.filter(|(id, _)| *id == shell.entity_id());
+                    shell.update(cx, |it, _| it.let_go(work.map(|(_, work)| work)));
                     // The app ends with its last window.
                     window.remove_window();
                 }
@@ -1329,6 +1343,30 @@ mod tests {
         cx.update(|cx| desktop.show(cx));
         cx.run_until_parked();
         assert!(!cx.has_pending_prompt());
+    }
+
+    /// The window becomes the last one while it asks, and is kept as a whole.
+    #[gpui::test]
+    fn discarded_work_does_not_come_back_from_the_tray(cx: &mut TestAppContext) {
+        let (desktop, _events) = start(cx);
+        let asks = write(&desktop, "lamp", cx);
+        let clean = write(&desktop, "", cx);
+        show_editor(asks, cx);
+        in_the_tray(cx);
+        assert!(work(asks, cx) && !work(clean, cx));
+        assert!(!close(asks, cx));
+        assert!(close(clean, cx));
+        answer("Discard and close", cx);
+        assert!(windows(&desktop, cx).is_empty());
+        MANNER.set(Manner {
+            takes: false,
+            ..Manner::default()
+        });
+        cx.update(|cx| desktop.show(cx));
+        let window = windows(&desktop, cx)[0];
+        assert!(!cx.has_pending_prompt(), "nor as words");
+        assert!(!work(window, cx));
+        assert!(unsent(window, cx), "that was no part of the question");
     }
 
     /// A window that is still opening can fail, and then it takes nothing over.

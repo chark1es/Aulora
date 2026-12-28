@@ -434,6 +434,7 @@ impl Shell {
             return;
         }
         self.remember(w, cx);
+        self.open_waiting(index, cx);
         // First, because a new tab belongs to the server that is shown.
         let from = std::mem::replace(&mut self.server, index);
         let next = self.sessions.remove(&index).unwrap_or_else(|| {
@@ -496,4 +497,4 @@ mod keys;
 mod leave;
 pub use keys::{CloseRequested, QuitRequested};
 use leave::Leaving;
-pub use leave::Work;
+pub use leave::{Which, Work};

@@ -16,6 +16,24 @@ pub struct Work {
     revision: u64,
 }
 
+impl Work {
+    /// Whether this is still the same screen, although its work can have changed.
+    fn is_same_screen(&self, other: &Self) -> bool {
+        let screen = |work: &Self| (work.server, work.tab, work.route, work.mount);
+        screen(self) == screen(other)
+    }
+}
+
+/// Which of a window's unsaved work is meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    All,
+    /// What the next window can go on with.
+    Movable,
+    /// What can't leave its screen.
+    Stuck,
+}
+
 /// What would take a tab's screen away.
 #[derive(Clone, Copy)]
 pub(super) enum Leaving {
@@ -58,16 +76,28 @@ impl Shell {
         tabs.any(|(_, tab)| self.stuck_in(tab, cx))
     }
 
-    /// Everything that [`Self::unsaved`] is about. Without `stuck`, only what the
-    /// next window can go on with: whoever closed this one agreed to lose the
-    /// rest.
-    pub fn work(&self, stuck: bool, cx: &App) -> Vec<Work> {
+    /// The work that [`Self::unsaved`] is about, except for what someone has
+    /// agreed to lose.
+    pub fn work(&self, which: Which, cx: &App) -> Vec<Work> {
         let tabs = self.open_tabs().into_iter();
-        let unsaved = tabs
-            .filter(|(_, tab)| self.unsaved_in(*tab, cx) && (stuck || !self.stuck_in(*tab, cx)));
+        let unsaved = tabs.filter(|(_, tab)| {
+            self.unsaved_in(*tab, cx)
+                && match which {
+                    Which::All => true,
+                    Which::Movable => !self.stuck_in(*tab, cx),
+                    Which::Stuck => self.stuck_in(*tab, cx),
+                }
+        });
         unsaved
             .map(|(server, tab)| self.work_in(server, tab, cx))
+            .filter(|work| !self.let_go.contains(work))
             .collect()
+    }
+
+    /// Someone has agreed to lose this work. The window that it is in closes, and
+    /// the next one must not bring it back.
+    pub fn let_go(&mut self, work: impl IntoIterator<Item = Work>) {
+        self.let_go.extend(work);
     }
 
     /// What a tab holds now, also if it is nothing.
@@ -150,22 +180,31 @@ impl Shell {
             &answers,
             cx,
         );
+        let (Leaving::Close(tab) | Leaving::Go(tab, _)) = leaving;
+        let asked = self.work_in(self.server, tab, cx);
         cx.spawn_in(w, async move |shell, cx| {
             let discard = matches!(answer.await, Ok(1));
             let _ = shell.update_in(cx, |shell, w, cx| {
                 shell.asking = false;
                 if discard {
-                    shell.leave(leaving, w, cx);
+                    shell.leave(leaving, &asked, w, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// The tab can have closed or moved while the question was open.
-    fn leave(&mut self, leaving: Leaving, w: &mut Window, cx: &mut Context<Self>) {
+    /// The answer counts only for the work that it was `asked` about. The tab can
+    /// have closed, moved or changed while the question was open.
+    fn leave(&mut self, leaving: Leaving, asked: &Work, w: &mut Window, cx: &mut Context<Self>) {
         let (Leaving::Close(tab) | Leaving::Go(tab, _)) = leaving;
         if self.detached || self.workspace.root().owner(tab).is_none() {
+            return;
+        }
+        let now = self.work_in(self.server, tab, cx);
+        // Another screen has nothing to do with it, and other work needs a
+        // question of its own.
+        if !now.is_same_screen(asked) || now != *asked && !self.may_leave(leaving, w, cx) {
             return;
         }
         match leaving {
