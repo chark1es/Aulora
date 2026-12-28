@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     rc::{Rc, Weak},
 };
 use wasm_bindgen::{JsCast, closure::Closure};
@@ -271,9 +271,10 @@ struct Inner {
     running: Cell<bool>,
     socket: RefCell<Option<Socket>>,
     timer: RefCell<Option<Timer>>,
-    listeners: RefCell<BTreeMap<String, Vec<(u64, Listener)>>>,
+    /// The stream of each one, and its number.
+    listeners: RefCell<Vec<(String, u64, Listener)>>,
     watchers: RefCell<Vec<Watcher>>,
-    answers: RefCell<BTreeMap<Id, Answer>>,
+    answers: RefCell<Vec<(Id, Answer)>>,
     next: Cell<u64>,
     epoch: Cell<Option<i64>>,
 }
@@ -286,7 +287,6 @@ pub struct Live(Rc<Inner>);
 #[must_use = "dropping this ends the subscription"]
 pub struct Subscription {
     live: Weak<Inner>,
-    stream: String,
     id: u64,
     reader: Option<Reader>,
 }
@@ -406,7 +406,11 @@ impl Live {
 
     /// Whether some view follows this stream now.
     pub fn follows(&self, stream: &str) -> bool {
-        self.0.listeners.borrow().contains_key(stream)
+        self.0
+            .listeners
+            .borrow()
+            .iter()
+            .any(|(of, ..)| of == stream)
     }
 
     /// Follows a stream from its state now. Views of the same stream share one
@@ -432,9 +436,7 @@ impl Live {
         self.0
             .listeners
             .borrow_mut()
-            .entry(stream.into())
-            .or_default()
-            .push((id, Rc::new(listener)));
+            .push((stream.into(), id, Rc::new(listener)));
         let mut reader = None;
         self.act(|c, _| {
             let (new, effects) = c.subscribe(stream, from);
@@ -443,7 +445,6 @@ impl Live {
         });
         Subscription {
             live: Rc::downgrade(&self.0),
-            stream: stream.into(),
             id,
             reader,
         }
@@ -475,7 +476,9 @@ impl Live {
         large: bool,
     ) -> Result<Value, Failure> {
         let (answer, answered) = oneshot::channel();
-        self.0.answers.borrow_mut().insert(op.clone(), answer);
+        // Only the last one who asks about an operation waits for its answer.
+        drop(self.waiting(&op));
+        self.0.answers.borrow_mut().push((op.clone(), answer));
         self.act(|c, now| {
             if large {
                 c.large_command(op, name, args, now)
@@ -636,15 +639,25 @@ impl Live {
     }
 
     fn answer(&self, op: &Id, result: Result<Value, Failure>) {
-        let waiting = self.0.answers.borrow_mut().remove(op);
-        if let Some(waiting) = waiting {
+        if let Some(waiting) = self.waiting(op) {
             let _ = waiting.send(result);
         }
     }
 
+    fn waiting(&self, op: &Id) -> Option<Answer> {
+        let mut answers = self.0.answers.borrow_mut();
+        let at = answers.iter().position(|(of, _)| of == op)?;
+        Some(answers.swap_remove(at).1)
+    }
+
     fn update(&self, stream: &str, update: &StreamUpdate) {
-        let listeners = self.0.listeners.borrow().get(stream).cloned();
-        for (_, listener) in listeners.unwrap_or_default() {
+        // One of them can begin or end others.
+        let listeners: Vec<Listener> = {
+            let all = self.0.listeners.borrow();
+            let own = all.iter().filter(|(of, ..)| of == stream);
+            own.map(|(.., listener)| listener.clone()).collect()
+        };
+        for listener in listeners {
             listener(update);
         }
     }
@@ -667,15 +680,13 @@ impl Drop for Subscription {
             return;
         };
         let live = Live(inner);
-        {
+        let own = {
             let mut listeners = live.0.listeners.borrow_mut();
-            if let Some(of_stream) = listeners.get_mut(&self.stream) {
-                of_stream.retain(|(id, _)| *id != self.id);
-                if of_stream.is_empty() {
-                    listeners.remove(&self.stream);
-                }
-            }
-        }
+            let at = listeners.iter().position(|(_, id, _)| *id == self.id);
+            at.map(|at| listeners.remove(at))
+        };
+        // It can hold other subscriptions, which end here too.
+        drop(own);
         if let Some(reader) = self.reader.take() {
             live.act(|c, now| c.unsubscribe(reader, now));
         }
