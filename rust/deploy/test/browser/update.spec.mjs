@@ -28,8 +28,14 @@ test("a page from before an update goes on and gets the rest of its files", asyn
   await expect.poll(answers, { timeout: 60_000 }).toBe(200);
 
   const before = parts.length;
-  // The same page: nothing here loads it again.
-  await signIn(page);
+  // The same page: nothing here loads it again. Docker may still be changing its networks, and
+  // Chromium breaks off every request when one comes or goes. The page says so, and whoever reads
+  // that tries again.
+  await signIn(page).catch(async (failure) => {
+    const lost = page.getByRole("alert").filter({ hasText: "Can’t reach the server" });
+    if (!(await lost.isVisible())) throw failure;
+    await signIn(page);
+  });
   await page.getByRole("navigation", { name: "Aulora" }).getByRole("link", { name: "Settings" }).click();
   await expect(field(view(page), "Name")).toBeVisible();
   await expect(page.getByText(/^This part of Aulora couldn't be loaded/)).toHaveCount(0);
