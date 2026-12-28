@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use aulora_api::{
     Code, Command, Failure, Id, Query, Server,
     access::{Channels, Directs, GetJoining, Joining},
-    bots::{Author, BotNames},
+    bots::BotNames,
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
     identity::{self, Sessions},
     people::PeopleById,
@@ -15,13 +15,16 @@ use aulora_api_client::{
     Connection, Effect, Link, News, Origin, Reader, Secret,
     sign_in::{Method, Session},
 };
-use aulora_client_chat::unread::{Total, total};
+use aulora_client_chat::{
+    authors::Kind,
+    unread::{Total, total},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     Ask, Asked, Do, Refusal, Tickets, Timer,
     counts::{self, Counts},
-    lists::{Lists, Machine, Need, PEOPLE, Standing, WORKSPACE},
+    lists::{Lists, Need, PEOPLE, Standing, WORKSPACE},
 };
 
 /// How long to wait before a question that the server couldn't answer is asked again.
@@ -475,8 +478,8 @@ impl Account {
             Need::Names(users) => query(&PeopleById {
                 users: users.clone(),
             }),
-            Need::Machines(Machine::Bot, _) => query(&BotNames {}),
-            Need::Machines(Machine::Webhook, _) => query(&WebhookNames {}),
+            Need::Authors(Kind::Bot) => query(&BotNames {}),
+            Need::Authors(Kind::Webhook) => query(&WebhookNames {}),
             Need::Joining => query(&GetJoining {}),
             Need::Counts(channels) => query(&UnreadCounts {
                 channels: channels.clone(),
@@ -529,8 +532,12 @@ impl Account {
             }
             // Such as after losing the workspace meanwhile. The stream says so too.
             Err(_) => {
-                if let Need::Counts(wanted) = &need {
-                    self.counts.unanswered(wanted);
+                match need {
+                    Need::Counts(wanted) => self.counts.unanswered(&wanted),
+                    Need::Authors(kind) => {
+                        self.lists.answered_authors(kind, None);
+                    }
+                    _ => {}
                 }
                 return vec![];
             }
@@ -544,10 +551,7 @@ impl Account {
             }
             Need::Directs(round, _) => read(&text).map(|page| self.lists.more_directs(round, page)),
             Need::Names(wanted) => read(&text).map(|people| self.lists.found(&wanted, people)),
-            Need::Machines(kind, wanted) => read(&text).map(|found: Vec<Author>| {
-                self.lists.machines(kind, &wanted, &found);
-                vec![]
-            }),
+            Need::Authors(kind) => Some(self.lists.answered_authors(kind, read(&text))),
             Need::Joining => {
                 self.joining = read(&text);
                 None

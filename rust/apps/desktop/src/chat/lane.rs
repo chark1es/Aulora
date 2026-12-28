@@ -12,12 +12,11 @@ use crate::{
     people::{Heard, People},
     workspace::route_to,
 };
-use aulora_account::Machine;
 use aulora_api::{
     Id,
     chat::{Message, Reaction, Reactors},
 };
-use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing};
+use aulora_client_chat::{Names, Unsent, authors, rights::Rights, text::Unsendable, typing};
 use aulora_client_emoji::spoken;
 use aulora_conversation::{
     Change, Conversation, Key, Line, Place, Row, Say, Slot, codes, nameable, named,
@@ -1201,7 +1200,7 @@ impl Lane {
                 .unwrap_or("This message was deleted.");
             SharedString::from(format!("{author}: {words}"))
         });
-        let machine = Machine::of(&message.author).map(Machine::words);
+        let machine = authors::kind(&message.author).map(authors::Kind::label);
         let mut spoken = match machine {
             Some(machine) => format!("{name}, {machine}, {time}. {plain}"),
             None => format!("{name}, {time}. {plain}"),
