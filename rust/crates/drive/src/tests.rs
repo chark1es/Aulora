@@ -1455,6 +1455,71 @@ fn what_someone_typed_into_a_google_document_is_offered_when_access_ends() {
 }
 
 #[test]
+fn a_google_document_is_shown_as_a_whole_beside_what_can_be_changed() {
+    let mut app = App::online();
+    app.open_doc("tiles");
+    let all = |modified: i64, text: &str| {
+        Ok(json!({"modifiedAt": modified, "parts": 1, "content": page(text)}))
+    };
+    app.call(|drive, now| drive.show_all(&id("plan"), now));
+    app.call(|drive, now| drive.show_all(&id("plan"), now));
+    assert_eq!(app.has("ViewGoogle"), 1, "Google writes one at a time");
+    assert_eq!(app.doc().overview_state(), (true, None));
+    app.answer("ViewGoogle", all(1, "all tabs"));
+    let shown = |app: &App| app.doc().overview().and_then(|all| all.content().cloned());
+    assert_eq!(shown(&app), Some(page("all tabs")));
+    assert_eq!(app.doc().content(), Some(&page("tiles")));
+    assert!(!app.doc().is_overview_old());
+
+    // Somebody writes in it, and that is said.
+    app.passes(60_000);
+    app.answer("OpenGoogle", Ok(opened_google("document", 2)));
+    assert!(app.doc().is_overview_old());
+    app.call(|drive, now| drive.show_all(&id("plan"), now));
+    // The old one stays until the new one is here, also if that never comes.
+    app.answer("ViewGoogle", no(Code::Unavailable));
+    let (reads, problem) = app.doc().overview_state();
+    assert!(!reads && problem.is_some());
+    assert_eq!(shown(&app), Some(page("all tabs")));
+    app.call(|drive, now| drive.show_all(&id("plan"), now));
+    app.answer("ViewGoogle", all(2, "all new tabs"));
+    assert_eq!(shown(&app), Some(page("all new tabs")));
+    assert!(!app.doc().is_overview_old());
+
+    // Whoever loses the document loses this too, and nothing comes behind it.
+    app.call(|drive, now| drive.show_all(&id("plan"), now));
+    app.passes(60_000);
+    app.answer("OpenGoogle", no(Code::NotFound));
+    app.answer("ViewGoogle", all(2, "all new tabs"));
+    assert!(app.doc().overview().is_none());
+}
+
+#[test]
+fn an_answer_from_before_a_document_was_closed_is_no_part_of_it() {
+    let mut app = App::online();
+    let open = |app: &mut App| {
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        app.answer("OpenGoogle", Ok(opened_google("document", 1)));
+    };
+    let part = |text: &str| {
+        let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+        let mut part = read_google("r1", &tab, &page(text));
+        part["parts"] = json!(2);
+        Ok(part)
+    };
+    open(&mut app);
+    app.call(|drive, now| drive.close_doc(&id("plan"), now));
+    open(&mut app);
+    assert_eq!(app.has("ReadGoogle"), 2);
+    // The first of them is the old one. It is no first part, so nothing is asked for behind it.
+    app.answer("ReadGoogle", part("old"));
+    assert_eq!(app.has("ReadGoogle"), 1);
+    assert_eq!(app.doc().content(), None);
+    app.answer("ReadGoogle", part("new"));
+    assert_eq!(app.doc().content(), Some(&page("new")));
+}
+
+#[test]
 fn an_edit_goes_into_the_tab_that_somebody_had_on_screen() {
     let mut app = App::online();
     app.call(|drive, now| drive.open_doc(&id("plan"), now));

@@ -4,7 +4,7 @@ use crate::{chat::tests::Stage, desktop::tests::type_in};
 use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
     Server,
-    documents::{Content, Text, TextKind},
+    documents::{Block, Content, Paragraph, Text, TextKind, Word},
 };
 use gpui::TestAppContext;
 use serde_json::{Value, json};
@@ -209,6 +209,54 @@ fn a_file_of_google_drive_is_linked_with_the_keyboard_alone(cx: &mut TestAppCont
     press_on(&stage, "I have read this. Link the file", cx);
     stage.answer("drive/link", &json!("n1"), cx);
     says(&mut stage, "Linked. Both sides are kept the same", cx);
+}
+
+fn lines_of(lines: &[&str]) -> Content {
+    let block = |(index, text): (usize, &&str)| {
+        Block::Paragraph(Paragraph {
+            index,
+            text: (*text).into(),
+            locked: vec![],
+            runs: vec![],
+            style: None,
+            align: None,
+            list: None,
+        })
+    };
+    Content::Word(Word {
+        styles: vec![],
+        blocks: lines.iter().enumerate().map(block).collect(),
+    })
+}
+
+#[gpui::test]
+fn all_of_a_google_document_is_shown_and_nothing_changed_in_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/google/plan", cx);
+    let opened = json!({
+        "file": {"id": "plan", "name": "Plan", "kind": "document", "modifiedAt": 1, "addedAt": 1,
+            "connected": true},
+        "trashed": false, "formats": ["docx", "pdf"], "copies": [],
+    });
+    stage.answer("google/open", &opened, cx);
+    let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+    let read = json!({"revision": "r1", "canEdit": true, "tabs": [tab], "tab": "t1", "parts": 1,
+        "content": lines_of(&["Tiles"])});
+    stage.answer("google/read", &read, cx);
+    says(&mut stage, "Change: Tiles", cx);
+    press_on(&stage, "Show all of it", cx);
+    says(&mut stage, "Google is writing it…", cx);
+    let all = json!({"modifiedAt": 1, "parts": 1, "content": lines_of(&["Tiles", "Harbour"])});
+    stage.answer("google/view", &all, cx);
+    says(&mut stage, "Harbour", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("nothing can be changed in it"), "{page}");
+    assert!(!page.contains("Change: "), "{page}");
+    // The way back has the keyboard.
+    assert_eq!(stage.focused(cx), "Back to the document");
+    stage.press("enter", cx);
+    says(&mut stage, "Change: Tiles", cx);
+    assert!(!stage.page(cx).contains("Harbour"));
 }
 
 /// The server says how this version of the picture is, and sends its bytes.

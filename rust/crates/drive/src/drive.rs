@@ -826,6 +826,13 @@ impl Drive {
         self.finish(now)
     }
 
+    /// Reads the document as a whole, to look at. What came is in [`Doc::overview`], and stays there
+    /// until a newer one is here.
+    pub fn show_all(&mut self, google: &Id, now: Now) -> Out {
+        self.docs.show_all(&mut self.hub, google);
+        self.finish(now)
+    }
+
     /// As [`Drive::edit_seen`]. `seen` is [`Doc::revision`] of what is on screen, and `tab` its
     /// [`Doc::tab`].
     pub fn edit_doc(
@@ -1402,6 +1409,9 @@ impl Drive {
             }
             Asked::Cells { doc, round } => {
                 self.docs.cells(hub, &doc, round, parsed(answer), now);
+            }
+            Asked::Overview { doc, round } => {
+                self.docs.overview(hub, &doc, round, parsed(answer));
             }
             Asked::Referred(file) => {
                 let _ = self.seen(&file, parsed(answer), now);

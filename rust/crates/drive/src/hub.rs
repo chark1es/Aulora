@@ -80,11 +80,16 @@ pub(crate) enum Asked {
     OpenDoc(Id),
     ReadDoc {
         doc: Id,
-        round: u32,
+        round: u64,
     },
     Cells {
         doc: Id,
-        round: u32,
+        round: u64,
+    },
+    /// A Google document as a whole.
+    Overview {
+        doc: Id,
+        round: u64,
     },
     EditDoc(Id),
     /// Something else leads to this file, and shows what it is called.

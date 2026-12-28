@@ -8,6 +8,7 @@ use aulora_api::{
         EditGoogle, GetGoogleFiles, GetLink, GetNotices, GetPicked, GetTells, GetTerms, History,
         Import, Link, List, Move, New, Open, OpenGoogle, PreviewDisconnect, ReadGoogle,
         RefreshCopy, RemoveGoogle, Rename, Resolve, Restore, Save, Search, Share, Undelete, View,
+        ViewGoogle,
     },
 };
 use aulora_api_client::sign_in::Request;
@@ -97,7 +98,7 @@ macro_rules! orders {
 orders! {
     AddGoogle, CopyClean, CopyGoogle, Create, Decide, Edit, EditGoogle, GetLink,
     GetPicked, GetTells, Import, Link, New, OpenGoogle, ReadGoogle, RefreshCopy, Resolve, Restore, Save,
-    View,
+    View, ViewGoogle,
 }
 
 impl From<&Work> for Order {
