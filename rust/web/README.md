@@ -254,6 +254,20 @@ change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
 The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
 names, because the browser has written such a name in ASCII before the client sees it.
 
+## Licences
+
+`/licences.html` says who made what is in the client, and under which licence. It is a page of its own without a
+script, so anyone can read it, also without an account, without a connection or in a browser that is too old. The
+sign-in page and the settings lead to it.
+
+- [`release.py`](../deploy/release/release.py) collects it from Cargo's metadata each time that the client is built, so
+  it can't be out of date. It is the same list as the one in the proxy's image. A package without a text stops the
+  build, until someone adds one to [`deploy/licenses/web`](../deploy/licenses/web/leptos.txt).
+- What is no package goes into `licenses/*.txt` beside the crate of ours that has it, as for the
+  [emojis](../crates/client-emoji/licenses/UNICODE.txt).
+- [`tests/licences.py`](tests/licences.py) asks `cargo tree` for the packages, and fails if the page of a built client
+  lacks one, or if there is a program that nobody named.
+
 ## Browsers
 
 The client needs **Safari 16, Chrome or Edge 108, or Firefox 102**. [`boot.js`](crates/bundle/src/boot.js) looks before it

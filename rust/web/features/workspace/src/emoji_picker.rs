@@ -28,10 +28,6 @@ const BEYOND: usize = 4;
 const SAID: Duration = Duration::from_millis(400);
 /// A hand shows its tone best.
 const HAND: &str = "✋";
-const NOTICES: [&str; 2] = [
-    include_str!("../../../../crates/client-emoji/licenses/UNICODE.txt"),
-    include_str!("../../../../crates/client-emoji/licenses/GEMOJI.txt"),
-];
 
 thread_local! {
     static SUPPORT: OnceCell<Support> = const { OnceCell::new() };
@@ -488,13 +484,5 @@ fn Choices(wish: Wish) -> impl IntoView {
             {move || said.get()}
         </p>
         {tones}
-        <details class="hint">
-            <summary>"Where names and codes come from"</summary>
-            {NOTICES
-                .map(|notice| {
-                    view! { <p class="notice-text">{notice}</p> }
-                })
-                .collect_view()}
-        </details>
     }
 }

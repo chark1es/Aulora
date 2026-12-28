@@ -23,10 +23,14 @@ on:
       - "rust/crates/client-board/**"
       - "rust/crates/client-notes/**"
       - "rust/crates/client-chat/**"
+      - "rust/crates/client-emoji/**"
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
       - "rust/crates/ui-gpui/assets/**"
+      # They collect the licences of what is in the client.
+      - "rust/deploy/licenses/web/**"
+      - "rust/deploy/release/release.py"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-web.yml"
   pull_request:
@@ -50,10 +54,14 @@ on:
       - "rust/crates/client-board/**"
       - "rust/crates/client-notes/**"
       - "rust/crates/client-chat/**"
+      - "rust/crates/client-emoji/**"
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
       - "rust/crates/ui-gpui/assets/**"
+      # They collect the licences of what is in the client.
+      - "rust/deploy/licenses/web/**"
+      - "rust/deploy/release/release.py"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-web.yml"
   merge_group:
@@ -91,8 +99,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
               rust/web/ rust/backend/src/access/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs \
-              rust/crates/client-board/ rust/crates/client-chat/ rust/crates/client-notes/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ \
-              rust/crates/ui-gpui/assets/ rust/rust-toolchain.toml \
+              rust/crates/client-board/ rust/crates/client-chat/ rust/crates/client-emoji/ rust/crates/client-notes/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ \
+              rust/crates/ui-gpui/assets/ rust/deploy/licenses/web/ rust/deploy/release/release.py rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
           fi
@@ -284,6 +292,7 @@ jobs:
       - run: ./build.sh aulora-web-demo demo
       - run: ./build.sh aulora-web web parts
       - run: node tests/parts.mjs dist/web
+      - run: python3 -B tests/licences.py dist/web
       - run: cargo build --locked -p aulora-web-fake
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
