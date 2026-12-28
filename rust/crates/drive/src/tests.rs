@@ -1,0 +1,1060 @@
+//! The files of one account, with a real store in memory and a server that says what the test
+//! wants it to.
+
+use aulora_account::{Bytes, Chance};
+use aulora_api::{
+    Code, Failure, Id,
+    attachments::PART,
+    documents::{
+        Block, CellContent, Content, Edits, Paragraph, SheetEdit, Text, TextEdit, TextKind, Word,
+        WordEdit, Workbook,
+    },
+    files::{FilePlace, Format, Shelf},
+};
+use aulora_api_client::{Link, News};
+use aulora_client_files::{
+    session::{State, Stop},
+    viewer::{Can, Pdf},
+};
+use aulora_storage::{Account, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use crate::*;
+
+const START: i64 = 1_800_000_000_000;
+
+pub(crate) fn id(text: &str) -> Id {
+    Id::new(text).unwrap()
+}
+
+/// Never the same twice.
+fn chance() -> Chance {
+    static LAST: AtomicU64 = AtomicU64::new(1);
+    Chance {
+        unit: || 1.,
+        bytes: || {
+            let mut bytes = [0; 64];
+            bytes[..8].copy_from_slice(&LAST.fetch_add(1, Relaxed).to_be_bytes());
+            Some(bytes)
+        },
+    }
+}
+
+struct NoKeys;
+
+impl KeyProvider for NoKeys {
+    fn wrap(&self, _: &Account, _: &DataKey) -> Result<Vec<u8>, KeyError> {
+        Err(KeyError::Unavailable("a test has none".into()))
+    }
+    fn unwrap(&self, _: &Account, _: &[u8]) -> Result<DataKey, KeyError> {
+        Err(KeyError::Missing)
+    }
+    fn destroy(&self, _: &Account) -> Result<(), KeyError> {
+        Ok(())
+    }
+}
+
+pub(crate) fn store() -> Store {
+    let owner = Account::new("https://chat.example.org", "mira").unwrap();
+    let store = Store::open(MemoryBackend::default(), NoKeys, owner, Options::default());
+    let mut store = store.unwrap();
+    store.authorize().unwrap();
+    store
+}
+
+/// A text file of Mira's.
+pub(crate) fn file(name: &str, revision: i64) -> Value {
+    json!({
+        "id": name, "name": format!("{name}.txt"), "format": "text",
+        "place": {"kind": "private"}, "owner": "mira", "people": [],
+        "revision": revision, "size": 3, "savedBy": "mira", "savedAt": 100 + revision,
+        "createdAt": 1, "canEdit": true, "canManage": true, "conflicts": 0, "lost": false,
+        "deletedAt": null,
+    })
+}
+
+fn opened(file: Value) -> Value {
+    json!({"file": file, "way": "edit_original", "reason": null, "url": "/v2/files/content/a",
+        "links": []})
+}
+
+fn part(revision: i64, parts: usize, text: &str) -> Value {
+    let content = Content::Text(Text {
+        kind: TextKind::Text,
+        text: vec![text.into()],
+    });
+    json!({"revision": revision, "parts": parts, "content": content})
+}
+
+fn typed_word(new: &str) -> Edits {
+    Edits::Text(vec![TextEdit {
+        start: 0,
+        end: 0,
+        seen: String::new(),
+        new: new.into(),
+    }])
+}
+
+fn no(code: Code) -> Result<Value, Failure> {
+    Err(Failure {
+        code,
+        message: "No.".into(),
+        retry_after_ms: None,
+    })
+}
+
+struct App {
+    drive: Drive,
+    keeper: Keeper,
+    store: Store,
+    ticks: u64,
+    /// The time at which it wants to be woken.
+    wake: Option<u64>,
+    /// Everything that the app was asked to do and that isn't done yet, but for the store's.
+    wants: Vec<Want>,
+    says: Vec<Say>,
+}
+
+impl App {
+    fn new() -> Self {
+        Self::on(store())
+    }
+
+    fn on(store: Store) -> Self {
+        let can = Can {
+            edit: true,
+            pdf: Pdf::Server,
+        };
+        let (drive, first) = Drive::new(id("mira"), can, chance());
+        let mut this = Self {
+            drive,
+            keeper: Keeper::default(),
+            store,
+            ticks: 0,
+            wake: None,
+            wants: vec![],
+            says: vec![],
+        };
+        this.take(first);
+        this
+    }
+
+    fn online() -> Self {
+        let mut this = Self::new();
+        this.welcome(1);
+        this
+    }
+
+    /// The app ends and starts again on the same device, without a connection.
+    fn restart(self) -> Self {
+        Self::on(self.store)
+    }
+
+    fn now(&self) -> Now {
+        Now {
+            ticks: self.ticks,
+            server: START + self.ticks as i64,
+        }
+    }
+
+    fn take(&mut self, out: Out) {
+        self.says.extend(out.says);
+        self.wake = out.wake.map(|after| self.ticks + after);
+        for want in out.wants {
+            match want {
+                Want::Store(job) => {
+                    if let Some(back) = self.keeper.run(&mut self.store, job) {
+                        let now = self.now();
+                        let out = self.drive.back(back, now);
+                        self.take(out);
+                    }
+                }
+                want => self.wants.push(want),
+            }
+        }
+    }
+
+    fn call(&mut self, call: impl FnOnce(&mut Drive, Now) -> Out) {
+        let now = self.now();
+        let out = call(&mut self.drive, now);
+        self.take(out);
+    }
+
+    /// The same for one that gives something else too.
+    fn with<R>(&mut self, call: impl FnOnce(&mut Drive, Now) -> (R, Out)) -> R {
+        let now = self.now();
+        let (result, out) = call(&mut self.drive, now);
+        self.take(out);
+        result
+    }
+
+    fn hear(&mut self, news: News) {
+        self.call(|drive, now| drive.hear(&news, now));
+    }
+
+    fn welcome(&mut self, epoch: i64) {
+        let user = id("mira");
+        self.hear(News::Welcome { epoch, user });
+    }
+
+    fn cut(&mut self) {
+        self.hear(News::Link(Link::Offline));
+        // Nobody answers what was asked before.
+        let asks: Vec<u64> = self.wants.iter().filter_map(ask_of).collect();
+        self.wants.retain(|want| ask_of(want).is_none());
+        for ask in asks {
+            let failure = no(Code::Unavailable).map(|_| String::new());
+            self.call(|drive, now| drive.answered(ask, failure, now));
+        }
+    }
+
+    fn snapshot(&mut self, stream: &str, data: Value) {
+        self.hear(News::Snapshot {
+            stream: stream.into(),
+            head: 1,
+            data,
+        });
+    }
+
+    fn event(&mut self, stream: &str, kind: &str, data: Value) {
+        self.hear(News::Event {
+            stream: stream.into(),
+            seq: 2,
+            kind: kind.into(),
+            data: Some(data),
+        });
+    }
+
+    fn close_stream(&mut self, stream: &str) {
+        self.hear(News::Closed {
+            stream: stream.into(),
+            error: no(Code::NotFound).unwrap_err(),
+        });
+    }
+
+    fn passes(&mut self, ms: u64) {
+        let end = self.ticks + ms;
+        while let Some(at) = self.wake.filter(|at| *at <= end) {
+            self.ticks = at.max(self.ticks + 1);
+            self.call(Drive::tick);
+        }
+        self.ticks = self.ticks.max(end);
+    }
+
+    /// Takes the first request of this kind away, by its number.
+    fn asked(&mut self, kind: &str) -> u64 {
+        let at = self.wants.iter().position(|want| kind_of(want) == kind);
+        let at = at.unwrap_or_else(|| panic!("no {kind} in {:?}", self.wants));
+        match self.wants.remove(at) {
+            Want::Ask { ask, .. } | Want::Send { ask, .. } => ask,
+            Want::Change { act, .. } => act,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn has(&self, kind: &str) -> usize {
+        self.wants
+            .iter()
+            .filter(|want| kind_of(want) == kind)
+            .count()
+    }
+
+    fn answer(&mut self, kind: &str, answer: Result<Value, Failure>) {
+        let ask = self.asked(kind);
+        let answer = answer.map(|value| value.to_string());
+        self.call(|drive, now| drive.answered(ask, answer, now));
+    }
+
+    fn done(&mut self, kind: &str, result: Result<Value, Failure>) {
+        let act = self.asked(kind);
+        self.call(|drive, now| drive.done(act, result, now));
+    }
+
+    /// Opens a file whose only version holds this text.
+    fn open(&mut self, name: &str, revision: i64, text: &str) {
+        self.call(|drive, now| drive.open_file(&id(name), now));
+        self.answer("Open", Ok(opened(file(name, revision))));
+        self.answer("Conflicts", Ok(json!([])));
+        self.answer("View", Ok(part(revision, 1, text)));
+    }
+
+    fn sheet(&self, name: &str) -> &Sheet {
+        self.drive.file(&id(name)).unwrap()
+    }
+
+    fn text(&self, name: &str) -> String {
+        match self.sheet(name).content() {
+            Some((_, Content::Text(text))) => text.text.concat(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn names(&self, shelf: &Shelf) -> Vec<String> {
+        let files = self.drive.list(shelf).unwrap().files();
+        files.iter().map(|file| file.id.to_string()).collect()
+    }
+
+    fn rescued(&self) -> Vec<String> {
+        let texts = self.says.iter().filter_map(|say| match say {
+            Say::Rescue(all) => Some(all.iter().map(|it| it.text.clone())),
+            _ => None,
+        });
+        texts.flatten().collect()
+    }
+}
+
+fn ask_of(want: &Want) -> Option<u64> {
+    match want {
+        Want::Ask { ask, .. }
+        | Want::Send { ask, .. }
+        | Want::Put { ask, .. }
+        | Want::Fetch { ask, .. } => Some(*ask),
+        _ => None,
+    }
+}
+
+fn kind_of(want: &Want) -> String {
+    match want {
+        Want::Ask { question, .. } => format!("{question:?}"),
+        Want::Send { order, .. } => format!("{order:?}"),
+        Want::Change { act_on, .. } => format!("{act_on:?}"),
+        Want::Follow(stream) => format!("follow {stream}"),
+        Want::Leave(stream) => format!("leave {stream}"),
+        Want::Put { .. } => "put".into(),
+        Want::Fetch { .. } => "fetch".into(),
+        Want::Read(_) => "read".into(),
+        Want::Write(_) => "write".into(),
+        Want::Look { .. } => "look".into(),
+        Want::Free(_) => "free".into(),
+        Want::Drop { .. } => "drop".into(),
+        Want::Store(_) => "store".into(),
+    }
+}
+
+fn source(name: &str, size: u64) -> Source {
+    Source {
+        source: format!("/home/mira/{name}"),
+        name: name.into(),
+        mime: String::new(),
+        size,
+        modified: Some(5),
+    }
+}
+
+#[test]
+fn a_list_follows_its_stream_and_two_views_share_it() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    assert_eq!(app.has("follow files:user:mira"), 1);
+    assert_eq!(
+        *app.drive.list(&Shelf::Mine).unwrap().fresh(),
+        Fresh::Loading
+    );
+    let page = json!({"files": [file("a", 1), file("b", 2)], "next": null});
+    app.snapshot("files:user:mira", page);
+    // Those that were saved last come first.
+    assert_eq!(app.names(&Shelf::Mine), ["b", "a"]);
+    assert_eq!(*app.drive.list(&Shelf::Mine).unwrap().fresh(), Fresh::Now);
+    // Somebody else changes one, and another is gone.
+    app.event("files:user:mira", "file", json!({"file": "a"}));
+    app.answer("Open", Ok(opened(file("a", 9))));
+    assert_eq!(app.names(&Shelf::Mine), ["a", "b"]);
+    app.event("files:user:mira", "file", json!({"file": "b"}));
+    app.answer("Open", no(Code::NotFound));
+    assert_eq!(app.names(&Shelf::Mine), ["a"]);
+    // The second view still has it.
+    app.call(|drive, now| drive.close_list(&Shelf::Mine, now));
+    assert_eq!(app.names(&Shelf::Mine), ["a"]);
+    app.call(|drive, now| drive.close_list(&Shelf::Mine, now));
+    assert_eq!(app.has("leave files:user:mira"), 1);
+}
+
+#[test]
+fn it_knows_which_files_others_can_read() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let mut shared = file("shared", 1);
+    shared["people"] = json!([{"user": "theo", "edit": false}]);
+    let mut open = file("open", 1);
+    open["place"] = json!({"kind": "channel", "id": "trail"});
+    let mut theirs = file("theirs", 1);
+    theirs["owner"] = json!("theo");
+    let page = json!({"files": [file("own", 1), shared, open, theirs], "next": null});
+    app.snapshot("files:user:mira", page);
+    assert!(!app.drive.others_read(&id("own")));
+    // Also one that nobody knows here.
+    for name in ["shared", "open", "theirs", "elsewhere"] {
+        assert!(app.drive.others_read(&id(name)), "{name}");
+    }
+}
+
+#[test]
+fn a_list_says_how_old_it_is_after_a_restart_and_goes_with_the_access() {
+    let shelf = Shelf::Channel(id("trail"));
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&shelf, now));
+    app.snapshot(
+        "files:channel:trail",
+        json!({"files": [file("a", 1)], "next": null}),
+    );
+    app.passes(5_000);
+    let mut app = app.restart();
+    app.call(|drive, now| drive.open_list(&shelf, now));
+    assert_eq!(app.names(&shelf), ["a"]);
+    let fresh = app.drive.list(&shelf).unwrap().fresh().clone();
+    assert!(matches!(fresh, Fresh::Old(at) if at >= START), "{fresh:?}");
+    // Only a real end of access takes it away, and then at once and for good.
+    app.welcome(2);
+    app.close_stream("files:channel:trail");
+    assert!(app.names(&shelf).is_empty());
+    assert!(app.drive.list(&shelf).unwrap().fresh().is_gone());
+    let mut app = app.restart();
+    app.call(|drive, now| drive.open_list(&shelf, now));
+    assert!(app.names(&shelf).is_empty());
+}
+
+#[test]
+fn a_change_says_that_it_is_on_its_way_and_what_came_of_it() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    app.snapshot(
+        "files:user:mira",
+        json!({"files": [file("a", 1)], "next": null}),
+    );
+    let name = Change::Rename(" Plan.txt ".into());
+    let act = app.with(|drive, now| drive.change(&id("a"), name, now));
+    let going: Vec<Change> = app.drive.changing(&id("a")).cloned().collect();
+    assert_eq!(going, [Change::Rename("Plan.txt".into())]);
+    app.done("Rename", no(Code::Conflict));
+    let result = Err("No.".to_owned());
+    assert!(app.says.contains(&Say::Acted { act, result }));
+    assert_eq!(app.drive.changing(&id("a")).count(), 0);
+    // Without a name, or without a connection, nothing is sent.
+    app.with(|drive, now| drive.change(&id("a"), Change::Rename("  ".into()), now));
+    app.cut();
+    app.with(|drive, now| drive.change(&id("a"), Change::Delete, now));
+    assert_eq!(app.has("Rename") + app.has("Delete"), 0);
+    let refused = |say: &&Say| matches!(say, Say::Acted { result: Err(_), .. });
+    assert_eq!(app.says.iter().filter(refused).count(), 3);
+}
+
+#[test]
+fn whoever_only_reads_a_file_is_not_offered_to_change_it() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let mut theirs = file("a", 1);
+    (theirs["owner"], theirs["canManage"]) = (json!("theo"), json!(false));
+    theirs["people"] = json!([{"user": "mira", "edit": false}]);
+    app.snapshot("files:user:mira", json!({"files": [theirs], "next": null}));
+    app.with(|drive, now| drive.change(&id("a"), Change::Delete, now));
+    assert_eq!(app.has("Delete"), 0);
+}
+
+#[test]
+fn a_file_comes_in_parts_and_can_be_read_offline_later() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    app.answer("Open", Ok(opened(file("a", 1))));
+    app.answer("View", Ok(part(1, 2, "Hel")));
+    // What is there can be read already.
+    assert_eq!(app.text("a"), "Hel");
+    app.answer("View", Ok(part(1, 2, "lo")));
+    assert_eq!(app.text("a"), "Hello");
+    assert_eq!(app.drive.kept(&id("a")), Some(false));
+    app.passes(5_000);
+    let mut app = app.restart();
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    assert_eq!(app.text("a"), "Hello");
+    assert!(matches!(app.sheet("a").fresh(), Fresh::Old(_)));
+    // Once there is a connection, a file that is gone is gone here too.
+    app.welcome(2);
+    app.answer("Open", no(Code::NotFound));
+    assert!(app.sheet("a").content().is_none());
+    assert!(app.sheet("a").fresh().is_gone());
+    assert_eq!(app.drive.kept(&id("a")), None);
+    let mut app = app.restart();
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    assert!(app.sheet("a").content().is_none());
+}
+
+#[test]
+fn what_is_typed_is_saved_after_a_pause_and_once_only() {
+    let mut app = App::online();
+    app.open("a", 1, "x");
+    app.with(|drive, now| drive.edit(&id("a"), typed_word("One "), now))
+        .unwrap();
+    assert_eq!(app.sheet("a").saving(), State::Unsaved);
+    assert_eq!(app.has("Edit"), 0);
+    app.passes(1_000);
+    assert_eq!(app.sheet("a").saving(), State::Saving);
+    // The app ends before the answer. It sends the same change again, under the same ID.
+    let sent = |app: &App| {
+        let edits = app.wants.iter().filter_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::Edit(edit) => Some(edit.once.save.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        edits.collect::<Vec<_>>()
+    };
+    let first = sent(&app);
+    let mut app = app.restart();
+    app.welcome(2);
+    app.passes(1_000);
+    assert_eq!((sent(&app), first.len()), (first, 1));
+    let saved = json!({"revision": 2, "head": 2, "conflict": null, "fork": null});
+    let saved = json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(saved));
+    // Nobody looks at it, and nothing is left to do.
+    assert!(app.drive.file(&id("a")).is_none());
+    let mut app = app.restart();
+    app.welcome(3);
+    app.passes(5_000);
+    assert_eq!(app.has("Edit"), 0);
+}
+
+#[test]
+fn others_who_were_faster_are_shown_before_anything_is_saved() {
+    let mut app = App::online();
+    app.open("a", 1, "x");
+    app.with(|drive, now| drive.edit(&id("a"), typed_word("mine"), now))
+        .unwrap();
+    app.passes(1_000);
+    let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
+    app.answer("Edit", Ok(moved));
+    assert!(matches!(app.sheet("a").stop(), Some(Stop::Moved { .. })));
+    app.answer("Open", Ok(opened(file("a", 2))));
+    app.answer("View", Ok(part(2, 1, "theirs")));
+    // Both are there: how it is now, and what was typed.
+    assert_eq!(app.text("a"), "theirs");
+    assert_eq!(app.sheet("a").unsaved(), Some(typed_word("mine")));
+    app.passes(60_000);
+    assert_eq!(
+        app.has("Edit"),
+        0,
+        "nothing leaves before somebody has looked"
+    );
+    app.call(|drive, now| drive.go_on(&id("a"), Some(typed_word("mine")), now));
+    app.passes(1_000);
+    assert_eq!(app.has("Edit"), 1);
+}
+
+#[test]
+fn words_that_nobody_received_are_offered_when_access_ends() {
+    let mut app = App::online();
+    app.open("a", 1, "secret");
+    app.with(|drive, now| drive.edit(&id("a"), typed_word("my words"), now))
+        .unwrap();
+    app.close_stream("file:a");
+    assert_eq!(app.rescued(), ["my words"]);
+    assert!(app.sheet("a").content().is_none());
+    app.passes(5_000);
+    assert_eq!(app.has("Edit"), 0);
+    let mut app = app.restart();
+    app.welcome(2);
+    app.passes(5_000);
+    assert_eq!(app.has("Edit"), 0);
+}
+
+#[test]
+fn whoever_leaves_the_workspace_keeps_nothing_of_it() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    app.snapshot(
+        "files:user:mira",
+        json!({"files": [file("a", 1)], "next": null}),
+    );
+    app.open("a", 1, "secret");
+    let place = FilePlace::Private;
+    let files = vec![(source("b.txt", 3), String::new())];
+    app.with(|drive, now| drive.upload(None, files, &place, &[], now));
+    app.passes(5_000);
+    app.close_stream("workspace");
+    assert!(app.names(&Shelf::Mine).is_empty());
+    assert!(app.sheet("a").content().is_none());
+    assert!(app.drive.uploads().is_empty());
+    let mut app = app.restart();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    assert!(app.names(&Shelf::Mine).is_empty() && app.sheet("a").content().is_none());
+    assert_eq!(app.drive.kept(&id("a")), None);
+}
+
+/// Answers a request for bytes of a chosen file, and the server's for the part.
+fn send_part(app: &mut App) -> u32 {
+    let at = app
+        .wants
+        .iter()
+        .position(|want| matches!(want, Want::Read(_)));
+    let Want::Read(read) = app.wants.remove(at.unwrap()) else {
+        unreachable!()
+    };
+    let bytes = Bytes(vec![7; (read.bytes.end - read.bytes.start) as usize]);
+    app.call(|drive, now| drive.read(&read, Some(bytes), now));
+    let at = app
+        .wants
+        .iter()
+        .position(|want| matches!(want, Want::Put { .. }));
+    let Want::Put { ask, path, .. } = app.wants.remove(at.unwrap()) else {
+        unreachable!()
+    };
+    assert!(
+        path.ends_with(&format!("/original/{}", read.index)),
+        "{path}"
+    );
+    app.call(|drive, now| drive.answered(ask, Ok(String::new()), now));
+    read.index
+}
+
+#[test]
+fn a_large_upload_goes_on_after_a_restart_and_becomes_one_file() {
+    let mut app = App::online();
+    let files = vec![(source("walk.txt", 2 * PART + 5), String::new())];
+    let place = FilePlace::Channel(id("trail"));
+    app.with(|drive, now| drive.upload(None, files, &place, &[], now));
+    app.done(
+        "Start",
+        Ok(json!({"id": "u1", "partSize": PART, "parts": 3})),
+    );
+    let first = send_part(&mut app);
+    assert_eq!(app.drive.uploads()[0].sent, PART);
+    app.passes(2_000);
+    let mut app = app.restart();
+    assert_eq!(app.drive.uploads()[0].stage, Stage::Waiting);
+    app.welcome(2);
+    // The server says what it has, and only the others are sent.
+    let there = json!({"finished": false, "original": [first], "thumbnail": []});
+    app.answer("GetProgress", Ok(there));
+    let mut rest = [send_part(&mut app), send_part(&mut app)];
+    rest.sort_unstable();
+    assert_eq!(rest, [1, 2]);
+    app.done("Finish", Ok(Value::Null));
+    assert_eq!(app.drive.uploads()[0].stage, Stage::Saving);
+    // Even a restart now doesn't make two files of it.
+    let save = |app: &App| {
+        let found = app.wants.iter().find_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::Create(it) => Some((it.once.save.clone(), it.file.clone())),
+                _ => None,
+            },
+            _ => None,
+        });
+        found.unwrap()
+    };
+    let before = save(&app);
+    let mut app = app.restart();
+    app.welcome(3);
+    assert_eq!(save(&app), before);
+    let saved = json!({"revision": 1, "head": 1, "conflict": null, "fork": null});
+    app.answer("Create", Ok(saved));
+    assert_eq!(app.drive.uploads()[0].stage, Stage::Done(before.1));
+    assert_eq!(app.has("free"), 1);
+}
+
+#[test]
+fn a_file_that_changed_on_the_device_is_not_sent_half() {
+    let mut app = App::online();
+    let files = vec![(source("walk.txt", 10), String::new())];
+    app.with(|drive, now| drive.upload(None, files, &FilePlace::Private, &[], now));
+    app.done(
+        "Start",
+        Ok(json!({"id": "u1", "partSize": PART, "parts": 1})),
+    );
+    let at = app
+        .wants
+        .iter()
+        .position(|want| matches!(want, Want::Read(_)));
+    let Want::Read(read) = app.wants.remove(at.unwrap()) else {
+        unreachable!()
+    };
+    app.call(|drive, now| drive.read(&read, None, now));
+    let going = app.drive.uploads().remove(0);
+    assert!(matches!(going.stage, Stage::Failed(_)), "{going:?}");
+    assert_eq!(app.has("Discard"), 1);
+    // They choose it again, and it begins again.
+    let other = source("walk.txt", 12);
+    app.call(|drive, now| drive.upload_again(going.number, Some(other), now));
+    assert_eq!(app.has("Start"), 1);
+}
+
+#[test]
+fn a_folder_is_one_batch_with_names_of_their_own() {
+    let mut app = App::online();
+    let files = [
+        ("Plan.txt", "Trip"),
+        ("Plan.txt", "Summer"),
+        ("film.mp4", "Trip"),
+    ];
+    let files = files.map(|(name, folder)| (source(name, 3), folder.to_owned()));
+    let folder = Some("Trip".to_owned());
+    let place = FilePlace::Private;
+    let batch = app.with(|drive, now| drive.upload(folder, files.into(), &place, &[], now));
+    let going = app.drive.uploads();
+    let names: Vec<&str> = going.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(names, ["Plan.txt", "Plan (Summer).txt", "film.mp4"]);
+    // The server takes no films, and says nothing about the others.
+    let all = app.drive.batches().remove(0);
+    assert_eq!((all.number, all.files, all.failed), (batch, 3, 1));
+    app.call(|drive, now| drive.pause(batch, true, now));
+    let paused = |it: &&Going| it.stage == Stage::Paused;
+    assert_eq!(app.drive.uploads().iter().filter(paused).count(), 2);
+    app.call(|drive, now| drive.cancel(batch, now));
+    assert!(app.drive.uploads().is_empty());
+}
+
+fn write(app: &mut App) -> Part {
+    let at = app
+        .wants
+        .iter()
+        .position(|want| matches!(want, Want::Write(_)));
+    let Want::Write(part) = app.wants.remove(at.unwrap()) else {
+        unreachable!()
+    };
+    app.call(|drive, now| drive.wrote(part.load, Ok(()), now));
+    part
+}
+
+fn fetch(app: &mut App) -> std::ops::Range<u64> {
+    let at = app
+        .wants
+        .iter()
+        .position(|want| matches!(want, Want::Fetch { .. }));
+    let Want::Fetch { ask, range, .. } = app.wants.remove(at.unwrap()) else {
+        unreachable!()
+    };
+    let bytes = Bytes(vec![1; (range.end - range.start) as usize]);
+    app.call(|drive, now| drive.fetched(ask, Ok(bytes), now));
+    range
+}
+
+#[test]
+fn a_download_goes_on_where_it_was() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let mut large = file("a", 1);
+    large["size"] = json!(PART + 5);
+    app.snapshot("files:user:mira", json!({"files": [large], "next": null}));
+    let to = To::File("/home/mira/a.txt".into());
+    app.with(|drive, now| drive.load(&[id("a")], None, &to, now))
+        .unwrap();
+    app.answer("Content", Ok(json!("/v2/files/content/t")));
+    assert_eq!(fetch(&mut app), 0..PART);
+    assert!(!write(&mut app).is_last);
+    app.passes(2_000);
+    let mut app = app.restart();
+    app.welcome(2);
+    // First the disk says how much of it is there.
+    assert_eq!(app.has("Content"), 0);
+    let at = app
+        .wants
+        .iter()
+        .position(|want| matches!(want, Want::Look { .. }));
+    let Want::Look { load, .. } = app.wants.remove(at.unwrap()) else {
+        unreachable!()
+    };
+    app.call(|drive, now| drive.there(load, PART, now));
+    app.answer("Content", Ok(json!("/v2/files/content/t")));
+    assert_eq!(fetch(&mut app), PART..PART + 5);
+    assert!(write(&mut app).is_last);
+    assert!(app.drive.loads()[0].done);
+}
+
+#[test]
+fn a_whole_list_is_saved_also_what_is_not_on_screen() {
+    let mut app = App::online();
+    let folder = "/home/mira/Trail".to_owned();
+    app.with(|drive, now| drive.load_list(&Shelf::Mine, folder, now));
+    app.answer("List", Ok(json!({"files": [file("a", 1)], "next": "p2"})));
+    assert!(app.drive.is_listing());
+    let mut other = file("b", 1);
+    other["name"] = json!("A.TXT");
+    app.answer("List", Ok(json!({"files": [other], "next": null})));
+    let names: Vec<String> = app.drive.loads().into_iter().map(|it| it.name).collect();
+    // Some disks don't tell large letters from small ones.
+    assert_eq!(names, ["a.txt", "A (2).TXT"]);
+}
+
+#[test]
+fn a_search_goes_on_through_empty_pages_and_works_offline() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    app.snapshot(
+        "files:user:mira",
+        json!({"files": [file("Trail-map", 1)], "next": null}),
+    );
+    app.call(|drive, now| drive.search(1, " trail ", now));
+    app.answer("Search", Ok(json!({"files": [], "next": "p2"})));
+    app.answer("Search", Ok(json!({"files": [file("x", 1)], "next": null})));
+    assert_eq!(app.drive.found(1).unwrap().files().len(), 1);
+    assert!(!app.drive.found(1).unwrap().is_offline());
+    app.cut();
+    app.call(|drive, now| drive.search(1, "MAP trail", now));
+    let found = app.drive.found(1).unwrap();
+    assert!(found.is_offline() && found.files().len() == 1);
+}
+
+#[test]
+fn an_answer_to_an_older_search_does_not_count() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.search(1, "a", now));
+    app.call(|drive, now| drive.search(1, "ab", now));
+    app.answer(
+        "Search",
+        Ok(json!({"files": [file("old", 1)], "next": null})),
+    );
+    assert!(app.drive.found(1).unwrap().files().is_empty());
+    app.answer(
+        "Search",
+        Ok(json!({"files": [file("new", 1)], "next": null})),
+    );
+    assert_eq!(app.drive.found(1).unwrap().files().len(), 1);
+}
+
+#[test]
+fn recent_files_are_read_again_each_minute_while_they_are_open() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Recent, now));
+    app.answer("List", Ok(json!({"files": [file("a", 1)], "next": null})));
+    app.passes(59_000);
+    assert_eq!(app.has("List"), 0);
+    app.passes(2_000);
+    assert_eq!(app.has("List"), 1);
+    app.answer("List", Ok(json!({"files": [], "next": null})));
+    assert!(app.names(&Shelf::Recent).is_empty());
+    app.call(|drive, now| drive.close_list(&Shelf::Recent, now));
+    app.passes(300_000);
+    assert_eq!(app.has("List"), 0);
+}
+
+#[test]
+fn a_conflict_is_decided_for_what_was_seen() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    app.answer("Open", Ok(opened(file("a", 3))));
+    let conflict = json!([{"id": 7, "base": 1, "tip": 2, "fromDrive": false}]);
+    app.answer("Conflicts", Ok(conflict));
+    let compared = app.sheet("a").compare(7).unwrap();
+    let keep = aulora_api::files::Decision::Keep {
+        side: aulora_api::files::Side::Other,
+    };
+    let act = app.with(|drive, now| drive.decide(&compared, keep, now));
+    assert!(app.drive.is_saving(&id("a")));
+    app.answer("Resolve", no(Code::Conflict));
+    assert!(!app.drive.is_saving(&id("a")));
+    let result = Err("No.".to_owned());
+    assert!(app.says.contains(&Say::Acted { act, result }));
+    // It is looked at again, since somebody was faster.
+    assert!(app.has("Conflicts") >= 1);
+}
+
+#[test]
+fn an_answer_that_never_came_does_not_make_a_file_twice() {
+    let mut app = App::online();
+    let place = FilePlace::Private;
+    app.with(|drive, now| drive.new_file("Notes.txt", Format::Text, &place, &[], now));
+    let of = |app: &App| {
+        let found = app.wants.iter().find_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::New(it) => Some((it.once.save.clone(), it.file.clone(), it.once.epoch)),
+                _ => None,
+            },
+            _ => None,
+        });
+        found.unwrap()
+    };
+    let first = of(&app);
+    app.answer("New", no(Code::Unavailable));
+    app.passes(5_000);
+    assert_eq!(of(&app), first);
+    let saved = json!({"revision": 1, "head": 1, "conflict": null, "fork": null});
+    app.answer("New", Ok(saved));
+    let made = |say: &Say| matches!(say, Say::Saved { file, .. } if *file == first.1);
+    assert!(app.says.iter().any(made));
+}
+
+#[test]
+fn a_file_is_linked_only_after_the_terms_were_read() {
+    let mut app = App::online();
+    let pick: aulora_api::files::Picked = serde_json::from_value(json!({
+        "connection": "c", "driveFile": "d", "until": 1, "linked": null,
+        "seen": {"name": "Plan.docx", "can": "link", "why": null},
+    }))
+    .unwrap();
+    let place = FilePlace::Private;
+    app.with(|drive, now| drive.link_pick(&pick, &place, &[], now));
+    assert_eq!(app.has("Link"), 0);
+    app.call(Drive::ask_terms);
+    app.answer(
+        "GetTerms",
+        Ok(json!({"text": ["Both stay the same."], "id": "t1"})),
+    );
+    app.with(|drive, now| drive.link_pick(&pick, &place, &[], now));
+    assert_eq!(app.has("Link"), 1);
+    // The same goes for disconnecting: first the links that stop.
+    app.with(Drive::disconnect);
+    assert_eq!(app.has("Disconnect"), 0);
+    app.call(Drive::preview_disconnect);
+    let link = json!([{"link": "l1", "file": "a", "unsent": true, "uncertain": false,
+        "copy": false}]);
+    app.answer("PreviewDisconnect", Ok(link));
+    app.with(Drive::disconnect);
+    assert_eq!(app.has("Disconnect"), 1);
+}
+
+#[test]
+fn words_in_steps_are_only_those_that_were_typed() {
+    let mut edits = typed_word("Hello ");
+    if let Edits::Text(all) = &mut edits {
+        all.push(TextEdit {
+            start: 6,
+            end: 9,
+            seen: "old".into(),
+            new: "there".into(),
+        });
+    }
+    assert_eq!(typed(&edits), "Hello there");
+}
+
+// Google documents.
+
+fn opened_google(kind: &str, modified: i64) -> Value {
+    json!({
+        "file": {"id": "plan", "name": "Plan", "kind": kind, "modifiedAt": modified, "addedAt": 1,
+            "connected": true},
+        "trashed": false, "formats": ["pdf"], "copies": [],
+    })
+}
+
+/// A part of a tab, as Google has it at this revision.
+fn read_google(revision: &str, tab: &Value, content: &Content) -> Value {
+    json!({"revision": revision, "canEdit": true, "tabs": [tab], "tab": tab["id"], "parts": 1,
+        "content": content})
+}
+
+fn page(text: &str) -> Content {
+    Content::Word(Word {
+        styles: vec![],
+        blocks: vec![Block::Paragraph(Paragraph {
+            index: 0,
+            text: text.into(),
+            locked: vec![],
+            runs: vec![],
+            style: None,
+            align: None,
+            list: None,
+        })],
+    })
+}
+
+fn saved_google(revision: &str) -> Value {
+    json!({"is": "saved", "revision": revision, "merged": false, "checked": true, "review": []})
+}
+
+impl App {
+    fn doc(&self) -> &Doc {
+        self.drive.doc(&id("plan")).unwrap()
+    }
+
+    /// Opens a Google Doc with one line.
+    fn open_doc(&mut self, text: &str) {
+        self.call(|drive, now| drive.open_doc(&id("plan"), now));
+        self.answer("OpenGoogle", Ok(opened_google("document", 1)));
+        assert!(!self.doc().is_whole());
+        let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+        self.answer("ReadGoogle", Ok(read_google("r1", &tab, &page(text))));
+        assert!(self.doc().is_whole());
+    }
+
+    fn type_into_doc(&mut self, seen: &str, new: &str) {
+        let edits = Edits::Word(vec![WordEdit::Type {
+            paragraph: 0,
+            seen: seen.into(),
+            start: 0,
+            end: 0,
+            new: new.into(),
+        }]);
+        let typed = self.with(|drive, now| drive.edit_doc(&id("plan"), edits, now));
+        typed.unwrap();
+        self.passes(2_000);
+    }
+
+    /// The cells that the next request asks for.
+    fn wanted_cells(&self) -> String {
+        let range = self.wants.iter().find_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::ReadGoogle(read) => read.range.clone(),
+                _ => None,
+            },
+            _ => None,
+        });
+        range.expect("cells are asked for")
+    }
+}
+
+#[test]
+fn a_google_document_stays_on_screen_while_it_is_read_again() {
+    let mut app = App::online();
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    app.answer("EditGoogle", Ok(saved_google("r2")));
+    assert_eq!(app.doc().saving(), State::Saved);
+    // It is asked for once more, and until then the old one can still be read and changed.
+    assert!(app.doc().is_whole() && app.doc().can_edit());
+    app.says.clear();
+    let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+    let new = page("blue tiles");
+    app.answer("ReadGoogle", Ok(read_google("r2", &tab, &new)));
+    assert_eq!(app.doc().content(), Some(&new));
+    assert_eq!(app.doc().revision(), Some("r2"));
+    assert!(app.says.contains(&Say::Reread(id("plan"))));
+}
+
+#[test]
+fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
+    let mut app = App::online();
+    let tab = json!({"id": "Costs", "title": "Costs", "level": 0, "size": [1_000, 5]});
+    let nothing = Content::Workbook(Workbook {
+        sheets: vec![],
+        formats: vec![],
+        cells: vec![],
+    });
+    let read = |revision| Ok(read_google(revision, &tab, &nothing));
+    app.call(|drive, now| drive.open_doc(&id("plan"), now));
+    app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));
+    assert_eq!(app.wanted_cells(), "A1:Z200");
+    app.answer("ReadGoogle", read("r1"));
+    let last = Cells {
+        at: (900, 0),
+        count: (200, 26),
+    };
+    app.call(|drive, now| drive.show_cells(&id("plan"), last.at, last.count, now));
+    assert_eq!(app.wanted_cells(), "A901:E1000");
+    // The screen says which cells it shows, and not which it waits for.
+    assert_eq!(app.doc().cells().unwrap().0.at, (0, 0));
+    app.answer("ReadGoogle", read("r1"));
+    assert_eq!(app.doc().cells(), Some((last, (1_000, 5))));
+    let edits = Edits::Workbook(vec![SheetEdit::Set {
+        sheet: "Costs".into(),
+        cell: "A901".into(),
+        seen: CellContent::Empty,
+        content: CellContent::Number(7.),
+    }]);
+    let typed = app.with(|drive, now| drive.edit_doc(&id("plan"), edits, now));
+    typed.unwrap();
+    app.passes(2_000);
+    app.answer("EditGoogle", Ok(saved_google("r2")));
+    assert_eq!(app.wanted_cells(), "A901:E1000");
+}
+
+#[test]
+fn what_someone_typed_into_a_google_document_is_offered_when_access_ends() {
+    let mut app = App::online();
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    app.answer("EditGoogle", no(Code::NotFound));
+    assert_eq!(app.rescued(), ["blue "]);
+    assert!(app.doc().fresh().is_gone() && app.doc().content().is_none());
+}

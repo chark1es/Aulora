@@ -33,3 +33,9 @@ never takes links from an installed 1.x app.
 
 To try a link without registering it, pass it as the only argument:
 `aulora-desktop aulora://open/RS/drive`.
+
+# Sound and video on Linux
+
+The app looks for GStreamer while it runs and starts without it, so a package never depends on it. [The requirements
+of the packages](../../../../docs/rust-redesign/desktop-packages.md#debian-and-ubuntu) name what the `.deb` recommends,
+and what the AppImage must not bring along.

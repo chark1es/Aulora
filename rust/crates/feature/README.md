@@ -33,6 +33,7 @@ let Some(access) = host.account(cx) else { /* nobody is signed in there any more
 | `notify(title, words, route, cx)` | A notice of the system, if the app shows one now. Only for what the server doesn't tell of by itself. The next start removes it: whoever still means it then sends it again |
 | `take_back(route, cx)` | Takes that notice away again, for example when access to its place has ended |
 | `share(object, cx, make)` | One model for all tabs and windows that show the same object |
+| `hear_all`, `decide`, `accounts(cx)`, `now(cx)`, `numbered(number, cx)`, `access.server(cx)` | For what belongs to the app and not to one account, such as notices |
 | `run(cx, decide)`, `hear(cx, f)` | `Accounts` itself, for a crate that the phones use too |
 
 ## A model of its own
@@ -124,6 +125,9 @@ it: `access.workspace(cx)?.epoch()` has the epoch while there is a connection, a
 After that, `hear` tells every change.
 
 What `run` causes is told after the current update and never inside it, so `drive` isn't called while it runs.
+
+**`host.account(cx)` also works in `Feature::open`,** where the shell can't be read: it lends what is needed. A tab can
+still be there before its account is, such as after a restart. So look again when the page is drawn.
 
 ## What to hold to
 

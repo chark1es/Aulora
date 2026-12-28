@@ -8,8 +8,8 @@ use aulora_ui_gpui::{
     without_servers,
 };
 use gpui::{
-    AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, Size,
-    WeakEntity, Window, WindowBounds, point, px, size,
+    AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, SharedString,
+    Size, WeakEntity, Window, WindowBounds, point, px, size,
 };
 use std::{
     cell::{Cell, RefCell},

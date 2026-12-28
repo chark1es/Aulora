@@ -113,8 +113,16 @@ debian() {
       test -x /usr/bin/aulora-desktop
       if ldd /usr/bin/aulora-desktop | grep "not found"; then exit 1; fi
       test "$(grep -rl "x-scheme-handler/aulora" /usr/share/applications | wc -l)" = 1
-      # 1.x would open a window here.
-      case $VERSION in 1.*) ;; *) /usr/bin/aulora-desktop --build-info ;; esac
+      case $VERSION in
+        1.*) ;;
+        *)
+          # 1.x would open a window here.
+          /usr/bin/aulora-desktop --build-info
+          # 2.x plays sound and video with the packages of the system, and starts without them.
+          dpkg-query -W -f "\${Recommends}" aulora | grep gstreamer1.0-libav >/dev/null
+          if dpkg-query -W -f "\${Depends}" aulora | grep gstreamer; then exit 1; fi
+          ;;
+      esac
       # And on a computer that never had 1.x.
       apt-get purge -y -qq aulora > /dev/null
       apt-get install -y -qq --no-install-recommends /packages/new.deb > /dev/null

@@ -1,0 +1,796 @@
+// Being in a call, with an engine and a server that the test plays: joining,
+// ringing, the bar, and everything that ends a call. Sound itself is tried in
+// tests/call.
+import { expect, start, test } from "./support.mjs";
+
+const heading = (page) =>
+  page.locator("[data-view]:not([inert])").getByRole("heading", { level: 1 });
+const bar = (page) => page.getByRole("region", { name: "Call", exact: true });
+const strip = (page) => page.getByRole("region", { name: "Call of this channel" });
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+
+const everything = { speak: true, camera: true, share: true };
+const person = (user, generation, more = {}) => ({
+  user,
+  generation,
+  identity: `${user}#${generation}`,
+  guest: null,
+  joinedAt: 0,
+  media: { muted: false, deafened: false, camera: false, sharing: false },
+  silenced: false,
+  client: null,
+  rights: null,
+  ...more,
+});
+/** The row of whoever is signed in. */
+const eli = (generation, more = {}) =>
+  person("eli", generation, { client: "tab", rights: everything, ...more });
+
+/** The calls that the server has, and everything that changes about them. */
+class Calls {
+  constructor(server, rust) {
+    Object.assign(this, { server, rust, version: 0 });
+  }
+
+  call(participants, more = {}) {
+    this.version += 1;
+    return {
+      id: "call",
+      channel: "porch",
+      kind: "voice",
+      status: "active",
+      initiator: "mira",
+      version: this.version,
+      room: 1,
+      startedAt: Date.now() - 65_000,
+      ringing: [],
+      sharer: null,
+      participants,
+      aloneDeadline: null,
+      aloneTimeoutSeconds: null,
+      endedBecause: null,
+      transcript: null,
+      putOut: null,
+      report: false,
+      serverNow: Date.now(),
+      ...more,
+    };
+  }
+
+  async list(...calls) {
+    const all = { available: true, calls };
+    await this.server("play", { stream: "calls", snapshot: all, kind: "calls", data: all });
+  }
+
+  async change(call) {
+    const all = { available: true, calls: [call] };
+    const data = { id: call.id, call };
+    await this.server("play", { stream: "calls", snapshot: all, kind: "call", data });
+  }
+
+  answer(name, output, more = {}) {
+    return this.server("answer", { name, output, ...more });
+  }
+
+  /** What was sent, by name, with its arguments. */
+  async sent(name) {
+    this.log = [...(this.log ?? []), ...(await this.server("log")).log];
+    return this.log
+      .map(({ frame }) => frame)
+      .filter((frame) => frame?.type === "command" && frame.name === name)
+      .map((frame) => frame.args);
+  }
+
+  /** Everything that each line was told so far. */
+  async heard() {
+    const news = await this.rust("engine_heard");
+    this.told ??= [];
+    news.forEach((line, at) => (this.told[at] = [...(this.told[at] ?? []), ...line]));
+    return this.told;
+  }
+
+  /** Of that, what is about the camera and the screen. */
+  async pictures(line = 0) {
+    const about = (await this.heard())[line] ?? [];
+    return about.filter(([what]) => ["camera", "share", "stop"].includes(what));
+  }
+
+  /** The size in which a picture was last asked for, or nothing. */
+  async size(who, what = "camera", line = 0) {
+    const about = (await this.heard())[line].filter(
+      ([name, whose, source]) => ["show", "hide"].includes(name) && whose === who && source === what,
+    );
+    const last = about.at(-1);
+    return last?.[0] === "show" ? last.slice(3) : null;
+  }
+
+  says(line, what, who = "") {
+    return this.rust("engine_says", line, what, who);
+  }
+}
+
+test.beforeEach(async ({ server }) => {
+  await server("sign-in");
+});
+
+const seated = (generation = 7) => [person("mira", 1), eli(generation)];
+
+/** Opens the voice channel with Mira in it. */
+async function arrive(page, server, rust) {
+  const calls = new Calls(server, rust);
+  await calls.list(calls.call([person("mira", 1)]));
+  for (const name of ["calls.set_media", "calls.stay", "calls.report"]) {
+    await calls.answer(name, "held");
+  }
+  for (const name of ["calls.leave", "calls.decline"]) await calls.answer(name, null);
+  await calls.answer("calls.relay", null);
+  await calls.answer("calls.grant", {
+    type: "grant",
+    grant: {
+      url: "wss://localhost/livekit",
+      token: "fixture-token",
+      generation: 7,
+      room: 1,
+      expiresAt: 0,
+      serverNow: 0,
+      rights: everything,
+    },
+  });
+  await start(page, "/chat/porch");
+  await expect(strip(page)).toBeVisible();
+  return calls;
+}
+
+/** Clicks Join, and has the server and LiveKit agree. */
+async function join(page, calls, line = 0, more = {}) {
+  await calls.answer("calls.start", {
+    type: "joined",
+    call: calls.call(seated(), more),
+    generation: 7,
+    created: false,
+  });
+  await strip(page).getByRole("button", { name: "Join" }).click();
+  await expect(bar(page)).toBeVisible();
+  await calls.says(line, "connected");
+  await expect(bar(page)).toContainText("Porch");
+}
+
+test("a voice channel shows who is there, and joining leads to the bar", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await expect(strip(page)).toContainText("Mira Solen is in the call.");
+  await join(page, calls);
+  await expect(strip(page)).toHaveCount(0);
+  // The button that was clicked is gone, and the keyboard goes on in the bar.
+  await expect(button(page, "Mute")).toBeFocused();
+  await expect(bar(page)).toContainText(/1:\d\d/);
+  const [start] = await calls.sent("calls.start");
+  expect(start).toMatchObject({ channel: "porch", kind: "voice", takeover: false });
+  expect((await calls.heard())[0]).toEqual([
+    ["join"],
+    ["mute", "microphone", false],
+    ["deafen", false],
+    ["allow", ["mira#1"]],
+    ["microphone"],
+  ]);
+  // Every connection asks for a grant of its own.
+  await calls.says(0, "grant");
+  await expect
+    .poll(async () => (await calls.heard())[0].at(-1))
+    .toEqual(["grant", "wss://localhost/livekit", "fixture-token", 0]);
+});
+
+test("the call goes on while the reader moves through the client", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await page.getByRole("link", { name: /^Notes/ }).click();
+  await expect(heading(page)).toHaveText("Notes");
+  await expect(bar(page)).toBeVisible();
+  await calls.says(0, "loud", "mira#1");
+  await expect(bar(page)).toContainText("Mira Solen speaking");
+  await calls.says(0, "silent", "mira#1");
+  await expect(bar(page)).not.toContainText("speaking");
+  // Back to the call.
+  await bar(page).getByRole("link", { name: "Porch" }).click();
+  await expect(heading(page)).toHaveText("Porch");
+  const people = page.getByRole("list", { name: "In the call" }).getByRole("listitem");
+  await expect(people).toHaveText([/Mira Solen/, /Eli Rowan \(you\)/]);
+  await calls.change(
+    calls.call([person("mira", 1, { silenced: true }), eli(7), person("x", 2, { guest: "Ada" })]),
+  );
+  await expect(people).toHaveText([/Mira Solen.*Muted by a moderator/, /you/, /Ada \(guest\)/]);
+  await button(page, "Leave").click();
+  await expect(bar(page)).toHaveCount(0);
+  await expect.poll(() => calls.sent("calls.leave")).toEqual([{ call: "call", generation: 7 }]);
+  expect((await calls.heard())[0].at(-1)).toEqual(["leave"]);
+});
+
+test("mute and deafen reach the engine and the others", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const [mute, deafen] = [button(page, "Mute"), button(page, "Deafen")];
+  await expect(mute).toHaveAttribute("aria-pressed", "false");
+  await mute.press("Enter");
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  expect((await calls.heard())[0]).toContainEqual(["mute", "microphone", true]);
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ muted: true, deafened: false });
+  await mute.click();
+  await deafen.click();
+  // Whoever hears nothing says nothing either.
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ muted: true, deafened: true });
+  // Whoever speaks again hears again.
+  await mute.click();
+  await expect(deafen).toHaveAttribute("aria-pressed", "false");
+  expect((await calls.heard())[0].slice(-2)).toEqual([
+    ["mute", "microphone", false],
+    ["deafen", false],
+  ]);
+});
+
+test("a refused microphone is explained, and the call goes on without it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await rust("engine_microphone", "NotAllowedError");
+  await join(page, calls);
+  const problem = page.getByRole("alert").filter({ hasText: "Nobody hears you" });
+  await expect(problem).toContainText("doesn't let Aulora use the microphone");
+  await rust("engine_microphone", "");
+  await problem.getByRole("button", { name: "Try again" }).click();
+  await expect(problem).toHaveCount(0);
+  // Pulled out in the middle.
+  await calls.says(0, "unplugged");
+  await expect(problem).toContainText("the microphone was disconnected");
+  await problem.getByRole("button", { name: "Use another one" }).click();
+  await expect(problem).toHaveCount(0);
+  const opened = (await calls.heard())[0].filter(([what]) => what === "microphone");
+  expect(opened).toHaveLength(3);
+});
+
+test("the camera goes on and off, and moves to a new room", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const camera = button(page, "Camera");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await camera.press("Enter");
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  expect(await calls.pictures()).toEqual([["camera", 1280, 720]]);
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ camera: true, sharing: false, muted: false });
+  await calls.change(calls.call(seated(), { room: 2 }));
+  await expect.poll(() => calls.pictures(1)).toEqual([["camera", 1280, 720]]);
+  await calls.says(1, "connected");
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect((await calls.pictures(1)).at(-1)).toEqual(["stop", "camera"]);
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ camera: false });
+});
+
+/** The stage of the call, with its people in their order. */
+async function onStage(page, calls) {
+  await join(page, calls);
+  await bar(page).getByRole("link", { name: "Porch" }).click();
+  const stage = page.getByRole("region", { name: "Stage" });
+  await expect(stage).toBeVisible();
+  // Not over it, or everything holds still.
+  await page.mouse.move(0, 0);
+  return { stage, tiles: stage.getByRole("listitem") };
+}
+
+test("the stage shows who is there, who speaks and their pictures", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const { stage, tiles } = await onStage(page, calls);
+  await expect(tiles).toHaveText([/Mira Solen/, /Eli Rowan \(you\)/]);
+  await expect(stage).toContainText("2 people");
+  // Asked for in the size that it has on the screen.
+  const box = await tiles.first().boundingBox();
+  const ratio = await page.evaluate(() => window.devicePixelRatio);
+  await expect
+    .poll(async () => {
+      const [width] = (await calls.size("mira#1")) ?? [0];
+      return Math.abs(width - box.width * ratio) < 16 * ratio;
+    })
+    .toBe(true);
+  expect(await calls.size("eli#7")).toBeNull();
+  // Whoever speaks stays in their place.
+  await calls.says(0, "loud", "eli#7");
+  await expect(tiles).toHaveText([/Mira Solen/, /Eli Rowan \(you\).*Speaking/]);
+  await calls.says(0, "silent", "eli#7");
+  await calls.says(0, "poor", "mira#1");
+  await expect(tiles.first()).toContainText("Poor connection");
+  await calls.says(0, "good", "mira#1");
+  await expect(tiles.first()).not.toContainText("Poor connection");
+  // Playwright's WebKit is built without pictures of a call.
+  if (await page.evaluate(() => "MediaStream" in window)) {
+    await expect(tiles.locator("video")).toHaveCount(0);
+    await calls.says(0, "picture", "mira#1");
+    await calls.says(0, "own picture");
+    await expect(tiles.nth(0).locator("video")).toHaveCount(1);
+    await expect(tiles.nth(1).locator("video.mirror")).toHaveCount(1);
+    await calls.says(0, "no picture", "mira#1");
+    await expect(tiles.nth(0).locator("video")).toHaveCount(0);
+  }
+  // Nobody pays for pictures that nobody sees.
+  await page.goBack();
+  await expect.poll(async () => (await calls.size("mira#1")) ?? [0, 0]).toEqual([0, 0]);
+});
+
+test("a shared screen goes in front, and one can put somebody there", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const { tiles } = await onStage(page, calls);
+  const front = page.locator(".seat.front");
+  await expect(front).toHaveCount(0);
+  await calls.change(calls.call(seated(), { sharer: "mira" }));
+  await expect(tiles).toHaveText([/Mira Solen's screen/, /Mira Solen/, /Eli Rowan/]);
+  await expect(front).toHaveText(/Mira Solen's screen/);
+  const put = tiles.nth(1).getByRole("button", { name: "Put in front" });
+  await put.press("Enter");
+  await expect(put).toHaveAttribute("aria-pressed", "true");
+  await expect(front).toHaveText(/Mira Solen(?!'s)/);
+  await expect(put).toBeFocused();
+  await put.press("Enter");
+  await expect(front).toHaveText(/Mira Solen's screen/);
+  // Its sound goes on elsewhere in the app.
+  await page.goBack();
+  await expect.poll(() => calls.size("mira#1", "share")).toEqual([0, 0]);
+  await calls.change(calls.call(seated()));
+  await expect.poll(() => calls.size("mira#1", "share")).toBeNull();
+});
+
+test("nothing on the stage moves under the pointer", async ({ page, server, rust }, { project }) => {
+  test.skip(Boolean(project.use.hasTouch), "a finger is over nothing");
+  const calls = await arrive(page, server, rust);
+  const { stage, tiles } = await onStage(page, calls);
+  await tiles.nth(1).hover();
+  const before = await tiles.nth(1).boundingBox();
+  await calls.change(
+    calls.call([eli(7), person("theo", 9)], { sharer: "theo" }),
+  );
+  await expect(tiles).toHaveText([/Mira Solen.*Left the call/, /Eli Rowan/]);
+  expect(await tiles.nth(1).boundingBox()).toEqual(before);
+  await expect(stage.getByRole("button", { name: "Show who and what is new" })).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(tiles).toHaveText([/Theo Park's screen/, /Eli Rowan/, /Theo Park/]);
+  await expect(stage.getByRole("button", { name: "Show who and what is new" })).toHaveCount(0);
+});
+
+test("a camera that can't be used is explained, and can be done without", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await rust("engine_picture", "NotReadableError");
+  const camera = button(page, "Camera");
+  await camera.click();
+  const problem = page.getByRole("alert").filter({ hasText: "Nobody sees you" });
+  await expect(problem).toContainText("Another program may have it");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await rust("engine_picture", "");
+  await problem.getByRole("button", { name: "Try again" }).click();
+  await expect(problem).toHaveCount(0);
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  // Pulled out in the middle.
+  await calls.says(0, "camera unplugged");
+  await expect(problem).toContainText("the camera was disconnected");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await problem.getByRole("button", { name: "Dismiss" }).click();
+  await expect(problem).toHaveCount(0);
+});
+
+test("whoever's camera sends no picture is told", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await button(page, "Camera").click();
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+  await calls.says(0, "camera still");
+  const problem = page
+    .getByRole("alert")
+    .filter({ hasText: "Your camera sends no picture. Choose another one or turn it off and on." });
+  await expect(problem).toBeVisible();
+  // Pictures came after all.
+  await calls.says(0, "camera on");
+  await expect(problem).toHaveCount(0);
+  const opened = ["camera", 1280, 720];
+  const all = [opened];
+  for (const name of ["Turn it off and on", "Use another one"]) {
+    await calls.says(0, "camera still");
+    await problem.getByRole("button", { name }).click();
+    await expect(problem).toHaveCount(0);
+    all.push(["stop", "camera"], opened);
+    await expect.poll(() => calls.pictures()).toEqual(all);
+    await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+  }
+});
+
+test("a screen is shared until somebody else shares or the browser ends it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const share = button(page, "Share screen");
+  // Phones can't, and neither can Playwright's WebKit.
+  const can = await page.evaluate(() => Boolean(navigator.mediaDevices?.getDisplayMedia));
+  await expect(share).toHaveCount(can ? 1 : 0);
+  if (!can) return;
+  // Whoever closes the browser's picker knows that nothing is shared.
+  await rust("engine_picture", "NotAllowedError");
+  await share.click();
+  await expect.poll(() => calls.pictures()).toEqual([["share", 15]]);
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "Your screen" })).toHaveCount(0);
+  await rust("engine_picture", "");
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ sharing: true });
+  await calls.says(0, "share ended");
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  await calls.change(calls.call(seated(), { sharer: "eli" }));
+  await calls.change(calls.call(seated(), { sharer: "mira" }));
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  expect((await calls.pictures()).at(-1)).toEqual(["stop", "share"]);
+  // A new connection needs a new click.
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  await calls.change(calls.call(seated(), { room: 2 }));
+  await button(page, "Share again").click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  expect((await calls.pictures(1)).at(-1)).toEqual(["share", 15]);
+});
+
+test("without the right to a camera or a share there is no button", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await expect(button(page, "Camera")).toBeVisible();
+  const rights = { speak: true, camera: false, share: false };
+  await calls.change(calls.call([person("mira", 1), eli(7, { rights })]));
+  await expect(button(page, "Camera")).toHaveCount(0);
+  await expect(button(page, "Share screen")).toHaveCount(0);
+  await expect(button(page, "Mute")).toBeVisible();
+});
+
+test("a browser that plays nothing yet asks for a click", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await calls.says(0, "blocked");
+  await button(page, "Play the call").click();
+  await expect(button(page, "Play the call")).toHaveCount(0);
+  expect((await calls.heard())[0].at(-1)).toEqual(["listen"]);
+});
+
+test("a computer without a sound output is told about it", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await calls.says(0, "nothing");
+  const problem = page.getByRole("alert").filter({ hasText: "You hear nothing" });
+  await expect(problem).toContainText("Check that speakers or headphones are connected");
+  await problem.getByRole("button", { name: "Try again" }).click();
+  expect((await calls.heard())[0].at(-1)).toEqual(["listen"]);
+  // It goes by itself too, once there is one.
+  await calls.says(0, "nothing");
+  await expect(problem).toBeVisible();
+  await calls.says(0, "plays");
+  await expect(problem).toHaveCount(0);
+  await expect(bar(page)).toBeVisible();
+});
+
+test("nobody gets a seat before the engine is here", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await rust("engine_missing", true);
+  await strip(page).getByRole("button", { name: "Join" }).click();
+  await expect(page.getByText("The part of Aulora for calls couldn't be loaded.")).toBeVisible();
+  expect(await calls.sent("calls.start")).toEqual([]);
+  await rust("engine_missing", false);
+  await join(page, calls);
+});
+
+test("a call on another device moves here only after a question", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await calls.answer("calls.start", { type: "elsewhere", call: "call", channel: "porch" });
+  await strip(page).getByRole("button", { name: "Join" }).click();
+  const dialog = page.getByRole("dialog", { name: "Move the call here?" });
+  await expect(dialog).toContainText("You're in a call in Porch on another device");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(await calls.sent("calls.start")).toHaveLength(1);
+  await strip(page).getByRole("button", { name: "Join" }).click();
+  await expect(dialog).toBeVisible();
+  await calls.answer("calls.start", {
+    type: "joined",
+    call: calls.call(seated()),
+    generation: 7,
+    created: false,
+  });
+  await dialog.getByRole("button", { name: "Move it here" }).click();
+  await expect(bar(page)).toBeVisible();
+  expect((await calls.sent("calls.start")).map((one) => one.takeover)).toEqual([
+    false,
+    false,
+    true,
+  ]);
+});
+
+test("it rings above every view, and stops for a no", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await page.getByRole("link", { name: /^Notes/ }).click();
+  await expect(heading(page)).toBeFocused();
+  const ringing = (id) =>
+    calls.call([person("mira", 1)], {
+      id,
+      channel: "mira",
+      status: "ringing",
+      ringing: ["eli"],
+      startedAt: Date.now(),
+    });
+  await calls.change(ringing("first"));
+  const card = page.getByRole("region", { name: "Incoming call" });
+  await expect(card).toContainText("Mira Solen is calling.");
+  await expect(heading(page)).toBeFocused();
+  await card.getByRole("button", { name: "Decline" }).click();
+  await expect(card).toHaveCount(0);
+  await expect.poll(() => calls.sent("calls.decline")).toEqual([{ call: "first" }]);
+  // The next one is answered.
+  await calls.change(ringing("second"));
+  await calls.answer("calls.join", {
+    type: "joined",
+    call: { ...calls.call(seated()), id: "second", channel: "mira" },
+    generation: 7,
+    created: false,
+  });
+  await card.getByRole("button", { name: "Answer" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(bar(page)).toContainText("Mira Solen");
+  expect((await calls.sent("calls.join"))[0]).toMatchObject({ call: "second" });
+});
+
+test("the reader learns why a call is over", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  const status = page.getByRole("status");
+  let line = 0;
+  for (const [call, text] of [
+    [
+      () => calls.call([person("mira", 1)], { putOut: { because: "removed", ask: ["mira"] } }),
+      "You were removed from the call. Mira Solen can let you in again.",
+    ],
+    [
+      () => calls.call([], { status: "ended", endedBecause: "alone", aloneTimeoutSeconds: 300 }),
+      "The call has ended, because you were alone in it for 5 minutes.",
+    ],
+    [() => calls.call([person("mira", 1), eli(8)]), "You're in the call on another device now."],
+  ]) {
+    await join(page, calls, line);
+    line += 1;
+    await calls.change(call());
+    await expect(status.filter({ hasText: text })).toBeVisible();
+    await expect(bar(page)).toHaveCount(0);
+    expect((await calls.heard())[line - 1].at(-1)).toEqual(["leave"]);
+    await button(page, "Dismiss").first().click();
+    await calls.change(calls.call([person("mira", 1)]));
+  }
+});
+
+test("a lost connection is repaired, and given up with a way back", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  // The seat as the server has it: it names the client that took it.
+  const [{ client }] = await calls.sent("calls.start");
+  await calls.change(calls.call([person("mira", 1), eli(7, { client })]));
+  await calls.says(0, "resuming");
+  await expect(bar(page)).toContainText("Reconnecting…");
+  await calls.says(0, "connected");
+  await expect(bar(page)).not.toContainText("Reconnecting…");
+  // LiveKit closed the room, and the server still has the seat.
+  await calls.says(0, "closed");
+  await expect.poll(async () => (await calls.heard()).length).toBe(2);
+  await calls.says(1, "connected");
+  await expect(bar(page)).not.toContainText("Reconnecting…");
+  await calls.says(1, "lost");
+  await expect(page.getByText("The connection to the call was lost.")).toBeVisible();
+  await expect.poll(() => calls.sent("calls.leave")).toHaveLength(1);
+  await calls.answer("calls.join", {
+    type: "joined",
+    call: calls.call(seated(9)),
+    generation: 9,
+    created: false,
+  });
+  // The list still has the old seat. It isn't another device, so nothing is asked.
+  await button(page, "Join again").click();
+  await expect(bar(page)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const again = await calls.sent("calls.join");
+  expect(again).toMatchObject([{ call: "call", client, takeover: false }]);
+});
+
+test("a new room is connected before the old one is left", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await calls.change(calls.call(seated(), { room: 2 }));
+  await expect.poll(async () => (await calls.heard()).length).toBe(2);
+  expect((await calls.heard())[0]).not.toContainEqual(["leave"]);
+  await calls.says(1, "connected");
+  await expect.poll(async () => (await calls.heard())[0].at(-1)).toEqual(["leave"]);
+  await expect(bar(page)).toBeVisible();
+});
+
+/** Whether the microphone was quiet, each time that the engine was told. */
+const quiet = async (calls) =>
+  (await calls.heard())[0].filter(([what]) => what === "mute").map(([, , muted]) => muted);
+
+test("whoever enters a call that is being transcribed is told before any sound leaves", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const began = Date.now();
+  await join(page, calls, 0, { transcript: "t" });
+  await expect(bar(page)).toContainText("Being transcribed");
+  expect((await quiet(calls))[0]).toBe(true);
+  await expect.poll(async () => (await quiet(calls)).at(-1)).toBe(false);
+  expect(Date.now() - began).toBeGreaterThanOrEqual(2_900);
+});
+
+// What the transcriber gets is another stream, which waits for the notice by itself.
+test("a call goes on when a transcript starts in the middle", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await calls.change(calls.call(seated(), { transcript: "t" }));
+  await expect(bar(page)).toContainText("Being transcribed");
+  expect(await quiet(calls)).not.toContain(true);
+});
+
+test("whoever is alone is warned and can stay", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await calls.change(
+    calls.call([eli(7)], { aloneDeadline: Date.now() + 30_000, aloneTimeoutSeconds: 300 }),
+  );
+  await expect(page.getByText("You're alone here, so the call ends soon.")).toBeVisible();
+  await button(page, "Stay").click();
+  await expect.poll(() => calls.sent("calls.stay")).toEqual([{ call: "call", generation: 7 }]);
+  await calls.change(calls.call(seated()));
+  await expect(button(page, "Stay")).toHaveCount(0);
+});
+
+test("whoever a moderator muted can't unmute", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await calls.change(calls.call([person("mira", 1), eli(7, { silenced: true })]));
+  await expect(bar(page)).toContainText("A moderator has muted you");
+  await expect(button(page, "Mute")).toHaveCount(0);
+  await calls.change(calls.call(seated()));
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("signing out ends the call", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await server("sign-out");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in to Aulora");
+  await expect.poll(async () => (await calls.heard())[0].at(-1)).toEqual(["leave"]);
+});
+
+const none = { available: false, calls: [] };
+const notSetUp = "Calls aren't set up on this server.";
+
+test("a server without calls says so, and they can come at any time", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = new Calls(server, rust);
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  await start(page, "/chat/porch");
+  // Many servers have none on purpose, so the button stays and is quiet.
+  const quiet = strip(page).getByRole("button", { name: "Join" });
+  await expect(quiet).toHaveAttribute("aria-disabled", "true");
+  await expect(quiet).toHaveAccessibleDescription(notSetUp);
+  const said = strip(page).getByRole("status");
+  await expect(said).toHaveText("");
+  const more = strip(page).getByRole("link", { name: "Open the administration" });
+  await expect(more).toHaveCount(0);
+  await quiet.focus();
+  await page.keyboard.press("Enter");
+  await expect(said).toHaveText(notSetUp);
+  await expect(quiet).toBeFocused();
+  expect(await calls.sent("calls.start")).toEqual([]);
+  // Whoever owns the server finds the reason there.
+  await expect(more).toHaveAttribute("href", "/admin");
+  // LiveKit has a right address now, and the server tells everyone.
+  await calls.list(calls.call([person("mira", 1)]));
+  await expect(strip(page)).toContainText("Mira Solen is in the call.");
+  await expect(quiet).toHaveAttribute("aria-disabled", "false");
+  await expect(quiet).toHaveAccessibleDescription("");
+  await expect(quiet).toBeFocused();
+  await expect(more).toHaveCount(0);
+  // Switched off by somebody, which is no riddle for its owner.
+  await rust("calls_switched", false);
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  await quiet.click({ force: true });
+  await expect(said).toHaveText("Calls are switched off in this workspace.");
+  await expect(more).toHaveCount(0);
+});
+
+test("a link to a call on a server without calls says so at once", async ({ page, server }) => {
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  await start(page, "/calls/call");
+  await expect(page.locator("[data-view]:not([inert])").getByText(notSetUp)).toBeVisible();
+});
+
+test("calls that come with a restart of the server are noticed", async ({ page, server, rust }) => {
+  const calls = new Calls(server, rust);
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  await start(page, "/chat/porch");
+  const button = strip(page).getByRole("button", { name: "Join" });
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  // An operator has set them up. No event says so, only the server's new list.
+  const all = { available: true, calls: [calls.call([person("mira", 1)])] };
+  await server("play", { stream: "calls", snapshot: all });
+  await server("drop");
+  await expect(button).toHaveAttribute("aria-disabled", "false", { timeout: 30_000 });
+});
+
+test("a call that the server stops says why, there and on its page", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await bar(page).getByRole("link", { name: "Porch" }).click();
+  await expect(heading(page)).toHaveText("Porch");
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  const text = "The call was stopped, because calls don't work on this server any more.";
+  const view = page.locator("[data-view]:not([inert])");
+  await expect(view.getByText(text)).toBeVisible();
+  await expect(view.getByRole("button", { name: "Join" })).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: text })).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+  expect((await calls.heard())[0].at(-1)).toEqual(["leave"]);
+  // Back again, so nothing says any more that there are none.
+  await calls.list();
+  await expect(view.getByText("The server stopped the call.")).toBeVisible();
+});
+
+test("without calls there is nothing about them", async ({ page }) => {
+  await start(page, "/chat/porch");
+  await expect(heading(page)).toBeVisible();
+  await expect(strip(page)).toHaveCount(0);
+});

@@ -33,6 +33,8 @@ pub struct Call {
     pub route: aulora_workspace::Route,
     /// Say it again every second.
     pub elapsed: Duration,
+    /// They are only heard while they hold Space down.
+    pub push_to_talk: bool,
 }
 
 /// What someone wants of the app's call, in the bar, the tray, a menu or with a key. Nothing
@@ -41,6 +43,8 @@ pub struct Call {
 pub enum CallRequest {
     Mute(bool),
     Deafen(bool),
+    /// Space went down or up, for push-to-talk.
+    Talk(bool),
     Leave,
 }
 impl EventEmitter<CallRequest> for Shell {}
@@ -272,6 +276,46 @@ impl Shell {
             }
             cx.notify();
         });
+    }
+
+    /// Space is the key for push-to-talk in the whole window, before anything in it sees it.
+    /// It stays a space wherever someone types, and an answer in a menu or a question.
+    pub(super) fn talk_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key != "space" || e.keystroke.modifiers != Modifiers::default() {
+            return;
+        }
+        if !self.talking {
+            let call = self.call.read(cx).real.as_ref();
+            let is_typing = || {
+                let stack = w.context_stack();
+                stack.iter().any(|context| context.contains("Typing"))
+            };
+            if !call.is_some_and(|call| call.push_to_talk)
+                || self.popup.is_some()
+                || w.has_active_prompt()
+                || is_typing()
+            {
+                return;
+            }
+            self.talking = true;
+            cx.emit(CallRequest::Talk(true));
+        }
+        // Holding it down sends it again and again.
+        cx.stop_propagation();
+    }
+
+    pub(super) fn talk_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.talking && e.keystroke.key == "space" {
+            self.stop_talking(cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Also when another app gets the keyboard, because the key comes up there.
+    pub(super) fn stop_talking(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.talking) {
+            cx.emit(CallRequest::Talk(false));
+        }
     }
 
     pub fn menu_state(&self, cx: &App) -> MenuState {

@@ -3,8 +3,10 @@ import { ConvexError, convexToJson, jsonToConvex, type Value, v } from "convex/v
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 // The freeze controls must work while everything else is refused, so this is the
-// one module that uses the unguarded builders.
+// one module that uses the unguarded builders. Whatever stores something else takes
+// the guarded one.
 import {
+  type ActionCtx,
   internalAction,
   internalMutation,
   internalQuery,
@@ -14,6 +16,7 @@ import { endCall } from "./lib/calls";
 import { getEkmSettings } from "./lib/ekm";
 import { API_VERSION, AULORA_VERSION } from "./lib/env";
 import { type ActionPhase, readFreezePhase } from "./lib/freeze";
+import { internalAction as guardedInternalAction } from "./lib/functions";
 import { ownerIdsOf } from "./lib/owners";
 import { openString, sealString } from "./lib/sse";
 import schema from "./schema";
@@ -30,6 +33,8 @@ const JOBS_PER_PAGE = 200;
 const PAGES_PER_SCAN = 200;
 const JOBS_PER_SCAN = 1000;
 const HELD_JOBS_PER_RUN = 100;
+/** One run of `driveBackfill` ends after so many pages, so that the operator hears of it. */
+const PAGES_PER_DRIVE = 20;
 /** One-time upgrades `setup` records in `server.appliedMigrations`. */
 const REQUIRED_MIGRATIONS = ["restrict-kanban-editing", "grant-scheduled-calls-view"] as const;
 
@@ -163,12 +168,16 @@ async function isRefused(
 interface FoundJob {
   readonly id: JobId;
   readonly name: string;
+  readonly createdAt: number;
   readonly scheduledTime: number;
   readonly state: string;
 }
 
 interface JobsPage {
   readonly jobs: FoundJob[];
+  /** How many there were, finished ones too, and when the oldest was made. */
+  readonly seen: number;
+  readonly oldest: number | null;
   readonly cursor: string;
   readonly isDone: boolean;
 }
@@ -189,32 +198,71 @@ export const jobs = internalQuery({
     for (const job of page.page) {
       const { kind } = job.state;
       if (kind === "pending" || kind === "inProgress" || (await isRefused(ctx, job, frozenAt))) {
-        found.push({ id: job._id, name: job.name, scheduledTime: job.scheduledTime, state: kind });
+        found.push({
+          id: job._id,
+          name: job.name,
+          createdAt: job._creationTime,
+          scheduledTime: job.scheduledTime,
+          state: kind,
+        });
       }
     }
     return {
       jobs: found,
+      seen: page.page.length,
+      oldest: page.page.at(-1)?._creationTime ?? null,
       cursor: page.continueCursor,
       isDone: page.isDone,
     };
   },
 });
 
+async function holdFound(ctx: ActionCtx, jobs: readonly FoundJob[]): Promise<number> {
+  const ids = jobs.filter((job) => job.state !== "inProgress").map((job) => job.id);
+  let held = 0;
+  for (let at = 0; at < ids.length; at += HELD_JOBS_PER_RUN) {
+    const batch = { ids: ids.slice(at, at + HELD_JOBS_PER_RUN) };
+    const result: { held: number } = await ctx.runMutation(internal.bridge.holdJobs, batch);
+    held += result.held;
+  }
+  return held;
+}
+
+interface JobsScan extends JobsPage {
+  readonly held: number;
+}
+
 /**
- * Many pages of `jobs` in one run. Every message leaves a finished job for a week,
- * and starting the operator's tool anew for each page takes about half a second.
+ * Many pages of `jobs` in one run, newest first. Every message leaves a finished job
+ * for a week, and starting the operator's tool anew for each page takes about half a
+ * second.
+ *
+ * With `since` it ends at jobs that are older. With `hold` it keeps what it finds, page
+ * by page: a waiting action moves to a new entry every minute (`jobAction`), and on a
+ * large server the way through all pages takes longer than that.
  */
 export const scanJobs = internalAction({
-  args: { cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, args): Promise<JobsPage> => {
+  args: {
+    cursor: v.union(v.string(), v.null()),
+    hold: v.optional(v.boolean()),
+    since: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<JobsScan> => {
     const found: FoundJob[] = [];
     let cursor = args.cursor;
+    let held = 0;
+    let seen = 0;
     for (let pages = 1; ; pages++) {
       const page: JobsPage = await ctx.runQuery(internal.bridge.jobs, { cursor });
+      if (args.hold === true) held += await holdFound(ctx, page.jobs);
       found.push(...page.jobs);
+      seen += page.seen;
       cursor = page.cursor;
-      if (page.isDone || pages >= PAGES_PER_SCAN || found.length >= JOBS_PER_SCAN) {
-        return { jobs: found, cursor, isDone: page.isDone };
+      const { oldest } = page;
+      const isDone =
+        page.isDone || (args.since !== undefined && oldest !== null && oldest < args.since);
+      if (isDone || pages >= PAGES_PER_SCAN || found.length >= JOBS_PER_SCAN) {
+        return { jobs: found, held, seen, oldest, cursor, isDone };
       }
     }
   },
@@ -286,6 +334,64 @@ export const unfreeze = internalMutation({
       await ctx.db.delete(job._id);
     }
     return { phase: "open" as const, restored: held.length, remaining: held.length > 0 };
+  },
+});
+
+/** The backfills that go page by page and keep their place. */
+const pagedBackfill = v.union(v.literal("memberRoles"), v.literal("attachmentScopes"));
+
+interface BackfillPlace {
+  readonly done: boolean;
+  readonly processed: number;
+  /** When the first, the next and the last row were made that it reads in this order. */
+  readonly first: number | null;
+  readonly next: number | null;
+  readonly last: number | null;
+}
+
+/** How far one of them is. Counting what is left would read as much as the backfill does. */
+export const backfillPlace = internalQuery({
+  args: { key: pagedBackfill },
+  handler: async (ctx, args): Promise<BackfillPlace> => {
+    const roles = args.key === "memberRoles";
+    const server = await ctx.db.query("server").first();
+    const progress = await ctx.db
+      .query("migrationProgress")
+      .withIndex("by_key", (q) => q.eq("key", args.key))
+      .unique();
+    const processed = progress?.processed ?? 0;
+    const flag = roles ? server?.memberRolesBackfilled : server?.attachmentScopesBackfilled;
+    if (flag === true) return { done: true, processed, first: null, next: null, last: null };
+    const older = roles
+      ? server?.memberRolesBackfillCursor
+      : server?.attachmentScopesBackfillCursor;
+    const cursor = progress?.cursor ?? older ?? null;
+    const rows = () => (roles ? ctx.db.query("members") : ctx.db.query("messages"));
+    const next = await rows().paginate({ numItems: 1, cursor });
+    return {
+      done: false,
+      processed,
+      first: (await rows().first())?._creationTime ?? null,
+      next: next.page[0]?._creationTime ?? null,
+      last: (await rows().order("desc").first())?._creationTime ?? null,
+    };
+  },
+});
+
+/**
+ * Runs the next pages of a backfill, which otherwise does one a minute so that
+ * nobody notices it. The cron may go on beside it: every page reads and moves the
+ * same progress row, so of two at once one starts again behind the other.
+ */
+export const driveBackfill = guardedInternalAction({
+  args: { key: pagedBackfill },
+  handler: async (ctx, args): Promise<BackfillPlace> => {
+    const page =
+      args.key === "memberRoles"
+        ? internal.maintenance.backfillMemberRoles
+        : internal.maintenance.backfillAttachmentScopes;
+    for (let pages = 0; pages < PAGES_PER_DRIVE; pages++) await ctx.runMutation(page, {});
+    return await ctx.runQuery(internal.bridge.backfillPlace, { key: args.key });
   },
 });
 

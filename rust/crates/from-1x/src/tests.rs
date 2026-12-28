@@ -190,3 +190,64 @@ fn an_older_app_without_files_is_noticed() {
     room.leave("profiles.json", none.to_string());
     assert!(!room.open().is_unlisted());
 }
+
+#[test]
+fn what_somebody_chose_is_offered_once() {
+    let room = Room::new("choices");
+    assert_eq!(room.open().theme(), None, "an older 1.x wrote no such file");
+    // The full example that the tests of 1.x compare with has the same form.
+    let mut chose = json!({"format": "aulora-choices-handoff", "version": 1, "theme": "light",
+        "messageAlignment": "right",
+        "voice": {"inputVolume": 1.4, "pushToTalk": true, "videoResolution": "1080p"},
+        "sounds": {"enabled": true, "volume": 0.5,
+            "events": {"message": true, "call-ring": false, "odd": "yes"}}});
+    room.leave("choices.json", chose.to_string());
+    let mut past = room.open();
+    assert_eq!(past.theme(), Some(Theme::Light));
+    let voice: Value = serde_json::from_str(past.voice().unwrap()).unwrap();
+    assert_eq!(voice, chose["voice"]);
+    assert_eq!(past.sounds(), Some(&chose["sounds"]));
+    // Taken over, one part is over, and the others wait for whoever has them.
+    past.chosen(Part::Theme).unwrap();
+    let mut past = room.open();
+    assert!(past.theme().is_none() && past.voice().is_some() && past.sounds().is_some());
+    past.chosen(Part::Voice).unwrap();
+    past.chosen(Part::Sounds).unwrap();
+    let past = room.open();
+    assert!(past.voice().is_none() && past.sounds().is_none());
+
+    // What nobody changed is null, and what makes no sense counts as that.
+    let _ = fs::remove_dir_all(room.0.join("ours"));
+    chose["theme"] = json!("purple");
+    chose["voice"] = Value::Null;
+    chose["sounds"] = Value::Null;
+    room.leave("choices.json", chose.to_string());
+    let past = room.open();
+    assert!(past.theme().is_none() && past.voice().is_none());
+    assert!(past.sounds().is_none());
+    chose["sounds"] = json!("loud");
+    room.leave("choices.json", chose.to_string());
+    assert!(room.open().sounds().is_none());
+    room.leave("choices.json", "{");
+    assert!(room.open().sounds().is_none() && !room.open().is_unreadable());
+    // Somebody can have hidden their room, and that must not be taken for nothing.
+    assert_eq!(room.open().voice(), Some(""));
+    room.leave("choices.json", [0xff, 0xfe, 0x00]);
+    assert_eq!(room.open().voice(), Some(""));
+    room.leave(
+        "choices.json",
+        r#"{"format": "aulora-choices-handoff", "version": 2, "voice": null}"#,
+    );
+    assert_eq!(room.open().voice(), Some(""));
+    room.leave(
+        "choices.json",
+        r#"{"format": "aulora-choices-handoff", "version": 1}"#,
+    );
+    assert_eq!(room.open().voice(), Some(""), "1.x always says it");
+    chose["voice"] = json!("quiet");
+    room.leave("choices.json", chose.to_string());
+    assert_eq!(room.open().voice(), Some(""));
+    let mut past = room.open();
+    past.chosen(Part::Voice).unwrap();
+    assert_eq!(room.open().voice(), None, "it is asked once");
+}

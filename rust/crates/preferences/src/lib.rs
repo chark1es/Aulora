@@ -43,6 +43,11 @@ impl ThemeFile {
         }
     }
 
+    /// Whether somebody has chosen one, also if it can't be read now.
+    pub fn is_saved(&self) -> bool {
+        self.dir.join("theme").exists()
+    }
+
     pub fn save(&self, theme: Theme) -> io::Result<()> {
         let name = match theme {
             Theme::Dark => "dark",
@@ -50,6 +55,32 @@ impl ThemeFile {
             Theme::System => "system",
         };
         replace(&self.dir, "theme", &format!("{name}\n"))
+    }
+}
+
+/// How this computer shows notices, as the interface hands it over. It holds nothing private.
+pub struct NoticesFile {
+    dir: PathBuf,
+}
+
+impl NoticesFile {
+    /// `None` in the same cases as [`ThemeFile::for_this_run`].
+    pub fn for_this_run() -> Option<Self> {
+        Some(Self { dir: run_dir()? })
+    }
+
+    /// For tests, which must stay out of the real config directory.
+    pub fn in_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Nothing if nothing was saved.
+    pub fn load(&self) -> io::Result<Option<String>> {
+        read(&self.dir.join("notices"), 4 * 1024)
+    }
+
+    pub fn save(&self, settings: &str) -> io::Result<()> {
+        replace(&self.dir, "notices", settings)
     }
 }
 

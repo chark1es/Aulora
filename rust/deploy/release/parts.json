@@ -48,7 +48,7 @@
     "needs": { "ios": { "version": "18.0", "name": "iOS 18" } }
   },
   "web": {
-    "ready": false,
+    "ready": true,
     "workflow": null,
     "files": []
   }

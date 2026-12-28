@@ -4,6 +4,7 @@ use super::*;
 
 bind! { Context => "android.content.Context",
     methods {
+        fn check_self_permission(permission: JString) -> jint,
         fn get_application_context() -> Context,
         fn get_assets() -> AssetManager,
         fn get_cache_dir() -> File,
@@ -45,6 +46,10 @@ bind! { Intent => "android.content.Intent",
         },
         fn put_item {
             sig = (name: JString, value: Parcelable) -> Intent,
+            name = "putExtra",
+        },
+        fn put_text {
+            sig = (name: JString, value: JString) -> Intent,
             name = "putExtra",
         },
         fn put_items {

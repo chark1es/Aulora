@@ -134,11 +134,11 @@ impl PastView {
         };
         let host = host.clone();
         let slot = work.thread.clone().map_or(Slot::Channel, Slot::Thread);
+        let thread = work.thread.clone();
         self.people.update(cx, |people, cx| {
-            people.add_text(number, channel, slot, work.text, cx);
-            people.past_done(&work.key, cx);
+            people.move_past(number, channel, slot, work, cx);
         });
-        match work.thread {
+        match thread {
             Some(root) => host.open_at(&route, root.as_str(), Place::Here, w, cx),
             None => host.open(&route, Place::Here, w, cx),
         }
@@ -257,7 +257,7 @@ mod tests {
         desktop::tests::{start, windows},
     };
     use aulora_api::chat::{Located, Window as Messages};
-    use aulora_from_1x::{Past, Places};
+    use aulora_from_1x::{Part, Past, Places};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::path::PathBuf;
@@ -381,9 +381,78 @@ mod tests {
             draft(this, &slot, cx).as_deref() == Some("At the boat house")
         });
         assert!(stage.left("chat.send").is_empty());
-        // Both are done with, also after a restart. Theirs is still in 1.x's own file.
+        // Both are done with once the store has them, also after a restart. Theirs is still in
+        // 1.x's own file.
+        for _ in 0..40 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            cx.run_until_parked();
+            if left.open().work_of(&id("mira")).count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(left.open().work_of(&id("mira")).count(), 0);
         assert_eq!(left.open().work().count(), 2);
+    }
+
+    #[gpui::test]
+    fn what_was_handed_over_and_never_saved_is_offered_again(cx: &mut TestAppContext) {
+        let left = Left::new("again");
+        let voice = json!({"backgroundEffect": "blur"});
+        let sounds = json!({"enabled": false, "volume": 1, "events": {}});
+        let choices = json!({"format": "aulora-choices-handoff", "version": 1, "theme": null,
+            "messageAlignment": null, "voice": voice, "sounds": sounds});
+        let file = left.0.join("theirs/migration/v1/choices.json");
+        std::fs::write(file, choices.to_string()).unwrap();
+        let has = |people: &People| {
+            let past = people.past().unwrap();
+            let voice = past.voice().map(str::to_owned);
+            (voice, past.sounds().cloned())
+        };
+        let all = (Some(voice.to_string()), Some(sounds));
+        // The app ends before it has written its own file, and starts again.
+        for _ in 0..2 {
+            let people = cx.update(People::played);
+            let past = left.open();
+            people.update(cx, |people, cx| {
+                people.found_past(past, cx);
+                assert_eq!(has(people), all);
+                assert_eq!(has(people), all, "as often as somebody asks");
+            });
+        }
+        let people = cx.update(People::played);
+        let past = left.open();
+        people.update(cx, |people, cx| {
+            people.found_past(past, cx);
+            people.past_chosen(Part::Voice);
+            assert_eq!(has(people), (None, all.1.clone()));
+        });
+        assert_eq!(left.open().voice(), None);
+        assert_eq!(left.open().sounds(), all.1.as_ref());
+    }
+
+    #[gpui::test]
+    fn the_app_looks_as_the_earlier_one_did_until_somebody_changes_that(cx: &mut TestAppContext) {
+        let left = Left::new("theme");
+        let choices = json!({"format": "aulora-choices-handoff", "version": 1, "theme": "light",
+            "messageAlignment": null, "voice": null, "sounds": null});
+        let file = left.0.join("theirs/migration/v1/choices.json");
+        std::fs::write(file, choices.to_string()).unwrap();
+        let stage = Stage::new(cx);
+        let is_light = |cx: &mut TestAppContext| {
+            let colors = stage.window.update(cx, |shell, _, _| shell.cover_colors());
+            colors.unwrap().chat == aulora_tokens::Scheme::Light.palette().chat
+        };
+        assert!(!is_light(cx));
+        let past = left.open();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        cx.run_until_parked();
+        assert!(is_light(cx));
+        // At the next start it is over.
+        assert_eq!(left.open().theme(), None);
     }
 
     #[gpui::test]
@@ -426,6 +495,9 @@ mod tests {
                 let focus = tree["gpui_focus"].as_str().unwrap_or_default();
                 if tree["nodes"][focus]["aria"]["label"] == name {
                     view.simulate_keystrokes("enter");
+                    // A button answers when the key comes up again.
+                    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                    view.simulate_event(gpui::KeyUpEvent { keystroke });
                     return;
                 }
                 view.simulate_keystrokes("tab");

@@ -118,6 +118,9 @@ web view stays in `%LOCALAPPDATA%\dev.spwnd.aulora`, and 2.0 needs it once for p
 | How | Its bytes replace the old file. Path, **file name** and permissions stay, so it may go on being called `Aulora_1.9.2_amd64.AppImage` |
 | Restart | The old app starts the same path. The new one inherits its environment, in which `LD_LIBRARY_PATH`, `APPDIR` and the variables of GTK can still point into the old image. `AppRun` has to set or clear them |
 
+**Sound and video** come from the GStreamer of the system. Don't pack GStreamer or GLib, and let `AppRun` clear every
+variable that begins with `GST_` too. Otherwise the app can load plugins from the old image, or two versions of GLib.
+
 1.x made itself the handler of `aulora://` in `~/.local/share/applications/aulora-desktop-handler.desktop`. That
 entry starts the same path with the link as its argument, so 2.0 gets links if it takes them that way.
 
@@ -137,6 +140,16 @@ driver for Vulkan, belongs into `Recommends`, and the app has to say in words th
 isn't there with 1.x, so it comes along in `/usr/lib/aulora`, with the `libxkbcommon` that it was built with. The build
 stops if the program needs any other library that 1.x doesn't bring. The check
 installs 1.x and then 2.0 in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Debian 12.
+
+**Sound and video** ✓. The app looks for GStreamer while it runs and starts without it. So the package recommends
+these and never depends on them:
+
+```text
+Recommends: libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
+```
+
+The last one plays H.264 films and M4A recordings. An update from 1.x with `dpkg -i` doesn't install them, and then
+the app says at a film what is missing.
 
 `dpkg` removes the files of the old package. Our entry is called `dev.spwnd.aulora.desktop` and that of 1.x
 `Aulora.desktop`, so a pin in the dock can get lost.

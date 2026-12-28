@@ -1,6 +1,6 @@
 # What 1.x has left
 
-`aulora-from-1x` reads the workspaces and the unsent messages that the 1.x app writes for 2.0. The desktop app and the
+`aulora-from-1x` reads the workspaces, the unsent messages and the choices that the 1.x app writes for 2.0. The desktop app and the
 phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) says what is in the files and where.
 
 **Owner:** the desktop worker.
@@ -14,6 +14,8 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
 | `work()` | Everything unsent, for someone who isn't signed in. It can only be copied |
 | `work_of(user)` | What this person wrote |
 | `unowned()` | What 1.x knew no owner of. It belongs to no account and can only be copied |
+| `theme()`, `voice()`, `sounds()` | What somebody chose for this device. Never put it over a choice that was made in 2.0 |
+| `chosen(part)` | 2.0 has saved this, or has a choice of its own. Until then it is offered again after each start |
 | `done(key)` | Somebody has taken it over, or doesn't want to see it any more |
 
 ## What to hold to

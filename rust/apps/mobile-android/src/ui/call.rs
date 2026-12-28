@@ -1,0 +1,343 @@
+//! The screen of the call that someone is in: what is happening, the buttons, and who is there.
+
+use std::{cell::RefCell, rc::Rc};
+
+use aulora_screens::{
+    calling::{Act, Call, Person},
+    view::{self, Action, Typed},
+};
+use aulora_tokens::{Size, space};
+use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use jni::{Env, errors::Result, refs::Global, sys::jint};
+
+use super::{FIRST_BUTTON, parts::Line};
+use crate::{android::*, app::App, call};
+
+/// As many buttons as there ever are, except for the one of the output.
+const BUTTONS: jint = 3;
+const OUTPUT_BUTTON: jint = 110;
+
+const INTERRUPTED: &str = "Something else has the sound now.";
+
+/// Someone in the call. The lines stay, so that a screen reader keeps its place while others
+/// come, go and speak.
+struct Seat {
+    row: Global<LinearLayout<'static>>,
+    name: Global<TextView<'static>>,
+    detail: Global<TextView<'static>>,
+}
+
+pub struct CallScreen {
+    app: Rc<App>,
+    base: Base,
+    /// The sentences about a transcript. They stand above everything that scrolls, because
+    /// nobody hears this person before they could be read.
+    notice: Line,
+    state: Line,
+    /// The first one stands out. What they do changes, and they stay.
+    buttons: Vec<Global<Button<'static>>>,
+    acts: RefCell<Vec<(Act, &'static str)>>,
+    output: Line,
+    people: Global<LinearLayout<'static>>,
+    seats: RefCell<Vec<Seat>>,
+    /// Who is in those.
+    shown: RefCell<Vec<Person>>,
+    /// Says when the notice has its place on the screen.
+    layout: Global<LayoutListener<'static>>,
+}
+
+impl CallScreen {
+    pub fn new(
+        env: &mut Env,
+        host: &Host,
+        app: Rc<App>,
+        view: &view::View,
+        number: jint,
+    ) -> Result<Self> {
+        let style = &host.style;
+        let palette = style.palette;
+        let context: &Context = host.activity.as_ref();
+        let heading = Heading {
+            title: &view.shape.title,
+            note: None,
+            goes_back: view.shape.goes_back,
+        };
+        let frame = Frame::new(env, host, number, &heading, palette.bg)?;
+        let notice = style.text(env, context, Size::Copy, palette.text, &style.body)?;
+        let view: &View = notice.as_ref();
+        view.set_background_color(env, argb(palette.accent_soft))?;
+        style.pad(env, view, 4, 2)?;
+        announce_changes(env, view)?;
+        add(env, &frame.root, &notice, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
+        let scroll = ScrollView::new(env, context)?;
+        add(env, &frame.root, &scroll, MATCH_PARENT, 0, 1.)?;
+        let column = LinearLayout::new(env, context)?;
+        column.set_orientation(env, VERTICAL)?;
+        style.pad(env, column.as_ref(), 4, 2)?;
+        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
+        let group: &ViewGroup = scroll.as_ref();
+        let child: &View = column.as_ref();
+        group.add_view(env, child, &layout)?;
+
+        let state = style.text(env, context, Size::Copy, palette.accent_text, &style.body)?;
+        style.pad(env, state.as_ref(), 0, 2)?;
+        announce_changes(env, state.as_ref())?;
+        add(env, &column, &state, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        // Above the people, so that nobody has to scroll past a full call to leave it.
+        let mut buttons = Vec::new();
+        for at in 0..BUTTONS {
+            let fill = (at == 0).then_some(palette.accent);
+            let button = style.button(env, context, FIRST_BUTTON + at, "", fill, &frame.click)?;
+            show_if(env, button.as_ref(), false)?;
+            add(env, &column, &button, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            buttons.push(env.new_global_ref(&button)?);
+        }
+        let output = style.button(env, context, OUTPUT_BUTTON, "", None, &frame.click)?;
+        add(env, &column, &output, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        style.gap_below(env, context, &column)?;
+        let people = LinearLayout::new(env, context)?;
+        people.set_orientation(env, VERTICAL)?;
+        add(env, &column, &people, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
+        let listener = LayoutListener::new(env, host.id, number)?;
+        let root: &View = frame.root.as_ref();
+        root.get_view_tree_observer(env)?
+            .add_on_global_layout_listener(env, &listener)?;
+        Ok(Self {
+            app,
+            notice: Line::new(env, &notice)?,
+            state: Line::new(env, &state)?,
+            buttons,
+            acts: RefCell::default(),
+            output: Line::new(env, output.as_ref())?,
+            people: env.new_global_ref(&people)?,
+            seats: RefCell::default(),
+            shown: RefCell::default(),
+            layout: env.new_global_ref(&listener)?,
+            base: Base::new(env, frame)?,
+        })
+    }
+
+    fn new_seat(&self, env: &mut Env, host: &Host) -> Result<Seat> {
+        let style = &host.style;
+        let palette = style.palette;
+        let context: &Context = host.activity.as_ref();
+        let row = LinearLayout::new(env, context)?;
+        row.set_orientation(env, VERTICAL)?;
+        style.pad(env, row.as_ref(), 0, 2)?;
+        let who = style.text(env, context, Size::Copy, palette.text, &style.body)?;
+        let detail = style.text(env, context, Size::Ui, palette.text_muted, &style.body)?;
+        for text in [&who, &detail] {
+            hide(env, text)?;
+            add(env, &row, text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        }
+        add(env, &self.people, &row, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        Ok(Seat {
+            row: env.new_global_ref(&row)?,
+            name: env.new_global_ref(&who)?,
+            detail: env.new_global_ref(&detail)?,
+        })
+    }
+
+    fn show_people(&self, env: &mut Env, host: &Host, new: &[Person]) -> Result<()> {
+        while self.seats.borrow().len() < new.len() {
+            let seat = self.new_seat(env, host)?;
+            self.seats.borrow_mut().push(seat);
+        }
+        let style = &host.style;
+        let old = self.shown.replace(new.to_vec());
+        for (at, seat) in self.seats.borrow().iter().enumerate() {
+            let person = new.get(at);
+            if person == old.get(at) {
+                continue;
+            }
+            show_if(env, seat.row.as_ref(), person.is_some())?;
+            let Some(person) = person else { continue };
+            // Whoever speaks has stronger letters, and not only another color.
+            let (font, color): (&Typeface, _) = if person.is_speaking {
+                (&style.strong, style.palette.accent_text)
+            } else {
+                (&style.body, style.palette.text)
+            };
+            seat.name.set_typeface(env, font)?;
+            seat.name.set_text_color(env, argb(color))?;
+            let guest = if person.is_guest { " (guest)" } else { "" };
+            set_text(env, &seat.name, &format!("{}{guest}", person.name))?;
+            set_text(env, &seat.detail, &person.detail)?;
+            show_if(env, seat.detail.as_ref(), !person.detail.is_empty())?;
+            name(env, seat.row.as_ref(), &person.spoken())?;
+        }
+        Ok(())
+    }
+
+    fn show_buttons(
+        &self,
+        env: &mut Env,
+        host: &Host,
+        new: Vec<(Act, &'static str)>,
+    ) -> Result<()> {
+        if *self.acts.borrow() == new {
+            return Ok(());
+        }
+        let palette = host.style.palette;
+        for (at, button) in self.buttons.iter().enumerate() {
+            let found = new.get(at);
+            show_if(env, button.as_ref(), found.is_some())?;
+            let Some((act, words)) = found else { continue };
+            let text: &TextView = button.as_ref();
+            set_text(env, text, words)?;
+            // The first one has a color behind it.
+            if at > 0 {
+                let color = if *act == Act::Leave {
+                    palette.danger
+                } else {
+                    palette.accent_text
+                };
+                text.set_text_color(env, argb(color))?;
+            }
+        }
+        self.acts.replace(new);
+        Ok(())
+    }
+
+    /// Whether all of the notice is on the screen. Large letters on a small phone can take more
+    /// room than there is, and a line that is cut off counts as not shown.
+    fn can_be_read(&self, env: &mut Env, style: &Style) -> Result<bool> {
+        if !self.notice.is_shown() {
+            return Ok(false);
+        }
+        let text = self.notice.view();
+        let own: &View = text.as_ref();
+        // Android has no lines before it has laid them out.
+        let lines = text.get_line_count(env)?;
+        let needed = lines * text.get_line_height(env)? + 2 * style.px(space(2));
+        Ok(lines > 0 && own.get_height(env)? >= needed)
+    }
+
+    fn tell_notice(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let is_shown = self.can_be_read(env, &host.style)?;
+        self.app.notice_shown(is_shown);
+        Ok(())
+    }
+}
+
+/// What stands above the buttons, the most important first.
+fn state(call: &Call, status: Option<String>) -> Option<String> {
+    let question = call.question.map(str::to_owned);
+    let ended = question.or_else(|| call.ended.clone());
+    let interrupted = call.is_interrupted.then_some(INTERRUPTED);
+    let now = interrupted.or(call.state).map(str::to_owned);
+    ended.or(now).or(status)
+}
+
+impl Screen for CallScreen {
+    fn root(&self) -> &View<'static> {
+        &self.base.root
+    }
+
+    fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.refresh(env, host)
+    }
+
+    fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.app.notice_shown(false);
+        self.base
+            .root
+            .get_view_tree_observer(env)?
+            .remove_on_global_layout_listener(env, &self.layout)?;
+        self.base.close(env, host)
+    }
+
+    /// The call goes on.
+    fn back(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.act(env, &Action::Back, &Typed::default())
+    }
+
+    fn click(&self, env: &mut Env, _: &Host, id: jint, _: &View) -> Result<()> {
+        if id == OUTPUT_BUTTON {
+            return call::switch_output(env);
+        }
+        let at = usize::try_from(id - FIRST_BUTTON).ok();
+        let act = at.and_then(|at| self.acts.borrow().get(at).map(|(act, _)| act.clone()));
+        match act {
+            Some(act) => self.app.act_in_call(env, act),
+            None => Ok(()),
+        }
+    }
+
+    fn laid_out(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.tell_notice(env, host)
+    }
+
+    fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let Some(call) = self.app.call() else {
+            return Ok(());
+        };
+        let status = self.app.view().and_then(|view| view.status);
+        self.state.say(env, state(&call, status).as_deref())?;
+        let notice = call.transcript.map(|about| {
+            let sentences = [Some(about.sentence), about.own_voice, about.unheard];
+            sentences
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let is_new = self.notice.say(env, notice.as_deref())?;
+        self.show_buttons(env, host, call.buttons())?;
+        // One is no choice.
+        let output = call
+            .outputs
+            .iter()
+            .find(|output| Some(output.id) == call.output)
+            .filter(|_| call.is_on() && call.outputs.len() > 1);
+        let output = output.map(|output| format!("Sound: {}", output.name));
+        self.output.say(env, output.as_deref())?;
+        self.show_people(env, host, &call.people)?;
+        if is_new && notice.is_some() {
+            // Its place comes with the next layout.
+            return Ok(());
+        }
+        self.tell_notice(env, host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_comes_before_everything_else() {
+        let mut call = Call {
+            account: 1,
+            title: "general".into(),
+            state: Some("Joining…"),
+            since: None,
+            people: vec![],
+            stage: vec![],
+            is_muted: true,
+            is_deafened: false,
+            is_interrupted: false,
+            wants_microphone: false,
+            transcript: None,
+            question: None,
+            ended: None,
+            outputs: vec![],
+            output: None,
+        };
+        let status = || Some("Offline".to_owned());
+        assert_eq!(state(&call, status()).as_deref(), Some("Joining…"));
+        call.is_interrupted = true;
+        assert_eq!(state(&call, status()).as_deref(), Some(INTERRUPTED));
+        call.question = Some("Move it here?");
+        assert_eq!(state(&call, status()).as_deref(), Some("Move it here?"));
+        call = Call {
+            state: None,
+            is_interrupted: false,
+            question: None,
+            ..call
+        };
+        assert_eq!(state(&call, status()).as_deref(), Some("Offline"));
+    }
+}
