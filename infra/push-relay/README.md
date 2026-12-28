@@ -122,6 +122,6 @@ node src/server.mjs                # start (requires PUSH_RELAY_TOKEN)
 ## Not verifiable without devices
 
 - Real APNs/FCM/UnifiedPush delivery, and APNs token-auth against Apple.
-- Background notifications currently use generic call/message labels. An iOS
-  Notification Service Extension would be needed to fetch and display sender or
-  message details before the user opens the app.
+- Background notifications of 1.x use generic call/message labels. A 2.0 server sends `"v": 2`.
+  Android then gets only data, and the app shows what it finds on its own server. On an iPhone
+  the generic label stays until the app's extension has replaced it.

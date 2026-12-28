@@ -84,6 +84,8 @@ export function validateWake(body) {
     platform,
     token,
     kind,
+    // The apps of 2.0 ask their server what a wake is about, and show that themselves.
+    ...(body.v === 2 ? { appShows: true } : {}),
   };
 }
 
@@ -252,6 +254,26 @@ export function createApnsProvider({
   };
 }
 
+/** Android shows this text by itself while the app is closed. Apps of 1.x need it. */
+function shownByAndroid(wake) {
+  const isCall = wake.kind === "call";
+  return {
+    notification: { title: "Aulora", body: isCall ? "Incoming call" : "New message" },
+    android: {
+      priority: isCall ? "high" : "normal",
+      notification: { channel_id: isCall ? "calls" : "default" },
+    },
+  };
+}
+
+/**
+ * Wakes the app and shows nothing. Only a high priority does that while the phone sleeps. A
+ * call is over after a minute.
+ */
+function dataOnly(wake) {
+  return { android: { priority: "high", ...(wake.kind === "call" ? { ttl: "60s" } : {}) } };
+}
+
 /** FCM HTTP v1 adapter. The OAuth access token is supplied by the operator. */
 export function createFcmProvider({
   projectId,
@@ -326,14 +348,7 @@ export function createFcmProvider({
             message: {
               token: wake.token,
               data: contentFreePayload(wake),
-              notification: {
-                title: "Aulora",
-                body: wake.kind === "call" ? "Incoming call" : "New message",
-              },
-              android: {
-                priority: wake.kind === "call" ? "high" : "normal",
-                notification: { channel_id: wake.kind === "call" ? "calls" : "default" },
-              },
+              ...(wake.appShows ? dataOnly(wake) : shownByAndroid(wake)),
             },
           }),
         },
