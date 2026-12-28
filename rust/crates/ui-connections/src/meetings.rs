@@ -1,7 +1,7 @@
 //! Planned meetings: which ones there are, one of them with its door, and the form.
 
 use aulora_api::{
-    Id,
+    Code, Id,
     access::{Addon, ChannelKind, Permission},
     meetings::{MAX_LEAD, Meeting, MeetingStatus},
 };
@@ -9,26 +9,26 @@ use aulora_client_connections::{
     calendar::Span,
     day::{Date, Offset, clock as show_clock, local, read_clock},
     event::soon,
-    meeting::{Door, Form},
+    meeting::{Door, Form, NOTE_FOR_ALL, Note},
     words::length,
 };
-use aulora_connections::{Hosted, Meetings, Say, Services};
+use aulora_connections::{Hosted, Loaded, Meetings, Say, Services};
 use aulora_ui_gpui::{
     Field,
-    features::Host,
+    features::{Host, Place},
     kit::{self, Kind},
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString,
-    Stateful, Subscription, Window, div, prelude::*,
+    AnyElement, AnyWindowHandle, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
+    SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     calendar::copy,
     github::{clock, page},
-    guests::{GuestsView, are_on},
+    guests::{GuestsView, are_on, may_invite},
     library::library,
     model::{Model, press},
     parts::{Look, OfAccount, find_account, line, paragraphs, place_of, stack},
@@ -56,6 +56,8 @@ struct Plan {
     problem: Option<SharedString>,
     /// It is on its way to the server.
     sent: Option<Id>,
+    /// Where somebody has sent it.
+    window: Option<AnyWindowHandle>,
     _follows: Vec<Subscription>,
 }
 
@@ -68,6 +70,8 @@ pub struct MeetingsView {
     plan: Option<Box<Plan>>,
     /// Someone wants to cancel it, until they have confirmed it.
     cancels: bool,
+    /// Its note is being made, and is shown in this window then.
+    noting: Option<(Id, AnyWindowHandle)>,
     /// Beside a meeting that isn't over.
     guests: Option<Entity<GuestsView>>,
     focus: FocusHandle,
@@ -83,6 +87,10 @@ impl gpui::Global for Join {}
 
 pub fn route_of(meeting: &Id) -> Option<Route> {
     Route::object("meetings", "meeting", meeting.as_str()).ok()
+}
+
+fn note_route(note: &Id) -> Option<Route> {
+    Route::object("notes", "note", note.as_str()).ok()
 }
 
 fn typed(form: &Form) -> [String; 4] {
@@ -150,6 +158,7 @@ impl Plan {
             rough,
             problem: None,
             sent: None,
+            window: None,
             _follows: follows,
         }
     }
@@ -172,6 +181,7 @@ impl MeetingsView {
             past: false,
             plan: None,
             cancels: false,
+            noting: None,
             guests: None,
             focus: cx.focus_handle().tab_stop(true),
             _follows: None,
@@ -191,6 +201,32 @@ impl MeetingsView {
                     services.open_past(accounts, false, now)
                 });
             }
+        });
+    }
+
+    /// A link can lead to one that is over, or that nobody may see any more.
+    fn find_meeting(&mut self, again: bool, cx: &mut Context<Self>) {
+        let (Some(model), Some(id)) = (&self.model, &self.meeting) else {
+            return;
+        };
+        let services = model.read(cx).services(cx);
+        let asks = services.is_some_and(|services| {
+            let meetings = services.meetings();
+            // Without a list, it can still come with the first one.
+            let listed = meetings.at().is_some() && meetings.get(id).is_none();
+            listed && services.is_online() && (again || meetings.search(id).is_none())
+        });
+        if !asks {
+            return;
+        }
+        let (model, id) = (model.clone(), id.clone());
+        // The model can be what is speaking.
+        cx.defer(move |cx| {
+            model.update(cx, |model, cx| {
+                model.drive(cx, |services, accounts, now| {
+                    services.open_meeting(accounts, &id, again, now)
+                });
+            });
         });
     }
 
@@ -315,7 +351,7 @@ impl MeetingsView {
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, w: &Window, cx: &mut Context<Self>) {
         let (Some(plan), Some(model)) = (&mut self.plan, &self.model) else {
             return;
         };
@@ -326,12 +362,52 @@ impl MeetingsView {
         let (offset, now) = clock(model, cx);
         let result = send(plan, model, &offset, now, cx);
         match result {
-            Ok(Some(op)) => plan.sent = Some(op),
+            Ok(Some(op)) => (plan.sent, plan.window) = (Some(op), Some(w.window_handle())),
             // Nothing is different, so there is nothing to do.
             Ok(None) => self.forget(cx),
             Err(problem) => plan.problem = Some(problem.into()),
         }
         cx.notify();
+    }
+
+    fn make_note(&mut self, meeting: Id, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.model.clone().filter(|_| self.noting.is_none()) else {
+            return;
+        };
+        let mut sent = None;
+        model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                let (op, step) = services.note_of_meeting(accounts, meeting, now);
+                sent = op;
+                step
+            });
+        });
+        self.noting = sent.map(|op| (op, w.window_handle()));
+        cx.notify();
+    }
+
+    /// Shows the note once the server has made it.
+    fn show_note(&mut self, cx: &mut Context<Self>) {
+        let (Some((op, window)), Some(model)) = (self.noting.clone(), &self.model) else {
+            return;
+        };
+        let Some(ended) = model.update(cx, |model, _| model.ended(&op)) else {
+            return;
+        };
+        self.noting = None;
+        let model = model.downgrade();
+        let host = self.host.clone();
+        cx.defer(move |cx| match ended {
+            Ok(id) => {
+                let id = id.as_str().and_then(Id::new);
+                if let Some(route) = id.as_ref().and_then(note_route) {
+                    let _ = window.update(cx, |_, w, cx| host.open(&route, Place::Here, w, cx));
+                }
+            }
+            Err(failure) => {
+                let _ = model.update(cx, |model, cx| model.tell(failure.message, cx));
+            }
+        });
     }
 
     /// Whether the server has answered the form.
@@ -343,11 +419,18 @@ impl MeetingsView {
         let ended = model.update(cx, |model, _| model.ended(&op));
         match ended {
             None => {}
-            Some(Ok(_)) => {
+            Some(Ok(made)) => {
+                // The page of a new one has the links for guests, among other things.
+                let new = made.as_str().and_then(Id::new);
+                let route = new.filter(|_| plan.rough.of.is_none());
+                let route = route.as_ref().and_then(route_of).zip(plan.window);
+                let (this, host) = (cx.weak_entity(), self.host.clone());
                 // The model is what is speaking.
-                let this = cx.weak_entity();
                 cx.defer(move |cx| {
                     let _ = this.update(cx, |this, cx| this.forget(cx));
+                    if let Some((route, window)) = route {
+                        let _ = window.update(cx, |_, w, cx| host.open(&route, Place::Here, w, cx));
+                    }
                 });
             }
             Some(Err(failure)) => {
@@ -363,7 +446,7 @@ impl MeetingsView {
             return;
         }
         if stroke.key == "enter" && stroke.modifiers.secondary(cx) {
-            self.save(cx);
+            self.save(w, cx);
         } else if stroke.key == "escape" {
             // It stays as a draft.
             self.plan = None;
@@ -576,12 +659,50 @@ impl MeetingsView {
                     x.child(kit::section(look.id("waits"), "At the door"))
                         .children(waits)
                 })
+                .children(self.note(look, model, one, cx))
                 .when(live, |x| x.children(copy(look, model, services, one)))
                 .children(self.guests.clone().filter(|_| live))
                 .when(live && one.hosts, |x| {
                     x.child(self.hosting(look, model, one, cx))
                 }),
         )
+    }
+
+    /// What people write about it together. It is a note like any other.
+    fn note(
+        &self,
+        look: &Look,
+        model: &Entity<Model>,
+        one: &Meeting,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let lists = &model.read(cx).access().workspace(cx)?.lists;
+        let on = lists.workspace()?.addons.contains(&Addon::Notes);
+        let me = lists.me()?;
+        let may = |what| me.owner || me.permissions.has(what);
+        let sees = on && may(Permission::ViewNotes);
+        let note = Note::of(one, sees, may(Permission::CreateNotes))?;
+        let words = note.words();
+        Some(match note {
+            Note::Open(id) => {
+                let (host, route) = (self.host.clone(), note_route(&id)?);
+                line().child(
+                    look.button("note", words, Kind::Other, move |event, w, cx| {
+                        host.open(&route, place_of(event, cx), w, cx);
+                    }),
+                )
+            }
+            Note::Make if self.noting.is_some() => line().child(look.waiting("note", words)),
+            Note::Make => {
+                let id = one.id.clone();
+                let make = cx.listener(move |this: &mut Self, _, w, cx| {
+                    this.make_note(id.clone(), w, cx);
+                });
+                stack()
+                    .child(line().child(look.button("note", words, Kind::Other, make)))
+                    .child(look.note("note.about", NOTE_FOR_ALL))
+            }
+        })
     }
 
     /// What the reader can do about getting in.
@@ -773,6 +894,15 @@ impl MeetingsView {
                 .child(line().children(roles))
         });
         let offset = model.read(cx).offset();
+        let zone = model.read(cx).zone().replace('_', " ");
+        let zone = format!("In your time zone: {zone}.");
+        let guests =
+            (is_new && are_on(model.read(cx), cx) && may_invite(model.read(cx), cx)).then(|| {
+                look.note(
+                    "plan.guests",
+                    "Once it is planned, you can make links for guests on its page.",
+                )
+            });
         let shifted = form.is_shifted(&offset).then(|| {
             look.note(
                 "plan.shifted",
@@ -780,7 +910,7 @@ impl MeetingsView {
             )
         });
         let sent = plan.sent.is_some();
-        let save = cx.listener(|this: &mut Self, _, _, cx| this.save(cx));
+        let save = cx.listener(|this: &mut Self, _, w, cx| this.save(w, cx));
         let words = if is_new { "Plan it" } else { "Save" };
         let save = if sent {
             look.waiting("plan.save", words)
@@ -815,6 +945,7 @@ impl MeetingsView {
             look.body("plan.form")
                 .child(plan.title.show(colors, w, cx))
                 .child(line().children(times.collect::<Vec<_>>()))
+                .child(look.note("plan.zone", zone))
                 .children(shifted)
                 .children(places)
                 .children(only)
@@ -825,6 +956,7 @@ impl MeetingsView {
                         .clone()
                         .map(|words| look.problem("plan.problem", words)),
                 )
+                .children(guests)
                 .children(waits)
                 .child(line().child(save).child(look.button(
                     "plan.discard",
@@ -945,6 +1077,39 @@ pub fn enter(server: &str, model: &Entity<Model>, say: &Say, cx: &mut App) {
     }
 }
 
+impl MeetingsView {
+    /// Instead of a meeting that isn't here, or not yet.
+    fn absent(
+        &self,
+        look: &Look,
+        search: Option<&Loaded<Meeting>>,
+        online: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let problem = search.and_then(Loaded::problem);
+        let words: SharedString = match problem {
+            None if !online => "You’re offline, and this device doesn’t have this meeting.".into(),
+            None => "Loading…".into(),
+            // The same for one that this person may not see.
+            Some(why) if matches!(why.code, Code::NotFound | Code::Denied) => {
+                "This meeting isn’t here. It may be gone, or not for you.".into()
+            }
+            Some(why) => why.message.clone().into(),
+        };
+        let again = problem.map(|_| {
+            let again = cx.listener(|this: &mut Self, _, _, cx| this.find_meeting(true, cx));
+            line().child(look.button("again", "Try again", Kind::Other, again))
+        });
+        let column = kit::column()
+            .child(look.text("alone", words))
+            .children(again);
+        kit::page(look.id("page"), "Meetings")
+            .track_focus(&self.focus)
+            .child(column)
+            .into_any_element()
+    }
+}
+
 impl OfAccount for MeetingsView {
     fn host(&self) -> &Host {
         &self.host
@@ -955,6 +1120,8 @@ impl OfAccount for MeetingsView {
     fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
         self._follows = Some(cx.observe(&model, |this, _, cx| {
             this.settle(cx);
+            this.show_note(cx);
+            this.find_meeting(false, cx);
             this.find_guests(cx);
             cx.notify();
         }));
@@ -966,10 +1133,7 @@ impl OfAccount for MeetingsView {
         self.model = Some(model);
         // Those of an earlier sign-in belong to its account.
         self.guests = None;
-        // It may be one of those that are over.
-        if self.meeting.is_some() {
-            self.open_past(cx);
-        }
+        self.find_meeting(false, cx);
         self.find_guests(cx);
     }
 }
@@ -1001,14 +1165,9 @@ impl Render for MeetingsView {
             let meetings = services.meetings();
             match meetings.get(id) {
                 Some(one) => self.details(&look, model, services, one, cx),
-                None if meetings.at().is_none() || meetings.is_loading_past() => {
-                    return alone("Loading…".into());
-                }
-                // The same for one that this person may not see.
                 None => {
-                    return alone(
-                        "This meeting isn’t here. It may be gone, or not for you.".into(),
-                    );
+                    let search = meetings.search(id);
+                    return self.absent(&look, search, services.is_online(), cx);
                 }
             }
         } else {

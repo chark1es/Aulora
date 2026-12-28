@@ -419,11 +419,9 @@ pub const REMINDERS: [u16; 6] = [0, 5, 10, 15, 30, 60];
 /// As in Google Calendar.
 pub const REMIND: u16 = 10;
 
-/// Which events to remind of now, and when to ask again. `since` is when this was asked last,
-/// so nothing comes twice, and what began while the app was away doesn't come at all.
-///
+/// The events that someone is reminded of, with when each of them begins and when to say so.
 /// The server itself tells people about meetings, and what is declined needs nobody.
-pub fn remind(entries: &[Entry], minutes: u16, since: i64, now: i64) -> (Vec<&Entry>, Option<i64>) {
+fn reminders(entries: &[Entry], minutes: u16) -> impl Iterator<Item = (&Entry, i64, i64)> {
     let early = i64::from(minutes) * MINUTE;
     let starts = entries.iter().filter_map(|entry| match entry.span {
         Span::Time(from, _) if entry.meeting.is_none() && !entry.declined => Some((entry, from)),
@@ -433,9 +431,23 @@ pub fn remind(entries: &[Entry], minutes: u16, since: i64, now: i64) -> (Vec<&En
         let event = entry.event.as_ref();
         event.is_some_and(|event| event.meeting.is_none())
     });
+    starts.map(move |(entry, from)| (entry, from, from - early))
+}
+
+/// The reminders that are still to come, with their moment and the next one first. For a system
+/// that takes them before the app is stopped.
+pub fn ahead(entries: &[Entry], minutes: u16, now: i64) -> Vec<(i64, &Entry)> {
+    let all = reminders(entries, minutes).filter(|(_, _, at)| *at > now);
+    let mut all: Vec<_> = all.map(|(entry, _, at)| (at, entry)).collect();
+    all.sort_by_key(|(at, _)| *at);
+    all
+}
+
+/// Which events to remind of now, and when to ask again. `since` is when this was asked last,
+/// so nothing comes twice, and what began while the app was away doesn't come at all.
+pub fn remind(entries: &[Entry], minutes: u16, since: i64, now: i64) -> (Vec<&Entry>, Option<i64>) {
     let (mut due, mut next) = (vec![], None::<i64>);
-    for (entry, from) in starts {
-        let at = from - early;
+    for (entry, from, at) in reminders(entries, minutes) {
         if at > now {
             next = Some(next.map_or(at, |next| next.min(at)));
         } else if at > since && from + MINUTE > now {
@@ -576,6 +588,7 @@ pub(crate) mod tests {
             hosts: false,
             early: false,
             copied: false,
+            note: None,
         }
     }
 
@@ -760,6 +773,13 @@ pub(crate) mod tests {
         assert_eq!(titles(early - HOUR, early - 1), (vec![], Some(early)));
         assert_eq!(titles(early - 1, early).0, ["Call"]);
         assert_eq!(titles(early, early + 1), (vec![], None));
+        let ahead = |now| {
+            let all = ahead(&entries, 10, now).into_iter();
+            all.map(|(at, entry)| (at, entry.title.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ahead(early - 1), [(early, "Call".to_owned())]);
+        assert!(ahead(early).is_empty());
         // The computer slept until the event was over.
         assert_eq!(titles(early - 1, from + HOUR), (vec![], None));
     }

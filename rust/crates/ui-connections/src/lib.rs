@@ -6,9 +6,12 @@ mod form;
 mod github;
 mod guests;
 mod library;
+mod linked;
+mod make;
 mod meetings;
 mod model;
 mod parts;
+mod pick;
 mod thread;
 mod transcript;
 mod written;
@@ -32,7 +35,12 @@ use self::{
     thread::ThreadView,
     transcript::TranscriptView,
 };
-pub use self::{guests::GuestsView, meetings::Join};
+pub use self::{
+    guests::{GuestsView, Waiting},
+    linked::Linked,
+    meetings::Join,
+    pick::{Pick, choose_from_github},
+};
 pub use aulora_connections::Hosted;
 
 /// Adds the four sections. Call it before the first window opens. Without [`Join`] nobody can

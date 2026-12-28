@@ -1,7 +1,7 @@
 //! Every transcript, the newest first, and a search through what was said.
 
 use aulora_api::transcripts::{Transcript, TranscriptStatus};
-use aulora_client_calls::transcript::{at, length};
+use aulora_client_calls::transcript::{at, is_called, length};
 use aulora_client_connections::{
     day::{Offset, clock as show_clock, local},
     words::{as_of, count},
@@ -36,12 +36,16 @@ pub fn library() -> Option<Route> {
 
 /// What it is called: by its title, its channel, or as what it is.
 pub fn title(model: &Model, one: &Transcript, cx: &App) -> String {
-    let place = || {
-        let lists = &model.access().workspace(cx)?.lists;
-        Some(lists.title(lists.channel(one.channel.as_ref()?)?))
-    };
     let title = one.title.clone().filter(|title| !title.trim().is_empty());
-    title.or_else(place).unwrap_or_else(|| "Call".into())
+    title
+        .or_else(|| channel(model, one, cx))
+        .unwrap_or_else(|| "Call".into())
+}
+
+/// Where it was, unless the reader can't see that channel.
+fn channel(model: &Model, one: &Transcript, cx: &App) -> Option<String> {
+    let lists = &model.access().workspace(cx)?.lists;
+    Some(lists.title(lists.channel(one.channel.as_ref()?)?))
 }
 
 pub fn moment(at: i64, now: i64, offset: Offset) -> String {
@@ -53,13 +57,20 @@ pub struct LibraryView {
     model: Option<Entity<Model>>,
     host: Host,
     find: Field,
+    /// Only those that are called like this.
+    name: Field,
     focus: FocusHandle,
+    _types: Subscription,
     _follows: Option<Subscription>,
 }
 
 impl LibraryView {
     pub fn new(host: Host, cx: &mut Context<Self>) -> Self {
+        let name = host.control_id("library.name");
+        let name = Field::line(name, "Filter by title or channel", cx);
         Self {
+            _types: name.observe(cx, |_: &mut Self, cx| cx.notify()),
+            name,
             find: Field::line(host.control_id("library.find"), "Search what was said", cx),
             model: None,
             host,
@@ -143,12 +154,18 @@ impl LibraryView {
         let (offset, now) = clock(model, cx);
         let read = model.read(cx);
         let known = all.shelf().map(|shelf| shelf.all()).unwrap_or_default();
+        let wanted = self.name.value(cx);
         let rows: Vec<_> = known
             .iter()
+            .filter(|one| {
+                let channel = channel(read, one, cx);
+                is_called(&title(read, one, cx), channel.as_deref(), &wanted)
+            })
             .map(|one| self.row(look, read, one, now, &offset, cx))
             .collect();
-        let empty = all.shelf().is_some() && rows.is_empty();
-        let older = (all.has_older() && !rows.is_empty()).then(|| {
+        let empty = all.shelf().is_some() && known.is_empty();
+        let none = !known.is_empty() && rows.is_empty();
+        let older = (all.has_older() && !known.is_empty()).then(|| {
             if all.is_loading_older() {
                 return look.waiting("older", "Loading…");
             }
@@ -162,6 +179,14 @@ impl LibraryView {
                     "nothing",
                     "When somebody starts a transcript in a call, it appears here.",
                 ))
+            })
+            .when(none, |x| {
+                let words = if all.has_older() {
+                    "None of these is called that. There are older ones."
+                } else {
+                    "No transcript is called that."
+                };
+                x.child(look.status("name.none", words))
             })
             .children(rows)
             .children(problem.map(|words| look.problem("older.problem", words)))
@@ -244,7 +269,9 @@ impl Render for LibraryView {
         let body = if searches {
             body.child(self.found(&look, model, all, cx))
         } else {
-            body.child(self.list(&look, model, all, cx))
+            let some = all.shelf().is_some_and(|shelf| !shelf.all().is_empty());
+            body.when(some, |x| x.child(self.name.show(look.colors, w, cx)))
+                .child(self.list(&look, model, all, cx))
         };
         let shown: AnyElement = page(&look, head, body)
             .id(look.id("page"))

@@ -292,6 +292,78 @@ impl GuestsView {
     }
 }
 
+/// Who waits at one call, for what stands over every page during it. It says when that is
+/// different, and nothing else.
+pub struct Waiting {
+    account: u64,
+    call: Id,
+    model: Option<Entity<Model>>,
+    /// What it said last.
+    said: (bool, Option<String>),
+    follows: Option<Subscription>,
+}
+
+impl Waiting {
+    /// It finds the account once nobody is speaking.
+    pub fn new(account: u64, call: Id, cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, Self::attach);
+        });
+        Self {
+            account,
+            call,
+            model: None,
+            said: (false, None),
+            follows: None,
+        }
+    }
+
+    fn attach(&mut self, cx: &mut Context<Self>) {
+        let Some(access) = aulora_feature::numbered(self.account, cx) else {
+            return;
+        };
+        let model = Model::open(&access, cx);
+        self.follows = Some(cx.observe(&model, |this, _, cx| this.look(cx)));
+        let call = self.call.clone();
+        model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                services.open_lobby(accounts, &call, now)
+            });
+        });
+        self.model = Some(model);
+        self.look(cx);
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let now = self.find(cx).unwrap_or_default();
+        if self.said != now {
+            self.said = now;
+            cx.notify();
+        }
+    }
+
+    fn find(&self, cx: &App) -> Option<(bool, Option<String>)> {
+        let model = self.model.as_ref()?;
+        let read = model.read(cx);
+        let services = read.services(cx).filter(|_| are_on(read, cx))?;
+        let lobbies = services.guests().lobbies();
+        let count = lobbies.pending(&self.call, clock(model, cx).1).count();
+        let words = (count > 0).then(|| waiting(count));
+        Some((may_invite(read, cx) || lobbies.answers(&self.call), words))
+    }
+
+    /// Whether [`GuestsView`] has anything for this person.
+    pub fn concerns(&self) -> bool {
+        self.said.0
+    }
+
+    /// Such as "1 guest is waiting to be let in". Nothing while nobody is.
+    pub fn words(&self) -> Option<&str> {
+        self.said.1.as_deref()
+    }
+}
+
 /// What a guest wrote about themselves.
 fn who(guest: &LobbyGuest) -> String {
     match &guest.affiliation {
@@ -321,7 +393,7 @@ pub fn are_on(model: &Model, cx: &App) -> bool {
     about.is_some_and(|about| about.addons.contains(&Addon::GuestCalls))
 }
 
-fn may_invite(model: &Model, cx: &App) -> bool {
+pub fn may_invite(model: &Model, cx: &App) -> bool {
     let account = model.access().workspace(cx);
     let me = account.and_then(|account| account.lists.me());
     me.is_some_and(|me| me.owner || me.permissions.has(Permission::CreateGuestLinks))

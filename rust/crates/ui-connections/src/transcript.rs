@@ -9,7 +9,7 @@ use aulora_api::{
     transcripts::{ActionItem, Highlight, Summary, SummaryStatus, Transcript, TranscriptStatus},
 };
 use aulora_client_calls::transcript::{
-    Turn, WHO_IS_MISSING, at, corrected, goes_to, length, summary as offer,
+    Turn, WHO_IS_MISSING, at, corrected, goes_to, length, loses, summary as offer,
 };
 use aulora_connections::{Say, Services, Sheet, Step};
 use aulora_ui_gpui::{
@@ -42,7 +42,8 @@ enum Work {
     Summary(Box<Form>),
     /// Asked before it happens.
     Delete,
-    Summarize(String),
+    /// Where the transcript goes, and what is lost.
+    Summarize(String, Option<&'static str>),
 }
 
 /// The form for a summary. Each list has one empty row more.
@@ -312,7 +313,7 @@ impl TranscriptView {
             Work::Lines(_, lines) => lines.first().map(|(_, _, field)| field.focus_handle(cx)),
             Work::Title(field) => Some(field.focus_handle(cx)),
             Work::Summary(form) => Some(form.overview.focus_handle(cx)),
-            Work::Delete | Work::Summarize(_) => None,
+            Work::Delete | Work::Summarize(..) => None,
         };
         w.focus(&first.unwrap_or_else(|| self.focus.clone()), cx);
         self.doing = Some(Doing {
@@ -385,7 +386,7 @@ impl TranscriptView {
                     services.delete_transcript(accounts, id, now)
                 })
             })),
-            Work::Summarize(_) => {
+            Work::Summarize(..) => {
                 self.doing = None;
                 self.drive(cx, |services, accounts, now| {
                     services.summarize(accounts, id, now)
@@ -554,10 +555,12 @@ impl TranscriptView {
                     "Its text and its summary are gone for everyone. This can’t be undone.",
                 )),
             ),
-            Work::Summarize(host) => (
+            Work::Summarize(host, lost) => (
                 "Write a summary?".into(),
                 "Send it",
-                stack().child(look.text("summarize.about", goes_to(host))),
+                stack()
+                    .children(lost.map(|words| look.problem("summarize.lost", words)))
+                    .child(look.text("summarize.about", goes_to(host))),
             ),
         };
         let waits = !doing.sent.is_empty();
@@ -609,9 +612,10 @@ impl TranscriptView {
         let pending = sheet.pending_ms(model.read(cx).access().now(cx));
         let offer = offer(detail, pending);
         let ask = offer.button.zip(detail.summaries_go_to.clone());
+        let lost = loses(detail);
         let ask = ask.map(|(words, host)| {
             let ask = cx.listener(move |this: &mut Self, _, w, cx| {
-                this.begin(Work::Summarize(host.clone()), w, cx);
+                this.begin(Work::Summarize(host.clone(), lost), w, cx);
             });
             look.button("summary.ask", words, Kind::Other, ask)
         });

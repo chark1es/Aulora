@@ -137,6 +137,30 @@ impl Float {
         Some(card.into_any_element())
     }
 
+    /// Guests wait at the door of the call, and its page isn't in front, which says it too.
+    fn guests(&self, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let shell = self.shell.upgrade()?;
+        let shell = shell.read(cx);
+        let colors = shell.cover_colors();
+        let calling = self.calling.read(cx);
+        let words = calling.guests_wait(cx)?;
+        let (number, _) = calling.now.as_ref()?;
+        let number = *number;
+        let calls = home()?;
+        let mut seen = shell.in_front(w, cx).into_iter();
+        if seen.any(|seen| seen.route.feature() == calls.feature()) {
+            return None;
+        }
+        let show = kit::button(colors, "guests.show", "Show the call", Kind::Main, true)
+            .aria_label("Show the call, where guests are waiting")
+            .on_click(cx.listener(move |this, _, w, cx| this.open(number, home(), w, cx)));
+        let card = self
+            .card(cx)?
+            .child(kit::status(colors, "guests.words", words, true))
+            .child(div().flex().child(show));
+        Some(card.into_any_element())
+    }
+
     fn unheard(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let colors = self.shell.upgrade()?.read(cx).cover_colors();
         let calling = self.calling.read(cx);
@@ -156,7 +180,7 @@ impl Float {
 }
 
 impl Render for Float {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rings = self.calling.read(cx).rings().to_vec();
         div()
             .flex()
@@ -164,5 +188,6 @@ impl Render for Float {
             .children(rings.iter().filter_map(|ring| self.ring(ring, cx)))
             .children(self.asks(cx))
             .children(self.unheard(cx))
+            .children(self.guests(w, cx))
     }
 }

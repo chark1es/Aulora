@@ -25,6 +25,10 @@ with its seats, rooms and LiveKit, stays in [`calls`](../calls/README.md).
   above their own. Someone with an equal role isn't above, or most hosts couldn't act at all. In any other
   call they have no more rights than before.
 
+- **A meeting can have one note.** `meetings.note` makes it or returns the one there is. It is an ordinary
+  [note](../notes/README.md) with the meeting's title: whoever may see notes can read it, also without seeing the
+  meeting. Clients say so before the first one is made. `Meeting.note` is only there for people who may see notes.
+
 Clients follow the stream `meetings`. Each account gets what it may see, and hosts also get who waits.
 
 ## Guests
@@ -32,6 +36,8 @@ Clients follow the stream `meetings`. Each account gets what it may see, and hos
 A member makes a link. The guest gives a name, waits in the lobby, and is let in by someone who answers for
 the call: whoever made one of its links and is in it, or holds `ManageGuestAccess`.
 
+- **A meeting has its own guests.** Once an invite-only meeting has the call of a channel, a link to the channel
+  leads nowhere, and nobody lets its guests in. While the door of a meeting is closed, only its hosts let guests in.
 - **The client makes the code and the token,** and the server stores only hashes. A lost answer can
   therefore be asked for again, and no answer that the server keeps has a secret in it.
 - **Guests have routes of their own** in [`page.rs`](guests/page.rs), and no commands, queries or streams.
