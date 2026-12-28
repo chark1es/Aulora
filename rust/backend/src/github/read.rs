@@ -3,11 +3,13 @@
 //! GitHub is asked every time. A stored answer is shown only after GitHub said,
 //! to the same person, that it is still the right one. That costs nothing of
 //! the hourly limit, and it notices at once when someone loses access.
-use super::links::{self, address};
+use super::{
+    links::{self, address},
+    mark,
+};
 use crate::{
     Caller, Error, Request, Result, State,
     connections::{Access, GITHUB_API, Trouble, Whose, call, configured, open, seal, still},
-    identity::digest,
     limit, stored_id,
 };
 use aulora_api::{
@@ -57,7 +59,7 @@ struct Kept {
     body: String,
 }
 
-async fn kept(state: &State, whose: Whose<'_>, key: &[u8]) -> Result<Option<Kept>> {
+async fn kept(state: &State, whose: Whose<'_>, key: &str) -> Result<Option<Kept>> {
     let (connection, user) = match whose {
         Whose::Connection(id) => (Some(id.as_str()), None),
         Whose::Person(user, _) => (None, Some(user.as_str())),
@@ -83,7 +85,7 @@ async fn kept(state: &State, whose: Whose<'_>, key: &[u8]) -> Result<Option<Kept
     .transpose()
 }
 
-async fn keep(state: &State, key: &[u8], etag: &str, got: &Got, size: usize) -> Result<()> {
+async fn keep(state: &State, key: &str, etag: &str, got: &Got, size: usize) -> Result<()> {
     if size > MAX_KEPT {
         return Ok(());
     }
@@ -135,7 +137,11 @@ fn has_next(headers: &HeaderMap) -> bool {
 
 /// Gets a path of the API. The host never comes from anyone's input.
 pub(super) async fn get(state: &State, whose: Whose<'_>, path: &str) -> Result<Got, Trouble> {
-    let key = digest(path);
+    // With the reader in it, so that equal keys don't tell who reads the same.
+    let reader = match whose {
+        Whose::Person(id, _) | Whose::Connection(id) => id,
+    };
+    let key = mark(state, "github.cache", &format!("{reader}:{path}"))?;
     let mut url = format!("{GITHUB_API}{path}");
     let mut known = kept(state, whose, &key).await?;
     for _ in 0..=HOPS {

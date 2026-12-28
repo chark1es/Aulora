@@ -17,7 +17,7 @@ pub(crate) async fn connection_lost(_ctx: &mut Ctx, _user: &Id, _service: Servic
 /// **Notifications.** Someone waits for this person's review. Called once for
 /// each new request, and not for those that were there when they connected. The
 /// title is private to them. Read it with `github::waiting` when it is shown.
-pub(crate) async fn review_requested(_ctx: &mut Ctx, _user: &Id, _key: &[u8]) -> Result<()> {
+pub(crate) async fn review_requested(_ctx: &mut Ctx, _user: &Id, _key: &str) -> Result<()> {
     Ok(())
 }
 

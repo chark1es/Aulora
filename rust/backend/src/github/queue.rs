@@ -1,12 +1,11 @@
 //! What waits for someone on GitHub, for "For you".
 use super::{
-    links,
+    links, mark,
     read::{get, item},
 };
 use crate::{
     Answer, Ctx, Handle, Job, Result, Run, State, View, access,
     connections::{Trouble, Whose, open, personal, seal, seams},
-    identity::digest,
     limit, stored_id,
 };
 use aulora_api::{
@@ -60,14 +59,19 @@ fn reason_name(reason: Reason, kind: Kind) -> &'static str {
     }
 }
 
-/// Names of repositories are compared without case, as GitHub does.
-pub(super) fn repository_key(name: &str) -> Vec<u8> {
-    digest(&name.to_lowercase())
+/// Names of repositories are compared without case, as GitHub does. It is the
+/// same for everyone, because a webhook doesn't say whose queue it is about.
+pub(super) fn repository_key(state: &State, name: &str) -> Result<String> {
+    mark(state, "github.repository", &name.to_lowercase())
 }
 
-fn key(item: &Item, reason: &str) -> Vec<u8> {
-    let repository = item.repository.to_lowercase();
-    digest(&format!("{repository}#{}#{reason}", item.number))
+/// What an entry is about.
+fn subject(item: &Item, reason: &str) -> String {
+    format!(
+        "{}#{}#{reason}",
+        item.repository.to_lowercase(),
+        item.number
+    )
 }
 
 /// Reads the queue of one connection again.
@@ -149,20 +153,32 @@ impl Job for Pull {
         .fetch_optional(ctx.db())
         .await?;
         let Some(known) = known else { return Ok(()) };
-        let rows: Vec<(Vec<u8>, String, String)> =
+        let rows: Vec<(String, String, String)> =
             sqlx::query_as("SELECT key, reason, item FROM github_queue WHERE connection_id = $1")
                 .bind(id)
                 .fetch_all(ctx.db())
                 .await?;
+        // Found by what they are about, because keys change with a rotation.
         let mut before = HashMap::new();
         for (key, reason, item) in rows {
-            before.insert(key, (reason, open::<Item>(state, ITEM, id, &item)?));
+            let item: Item = open(state, ITEM, id, &item)?;
+            before.insert(subject(&item, &reason), (key, reason, item));
         }
-        let (mut seen, mut changed) = (HashSet::new(), false);
+        let (mut seen, mut changed, mut gone) = (HashSet::new(), false, Vec::new());
         for Found { reason, name, item } in found {
-            let key = key(&item, name);
-            if !seen.insert(key.clone()) || before.get(&key).is_some_and(|(_, old)| *old == item) {
+            let subject = subject(&item, name);
+            if !seen.insert(subject.clone()) {
                 continue;
+            }
+            let key = mark(state, "github.queue", &format!("{id}:{subject}"))?;
+            let old = before.get(&subject);
+            if let Some((old_key, _, old_item)) = old {
+                if *old_key == key && *old_item == item {
+                    continue;
+                }
+                if *old_key != key {
+                    gone.push(old_key.clone());
+                }
             }
             changed = true;
             sqlx::query(
@@ -172,24 +188,21 @@ impl Job for Pull {
             )
             .bind(id)
             .bind(&key)
-            .bind(repository_key(&item.repository))
+            .bind(repository_key(state, &item.repository)?)
             .bind(name)
             .bind(seal(state, ITEM, id, &item)?)
             .bind(now)
             .execute(ctx.db())
             .await?;
-            let new = !before.contains_key(&key);
-            if new && known.is_some() && reason == Reason::ReviewRequested {
+            if old.is_none() && known.is_some() && reason == Reason::ReviewRequested {
                 seams::review_requested(&mut ctx, &owner, &key).await?;
             }
         }
-        let gone: Vec<Vec<u8>> = before
-            .iter()
-            .filter(|(key, (reason, _))| {
-                !seen.contains(*key) && complete.contains(&reason.as_str())
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
+        for (subject, (key, reason, _)) in &before {
+            if !seen.contains(subject) && complete.contains(&reason.as_str()) {
+                gone.push(key.clone());
+            }
+        }
         if !gone.is_empty() {
             changed = true;
             sqlx::query("DELETE FROM github_queue WHERE connection_id = $1 AND key = ANY($2)")
@@ -259,7 +272,7 @@ pub(crate) async fn waiting(
     state: &State,
     db: &mut PgConnection,
     user: &Id,
-    key: &[u8],
+    key: &str,
 ) -> Result<Option<Waiting>> {
     let row = sqlx::query_as::<_, (String, String, String)>(
         "SELECT c.id, q.reason, q.item FROM github_queue q

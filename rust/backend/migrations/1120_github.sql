@@ -11,10 +11,11 @@ CREATE INDEX github_syncs_due ON github_syncs (due_at);
 -- What waits for someone, for "For you".
 CREATE TABLE github_queue (
     connection_id text NOT NULL REFERENCES connections ON DELETE CASCADE,
-    -- Digest of repository, number and reason. The names are private.
-    key bytea NOT NULL,
-    -- Digest of the repository, to find the row for a webhook.
-    repository bytea NOT NULL,
+    -- Keyed fingerprint of connection, repository, number and reason. The names
+    -- are private, and easy to guess.
+    key text NOT NULL,
+    -- Keyed fingerprint of the repository alone, to find the row for a webhook.
+    repository text NOT NULL,
     reason text NOT NULL,
     -- The item, sealed.
     item text NOT NULL,
@@ -27,7 +28,8 @@ CREATE INDEX github_queue_repository ON github_queue (repository);
 -- whether this person would still get the same one.
 CREATE TABLE github_cache (
     connection_id text NOT NULL REFERENCES connections ON DELETE CASCADE,
-    key bytea NOT NULL,
+    -- Keyed fingerprint of reader and path.
+    key text NOT NULL,
     etag text NOT NULL,
     more boolean NOT NULL,
     -- Sealed.

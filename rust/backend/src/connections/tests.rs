@@ -143,7 +143,7 @@ async fn a_notification_reads_its_entry_for_its_owner() {
     world.drain().await;
     let state = &world.server.state;
     let mut db = state.pool().acquire().await.unwrap();
-    let key: Vec<u8> = sqlx::query_scalar("SELECT key FROM github_queue")
+    let key: String = sqlx::query_scalar("SELECT key FROM github_queue")
         .fetch_one(&mut *db)
         .await
         .unwrap();

@@ -30,6 +30,13 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// What an operator enters as the app's webhook address.
 const WEBHOOK: &str = "/v2/github/webhook";
 
+/// Recognizes a private name without storing it. After a rotation of the
+/// encryption key it is another one, so nothing may depend on finding a row.
+fn mark(state: &State, purpose: &'static str, text: &str) -> Result<String> {
+    let mark = state.keys().fingerprint(purpose, text.as_bytes());
+    Ok(mark.map_err(anyhow::Error::from)?)
+}
+
 /// Starts following a new or renewed connection.
 pub(crate) async fn connected(ctx: &mut Ctx, connection: &Id) -> Result<()> {
     let now = ctx.now;

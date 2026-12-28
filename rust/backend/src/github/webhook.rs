@@ -109,7 +109,8 @@ pub(super) async fn receive(
     }
     let repository = payload["repository"]["full_name"]
         .as_str()
-        .map(repository_key);
+        .map(|name| repository_key(&state, name))
+        .transpose()?;
     let connections: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM connections WHERE service = 'github' AND tokens IS NOT NULL
             AND (account_id = ANY($1)
