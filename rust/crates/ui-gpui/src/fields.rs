@@ -1,0 +1,312 @@
+//! Text fields for features, such as a form. The composer, the search field and
+//! this one are the same field underneath, with the same keys and accessibility.
+use super::*;
+use std::ops::Range;
+
+/// Keep it for as long as the form is there. Clones are the same field.
+#[derive(Clone)]
+pub struct Field {
+    input: Entity<input::TextInput>,
+    label: SharedString,
+    password: bool,
+}
+
+impl Field {
+    /// One line of text. `id` comes from [`features::Host::control_id`], and
+    /// `label` stands above the field.
+    pub fn line(id: impl Into<SharedString>, label: impl Into<SharedString>, cx: &mut App) -> Self {
+        let (id, label) = (id.into(), label.into());
+        let input = input::field(cx, "field", "");
+        input.update(cx, |input, _| {
+            input.id = id;
+            input.label = Some(label.clone());
+        });
+        Self {
+            input,
+            label,
+            password: false,
+        }
+    }
+
+    /// Text that can have several lines. It shows up to `rows` of them and then
+    /// scrolls. Shift+Enter begins a new one.
+    pub fn text(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        rows: usize,
+        cx: &mut App,
+    ) -> Self {
+        let field = Self::line(id, label, cx);
+        field.input.update(cx, |input, _| input.rows = rows.max(1));
+        field
+    }
+
+    /// One line that shows dots, with a button to look at it. Nobody can copy
+    /// it, and screen readers don't say it, until it is shown.
+    pub fn password(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        cx: &mut App,
+    ) -> Self {
+        let field = Self::line(id, label, cx);
+        field.input.update(cx, |input, cx| input.hide(true, cx));
+        Self {
+            password: true,
+            ..field
+        }
+    }
+
+    /// An example of what goes in, in the empty field.
+    #[must_use]
+    pub fn placeholder(self, text: impl Into<SharedString>, cx: &mut App) -> Self {
+        let text = text.into();
+        self.input.update(cx, |input, _| input.placeholder = text);
+        self
+    }
+
+    /// If files are in the clipboard, Paste is for whatever is around the field, which sees
+    /// the key then. Otherwise their paths would be pasted as text.
+    #[must_use]
+    pub fn leave_files(self, cx: &mut App) -> Self {
+        self.input.update(cx, |input, _| input.leaves_files = true);
+        self
+    }
+
+    pub fn value(&self, cx: &App) -> SharedString {
+        self.input.read(cx).content.clone()
+    }
+
+    /// Whether an input method is composing. Enter is its key then.
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.input.read(cx).marked_range.is_some()
+    }
+
+    /// Replaces the text, except while an input method is composing in it.
+    pub fn set_value(&self, value: impl Into<SharedString>, cx: &mut App) {
+        let value = value.into();
+        self.input.update(cx, |input, cx| input.restore(value, cx));
+    }
+
+    /// Where the next letter goes, in bytes. Nothing while text is selected or an input
+    /// method is composing.
+    pub fn caret(&self, cx: &App) -> Option<usize> {
+        self.input.read(cx).only_caret()
+    }
+
+    /// Puts `text` in the place of a part of the value, and the caret behind it. Undo takes
+    /// it back.
+    pub fn replace(&self, range: Range<usize>, text: &str, w: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |input, cx| input.put(range, text, w, cx));
+    }
+
+    /// Up and Down go to whatever is around the field instead of its lines, such as a list
+    /// to choose from.
+    pub fn lend_arrows(&self, lent: bool, cx: &mut App) {
+        self.input.update(cx, |input, _| input.lends_arrows = lent);
+    }
+
+    /// Empties the field, and forgets what Undo would bring back. Call this once
+    /// a password has been used.
+    pub fn clear(&self, w: &mut Window, cx: &mut App) {
+        let password = self.password;
+        self.input.update(cx, |input, cx| {
+            input.reset(w, cx);
+            if password {
+                input.hide(true, cx);
+            }
+        });
+    }
+
+    /// Calls `f` after every change, and also when only the caret has moved.
+    pub fn observe<T: 'static>(
+        &self,
+        cx: &mut Context<T>,
+        mut f: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        cx.observe(&self.input, move |this, _, cx| f(this, cx))
+    }
+
+    /// The label and the field below it.
+    pub fn show(&self, colors: Colors, w: &Window, cx: &App) -> impl IntoElement + use<> {
+        col()
+            .w_full()
+            .gap_1()
+            .child(
+                tiny(self.label.clone())
+                    .text_color(c(colors.text))
+                    .whitespace_normal(),
+            )
+            .child(self.show_bare(colors, w, cx))
+    }
+
+    /// Only the field, for a place where a placeholder is enough, such as a filter.
+    /// Screen readers still say the label.
+    pub fn show_bare(&self, colors: Colors, w: &Window, cx: &App) -> impl IntoElement + use<> {
+        let handle = self.focus_handle(cx);
+        row()
+            .min_h(s(9))
+            .px_2()
+            .py_1()
+            .gap_2()
+            .rounded(s(1))
+            .bg(c(colors.surface_1))
+            .border_1()
+            .border_color(c(colors.control))
+            .when(handle.is_focused(w), |x| x.shadow(ring(colors)))
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                w.focus(&handle, cx);
+                w.prevent_default();
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(input::themed(&self.input, colors, cx)),
+            )
+            .when(self.password, |x| x.child(self.eye(colors, cx)))
+    }
+
+    fn eye(&self, colors: Colors, cx: &App) -> Control {
+        let input = self.input.read(cx);
+        let hidden = input.is_hidden();
+        let word = if hidden { "Show" } else { "Hide" };
+        let name = format!("{word} {}", self.label.to_lowercase());
+        let id = format!("{}.show", input.id);
+        let input = self.input.clone();
+        control(colors, id, name)
+            .px_2()
+            .hover(|x| x.bg(c(colors.surface_3)))
+            .child(tiny(word).text_color(c(colors.rail_text)))
+            .on_click(move |_, _, cx| input.update(cx, |input, cx| input.hide(!hidden, cx)))
+    }
+}
+
+impl Focusable for Field {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{manifest::controls, press, tree, type_text};
+    use core::prelude::v1::test;
+
+    struct Form(Vec<Field>);
+    impl Render for Form {
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let colors = Scheme::Dark.palette();
+            let fields = self.0.iter().map(|field| field.show(colors, w, cx));
+            col().size_full().children(fields.collect::<Vec<_>>())
+        }
+    }
+
+    #[test]
+    fn a_form_can_be_filled_in_and_read_with_the_keyboard_alone() {
+        let (mut shell, _) = crate::tests::shell();
+        let window = shell.cx.open_window(size(px(600.), px(400.)), |w, cx| {
+            let fields = vec![
+                Field::line("address", "Address", cx).placeholder("chat.example.com", cx),
+                Field::password("password", "Password", cx),
+                Field::text("about", "About you", 3, cx),
+            ];
+            w.focus(&fields[0].focus_handle(cx), cx);
+            Form(fields)
+        });
+        let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
+        v.simulate_accessibility_activation();
+        v.run_until_parked();
+        let form = window.root(&mut v.cx).unwrap();
+        let value = |v: &mut VisualTestContext, i: usize| {
+            v.update(|_, cx| form.read(cx).0[i].value(cx).to_string())
+        };
+        // In the app the shell does this for Tab.
+        let next = |v: &mut VisualTestContext| {
+            v.update(|w, cx| w.focus_next(cx));
+            v.run_until_parked();
+        };
+        type_text(&mut v, "a.example");
+        next(&mut v);
+        type_text(&mut v, "lamp");
+        assert_eq!(value(&mut v, 0), "a.example");
+        assert_eq!(value(&mut v, 1), "lamp");
+        let page = tree(&mut v);
+        assert!(!page.to_string().contains("lamp"));
+        let role = |page: &serde_json::Value, id: &str| controls(page)[id]["role"].clone();
+        assert_eq!(role(&page, "address"), "TextInput");
+        assert_eq!(role(&page, "password"), "PasswordInput");
+        assert_eq!(role(&page, "about"), "MultilineTextInput");
+        let name = |page: &serde_json::Value| controls(page)["password.show"]["label"].clone();
+        assert_eq!(name(&page), "Show password");
+        // The button is the next stop, and changes only how it looks.
+        next(&mut v);
+        press(&mut v, "enter");
+        let page = tree(&mut v);
+        assert_eq!(name(&page), "Hide password");
+        assert_eq!(role(&page, "password"), "TextInput");
+        assert_eq!(value(&mut v, 1), "lamp");
+        v.update(|w, cx| {
+            let field = form.read(cx).0[1].clone();
+            field.clear(w, cx);
+        });
+        v.run_until_parked();
+        assert_eq!(value(&mut v, 1), "");
+        assert_eq!(role(&tree(&mut v), "password"), "PasswordInput");
+    }
+
+    #[test]
+    fn a_list_beside_the_field_can_have_its_arrow_keys() {
+        struct Chooser(Field, Vec<String>);
+        impl Render for Chooser {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let field = self.0.show(Scheme::Dark.palette(), w, cx);
+                let heard = cx.listener(|this: &mut Self, e: &KeyDownEvent, _, _| {
+                    this.1.push(e.keystroke.key.clone());
+                });
+                div().size_full().on_key_down(heard).child(field)
+            }
+        }
+        let (mut shell, _) = crate::tests::shell();
+        let window = shell.cx.open_window(size(px(600.), px(400.)), |w, cx| {
+            let field = Field::text("about", "About you", 3, cx);
+            w.focus(&field.focus_handle(cx), cx);
+            Chooser(field, vec![])
+        });
+        let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
+        let root = window.root(&mut v.cx).unwrap();
+        let field = v.update(|_, cx| root.read(cx).0.clone());
+        let caret = |v: &mut VisualTestContext| v.update(|_, cx| field.caret(cx));
+        v.simulate_input("hi @th");
+        let heard = |v: &mut VisualTestContext| v.update(|_, cx| root.read(cx).1.clone());
+        let arrows = |v: &mut VisualTestContext| {
+            let keys = heard(v).into_iter();
+            keys.filter(|key| key == "up" || key == "down").count()
+        };
+        press(&mut v, "up");
+        assert_eq!((arrows(&mut v), caret(&mut v)), (0, Some(0)));
+        press(&mut v, "down");
+        v.update(|_, cx| field.lend_arrows(true, cx));
+        press(&mut v, "up");
+        press(&mut v, "down");
+        assert_eq!((arrows(&mut v), caret(&mut v)), (2, Some(6)));
+
+        v.update(|w, cx| field.replace(3..6, "@Theo ", w, cx));
+        v.run_until_parked();
+        let value = |v: &mut VisualTestContext| v.update(|_, cx| field.value(cx).to_string());
+        assert_eq!(value(&mut v), "hi @Theo ");
+        assert_eq!(caret(&mut v), Some(9));
+        press(
+            &mut v,
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+        );
+        assert_eq!(value(&mut v), "hi @th");
+        press(&mut v, "shift-left");
+        assert_eq!(caret(&mut v), None);
+    }
+}

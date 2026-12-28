@@ -129,22 +129,11 @@ Reading asks for the calendar list and events only. Writing is a second consent.
 | Drive | `seams::drive_token(state, &connection, rejected)` is the engine's `Tokens::access`, and the connection's ID is its grant. Joined in [`seams.rs`](seams.rs) when the server has the two settings. An account that is deleted ends its links through the files' own `Cleanup`. The picked files are in `connection_picks` for a day, see [`picks.rs`](picks.rs) |
 | Import | Done. A row of `kanbanGithub` becomes a connection with its ID and time, `lost = 'retired'` and no tokens. The person sees that they have to connect again, and the report names them |
 
-## Rotating keys
+## A new key
 
-These columns are sealed and have to be sealed again, under their table's record:
-
-| Table | Columns | Context |
-| --- | --- | --- |
-| `connections` | `tokens`, `account_name` | `connection.grant` and `connection.account` with `id` |
-| `connection_apps` | `sealed` | `connection.app` with `github` |
-| `github_cards` | `shared` | `github.card` with `message_id` |
-| `calendars` | `details` | `calendar.calendar` with `id` |
-| `calendar_events` | `details` | `calendar.event` with `<calendar_id>/<external_id>` |
-| `calendar_meetings` | `draft` | `calendar.meeting` with `<meeting_id>/<user_id>` |
-
-Everything else that is sealed here lives for days at most, or is read again: the queue at the next look,
-the cache at the next request. Fingerprints change with the key, and the queue then keeps its entries
-without announcing them again.
+The modules name their sealed columns with `Module::sealed`, and [`reseal.rs`](../reseal.rs) seals them again.
+Fingerprints change with the key, and the queue then keeps its entries without announcing them again. Each
+keeps its `id`, so a notice from before still finds it.
 
 ## Decisions
 

@@ -114,6 +114,30 @@ fn offer_tls(env: &mut EnvFile) {
     }
 }
 
+/// Calls need the address that apps send media to. LiveKit would ask a server of
+/// somebody else for it, so this finds it here or asks the operator.
+fn find_address(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyhow::Result<()> {
+    let known = ["NODE_IP", "LIVEKIT_STUN_SERVERS"];
+    let known = known.iter().any(|name| env.get(name).is_some());
+    if known || !check::has_profile(env, "calls") {
+        return Ok(());
+    }
+    if let Some(own) = check::own_address(machine, env) {
+        env.set("NODE_IP", &own.to_string());
+        machine.say(&format!(
+            "Apps will send the sound and pictures of calls to {own} (NODE_IP)"
+        ));
+    } else if !unattended {
+        let answer = ask(
+            "This machine is behind a router or the NAT of a cloud, so its public address can't be \
+             seen from here. Which IPv4 address do apps reach it at, for calls?",
+            None,
+        )?;
+        env.set("NODE_IP", &answer);
+    }
+    Ok(())
+}
+
 /// Turns on calls, and a relay on this machine if one is wanted.
 fn make_calls(env: &mut EnvFile, relay: bool) -> anyhow::Result<()> {
     let site = env.get("AULORA_SITE_URL").unwrap_or_default().to_owned();
@@ -279,6 +303,11 @@ fn complete(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyho
         let site = check::site_url(site)?;
         env.set("AULORA_SITE_URL", &site);
     }
+    // What can't be read is named with all other problems.
+    let codecs = env.get("LIVEKIT_VIDEO_CODECS").map(check::video_codecs);
+    if let Some(Ok(form)) = codecs {
+        env.set("LIVEKIT_VIDEO_CODECS", &form);
+    }
     Ok(())
 }
 
@@ -440,6 +469,7 @@ impl Installer<'_> {
         if options.calls || options.relay {
             make_calls(&mut env, options.relay)?;
         }
+        find_address(&mut env, options.unattended, machine)?;
         if options.transcriber {
             transcriber::add(machine, &mut env)?;
         }
@@ -452,8 +482,14 @@ impl Installer<'_> {
         if !problems.is_empty() {
             bail!("the settings aren't complete:\n- {}", problems.join("\n- "));
         }
+        if old.is_empty() {
+            self.alone(&env)?;
+        }
         self.choose_images(&mut env)?;
         self.ports(&env, &old)?;
+        if let Some(why) = check::wrong_address(machine, &env) {
+            machine.say(&format!("warning: {why}"));
+        }
         if options.dry_run {
             return self.plan(&env, &old);
         }
@@ -521,6 +557,24 @@ impl Installer<'_> {
         machine
             .docker(&psql, Some(sql))
             .context("Postgres didn't take POSTGRES_PASSWORD")?;
+        Ok(())
+    }
+
+    /// Compose knows an installation by its name. Under one name two of them, such as
+    /// 1.x and 2.0, take each other's containers for leftovers and remove them.
+    fn alone(&self, env: &EnvFile) -> anyhow::Result<()> {
+        let name = env.get("COMPOSE_PROJECT_NAME").unwrap_or("aulora");
+        let filter = format!("label=com.docker.compose.project={name}");
+        let format = "{{.Label \"com.docker.compose.project.working_dir\"}}";
+        let list = ["ps", "--all", "--filter", &filter, "--format", format];
+        let there = self.machine.docker(&list, None)?;
+        if let Some(folder) = there.lines().next() {
+            bail!(
+                "this machine already has an installation called {name}, in {folder}. If it is \
+                 another one, such as Aulora 1, add --set COMPOSE_PROJECT_NAME=aulora2. If it is \
+                 this one, use its folder with --dir, because its .env has the passwords of its data"
+            );
+        }
         Ok(())
     }
 
@@ -654,6 +708,13 @@ impl Installer<'_> {
             }
         }
         let to = env.get("OWNER_EMAIL").context("OWNER_EMAIL is missing")?;
+        // An older server doesn't know the question, and then the letter shows it.
+        let held = self.server(&["held"]).unwrap_or_default();
+        if let Some((what, why)) = held.trim().split_once('\n') {
+            let site = env.get("AULORA_SITE_URL").unwrap_or_default();
+            self.say_held(what, why, site, to);
+            return Ok(());
+        }
         machine.say(&format!("Sending a test mail to {to}"));
         if let Err(e) = self.server(&["test-mail", to]) {
             return Err(Unfinished(format!(
@@ -682,6 +743,32 @@ impl Installer<'_> {
             );
         }
         Ok(())
+    }
+
+    /// A copy and a rehearsal send nothing on purpose, so a letter that doesn't leave
+    /// is no fault, and there is something else to do next.
+    fn say_held(&self, what: &str, why: &str, site: &str, to: &str) {
+        let next = if what == "rehearsal" {
+            format!(
+                "It can never become the real server. Look at it as long as you like. For the real \
+                 move, first remove its data, in {}:\n\n    \
+                 docker compose --profile '*' down --volumes\n\n\
+                 Take AULORA_OPEN_REHEARSAL out of .env, and import the final export without \
+                 --rehearsal.",
+                self.folder.path().display()
+            )
+        } else {
+            format!(
+                "Look at it as long as you like. To make it the real server, turn off the other one, \
+                 if it still runs, and then:\n\n    \
+                 auloractl go-live\n    auloractl test-mail {to}"
+            )
+        };
+        self.machine.say(&format!(
+            "\nAulora runs at {site}\n\n\
+             It sends no mail, notifications or webhooks, because {why}. That is on purpose, so \
+             no test mail was sent.\n{next}"
+        ));
     }
 
     fn gate(&self) -> anyhow::Result<()> {
@@ -741,6 +828,80 @@ mod tests {
         })
     }
 
+    /// Everyone on a machine can read arguments, and a program takes one that begins
+    /// with a dash for an option. So secrets go only through `.env`.
+    #[test]
+    fn no_secret_is_an_argument_whatever_it_begins_with() {
+        let names = [
+            "POSTGRES_PASSWORD",
+            "AULORA_DB_OWNER_PASSWORD",
+            "AULORA_DB_SERVER_PASSWORD",
+            "AULORA_DB_BACKUP_PASSWORD",
+            "S3_SECRET_KEY",
+            "AULORA_ENCRYPTION_KEY",
+            "SMTP_PASSWORD",
+            "LIVEKIT_API_SECRET",
+            "TURN_SECRET",
+            "OWNER_PASSWORD",
+        ];
+        let secret = |name: &str| format!("--synthetic-{name}");
+        let values = names.map(secret);
+        let given: Vec<_> = names
+            .into_iter()
+            .zip(values.iter().map(String::as_str))
+            .chain([("SMTP_USER", "mira"), ("LIVEKIT_VIDEO_CODECS", "vp8,av1")])
+            .collect();
+        let options = Options {
+            calls: true,
+            relay: true,
+            ..answers(&given)
+        };
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        run(&fake, &place.0, &options).unwrap();
+        let env = place.0.load().unwrap();
+        for name in names.iter().filter(|name| **name != "OWNER_PASSWORD") {
+            assert_eq!(env.exact(name), Some(secret(name).as_str()));
+        }
+        let codecs = Some("mime: video/vp8, mime: video/av1");
+        assert_eq!(env.get("LIVEKIT_VIDEO_CODECS"), codecs);
+        // Again, because then Postgres is told its password.
+        run(&fake, &place.0, &options).unwrap();
+        for text in fake.calls.borrow().iter().chain(fake.said.borrow().iter()) {
+            assert!(!text.contains("--synthetic"), "{text}");
+        }
+    }
+
+    #[test]
+    fn calls_get_an_address_or_nothing_is_written() {
+        let with_calls = |more: &[(&str, &str)]| Options {
+            calls: true,
+            ..answers(more)
+        };
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        run(&fake, &place.0, &with_calls(&[])).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("NODE_IP"), Some("203.0.113.7"));
+        // Behind a router.
+        fake.own.set("192.168.1.20".parse().ok());
+        let place = Temporary::create();
+        let error = run(&fake, &place.0, &with_calls(&[])).unwrap_err();
+        assert!(
+            error.to_string().contains("nobody knows the address"),
+            "{error}"
+        );
+        assert!(!place.0.env().exists());
+        for (name, value) in [
+            ("NODE_IP", "198.51.100.1"),
+            ("LIVEKIT_STUN_SERVERS", "stun.example.com:3478"),
+        ] {
+            let place = Temporary::create();
+            run(&fake, &place.0, &with_calls(&[(name, value)])).unwrap();
+            assert_eq!(place.0.load().unwrap().get(name), Some(value));
+        }
+    }
+
     #[test]
     fn a_new_installation_gets_its_own_secrets_and_a_token() {
         let fake = docker(Rc::new(Cell::new(true)));
@@ -791,6 +952,35 @@ mod tests {
         run(&fake, &place.0, &answers(&[])).unwrap();
         let env = place.0.load().unwrap();
         assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), None);
+    }
+
+    #[test]
+    fn two_installations_never_share_a_name() {
+        let fake = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else if call.contains("compose.project=aulora ") {
+                "/srv/aulora/infra/docker\n/srv/aulora/infra/docker".into()
+            } else {
+                String::new()
+            })
+        });
+        let place = Temporary::create();
+        let mut options = answers(&[]);
+        options.no_start = true;
+        let error = run(&fake, &place.0, &options).unwrap_err().to_string();
+        assert!(
+            error.contains("infra/docker") && error.contains("aulora2"),
+            "{error}"
+        );
+        assert!(!place.0.env().exists());
+        let mut options = answers(&[("COMPOSE_PROJECT_NAME", "aulora2")]);
+        options.no_start = true;
+        run(&fake, &place.0, &options).unwrap();
+        // Its own containers are no reason to refuse a repair.
+        let mut options = answers(&[("COMPOSE_PROJECT_NAME", "aulora")]);
+        options.no_start = true;
+        run(&fake, &place.0, &options).unwrap();
     }
 
     #[test]
@@ -845,6 +1035,54 @@ mod tests {
         assert!(error.to_string().contains("refused the username"));
         works.set(true);
         run(&fake, &place.0, &answers(&[])).unwrap();
+    }
+
+    #[test]
+    fn a_server_that_is_held_gets_no_test_mail_and_is_no_failure() {
+        for (held, says, never) in [
+            (
+                "copy\nit was restored from the backup one",
+                "auloractl go-live\n    auloractl test-mail mira@example.com",
+                "--volumes",
+            ),
+            (
+                "rehearsal\nit is a rehearsal of the move from 1.x",
+                "down --volumes",
+                "go-live",
+            ),
+        ] {
+            let fake = Fake::new(move |call| {
+                ensure!(!call.contains("test-mail"), "no letter may be tried");
+                Ok(if call.starts_with("compose version") {
+                    "2.30.1".into()
+                } else if call.ends_with("/aulora held") {
+                    held.into()
+                } else {
+                    String::new()
+                })
+            });
+            let place = Temporary::create();
+            run(&fake, &place.0, &answers(&[])).unwrap();
+            let said = fake.said.borrow().join("\n");
+            let why = held.split_once('\n').unwrap().1;
+            assert!(said.contains(why) && said.contains(says), "{said}");
+            assert!(
+                !said.contains(never) && !said.contains("isn't complete"),
+                "{said}"
+            );
+        }
+        // A server from before the question gets its letter.
+        let fake = Fake::new(|call| {
+            ensure!(!call.ends_with("/aulora held"), "usage: aulora [command]");
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else {
+                String::new()
+            })
+        });
+        let place = Temporary::create();
+        run(&fake, &place.0, &answers(&[])).unwrap();
+        assert_eq!(fake.count("test-mail"), 1);
     }
 
     #[test]

@@ -10,7 +10,6 @@ use aulora_api::access::{
     UpdateChannel, UpdateSettings, UserSnapshot, WorkspaceSnapshot,
 };
 use aulora_api::{Code, Command, Server};
-use aulora_crypto::{ResealStore, SealedRow, StoreError, reseal};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::time::Duration;
@@ -426,48 +425,6 @@ async fn a_stored_code_is_keyed_also_after_an_import() {
     server.close().await;
 }
 
-/// The one row of `invite_secret`, for a sweep to the active key.
-struct Sweep(sqlx::PgPool);
-
-impl ResealStore for Sweep {
-    async fn cursor(&self, _: &str) -> std::result::Result<Option<String>, StoreError> {
-        Ok(None)
-    }
-    async fn page(
-        &self,
-        after: Option<&str>,
-        _: usize,
-    ) -> std::result::Result<Vec<SealedRow>, StoreError> {
-        if after.is_some() {
-            return Ok(vec![]);
-        }
-        let sealed = sqlx::query_scalar("SELECT sealed FROM invite_secret")
-            .fetch_one(&self.0)
-            .await?;
-        Ok(vec![SealedRow {
-            id: "secret".into(),
-            context: codes::context(),
-            sealed,
-        }])
-    }
-    async fn replace(
-        &self,
-        _: &str,
-        old: &str,
-        new: &str,
-    ) -> std::result::Result<bool, StoreError> {
-        let done = sqlx::query("UPDATE invite_secret SET sealed = $2 WHERE sealed = $1")
-            .bind(old)
-            .bind(new)
-            .execute(&self.0)
-            .await?;
-        Ok(done.rows_affected() == 1)
-    }
-    async fn save_cursor(&self, _: &str, _: &str) -> std::result::Result<(), StoreError> {
-        Ok(())
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_outlives_the_key_that_was_active_when_it_was_made() {
     let Some(server) = claimed(&[]).await else {
@@ -532,10 +489,8 @@ async fn an_invite_outlives_the_key_that_was_active_when_it_was_made() {
     assert_eq!(sealed().await, before);
 
     // Sealed again under the new key, it needs the old one no more.
-    let report = reseal(second.keys(), &Sweep(first.pool().clone()), 10)
-        .await
-        .unwrap();
-    assert_eq!(report.resealed, 1);
+    let time = Duration::from_secs(30);
+    assert!(crate::reseal::step(&second, time).await.unwrap());
     assert!(sealed().await.starts_with("aulora-sse-v1.2."));
     for state in [first, &second, &forgetful] {
         finds(state).await;

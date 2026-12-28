@@ -5,7 +5,6 @@ use super::*;
 
 pub const DEVICE: Bridge = Bridge {
     package: "dev.spwnd.aulora.rustspike.device",
-    library: "device_tests",
     stubs: STUBS,
     libraries: &[],
 };

@@ -109,12 +109,16 @@ async fn sync(Shared(state): Shared<State>, caller: Caller, ws: WebSocketUpgrade
 
 async fn config(Shared(state): Shared<State>) -> Json<Config> {
     let settings = state.settings();
+    let mut capabilities = state.registry().capabilities.clone();
+    if !state.call_address().is_right() {
+        capabilities.retain(|name| name != "calls");
+    }
     Json(Config {
         api_version: aulora_api::API_VERSION,
         version: settings.version.clone(),
         min_client_version: settings.min_client_version.clone(),
         recommended_client_version: settings.recommended_client_version.clone(),
-        capabilities: state.registry().capabilities.clone(),
+        capabilities,
     })
 }
 

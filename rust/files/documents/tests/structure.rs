@@ -459,6 +459,53 @@ fn a_list_is_started_joined_and_left() {
     assert_eq!(deep, Err("a list has nine levels"));
 }
 
+/// Word shows such a paragraph without a list. A new list must not take it in.
+#[test]
+fn a_list_that_is_not_there_does_not_come_to_life() {
+    let named = |number: u32| {
+        format!(
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{number}\"/></w:numPr>\
+             </w:pPr>{}</w:p>",
+            run("two")
+        )
+    };
+    let start = |kind| {
+        let item = ListItem { kind, level: 0 };
+        styled(None, None, Some(item))
+    };
+    let numbered = |bytes: &[u8]| -> Vec<Option<ListKind>> {
+        let found = listed(&model(bytes).blocks).into_iter();
+        found.map(|p| p.list.map(|l| l.kind)).collect()
+    };
+    let before = with_style();
+    let other = named(1);
+    let before = rewritten(&before, MAIN, &paragraph(&run("two")), &other);
+    // A style can name one as well.
+    let style = "<w:pPr><w:numPr><w:numId w:val=\"2\"/></w:numPr>";
+    let before = rewritten(&before, "word/styles.xml", "<w:pPr>", style);
+    let after = done(&before, start(ListKind::Number)).unwrap();
+    assert_eq!(numbered(&after), [Some(ListKind::Number), None]);
+    let numbering = part(&after, "word/numbering.xml");
+    assert!(numbering.contains("<w:num w:numId=\"3\">"), "{numbering}");
+    // A list whose definition is missing doesn't get the next one.
+    let gone = "<w:num w:numId=\"4\"><w:abstractNumId w:val=\"2\"/></w:num></w:numbering>";
+    let before = rewritten(&after, "word/numbering.xml", "</w:numbering>", gone);
+    let before = rewritten(&before, MAIN, &other, &named(4));
+    let after = done(&before, start(ListKind::Bullet)).unwrap();
+    assert_eq!(numbered(&after), [Some(ListKind::Bullet), None]);
+}
+
+/// A document with one part's text changed.
+fn rewritten(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
+    let mut parts = fixtures::unzip(bytes);
+    let found = parts.iter_mut().find(|p| p.0 == name).unwrap();
+    let text = String::from_utf8(found.1.clone()).unwrap();
+    assert!(text.contains(from), "{from} in {text}");
+    found.1 = text.replacen(from, to, 1).into_bytes();
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+    fixtures::zip(&parts)
+}
+
 /// Two rows of two cells.
 fn grid(cell: &str) -> Vec<u8> {
     let row = |a: &str, b: &str| {

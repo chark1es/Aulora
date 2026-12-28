@@ -1,10 +1,11 @@
 //! Opens the app 100 times in one process, and counts what is left. The README says
 //! why it counts the way it does.
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::{collections::BTreeMap, fmt::Write, thread::sleep, time::Duration};
 
-use super::ensure;
+use super::{audio, ensure};
 use crate::{
+    android::since,
     heap,
     phone::{APP, Outcome, Phone},
 };
@@ -26,6 +27,15 @@ fn held(phone: &Phone, process: &str) -> Outcome<Held> {
     let pid = phone.pid(process)?;
     let pid = pid.ok_or_else(|| format!("{process} isn’t running"))?;
     let answer = phone.shell(&format!("am dumpheap -g {pid} {DUMP}"))?;
+    // Not every version waits until all of it is written.
+    let mut size = 0;
+    phone.until("whole heap dump", 60, || {
+        let now = phone.shell(&format!("stat -c %s {DUMP}"))?;
+        let now = now.trim().parse().unwrap_or(0);
+        let last = std::mem::replace(&mut size, now);
+        sleep(Duration::from_millis(300));
+        Ok((now > 0 && now == last).then_some(()))
+    })?;
     let dump = phone.shell_bytes(&format!("cat {DUMP}"))?;
     phone.shell(&format!("rm -f {DUMP}"))?;
     let held = heap::global_references(&dump).ok_or_else(|| {
@@ -79,10 +89,10 @@ fn leaks(
     open_all(times)?;
     let after = held(phone, process)?;
     let grew = after.values().sum::<u64>() >= before.values().sum::<u64>() + MOST;
-    // The app's own classes have no excuse at all.
+    // Our own classes have no excuse at all, whichever crate they come from.
     let own = after
         .iter()
-        .any(|(class, &now)| class.starts_with(APP) && now > count(&before, class));
+        .any(|(class, &now)| class.starts_with("dev.spwnd.") && now > count(&before, class));
     Ok((grew || own, before, after))
 }
 
@@ -90,13 +100,26 @@ fn cycle(phone: &Phone, turn: u64) -> Outcome {
     phone.reopen("")?;
     phone.open_conversation("#general")?;
     // Different things are open when the activity ends.
-    match turn % 4 {
+    match turn % 5 {
         0 => phone.set_text("Message", "draft"),
         1 => {
             let message = phone.find_start("Nina Vale: ")?;
             phone.press(message.label())
         }
-        2 => phone.press("Back").and_then(|()| phone.press("Audio")),
+        // Audio starts in one activity, runs while that ends, and stops in another.
+        2 => {
+            phone.press("Back")?;
+            phone.press("Audio")?;
+            phone.press("Start")?;
+            phone.until_counter("audio", |now| now == audio::LIVE)?;
+            Ok(())
+        }
+        3 => {
+            phone.press("Back")?;
+            phone.press("Audio")?;
+            phone.press("Stop")?;
+            audio::off(phone)
+        }
         _ => Ok(()),
     }
 }
@@ -114,6 +137,12 @@ fn activities(phone: &Phone) -> Outcome<u64> {
 pub fn hundred(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.fresh("")?;
+    phone.shell(&format!("pm grant {APP} android.permission.RECORD_AUDIO"))?;
+    if since(33) {
+        phone.shell(&format!(
+            "pm grant {APP} android.permission.POST_NOTIFICATIONS"
+        ))?;
+    }
     let pid = phone.pid(APP)?.ok_or("the app isn’t running")?;
     let sessions = phone.counter("sessions")?;
     let (leaks, before, after) = leaks(
@@ -139,6 +168,17 @@ pub fn hundred(phone: &Phone) -> Outcome {
         counters["late"] == 0,
         "{} callbacks came after their screen ended",
         counters["late"]
+    );
+    // `closing` came while a screen was being taken down, which is when Android tells a
+    // list that its rows go. They do nothing, so they are only written down.
+    phone.note(&format!(
+        "callbacks while closing {}, late ones of the audio service {}",
+        counters["closing"], counters["audio_late"]
+    ))?;
+    ensure!(
+        counters["audio_late"] == 0,
+        "{} callbacks of the audio service came after it ended",
+        counters["audio_late"]
     );
     // An activity can take a second collection to go.
     let mut left = 0;

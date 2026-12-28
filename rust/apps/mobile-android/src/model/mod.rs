@@ -7,7 +7,7 @@
 pub mod archive;
 pub mod chat;
 pub mod edit;
-pub mod insets;
+pub mod length;
 pub mod saved;
 pub mod search;
 pub mod tone;

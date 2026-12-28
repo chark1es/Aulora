@@ -26,7 +26,7 @@ pub(crate) use identity::oldest;
 pub use report::Report;
 pub use run::{Interrupted, run, verify};
 pub use source::{Manifest, Source};
-pub use target::{Check, Import, Old, Part, Reference, Target, USER};
+pub use target::{Check, Import, LARGE_SETS, Old, Part, Reference, Target, USER};
 pub(crate) use target::{CheckEntry, Entry};
 
 use crate::{Module, Settings, State};
@@ -120,6 +120,9 @@ async fn origin(pool: &PgPool) -> anyhow::Result<Option<Progress>> {
         Ok(None)
     }
 }
+
+/// Why a server on a rehearsal is held.
+pub(crate) const REHEARSAL: &str = "it is a rehearsal of the move from 1.x";
 
 /// Such a database has the real server's people and secrets, so whoever builds
 /// a server on it, also to verify it, must reach nobody.

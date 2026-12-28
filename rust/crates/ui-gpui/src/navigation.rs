@@ -71,6 +71,9 @@ pub(super) fn badge(colors: Colors, count: u32) -> Div {
 /// A picture with a dot that has a shape of its own for each state, so that
 /// it doesn't take the color to tell them apart.
 pub(super) fn presence(colors: Colors, name: &str, units: u16, state: profile::Presence) -> Div {
+    presence_of(colors, avatar(name, units).into_any_element(), units, state)
+}
+fn presence_of(colors: Colors, face: AnyElement, units: u16, state: profile::Presence) -> Div {
     use profile::Presence::{Away, DoNotDisturb, Offline, Online};
     let dot = div()
         .absolute()
@@ -84,7 +87,7 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16, state: profile::P
     div()
         .relative()
         .size(s(units))
-        .child(avatar(name, units))
+        .child(face)
         .child(match state {
             Offline => dot.child(
                 div()
@@ -274,6 +277,23 @@ impl Shell {
             x.bg(c(colors.surface_2))
         })
     }
+    /// Who is signed in to the server that is shown, and how they are.
+    pub(super) fn face(&self, units: u16, cx: &App) -> Div {
+        let colors = self.colors();
+        let account = self.account(cx);
+        if self.server_info(cx).account.is_none() {
+            return presence(colors, "eli", units, account.presence);
+        }
+        let first = account.name.chars().next();
+        let letter = first.map(|it| it.to_uppercase().to_string());
+        let face = row()
+            .size(s(units))
+            .justify_center()
+            .rounded_full()
+            .bg(c(colors.surface_3))
+            .child(bold(letter.unwrap_or_default()));
+        presence_of(colors, face.into_any_element(), units, account.presence)
+    }
     fn history_button(&self, forward: bool, cx: &Context<Self>) -> Control {
         let colors = self.colors();
         let (name, glyph) = if forward {
@@ -344,6 +364,17 @@ impl Shell {
         );
         buttons
     }
+    /// The title bar of a window that shows only its cover.
+    pub(super) fn bare_chrome(&self, w: &Window, cx: &Context<Self>) -> Div {
+        row()
+            .h(s(12))
+            .flex_none()
+            .border_b_1()
+            .border_color(c(self.colors().border))
+            .text_color(c(self.colors().text_muted))
+            .child(drag())
+            .children(self.window_buttons(w, cx))
+    }
     pub(super) fn chrome(&self, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         // macOS hides its buttons in full screen.
@@ -381,7 +412,14 @@ impl Shell {
                     .children(self.window_buttons(w, cx)),
             )
     }
-    fn server_tile(&self, i: usize, server: &profile::Server, cx: &Context<Self>) -> Control {
+    /// `i` is its slot, and `place` where it stands.
+    fn server_tile(
+        &self,
+        i: usize,
+        place: usize,
+        server: &profile::Server,
+        cx: &Context<Self>,
+    ) -> Control {
         let colors = self.colors();
         // 01g: a 40px button around a 36px monogram.
         let tile = row()
@@ -410,10 +448,10 @@ impl Shell {
             .relative()
             .role(Role::Tab)
             .aria_selected(i == self.server)
-            .aria_position_in_set(i + 1)
+            .aria_position_in_set(place + 1)
             .aria_size_of_set(self.profile.read(cx).servers.len())
             .track_focus(&self.server_tiles[i])
-            .debug_selector(|| format!("server.{i}"))
+            .debug_selector(|| format!("server.{place}"))
             .size(s(10))
             .rounded(s(2))
             .child(tile)
@@ -424,8 +462,9 @@ impl Shell {
     /// for fewer.
     pub(super) fn servers(&self, w: &Window, cx: &Context<Self>) -> Control {
         let colors = self.colors();
-        let count = self.profile.read(cx).servers.len();
-        let tiles = self.server_tiles.iter().take(count);
+        let servers = self.profile.read(cx).shown().enumerate();
+        let servers: Vec<_> = servers.collect();
+        let tiles = servers.iter().map(|(_, (i, _))| &self.server_tiles[*i]);
         let tiles = tiles.chain([&self.join_server]);
         self.server_column.reveal(tiles, room_below_title(w), w);
         tab_group("servers", "Servers")
@@ -442,12 +481,9 @@ impl Shell {
             .border_r_1()
             .border_color(c(colors.border))
             .children(
-                self.profile
-                    .read(cx)
-                    .servers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, server)| self.server_tile(i, server, cx)),
+                servers
+                    .into_iter()
+                    .map(|(place, (i, server))| self.server_tile(i, place, server, cx)),
             )
             .child(
                 control(colors, "Join or create a server", "Join or create a server")
@@ -461,7 +497,8 @@ impl Shell {
                         icon(colors, "plus")
                             .size(s(5))
                             .group_hover("icon-button", |x| x.text_color(c(colors.text))),
-                    ),
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccountRequest::Add))),
             )
     }
     /// What waits in a feature. The sample's numbers are for its first server.
@@ -575,7 +612,7 @@ impl Shell {
             .child(
                 self.opener(
                     control(colors, "account", {
-                        let account = &self.profile.read(cx).account;
+                        let account = self.account(cx);
                         let presence = account.presence.name();
                         format!("{}, {presence}. Account and status", account.name)
                     }),
@@ -584,18 +621,23 @@ impl Shell {
                 )
                 .size(s(9))
                 .debug_selector(|| "account".into())
-                .child({
-                    let state = self.profile.read(cx).account.presence;
-                    presence(colors, "eli", 9, state)
-                }),
+                .child({ self.face(9, cx) }),
             )
     }
     fn return_to_call(&self, cx: &Context<Self>) -> Control {
         let colors = self.colors();
+        let real = self.call.read(cx).real.as_ref();
+        let (place, (clock, words)) = match real {
+            Some(call) => (call.place.clone(), menus::duration(call.elapsed)),
+            None => (
+                "#design-review".into(),
+                ("12:48".into(), "12 minutes 48 seconds".into()),
+            ),
+        };
         control(
             colors,
             "return",
-            "Return to the call in #design-review, 12 minutes 48 seconds",
+            format!("Return to the call in {place}, {words}"),
         )
         .w(s(12))
         .h(s(14))
@@ -606,8 +648,20 @@ impl Shell {
                 .size(s(5))
                 .text_color(c(colors.secondary)),
         )
-        .child(tiny("12:48"))
-        .on_click(cx.listener(|this, _, w, cx| this.visit(DESIGN, false, false, false, w, cx)))
+        .child(tiny(clock))
+        .on_click(cx.listener(|this, _, w, cx| {
+            let real = this.call.read(cx).real.as_ref();
+            let Some((server, route)) = real.map(|it| (it.server.clone(), it.route.clone())) else {
+                return this.visit(DESIGN, false, false, false, w, cx);
+            };
+            // The account or the channel can be gone, and then there is nothing to show.
+            if let (Some(server), Some(route)) =
+                (this.server_index(&server, cx), features::resolve(&route))
+            {
+                this.switch_server(server, w, cx);
+                this.visit(route, false, false, false, w, cx);
+            }
+        }))
     }
     fn calls(&self, compact: bool, cx: &Context<Self>) -> Div {
         let colors = self.colors();
@@ -645,6 +699,9 @@ impl Shell {
         self.end_call(w, cx);
     }
     pub(super) fn end_call(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_call(CallRequest::Leave, cx) {
+            return;
+        }
         self.change_call(|call| *call = CallState::default(), cx);
         self.feedback.toast = None;
         w.focus(&self.target(self.workspace.current().active(), cx), cx);

@@ -183,7 +183,11 @@ impl Fixture {
         found
     }
 
+    /// Fails if the test has sealed something in a column that its feature hasn't
+    /// named with [`Module::sealed`]. A new key would never reach it.
     pub async fn close(self) {
+        let unnamed = aulora_backend::unnamed_seals(&self.state).await;
+        assert_eq!(unnamed.unwrap(), Vec::<String>::new(), "name these places");
         self.state.pool().close().await;
         sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
             .execute(&self.admin)

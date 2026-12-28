@@ -232,7 +232,8 @@ async fn knock(
     };
     sqlx::query(
         "INSERT INTO guests (id, link_id, token_hash, name, affiliation, client, status, call_id,
-            requested_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9)",
+            requested_at, expires_at, decodes)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9, $10)",
     )
     .bind(id.as_str())
     .bind(link.id.as_str())
@@ -243,6 +244,7 @@ async fn knock(
     .bind(call.as_str())
     .bind(now)
     .bind(now + LOBBY_MS)
+    .bind(calls::codec_names(&wire.decodes))
     .execute(ctx.db())
     .await?;
     host::lobby_changed(&mut ctx, &call);

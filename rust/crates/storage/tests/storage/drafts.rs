@@ -122,3 +122,20 @@ fn windows_hold_ids_only() -> Result<()> {
     assert_eq!(saved, [("main".to_owned(), window)]);
     Ok(())
 }
+
+/// The unsaved changes of an open document, after a crash.
+#[test]
+fn a_draft_can_hold_a_whole_document() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    let text = "ä".repeat(MAX_DRAFT / 2);
+    let saved = store.save_draft("file:plan", "changes", 0, &text)?;
+    assert_eq!(saved, DraftSave::Saved(1));
+    let longer = store.save_draft("file:plan", "changes", 1, &format!("{text}."));
+    assert!(matches!(longer, Err(Error::Invalid("draft"))));
+    drop(store);
+    assert_eq!(device.open()?.draft("file:plan", "changes")?.text, text);
+    // An operation can't be larger than what the server takes at once.
+    const { assert!(MAX_DRAFT == 1 << 20 && MAX_PAYLOAD == 1 << 18) };
+    Ok(())
+}

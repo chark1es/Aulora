@@ -7,8 +7,9 @@ use crate::{
 };
 
 /// Longest draft in bytes. It leaves room for text that is over the send
-/// limit, so that nothing the user typed is cut off.
-pub const MAX_DRAFT: usize = 256 * 1024;
+/// limit, so that nothing the user typed is cut off. The unsaved changes of an
+/// open document are a draft as well, and they set the size.
+pub const MAX_DRAFT: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Draft {

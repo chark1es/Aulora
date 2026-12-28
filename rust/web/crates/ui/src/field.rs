@@ -1,8 +1,10 @@
 use crate::fresh_id;
 use leptos::{
-    html::{Input, Textarea},
+    html::{ElementType, Input, Textarea},
     prelude::*,
 };
+use wasm_bindgen::JsCast;
+use web_sys::HtmlElement;
 
 /// A labelled text field. `problem` is tied to it, so a reader hears it with
 /// the field.
@@ -148,4 +150,23 @@ pub fn Choice(
             </select>
         </div>
     }
+}
+
+/// For a field that a click brings up. Set what this returns to true before the
+/// field is drawn, and it gets the focus once, in the same turn of the browser.
+/// A frame later would be too late: the first letters would go nowhere.
+pub fn focus_when_drawn<E>(node: NodeRef<E>) -> StoredValue<bool>
+where
+    E: ElementType + 'static,
+    E::Output: JsCast + Clone + 'static,
+{
+    let wanted = StoredValue::new(false);
+    Effect::new(move |_| {
+        let Some(field) = node.get() else { return };
+        if wanted.get_value() {
+            wanted.set_value(false);
+            let _ = field.unchecked_into::<HtmlElement>().focus();
+        }
+    });
+    wanted
 }

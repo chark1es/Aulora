@@ -8,47 +8,32 @@ known, only rehearsals can finish. [What is still missing](#who-imports-what) is
 
 ## Procedure
 
-**The old server stays the real one until traffic goes to the new one.** Everything before that can be
-thrown away.
+[Moving your server](../moving-to-2.md) leads through all of it. **The old server stays the real one until
+traffic goes to the new one.** Everything before that can be thrown away.
 
-1. Export from the frozen old server, and write down the digest that `bridge export` prints.
-2. Copy `manifest.json` and `convex.zip` to the new host. `postgres.dump` isn't read.
-3. Give the new server the old secrets and sign-in settings:
+### Settings that have to come along
 
-   | Variable | Why |
-   | --- | --- |
-   | `AULORA_ENCRYPTION_KEY`, or `INSTANCE_SECRET` if there was no key | Opens the content. With a key manager, copy its variables instead |
-   | `AULORA_ENCRYPTION_KEY_VERSION` | Must be the version that the old server used. Change the key later |
-   | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
-   | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
-   | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
-   | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if there is none here. The export doesn't say which it was, so compare it with the old `.env` |
-   | `SUMMARY_ALLOWED_HOSTS` | `host:port` of a model in your own network that writes summaries. The report says if it is missing |
-   | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
-   | `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
-   | `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
-   | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
+`auloractl import --old-env <the old .env>` lists by name what is missing or different, and takes over what
+you allow.
 
-   After step 4, `auloractl import --old-env <the old .env>` can do this for you. It lists by name what is
-   missing or different, and takes over what you allow.
-4. Write the new server's settings without starting it: `auloractl install --no-start`. See
-   [the deployment guide](../../rust/deploy/README.md#moving-from-aulora-1).
-5. Import, then verify:
+| Variable | Why |
+| --- | --- |
+| `AULORA_ENCRYPTION_KEY`, or `INSTANCE_SECRET` if there was no key | Opens the content. With a key manager, copy its variables instead |
+| `AULORA_ENCRYPTION_KEY_VERSION` | Must be the version that the old server used. Change the key later |
+| `AULORA_RETIRED_KEYS` | Older versions from a key manager |
+| `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
+| `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if there is none here. The export doesn't say which it was, so compare it with the old `.env` |
+| `SUMMARY_ALLOWED_HOSTS` | `host:port` of a model in your own network that writes summaries. The report says if it is missing |
+| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
+| `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
+| `SEND_RATE_LIMIT`, `SEND_RATE_WINDOW_MS`, `UPLOAD_*`, `BACKUP_HOUR_UTC`, `BACKUP_RETENTION` | Limits and habits that people notice. Without them this server has its own, such as 30 messages in 10 seconds |
+| `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
-   ```sh
-   auloractl import <folder> --digest <sha256>
-   auloractl import <folder> --verify
-   ```
+### If something goes wrong
 
-   Both print a report. `--json` prints all of it, with every ID. `auloractl` runs `aulora import` in a
-   container of its own and keeps the server and the backups stopped.
-6. Start the server with `auloractl install` where only you can reach it. Sign in, read some history and
-   send a test mail. New accounts can't join before a test mail was accepted.
-7. Send traffic to the new server. Keep the old one frozen and offline until you no longer need it.
-8. Revoke typed invite codes that are still open, such as `welcome-team`, and make new ones. The export
-   and old backups hold hashes that confirm a guess, so otherwise delete those copies first.
-
-Don't start the server yourself between steps 4 and 6, for example with `docker compose up`. A server that
+Don't start the server yourself before the import is verified, for example with `docker compose up`. A server that
 starts on the empty database makes it unusable for the import.
 
 Without `auloractl`, run `aulora import` with a database that no server has started on and with the
@@ -62,6 +47,12 @@ before it goes on, which can take minutes.
 of work, and during a large one it prints every ten seconds how many of its messages are written. That
 number starts after they are sorted, and at 100% they are still checked and their mentions stored.
 
+**A long history** takes one to one and a half minutes for each million messages to be connected, after they
+were read. On a machine of GitHub's with 5,000,000 messages, half of them in one channel, that took 6.5
+minutes, and checking them as a whole 38 seconds. Postgres needed 4 GB of disk for temporary files meanwhile,
+beside the 3 GB of the messages. The workflow
+[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures it.
+
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
 bytes are done, how many there are and the speed, when the current file is done. A file is never held in
@@ -69,9 +60,9 @@ memory as a whole, however large it is. The workflow
 [Rust import](../../.github/workflows/rust-import.yml) measures speed and memory with 2 GiB of synthetic
 files, and a storage on the same disk.
 
-**To go back before step 7,** stop the new server, drop its database and
+**To go back before traffic goes to the new server,** stop the new server, drop its database and
 [unfreeze the old one](bridge-export.md#operator-procedure). What was written on the new server while
-you tested it is lost. **After step 7** the old server misses everything that people have written
+you tested it is lost. **After that** the old server misses everything that people have written
 since. Freeze the new one and repair it instead.
 
 ### What stops an import
@@ -93,6 +84,7 @@ import can't run or be verified again.
 
 | Part | Meaning |
 | --- | --- |
+| The table | Every row of 1.x is in one column, so each line adds up. "Nothing to do" means that this part needs nothing from the row. Most of those are stored by another part, on a line of its own |
 | Rejected rows | Damage. Verification fails until you add `--accept-rejected <number>` with their exact number |
 | Leftovers | Rows that nobody misses, each with its reason, such as a password whose account is gone |
 | References to something that is gone | The row is there without the part that named it |
@@ -166,7 +158,11 @@ impl Import for Reactions {
 - **Rows that name each other,** such as a reply and its thread, may come in any order. Store them
   first and connect them in `finish`. If the table can have millions of rows, name `parts` instead. Each
   gets a transaction of its own, and a run that stopped goes on with the next one. Don't rely on
-  statistics there: the tables were just filled, and the server's role may not analyze them.
+  statistics there: the tables were just filled, and the server's role may not analyze them. Join by one
+  unique ID and compare everything else after the join. With a channel, board or account in the condition
+  too, Postgres may merge by that alone and compare all of its rows with each other.
+- **In `compare`,** read only what belongs to the rows of the batch. A query over a whole note or account
+  would run again for each batch of it.
 - **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.
 - **Sealed values** move as they are. `to.sealed` checks that one opens, and seals what 1.x had left
   open. Read stored files with `to.source().copy_object` on a blocking thread.

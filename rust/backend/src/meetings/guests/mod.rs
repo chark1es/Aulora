@@ -40,6 +40,7 @@ struct Guest {
     name: String,
     affiliation: Option<String>,
     client: Option<String>,
+    decodes: Vec<String>,
     status: GuestStatus,
     call: Option<Id>,
     requested_at: i64,
@@ -47,7 +48,8 @@ struct Guest {
     expires_at: i64,
 }
 
-const GUEST: &str = "SELECT g.id, g.link_id, g.name, g.affiliation, g.client, g.status, g.call_id,
+const GUEST: &str =
+    "SELECT g.id, g.link_id, g.name, g.affiliation, g.client, g.decodes, g.status, g.call_id,
     g.requested_at, g.admitted_at, g.expires_at FROM guests g";
 
 fn guest(raw: PgRow) -> Result<Guest> {
@@ -58,6 +60,7 @@ fn guest(raw: PgRow) -> Result<Guest> {
         name: raw.try_get("name")?,
         affiliation: raw.try_get("affiliation")?,
         client: raw.try_get("client")?,
+        decodes: raw.try_get("decodes")?,
         status: match raw.try_get::<&str, _>("status")? {
             "pending" => GuestStatus::Pending,
             "admitted" => GuestStatus::Admitted,

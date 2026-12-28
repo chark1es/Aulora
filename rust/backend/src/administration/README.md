@@ -73,7 +73,7 @@ server process.
 | Native sign-in codes and transactions, expired sessions | `identity.prune` |
 | Audit log | `access.sweep` |
 | Nightly backup | The backup runner in `operations` |
-| Key manager priming | Keys are loaded once at the start |
+| Key manager priming | Keys are loaded at the start, and a running server follows a change of the active one |
 | Member roles, attachment scopes, member count, thread participants | The import. Nothing to repair later |
 | Ownership reservations | Not needed: deleting an account is one transaction |
 | Presence, stale presence and devices, delivery claims and leases | people |
