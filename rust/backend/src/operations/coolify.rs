@@ -131,15 +131,20 @@ impl Config {
 const ASKED: &str = "?";
 
 impl Config {
-    /// A deployment of this release that waits or runs.
+    /// A deployment of this release that waits, runs or is done. The form is that of Coolify
+    /// 4.7.13: `get_application_deployments` in `DeployController.php` and the model
+    /// `ApplicationDeploymentQueue`. The newest comes first, and its commit is the one that the
+    /// application had when somebody asked. Few, because each can bring its whole log.
     async fn under_way(&self, outbound: &Outbound, release: &Release) -> Result<Option<String>> {
-        let path = format!("/deployments/applications/{}", self.application);
+        let path = format!("/deployments/applications/{}?take=5", self.application);
         let answer = self.ask(outbound, Method::GET, &path, None).await?;
-        let list = answer["deployments"].as_array().or(answer.as_array());
+        let list = answer["deployments"].as_array();
         let list = list.ok_or_else(|| Error::conflict("Coolify sent an unreadable answer."))?;
         Ok(list
             .iter()
             .filter(|item| item["commit"] == release.commit.as_str())
+            // Not a preview of a pull request.
+            .filter(|item| item["pull_request_id"].as_i64().unwrap_or(0) == 0)
             .filter(|item| {
                 matches!(
                     item["status"].as_str(),
@@ -514,21 +519,43 @@ mod tests {
     #[tokio::test]
     async fn an_interrupted_attempt_deploys_only_once() {
         let release = release::example("2.1.0");
-        let run = |status: &str, commit: &str| {
-            json!({"count": 1, "deployments": [
-                {"deployment_uuid": "dep-1", "status": status, "commit": commit},
-            ]})
+        // As Coolify 4.7.13 answers, with made-up values.
+        let of = |status: &str, commit: &str, pull: i64| {
+            json!({"count": 12, "deployments": [{
+                "id": 4711, "application_id": "17", "deployment_uuid": "dep-1",
+                "pull_request_id": pull, "docker_registry_image_tag": null,
+                "configuration_hash": null, "configuration_snapshot": null,
+                "configuration_diff": null, "force_rebuild": false, "commit": commit,
+                "status": status, "is_webhook": false, "is_api": true, "is_mcp": false,
+                "created_at": "2026-12-28T03:00:00.000000Z",
+                "updated_at": "2026-12-28T03:00:05.000000Z", "finished_at": null,
+                "current_process_id": null, "restart_only": false, "git_type": null,
+                "server_id": 3, "application_name": "aulora", "server_name": "synthetic",
+                "deployment_url": "/project/a/environment/b/application/app-1/deployment/dep-1",
+                "destination_id": "2", "only_this_server": false,
+                "parent_deployment_uuid": null, "rollback": false, "commit_message": null,
+            }]})
         };
+        let run = |status: &str, commit: &str| of(status, commit, 0);
         let commit = release.commit.as_str();
         for (again, list, id, deploys) in [
             (false, Value::Null, Some("dep-9"), 1),
             (true, run("in_progress", commit), Some("dep-1"), 0),
             (true, run("finished", commit), Some("dep-1"), 0),
+            (true, run("queued", commit), Some("dep-1"), 0),
             (true, run("failed", commit), Some("dep-9"), 1),
+            (true, run("cancelled-by-user", commit), Some("dep-9"), 1),
+            (true, run("skipped", commit), Some("dep-9"), 1),
+            (true, of("in_progress", commit, 7), Some("dep-9"), 1),
             (true, run("in_progress", "another"), Some("dep-9"), 1),
-            (true, json!([]), Some("dep-9"), 1),
+            (
+                true,
+                json!({"count": 0, "deployments": []}),
+                Some("dep-9"),
+                1,
+            ),
             // Nobody knows, so an owner has to look.
-            (true, json!({}), None, 0),
+            (true, json!({"message": "Unauthenticated."}), None, 0),
         ] {
             let log = Log::default();
             let shown = format!("{again} {list}");

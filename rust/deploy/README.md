@@ -228,6 +228,8 @@ auloractl go-live
   keeps the last one of each day for itself, so that many on one day don't push out the days before. A
   file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
   and restoring the newest backup puts it back.
+- **The backup service lists every stored file in memory.** Its 512 MB are enough for about 480,000 files.
+  With more, a backup says how much it needs before it begins, and `BACKUP_MEMORY_LIMIT` gives it that.
 - By default all copies are on the disk that also holds the data, and `check` and `doctor` say so. Set
   `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else. Each backup compares the sizes there and reads
   a thirtieth of the files back, so that damage is found within a month and repaired. Some providers
