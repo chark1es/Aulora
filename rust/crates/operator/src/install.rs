@@ -748,7 +748,11 @@ impl Installer<'_> {
     }
 
     fn start(&self) -> anyhow::Result<()> {
-        if self.options.local_images.is_none() {
+        // Images that somebody built or brought here are nowhere else, also at the next run.
+        // Compose fetches those of others by itself.
+        let env = self.folder.load()?;
+        let ours = env.get("AULORA_SERVER_IMAGE").unwrap_or_default();
+        if ours.contains("@sha256:") {
             self.machine.say("Downloading the images");
             download(self.machine, &["compose", "pull", "--quiet"])?;
         }
@@ -1231,6 +1235,31 @@ mod tests {
             assert_eq!(written, "of that version");
             assert_eq!(fake.count("pull --quiet"), pulls);
         }
+    }
+
+    #[test]
+    fn images_that_were_brought_here_are_never_looked_for_elsewhere() {
+        let place = Temporary::create();
+        let first = docker(Rc::new(Cell::new(true)));
+        let mut options = answers(&[]);
+        run(&first, &place.0, &options).unwrap();
+        // Later nobody remembers that option.
+        options.local_images = None;
+        let fake = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1"
+            } else if call.ends_with("aulora-tools:test files") {
+                r#"{"compose.yaml":"of that version"}"#
+            } else {
+                ""
+            }
+            .into())
+        });
+        run(&fake, &place.0, &options).unwrap();
+        assert_eq!(first.count("pull") + fake.count("pull"), 0);
+        assert!(fake.count("compose up -d") > 0);
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_SERVER_IMAGE"), Some("aulora-server:test"));
     }
 
     #[test]

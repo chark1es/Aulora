@@ -285,6 +285,19 @@ python3 -I "$here/client.py" http://localhost:8080 addon "$session" transcriptio
 aulora doctor | has '^off *transcripts: '
 kill "$model"
 
+step 'images that somebody brought here are used, and nobody looks for them elsewhere'
+cp "$site/.env" "$work/env.released"
+for image in server tools proxy; do
+  docker tag "$(setting "AULORA_${image^^}_IMAGE")" "aulora-$image:brought"
+done
+ctl install --yes --local-images brought
+[ "$(setting AULORA_SERVER_IMAGE)" = aulora-server:brought ]
+ctl install --yes
+proxy_ready
+[ "$(status http://localhost:8080/health/ready)" = 200 ]
+cp "$work/env.released" "$site/.env"
+settle
+
 step 'the doctor'
 aulora doctor || fail 'something is broken in a fresh installation'
 aulora jobs
