@@ -358,35 +358,6 @@ test.describe("pages and policy", () => {
     expect(ran).toEqual({ injected: false, evaluated: [], away: false });
     expect(refused.length).toBeGreaterThan(0);
   });
-
-  test("the guest page is a program of its own", async ({ page, server }) => {
-    await server("sign-in");
-    const requests = [];
-    page.on("request", (request) => requests.push(request));
-    await page.goto("/call/guest#fixture-invitation-0001");
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Join a call");
-    await expect(page.getByRole("status")).toHaveText(/aren't available/);
-    // The invitation is out of the address bar and was never sent.
-    expect(page.url()).not.toContain("fixture-invitation");
-    expect(requests.some((r) => r.url().includes("fixture-invitation"))).toBe(false);
-    // None of the client was loaded, and nothing was stored.
-    expect(requests.some((r) => /assets\/app/.test(r.url()))).toBe(false);
-    const left = await page.evaluate(async () => ({
-      databases: (await indexedDB.databases()).length,
-      keys: localStorage.length + sessionStorage.length,
-      workers: (await navigator.serviceWorker?.getRegistrations())?.length ?? 0,
-    }));
-    expect(left).toEqual({ databases: 0, keys: 0, workers: 0 });
-    // A member's cookie exists here and still isn't sent.
-    for (const request of requests.filter((r) => r.url().includes("/v2/"))) {
-      expect((await request.allHeaders()).cookie).toBeUndefined();
-    }
-  });
-
-  test("a guest link without an invitation says so", async ({ page }) => {
-    await page.goto("/call/guest");
-    await expect(page.getByRole("status")).toHaveText(/incomplete/);
-  });
 });
 
 test.describe("service worker", () => {

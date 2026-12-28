@@ -28,9 +28,14 @@ mod peer;
 mod sending;
 #[cfg(target_family = "wasm")]
 mod socket;
+#[cfg(target_family = "wasm")]
+mod trouble;
 
 #[cfg(target_family = "wasm")]
-pub use call::{Call, Mine, Page, Status, Track, cameras};
+pub use {
+    call::{Call, Mine, Page, Status, Track, cameras, relays},
+    trouble::Trouble,
+};
 pub use {
     hearing::Sound,
     plan::{Over, State},

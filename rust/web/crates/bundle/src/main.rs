@@ -181,12 +181,18 @@ impl Output {
                 files.push(file);
             }
         }
+        // The client's own are kept by its worker, and those of the guest page aren't.
+        let prefix = if name == "app" {
+            "part".into()
+        } else {
+            format!("{name}-part")
+        };
         // The same build has the same list of files.
         files.sort();
         for file in files {
             let stem = file.trim_end_matches(".wasm").trim_start_matches("split_");
             let body = stripped(&fs::read(bindings.join(&file))?)?;
-            let part = self.asset(&format!("part-{stem}"), "wasm", &body)?;
+            let part = self.asset(&format!("{prefix}-{stem}"), "wasm", &body)?;
             loader = replaced(&loader, &format!("\"./{file}\""), &format!("\"./{part}\""))?;
         }
         let key = digest(format!("{script}{loader}").as_bytes());

@@ -1,10 +1,10 @@
 //! The camera and the shared screen of this person. Both start with a click, and
 //! the server hears about them once the browser has given them.
-use super::{Desk, Trouble, trouble};
+use super::Desk;
 use crate::line::{Line, Opening};
 use aulora_api::calls::Media;
 use aulora_client_calls::{Line as Number, Session};
-use aulora_web_call::{Mine, Source, cameras};
+use aulora_web_call::{Mine, Source, Trouble, cameras};
 use aulora_web_shell::pause;
 use js_sys::{JSON, Reflect};
 use leptos::{prelude::*, task::spawn_local};
@@ -104,7 +104,7 @@ impl Desk {
                 Ok(false) => {}
                 Err(error) => {
                     self.change_media(|media| media.camera = false);
-                    self.picture.set(Some(trouble(&error)));
+                    self.picture.set(Some(Trouble::of(&error)));
                 }
             }
         });

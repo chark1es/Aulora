@@ -1,10 +1,11 @@
 //! The present call, above every view for as long as it lasts, and why it is
 //! over.
 use crate::{
-    desk::{Desk, Trouble, can_share, on_change},
+    desk::{Desk, can_share, on_change},
     text,
 };
 use aulora_client_calls::{Link, Notice, Session, Target};
+use aulora_web_call::Trouble;
 use aulora_web_shell::Route;
 use aulora_web_ui::Show;
 use leptos::{html::Button, prelude::*};
@@ -174,7 +175,7 @@ fn present(desk: Desk) -> AnyView {
             desk.trouble
                 .get()
                 .map(|trouble| {
-                    let (text, button) = text::trouble(trouble);
+                    let (text, button) = trouble.words();
                     problem(desk, text, &[(button, Desk::try_again)])
                 })
         }}
@@ -236,7 +237,7 @@ fn problem(desk: Desk, text: &'static str, ways: &[Way]) -> AnyView {
 
 /// One can also do without a picture, so these go away.
 fn unseen(desk: Desk, trouble: Trouble) -> AnyView {
-    let (text, button) = text::picture(trouble);
+    let (text, button) = trouble.picture_words();
     let act: fn(Desk) = match trouble {
         Trouble::Still => Desk::restart_camera,
         Trouble::Lost => Desk::change_camera,

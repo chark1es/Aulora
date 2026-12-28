@@ -19,11 +19,11 @@ use aulora_api::{
 use aulora_client_calls::{
     Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted, meeting_entry,
 };
-use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track as Heard};
+use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble};
 use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
-use js_sys::{Array, Object, Reflect};
+use js_sys::Array;
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -62,30 +62,6 @@ pub struct Facts {
     pub switched_on: fn() -> Option<bool>,
     /// Whether this person owns the workspace.
     pub owner: fn() -> bool,
-}
-
-/// Why nobody hears or sees this person, or this person hears nobody.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trouble {
-    /// The browser or the reader said no.
-    Refused,
-    Missing,
-    /// Another program has it.
-    Busy,
-    /// It was pulled out.
-    Lost,
-    Unknown,
-    /// The browser waits for a click before it plays anything.
-    Blocked,
-    /// It doesn't play, and doesn't say why.
-    Silent,
-    /// The camera is on and sends no picture.
-    Still,
-    /// The computer doesn't let the browser record the screen.
-    ShareRefused,
-    ShareFailed,
-    /// The call went on over a new connection, which has no share.
-    ShareEnded,
 }
 
 struct Connection {
@@ -200,38 +176,11 @@ async fn tab() -> (Id, Option<Turn>) {
     (new_id(), None)
 }
 
-/// In the form that a browser takes as `iceServers`.
+/// The relays that the server names, if it has any.
 fn relays(relay: Option<&aulora_api::calls::Relay>) -> Array {
-    let list = Array::new();
-    if let Some(relay) = relay {
-        let server = Object::new();
-        let urls: Array = relay
-            .urls
-            .iter()
-            .map(|url| JsValue::from_str(url))
-            .collect();
-        let set = |name: &str, value: &JsValue| {
-            let _ = Reflect::set(&server, &name.into(), value);
-        };
-        set("urls", &urls);
-        set("username", &relay.username.as_str().into());
-        set("credential", &relay.credential.as_str().into());
-        list.push(&server);
-    }
-    list
-}
-
-fn trouble(error: &JsValue) -> Trouble {
-    let name = Reflect::get(error, &"name".into())
-        .ok()
-        .and_then(|name| name.as_string())
-        .unwrap_or_default();
-    match name.as_str() {
-        "NotAllowedError" | "SecurityError" => Trouble::Refused,
-        "NotFoundError" | "OverconstrainedError" => Trouble::Missing,
-        "NotReadableError" | "AbortError" => Trouble::Busy,
-        _ => Trouble::Unknown,
-    }
+    relay.map_or_else(Array::new, |relay| {
+        aulora_web_call::relays(&relay.urls, &relay.username, &relay.credential)
+    })
 }
 
 impl Desk {
@@ -528,7 +477,7 @@ impl Desk {
             let opened = opening.await;
             // Only what is said about the present line is of interest.
             if self.microphone.get_value() == Some(number) {
-                let found = opened.err().map(|error| trouble(&error));
+                let found = opened.err().map(|error| Trouble::of(&error));
                 self.trouble.update(|now| {
                     // That nothing is heard has nothing to do with it.
                     let deaf = matches!(now, Some(Trouble::Blocked | Trouble::Silent));

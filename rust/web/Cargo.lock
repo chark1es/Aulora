@@ -440,9 +440,16 @@ dependencies = [
 name = "aulora-web-guest"
 version = "2.0.0"
 dependencies = [
+ "aulora-api",
+ "aulora-client-calls",
+ "aulora-web-call",
  "aulora-web-client",
+ "js-sys",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm_split_helpers",
  "web-sys",
 ]
 

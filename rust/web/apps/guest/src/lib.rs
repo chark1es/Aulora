@@ -2,128 +2,94 @@
 //!
 //! It shares the origin, so it keeps itself apart: no member cookie on its
 //! requests, no local storage, no service worker, and nothing of the client's
-//! views or data code linked in. Its lobby and calls arrive with the guest
-//! package, which replaces [`Lobby`]'s text.
-#![cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+//! views or data code linked in. It draws without a renderer, because it has to
+//! come fast to somebody who has never seen Aulora. The rules and the words of a
+//! visit are in `aulora-client-calls`.
+//!
+//! The devices and the call itself are a file of their own, which is loaded while
+//! the guest types their name: see [`part`].
+#![cfg(target_family = "wasm")]
+mod choices;
+mod devices;
+mod dom;
+mod lobby;
+mod part;
+mod room;
+mod store;
 
-/// The invitation from the link's fragment. Browsers never send a fragment,
-/// so it stays out of server logs.
-fn invitation(fragment: &str) -> Option<&str> {
-    let token = fragment.strip_prefix('#')?;
-    let valid = (16..=512).contains(&token.len())
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-    valid.then_some(token)
+use aulora_client_calls::guest::{self, End};
+use aulora_web_client::{Gate, Http, check};
+use dom::{Screen, window};
+use wasm_bindgen::{JsValue, prelude::*};
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    aulora_web_client::notice_crashes();
+    wasm_bindgen_futures::spawn_local(visit());
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lobby {
-    BadLink,
-    Unreachable,
-    OldServer,
-    NotYet,
+/// The code of the link, which leaves the address bar, the history and any
+/// screenshot at once. Browsers never send what stands behind the `#`.
+fn code() -> Option<String> {
+    let window = window();
+    let place = window.location();
+    let fragment = place.hash().unwrap_or_default();
+    if let (Ok(history), Ok(path)) = (window.history(), place.pathname()) {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+    }
+    guest::code(&fragment).map(str::to_owned)
 }
 
-impl Lobby {
-    fn text(self) -> &'static str {
-        match self {
-            Self::BadLink => "This link is incomplete. Ask the host to send it again.",
-            Self::Unreachable => "The server can't be reached. Reload to try again.",
-            Self::OldServer => "This server runs Aulora 1.x. Ask its operator to upgrade to 2.0.",
-            Self::NotYet => "Guest calls aren't available on this server yet.",
+async fn visit() {
+    let code = code();
+    // After a reload the visit goes on, although the address has no code any more.
+    if code.is_none() && store::token().is_none() {
+        return over(End::NoCode);
+    }
+    let http = Http::anonymous();
+    match check(&http, env!("CARGO_PKG_VERSION")).await {
+        Gate::Open(_) => {}
+        Gate::OldServer => {
+            let text = "Ask its operator to upgrade it to 2.0.";
+            return Screen::new("This server runs Aulora 1.x").say(text).show();
+        }
+        Gate::OldClient { .. } => {
+            let screen = Screen::new("This page is too old for the server");
+            return screen
+                .say("Reload it, or open the link again.")
+                .reload()
+                .show();
+        }
+        Gate::Offline | Gate::Unknown => {
+            let screen = Screen::new("The server can't be reached");
+            return screen
+                .say("Check your connection and try again.")
+                .reload()
+                .show();
         }
     }
-}
-
-#[cfg(target_family = "wasm")]
-mod page {
-    use super::{Lobby, invitation};
-    use aulora_web_client::{Gate, Http, check};
-    use wasm_bindgen::{JsValue, prelude::*};
-
-    #[wasm_bindgen(start)]
-    pub fn start() {
-        aulora_web_client::notice_crashes();
-        wasm_bindgen_futures::spawn_local(async {
-            let window = web_sys::window().expect("a page");
-            let place = window.location();
-            let token = place
-                .hash()
-                .ok()
-                .and_then(|hash| invitation(&hash).map(str::to_owned));
-            // Out of the address bar, the history and any screenshot.
-            if let (Ok(history), Ok(path)) = (window.history(), place.pathname()) {
-                let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
-            }
-            let lobby = if token.is_none() {
-                Lobby::BadLink
-            } else {
-                match check(&Http::anonymous(), env!("CARGO_PKG_VERSION")).await {
-                    Gate::OldServer => Lobby::OldServer,
-                    Gate::Offline | Gate::Unknown => Lobby::Unreachable,
-                    Gate::Open(_) | Gate::OldClient { .. } => Lobby::NotYet,
-                }
-            };
-            show(&window, lobby);
-        });
-    }
-
-    fn show(window: &web_sys::Window, lobby: Lobby) {
-        let Some(document) = window.document() else {
-            return;
+    loop {
+        let token = match (store::token(), &code) {
+            (Some(token), _) => token,
+            (None, Some(code)) => match lobby::ask(http, code).await {
+                Ok(token) => token,
+                Err(end) => return over(end),
+            },
+            (None, None) => return over(End::Left),
         };
-        let add = |parent: &web_sys::Element, tag: &str, text: &str| {
-            let element = document.create_element(tag).ok()?;
-            element.set_text_content(Some(text));
-            parent.append_child(&element).ok()?;
-            Some(element)
-        };
-        if let Some(body) = document.body()
-            && let Some(main) = add(&body, "main", "")
-        {
-            main.set_class_name("starting");
-            add(&main, "h1", "Join a call");
-            if let Some(status) = add(&main, "p", lobby.text()) {
-                let _ = status.set_attribute("role", "status");
-            }
+        let end = lobby::wait(http, token).await;
+        // It opens nothing any more. What the browser is called stays, because the
+        // server uses it to keep somebody out who was removed.
+        store::forget_token();
+        let Some(end) = end else { continue };
+        if !end.can_ask_again() || code.is_none() {
+            return over(end);
         }
+        let screen = Screen::new(end.title()).say(end.text());
+        screen.ask("Ask again").await;
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_whole_link_has_an_invitation() {
-        assert_eq!(
-            invitation("#abcdefgh-1234_ijk.l"),
-            Some("abcdefgh-1234_ijk.l")
-        );
-        let long = format!("#{}", "a".repeat(513));
-        for bad in [
-            "",
-            "#",
-            "#short",
-            "abcdefghijklmnopq",
-            "#abcdefgh<script>1234",
-            &long,
-        ] {
-            assert_eq!(invitation(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn every_lobby_state_has_its_own_words() {
-        let all = [
-            Lobby::BadLink,
-            Lobby::Unreachable,
-            Lobby::OldServer,
-            Lobby::NotYet,
-        ];
-        for (i, a) in all.iter().enumerate() {
-            assert!(all[i + 1..].iter().all(|b| a.text() != b.text()));
-        }
-    }
+fn over(end: End) {
+    Screen::new(end.title()).say(end.text()).show();
 }

@@ -93,6 +93,18 @@ pub async fn opened(options: &MediaStreamConstraints) -> Result<MediaStreamTrack
     first(&stream.get_tracks()).ok_or(JsValue::UNDEFINED)
 }
 
+/// One relay, in the form that a browser takes as `iceServers`.
+#[must_use]
+pub fn relays(urls: &[String], username: &str, credential: &str) -> Array {
+    let urls: Array = urls.iter().map(|url| JsValue::from_str(url)).collect();
+    let server = js::object(&[
+        ("urls", urls.into()),
+        ("username", username.into()),
+        ("credential", credential.into()),
+    ]);
+    Array::of1(&server)
+}
+
 /// The cameras of this computer, by the names that a browser takes as `deviceId`.
 /// Before the first camera is allowed, it names none.
 pub async fn cameras() -> Vec<String> {

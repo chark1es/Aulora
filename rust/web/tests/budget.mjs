@@ -12,6 +12,7 @@ const left = new Set(readdirSync(assets).filter((name) => /\.(wasm|ttf)$/.test(n
 const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
   ["Guest page, Wasm", /^guest\..*\.wasm$/, 60_000],
+  ["Guest page, later: the call", /^guest-part-/, 60_000],
   ["Fonts", /\.ttf$/, 120_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],
