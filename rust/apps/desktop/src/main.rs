@@ -1,18 +1,21 @@
-mod account;
+#[cfg(test)]
+mod board_tests;
 mod body;
 mod chat;
 mod desktop;
-mod disk;
+#[cfg(test)]
+mod drive_tests;
 mod instance;
 mod motion;
 #[cfg(test)]
 mod notes;
 mod notices;
 mod people;
-mod picture;
 #[cfg(test)]
 mod services;
 mod session;
+#[cfg(test)]
+mod settings_tests;
 mod sign_in;
 mod spare;
 mod tray;

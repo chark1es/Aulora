@@ -2,7 +2,6 @@
 //! menus and links from outside.
 use crate::{
     Event,
-    account::AccountFeature,
     instance::Handed,
     motion, notices, open,
     people::{Heard, People, id_of},
@@ -16,6 +15,8 @@ use async_channel::Sender;
 use aulora_account::Accounts;
 use aulora_client_notices::Badge;
 use aulora_conversation::Say;
+use aulora_desktop_board::BoardFeature;
+use aulora_drive_gpui::DriveFeature;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
     AccountRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, Which,
@@ -470,8 +471,11 @@ impl Desktop {
     }
 
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
-        features::register(AccountFeature(people.clone()));
+        aulora_settings_desktop::register();
         features::register(WorkspaceFeature(people.clone()));
+        // Every section of its own, one a line.
+        features::register(BoardFeature::default());
+        features::register(DriveFeature);
         aulora_ui_connections::install();
         let desktop = Rc::downgrade(self);
         let rescue = move |words: Vec<String>, cx: &mut App| {
@@ -1299,6 +1303,9 @@ impl Desktop {
         let before = self.menus.replace(Some(state));
         if before == Some(state) {
             return;
+        }
+        if state.call.active && !before.is_some_and(|it| it.call.active) {
+            aulora_player::pause_all(cx);
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if before.map(|it| it.call) != Some(state.call)

@@ -11,9 +11,30 @@ const RING_AGAIN: Duration = Duration::from_secs(4);
 thread_local! {
     /// The page has one. A browser lets it play after the first click or key.
     static CONTEXT: RefCell<Option<AudioContext>> = const { RefCell::new(None) };
-    /// The calls that ring now, and what plays it again.
-    static RINGING: RefCell<(Vec<String>, Option<IntervalHandle>)> =
-        const { RefCell::new((vec![], None)) };
+    static RINGING: RefCell<Rings> = const {
+        RefCell::new(Rings {
+            calls: vec![],
+            loud: None,
+            again: None,
+        })
+    };
+}
+
+struct Rings {
+    /// The notices of the calls that ring now.
+    calls: Vec<String>,
+    /// In percent. Nothing if they have to be silent.
+    loud: Option<u8>,
+    /// Plays the sound again and again.
+    again: Option<IntervalHandle>,
+}
+
+impl Rings {
+    fn stop(&mut self) {
+        if let Some(again) = self.again.take() {
+            again.clear();
+        }
+    }
 }
 
 /// Pitch in hertz and length in seconds. Without a pitch it is a pause.
@@ -74,35 +95,54 @@ pub(crate) fn play(cue: Cue, volume: u8) {
     });
 }
 
-/// Rings until [`quiet`] is called with the same ID.
-pub(crate) fn ring(id: &str, volume: u8) {
-    RINGING.with_borrow_mut(|(calls, again)| {
-        if calls.iter().any(|call| call == id) {
-            return;
-        }
-        calls.push(id.to_owned());
-        if again.is_none() {
-            play(Cue::Ring, volume);
-            *again = set_interval_with_handle(move || play(Cue::Ring, volume), RING_AGAIN).ok();
+/// Notes a call that rings until [`quiet`] is called with the same ID. [`loud`] plays it.
+pub(crate) fn ring(id: &str) {
+    RINGING.with_borrow_mut(|rings| {
+        if !rings.calls.iter().any(|call| call == id) {
+            rings.calls.push(id.to_owned());
         }
     });
 }
 
+/// How loud calls may ring now, in percent, or not at all. It counts at once, also for one that
+/// rings already.
+pub(crate) fn loud(volume: Option<u8>) {
+    let begins = RINGING.with_borrow_mut(|rings| {
+        rings.loud = volume;
+        if volume.is_none() || rings.calls.is_empty() {
+            rings.stop();
+            return false;
+        }
+        if rings.again.is_none() {
+            rings.again = set_interval_with_handle(play_ring, RING_AGAIN).ok();
+            return true;
+        }
+        false
+    });
+    if begins {
+        play_ring();
+    }
+}
+
+fn play_ring() {
+    if let Some(volume) = RINGING.with_borrow(|rings| rings.loud) {
+        play(Cue::Ring, volume);
+    }
+}
+
 /// The calls that ring now and whose ID ends like this.
 pub(crate) fn ringing(end: &str) -> Vec<String> {
-    RINGING.with_borrow(|(calls, _)| {
-        let own = calls.iter().filter(|call| call.ends_with(end));
+    RINGING.with_borrow(|rings| {
+        let own = rings.calls.iter().filter(|call| call.ends_with(end));
         own.cloned().collect()
     })
 }
 
 pub(crate) fn quiet(id: &str) {
-    RINGING.with_borrow_mut(|(calls, again)| {
-        calls.retain(|call| call != id);
-        if calls.is_empty()
-            && let Some(again) = again.take()
-        {
-            again.clear();
+    RINGING.with_borrow_mut(|rings| {
+        rings.calls.retain(|call| call != id);
+        if rings.calls.is_empty() {
+            rings.stop();
         }
     });
 }

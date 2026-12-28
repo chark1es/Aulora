@@ -2,6 +2,7 @@
 use crate::{
     device, goal,
     page::Page,
+    sound,
     stage::{self, Stage},
     start::begun,
 };
@@ -254,6 +255,12 @@ impl Engine {
         for notice in &step.shows {
             self.stage.show(notice, volume);
         }
+        let loud = {
+            let (rules, page) = (self.rules.borrow(), self.page.borrow());
+            let number = page.number();
+            number.and_then(|number| rules.ringtone(number, self.now()))
+        };
+        sound::loud(loud);
         for (_, outcome) in &step.woken {
             self.stage.answer(match outcome {
                 Outcome::Shown(_) => Some("shown"),

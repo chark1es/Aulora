@@ -5,7 +5,7 @@
 //! come, and be heard, once for each tab. The tabs tell each other what is in front of someone.
 use crate::{device, engine, goal, sound};
 use aulora_api::Id;
-use aulora_client_notices::{Cue, Notice, Place as Goal};
+use aulora_client_notices::{Kind, Notice, Place as Goal};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shared, Shell, push};
 use aulora_web_storage::Turn;
@@ -156,10 +156,11 @@ impl Stage {
         if !self.leads() {
             return;
         }
-        match notice.cue {
-            Some(Cue::Ring) => sound::ring(&notice.id, volume),
-            Some(cue) => sound::play(cue, volume),
-            None => {}
+        if notice.kind == Kind::Ring {
+            // How loud, the engine says after each step.
+            sound::ring(&notice.id);
+        } else if let Some(cue) = notice.cue {
+            sound::play(cue, volume);
         }
         let card = Card {
             id: notice.id.clone(),
