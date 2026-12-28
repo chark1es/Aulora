@@ -143,19 +143,6 @@ What it would take:
 - **What can be done meanwhile.** Writing and sending would wait, as they do in an open page. Everything else would have to
   say why it can't.
 
-## Many files at once
-
-Somebody can begin 30 uploads at once and 30 more each minute, on every device together. `UPLOAD_RATE_LIMIT` and
-`UPLOAD_RATE_WINDOW_MS` change that, with the numbers of 1.x. There one picked a few files for a message. In 2.0 people
-add whole folders, and one with 2,000 files takes more than an hour, however small they are.
-
-- **The number.** What an upload costs the server is its size, which the storage limit counts, and two changes. 300 at
-  once and 10 more each second would let that folder in within three minutes. That is 600 changes at first and then 20
-  a second, of the 1,000 and 30 that one account has (`usage.rs`), so ordinary clicks would still work meanwhile. With
-  much more they wouldn't. Whoever has set the variables keeps their numbers.
-- **The browser.** Outside of a folder, a file whose start is refused is shown as failed, with a button to try again. A
-  start that is only too early should wait by itself, as in the native apps and in the browser's folders.
-
 ## Files section of the native apps
 
 1.x has neither of these, and the feature audit asks for neither.
