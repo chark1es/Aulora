@@ -33,7 +33,7 @@ Rules without views, network or clock, for every client, in the way that `client
 | `crates/client-board` | What an event changes on a board, a move before the server has answered it and when it is taken back, filters, what two editors of a card changed |
 | `crates/client-notes` | The tree of folders, the views of the library, saving with a revision, comparing two texts by lines |
 | `crates/client-files` | An upload in parts with its pauses, a save that is sent again under the same ID, what each format offers, joining a view's parts |
-| `crates/client-chat` | Its `markup` gets blocks: headings, lists, checklists, quotes, code, tables. Notes and cards use them. It still returns data and never HTML |
+| `crates/client-chat` | `document` reads a longer text: headings, lists, checklists, quotes and code, by the rules of 1.x. Notes and cards use it. It returns data and never HTML |
 
 The old crates `aulora-board` and `aulora-notes` hold sample data for the desktop shell. They aren't used here.
 
