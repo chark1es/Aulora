@@ -299,6 +299,34 @@ fn signing_out_warns_of_nothing_that_is_not_there(cx: &mut TestAppContext) {
     assert!(detail.starts_with("What Aulora has kept of "), "{detail}");
 }
 
+/// The rest of a long list of channels is still on its way.
+fn has_half_a_list(stage: &Stage, cx: &mut TestAppContext) {
+    let general = fixtures::channel("general", "text", 0);
+    let mut half = fixtures::workspace(&[], &[general]);
+    half["access"]["more"] = true.into();
+    stage.snapshot("workspace", 2, half, cx);
+}
+
+#[gpui::test]
+fn half_a_list_of_channels_is_not_proof_that_nothing_is_written(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    has_half_a_list(&stage, cx);
+    let detail = before_signing_out(&mut stage, cx);
+    let lost = "Whatever you haven’t sent or saved yet will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+}
+
+#[gpui::test]
+fn what_is_found_in_half_a_list_is_said_clearly(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    has_half_a_list(&stage, cx);
+    let detail = before_signing_out(&mut stage, cx);
+    let lost = "Unsent messages will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+}
+
 #[gpui::test]
 fn signing_out_without_a_connection_says_what_nobody_can_know(cx: &mut TestAppContext) {
     let mut stage = Stage::offline(cx);

@@ -669,9 +669,13 @@ impl Desktop {
         } else {
             format!("What Aulora has kept of {name} on this computer is deleted.")
         };
-        // The phones say the same.
+        // Nobody knows, and nothing is found yet. The phones say the same.
         let anything = "Whatever you haven’t sent or saved yet will be lost.";
-        let lost = writes.map_or(Some(anything), |_| asked.loss.detail());
+        let lost = if writes.is_none() && !asked.loss.drafts {
+            Some(anything)
+        } else {
+            asked.loss.detail()
+        };
         let detail = match lost {
             Some(lost) => format!("{lost} {kept}"),
             None => kept,

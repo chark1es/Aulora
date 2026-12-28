@@ -483,18 +483,22 @@ impl People {
 
     /// Whether the store has anything that someone wrote and didn't send, also in conversations
     /// that nobody has open. The answer comes from the store's thread. None comes if nobody
-    /// knows: only the server names the channels, and until then the store can't be asked.
+    /// knows: only the server names the channels, and one of those that are missing can have some.
     pub fn has_unsent_words(&self, number: u64) -> async_channel::Receiver<bool> {
         let (sender, answer) = async_channel::bounded(1);
-        let account = self.accounts().account(number);
-        if let Some(account) = account.filter(|account| account.lists.name().is_some()) {
+        if let Some(account) = self.accounts().account(number) {
+            let whole = account.lists.has_all_channels();
             let own = format!("user:{}", account.kept.user);
             let channels = account.lists.channels().map(|channel| channel.id.clone());
             let channels: Vec<Id> = channels.collect();
             self.desk.store(
                 number,
                 move |store| aulora_conversation::has_unsent_words(store, &own, &channels),
-                move |has| drop(sender.try_send(has)),
+                move |has| {
+                    if has || whole {
+                        let _ = sender.try_send(has);
+                    }
+                },
             );
         }
         answer
