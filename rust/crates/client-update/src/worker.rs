@@ -69,7 +69,8 @@ impl Setup {
         clear(&self.room)?;
         let last = Cell::new(None);
         let url = &offer.package.url;
-        let loaded = web.load(url, &self.file(), |done, total| {
+        let file = self.file();
+        let loaded = web.load(url, &file, |done, total| {
             let total = total.filter(|total| *total > 0);
             let percent = total.map(|total| (done.min(total) * 100 / total) as u8);
             // Not for each piece, of which there are thousands.
