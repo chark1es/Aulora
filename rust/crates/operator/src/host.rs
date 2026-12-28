@@ -4,6 +4,7 @@ use crate::{env_file::EnvFile, settings::SETTINGS};
 use anyhow::{Context, anyhow, bail, ensure};
 use std::{
     io::Write,
+    net::{IpAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime},
@@ -22,6 +23,8 @@ pub trait Machine {
     /// Asks as an app would: it follows no redirect, and every answer counts.
     /// The error says in plain words why none came.
     fn ask(&self, url: &str) -> anyhow::Result<Reply>;
+    /// Where a name leads, and nothing if it leads nowhere.
+    fn addresses(&self, host: &str) -> Vec<IpAddr>;
     fn say(&self, text: &str);
     fn pause(&self, time: Duration);
     /// Milliseconds since 1970.
@@ -213,6 +216,11 @@ impl Machine for Host {
         })
     }
 
+    fn addresses(&self, host: &str) -> Vec<IpAddr> {
+        let found = (host, 443).to_socket_addrs();
+        found.map_or_else(|_| Vec::new(), |all| all.map(|one| one.ip()).collect())
+    }
+
     fn say(&self, text: &str) {
         println!("{text}");
     }
@@ -357,6 +365,7 @@ pub mod fake {
         answer: Answer,
         pub pages: RefCell<std::collections::BTreeMap<String, Vec<u8>>>,
         pub replies: RefCell<std::collections::BTreeMap<String, Reply>>,
+        pub names: RefCell<std::collections::BTreeMap<String, Vec<IpAddr>>>,
     }
 
     impl Fake {
@@ -369,6 +378,7 @@ pub mod fake {
                 answer: Box::new(answer),
                 pages: RefCell::default(),
                 replies: RefCell::default(),
+                names: RefCell::default(),
             }
         }
         pub fn count(&self, part: &str) -> usize {
@@ -404,6 +414,9 @@ pub mod fake {
         fn ask(&self, url: &str) -> anyhow::Result<Reply> {
             let replies = self.replies.borrow();
             replies.get(url).cloned().context("nothing answers in time")
+        }
+        fn addresses(&self, host: &str) -> Vec<IpAddr> {
+            self.names.borrow().get(host).cloned().unwrap_or_default()
         }
         fn say(&self, text: &str) {
             self.said.borrow_mut().push(text.into());

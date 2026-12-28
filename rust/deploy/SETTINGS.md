@@ -144,6 +144,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `LIVEKIT_API_KEY` |  | The name of the key that both share. |
 | `LIVEKIT_API_SECRET` 🔒 | generated with calls | The key that both share. |
 | `AULORA_CALL_ALONE_TIMEOUT_SECONDS` | 300 | How long someone may be alone in a call before it ends for them, from 60 to 86400. |
+| `LIVEKIT_VIDEO_CODECS` | mime: video/vp8, mime: video/vp9, mime: video/av1 | The codecs for cameras and shares, as LiveKit's configuration names them. Every camera uses VP8, so it comes first. Not every app can show H.264, so it isn't there. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` writes this form itself. |
 | `NODE_IP` | found by LiveKit | The one IPv4 address that apps send media to. Set it if LiveKit can't find it by itself, or if the server is in a private network. The relay then lets packets through to a private one, and to no other private address. |
 | `TURN_URLS` |  | Relays for networks that block direct media, with commas between them, such as `turn:team.example.com:3478`. The installer adds `turns:` on port 5349, over TLS, if the server has its own certificate. |
 | `TURN_SECRET` 🔒 | generated with a relay | The secret that server and relay share. |

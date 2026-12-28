@@ -83,9 +83,14 @@ app only when it looks by itself, up to 30 seconds later.
 **In a private network** (at home, in an office, over a VPN), LiveKit can't find its address by asking
 the Internet. Set `NODE_IP` to this machine's own address there, such as `192.168.1.20`, before
 `auloractl install --relay`. The relay refuses every private address, so that nobody can use it to look
-around the network. `NODE_IP` is the only exception, and never a range. `TURN_URLS` must name an address
+around the network. `NODE_IP` is the only exception, and never a range. If the server's name leads to a
+private address and `NODE_IP` is missing, `auloractl install` and `auloractl check` say so. `TURN_URLS` must name an address
 that the apps can reach. `auloractl check` sends
 data through the relay to LiveKit and back.
+
+**Codecs.** Cameras use VP8, and shares may use VP9 or AV1. H.264 is left out, because not every app can
+show it. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` changes the list, and `aulora doctor` asks
+LiveKit what it really allows, also one of your own.
 
 ## Transcripts of calls
 

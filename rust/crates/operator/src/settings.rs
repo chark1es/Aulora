@@ -734,6 +734,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         CALLS,
+        "LIVEKIT_VIDEO_CODECS",
+        "mime: video/vp8, mime: video/vp9, mime: video/av1",
+        &[To::LiveKit],
+        "The codecs for cameras and shares, as LiveKit's configuration names them. Every camera uses VP8, so it comes first. Not every app can show H.264, so it isn't there. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` writes this form itself.",
+    ),
+    set(
+        CALLS,
         "NODE_IP",
         "found by LiveKit",
         &[To::LiveKit, To::Turn],
@@ -1475,13 +1482,14 @@ mod tests {
     fn livekit_revokes_tokens_and_offers_no_h264() {
         for file in [COMPOSE, COOLIFY] {
             let livekit = &services(file)["livekit"];
-            let codecs: Vec<&str> = livekit
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("- mime: "))
-                .collect();
-            let first = codecs.iter().find(|codec| codec.starts_with("video/"));
-            assert_eq!(first, Some(&"video/vp8"));
-            assert!(codecs.contains(&"video/rtx"));
+            // What `auloractl` writes there, and what stays around it.
+            let default = find("LIVEKIT_VIDEO_CODECS").unwrap().default;
+            assert_eq!(crate::check::video_codecs(default).as_deref(), Ok(default));
+            let list = format!(
+                "enabled_codecs: [mime: audio/opus, mime: audio/red, \
+                 ${{LIVEKIT_VIDEO_CODECS:-{default}}}, mime: video/rtx]\n"
+            );
+            assert!(livekit.contains(&list), "{list}");
             assert!(!livekit.to_lowercase().contains("mime: video/h26"));
             let revocation = livekit.split("token_revocation:").nth(1).unwrap();
             let next: Vec<&str> = revocation.lines().skip(1).take(2).map(str::trim).collect();
