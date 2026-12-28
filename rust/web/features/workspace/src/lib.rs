@@ -19,7 +19,7 @@ pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
 pub use people::{People, Presence};
-pub use picker::{NewConversation, PeoplePicker};
+pub use picker::{Finder, NewConversation, PeoplePicker, talk_to};
 pub use text::{body, document, named};
 
 use aulora_web_shell::Shell;

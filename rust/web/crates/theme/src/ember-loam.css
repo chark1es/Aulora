@@ -302,6 +302,11 @@ dialog::backdrop { background: var(--scrim); }
 }
 .names li { padding: 0.5rem 0.75rem; cursor: pointer; }
 .names li[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-text); }
+/* In the dialog, below its field. */
+.names.goals { position: static; max-height: 22rem; }
+.goals li { display: flex; align-items: center; gap: 0.5rem; }
+.goals .title { flex: 1; min-width: 0; }
+kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25rem; color: var(--text-muted); font: inherit; font-size: 0.75rem; }
 .waiting { max-height: 30dvh; overflow-y: auto; padding: 0.25rem 1rem; }
 .unsent { padding: 0.25rem 0; }
 .unsent p { white-space: pre-wrap; }

@@ -33,7 +33,7 @@ mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
     draft::Draft,
-    frame::{Options, run},
+    frame::{Options, Section, run},
     part::{Draw, Later, Loading, Part, later, piece},
     session::pause,
     shared::Shared,

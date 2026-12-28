@@ -1,5 +1,5 @@
 //! The list of channels and conversations.
-use crate::{counts::counts, search::Search};
+use crate::{counts::counts, jump, search::Search};
 use aulora_api::{
     Id,
     access::{Category, Channel, ChannelKind, Permission},
@@ -131,6 +131,7 @@ pub fn Directory() -> impl IntoView {
         RwSignal::new(false),
         RwSignal::new(false),
     );
+    let (shown_keys, spoken_keys) = jump::keys();
     let name = move || {
         let about = workspace().about();
         about.with(|about| about.as_ref().map(|about| about.name.clone()))
@@ -138,6 +139,17 @@ pub fn Directory() -> impl IntoView {
     view! {
         <nav class="directory" aria-label="Channels">
             <p class="workspace">{name}</p>
+            <button
+                class="button"
+                type="button"
+                aria-haspopup="dialog"
+                aria-keyshortcuts=spoken_keys
+                on:click=move |_| jump::opened().set(true)
+            >
+                {icon(icons::RIGHT)}
+                "Go to "
+                <kbd aria-hidden="true">{shown_keys}</kbd>
+            </button>
             <button class="button" type="button" on:click=move |_| searching.set(true)>
                 {icon(icons::SEARCH)} "Search messages"
             </button>

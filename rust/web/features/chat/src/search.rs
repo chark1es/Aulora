@@ -255,19 +255,15 @@ struct Found {
 pub fn Search(
     open: RwSignal<bool>,
     #[prop(optional_no_strip)] channel: Option<Id>,
+    /// What to look for at once when it opens.
+    #[prop(default = RwSignal::new(String::new()))]
+    words: RwSignal<String>,
 ) -> impl IntoView {
     let shell = workspace().shell();
     let scope = StoredValue::new(channel);
-    let words = RwSignal::new(String::new());
     let found = RwSignal::new(None::<Result<Found, String>>);
     let round = StoredValue::new(0_u32);
-    Effect::new(move |_| {
-        if open.get() {
-            index().run();
-        }
-    });
-    let search = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let search = move || {
         let text = words.get_untracked();
         if text.trim().is_empty() {
             return;
@@ -281,6 +277,12 @@ pub fn Search(
             }
         });
     };
+    Effect::new(move |_| {
+        if open.get() {
+            index().run();
+            search();
+        }
+    });
     let show = Callback::new(move |id: Id| {
         let place = found.with_untracked(|found| {
             let Some(Ok(found)) = found else { return None };
@@ -333,7 +335,14 @@ pub fn Search(
     };
     view! {
         <Dialog open title>
-            <form class="inline" on:submit=search role="search">
+            <form
+                class="inline"
+                role="search"
+                on:submit=move |event| {
+                    event.prevent_default();
+                    search();
+                }
+            >
                 <TextField label="Words" value=words />
                 <button class="button primary" type="submit">
                     "Search"

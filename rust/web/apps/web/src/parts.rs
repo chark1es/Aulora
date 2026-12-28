@@ -59,6 +59,9 @@ part!(
     ADMIN,
     feature!(aulora_web_workspace::Admin)
 );
+part!(jump, draw_jump, JUMP, |shell, _| {
+    aulora_web_chat::jump(shell)
+});
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences =
     aulora_web_identity::Preferences { groups: &[] };

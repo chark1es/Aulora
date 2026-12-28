@@ -5,6 +5,7 @@ mod actions;
 mod conversation;
 mod counts;
 mod directory;
+mod jump;
 mod line;
 mod outbox;
 mod room;
@@ -15,6 +16,8 @@ mod thread;
 mod when;
 mod write;
 
+pub use jump::{above, jump};
+
 use aulora_web_shell::{Badge, Feature, Place, Route, Shell, View};
 use aulora_web_workspace::for_members;
 use directory::Directory;
@@ -24,6 +27,7 @@ use thread::ThreadList;
 /// Once, after the workspace's `begin`.
 pub fn begin(shell: Shell) {
     room::begin();
+    jump::begin();
     counts::begin();
     outbox::begin(shell);
     search::begin(shell);

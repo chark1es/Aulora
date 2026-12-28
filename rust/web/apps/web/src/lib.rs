@@ -32,7 +32,12 @@ fn sign_in(shell: Shell) -> AnyView {
 }
 
 fn above(shell: Shell) -> AnyView {
-    view! { {aulora_web_identity::above(shell)} {aulora_web_workspace::above(shell)} }.into_any()
+    view! {
+        {aulora_web_identity::above(shell)}
+        {aulora_web_workspace::above(shell)}
+        {aulora_web_chat::above(shell, parts::JUMP)}
+    }
+    .into_any()
 }
 
 #[wasm_bindgen(start)]
@@ -48,6 +53,7 @@ pub fn start() {
             parts::ADMIN,
             parts::SIGN_IN,
             parts::PREFERENCES,
+            parts::JUMP,
             parts::PEOPLE,
             parts::BOARD_SETTINGS,
             parts::CARD,

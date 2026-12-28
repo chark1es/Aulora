@@ -13,12 +13,18 @@ use std::collections::BTreeSet;
 
 /// People by name, a page at a time, as the server finds them.
 #[derive(Clone, Copy)]
-pub(crate) struct Finder {
+pub struct Finder {
     pub people: RwSignal<Vec<Id>>,
     pub next: RwSignal<Option<After>>,
     pub problem: RwSignal<Option<String>>,
     pub search: RwSignal<String>,
     round: StoredValue<u32>,
+}
+
+impl Default for Finder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Finder {
@@ -133,7 +139,7 @@ pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
 
 /// Opens the conversation with these people. The same ones always get the
 /// same conversation.
-pub(crate) async fn talk_to(users: Vec<Id>) -> bool {
+pub async fn talk_to(users: Vec<Id>) -> bool {
     let shell = workspace().shell();
     let from = shell.route().get_untracked();
     let group = users.len() > 1;

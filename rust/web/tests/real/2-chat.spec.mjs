@@ -1,4 +1,5 @@
 // Channels and conversations, with the real server and two people.
+import { randomUUID } from "node:crypto";
 import {
   choose,
   composer,
@@ -300,6 +301,49 @@ test("the mark stands over the first missed message, and nothing missed is spoke
   // Each group of channels has the name of its own heading.
   await expect(list.getByRole("list", { name: "Conversations" })).toHaveCount(1);
   await expect(list.getByRole("list", { name: "Channels" })).toHaveCount(1);
+});
+
+test("a channel, a person and a message are found by keys alone", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member(`Theo ${randomUUID().slice(0, 6)}`);
+  const [name] = (await owner.ask("people.by_id", { users: [theo.user] })).map((one) => one.name);
+  const id = await newChannel("lookout");
+  await owner.say(id, "The larch has fallen over the path");
+  const page = await owner.open("/chat");
+  const button = page.getByRole("button", { name: /^Go to/ }).filter({ visible: true });
+  // The page says which keys it takes, because a Mac has others.
+  const keys = await button.getAttribute("aria-keyshortcuts");
+  const dialog = page.getByRole("dialog", { name: "Go to" });
+  const field = dialog.getByRole("combobox");
+  await page.keyboard.press(keys);
+  await expect(field).toBeFocused();
+  await page.keyboard.press(keys);
+  await expect(dialog).toHaveCount(0);
+
+  await page.keyboard.press(keys);
+  await field.fill("lookout");
+  await expect(dialog.getByRole("option", { selected: true })).toContainText("lookout");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/chat/${id}$`));
+
+  await page.keyboard.press(keys);
+  await field.fill(name);
+  // The server finds people, so they come a moment later.
+  await expect(dialog.getByRole("option").filter({ hasText: "person" })).toContainText(name);
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText(name);
+
+  await page.keyboard.press(keys);
+  await field.fill("board");
+  await expect(dialog.getByRole("option").last()).toHaveText(/^Search messages for “board”/);
+  await field.fill("larch");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("dialog", { name: "Search messages" });
+  await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("larch");
 });
 
 test("typing is shown and ends", async ({ owner, member, newChannel }) => {
