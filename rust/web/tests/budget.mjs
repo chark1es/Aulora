@@ -47,6 +47,9 @@ const limits = [
   // With the way of a voice to transcripts, and about 5 % above what it measures.
   ["With the first call: its engine", /^part-call\./, 45_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
+  // Not measured yet.
+  ["With the first transcript: the way of a voice", /^part-voice\./, 12_000],
+  ["Later: moderating a call", /^part-moderate\./, 8_000],
   ["Later: meetings", /^part-meetings\./, 35_000],
   ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
   ["Later: planning a meeting", /^part-planning\./, 19_500],
@@ -119,7 +122,7 @@ const ofMeetings = new Set([
   "transcripts",
   "transcription",
 ]);
-const around = new Set(["calls", "stage", "devices", "small", ...ofMeetings]);
+const around = new Set(["calls", "stage", "devices", "moderate", "small", "voice", ...ofMeetings]);
 const users = (chunk) =>
   [...needs.values()].filter(({ part, others }) => part && others.includes(chunk));
 /** Which shared files only these load. */

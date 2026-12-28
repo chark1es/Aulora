@@ -19,6 +19,7 @@ pub fn start() {
         Box::new(SwitchedOff),
         Box::new(aulora_web_calls::Calls {
             stage: calls::STAGE,
+            moderate: calls::MODERATE,
         }),
     ];
     run(Options {

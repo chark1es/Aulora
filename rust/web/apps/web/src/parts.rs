@@ -1,7 +1,7 @@
 //! What is loaded after the first screen. `build.sh` cuts the client apart at
 //! these functions: whatever only they reach goes into the part, which has the
 //! name of the attribute. Reach it from anywhere else, and it moves back.
-use aulora_web_calls::{Engine, Kit};
+use aulora_web_calls::{Engine, Kit, MakeWriter, Voices};
 use aulora_web_shell::{Draw, Loading, Part, View};
 use leptos::{
     prelude::*,
@@ -99,9 +99,22 @@ part!(small, draw_small, SMALL, |_, _| aulora_web_calls::small());
 part!(devices, draw_devices, DEVICES, |_, _| {
     aulora_web_calls::devices()
 });
-pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls { stage: STAGE };
+pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls {
+    stage: STAGE,
+    moderate: MODERATE,
+};
 part!(calls, draw_call, CALL, feature!(CALL_PAGE));
 part!(stage, draw_stage, STAGE, |_, _| aulora_web_calls::stage());
+part!(moderate, draw_moderate, MODERATE, |_, _| {
+    aulora_web_calls::moderate()
+});
+
+/// The way of a voice into a transcript, for the first call that has one.
+#[wasm_split(voice, wasm_split_path = leptos::wasm_split, fallible)]
+fn call_voice() -> Result<MakeWriter, SplitLoaderError> {
+    Ok(aulora_web_calls::voice())
+}
+pub const CALL_VOICE: Voices = || Box::pin(async { call_voice().await.ok() });
 
 /// Sound and pictures, for whoever joins a call. It draws nothing.
 #[wasm_split(call, wasm_split_path = leptos::wasm_split, fallible)]

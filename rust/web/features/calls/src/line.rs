@@ -35,11 +35,14 @@ pub trait Line {
 pub struct Kit {
     /// Makes a connection for a listener.
     pub line: fn(Rc<dyn Page>) -> Rc<dyn Line>,
-    /// Makes the way of this person's voice into transcripts. A page needs one.
-    pub writer: fn(Rc<dyn Clerk>) -> Rc<dyn Writer>,
 }
 /// Loads it. `None` if that failed. Asking again tries again.
 pub type Engine = fn() -> Pin<Box<dyn Future<Output = Option<Kit>>>>;
+
+/// Makes the way of this person's voice into transcripts. A page needs one.
+pub type MakeWriter = fn(Rc<dyn Clerk>) -> Rc<dyn Writer>;
+/// Loads that, for whoever is in a call with a transcript. `None` if it failed.
+pub type Voices = fn() -> Pin<Box<dyn Future<Output = Option<MakeWriter>>>>;
 
 struct Real(Rc<Call>);
 
@@ -112,10 +115,14 @@ fn writer(clerk: Rc<dyn Clerk>) -> Rc<dyn Writer> {
     Voice::new(clerk)
 }
 
+/// The real way into transcripts. It is a part of its own too.
+pub fn voice() -> MakeWriter {
+    writer
+}
+
 /// The real engine. It is a part of its own: reach it only from there.
 pub fn engine() -> Kit {
     Kit {
         line: |page| Rc::new(Real(Rc::new(Call::new(page, false)))),
-        writer,
     }
 }

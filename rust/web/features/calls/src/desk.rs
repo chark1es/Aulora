@@ -13,7 +13,7 @@ pub use {
 };
 
 use crate::{
-    line::{Engine, Kit, Line},
+    line::{Engine, Kit, Line, MakeWriter, Voices},
     rooms::{self, Seat},
 };
 use aulora_api::{
@@ -105,6 +105,12 @@ pub struct Desk {
     pub facts: Facts,
     engine: Engine,
     kit: StoredValue<Option<Kit>>,
+    voice: Voices,
+    maker: StoredValue<Option<MakeWriter>>,
+    /// It was asked for. After a failure somebody has to ask again.
+    fetched: StoredValue<bool>,
+    /// They kept their voice out before it was here.
+    kept_out: StoredValue<bool>,
     session: StoredValue<Option<Session>, LocalStorage>,
     connections: StoredValue<Vec<Connection>, LocalStorage>,
     /// Which line the microphone was opened for.
@@ -167,7 +173,7 @@ pub struct Desk {
     pub missing: RwSignal<bool>,
 }
 
-type Root = (Shell, Owner, Facts, Engine);
+type Root = (Shell, Owner, Facts, Engine, Voices);
 
 thread_local! {
     static ROOT: RefCell<Option<Root>> = const { RefCell::new(None) };
@@ -175,19 +181,20 @@ thread_local! {
 }
 
 /// Once, before anything is drawn. The rest begins when it is needed.
-pub fn begin(shell: Shell, facts: Facts, engine: Engine) {
+pub fn begin(shell: Shell, facts: Facts, engine: Engine, voice: Voices) {
     let owner = Owner::current().expect("a page that is being built");
     rooms::begin(facts);
-    ROOT.set(Some((shell, owner, facts, engine)));
+    ROOT.set(Some((shell, owner, facts, engine, voice)));
 }
 
 pub(crate) fn desk() -> Desk {
     if let Some(desk) = DESK.get() {
         return desk;
     }
-    let (shell, owner, facts, engine) = ROOT.with_borrow(Clone::clone).expect("begin ran first");
+    let root = ROOT.with_borrow(Clone::clone);
+    let (shell, owner, facts, engine, voice) = root.expect("begin ran first");
     // The page owns it, and not the view that happens to be the first.
-    let desk = owner.with(|| Desk::new(shell, facts, engine));
+    let desk = owner.with(|| Desk::new(shell, facts, engine, voice));
     DESK.set(Some(desk));
     desk
 }
@@ -244,12 +251,16 @@ fn relays(relay: Option<&aulora_api::calls::Relay>) -> Array {
 }
 
 impl Desk {
-    fn new(shell: Shell, facts: Facts, engine: Engine) -> Self {
+    fn new(shell: Shell, facts: Facts, engine: Engine, voice: Voices) -> Self {
         let desk = Self {
             shell,
             facts,
             engine,
             kit: StoredValue::new(None),
+            voice,
+            maker: StoredValue::new(None),
+            fetched: StoredValue::new(false),
+            kept_out: StoredValue::new(false),
             session: StoredValue::new_local(None),
             connections: StoredValue::new_local(vec![]),
             microphone: StoredValue::new(None),
@@ -452,7 +463,12 @@ impl Desk {
         let effects = self
             .session
             .try_update_value(|session| session.as_mut().map(|session| decide(session, now)));
-        for effect in effects.flatten().unwrap_or_default() {
+        self.follow_session(effects.flatten().unwrap_or_default());
+    }
+
+    /// The same code for everything that is decided.
+    fn follow_session(self, effects: Vec<Step>) {
+        for effect in effects {
             self.carry_out(effect);
         }
         self.forget_arrival();

@@ -11,6 +11,7 @@ mod desk;
 mod devices;
 mod join;
 mod line;
+mod moderate;
 mod page;
 mod person;
 mod rail;
@@ -25,7 +26,8 @@ pub use aulora_client_calls::moderate::Powers;
 pub use aulora_web_call::Filter;
 pub use desk::{Facts, Place as Room, begin};
 pub use devices::devices;
-pub use line::{Engine, Kit, Line, Opening, engine};
+pub use line::{Engine, Kit, Line, MakeWriter, Opening, Voices, engine, voice};
+pub use moderate::moderate;
 pub use rail::rail;
 pub use rooms::occupants;
 pub use small::small;
@@ -37,10 +39,12 @@ use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead, overh
 use aulora_web_ui::Dialog;
 use leptos::{prelude::*, task::spawn_local};
 
-/// `stage` is the part that draws [`stage`](stage()). It is for whoever is in a
-/// call, so it comes with the engine.
 pub struct Calls {
+    /// It draws [`stage`](stage()). It is for whoever is in a call, so it comes with the
+    /// engine.
     pub stage: Part,
+    /// It draws [`moderate`](moderate()), for whoever wants to do something about others.
+    pub moderate: Part,
 }
 
 impl Feature for Calls {
@@ -57,7 +61,7 @@ impl Feature for Calls {
 
 impl View for Calls {
     fn view(&self, shell: Shell, place: Place) -> AnyView {
-        page::page(shell, place, self.stage)
+        page::page(shell, place, self.stage, self.moderate)
     }
 }
 

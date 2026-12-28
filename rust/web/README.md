@@ -247,7 +247,9 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: choosing devices | 20 kB (16 kB without sharing and noise) |
 | With the first call: its engine | 45 kB (now 44 kB, with voices and the gate) |
 | With the first call: its small window | 15 kB (not measured yet) |
-| With the first call: its stage | 18 kB (now 15 kB) |
+| With the first call: its stage | 18 kB (now 14 kB) |
+| With the first transcript: the way of a voice | 12 kB (not measured yet) |
+| Later: moderating a call | 8 kB (not measured yet) |
 | Later: meetings | 35 kB (now 33 kB) |
 | Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
 | Later: planning a meeting | 19.5 kB (now 18 kB) |

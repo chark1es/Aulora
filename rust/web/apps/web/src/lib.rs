@@ -31,7 +31,7 @@ fn begin(shell: Shell) {
     aulora_web_workspace::begin(shell);
     aulora_web_chat::begin(shell);
     aulora_web_chat::under_channels(aulora_web_calls::occupants);
-    aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE);
+    aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE, parts::CALL_VOICE);
     aulora_web_meetings::begin(shell);
 }
 
