@@ -289,7 +289,7 @@ impl Lists {
     }
 
     fn ask_authors(&mut self) -> Vec<Need> {
-        self.authors.next().into_iter().map(Need::Authors).collect()
+        self.authors.due().into_iter().map(Need::Authors).collect()
     }
 
     fn meet(&mut self, person: Person) {
