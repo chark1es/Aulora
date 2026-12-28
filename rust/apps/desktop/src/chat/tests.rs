@@ -513,3 +513,51 @@ fn a_thread_opens_beside_the_channel(cx: &mut TestAppContext) {
     assert_eq!(stage.focused(cx), "Message");
     assert!(!stage.page(cx).contains("At the boat house"));
 }
+
+#[gpui::test]
+fn names_can_be_chosen_while_someone_types(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Who comes along?")], 1, cx);
+    stage.name_everyone(cx);
+    type_in(stage.window, "hi @th", cx);
+    // Who can read this is only asked now, and then what they are called.
+    stage.answer("access.readers", &json!(["mira", "theo", "thea"]), cx);
+    let both = json!([
+        fixtures::person("theo", "Theo Park", None),
+        fixtures::person("thea", "Thea Holm", None),
+    ]);
+    stage.answer("people.by_id", &both, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Thea Holm, person, 1 of 2"), "{page}");
+    // The arrow keys and Enter belong to the list for as long as it is there.
+    stage.press("down", cx);
+    assert!(stage.page(cx).contains("Theo Park, person, 2 of 2"));
+    stage.press("enter", cx);
+    assert!(!stage.page(cx).contains("Theo Park, person"));
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(stage.left("chat.send").is_empty());
+    stage.press("enter", cx);
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    let sent = stage.left("chat.send")[0]["args"].clone();
+    assert_eq!(sent["body"], "hi @Theo Park ");
+    assert_eq!(sent["mentions"]["users"], json!(["theo"]));
+    let op = id(stage.left("chat.send")[0]["op"].as_str().unwrap());
+    let own = message(2, "mira", "hi @Theo Park");
+    stage.event(11, &own, cx);
+    let output = json!({"id": "m2", "seq": 2, "at": own.at});
+    stage.hear(Server::Done { op, output }, cx);
+
+    // Whoever wants none of them says so with Escape, and stays in the composer.
+    type_in(stage.window, "@th", cx);
+    assert!(stage.page(cx).contains("Thea Holm, person, 1 of 2"));
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("Thea Holm, person"));
+    assert_eq!(stage.focused(cx), "Message");
+    stage.press("enter", cx);
+    stage.wait("the second message", cx, |this, _| {
+        this.left("chat.send").len() == 2
+    });
+    assert_eq!(stage.left("chat.send")[1]["args"]["body"], "@th");
+}

@@ -1,6 +1,7 @@
 //! One list of messages with a field to write in: a channel, or one of its threads. What to do
 //! with a message is on its row, for whoever points at it or has it in focus. All tabs share the
 //! conversation, and each has its own place in the list.
+use super::naming::Naming;
 use crate::{
     body::{self, Shown},
     people::{Heard, People},
@@ -83,6 +84,8 @@ pub struct Lane {
     composer: Field,
     /// What the composer and the shared draft both had last.
     known: SharedString,
+    /// What someone is naming in the composer.
+    naming: Option<Naming>,
     /// Why something didn't work.
     problem: Option<SharedString>,
     /// A new message, for screen readers.
@@ -172,6 +175,10 @@ impl Lane {
                 this.follow_draft(cx);
                 this.follow_edits(cx);
                 this.know_everyone(cx);
+                // Names arrive one after the other.
+                if this.naming.is_some() {
+                    this.suggest(cx);
+                }
                 cx.notify();
             }),
             composer.observe(cx, |this, cx| this.typed(cx)),
@@ -202,6 +209,7 @@ impl Lane {
             rows: vec![],
             composer,
             known: SharedString::default(),
+            naming: None,
             problem: None,
             spoken: SharedString::default(),
             target: None,
@@ -398,24 +406,90 @@ impl Lane {
         let draft = SharedString::from(draft.to_owned());
         self.known = draft.clone();
         self.composer.set_value(draft, cx);
+        // Nobody is writing that name in this tab.
+        self.naming = self.unfinished(cx);
+        if let Some(naming) = &mut self.naming {
+            naming.close();
+        }
     }
 
+    /// The composer has changed, or its caret has moved.
     fn typed(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.value(cx);
-        if text == self.known {
-            return;
-        }
-        self.known = text.clone();
-        self.problem = None;
-        let slot = self.slot();
         // Only whoever names someone needs to know who can be named.
         let names = text.contains('@');
-        self.with(cx, |talk, now| talk.typed(slot, text.to_string(), now));
+        if text != self.known {
+            self.known = text.clone();
+            self.problem = None;
+            let slot = self.slot();
+            self.with(cx, |talk, now| talk.typed(slot, text.to_string(), now));
+        }
         if names && !self.named {
             self.with(cx, Conversation::ask_readers);
             self.know_everyone(cx);
         }
+        self.suggest(cx);
         cx.notify();
+    }
+
+    fn unfinished(&mut self, cx: &App) -> Option<Naming> {
+        let before = self.naming.take();
+        let caret = self.composer.caret(cx);
+        Naming::at(&self.composer.value(cx), caret, before)
+    }
+
+    /// Shows the names that fit what stands in front of the caret.
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let mut naming = self.unfinished(cx);
+        if let Some(naming) = &mut naming {
+            naming.look(&self.names(cx));
+        }
+        let open = naming.as_ref().is_some_and(Naming::is_open);
+        self.composer.lend_arrows(open, cx);
+        self.naming = naming;
+    }
+
+    /// Puts one of the names in the text.
+    fn take_name(&mut self, at: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.value(cx);
+        let fill = self.naming.as_ref().and_then(|it| it.fill(&text, at));
+        let Some((range, name)) = fill else { return };
+        self.composer.replace(range, &name, w, cx);
+        // It can be the start of a longer name, and Enter should send now.
+        self.naming = self.unfinished(cx);
+        if let Some(naming) = &mut self.naming {
+            naming.close();
+        }
+        self.typed(cx);
+    }
+
+    /// A key for the list of names. Any other is for the composer.
+    fn naming_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        // macOS reports the arrow keys with the function modifier.
+        let modifiers = Modifiers {
+            function: false,
+            ..event.keystroke.modifiers
+        };
+        let Some(naming) = self.naming.as_mut().filter(|naming| naming.is_open()) else {
+            return false;
+        };
+        if modifiers != Modifiers::default() {
+            return false;
+        }
+        match event.keystroke.key.as_str() {
+            "down" => naming.step(true),
+            "up" => naming.step(false),
+            "enter" | "tab" if !event.is_held => {
+                let chosen = naming.chosen;
+                self.take_name(chosen, w, cx);
+            }
+            "escape" => {
+                naming.close();
+                self.composer.lend_arrows(false, cx);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Once it is known who can read this, and someone is writing a name.
@@ -649,13 +723,18 @@ impl Lane {
             .into_iter()
             .flatten()
             .filter_map(|user| Some((user.clone(), self.tag(user, cx)?)));
+        // Conversations have no name of their own.
         let channels = lists.groups().into_iter().flat_map(|group| group.channels);
+        let channels = channels.filter_map(|one| {
+            let name = lists.channel(&one.id)?.name.clone()?;
+            Some((one.id, name))
+        });
         let all = self
             .rights(cx)
             .is_some_and(|rights| rights.mention_everyone(self.place != Place::Channel));
         Names {
             people: people.collect(),
-            channels: channels.map(|one| (one.id, one.title)).collect(),
+            channels: channels.collect(),
             everyone: all,
             here: all,
             ..Names::default()
@@ -687,11 +766,15 @@ impl Lane {
 
     fn composer_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
-        if stroke.key == "enter"
+        if !self.composer.focus_handle(cx).is_focused(w) || self.composer.is_composing(cx) {
+            return;
+        }
+        if self.naming_key(event, w, cx) {
+            cx.stop_propagation();
+            cx.notify();
+        } else if stroke.key == "enter"
             && stroke.modifiers == Modifiers::default()
             && !event.is_held
-            && self.composer.focus_handle(cx).is_focused(w)
-            && !self.composer.is_composing(cx)
         {
             self.send(cx);
             cx.stop_propagation();
@@ -1331,6 +1414,9 @@ impl Render for Lane {
                     ),
                 )
             });
+        let writes = self.composer.focus_handle(cx).is_focused(w);
+        let naming = self.naming.as_ref().filter(|_| writes);
+        let choice = naming.map_or(String::new(), Naming::spoken);
         let writing = match refused {
             Some(refusal) => kit::text(refusal).px_6().py_3().into_any_element(),
             None => div()
@@ -1340,7 +1426,12 @@ impl Render for Lane {
                 .pb_4()
                 .on_key_down(cx.listener(Self::composer_key))
                 .children(self.quoting(cx))
-                .child(self.composer.show_bare(colors, w, cx))
+                .child(
+                    div()
+                        .relative()
+                        .child(self.composer.show_bare(colors, w, cx))
+                        .children(self.name_list(w, cx)),
+                )
                 .into_any_element(),
         };
         div()
@@ -1369,6 +1460,7 @@ impl Render for Lane {
             )
             .child(writing)
             .child(kit::spoken(self.id("spoken"), self.spoken.clone()))
+            .child(kit::spoken(self.id("naming"), choice))
     }
 }
 
@@ -1384,6 +1476,23 @@ impl Lane {
             }
         };
         allowed.err().map(aulora_client_chat::Refusal::message)
+    }
+
+    /// Whom or what the composer can name, above it.
+    fn name_list(&self, w: &Window, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let colors = self.host.colors(cx);
+        let naming = self.naming.as_ref().filter(|naming| naming.is_open())?;
+        if !self.composer.focus_handle(cx).is_focused(w) {
+            return None;
+        }
+        let each = naming.found.iter().enumerate();
+        let each = each.map(|(at, (name, about))| {
+            let id = self.id(&format!("name.{at}"));
+            kit::choice(colors, id, name.clone(), *about, at == naming.chosen)
+                .on_click(cx.listener(move |this, _, w, cx| this.take_name(at, w, cx)))
+        });
+        let each: Vec<_> = each.collect();
+        Some(kit::choices(colors, self.id("names"), "Names").children(each))
     }
 
     /// The message that the next one replies to, above the composer.

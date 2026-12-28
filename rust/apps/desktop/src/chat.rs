@@ -1,6 +1,7 @@
 //! One conversation in a tab: its name, its messages, and beside them a thread or what is
 //! pinned. `aulora-conversation` decides what is there and what was read.
 mod lane;
+mod naming;
 #[cfg(test)]
 mod tests;
 
