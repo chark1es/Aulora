@@ -16,6 +16,8 @@ mod stored;
 mod talks;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod together;
 
 use aulora_api::{
     Command, Id, Query,

@@ -27,7 +27,7 @@ use crate::{
 };
 
 #[derive(Clone, Default)]
-struct Time(Arc<AtomicU64>);
+pub(crate) struct Time(pub(crate) Arc<AtomicU64>);
 
 impl Clock for Time {
     fn unix_ms(&self) -> u64 {
@@ -40,7 +40,7 @@ impl Clock for Time {
 }
 
 #[derive(Default)]
-struct Vault(Mutex<BTreeMap<String, Vec<u8>>>);
+pub(crate) struct Vault(Mutex<BTreeMap<String, Vec<u8>>>);
 
 impl SecretVault for Vault {
     fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError> {

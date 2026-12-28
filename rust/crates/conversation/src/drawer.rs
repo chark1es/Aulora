@@ -98,6 +98,8 @@ pub(crate) enum Came {
     Retried(Result<(), &'static str>),
     Unsent(Vec<Unsent>),
     Leave {
+        /// Of the connection that was asked for.
+        epoch: i64,
         now: Vec<Leaving>,
         again: Option<Duration>,
     },
@@ -181,6 +183,7 @@ impl Drawer {
             Work::Due { epoch, now } => {
                 let leave = post.due(store, epoch, now);
                 vec![Came::Leave {
+                    epoch,
                     now: leave.now,
                     again: leave.again,
                 }]
