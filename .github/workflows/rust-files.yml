@@ -173,7 +173,7 @@ jobs:
       - name: Every test file is in one of the suites
         if: matrix.suite == 'cases'
         run: |
-          left=$(ls sync/tests/*.rs | xargs -n1 basename |
+          left=$(find sync/tests -maxdepth 1 -name '*.rs' -printf '%f\n' |
             grep -vE '^(cases_.*|access|link|sync|crash|simulation|interleaved|ordinary)\.rs$' || true)
           if [[ -n "$left" ]]; then echo "no suite runs: $left"; exit 1; fi
 
