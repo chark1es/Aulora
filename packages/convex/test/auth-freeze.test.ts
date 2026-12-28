@@ -1,5 +1,7 @@
+import betterAuthTest from "@convex-dev/better-auth/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { components, internal } from "../convex/_generated/api";
+import * as authWrites from "../convex/authWrites";
 import { envOverrideContext } from "../convex/lib/envOverrides";
 import { FROZEN_MESSAGE } from "../convex/lib/freeze";
 import { mutation } from "../convex/lib/functions";
@@ -163,14 +165,14 @@ describe("Better Auth writes on a frozen server", () => {
     await freeze(t);
     const where = [{ field: "email", value: PERSON.email }];
     const paginationOpts = { cursor: null, numItems: 10 };
-    const { authWrites } = internal;
+    const gated = internal.authWrites;
     for (const model of ["user", "account", "verification", "twoFactor"]) {
       const writes = [
-        t.mutation(authWrites.create, { input: { model, data: {} } }),
-        t.mutation(authWrites.updateOne, { input: { model, where, update: {} } }),
-        t.mutation(authWrites.updateMany, { input: { model, where, update: {} }, paginationOpts }),
-        t.mutation(authWrites.deleteOne, { input: { model, where } }),
-        t.mutation(authWrites.deleteMany, { input: { model, where }, paginationOpts }),
+        t.mutation(gated.create, { input: { model, data: {} } }),
+        t.mutation(gated.updateOne, { input: { model, where, update: {} } }),
+        t.mutation(gated.updateMany, { input: { model, where, update: {} }, paginationOpts }),
+        t.mutation(gated.deleteOne, { input: { model, where } }),
+        t.mutation(gated.deleteMany, { input: { model, where }, paginationOpts }),
       ];
       for (const write of await Promise.allSettled(writes)) {
         expect(write.status === "rejected" ? String(write.reason) : model).toContain(
@@ -179,10 +181,10 @@ describe("Better Auth writes on a frozen server", () => {
       }
     }
     for (const write of [
-      t.mutation(authWrites.create, { input: { model: "session", data: {} } }),
-      t.mutation(authWrites.deleteOne, { input: { model: "jwks", where: [] } }),
+      () => t.mutation(gated.create, { input: { model: "session", data: {} } }),
+      () => t.mutation(gated.deleteOne, { input: { model: "jwks", where: [] } }),
     ]) {
-      await expect(write).rejects.toThrow(FROZEN_MESSAGE);
+      await expect(write()).rejects.toThrow(FROZEN_MESSAGE);
     }
   });
 
@@ -205,6 +207,90 @@ describe("Better Auth writes on a frozen server", () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toBeNull();
+    // The delete went through, so the one permitted write really works.
+    expect(await rows(t, "session")).toEqual([]);
+  });
+});
+
+describe("Better Auth write arguments", () => {
+  /** What the library sends when no trigger is set. */
+  const unset = undefined as unknown as string;
+  const where = [{ field: "identifier", value: "code" }];
+  const paginationOpts = { numItems: 200, cursor: null };
+  const row = { identifier: "code", value: "first", expiresAt: 1, createdAt: 1, updatedAt: 1 };
+
+  async function values(t: Test) {
+    const page = await t.run(
+      async (ctx) =>
+        await ctx.runQuery(components.betterAuth.adapter.findMany, {
+          model: "verification",
+          paginationOpts: { cursor: null, numItems: 50 },
+        }),
+    );
+    return (page.page as { readonly value: string }[]).map(({ value }) => value);
+  }
+
+  it("may hold unset handles and select, exactly as the library sends them", async () => {
+    const t = await workspace();
+    const { create, updateOne, updateMany, deleteOne, deleteMany } = internal.authWrites;
+    const added = {
+      input: { model: "verification", data: row },
+      select: undefined as unknown as string[],
+      onCreateHandle: unset,
+    };
+    expect(await t.mutation(create, added)).toMatchObject(row);
+    const change = (value: string) => ({
+      input: { model: "verification", where, update: { value } },
+      onUpdateHandle: unset,
+    });
+    await t.mutation(updateOne, change("second"));
+    expect(await values(t)).toEqual(["second"]);
+    await t.mutation(updateMany, { ...change("third"), paginationOpts });
+    expect(await values(t)).toEqual(["third"]);
+    const removal = { input: { model: "verification", where }, onDeleteHandle: unset };
+    await t.mutation(deleteOne, removal);
+    expect(await values(t)).toEqual([]);
+    await t.mutation(create, added);
+    const removed = await t.mutation(deleteMany, { ...removal, paginationOpts });
+    expect(removed).toMatchObject({ count: 1 });
+    expect(await values(t)).toEqual([]);
+  });
+
+  it("refuse a trigger, and store nothing", async () => {
+    const t = await workspace();
+    const { create, updateOne, updateMany, deleteOne, deleteMany } = internal.authWrites;
+    const input = { model: "verification", where, data: row };
+    const handle = "function://trigger";
+    for (const write of [
+      () => t.mutation(create, { input, onCreateHandle: handle }),
+      () => t.mutation(updateOne, { input, onUpdateHandle: handle }),
+      () => t.mutation(updateMany, { input, paginationOpts, onUpdateHandle: handle }),
+      () => t.mutation(deleteOne, { input, onDeleteHandle: handle }),
+      () => t.mutation(deleteMany, { input, paginationOpts, onDeleteHandle: handle }),
+    ]) {
+      await expect(write()).rejects.toThrow("triggers are not supported");
+    }
+    expect(await values(t)).toEqual([]);
+  });
+
+  it("have the same names as the component's, required or not", async () => {
+    const source = Object.entries(betterAuthTest.modules).find(([path]) =>
+      path.endsWith("/component/adapter.ts"),
+    );
+    if (source === undefined) throw new Error("Missing the component's adapter");
+    const component = (await source[1]()) as Record<string, unknown>;
+    const names = (registered: unknown) => {
+      const { value } = JSON.parse(
+        (registered as { readonly exportArgs: () => string }).exportArgs(),
+      ) as { readonly value: Record<string, { readonly optional: boolean }> };
+      return Object.entries(value)
+        .map(([name, { optional }]) => `${name}${optional ? "?" : ""}`)
+        .sort();
+    };
+    expect(Object.keys(authWrites)).toHaveLength(5);
+    for (const [name, write] of Object.entries(authWrites)) {
+      expect(names(write), name).toEqual(names(component[name]));
+    }
   });
 });
 
