@@ -160,7 +160,7 @@ define_class!(
         #[unsafe(method(textViewDidChange:))]
         fn typed(&self, text: &UITextView) {
             let Some(at) = self.at(text) else { return };
-            self.fit();
+            self.fit(false);
             let ivars = self.ivars();
             app::wrote_page((ivars.account, &ivars.paper, at), typing(text));
             self.follow(text);
@@ -316,9 +316,14 @@ impl Field {
         self.text.sizeThatFits(NSSize::new(width, f64::MAX)).height
     }
 
-    /// How high it is now. A long text that doesn't fit into the `room` scrolls there by itself,
-    /// so that the line below it stays in view, which says whether it is saved.
-    fn measure(&self, room: f64) -> f64 {
+    /// How high it is now, if so much of the page is `seen`. A long text that doesn't fit scrolls
+    /// by itself, so that what is said below it stays in view, such as whether it is saved.
+    fn measure(&self, seen: f64) -> f64 {
+        let width = self.text.bounds().size.width;
+        let state = self.state.sizeThatFits(NSSize::new(width, f64::MAX)).height;
+        // A finger scrolls the page there, so it is never less than one hits.
+        let below = TARGET.max(state + 2. * f64::from(tokens::space(3)));
+        let room = (seen - below).max(3. * TARGET);
         let most = if self.scrolls.get() { SHORT } else { LONG };
         // Laying out one with more than that would take too long.
         let is_long = self.is_long && self.text.text().len_utf16() > most;
@@ -346,10 +351,21 @@ impl Field {
         self.text.setText(Some(&string(&fill.text)));
         self.remembers.set(true);
         self.forget();
-        // Whoever comes here first goes on at the end, where UIKit puts the caret.
-        if let Some(chosen) = &fill.chosen {
-            input::choose(&self.text, chosen.clone());
-        }
+        // Whoever comes here first goes on at the end. UIKit can leave the caret in front of the
+        // text, and a tap behind it would find it there.
+        let end = fill.text.encode_utf16().count();
+        let chosen = fill.chosen.clone().unwrap_or(end..end);
+        input::choose(&self.text, chosen);
+    }
+
+    /// What is below the text now, and has a height of its own there.
+    fn below(&self) -> (Option<String>, bool, bool) {
+        let state = self.state.text().filter(|_| !self.state.isHidden());
+        (
+            state.map(|state| state.to_string()),
+            self.theirs.frame.isHidden(),
+            self.names.isHidden(),
+        )
     }
 
     /// Everything but the text itself. Returns what someone has to hear.
@@ -574,7 +590,8 @@ impl PageScreen {
         let status = ivars.view.borrow().status.clone();
         let mut says = vec![];
         let mut are_others = false;
-        if parts.status.say(status.as_deref()) {
+        let mut is_other = parts.status.say(status.as_deref());
+        if is_other {
             says.extend(status);
         }
         for (at, (field, new)) in parts.fields.iter().zip(&page.fields).enumerate() {
@@ -583,14 +600,17 @@ impl PageScreen {
                 field.put(fill);
                 app::filled_page((ivars.account, &ivars.paper, at), typing(&field.text));
             }
+            let below = field.below();
+            let said = says.len();
             says.extend(field.show(new));
             are_others |= self.offer(at, field, &new.offers, &mut says);
+            is_other |= field.below() != below || says.len() != said;
         }
         if let Some(last) = parts.fields.last() {
             self.show_marks(last, page.has_marks);
         }
         are_others |= self.show_buttons(&parts, &page.buttons);
-        self.fit();
+        self.fit(is_other || are_others);
         self.begin(&page);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
         if are_others && is_seen {
@@ -728,7 +748,7 @@ impl PageScreen {
             };
             return speech::say(words, self.mtm());
         }
-        self.fit();
+        self.fit(false);
         let ivars = self.ivars();
         app::wrote_page((ivars.account, &ivars.paper, last), typing(&field.text));
         self.follow(&field.text);
@@ -748,7 +768,7 @@ impl PageScreen {
         // UIKit counts this as typing, so "Undo" takes it back.
         input::replace(&field.text, change.place, &string(&change.with));
         input::choose(&field.text, change.chosen);
-        self.fit();
+        self.fit(false);
         app::wrote_page(at, typing(&field.text));
         self.follow(&field.text);
     }
@@ -789,27 +809,27 @@ impl PageScreen {
         })
     }
 
-    /// Lets the cell grow or shrink with its texts. The keyboard stays.
-    fn fit(&self) {
+    /// Lets the cell grow or shrink with its texts, or if something else in it `is_other`. The
+    /// table keeps the old height otherwise, and squeezes everything into it. The keyboard stays.
+    fn fit(&self, is_other: bool) {
         let (Some(parts), Some(table)) = (self.parts(), self.tableView()) else {
             return;
         };
         let seen = self.seen();
         self.ivars().seen.set(seen);
-        // The line below a long text stays in view, and a finger scrolls the page there.
-        let room = (seen - TARGET).max(3. * TARGET);
-        let mut is_other = false;
+        let mut has_grown = false;
         for field in &parts.fields {
-            let height = field.measure(room);
-            is_other |= field.height.replace(height) != height;
+            let height = field.measure(seen);
+            has_grown |= field.height.replace(height) != height;
         }
-        if is_other && table.window().is_some() {
+        if (is_other || has_grown) && table.window().is_some() {
             let again = StackBlock::new(|| {
                 table.beginUpdates();
                 table.endUpdates();
             });
             UIView::performWithoutAnimation(&again, self.mtm());
-            let mut fields = parts.fields.iter();
+            // Not for "Saved": nobody who has scrolled away to read is taken back by that.
+            let mut fields = parts.fields.iter().filter(|_| has_grown);
             if let Some(field) = fields.find(|own| own.text.isFirstResponder()) {
                 self.follow(&field.text);
             }
