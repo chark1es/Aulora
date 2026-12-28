@@ -585,7 +585,8 @@ impl Item {
                 file: kept.file.clone(),
                 after: kept.revision - 1,
             };
-            return hub.ask(question, Asked::Size(number));
+            hub.ask(question, Asked::Size(number));
+            return;
         }
         if kept.size == 0 {
             return self.write(hub, Bytes::default());
