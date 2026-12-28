@@ -70,7 +70,6 @@ impl Of {
 
 /// One for each account.
 pub struct Boards {
-    pub(crate) me: Id,
     /// For what someone makes. Each is used once.
     ids: Vec<Id>,
     rights: Option<Me>,
@@ -110,10 +109,8 @@ pub(crate) fn parse<T: DeserializeOwned>(answer: Result<String, Failure>) -> Res
 }
 
 impl Boards {
-    /// For the account of `me`.
-    pub fn new(me: Id) -> (Self, Out) {
+    pub fn new() -> (Self, Out) {
         let this = Self {
-            me,
             ids: vec![],
             rights: None,
             online: false,

@@ -247,7 +247,7 @@ impl Rig {
     fn new() -> Self {
         let time = Time::default();
         let store = device(&time);
-        let (boards, first) = Boards::new(id("mira"));
+        let (boards, first) = Boards::new();
         let mut this = Self {
             boards,
             cabinet: Cabinet::default(),
@@ -291,7 +291,7 @@ impl Rig {
 
     /// The app ends and starts again on the same device, without a connection.
     fn restart(&mut self) {
-        let (boards, first) = Boards::new(id("mira"));
+        let (boards, first) = Boards::new();
         self.boards = boards;
         self.cabinet = Cabinet::default();
         self.quiet();

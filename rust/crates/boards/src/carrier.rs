@@ -79,7 +79,7 @@ impl Carrier {
     /// time: what the account heard before is looked up here.
     pub fn new(accounts: &mut Accounts, number: u64, now: Clock) -> Option<(Self, Step)> {
         let account = accounts.account(number)?;
-        let (boards, first) = Boards::new(account.kept.user.clone());
+        let (boards, first) = Boards::new();
         let online = account.is_online();
         let mut this = Self {
             number,

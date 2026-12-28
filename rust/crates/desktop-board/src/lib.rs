@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use aulora_api::Id;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen};
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{App, AppContext as _, Entity, SharedString};
 
 pub use self::model::{Model, Said, Saving};
@@ -60,6 +60,11 @@ impl Feature for BoardFeature {
             Some("settings") => Some("Board settings".into()),
             Some(_) => None,
         }
+    }
+
+    /// The IDs are the server's. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
 
     /// The boards that are known already. Looking for them here would connect every server.
