@@ -30,6 +30,15 @@ pub struct Old<T> {
     pub row: T,
 }
 
+/// Work on rows that are stored already, with a transaction of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The IDs that it is about, for example channels.
+    pub of: Vec<String>,
+    /// How much of the table that is, to show how far the import has come.
+    pub rows: u64,
+}
+
 /// Moves one feature's part of one 1.x table.
 ///
 /// The framework reads the table, checks references, writes each batch in one
@@ -57,8 +66,22 @@ pub trait Import: Send + Sync + 'static {
     fn store(to: &mut Target, rows: Vec<Old<Self::Row>>)
     -> impl Future<Output = Result<()>> + Send;
 
-    /// Runs once after the last row, for what needs the whole table, such as
-    /// rows that name each other.
+    /// What is left to do after the last row, if that is too much for one transaction.
+    /// A run that stopped asks again, so what is done must not be named any more.
+    fn parts(to: &mut Target) -> impl Future<Output = Result<Vec<Part>>> + Send {
+        let _ = to;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Does one of the [`parts`](Self::parts). It is committed before the next one.
+    fn part(to: &mut Target, part: Part) -> impl Future<Output = Result<()>> + Send {
+        let _ = (to, part);
+        async { Ok(()) }
+    }
+
+    /// Runs once after everything else, for what needs the whole table, such as
+    /// rows that name each other. Use [`parts`](Self::parts) for a table that can have
+    /// millions of rows.
     fn finish(to: &mut Target) -> impl Future<Output = Result<()>> + Send {
         let _ = to;
         async { Ok(()) }
@@ -416,6 +439,8 @@ impl Raw {
 }
 
 type BatchFn = for<'a> fn(&'a mut Target, Vec<Raw>) -> Boxed<'a, ()>;
+type PartsFn = for<'a> fn(&'a mut Target) -> Boxed<'a, Vec<Part>>;
+type PartFn = for<'a> fn(&'a mut Target, Part) -> Boxed<'a, ()>;
 type FinishFn = for<'a> fn(&'a mut Target) -> Boxed<'a, ()>;
 type CheckFn = for<'a> fn(&'a State, &'a mut Target) -> Boxed<'a, String>;
 
@@ -428,6 +453,8 @@ pub(crate) struct Entry {
     pub(super) batch: usize,
     pub(super) references: &'static [Reference],
     pub(super) store: BatchFn,
+    pub(super) parts: PartsFn,
+    pub(super) part: PartFn,
     pub(super) finish: FinishFn,
     pub(super) compare: BatchFn,
 }
@@ -441,6 +468,8 @@ impl Entry {
             batch: I::BATCH,
             references: I::REFERENCES,
             store: store::<I>,
+            parts: parts::<I>,
+            part: part::<I>,
             finish: finish::<I>,
             compare: compare::<I>,
         }
@@ -491,6 +520,12 @@ fn typed<I: Import>(rows: Vec<Raw>, mut misfits: impl FnMut(&str, String)) -> Ve
 fn store<I: Import>(to: &mut Target, rows: Vec<Raw>) -> Boxed<'_, ()> {
     let rows = typed::<I>(rows, |id, why| to.reject(id, why));
     Box::pin(I::store(to, rows))
+}
+fn parts<I: Import>(to: &mut Target) -> Boxed<'_, Vec<Part>> {
+    Box::pin(I::parts(to))
+}
+fn part<I: Import>(to: &mut Target, part: Part) -> Boxed<'_, ()> {
+    Box::pin(I::part(to, part))
 }
 fn finish<I: Import>(to: &mut Target) -> Boxed<'_, ()> {
     Box::pin(I::finish(to))

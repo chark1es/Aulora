@@ -71,6 +71,10 @@ reactions, read marks and threads in steps. **A deleted channel** can't be read 
 | `threadParticipants` | Worked out from the replies and mentions, because 1.x hadn't kept the list from the beginning. The rows of 1.x say who hasn't seen a mention yet |
 | `broadcastMentionJobs` | Nothing. `mention_everyone` and `mention_here` already say it |
 
+Messages wait in `message_imports` until all of them are here. Then a few channels at a time are numbered,
+connected and written, each message once. A run that stopped goes on with the next channels. A single
+channel is never split, so one with a million messages is one transaction.
+
 Hooks don't run for imported messages. Features that attach something to a message bring their own part.
 
 ## Decisions

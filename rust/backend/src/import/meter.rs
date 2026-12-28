@@ -4,7 +4,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-const EVERY: Duration = Duration::from_secs(5);
+pub(super) const EVERY: Duration = Duration::from_secs(5);
+/// How long one piece of work can be silent.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Waits for work that can't say how far it is, and says now and then that it goes on.
+pub(super) async fn watched<T>(what: &str, work: impl Future<Output = T>) -> T {
+    let started = Instant::now();
+    tokio::pin!(work);
+    loop {
+        match tokio::time::timeout(PATIENCE, &mut work).await {
+            Ok(done) => return done,
+            Err(_) => eprintln!("{what}, for {} seconds now", started.elapsed().as_secs()),
+        }
+    }
+}
 
 /// Counts the bytes of one step, and prints a line now and then.
 pub(super) struct Meter {

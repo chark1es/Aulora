@@ -26,7 +26,7 @@ pub(crate) use identity::oldest;
 pub use report::Report;
 pub use run::{Interrupted, run, verify};
 pub use source::{Manifest, Source};
-pub use target::{Check, Import, Old, Reference, Target, USER};
+pub use target::{Check, Import, Old, Part, Reference, Target, USER};
 pub(crate) use target::{CheckEntry, Entry};
 
 use crate::{Module, Settings, State};
