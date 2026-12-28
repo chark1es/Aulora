@@ -20,7 +20,7 @@ bind() {
     --out-name app --out-dir "target/bindings/$1" "$2"
 }
 
-# cut <package> <directory>: the same with files that are loaded later
+# cut <package> <directory> [option]: the same with files that are loaded later
 cut() {
   local crate=${1//-/_}
   # The names and relocations say what belongs to which part. The bundler
@@ -30,7 +30,7 @@ cut() {
     --config 'profile.web.strip=false'
   rm -rf "$2"
   mkdir -p "$2"
-  wasm-split-cli --target web --out-name app "target/$target/web/$crate.wasm" "$2"
+  wasm-split-cli --target web --out-name app "${@:3}" "target/$target/web/$crate.wasm" "$2"
   # The parts need the table of functions, which it would leave out.
   bind "$crate" "$2/app.wasm" --keep-lld-exports
   for file in "$2"/*; do
@@ -39,7 +39,10 @@ cut() {
 }
 
 if [[ ${3:-} == parts ]]; then
-  cut "$package" target/parts
+  # It puts code that several parts share into files of their own, and joins those where it
+  # expects that to save something, also with the first screen. Its own number for one more
+  # request is 16 kB. Ours all come at once over one connection.
+  cut "$package" target/parts --cost-model binary --request-cost 4096
 else
   cargo build --locked --profile web --target $target -p "$package"
   bind "$crate" "target/$target/web/$crate.wasm"

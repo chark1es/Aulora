@@ -346,7 +346,10 @@ What a feature tells the others belongs to the first screen, and its part fills 
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
 administration, and more. `on_first_use` draws a dialog that is in one when somebody
 opens it. If one can type into it at once, as in a search, only what stands below the field comes later: see
-[`dialogs.rs`](features/chat/src/dialogs.rs). `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+[`dialogs.rs`](features/chat/src/dialogs.rs). `wasm-split-cli` cuts the client apart at those functions. What
+several parts share comes in files of its own, and small ones are joined, even with the first screen. `--request-cost`
+in [`build.sh`](build.sh) says how small: a lower number makes more files, and each page loads less that it doesn't
+need. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
 loaded, its page says so and offers another try.
