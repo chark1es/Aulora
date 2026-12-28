@@ -1,10 +1,15 @@
 //! Uploading what someone has picked. The rules are in `aulora-client-files`.
-use crate::{Arrived, Held, Tray, clean::clean, picture, size_text};
+use crate::{
+    Arrived, Care, Fresh, Held, Tray,
+    care::{Asked, Batch, unsure},
+    clean::{Look, look},
+    picture, size_text,
+};
 use aulora_api::{
     Id,
     attachments::{Discard, Start, Variant},
 };
-use aulora_client_clean::{REMOVE, SEND, WARNING};
+use aulora_client_clean::REMOVE;
 use aulora_client_files::{
     Trouble,
     upload::{Next, Record, State, Upload},
@@ -27,6 +32,8 @@ enum Stand {
     Interrupted,
     /// Only the person can decide about it.
     Asking,
+    /// The same, together with others.
+    Waiting,
     Here,
     Failed(String),
 }
@@ -37,6 +44,7 @@ struct Row {
     name: String,
     size: u64,
     about: String,
+    care: Care,
     /// Counted: it is made in an effect, which would drop any other.
     stand: ArcRwSignal<Stand>,
 }
@@ -55,18 +63,22 @@ struct Job {
 #[derive(Clone)]
 struct Picked {
     file: File,
-    /// The person wants to send it, although it can say where it was taken.
-    allowed: bool,
+    /// Whether the person wants it as it is, although it can say where it was
+    /// taken. `None` before they were asked.
+    as_it_is: Option<bool>,
 }
 
 /// What belongs to one tray. Everything is by the number of its row.
 #[derive(Clone, Copy)]
-struct Desk {
+pub struct Desk {
     shell: Shell,
     tray: Tray,
     files: StoredValue<BTreeMap<u32, Picked>, LocalStorage>,
-    /// Each waits for an answer. Without a sender there is none to come.
-    questions: StoredValue<BTreeMap<u32, oneshot::Sender<()>>, LocalStorage>,
+    /// Each waits for an answer, whether to take it as it is. Without a sender
+    /// there is none to come.
+    questions: StoredValue<BTreeMap<u32, oneshot::Sender<bool>>, LocalStorage>,
+    asked: RwSignal<Vec<Asked>>,
+    rows: RwSignal<Vec<Row>>,
     jobs: StoredValue<BTreeMap<u32, Rc<Job>>, LocalStorage>,
 }
 
@@ -81,20 +93,28 @@ pub fn draw(shell: Shell) -> AnyView {
         tray,
         files: StoredValue::new_local(BTreeMap::new()),
         questions: StoredValue::new_local(BTreeMap::new()),
+        asked: RwSignal::new(vec![]),
+        rows,
         jobs: StoredValue::new_local(BTreeMap::new()),
     };
     let Desk {
         files,
         questions,
+        asked,
         jobs,
         ..
     } = desk;
+    // Numbers the rows and what was picked together.
     let last = StoredValue::new(0_u32);
     Effect::new(move |_| {
         tray.news.track();
         let picked = tray.picked.try_update_value(std::mem::take);
         tray.problem.set(None);
-        for (file, about) in picked.unwrap_or_default() {
+        let picked = picked.unwrap_or_default();
+        let room = tray.most.saturating_sub(tray.held.with_untracked(Vec::len));
+        last.update_value(|last| *last += 1);
+        let batch = Batch::new(last.get_value(), picked.len().min(room));
+        for Fresh { file, about, care } in picked {
             if tray.held.with_untracked(Vec::len) >= tray.most {
                 let most = tray.most;
                 tray.problem
@@ -107,6 +127,7 @@ pub fn draw(shell: Shell) -> AnyView {
                 name: file.name(),
                 size: file.size() as u64,
                 about,
+                care,
                 stand: ArcRwSignal::new(Stand::Beginning),
             };
             tray.held.update(|held| {
@@ -118,11 +139,11 @@ pub fn draw(shell: Shell) -> AnyView {
                 });
             });
             files.update_value(|files| {
-                let allowed = false;
-                files.insert(row.number, Picked { file, allowed });
+                let as_it_is = None;
+                files.insert(row.number, Picked { file, as_it_is });
             });
             rows.update(|rows| rows.push(row.clone()));
-            spawn_local(begin(desk, row));
+            spawn_local(begin(desk, row, batch.clone()));
         }
     });
     // A message has taken them.
@@ -133,6 +154,11 @@ pub fn draw(shell: Shell) -> AnyView {
         jobs.update_value(|jobs| jobs.retain(|number, _| held.contains(number)));
         files.update_value(|files| files.retain(|number, _| held.contains(number)));
         questions.update_value(|all| all.retain(|number, _| held.contains(number)));
+        // Nothing is left to answer if all of them were removed.
+        let over = |one: &Asked| one.rows.iter().all(|row| !held.contains(row));
+        if asked.with_untracked(|asked| asked.iter().any(over)) {
+            asked.update(|asked| asked.retain(|one| !over(one)));
+        }
         rows.update(|rows| rows.retain(|row| held.contains(&row.number)));
     });
     let link = shell.link();
@@ -164,19 +190,16 @@ pub fn draw(shell: Shell) -> AnyView {
     let again = move |row: Row| {
         tray.mark(row.number, None, false);
         row.stand.set(Stand::Beginning);
-        spawn_local(begin(desk, row));
-    };
-    let allow = move |number: u32| {
-        let asked = questions.try_update_value(|all| all.remove(&number));
-        if let Some(asked) = asked.flatten() {
-            let _ = asked.send(());
-        }
+        last.update_value(|last| *last += 1);
+        let batch = Batch::new(last.get_value(), 1);
+        spawn_local(begin(desk, row, batch));
     };
     let line = move |row: Row| {
         let (stand, number) = (RwSignal::from(row.stand.clone()), row.number);
         let (name, size) = (row.name.clone(), row.size);
         let label = format!("Remove {name}");
         let question = StoredValue::new(name.clone());
+        let (warning, allow) = unsure(row.care);
         let row = StoredValue::new(row);
         let failed = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Failed(_))));
         let asks = Memo::new(move |_| stand.with(|s| *s == Stand::Asking));
@@ -186,7 +209,7 @@ pub fn draw(shell: Shell) -> AnyView {
                 format!("{} of {}", size_text(done), size_text(all))
             }
             Stand::Interrupted => "Interrupted. It goes on by itself.".into(),
-            Stand::Asking => "Not sent yet".into(),
+            Stand::Asking | Stand::Waiting => "Waits for your answer".into(),
             Stand::Here => "Ready".into(),
             Stand::Failed(why) => why,
         };
@@ -231,10 +254,10 @@ pub fn draw(shell: Shell) -> AnyView {
                             }
                         }
                     >
-                        <p>{WARNING}</p>
+                        <p>{warning.clone()}</p>
                         <div class="actions">
-                            <button class="button" type="button" on:click=move |_| allow(number)>
-                                {SEND}
+                            <button class="button" type="button" on:click=move |_| desk.answer(&[number], true)>
+                                {allow}
                             </button>
                             <button class="button" type="button" on:click=move |_| remove(number)>
                                 {REMOVE}
@@ -245,7 +268,28 @@ pub fn draw(shell: Shell) -> AnyView {
             </li>
         }
     };
+    let together = move |one: Asked| {
+        let rows = StoredValue::new(one.rows);
+        let answer = move |as_it_is: bool| {
+            asked.update(|asked| asked.retain(|own| own.number != one.number));
+            rows.with_value(|rows| desk.answer(rows, as_it_is));
+        };
+        view! {
+            <div class="question" role="group" tabindex="-1" aria-label="Question about the files">
+                <p>{one.text}</p>
+                <div class="actions">
+                    <button class="button" type="button" on:click=move |_| answer(false)>
+                        {one.clean}
+                    </button>
+                    <button class="button" type="button" on:click=move |_| answer(true)>
+                        {one.as_it_is}
+                    </button>
+                </div>
+            </div>
+        }
+    };
     view! {
+        <For each=move || asked.get() key=|one| one.number children=together />
         <Show when=move || rows.with(|rows| !rows.is_empty())>
             <ul role="list" class="tray" id=tray.list.get_value() aria-label="Files to send">
                 <For each=move || rows.get() key=|row| row.number children=line />
@@ -259,7 +303,8 @@ pub fn draw(shell: Shell) -> AnyView {
 }
 
 /// Cleans the file and opens the upload. From then on [`Job`] goes on with it.
-async fn begin(desk: Desk, row: Row) {
+/// `batch` hears about it once, whatever comes of it.
+async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
     let Desk {
         shell, tray, jobs, ..
     } = desk;
@@ -270,19 +315,46 @@ async fn begin(desk: Desk, row: Row) {
     let picked = desk
         .files
         .try_with_value(|files| files.get(&row.number).cloned());
-    let Some(Picked { file, allowed }) = picked.flatten() else {
+    let Some(Picked { file, as_it_is }) = picked.flatten() else {
         return;
     };
     if !readable(&file).await {
+        batch.looked(desk, row.number, None);
         fail("This can't be read. A folder can't be attached.".into());
         return;
     }
     // Every file enters here, picked, dropped or pasted. Everything below is
     // about what is left of it.
-    let body = match clean(&file).await {
-        Some(body) => body,
-        None if allowed || desk.answer(&row).await => file.clone().into(),
-        None => return,
+    let found = if row.care == Care::Keep {
+        Look::Nothing
+    } else {
+        look(&file).await
+    };
+    let answer = match (&found, as_it_is, row.care) {
+        // It doesn't matter for these.
+        (Look::Nothing, ..) | (Look::Cleaned(..), _, Care::Clean) => Some(false),
+        (Look::Cleaned(..), Some(answer), _) | (Look::Unsure, Some(answer @ true), _) => {
+            Some(answer)
+        }
+        (Look::Unsure, ..) => {
+            batch.looked(desk, row.number, None);
+            desk.wait(&row, Stand::Asking).await
+        }
+        (Look::Cleaned(..), None, _) => {
+            let answer = desk.wait(&row, Stand::Beginning);
+            batch.looked(desk, row.number, Some(&found));
+            answer.await
+        }
+    };
+    if matches!(found, Look::Nothing) {
+        batch.looked(desk, row.number, Some(&found));
+    }
+    let body = match (found, answer) {
+        (_, None) => return,
+        (Look::Cleaned(body, ..), Some(false)) => body,
+        // There is nothing in it, or the person has said so.
+        (Look::Nothing, _) | (_, Some(true)) => file.clone().into(),
+        (Look::Unsure, Some(false)) => return,
     };
     let picture = picture::read(&body, &file.type_()).await;
     let Some(place) = tray.place.try_get_value() else {
@@ -339,30 +411,63 @@ async fn readable(file: &File) -> bool {
 }
 
 impl Desk {
-    /// Asks whether to send this file as it is. False if it was removed, or if
-    /// its view is gone.
-    async fn answer(self, row: &Row) -> bool {
-        let (sender, answer) = oneshot::channel();
-        let number = row.number;
-        let asked = self.questions.try_update_value(|all| {
-            all.insert(number, sender);
-        });
-        if asked.is_none() {
-            return false;
+    pub fn holds(self, row: u32) -> bool {
+        let held = |held: &Vec<Held>| held.iter().any(|one| one.number == row);
+        self.tray.held.try_with_untracked(held) == Some(true)
+    }
+
+    /// Shows a question about several files.
+    pub fn ask(self, asked: Asked) {
+        for row in &asked.rows {
+            self.tray.asks(*row, true);
         }
-        self.tray.asks(number, true);
-        row.stand.set(Stand::Asking);
-        if answer.await.is_err() {
-            return false;
+        self.stand(&asked.rows, Stand::Waiting);
+        self.shell.say(asked.text.clone());
+        self.asked.try_update(|all| all.push(asked));
+    }
+
+    /// Lets these files go on.
+    pub fn answer(self, rows: &[u32], as_it_is: bool) {
+        for row in rows {
+            let waiting = self.questions.try_update_value(|all| all.remove(row));
+            if let Some(waiting) = waiting.flatten() {
+                let _ = waiting.send(as_it_is);
+            }
         }
-        self.files.try_update_value(|files| {
-            if let Some(own) = files.get_mut(&number) {
-                own.allowed = true;
+    }
+
+    fn stand(self, rows: &[u32], stand: Stand) {
+        self.rows.try_with_untracked(|all| {
+            for row in all.iter().filter(|row| rows.contains(&row.number)) {
+                row.stand.set(stand.clone());
             }
         });
-        self.tray.asks(number, false);
-        row.stand.set(Stand::Beginning);
-        true
+    }
+
+    /// Whether to take this file as it is, as soon as somebody has said so.
+    /// `None` if it was removed, or if its view is gone. It is waited for from
+    /// the call on, and not only once something awaits it.
+    fn wait(self, row: &Row, stand: Stand) -> impl Future<Output = Option<bool>> + use<> {
+        let (sender, answer) = oneshot::channel();
+        let (number, own) = (row.number, row.stand.clone());
+        self.questions.try_update_value(|all| {
+            all.insert(number, sender);
+        });
+        if stand == Stand::Asking {
+            self.tray.asks(number, true);
+            own.set(stand);
+        }
+        async move {
+            let answer = answer.await.ok()?;
+            self.files.try_update_value(|files| {
+                if let Some(own) = files.get_mut(&number) {
+                    own.as_it_is = Some(answer);
+                }
+            });
+            self.tray.asks(number, false);
+            own.set(Stand::Beginning);
+            Some(answer)
+        }
     }
 }
 
@@ -402,6 +507,7 @@ impl Tray {
                 id,
                 name: row.name.clone(),
                 about: row.about.clone(),
+                care: row.care,
             });
         }
     }

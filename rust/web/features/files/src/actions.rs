@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use std::collections::BTreeSet;
 
 /// Everybody but its owner who may use a file by name.
-fn others(file: &File) -> Vec<Person> {
+pub fn others(file: &File) -> Vec<Person> {
     let mut people = file.people.clone();
     people.retain(|person| person.user != file.owner);
     people

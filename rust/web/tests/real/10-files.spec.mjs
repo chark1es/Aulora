@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, heading, stage, test, view } from "./people.mjs";
+import { png } from "./pictures.mjs";
 
 const press = (within, name) => within.getByRole("button", { name, exact: true }).click();
 const pick = (page, label, files) => view(page).getByLabel(label, { exact: true }).setInputFiles(files);
@@ -141,4 +142,57 @@ test("two versions of the same moment are both kept", async ({ owner, member }) 
   await expect(buttons).toHaveCount(2);
   const both = [await saved(page, buttons.first()), await saved(page, buttons.last())];
   expect(both.map((one) => one.body).sort()).toEqual(["From Mira", "From Theo"]);
+});
+
+const SAYS = "GPSLatitude 61.2181N";
+const photo = (name) => ({
+  name,
+  mimeType: "image/png",
+  buffer: png(320, 200, ["tEXt", Buffer.from(`Comment\0${SAYS}`)]),
+});
+/** What the server has, by the button of the open file. */
+const says = async (page) => {
+  const button = view(page).getByRole("button", { name: "Save to disk" }).first();
+  return (await saved(page, button)).body.includes(SAYS);
+};
+
+test("a photo keeps its place where only its owner sees it, and asks before others do", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const huts = `huts-${randomUUID().slice(0, 8)}`;
+  await newChannel(huts, [theo]);
+  const page = await owner.open("/drive");
+  const question = view(page).getByRole("group", { name: "Question about the files" });
+  const own = photo(fresh("Own", "png"));
+  await added(page, own);
+  expect(await says(page)).toBe(true);
+
+  await page.goto("/drive");
+  const channel = view(page)
+    .getByRole("navigation", { name: "Lists of files" })
+    .getByRole("button", { name: new RegExp(`^${huts}`) });
+  await channel.click();
+  const [one, two] = [photo(fresh("Hut", "png")), photo(fresh("Roof", "png"))];
+  const plain = text(fresh("Notes"), "No place here");
+  await pick(page, "Add files", [one, two, plain]);
+  // One question for all of them. What says nothing doesn't wait for it.
+  await expect(question).toContainText("2 of these files say where they were taken or made.");
+  await expect(link(page, plain.name)).toBeVisible();
+  await expect(link(page, one.name)).toHaveCount(0);
+  await press(question, "Add without the place");
+  await expect(question).toHaveCount(0);
+  await expect(link(page, two.name)).toBeVisible();
+  await link(page, one.name).click();
+  await expect(heading(page)).toHaveText(one.name);
+  expect(await says(page)).toBe(false);
+
+  // A new version asks too, because others can open the file.
+  await pick(page, "Upload a new version", [one]);
+  await expect(question).toContainText("This picture says where it was taken.");
+  await press(question, "Add as it is");
+  await expect(view(page).getByText("Saving…")).toHaveCount(0);
+  await expect.poll(() => says(page)).toBe(true);
 });

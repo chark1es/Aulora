@@ -1,6 +1,6 @@
 //! One file: what is in it, its versions, and what waits for a decision.
 use crate::{
-    actions::FileDialog,
+    actions::{FileDialog, others},
     history::{History, Past, save},
     library::mark,
     may, name,
@@ -11,14 +11,14 @@ use aulora_api::{
     Code, Id,
     attachments::Place as Upload,
     documents::TextKind,
-    files::{Conflict, Conflicts, File, Open, Opened, Save, Side},
+    files::{Conflict, Conflicts, File, FilePlace, Open, Opened, Save, Side},
 };
 use aulora_client_files::{
     conflict::Compared,
     save::Work,
     viewer::{Can, Pdf, Shown, Viewer, shown},
 };
-use aulora_web_attachments::{Arrived, Pick, Tray};
+use aulora_web_attachments::{Arrived, Care, Pick, Tray};
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell};
@@ -33,6 +33,8 @@ const CAN: Can = Can {
 };
 /// More text than this makes a page slow.
 const MOST_TEXT: i64 = 1_000_000;
+const SHARED: &str = "This file was shared while the new version was on its way. The version wasn't \
+                      saved. Upload it again.";
 const TWO: &str = "Somebody saved this file before you. Both versions are kept, and one of them \
                    has to be chosen.";
 
@@ -182,6 +184,11 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
         let (Some(file), Ok(base)) = (page.id.try_get_value(), new.about.parse()) else {
             return;
         };
+        // It went up as it is, because nobody else could open it then.
+        if new.care == Care::Keep && page.now().is_none_or(|file| is_shared(&file)) {
+            shell.tell(SHARED);
+            return;
+        }
         let work = Work::Save(Save {
             file,
             once: once(),
@@ -200,6 +207,11 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
     Effect::new(move |_| {
         let revision = revision.get().map(|revision| revision.to_string());
         tray.about.set_value(revision.unwrap_or_default());
+    });
+    Effect::new(move |_| {
+        let shared = file.with(|file| file.as_ref().is_none_or(is_shared));
+        tray.care
+            .set_value(if shared { Care::Ask } else { Care::Keep });
     });
 
     let open = RwSignal::new(false);
@@ -284,6 +296,11 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
         .into_any()
     };
     view.into_any()
+}
+
+/// Whether anybody but its owner can open it.
+fn is_shared(file: &File) -> bool {
+    file.place != FilePlace::Private || !others(file).is_empty()
 }
 
 /// Which versions wait for a decision. The desktop app compares them.

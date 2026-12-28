@@ -2,6 +2,7 @@
 //! This file is all that the first screen has of it. What draws attachments and
 //! what uploads them are two parts, which come when somebody needs them.
 #![cfg(target_family = "wasm")]
+mod care;
 mod clean;
 mod picture;
 mod shown;
@@ -108,6 +109,26 @@ pub fn attached(ids: Signal<Vec<Id>>, remove: Option<Callback<Id>>) -> AnyView {
     piece(known.shell, known.parts.shown, "attached")
 }
 
+/// What happens to the place and the camera that a photo, a film or a voice can
+/// name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Care {
+    /// They never leave, as in messages and on cards.
+    #[default]
+    Clean,
+    /// The file stays as it is, because nobody else can open it.
+    Keep,
+    /// The person decides, because others can open it.
+    Ask,
+}
+
+/// A file as somebody has just picked it.
+struct Fresh {
+    file: File,
+    about: String,
+    care: Care,
+}
+
 /// A file that the server has now, for whoever adds it to something.
 #[derive(Clone, Debug)]
 pub struct Arrived {
@@ -116,6 +137,8 @@ pub struct Arrived {
     pub name: String,
     /// What [`Tray::about`] said when it was picked.
     pub about: String,
+    /// What [`Tray::care`] said then.
+    pub care: Care,
 }
 
 /// What someone adds to one message or card. It lives as long as its view.
@@ -129,8 +152,10 @@ pub struct Tray {
     /// Whatever its view has to remember about a file from when it was picked,
     /// such as the list that was open. It can be another one when it arrives.
     pub about: StoredValue<String>,
+    /// Counts for the files that are picked from now on.
+    pub care: StoredValue<Care>,
     /// Picked, and not taken by the part yet.
-    picked: StoredValue<Vec<(File, String)>, LocalStorage>,
+    picked: StoredValue<Vec<Fresh>, LocalStorage>,
     news: RwSignal<u32>,
     /// Those that are in the tray now, and whether they have arrived.
     held: RwSignal<Vec<Held>>,
@@ -174,6 +199,7 @@ impl Tray {
             most,
             each,
             about: StoredValue::new(String::new()),
+            care: StoredValue::new(Care::default()),
             picked: StoredValue::new_local(vec![]),
             news: RwSignal::new(0),
             held: RwSignal::new(vec![]),
@@ -249,10 +275,14 @@ impl Tray {
         let Some(files) = files.filter(|files| files.length() > 0) else {
             return false;
         };
-        let about = self.about.get_value();
+        let (about, care) = (self.about.get_value(), self.care.get_value());
         self.picked.update_value(|picked| {
             let files = (0..files.length()).filter_map(|at| files.get(at));
-            picked.extend(files.map(|file| (file, about.clone())));
+            picked.extend(files.map(|file| Fresh {
+                file,
+                about: about.clone(),
+                care,
+            }));
         });
         self.news.update(|n| *n = n.wrapping_add(1));
         true

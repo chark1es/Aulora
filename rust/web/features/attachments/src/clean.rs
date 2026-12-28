@@ -2,7 +2,7 @@
 //! anything of it leaves. Whatever this client ever records goes through here too.
 //! What that means is decided in `aulora-client-clean`, for every client. This
 //! reads for it, and puts the cleaned file together.
-use aulora_client_clean::{Cleaner, Outcome, Piece, Plan, Step};
+use aulora_client_clean::{Cleaner, Kind, Outcome, Piece, Plan, Step, Tells};
 use js_sys::{Array, Uint8Array};
 use std::ops::Range;
 use wasm_bindgen_futures::JsFuture;
@@ -12,16 +12,28 @@ use web_sys::Blob;
 /// many times.
 const ZEROS: u32 = 64 * 1024;
 
-/// What to send, or `None` if only the person can decide.
-pub async fn clean(file: &Blob) -> Option<Blob> {
+pub enum Look {
+    /// There is nothing to take out.
+    Nothing,
+    /// The file without it, and what the original says.
+    Cleaned(Blob, Kind, Tells),
+    /// Only the person can decide.
+    Unsure,
+}
+
+pub async fn look(file: &Blob) -> Look {
     let mut cleaner = Cleaner::new(file.size() as u64);
     loop {
         match cleaner.step() {
             Step::Read(range) => cleaner.give(read(file, &range).await.unwrap_or_default()),
-            Step::Done(Outcome::Other | Outcome::Clean(_)) => return Some(file.clone()),
-            // If it can't be put together, nothing of it was taken out.
-            Step::Done(Outcome::Cleaned(plan)) => return build(file, &plan),
-            Step::Done(Outcome::Uncleanable(..)) => return None,
+            Step::Done(Outcome::Other | Outcome::Clean(_)) => return Look::Nothing,
+            Step::Done(Outcome::Cleaned(plan)) => {
+                // If it can't be put together, nothing of it was taken out.
+                return build(file, &plan).map_or(Look::Unsure, |cleaned| {
+                    Look::Cleaned(cleaned, plan.kind(), plan.tells())
+                });
+            }
+            Step::Done(Outcome::Uncleanable(..)) => return Look::Unsure,
         }
     }
 }

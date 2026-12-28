@@ -17,7 +17,7 @@ use aulora_client_files::{
     save::Work,
     shelf::{Badge, Entry, badge, entries},
 };
-use aulora_web_attachments::{Arrived, Pick, Tray};
+use aulora_web_attachments::{Arrived, Care, Pick, Tray};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell};
 use aulora_web_ui::{For, Show, fresh_id};
@@ -72,7 +72,16 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
         });
     });
     let tray = Tray::new(Upload::Own, AT_ONCE, Some(add));
-    Effect::new(move |_| tray.about.set_value(target.get().unwrap_or_default()));
+    Effect::new(move |_| {
+        let channel = target.get().unwrap_or_default();
+        // Whoever sees the channel can open what is in it.
+        tray.care.set_value(if channel.is_empty() {
+            Care::Keep
+        } else {
+            Care::Ask
+        });
+        tray.about.set_value(channel);
+    });
     let adds = Memo::new(move |_| target.with(Option::is_some));
 
     let chosen = RwSignal::new(None::<Id>);
