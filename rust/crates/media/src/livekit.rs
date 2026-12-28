@@ -265,6 +265,8 @@ struct State {
     local: HashMap<Source, LocalTrackPublication>,
     muted: bool,
     deafened: bool,
+    /// Whom this person alone doesn't want to hear.
+    hushed: HashSet<SeatIdentity>,
 }
 
 struct Joined {
@@ -307,7 +309,7 @@ impl State {
         }
         if is_sound(key.source) {
             publication.set_subscribed(true);
-            publication.set_enabled(!self.deafened);
+            publication.set_enabled(!self.deafened && !self.hushed.contains(&key.seat));
             return;
         }
         match self.shown.get(key) {
@@ -705,6 +707,17 @@ impl Connection for Joined {
         }
         state.admitted = seats;
         for key in state.remote.keys() {
+            state.apply(key);
+        }
+    }
+
+    fn hush(&self, seats: HashSet<SeatIdentity>) {
+        let mut state = self.state();
+        if state.hushed == seats {
+            return;
+        }
+        state.hushed = seats;
+        for key in state.remote.keys().filter(|key| is_sound(key.source)) {
             state.apply(key);
         }
     }

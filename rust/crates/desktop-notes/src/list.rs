@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use aulora_api::Id;
-use aulora_client_notes::Which;
+use aulora_client_notes::{Order, Which};
 use aulora_notebook::Notebook;
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
@@ -50,7 +50,7 @@ pub(crate) struct Row {
     title: SharedString,
     /// The first line, or what the search found.
     detail: SharedString,
-    /// When it changed, or that something in it isn't saved.
+    /// When it changed or was made, or that something in it isn't saved.
     mark: SharedString,
     tags: Vec<String>,
     /// All of it, for screen readers.
@@ -63,13 +63,12 @@ pub(crate) fn rows(book: &Notebook, which: &Which) -> Vec<Row> {
         let tags = book.places().tags.iter();
         tags.map(|(tag, _)| tag).find(|tag| tag.id == *id)
     };
-    let row = |id: &Id, title: &str, detail: &str, archived: bool, at: i64| {
+    let row = |id: &Id, title: &str, detail: &str, archived: bool, time: String| {
         let title = named(title, "note");
         let summary = book.summary(id);
         let tags = summary.into_iter().flat_map(|summary| &summary.tags);
         let tags: Vec<_> = tags.filter_map(tag).collect();
         let unsaved = book.page(id).is_some_and(|page| page.is_unsaved());
-        let time = moment(at);
         let mark = match (unsaved, archived) {
             (true, _) => "Not saved".to_owned(),
             (false, true) => format!("Archived, {time}"),
@@ -94,9 +93,17 @@ pub(crate) fn rows(book: &Notebook, which: &Which) -> Vec<Row> {
     };
     if book.search().text().is_empty() {
         let notes = book.list(which).into_iter();
-        // The archive has no other notes.
         notes
-            .map(|note| row(&note.id, &note.title, &note.preview, false, note.updated_at))
+            .map(|note| {
+                // The times are those that the list goes by.
+                let time = if book.order() == Order::Created {
+                    format!("Created {}", moment(note.created_at))
+                } else {
+                    moment(note.updated_at)
+                };
+                // The archive has no other notes.
+                row(&note.id, &note.title, &note.preview, false, time)
+            })
             .collect()
     } else {
         let hits = book.search().hits().iter();
@@ -106,7 +113,7 @@ pub(crate) fn rows(book: &Notebook, which: &Which) -> Vec<Row> {
                 &hit.title,
                 &hit.snippet,
                 hit.archived,
-                hit.updated_at,
+                moment(hit.updated_at),
             )
         })
         .collect()
@@ -142,7 +149,12 @@ impl List {
         self.rows.is_empty()
     }
 
-    /// Other notes are in it than before.
+    /// Whether it makes a difference what comes first.
+    pub fn has_order(&self) -> bool {
+        self.rows.len() > 1
+    }
+
+    /// Other notes are in it than before, or they have another order.
     pub fn begin_again(&mut self) {
         self.at = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);

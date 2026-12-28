@@ -153,6 +153,8 @@ enum Pane {
     Before(Id),
     /// Before a camera that shows what someone had hidden.
     Reveal,
+    /// Whom they hear in a call, and what else can be changed in it.
+    Adjust,
     /// What someone chose for calls on this phone.
     Tuning,
     /// What others made that is in the app.
@@ -194,6 +196,7 @@ impl Pane {
             | Self::Pins(_)
             | Self::Before(_)
             | Self::Reveal
+            | Self::Adjust
             | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
@@ -308,6 +311,8 @@ pub struct Client {
     also: BTreeSet<Room>,
     /// The last message in view in each room.
     lasts: BTreeMap<Room, i64>,
+    /// The file of a message that the app saved last, by its account.
+    saved: Option<(u64, Id)>,
     calling: Calling,
     /// Where the phone is.
     zone: Zone,
@@ -375,6 +380,7 @@ impl Client {
             sending: BTreeSet::new(),
             also: BTreeSet::new(),
             lasts: BTreeMap::new(),
+            saved: None,
             calling: Calling::default(),
             zone: Zone::default(),
             orders: vec![],
@@ -660,6 +666,7 @@ impl Client {
             } => {
                 // It has nothing to write down any more.
                 self.rested(number);
+                self.saved.take_if(|(own, _)| *own == number);
                 let ended = why == Gone::ByServer;
                 let ended = ended.then(|| format!("You were signed out of {name}."));
                 self.notice = why.farewell(&name).or(ended);
@@ -807,6 +814,8 @@ impl Client {
             self.leave_trial();
             self.unsee();
             self.close_camera();
+            // Nobody holds a button of an app that isn't there.
+            self.hold_to_talk(false);
         }
         self.follow_notice();
         let mut out = vec![];
@@ -1017,7 +1026,16 @@ impl Client {
                 self.notice = None;
                 return self.jump(room, *jump, now);
             }
+            Action::Follow(room, on) => {
+                self.notice = None;
+                return self.follow_thread(room, *on, now);
+            }
             Action::Board(account, act) => return self.board_act(*account, act, now),
+            Action::OpenSaved(account, file) => {
+                self.notice = None;
+                self.hints.push(Hint::OpenSaved(*account, file.clone()));
+                return vec![];
+            }
             Action::SaveFile(account, file) => {
                 self.notice = None;
                 let hint = self.saving(*account, file);
@@ -1233,6 +1251,7 @@ impl Client {
             Pane::Reveal => return Some(self.reveal_view(account)),
             Pane::Before(channel) => return self.before_view(account, channel, notice),
             Pane::Tuning => return self.tuning_view(account, notice),
+            Pane::Adjust => return self.adjust_view(account, notice),
             Pane::Pins(room) => return self.pins_view(room, notice),
             Pane::Threads => return self.threads_view(account, notice),
             Pane::Search => return self.search_view(account),
@@ -1249,6 +1268,7 @@ impl Client {
             | Pane::Services(_)
             | Pane::Before(_)
             | Pane::Reveal
+            | Pane::Adjust
             | Pane::Tuning
             | Pane::Pins(_)
             | Pane::Threads

@@ -12,7 +12,7 @@ use aulora_api::{
     notes::{GetNote, Library, ListNotes, Note, NoteSummary, SearchNotes, Tag},
 };
 use aulora_api_client::{Link, News};
-use aulora_client_notes::{Branch, Editing, Shelves, Which};
+use aulora_client_notes::{Branch, Editing, Order, Shelves, Which};
 
 use crate::{
     Back, Doing, Now, Out, Page, Question, Rescued, STREAM, Say, Search, Want,
@@ -85,6 +85,8 @@ pub struct Notebook {
     /// The device was asked for the library that it has.
     fetching: bool,
     pub(crate) shelves: Option<Shelves>,
+    /// Nothing until somebody chooses one, here or before.
+    order: Option<Order>,
     places: OnceCell<Places>,
     version: u64,
     /// The event before the first one after the last snapshot.
@@ -120,6 +122,7 @@ impl Notebook {
             wanted: false,
             fetching: false,
             shelves: None,
+            order: None,
             places: OnceCell::new(),
             version: 0,
             head: 0,
@@ -187,10 +190,27 @@ impl Notebook {
         self.shelves.as_ref()?.note(note)
     }
 
-    /// Last changed first.
+    /// In the order that somebody chose on this device, or last changed first.
     pub fn list(&self, which: &Which) -> Vec<&NoteSummary> {
         let shelves = self.shelves.as_ref();
-        shelves.map_or_else(Vec::new, |shelves| shelves.notes(which))
+        shelves.map_or_else(Vec::new, |shelves| shelves.sorted(which, self.order()))
+    }
+
+    /// What comes first in every [`Notebook::list`].
+    pub fn order(&self) -> Order {
+        self.order.unwrap_or_default()
+    }
+
+    /// Somebody wants another order. This device remembers it.
+    pub fn sort_by(&mut self, order: Order, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.order() != order {
+            self.order = Some(order);
+            self.version += 1;
+            out.say(Say::Library);
+            out.keep(Work::Order(order));
+        }
+        self.finish(out, now)
     }
 
     /// Made once for each [`Notebook::version`].
@@ -459,7 +479,11 @@ impl Notebook {
         let mut out = Out::default();
         for back in backs {
             match back.0 {
-                Came::Opened(unsaved) => self.found(unsaved, now, &mut out),
+                Came::Opened { unsaved, order } => {
+                    // What somebody has chosen since is newer.
+                    self.order = self.order.or(order);
+                    self.found(unsaved, now, &mut out);
+                }
                 Came::Library(kept) => self.unpacked(kept.map(|kept| *kept), &mut out),
                 Came::Read(note, kept) => self.recalled(&note, kept.map(|kept| *kept), &mut out),
                 Came::Drafted { note, mark, kept } => self.drafted(&note, mark, kept, &mut out),

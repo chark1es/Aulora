@@ -9,7 +9,7 @@ use aulora_api::{
     access::Me,
     notes::{FolderChange, Library, Note, NoteChange, NotePage, TagChange},
 };
-use aulora_client_notes::{Editing, edit::draft_slot};
+use aulora_client_notes::{Editing, Order, edit::draft_slot};
 use aulora_storage::{Change, Collection, DraftSave, Edge, Event, Record, Result, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -26,6 +26,8 @@ const BODIES: Collection = number(28);
 const LIBRARY: &str = "library";
 /// The notes with unsaved text, among the drafts. No ID has a colon.
 const OPEN: &str = ":open";
+/// The order of the lists, among the drafts too, because a new snapshot leaves those alone.
+const ORDER: &str = ":order";
 /// More than a workspace can have of anything.
 const ALL: usize = 4096;
 /// So many notes can be read without a connection: those that were read last.
@@ -95,15 +97,25 @@ pub(crate) enum Work {
         /// Comes back with [`Came::Drafted`].
         mark: u64,
     },
+    /// What comes first in the lists on this device from now on.
+    Order(Order),
     Purge,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Came {
-    Opened(Vec<(Id, Editing)>),
+    Opened {
+        unsaved: Vec<(Id, Editing)>,
+        /// Nothing if nobody has ever chosen one here.
+        order: Option<Order>,
+    },
     Library(Option<Box<Kept>>),
     Read(Id, Option<Box<Note>>),
-    Drafted { note: Id, mark: u64, kept: bool },
+    Drafted {
+        note: Id,
+        mark: u64,
+        kept: bool,
+    },
 }
 
 /// The library as this device had it last.
@@ -122,6 +134,8 @@ pub struct Keeper {
     drafts: BTreeMap<Id, u64>,
     /// The revision of [`OPEN`].
     open: u64,
+    /// That of [`ORDER`].
+    order: u64,
 }
 
 /// Whether this device has text of notes that nobody has saved, also if nobody has looked at any
@@ -146,7 +160,14 @@ impl Keeper {
     /// Can wait for the disk, so never call it where something is drawn.
     pub fn run(&mut self, store: &mut Store, job: Job) -> Vec<Back> {
         let came = match job.0 {
-            Work::Open => Some(Came::Opened(self.open(store))),
+            Work::Open => {
+                let order = store.draft(STREAM, ORDER).unwrap_or_default();
+                self.order = order.revision;
+                Some(Came::Opened {
+                    unsaved: self.open(store),
+                    order: serde_json::from_str(&order.text).ok(),
+                })
+            }
             Work::Library => Some(Came::Library(library(store).map(Box::new))),
             Work::Read(note) => {
                 let found = store.record(STREAM, BODIES, note.as_str()).ok().flatten();
@@ -156,6 +177,14 @@ impl Keeper {
             Work::Draft { note, text, mark } => {
                 let kept = self.draft(store, &note, &text).is_ok();
                 Some(Came::Drafted { note, mark, kept })
+            }
+            Work::Order(order) => {
+                let text = serde_json::to_string(&order).unwrap_or_default();
+                // Without it, the next start has the order of before.
+                if let Ok(revision) = write(store, ORDER, self.order, &text) {
+                    self.order = revision;
+                }
+                None
             }
             Work::Purge => {
                 // It is hidden at once, and the store tries again by itself to erase it.

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Where a table or a slide was drawn, for tests that run in a release build.
+fixtures = []
+
 [dependencies]
 aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }

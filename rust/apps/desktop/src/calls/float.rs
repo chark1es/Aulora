@@ -1,9 +1,10 @@
-//! What can't wait for someone to open the calls: whoever rings, and that nobody hears them
-//! because a notice isn't on the screen. It takes no focus, and is said once.
+//! What can't wait for someone to open the calls: whoever rings, that nobody hears them because a
+//! notice isn't on the screen, and that nobody sees them because the connection is poor. It takes
+//! no focus, and is said once.
 use super::{Calling, Ring, home, route_to};
 use crate::people::{People, id_of};
 use aulora_calls::words;
-use aulora_media::control::JoinTarget;
+use aulora_media::{control::JoinTarget, engine::Command};
 use aulora_ui_gpui::{
     Shell,
     kit::{self, Kind},
@@ -161,6 +162,36 @@ impl Float {
         Some(card.into_any_element())
     }
 
+    /// Their camera is smaller or off, and the page of the call isn't in front, which says it too.
+    fn reduced(&self, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let shell = self.shell.upgrade()?;
+        let shell = shell.read(cx);
+        let colors = shell.cover_colors();
+        let words = self.calling.read(cx).reduced()?;
+        let calls = home()?;
+        let mut seen = shell.in_front(w, cx).into_iter();
+        if seen.any(|seen| seen.route.feature() == calls.feature()) {
+            return None;
+        }
+        let undo = kit::button(colors, "reduced.undo", "Undo", Kind::Main, true).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.calling
+                    .update(cx, |calling, cx| calling.tell(Command::UndoReduction, cx));
+            }),
+        );
+        let read = kit::button(colors, "reduced.read", "Dismiss", Kind::Other, true).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.calling
+                    .update(cx, |calling, cx| calling.accept_reduction(cx));
+            }),
+        );
+        let card = self
+            .card(cx)?
+            .child(kit::status(colors, "reduced.words", words, true))
+            .child(div().flex().flex_wrap().gap_2().child(undo).child(read));
+        Some(card.into_any_element())
+    }
+
     fn unheard(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let colors = self.shell.upgrade()?.read(cx).cover_colors();
         let calling = self.calling.read(cx);
@@ -188,6 +219,7 @@ impl Render for Float {
             .children(rings.iter().filter_map(|ring| self.ring(ring, cx)))
             .children(self.asks(cx))
             .children(self.unheard(cx))
+            .children(self.reduced(w, cx))
             .children(self.guests(w, cx))
     }
 }

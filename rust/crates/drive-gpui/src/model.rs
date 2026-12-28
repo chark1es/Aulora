@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use aulora_account::{Account, Accounts, Now as Clock};
+use aulora_account::{Account, Accounts, Now as Clock, Standing};
 use aulora_api::{
     Id,
     attachments::{Place, Start, Variant},
@@ -89,7 +89,10 @@ pub struct Files {
     phrase: Option<SharedString>,
     /// Jump has the recent files since then, until this ends.
     jumps: Option<(u64, Task<()>)>,
-    channels: Vec<Id>,
+    /// All that there were when the files heard of them last.
+    channels: Option<Vec<Id>>,
+    /// The account isn't in the workspace any more, and the files know it.
+    has_left: bool,
     _follows: [Subscription; 2],
 }
 
@@ -185,11 +188,14 @@ impl Files {
             last_view: 0,
             phrase: None,
             jumps: None,
-            channels: vec![],
+            channels: None,
+            has_left: false,
             _follows: follows,
         };
         if let Some(step) = step {
             this.follow(step, cx);
+            // It can have happened while the app was closed.
+            this.look(cx);
         }
         this
     }
@@ -220,7 +226,8 @@ impl Files {
         cx.defer(move |cx| access.meet(people, cx));
     }
 
-    /// The workspace's channels may be others now, and lists of those that are gone are erased.
+    /// The workspace's channels may be others now, and lists of those that are gone are erased. So
+    /// is everything once the account isn't in the workspace any more.
     fn look(&mut self, cx: &mut Context<Self>) {
         let Some(account) = self.account(cx) else {
             let number = self.access.number();
@@ -231,12 +238,22 @@ impl Files {
             });
             return;
         };
-        let channels: Vec<_> = account.lists.channels().cloned().collect();
-        let ids: Vec<Id> = channels.iter().map(|channel| channel.id.clone()).collect();
-        if ids != self.channels {
-            self.channels = ids;
+        let has_left = account.lists.standing() == Standing::Outside;
+        // Before all of them are here, one can only be missing because it is on its way.
+        let is_same = !account.lists.has_all_channels()
+            || self.channels.as_ref().is_some_and(|own| {
+                let ids = account.lists.channels().map(|channel| &channel.id);
+                ids.eq(own)
+            });
+        if !is_same {
+            let channels: Vec<_> = account.lists.channels().cloned().collect();
+            self.channels = Some(channels.iter().map(|own| own.id.clone()).collect());
             self.call(cx, |drive, now| drive.channels(&channels, now));
         }
+        if has_left && !self.has_left {
+            self.call(cx, |drive, now| drive.leave(now));
+        }
+        self.has_left = has_left;
     }
 
     // Everything goes through these.

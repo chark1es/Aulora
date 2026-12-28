@@ -17,6 +17,7 @@ use aulora_media::{
         AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
     },
     engine::TileKey,
+    quality::Stage as Reduction,
     settings::{BackgroundEffect, BlurStrength, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
@@ -856,6 +857,98 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     stage.wait("the camera's end", cx, move |stage, cx| !own(stage, cx));
 }
 
+/// Says for every call from now on whether the camera goes on when Mira joins.
+fn joins_seen(stage: &Stage, on: bool, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.set(|all| all.join_with_camera = on, cx);
+        });
+    });
+}
+
+/// Whether others see Mira once she has joined. `set` is what she has chosen for every call, and
+/// `turns_off` says otherwise on the page before this one.
+fn is_seen(set: bool, turns_off: bool, cx: &mut TestAppContext) -> bool {
+    const GOES_ON: &str = "Your camera goes on when you join.";
+    let mut stage = Stage::new(cx);
+    assert!(!settings(&stage, cx).join_with_camera, "off at first");
+    joins_seen(&stage, set, cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.sees("Call in voice", cx);
+    assert_eq!(stage.page(cx).contains(GOES_ON), set);
+    // The page opens no camera by itself, whatever is set.
+    let preview = "Your camera, which nobody else sees yet";
+    assert!(!stage.page(cx).contains(preview));
+    if turns_off {
+        stage.choose("Camera", cx);
+        assert!(!stage.page(cx).contains(GOES_ON));
+    }
+    stage.choose("Join", cx);
+    stage.let_in(None, cx);
+    // The engine has done everything from before once it has done this.
+    stage.choose("Mute", cx);
+    stage.wait("muting", cx, |stage, cx| {
+        stage.view(cx).unwrap().media.muted
+    });
+    stage.view(cx).unwrap().media.camera
+}
+
+#[gpui::test]
+fn nobody_is_seen_who_did_not_choose_it(cx: &mut TestAppContext) {
+    assert!(!is_seen(false, false, cx));
+}
+
+#[gpui::test]
+fn whoever_wants_it_joins_with_their_camera_on(cx: &mut TestAppContext) {
+    assert!(is_seen(true, false, cx));
+}
+
+#[gpui::test]
+fn what_somebody_says_on_the_page_counts_for_that_call(cx: &mut TestAppContext) {
+    assert!(!is_seen(true, true, cx));
+}
+
+#[gpui::test]
+fn a_background_can_be_chosen_beside_ones_own_picture(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    joins_seen(&stage, true, cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    assert!(!stage.page(cx).contains("My room, as it is"));
+    stage.choose("Show me my picture", cx);
+    stage.sees("Your camera, which nobody else sees yet", cx);
+    stage.choose("Sand", cx);
+    assert_eq!(settings(&stage, cx).background_image, "sand");
+    // It is there once, also with everything else open.
+    stage.choose("More about sound and camera", cx);
+    stage.sees("Camera quality", cx);
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let nodes = page["nodes"].as_object().unwrap().values();
+    let named = nodes.filter(|node| node["aria"]["label"] == "Sand");
+    assert_eq!(named.count(), 1);
+}
+
+#[gpui::test]
+fn whoever_shows_their_room_hears_once_that_it_can_be_covered(cx: &mut TestAppContext) {
+    const OFFER: &str = "you can put something behind you";
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    assert!(!stage.page(cx).contains(OFFER));
+    stage.choose("Camera", cx);
+    stage.sees(OFFER, cx);
+    stage.choose("Dismiss", cx);
+    assert!(!stage.page(cx).contains(OFFER));
+    assert!(settings(&stage, cx).background_offered);
+    for on in [false, true] {
+        stage.choose("Camera", cx);
+        stage.wait("the camera", cx, move |stage, cx| {
+            stage.view(cx).unwrap().media.camera == on
+        });
+    }
+    assert!(!stage.page(cx).contains(OFFER));
+}
+
 /// On a slow computer the next picture is there before the last one is drawn, again and again.
 #[gpui::test]
 fn pictures_that_never_stop_coming_leave_the_window_its_turn(cx: &mut TestAppContext) {
@@ -1353,4 +1446,31 @@ fn whoever_was_put_out_can_be_let_back_in(cx: &mut TestAppContext) {
     let (_, args) = stage.command("calls.remove", cx);
     assert_eq!(args["user"], "ana");
     assert_eq!(args["removed"], false);
+}
+
+#[gpui::test]
+fn whoever_has_a_poor_connection_reads_it_until_they_put_it_away(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    // In one go, before the engine says how it really is.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            let is = |calling: &mut Calling, camera: bool, stage: Reduction| {
+                let (_, view) = calling.now.as_mut().unwrap();
+                (view.media.camera, view.reduction) = (camera, stage);
+                calling.reduced()
+            };
+            assert_eq!(is(calling, true, Reduction::Full), None);
+            let words = is(calling, true, Reduction::Reduced).unwrap();
+            assert!(words.contains("a smaller picture"), "{words}");
+            calling.accept_reduction(cx);
+            assert_eq!(calling.reduced(), None);
+            // The next step is something new.
+            let words = is(calling, false, Reduction::AudioOnly).unwrap();
+            assert!(words.contains("was turned off"), "{words}");
+            calling.accept_reduction(cx);
+            calling.moved(cx);
+            assert_eq!(calling.accepted, None, "nothing is reduced any more");
+        });
+    });
 }

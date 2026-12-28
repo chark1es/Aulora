@@ -375,3 +375,109 @@ fn a_switch_that_the_system_decides_is_disabled_and_says_why() {
     press(&mut v, "space");
     v.update(|_, cx| assert!(!Settings::get(cx).saved().reduce_motion));
 }
+
+/// Goes on with Tab until this control has the keyboard.
+fn tab_to(v: &mut VisualTestContext, id: &str) {
+    for _ in 0..200 {
+        if crate::tests::focused(v) == id {
+            return;
+        }
+        press(v, "tab");
+    }
+    panic!("Tab never came to {id}");
+}
+
+/// What this control says to a screen reader, if it is there.
+fn says(v: &mut VisualTestContext, id: &str) -> Option<String> {
+    let page = tree(v);
+    let nodes = crate::tests::manifest::controls(&page);
+    let label = nodes.get(id)?["label"].as_str();
+    label.map(str::to_owned)
+}
+
+#[test]
+fn a_shortcut_is_changed_with_the_keyboard_alone() {
+    let (mut v, s) = shell();
+    let tab = open_settings(&mut v, &s);
+    v.run_until_parked();
+    let id = |name: &str| format!("settings.{name}.view.{}", tab.0);
+    let mac = cfg!(target_os = "macos");
+    let held = |key: &str| format!("{}-{key}", if mac { "cmd" } else { "ctrl" });
+    let label = |key: &str| format!("{}{key}", if mac { "⌘" } else { "Ctrl+" });
+    let own = if mac { "⌥J" } else { "Alt+J" };
+    let (row, field, problem) = (id("key.find"), id("key.find.new"), id("key.find.problem"));
+    let saved = |v: &mut VisualTestContext| v.update(|_, cx| Settings::get(cx).saved().keys);
+
+    tab_to(&mut v, &row);
+    assert_eq!(says(&mut v, &row).unwrap(), format!("Find, {}", label("F")));
+    press(&mut v, "enter");
+    assert_eq!(crate::tests::focused(&mut v), field);
+    assert_eq!(says(&mut v, &field).unwrap(), "New shortcut for Find");
+    // Keys that are taken say so, and don't do what they do elsewhere.
+    for (keys, why) in [
+        (held("k"), "already “Jump to…”"),
+        (held("w"), "already “Close Tab”"),
+        (held("c"), "needed for writing and copying"),
+        ("j".to_owned(), "Hold "),
+    ] {
+        press(&mut v, &keys);
+        let said = says(&mut v, &problem).unwrap();
+        assert!(said.contains(why), "{keys}: {said}");
+        assert_eq!(crate::tests::focused(&mut v), field);
+    }
+    v.update(|_, cx| {
+        let s = s.read(cx);
+        assert!(s.popup.is_none());
+        assert_eq!(s.workspace.current().active(), tab);
+    });
+    press(&mut v, "escape");
+    assert_eq!(crate::tests::focused(&mut v), row);
+    assert_eq!(saved(&mut v), "");
+
+    press(&mut v, "enter");
+    press(&mut v, "alt-j");
+    assert_eq!(crate::tests::focused(&mut v), row);
+    let changed = format!("Find, {own}, changed");
+    assert_eq!(says(&mut v, &row).unwrap(), changed);
+    assert_eq!(saved(&mut v), "find alt-j\n");
+    v.update(|_, cx| assert_eq!(s.read(cx).feedback.announcement, "Shortcut changed"));
+
+    // Its old keys are free for another command.
+    tab_to(&mut v, &id("key.new-tab"));
+    press(&mut v, "enter");
+    press(&mut v, &held("f"));
+    assert!(saved(&mut v).contains("new-tab "));
+    // Whoever holds them a moment longer opens nothing yet, and the next press counts.
+    let is_open = |v: &mut VisualTestContext| {
+        v.run_until_parked();
+        v.update(|_, cx| s.read(cx).popup.is_some())
+    };
+    v.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse(if mac { "cmd-f" } else { "ctrl-f" }).unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert!(!is_open(&mut v));
+    assert_eq!(crate::tests::focused(&mut v), id("key.new-tab"));
+    press(&mut v, &held("f"));
+    assert!(is_open(&mut v));
+    press(&mut v, "escape");
+    assert!(!is_open(&mut v));
+    tab_to(&mut v, &row);
+    press(&mut v, "enter");
+    tab_to(&mut v, &id("key.find.usual"));
+    press(&mut v, "enter");
+    let said = says(&mut v, &problem).unwrap();
+    assert!(said.contains("already “New Tab”"), "{said}");
+    tab_to(&mut v, &id("key.find.remove"));
+    press(&mut v, "enter");
+    assert_eq!(crate::tests::focused(&mut v), row);
+    let none = "Find, No shortcut, changed";
+    assert_eq!(says(&mut v, &row).unwrap(), none);
+
+    tab_to(&mut v, &id("keys.usual"));
+    press(&mut v, "enter");
+    assert_eq!(saved(&mut v), "");
+    assert_eq!(crate::tests::focused(&mut v), id("key.jump"));
+    assert_eq!(says(&mut v, &row).unwrap(), format!("Find, {}", label("F")));
+}

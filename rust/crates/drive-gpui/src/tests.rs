@@ -9,7 +9,7 @@ use aulora_api::{
 use aulora_drive::{Change, Fresh, Say, Take};
 use aulora_feature::{
     Access, account,
-    fixtures::{Played, SERVER, id},
+    fixtures::{self, Played, SERVER, id},
 };
 use gpui::{Context, Entity, TestAppContext};
 use serde_json::{Value, json};
@@ -106,6 +106,67 @@ fn all_tabs_share_the_files_of_an_account(cx: &mut TestAppContext) {
     });
     // Nothing of it is left once nobody is signed in.
     stage.play(cx, Played::sign_out);
+    assert!(stage.names(cx).is_empty());
+}
+
+#[gpui::test]
+fn the_files_of_a_channel_go_once_it_is_certain_that_it_is_gone(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let trail = Shelf::Channel(id("trail"));
+    let there = |cx: &mut TestAppContext| {
+        stage.files.read_with(cx, |files, cx| {
+            let list = files.drive(cx).and_then(|drive| drive.list(&trail));
+            list.map_or(0, |list| list.files().len())
+        })
+    };
+    let channels = |names: &[&str]| {
+        let all = names.iter().map(|name| fixtures::channel(name, "text", 0));
+        all.collect::<Vec<_>>()
+    };
+    let workspace = |all: &[Value], more: bool| {
+        let mut workspace = fixtures::workspace(&[], all);
+        workspace["access"] = fixtures::access(all, more);
+        workspace
+    };
+    stage.play(cx, |server, cx| {
+        server.snapshot("user:mira", 1, fixtures::user(true, &[], false), cx);
+        server.snapshot("workspace", 1, workspace(&channels(&["trail"]), false), cx);
+    });
+    stage.files.update(cx, |files, cx| {
+        files.call(cx, |drive, now| drive.open_list(&trail, now));
+    });
+    cx.run_until_parked();
+    let page = json!({"files": [file("a")], "next": null});
+    stage.play(cx, |server, cx| {
+        server.snapshot("files:channel:trail", 1, page, cx);
+    });
+    assert_eq!(there(cx), 1);
+    // A long list comes in pages, and the channel can be on the next one.
+    stage.play(cx, |server, cx| {
+        server.snapshot("workspace", 2, workspace(&channels(&["lake"]), true), cx);
+    });
+    assert_eq!(there(cx), 1);
+    // It was the last one that this person had.
+    stage.play(cx, |server, cx| {
+        server.snapshot("workspace", 3, workspace(&[], false), cx);
+    });
+    assert_eq!(there(cx), 0);
+}
+
+#[gpui::test]
+fn nothing_stays_of_whoever_is_not_in_the_workspace_any_more(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.open_mine(cx);
+    let page = json!({"files": [file("a")], "next": null});
+    stage.play(cx, |server, cx| {
+        server.snapshot("user:mira", 1, fixtures::user(true, &[], false), cx);
+        server.snapshot("files:user:mira", 1, page, cx);
+    });
+    assert_eq!(stage.names(cx), ["a"]);
+    // No stream ends: after a pause without a connection only this says so.
+    stage.play(cx, |server, cx| {
+        server.snapshot("user:mira", 2, fixtures::user(false, &[], false), cx);
+    });
     assert!(stage.names(cx).is_empty());
 }
 

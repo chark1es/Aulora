@@ -16,7 +16,7 @@ use crate::{
     workspace::WorkspaceFeature,
 };
 use async_channel::Sender;
-use aulora_account::Accounts;
+use aulora_account::{Accounts, Standing};
 use aulora_api::meetings::Meeting;
 use aulora_client_notices::Badge;
 use aulora_client_update::{Done, Phase};
@@ -661,6 +661,11 @@ impl Desktop {
                 for server in all.iter().filter_map(id_of).collect::<Vec<_>>() {
                     aulora_ui_connections::keep(&server, cx);
                 }
+            }
+            let all = people.read(cx).accounts().all().iter();
+            let outside = all.filter(|own| own.lists.standing() == Standing::Outside);
+            for account in outside.map(|own| own.number).collect::<Vec<_>>() {
+                aulora_drive_gpui::left(account, cx);
             }
             if let Some(desktop) = desktop.upgrade() {
                 desktop.follow_people(cx);

@@ -485,13 +485,17 @@ impl Shell {
         self.directory_overlay = None;
     }
     pub(super) fn focus_server(&self, w: &mut Window, cx: &mut Context<Self>) {
+        self.name_server(w, cx);
+        w.focus(&self.restore(cx), cx);
+    }
+    /// The window and its search have the server's name, and the keyboard stays where it is.
+    pub(super) fn name_server(&self, w: &mut Window, cx: &mut Context<Self>) {
         let name = self.server_info(cx).name.clone();
         w.set_window_title(&format!("Aulora · {name}"));
         self.search.update(cx, |f, cx| {
             f.reset(w, cx);
             f.placeholder = format!("Search {name}").into();
         });
-        w.focus(&self.restore(cx), cx);
         cx.notify();
     }
     pub(super) fn focused_tab(&self, w: &Window) -> Option<Tab> {

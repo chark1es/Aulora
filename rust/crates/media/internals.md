@@ -151,7 +151,7 @@ itself. *Flat* noise reaches 24 kHz. *Hiss* falls off from about 5 kHz.
 
 | | Why |
 | --- | --- |
-| Voice isolation (V12) | Needs an inference runtime, which the owner hasn't approved. The setting is kept and the enhanced level runs |
+| Voice isolation (V12) | Not in 2.0. Whoever had it in 1.x gets the enhanced level |
 | Backgrounds on phones (V13) | `phone::hosts` has no effects yet, so the camera stays off for whoever hid their room, and the app asks. Computers find the person with [`crates/person`](../person/README.md) |
 | Transcribing people on phones | libwebrtc has the microphone there and doesn't hand its sound out, so they are missing from transcripts. `StoppedBecause::Unsupported` lets the window say so |
 | Previews on macOS 13, and any list on Wayland | The system offers neither. Wayland shows its own picker |
