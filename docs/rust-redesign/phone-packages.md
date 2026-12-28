@@ -96,6 +96,13 @@ By name only. Never send a value to anybody.
 - [ ] A new ID `dev.spwnd.aulora.notices` with the same group, and an App Store profile for it, as the new secret
       `IOS_NOTICES_PROFILE_BASE64`
 
+**The push relay**
+
+- [ ] Update the relay that wakes the apps from the stores, once a release of 1.9.x has the relay that knows `"v": 2`.
+      Do it before 2.0 is in a store. The order doesn't matter otherwise: servers and apps of 1.x go on as before with it.
+      Until then Android shows "New message" by itself for every push of a 2.0 server, also during quiet hours, and a
+      touch still leads to the message. iPhones notice no difference
+
 **To confirm**
 
 - [ ] Apple, export compliance: 1.x says that it uses no encryption that needs papers, and the package repeats that. 2.0
