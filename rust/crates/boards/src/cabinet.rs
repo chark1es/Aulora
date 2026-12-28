@@ -144,6 +144,28 @@ impl Words {
 #[derive(Debug, PartialEq)]
 pub struct Job(pub(crate) Work);
 
+impl Job {
+    /// What comes back if this account has no store, as if nothing was in it.
+    pub fn without_store(&self) -> Option<Back> {
+        let words = String::new();
+        let came = match &self.0 {
+            Work::OpenList => Came::List(None),
+            Work::Open(board) => Came::Board {
+                board: board.clone(),
+                kept: None,
+                words,
+            },
+            Work::OpenCard { card, .. } => Came::Card {
+                card: card.clone(),
+                kept: None,
+                words,
+            },
+            _ => return None,
+        };
+        Some(Back(came))
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Work {
     OpenList,
