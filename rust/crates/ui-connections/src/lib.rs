@@ -11,6 +11,7 @@ mod make;
 mod meetings;
 mod model;
 mod parts;
+mod pick;
 mod thread;
 mod transcript;
 mod written;
@@ -38,6 +39,7 @@ pub use self::{
     guests::{GuestsView, Waiting},
     linked::Linked,
     meetings::Join,
+    pick::{Pick, choose_from_github},
 };
 pub use aulora_connections::Hosted;
 

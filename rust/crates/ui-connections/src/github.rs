@@ -147,6 +147,52 @@ pub fn item(look: &Look, name: &str, item: &Item, now: i64, offset: Offset) -> S
         .on_click(to(look, &page_of(item)))
 }
 
+/// Asks for the person's repositories and for these lists, unless somebody has already.
+pub fn ask(model: &Entity<Model>, lists: Vec<Shown>, cx: &mut App) {
+    let model = model.clone();
+    // The model can be what is changing.
+    cx.defer(move |cx| {
+        let Some(services) = model.read(cx).services(cx) else {
+            return;
+        };
+        if !is_connected(services) {
+            return;
+        }
+        let github = services.github();
+        let owners = !is_asked(github.owners());
+        let missing: Vec<u64> = github
+            .owners()
+            .items()
+            .iter()
+            .filter(|owner| !owner.suspended)
+            .map(|owner| owner.id)
+            .filter(|owner| !github.repositories(*owner).is_some_and(is_asked))
+            .collect();
+        let mut lists = lists;
+        lists.retain(|shown| !github.items(shown).is_some_and(is_asked));
+        if !owners && missing.is_empty() && lists.is_empty() {
+            return;
+        }
+        model.update(cx, |model, cx| {
+            if owners {
+                model.drive(cx, |services, accounts, now| {
+                    services.open_owners(accounts, false, now)
+                });
+            }
+            for owner in missing {
+                model.drive(cx, |services, accounts, now| {
+                    services.open_repositories(accounts, owner, false, now)
+                });
+            }
+            for shown in lists {
+                model.drive(cx, |services, accounts, now| {
+                    services.open_items(accounts, &shown, false, now)
+                });
+            }
+        });
+    });
+}
+
 pub struct HubView {
     model: Option<Entity<Model>>,
     host: Host,
@@ -187,48 +233,9 @@ impl HubView {
 
     /// Asks for what this page shows and nobody has asked for yet.
     fn look(&mut self, cx: &mut Context<Self>) {
-        let Some(model) = self.model.clone() else {
-            return;
-        };
-        let shown = self.shown();
-        // The model can be what is changing.
-        cx.defer(move |cx| {
-            let Some(services) = model.read(cx).services(cx) else {
-                return;
-            };
-            let connected = is_connected(services);
-            let github = services.github();
-            let owners = !is_asked(github.owners());
-            let missing: Vec<u64> = github
-                .owners()
-                .items()
-                .iter()
-                .filter(|owner| !owner.suspended)
-                .map(|owner| owner.id)
-                .filter(|owner| !github.repositories(*owner).is_some_and(is_asked))
-                .collect();
-            let items = shown.filter(|shown| !github.items(shown).is_some_and(is_asked));
-            if !connected || (!owners && missing.is_empty() && items.is_none()) {
-                return;
-            }
-            model.update(cx, |model, cx| {
-                if owners {
-                    model.drive(cx, |services, accounts, now| {
-                        services.open_owners(accounts, false, now)
-                    });
-                }
-                for owner in missing {
-                    model.drive(cx, |services, accounts, now| {
-                        services.open_repositories(accounts, owner, false, now)
-                    });
-                }
-                if let Some(shown) = items {
-                    model.drive(cx, |services, accounts, now| {
-                        services.open_items(accounts, &shown, false, now)
-                    });
-                }
-            });
-        });
+        if let Some(model) = &self.model {
+            ask(model, self.shown().into_iter().collect(), cx);
+        }
     }
 
     fn choose(&mut self, kind: Sort, filter: Filter, cx: &mut Context<Self>) {

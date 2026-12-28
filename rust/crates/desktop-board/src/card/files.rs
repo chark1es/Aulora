@@ -1,8 +1,11 @@
 //! What is on a card besides its texts: files, and links to other things.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
-use aulora_api::board::{Card, Link, LinkKind, github_link};
+use aulora_api::{
+    access::Addon,
+    board::{Card, Link, LinkKind, github_link},
+};
 use aulora_boards::{Added, FileInfo, Going, github_name};
 use aulora_client_board::Change;
 use aulora_client_files::words::{clean, size};
@@ -16,6 +19,7 @@ use gpui::{
 
 use super::CardView;
 use crate::{
+    Chosen, FromGitHub,
     desk::{col, row},
     model::{Said, Saving},
 };
@@ -288,6 +292,34 @@ impl CardView {
         self.change(Change::GithubLink(url, true), cx);
     }
 
+    /// Whether something can be chosen from GitHub here.
+    fn has_github(&self, cx: &App) -> bool {
+        let account = self.desk.model.read(cx).access().workspace(cx);
+        let about = account.and_then(|account| account.lists.workspace());
+        cx.has_global::<FromGitHub>()
+            && about.is_some_and(|about| about.addons.contains(&Addon::Github))
+    }
+
+    fn choose_link(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.chooser.take().is_some() {
+            return;
+        }
+        let this = cx.weak_entity();
+        let chosen: Chosen = Rc::new(move |url, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.chooser = None;
+                this.change(Change::GithubLink(url, true), cx);
+                cx.notify();
+            });
+        });
+        let host = self.desk.host.clone();
+        self.chooser = cx.update_global::<FromGitHub, _>(|from, cx| (from.0)(&host, chosen, cx));
+        if self.chooser.is_none() {
+            self.link_problem = Some("Connect your GitHub account first, in Connected accounts.");
+        }
+    }
+
     /// What it points to, and where that is. It never says more than this person knows from
     /// elsewhere, because they may not be allowed to see it.
     fn target(&self, link: &Link, cx: &App) -> (String, Option<Route>, Option<String>) {
@@ -410,6 +442,23 @@ impl CardView {
                     self.desk.id("link.note"),
                     "Everyone who sees this board sees the address.",
                 ))
+                .when(self.has_github(cx), |x| {
+                    let open = self.chooser.is_some();
+                    let words = if open {
+                        "Close the choice"
+                    } else {
+                        "Choose from GitHub"
+                    };
+                    let id = self.desk.id("link.choose");
+                    x.child(
+                        row().child(
+                            kit::button(colors, id, words, Kind::Other, true)
+                                .aria_expanded(open)
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_link(cx))),
+                        ),
+                    )
+                })
+                .children(self.chooser.clone())
                 .children(
                     self.link_problem
                         .map(|why| kit::status(colors, self.desk.id("link.problem"), why, true)),
