@@ -151,6 +151,18 @@ the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 A quote isn't stored with its words, because the quoted message can be deleted without an event about
 the message that quotes it.
 
+## Boards
+
+[`aulora-client-board`](../crates/client-board/README.md) has the rules that every client shares.
+[`features/board`](features/board/src/lib.rs) adds what a browser needs:
+
+- **Moving a card.** By [dragging](features/board/src/drag.rs), with the arrow keys on its handle, or in a
+  dialog. All three make the same move, and a screen reader hears where the card went.
+- **Changing a card.** [`Whole::change`](features/board/src/card.rs) shows a change at once and sends one
+  at a time. After a conflict it goes over the card as it is by then.
+- **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
+  changed it, their text stands beside it.
+
 ## Budget
 
 | Part | Limit, Brotli |
@@ -162,6 +174,7 @@ the message that quotes it.
 | Later: people and invites | 33 kB (now 30 kB) |
 | Later: settings | 43 kB (now 39 kB) |
 | Later: administration | 65 kB (now 60 kB) |
+| Later: boards | 60 kB (not measured yet) |
 | Later: what these share | 42 kB (was 19 kB before the parser for addresses moved here) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
