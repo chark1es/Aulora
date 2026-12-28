@@ -346,7 +346,7 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                     }
                     Client::Unsubscribe { .. } => cursor = None,
                     Client::Ping => send(&mut socket, &Server::Pong).await?,
-                    Client::Signal { .. } => {}
+                    Client::Signal { .. } | Client::Activity { .. } => {}
                     Client::Check(call) => {
                         send(&mut socket, &Server::Absent { op: call.op }).await?;
                     }
