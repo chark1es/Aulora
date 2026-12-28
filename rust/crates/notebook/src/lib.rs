@@ -89,8 +89,8 @@ pub enum Say {
     Created(Id),
     /// An earlier version is the note's text again.
     Restored(Id),
-    /// Say why something didn't work.
-    Tell(String),
+    /// Say beside this note why something didn't work.
+    Tell { note: Id, why: String },
     /// Access has ended. Offer these words for copying, once.
     Rescue(Vec<Rescued>),
     /// After [`Notebook::pause`]: the device has everything that isn't saved, or can't keep it.
@@ -122,6 +122,11 @@ impl Out {
         if !self.says.contains(&say) {
             self.says.push(say);
         }
+    }
+
+    fn tell(&mut self, note: Id, why: &str) {
+        let why = why.to_owned();
+        self.say(Say::Tell { note, why });
     }
 
     fn keep(&mut self, work: keeper::Work) {

@@ -44,7 +44,6 @@ pub(crate) enum Side {
 /// Where the keyboard goes with the next frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Enter {
-    Title,
     Text,
     Side,
     Reading,
@@ -182,7 +181,7 @@ impl NoteView {
                 self.host
                     .announce("This version is the note’s text again", cx);
             }
-            Say::Tell(why) => self.problem = Some(why.clone()),
+            Say::Tell { note, why } if *note == self.id => self.problem = Some(why.clone()),
             Say::Acted { act, result } if self.act == Some(*act) => {
                 self.act = None;
                 self.problem = result.as_ref().err().cloned();
@@ -210,8 +209,15 @@ impl NoteView {
             self.body.set_value("", cx);
             return self.name_tab("Note".into(), cx);
         };
-        let (title, body) = (page.title().to_owned(), page.body().to_owned());
+        let title = page.title().to_owned();
         let (version, there) = (page.version(), page.note().is_some());
+        // While someone types, nobody sees it, and reading a long text takes time.
+        if !page.is_writing() || self.preview || page.is_gone() {
+            self.prose.set(page.body());
+        }
+        let composing = self.title.is_composing(cx) || self.body.is_composing(cx);
+        let new = self.shown != Some(version) && !composing;
+        let body = new.then(|| page.body().to_owned());
         let conflict = page.conflict();
         let people = page.note().map(|note| note.summary.last_editor.clone());
         let history = page.history();
@@ -224,9 +230,7 @@ impl NoteView {
         let compared = history.and_then(|history| history.compared()).cloned();
         self.conflict.set(conflict.as_ref());
         self.compare.set(compared.as_ref());
-        self.prose.set(&body);
-        let composing = self.title.is_composing(cx) || self.body.is_composing(cx);
-        if self.shown != Some(version) && !composing {
+        if let Some(body) = body {
             self.shown = Some(version);
             let old = self.body.value(cx);
             let end = |field: &Field| field.selection(cx).map_or(0, |chosen| chosen.end);
@@ -475,6 +479,7 @@ impl NoteView {
                         Enter::Text
                     };
                     this.enters = Some(next);
+                    this.sync(cx);
                     cx.notify();
                 }),
             );
@@ -834,9 +839,8 @@ impl NoteView {
         let writing = self.page(cx).is_some_and(Page::is_writing) && !self.preview;
         let focus = match to {
             Enter::Side => self.side_focus.clone(),
-            Enter::Title if writing => self.title.focus_handle(cx),
             Enter::Text | Enter::Reading if writing => self.body.focus_handle(cx),
-            Enter::Title | Enter::Text | Enter::Reading => self.prose.focus_handle().clone(),
+            Enter::Text | Enter::Reading => self.prose.focus_handle().clone(),
         };
         w.focus(&focus, cx);
     }

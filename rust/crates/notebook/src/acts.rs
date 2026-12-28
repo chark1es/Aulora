@@ -214,7 +214,7 @@ impl Notebook {
                     }
                     created(&value, &mut out);
                 }
-                Err(error) => out.say(Say::Tell(error.message)),
+                Err(error) => out.tell(from, &error.message),
             },
             Some(Acting::Plain(creates)) => {
                 if let (true, Ok(value)) = (creates, &result) {

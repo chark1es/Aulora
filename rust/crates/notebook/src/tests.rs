@@ -510,7 +510,11 @@ fn a_box_is_ticked_without_writing() {
     hand.done(act, Err(failure(Code::Conflict, "Changed.")));
     hand.answer(&note("a", 2, "- [ ] maps"));
     assert_eq!(hand.page("a").body(), "- [ ] maps");
-    assert!(hand.says.contains(&Say::Tell(words::CHANGED.into())));
+    let told = Say::Tell {
+        note: id("a"),
+        why: words::CHANGED.into(),
+    };
+    assert!(hand.says.contains(&told));
     assert!(hand.change().is_none());
 }
 

@@ -141,16 +141,17 @@ impl Notebook {
     /// Someone wants to write. Every view of the note then has the same field.
     pub fn begin_writing(&mut self, note: &Id, now: Now) -> Out {
         if let Err(why) = self.may(Doing::Edit, now) {
-            return self.refuse(why, now);
+            return self.refuse(note, why, now);
         }
+        let id = note.clone();
         self.with(note, now, |page, out| match (&page.editing, &page.note) {
             (Some(_), _) => page.finishing = false,
             // Its text is missing here, and saving would replace it with nothing.
             (None, Some(note)) if note.summary.damaged => {
-                out.say(Say::Tell(words::DAMAGED.into()));
+                out.tell(id, words::DAMAGED);
             }
             (None, Some(note)) if !page.gone => page.editing = Some(Editing::new(note)),
-            _ => out.say(Say::Tell(words::NOT_OPEN.into())),
+            _ => out.tell(id, words::NOT_OPEN),
         })
     }
 
@@ -237,11 +238,12 @@ impl Notebook {
     /// Ticks a box in the text that is shown, or clears it.
     pub fn tick_box(&mut self, note: &Id, tick: Tick, now: Now) -> Out {
         if let Err(why) = self.may(Doing::Edit, now) {
-            return self.refuse(why, now);
+            return self.refuse(note, why, now);
         }
+        let id = note.clone();
         self.with(note, now, |page, out| {
             let Some(body) = ticked(page.body(), tick) else {
-                return out.say(Say::Tell(words::CHANGED.into()));
+                return out.tell(id, words::CHANGED);
             };
             if page.editing.is_none() {
                 page.editing = page.note.as_ref().map(Editing::new);
@@ -261,7 +263,7 @@ impl Notebook {
     /// [`Say::Created`] says which. Here it is discarded then.
     pub fn as_new(&mut self, note: &Id, now: Now) -> Out {
         if let Err(why) = self.now_may(Doing::Create, now) {
-            return self.refuse(why, now);
+            return self.refuse(note, why, now);
         }
         let mut out = Out::default();
         let twice = |acting: &Acting| matches!(acting, Acting::New(from, _) if from == note);
@@ -270,7 +272,7 @@ impl Notebook {
         };
         if page.is_unsaved() && !self.acts.values().any(twice) {
             if page.title().trim().is_empty() {
-                return self.refuse(words::UNNAMED.into(), now);
+                return self.refuse(note, words::UNNAMED.into(), now);
             }
             let summary = page.note.as_ref().map(|note| &note.summary);
             let folder = summary.and_then(|summary| summary.folder.clone());
@@ -458,7 +460,7 @@ impl Notebook {
         page.weigh();
         if page.quick && page.contested {
             page.drop_words(now);
-            out.say(Say::Tell(words::CHANGED.into()));
+            out.tell(id.clone(), words::CHANGED);
         } else if page.is_unsaved() || page.kept.is_some() {
             // The draft says what it began from, and that can be something else now.
             page.write_soon(now);
@@ -532,9 +534,10 @@ impl Notebook {
         }
     }
 
-    pub(crate) fn refuse(&mut self, why: String, now: Now) -> Out {
+    fn refuse(&mut self, note: &Id, why: String, now: Now) -> Out {
         let mut out = Out::default();
-        out.say(Say::Tell(why));
+        let note = note.clone();
+        out.say(Say::Tell { note, why });
         self.finish(out, now)
     }
 

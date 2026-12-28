@@ -1,5 +1,7 @@
 //! The home of Notes: folders and tags at the side, and the notes of one of them.
 
+use std::collections::BTreeSet;
+
 use aulora_api::{
     Id,
     notes::{
@@ -8,7 +10,7 @@ use aulora_api::{
     },
 };
 use aulora_client_notes::Which;
-use aulora_notebook::{Act, Age, Doing, Notebook, Say, State, words};
+use aulora_notebook::{Act, Age, Doing, Notebook, Page, Say, State, words};
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
     Field,
@@ -54,6 +56,8 @@ pub(crate) struct Library {
     model: Entity<Model>,
     which: Which,
     list: List,
+    /// Notes whose row says that they aren't saved.
+    unsaved: BTreeSet<Id>,
     find: Field,
     /// What the field and the search both had last.
     known: SharedString,
@@ -86,6 +90,7 @@ impl Library {
             host,
             model,
             which: Which::All,
+            unsaved: BTreeSet::new(),
             find,
             known: SharedString::default(),
             form: None,
@@ -109,12 +114,28 @@ impl Library {
 
     fn hear(&mut self, say: &Say, cx: &mut Context<Self>) {
         match say {
-            Say::Library | Say::Note(_) => self.fill(cx),
+            Say::Library => self.fill(cx),
+            Say::Note(note) => {
+                let page = self.book(cx).and_then(|book| book.page(note));
+                let unsaved = page.is_some_and(Page::is_unsaved);
+                // Every letter that someone types comes here.
+                let known = if unsaved {
+                    !self.unsaved.insert(note.clone())
+                } else {
+                    !self.unsaved.remove(note)
+                };
+                if known {
+                    return;
+                }
+                self.fill(cx);
+            }
             Say::Found => {
                 self.follow_search(cx);
                 self.fill(cx);
             }
-            Say::Created(note) if self.act.is_some() => self.made = Some(note.clone()),
+            Say::Created(note) if self.act.is_some() && self.form == Some(Form::Note) => {
+                self.made = Some(note.clone());
+            }
             Say::Acted { act, result } if self.act == Some(*act) => {
                 self.act = None;
                 match result {
