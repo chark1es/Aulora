@@ -3,12 +3,26 @@ name: Rust desktop shell
 on:
   push:
     branches: [main]
+    # The excluded folders are Cargo workspaces of their own with their own
+    # workflows. Nothing in this workspace reads them.
     paths:
       - "rust/**"
+      - "!rust/files/**"
+      - "!rust/web/**"
+      - "!rust/crates/media/**"
+      - "!rust/m0e/**"
+      - "!rust/BACKLOG.md"
       - ".github/workflows/rust-shell.yml"
   pull_request:
+    # The excluded folders are Cargo workspaces of their own with their own
+    # workflows. Nothing in this workspace reads them.
     paths:
       - "rust/**"
+      - "!rust/files/**"
+      - "!rust/web/**"
+      - "!rust/crates/media/**"
+      - "!rust/m0e/**"
+      - "!rust/BACKLOG.md"
       - ".github/workflows/rust-shell.yml"
   merge_group:
   workflow_dispatch:
