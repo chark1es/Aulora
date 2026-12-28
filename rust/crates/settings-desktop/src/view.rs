@@ -470,6 +470,15 @@ impl View {
         cx.notify();
     }
 
+    /// Whether this text was changed here and isn't saved.
+    pub fn is_unsaved(&self, field: &Field, cx: &App) -> bool {
+        let model = self.model.as_ref().zip(self.page());
+        model.is_some_and(|(model, page)| {
+            let changed = model.read(cx).settings.changed(page);
+            changed.contains(field)
+        })
+    }
+
     /// For something new. Nothing if this computer has no chance to give.
     pub fn new_id(&self, cx: &App) -> Option<Id> {
         self.model.as_ref()?.read(cx).access.new_id(cx)

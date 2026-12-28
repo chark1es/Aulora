@@ -67,6 +67,11 @@ The events are `Ready`, `Message`, `MessageUpdate`, `MessageDelete`, `ReactionAd
 - **Events of the last hour are kept.** Store `events.cursor()` and start with `bot.listen_from(cursor)`,
   and the bot goes on where it was. `Missed` says that it was away for longer.
 - **A bot doesn't hear itself,** unless you ask with `events.with_own()`.
+- **Don't print messages.** If Aulora runs your program, everybody who manages bots can read what it prints,
+  and what it says when it crashes. They may not be in the conversation or see the channel that a message
+  came from. Print IDs instead of texts, also in errors.
+- **With another token, a bot leaves conversations.** It stays only in those that the person who made the
+  token is in. Whoever writes to it again begins a new one.
 - **A name in a text tells nobody.** Put the person into `mentions`.
 - **Errors.** `error.code()` says why the server refused, for example `Code::Denied`. If the token was
   replaced, `is_final()` is true and `run` ends. While a bot is switched off, it keeps asking.

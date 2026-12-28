@@ -6,6 +6,7 @@
 
 mod acts;
 mod asks;
+mod careful;
 mod form;
 mod making;
 mod page;
@@ -17,8 +18,8 @@ mod tests;
 pub mod words;
 
 pub use aulora_client_settings::{
-    Grants, May, Rights, Why, bot, features, features::UNCHANGED, parse_rights, secret, terms,
-    variables,
+    Grants, May, Rights, Why, bot, features, features::UNCHANGED, kept_out, parse_rights, secret,
+    terms, variables,
 };
 
 pub use self::{

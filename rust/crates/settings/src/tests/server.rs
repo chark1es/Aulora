@@ -372,3 +372,72 @@ fn settings_of_transcripts_follow_the_server_while_someone_looks() {
     let question = aulora_api::transcripts::GetTranscriptionSettings {};
     assert!(app.settings.answer(&question).value.is_none());
 }
+
+/// What the server says about the newest code of the bot.
+fn code_of(files: &[(&str, &str)]) -> Value {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(path, content)| json!({"path": path, "content": content}))
+        .collect();
+    json!({
+        "revision": {
+            "revision": 3, "language": "python", "by": "mira", "mcp": false, "at": START,
+        },
+        "files": files, "env": [],
+    })
+}
+
+#[test]
+fn a_file_gets_another_name_with_its_newest_text() {
+    let mut app = App::member(false, &[Permission::ManageBots]);
+    app.server.insert("bots.list", json!([bot(None)]));
+    let runner = json!({"hosting": true, "online": true, "seenAt": START});
+    app.server.insert("bots.runner", runner);
+    app.server.insert("bots.revisions", json!([]));
+    app.server.insert("bots.logs", json!([]));
+    app.server
+        .insert("bots.source", code_of(&[("main.py", "old"), ("b.py", "b")]));
+    let page = Page::Bot(id("b1"));
+    app.open(&page);
+    let rename = |app: &mut App, from: &str, to: &str| {
+        app.call(|settings, accounts, now| {
+            settings.rename_file(accounts, &id("b1"), from, to, now)
+        });
+    };
+    // Somebody else has saved it meanwhile. Their text isn't lost.
+    app.server
+        .insert("bots.source", code_of(&[("main.py", "new"), ("b.py", "b")]));
+    rename(&mut app, "main.py", "lib/start.py");
+    let (_, args) = app.last("bots.save_files");
+    assert_eq!(
+        args["files"],
+        json!([{"path": "lib/start.py", "content": "new"}])
+    );
+    assert_eq!(args["delete"], json!(["main.py"]));
+    app.done("bots.save_files", json!(4));
+
+    for (from, to, why) in [
+        ("main.py", "b.py", "there already"),
+        ("gone.py", "c.py", "isn’t there any more"),
+        ("main.py", "../up.py", "A path is relative"),
+    ] {
+        rename(&mut app, from, to);
+        let problem = app.settings.problem(&page).unwrap();
+        assert!(problem.contains(why), "{problem}");
+    }
+    // A new file never takes the place of one that is there.
+    app.call(|settings, accounts, now| settings.add_file(accounts, &id("b1"), "b.py", now));
+    let problem = app.settings.problem(&page).unwrap();
+    assert!(problem.contains("there already"), "{problem}");
+    // Words that aren't saved would stay behind.
+    app.write(&page, Field::File("main.py".into()), "mine");
+    rename(&mut app, "main.py", "c.py");
+    let problem = app.settings.problem(&page).unwrap();
+    assert!(problem.contains("Save your changes"), "{problem}");
+    assert_eq!(app.count("bots.save_files"), 1);
+
+    app.call(|settings, accounts, now| settings.add_file(accounts, &id("b1"), "c.py", now));
+    let (_, args) = app.last("bots.save_files");
+    assert_eq!(args["files"], json!([{"path": "c.py", "content": ""}]));
+    assert_eq!(args["delete"], json!([]));
+}

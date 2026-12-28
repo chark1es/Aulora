@@ -4,13 +4,13 @@ use aulora_api::{
     Id,
     access::Permissions,
     bots::{
-        Bot, Bots, DeleteBot, File, GetRunner, GetSource, Language, Logs, MCP_DAYS, McpScope,
-        McpTokens, Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner, SaveFiles,
-        SetEnv, Setting, SwitchBot, Template, Undeploy,
+        Bot, Bots, DeleteBot, GetRunner, GetSource, Language, Logs, MCP_DAYS, McpScope, McpTokens,
+        Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner, SaveFiles, SetEnv,
+        Setting, SwitchBot, Template, Undeploy,
     },
     webhooks::{DeleteWebhook, UpdateWebhook, Webhooks},
 };
-use aulora_settings::{EVERYWHERE, Field, May, NewBot, Page, parse_rights, words};
+use aulora_settings::{EVERYWHERE, Field, May, NewBot, Page, bot::is_path, parse_rights, words};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
@@ -159,6 +159,18 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
 }
 
 const LANGUAGES: [(&str, &str); 2] = [("typescript", "TypeScript"), ("python", "Python")];
+
+fn language_key(language: Language) -> &'static str {
+    match language {
+        Language::Typescript => "typescript",
+        Language::Python => "python",
+    }
+}
+fn language_of(key: &str) -> Option<Language> {
+    let all = [Language::Typescript, Language::Python];
+    all.into_iter().find(|one| language_key(*one) == key)
+}
+
 const TEMPLATES: [(&str, &str); 2] = [
     ("hello", "A bot that answers !ping"),
     ("blank", "Nothing but the connection"),
@@ -201,10 +213,10 @@ pub fn bots(view: &mut View, form: &mut Form) {
         let new = NewBot {
             name: view.value("bot", cx),
             about: view.value("about", cx),
-            language: match view.picked("language") {
-                Some("python") => Language::Python,
-                _ => Language::Typescript,
-            },
+            language: view
+                .picked("language")
+                .and_then(language_of)
+                .unwrap_or(Language::Typescript),
             template: match view.picked("template") {
                 Some("blank") => Template::Blank,
                 _ => Template::Hello,
@@ -370,6 +382,7 @@ fn hosting(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
 
 fn token(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
     form.section("API token");
+    form.muted(words::NOT_THROUGH_A_BOT);
     revealed(view, form);
     let (renew, revoke) = (bot.id.clone(), bot.id.clone());
     let mut buttons = vec![button("token.new", "New token", can, move |view, _, cx| {
@@ -406,6 +419,33 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
         return;
     };
     form.muted("Saving makes a new revision. It runs only once somebody deploys it.");
+    let (own, now) = (bot.id.clone(), language_key(source.revision.language));
+    form.choice(
+        "language",
+        "Language",
+        &LANGUAGES,
+        now,
+        can,
+        move |view, value, cx| {
+            let Some(language) = language_of(value).filter(|_| value != now) else {
+                return;
+            };
+            let command = SaveFiles {
+                bot: own.clone(),
+                files: vec![],
+                delete: vec![],
+                language: Some(language),
+            };
+            change(view, command, cx);
+        },
+    );
+    let entry = source.revision.language.entry();
+    if source.files.iter().any(|file| file.path == entry) {
+        form.muted(format!("It starts with {entry}."));
+    } else {
+        let words = format!("It starts with {entry}, and there is no such file. So it can’t run.");
+        form.status("entry", words, true);
+    }
     let open = view.picked("file").unwrap_or_default().to_owned();
     for file in &source.files {
         let shown = open == file.path;
@@ -442,24 +482,23 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
             let field = Field::File(file.path.clone());
             form.code(view, field, file.path.clone(), can);
             form.save(view);
+            if can.is_ok() {
+                rename(view, form, &bot.id, &file.path);
+            }
         }
     }
     if can.is_ok() {
         let own = bot.id.clone();
         let add: Act = Rc::new(move |view, w, cx| {
-            let path = view.take("path", w, cx).trim().to_owned();
-            let file = File {
-                path: path.clone(),
-                content: String::new(),
-            };
-            let command = SaveFiles {
-                bot: own.clone(),
-                files: vec![file],
-                delete: vec![],
-                language: None,
-            };
-            change(view, command, cx);
-            view.pick("file", path, cx);
+            let path = view.value("path", cx).trim().to_owned();
+            view.drive(cx, |settings, accounts, now| {
+                settings.add_file(accounts, &own, &path, now)
+            });
+            // What can't be a path stays there, to be corrected.
+            if is_path(&path) {
+                view.take("path", w, cx);
+                view.pick("file", path, cx);
+            }
         });
         form.own(
             view,
@@ -469,6 +508,25 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
         );
         form.main("file.add", "Add the file", true, add);
     }
+}
+
+fn rename(view: &mut View, form: &mut Form, bot: &Id, path: &str) {
+    let (bot, from) = (bot.clone(), path.to_owned());
+    let rename: Act = Rc::new(move |view, w, cx| {
+        let to = view.value("rename-file", cx).trim().to_owned();
+        let unsaved = view.is_unsaved(&Field::File(from.clone()), cx);
+        view.drive(cx, |settings, accounts, now| {
+            settings.rename_file(accounts, &bot, &from, &to, now)
+        });
+        // Otherwise nothing was renamed, and what was typed stays in sight.
+        if !unsaved && is_path(&to) {
+            view.take("rename-file", w, cx);
+            view.pick("file", to, cx);
+        }
+    });
+    let label = "Another name for this file, such as lib/words.ts";
+    form.own(view, "rename-file", label, Some(rename.clone()));
+    form.main("file.rename", "Rename the file", true, rename);
 }
 
 fn environment(view: &mut View, form: &mut Form, bot: &Bot, can: May) {

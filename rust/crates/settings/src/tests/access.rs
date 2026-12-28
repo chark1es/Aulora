@@ -625,3 +625,83 @@ fn a_part_of_a_page_saves_only_its_own_fields() {
             .contains(&Field::ForRole(id("guest")))
     );
 }
+
+/// Mira manages one channel, and the server keeps these people out of it.
+fn at_channel(out: &[&str]) -> (App, Page) {
+    let mut app = App::new();
+    let mut channel = fixtures::channel("c", "text", 0);
+    channel["permissions"] = rights(&[Permission::ManageChannels]);
+    app.workspace = fixtures::workspace(&[], &[channel]);
+    app.welcome();
+    app.belongs();
+    app.server.insert("access.overrides", kept_out_of(out));
+    let page = Page::Channel(id("c"));
+    app.open(&page);
+    (app, page)
+}
+
+fn kept_out_of(people: &[&str]) -> Value {
+    let one = |user: &&str| {
+        json!({"target": {"type": "member", "id": user}, "allow": "0",
+            "deny": rights(&[Permission::ViewChannel])})
+    };
+    people.iter().map(one).collect()
+}
+
+#[test]
+fn whoever_is_kept_out_is_added_to_the_newest_list() {
+    let (mut app, page) = at_channel(&["theo"]);
+    let keep = |app: &mut App, user: &str, out: bool| {
+        app.call(|settings, accounts, now| {
+            settings.keep_out(accounts, &id("c"), &id(user), out, now)
+        });
+    };
+    // Somebody else has kept Ana out a moment ago, and nothing has said so here.
+    app.server
+        .insert("access.overrides", kept_out_of(&["theo", "ana"]));
+    keep(&mut app, "sam", true);
+    let (_, args) = app.last("access.block_users");
+    assert_eq!(
+        *args,
+        json!({"channel": "c", "users": ["theo", "ana", "sam"]})
+    );
+
+    // The next one waits for that, because the whole list goes out.
+    keep(&mut app, "lena", true);
+    assert_eq!(app.count("access.block_users"), 1);
+    assert!(app.settings.problem(&page).unwrap().contains("Wait"));
+    let all = kept_out_of(&["theo", "ana", "sam"]);
+    app.server.insert("access.overrides", all);
+    app.done("access.block_users", Value::Null);
+    keep(&mut app, "theo", false);
+    let (_, args) = app.last("access.block_users");
+    assert_eq!(args["users"], json!(["ana", "sam"]));
+    app.done("access.block_users", Value::Null);
+
+    // Nothing to do is no command.
+    keep(&mut app, "ana", true);
+    assert_eq!(app.count("access.block_users"), 2);
+    assert_eq!(app.says.last(), Some(&Say::Done { page }));
+}
+
+#[test]
+fn nobody_is_kept_out_by_a_guess() {
+    let (mut app, page) = at_channel(&["theo"]);
+    let keep = |app: &mut App| {
+        app.call(|settings, accounts, now| {
+            settings.keep_out(accounts, &id("c"), &id("sam"), true, now)
+        });
+    };
+    // The server can't say how things are, so nothing changes.
+    app.server.remove("access.overrides");
+    keep(&mut app);
+    app.refuse("access.overrides", Code::Denied);
+    assert_eq!(app.count("access.block_users"), 0);
+    assert_eq!(app.settings.problem(&page), Some("Not like this."));
+    assert!(!app.settings.is_busy(&page));
+
+    app.cut();
+    keep(&mut app);
+    assert_eq!(app.count("access.block_users"), 0);
+    assert!(app.settings.problem(&page).unwrap().contains("offline"));
+}

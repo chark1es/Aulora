@@ -1,6 +1,21 @@
 //! Rights that two people can change at the same time.
 
-use aulora_api::access::{Override, Permissions, Target};
+use aulora_api::{
+    Id,
+    access::{Override, Permission, Permissions, Target},
+};
+
+/// The people who are kept out of a channel by name, whatever their roles allow.
+pub fn kept_out(overrides: &[Override]) -> Vec<Id> {
+    let out = overrides
+        .iter()
+        .filter(|one| one.deny.contains(Permission::ViewChannel));
+    let people = out.filter_map(|one| match &one.target {
+        Target::Member(user) => Some(user.clone()),
+        Target::Role(_) => None,
+    });
+    people.collect()
+}
 
 /// What an override allows and refuses. Everything else is as elsewhere.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

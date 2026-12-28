@@ -562,3 +562,191 @@ fn a_picture_of_a_profile_never_says_where_it_was_taken(cx: &mut TestAppContext)
     assert_eq!(std::fs::read(folder.join("lake.jpg")).unwrap(), photo);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[gpui::test]
+fn someone_is_let_into_a_channel_again_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let mut general = fixtures::channel("general", "text", 0);
+    let manages = Permissions::of(&[Permission::ManageChannels, Permission::ViewChannel]);
+    general["permissions"] = serde_json::to_value(manages).unwrap();
+    let mut workspace = workspace(false, &[Permission::ManageChannels]);
+    workspace["access"]["channels"] = json!([general]);
+    stage.snapshot("workspace", 2, workspace, cx);
+    stage.go("administration/channel/general", cx);
+    let sight = Permissions::of(&[Permission::ViewChannel]);
+    let theo = json!([{"target": {"type": "member", "id": "theo"}, "allow": "0",
+        "deny": serde_json::to_value(sight).unwrap()}]);
+    stage.answer("access.overrides", &theo, cx);
+    let people = json!([fixtures::person("theo", "Theo", None)]);
+    stage.answer("people.by_id", &people, cx);
+    let page = stage.page(cx);
+    let words = "They can’t see this channel, whatever their roles allow.";
+    assert!(page.contains(words), "{page}");
+    stage.tab_to("Let them in again: Theo", cx);
+    stage.press("enter", cx);
+    // First how it is at this moment.
+    stage.answer("access.overrides", &theo, cx);
+    let name = "access.block_users";
+    stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
+    let command = stage.left(name)[0].clone();
+    assert_eq!(command["args"], json!({"channel": "general", "users": []}));
+    let op = fixtures::id(command["op"].as_str().unwrap());
+    let output = Value::Null;
+    stage.hear(Server::Done { op, output }, cx);
+    stage.answer("access.overrides", &json!([]), cx);
+    let page = stage.page(cx);
+    assert!(!page.contains("Let them in again"), "{page}");
+}
+
+const ALL: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
+
+fn invite(name: &str, status: &str) -> Value {
+    json!({
+        "id": name, "kind": "link", "status": status, "createdBy": "mira", "createdAt": 1,
+        "note": format!("note of {name}"), "hint": name, "email": null, "mail": null,
+        "maxUses": 0, "uses": 0, "expiresAt": null, "redemptions": [],
+    })
+}
+
+#[gpui::test]
+fn an_invite_ends_on_the_day_that_someone_types(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.go("administration/page/invites", cx);
+    let page = json!({
+        "items": [invite("a1", "active"), invite("e1", "expired")], "next": null,
+    });
+    stage.answer("access.invites", &page, cx);
+    let allowed = json!([{"id": "p1", "pattern": "@example.org", "note": "Our partner",
+        "addedBy": "mira", "addedAt": 1}]);
+    stage.answer("access.allowlist", &allowed, cx);
+
+    let page = stage.page(cx);
+    // Only those that still work, until someone wants to see the others.
+    assert!(
+        page.contains("note of a1") && !page.contains("note of e1"),
+        "{page}"
+    );
+    assert!(page.contains("Our partner"), "{page}");
+
+    stage.tab_to("Stops working: After a day that you choose", cx);
+    stage.press("enter", cx);
+    let name = "access.create_invite";
+    let field = "The last day that it works, such as 2026-12-28";
+    for (typed, why) in [
+        ("soon", "Write the last day like 2026-12-28."),
+        ("2001-01-01", "That day is over already."),
+    ] {
+        stage.tab_to(field, cx);
+        stage.press(ALL, cx);
+        type_in(stage.window, typed, cx);
+        stage.press("enter", cx);
+        let page = stage.page(cx);
+        assert!(page.contains(why), "{page}");
+        assert!(stage.left(name).is_empty());
+    }
+    stage.tab_to(field, cx);
+    stage.press(ALL, cx);
+    type_in(stage.window, "2199-12-31", cx);
+    stage.press("enter", cx);
+    stage.wait("the invite", cx, |this, _| !this.left(name).is_empty());
+    let expires = &stage.left(name)[0]["args"]["expires"];
+    assert_eq!(expires["type"], "at");
+    // The end of that day, wherever this runs.
+    let at = expires["at"].as_i64().unwrap();
+    let next_day = 7_258_118_400_000_i64;
+    assert!((at - next_day).abs() <= 14 * 3_600_000, "{at}");
+
+    stage.tab_to("Which ones: Ended", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(
+        !page.contains("note of a1") && page.contains("note of e1"),
+        "{page}"
+    );
+}
+
+fn updates(provider: &str, automatic: bool) -> Value {
+    json!({
+        "provider": provider, "currentVersion": "2.0.0", "latestVersion": null, "notes": null,
+        "phase": "idle", "step": null, "error": null, "automatic": automatic, "checkedAt": 1,
+        "connected": true, "held": null,
+    })
+}
+
+/// The whole page for an owner, with these updates.
+fn about_updates(provider: &str, automatic: bool, cx: &mut TestAppContext) -> String {
+    let mut stage = Stage::new(cx);
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.go("administration/page/updates", cx);
+    stage.answer("operations.updates", &updates(provider, automatic), cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Nobody has found a newer one"), "{page}");
+    page
+}
+
+#[gpui::test]
+fn automatic_updates_are_never_said_to_install_themselves(cx: &mut TestAppContext) {
+    let page = about_updates("host", true, cx);
+    let words = "only installed when an owner says so";
+    assert!(page.contains(words), "{page}");
+    assert!(page.contains("AULORA_AUTO_UPDATE"), "{page}");
+    assert!(page.contains("Download it"), "{page}");
+}
+
+#[gpui::test]
+fn updates_that_wait_for_an_owner_say_so(cx: &mut TestAppContext) {
+    let page = about_updates("host", false, cx);
+    let words = "only downloaded when an owner asks for it";
+    assert!(page.contains(words), "{page}");
+    assert!(page.contains("AULORA_AUTO_UPDATE"), "{page}");
+}
+
+#[gpui::test]
+fn coolify_is_never_asked_for_what_it_always_refuses(cx: &mut TestAppContext) {
+    let page = about_updates("coolify", false, cx);
+    assert!(page.contains("Coolify downloads a new version"), "{page}");
+    assert!(page.contains("Look for a new version"), "{page}");
+    assert!(!page.contains("Download it"), "{page}");
+}
+
+#[gpui::test]
+fn a_file_of_a_bot_gets_another_name_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let manager = [Permission::ManageBots];
+    stage.snapshot("workspace", 2, workspace(false, &manager), cx);
+    stage.go("administration/bot/b1", cx);
+    stage.answer("bots.list", &json!([bot()]), cx);
+    let runner = json!({"hosting": true, "online": true, "seenAt": 1});
+    stage.answer("bots.runner", &runner, cx);
+    stage.answer("bots.revisions", &json!([]), cx);
+    let source = json!({
+        "revision": revision(2), "env": [],
+        "files": [{"path": "start.py", "content": "print(1)"}],
+    });
+    stage.answer("bots.source", &source, cx);
+    let page = stage.page(cx);
+    let words = "Whoever has a bot’s token, writes its code or reads its log";
+    assert!(page.contains(words), "{page}");
+    // It can't run like this, and the page says so before anybody deploys it.
+    let words = "It starts with main.py, and there is no such file.";
+    assert!(page.contains(words), "{page}");
+    stage.tab_to("Open: start.py", cx);
+    stage.press("enter", cx);
+    stage.tab_to("Another name for this file, such as lib/words.ts", cx);
+    type_in(stage.window, "main.py", cx);
+    stage.press("enter", cx);
+    stage.answer("bots.source", &source, cx);
+    let name = "bots.save_files";
+    stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
+    let args = stage.left(name)[0]["args"].clone();
+    assert_eq!(
+        args["files"],
+        json!([{"path": "main.py", "content": "print(1)"}])
+    );
+    assert_eq!(args["delete"], json!(["start.py"]));
+}
