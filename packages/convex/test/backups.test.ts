@@ -196,8 +196,11 @@ describe("nightly backups turned off", () => {
   it("tells the runner, the owner and since when, and takes requests", async () => {
     const { asOwner, t, poll, request, claim } = await runnerTest();
     expect(await off(asOwner)).toBeNull();
-    const since = Date.now();
-    await asOwner.mutation(api.instance.updateBackups, { enabled: false });
+    const saved = await asOwner.mutation(api.instance.updateBackups, { enabled: false });
+    const since = saved.backupsChangedAt;
+    // The page shows the moment of the change itself, as the audit log has it.
+    const audit = await t.run(async (ctx) => await ctx.db.query("auditLog").order("desc").first());
+    expect(audit).toMatchObject({ action: "instance.backups.update", at: since });
     vi.advanceTimersByTime(MINUTE);
     expect(await poll()).toMatchObject({ nightly: false });
     expect(await off(asOwner)).toEqual({ since, confirmed: true, lastSuccessAt: null });
@@ -205,9 +208,14 @@ describe("nightly backups turned off", () => {
     await asOwner.mutation(api.instance.updateBackups, { enabled: false });
     expect(await off(asOwner)).toMatchObject({ since });
     await t.mutation(api.backups.checkIn, { token, running: null, skipped: true });
+    const { runner: skipping } = await asOwner.query(api.backups.status, {});
+    expect(skipping.skippedAt).toBe(skipping.seenAt);
+    // Later check-ins don't move the date of the skipped backup.
+    vi.advanceTimersByTime(MINUTE);
     await t.mutation(api.backups.checkIn, { token, running: null });
-    const { runner } = await asOwner.query(api.backups.status, {});
-    expect(runner.skippedAt).toBe(since + MINUTE);
+    const { runner: later } = await asOwner.query(api.backups.status, {});
+    expect(later.skippedAt).toBe(skipping.skippedAt);
+    expect(later.seenAt).toBeGreaterThan(skipping.seenAt ?? 0);
     const id = await request();
     expect(await claim()).toBe(id);
     await asOwner.mutation(api.instance.updateBackups, { enabled: true });
