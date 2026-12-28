@@ -19,6 +19,10 @@ use crate::{
 use aulora_files::{Actor, Attach, Create, Format, Host, Member, ObjectStore, Receipt, Step};
 use sqlx::PgConnection;
 
+/// Of a history, before a file is linked, with up to 1,000 versions on each. Somebody waits for
+/// it, so a list that never ends must not go on for ever.
+const PAGES: usize = 100;
+
 /// A file picked in Drive, and where it goes in Aulora.
 pub struct Pick {
     pub grant: String,
@@ -380,7 +384,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn list_all(&self, call: &Call, file: &str) -> Result<Vec<RevisionMeta>, Error> {
         let mut listing: Vec<RevisionMeta> = Vec::new();
         let mut page = None;
-        loop {
+        for _ in 0..PAGES {
             let request = self.drive.list_revisions(call, file, page.as_deref());
             let found = self.once(point!("list revisions"), request).await?;
             listing.extend(found.revisions);
@@ -389,6 +393,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 return Ok(listing);
             }
         }
+        Err(Error::Invalid("Drive's history of this file is too long"))
     }
 
     /// A log's token is taken before its linked IDs are first read.

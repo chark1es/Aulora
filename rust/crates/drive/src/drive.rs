@@ -46,7 +46,7 @@ use crate::{
 
 /// Everything that isn't finished is written down after this pause at the latest.
 const WRITE_MS: u64 = 500;
-const SLOT: &str = "drive/waiting";
+pub(crate) const SLOT: &str = "drive/waiting";
 /// Whoever isn't in the workspace any more sees none of it.
 const WORKSPACE: &str = "workspace";
 
@@ -72,7 +72,7 @@ enum Record<'a> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Found {
+pub(crate) enum Found {
     Up {
         upload: Box<uploads::Kept>,
         save: Option<Box<Save>>,
@@ -102,28 +102,28 @@ impl Found {
 /// that is on its way has a [`Record`] of its own.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Waiting {
+pub(crate) struct Waiting {
     kept: Vec<keeps::Entry>,
     /// Files and Google documents with something that isn't saved.
-    edited: Vec<Id>,
-    docs: Vec<Id>,
+    pub edited: Vec<Id>,
+    pub docs: Vec<Id>,
     /// Channels whose lists this device has.
     channels: BTreeSet<Id>,
 }
 
 /// One for each account. See the README.
 pub struct Drive {
-    hub: Hub,
+    pub(crate) hub: Hub,
     lists: Lists,
-    sheets: Sheets,
-    docs: Docs,
+    pub(crate) sheets: Sheets,
+    pub(crate) docs: Docs,
     searches: Searches,
     changes: Changes,
     /// Changes that wait for a look at the picture, or for an answer.
     passings: Passings,
     refers: Refers,
-    saves: Saves,
-    uploads: Uploads,
+    pub(crate) saves: Saves,
+    pub(crate) uploads: Uploads,
     loads: Loads,
     google: Google,
     keeps: Keeps,
@@ -729,13 +729,15 @@ impl Drive {
     }
 
     /// Asks for what has to be shown before a file is linked.
-    pub fn ask_terms(&mut self, now: Now) -> Out {
+    /// [`Google::terms`] and [`Google::history`] have it then.
+    pub fn ask_terms(&mut self, pick: &aulora_api::files::Picked, now: Now) -> Out {
         self.google.ask_terms(&mut self.hub);
+        self.google.ask_history(&mut self.hub, pick);
         self.finish(now)
     }
 
-    /// Keeps a picked file the same here and there. [`Google::terms`] were shown in full, and
-    /// the person has agreed.
+    /// Keeps a picked file the same here and there. [`Google::terms`] and [`Google::history`] were
+    /// shown in full, and the person has agreed.
     pub fn link_pick(
         &mut self,
         pick: &Picked,
@@ -823,6 +825,13 @@ impl Drive {
     /// and how many of both.
     pub fn show_cells(&mut self, google: &Id, at: (u32, u32), count: (u32, u32), now: Now) -> Out {
         self.docs.show_cells(&mut self.hub, google, at, count);
+        self.finish(now)
+    }
+
+    /// Reads the document as a whole, to look at. What came is in [`Doc::overview`], and stays there
+    /// until a newer one is here.
+    pub fn show_all(&mut self, google: &Id, now: Now) -> Out {
+        self.docs.show_all(&mut self.hub, google);
         self.finish(now)
     }
 
@@ -1387,6 +1396,7 @@ impl Drive {
             Asked::GoogleFiles => self.google.listed(hub, parsed(answer)),
             Asked::Picked => self.google.picked(hub, parsed(answer)),
             Asked::Terms => self.google.said_terms(hub, parsed(answer)),
+            Asked::DriveHistory(file) => self.google.said_history(hub, file, parsed(answer)),
             Asked::Affected => self.google.previewed(hub, parsed(answer)),
             Asked::Notices => self.google.noticed(hub, parsed(answer)),
             Asked::AddGoogle(act) => {
@@ -1402,6 +1412,9 @@ impl Drive {
             }
             Asked::Cells { doc, round } => {
                 self.docs.cells(hub, &doc, round, parsed(answer), now);
+            }
+            Asked::Overview { doc, round } => {
+                self.docs.overview(hub, &doc, round, parsed(answer));
             }
             Asked::Referred(file) => {
                 let _ = self.seen(&file, parsed(answer), now);

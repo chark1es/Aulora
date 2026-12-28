@@ -298,6 +298,21 @@ async fn turn(state: &State, poll: bool) -> Result<()> {
     Ok(())
 }
 
+/// Since when the oldest job of the engine's queue waits, if that is since `before` or longer. The
+/// engine has a queue of its own, so the server's doesn't show it.
+pub(crate) async fn behind(
+    state: &State,
+    db: &mut PgConnection,
+    before: i64,
+) -> Result<Option<i64>> {
+    let rests = state.held().is_some() || !state.registry().jobs.contains_key(Turn::KIND);
+    if rests || !policy::addon_on(db, Addon::Drive).await? {
+        return Ok(None);
+    }
+    let since = aulora_drive_sync::waiting_since(db, None, before, state.now()).await;
+    since.map_err(from_sync)
+}
+
 /// Lets the engine look at a linked file soon.
 pub(super) async fn wake(state: &State, file: &Id) -> Result<()> {
     let linked: bool =
@@ -466,7 +481,6 @@ impl Act for api::GetLink {
             holder_of(&mut db, &self.link).await?
         };
         let is_holder = holder.as_deref() == Some(caller.user.as_str());
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let copy = status.copy.map(|copy| {
             Ok::<_, Error>(api::ConflictCopy {
                 drive_file: copy.drive_file,
@@ -484,6 +498,7 @@ impl Act for api::GetLink {
             },
             reasons: status.reasons,
             notices: status.notices,
+            waiting_since: status.waiting_since,
             audience: status.audience.filter(|_| is_holder),
             revision: status.revision,
             gaps: status
@@ -496,9 +511,7 @@ impl Act for api::GetLink {
                     reviewed: gap.reviewed,
                 })
                 .collect(),
-            pinned: count(status.pins.pinned),
-            headroom: count(status.pins.headroom),
-            early_purge: status.pins.early_purge,
+            history: super::picked::history(&status.pins),
             copy: copy.transpose()?,
         })
     }

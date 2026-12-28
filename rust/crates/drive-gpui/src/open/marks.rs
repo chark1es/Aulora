@@ -5,7 +5,7 @@
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use aulora_api::{
-    documents::{Content, Mark, Page, Pdf as About, Point as Place},
+    documents::{Content, Mark, Page, Pdf as About, Point as Place, Rect},
     files::PageSource,
 };
 use aulora_client_edit::marks::{
@@ -27,6 +27,7 @@ const WHO: &str = "Whoever can open the file sees your marks once they are saved
 const NEWER: &str = "Somebody has saved another version meanwhile. It is shown once you have saved your marks or \
                      dropped them.";
 const FIRST: &str = "Save your marks first, or drop them.";
+const STAYS: &str = "The file’s earlier versions keep what you remove.";
 const HERE: &str = "Press where the comment belongs. Escape ends it.";
 const DRAWS: &str = "Draw with the pointer held down. Escape ends it.";
 
@@ -80,16 +81,32 @@ pub(super) struct Marking {
 
 fn page_of(mark: &Mark) -> usize {
     match mark {
-        Mark::Highlight { page, .. } | Mark::Ink { page, .. } | Mark::Comment { page, .. } => *page,
+        Mark::Highlight { page, .. }
+        | Mark::Ink { page, .. }
+        | Mark::Comment { page, .. }
+        | Mark::Remove { page, .. } => *page,
     }
 }
 
+/// Where a mark of the file is that is to be removed, if the file says.
+fn removed_from(mark: &Mark, page: &Page) -> Option<Rect> {
+    let Mark::Remove { name, .. } = mark else {
+        return None;
+    };
+    let mut all = page.annotations.iter();
+    all.find(|own| own.name.as_ref() == Some(name))?.rect
+}
+
 /// Somewhere on the mark, to find it again.
-fn place_of(mark: &Mark) -> Option<Place> {
+fn place_of(mark: &Mark, page: &Page) -> Option<Place> {
     match mark {
         Mark::Highlight { quads, .. } => quads.first().map(|quad| quad.top_left),
         Mark::Ink { strokes, .. } => strokes.first()?.first().copied(),
         Mark::Comment { at, .. } => Some(*at),
+        Mark::Remove { .. } => removed_from(mark, page).map(|rect| Place {
+            x: rect.left,
+            y: rect.top,
+        }),
     }
 }
 
@@ -300,6 +317,9 @@ fn over(own: &Entity<Marking>, leaf: &Leaf, cx: &App) -> AnyElement {
         .filter(|mark| page_of(mark) == page as usize)
         .cloned()
         .collect();
+    let about = this.page(page);
+    let going = marks.iter().filter_map(|mark| removed_from(mark, about?));
+    let going: Vec<Rect> = going.collect();
     let stroke = this.stroke.as_ref().filter(|(at, _)| *at == page);
     let stroke = stroke.map(|(_, points)| (points.clone(), PENS[this.pen].color));
     let drawn = this.drawn.clone();
@@ -384,7 +404,24 @@ fn over(own: &Entity<Marking>, leaf: &Leaf, cx: &App) -> AnyElement {
                         let edge = shade([0.; 3], 0.8);
                         w.paint_quad(outline(area, edge, BorderStyle::Solid));
                     }
+                    // It is in the picture of the page until the next version is here.
+                    Mark::Remove { .. } => {}
                 }
+            }
+            for rect in &going {
+                let Some(space) = &space else { break };
+                let corner = |x, y| at(space.to_page(Place { x, y }));
+                let one = corner(rect.left, rect.top);
+                let other = corner(rect.right, rect.bottom);
+                let from = point(one.x.min(other.x), one.y.min(other.y));
+                let to = point(one.x.max(other.x), one.y.max(other.y));
+                let area = Bounds {
+                    origin: from,
+                    size: sized(to.x - from.x, to.y - from.y),
+                };
+                w.paint_quad(fill(area, shade([1.; 3], 0.7)));
+                let edge = shade(PENS[0].color, 1.);
+                w.paint_quad(outline(area, edge, BorderStyle::Dashed));
             }
             if let Some((points, color)) = &stroke {
                 line(points, THICK, shade(*color, 1.), w);
@@ -534,7 +571,8 @@ impl FileView {
             let marks = pdf.marks.read(cx);
             let last = marks.sent.last()?;
             let page = u32::try_from(page_of(last)).ok()?;
-            let (_, top) = marks.space(page)?.to_page(place_of(last)?);
+            let place = place_of(last, marks.page(page)?)?;
+            let (_, top) = marks.space(page)?.to_page(place);
             Some((page, top))
         });
         self.next = Some(view.focus_handle(cx));
@@ -716,6 +754,20 @@ impl FileView {
         true
     }
 
+    /// Takes a mark of the file off with the next save, or leaves it there after all.
+    fn remove_mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        self.mark(cx, |marks, cx| {
+            match marks.added.iter().position(|own| *own == mark) {
+                Some(at) => drop(marks.added.remove(at)),
+                None => marks.added.push(mark),
+            }
+            marks.changed(cx);
+            Ok(())
+        });
+        // A newer version can have waited for this.
+        self.follow(cx);
+    }
+
     fn drop_comment(&mut self, cx: &mut Context<Self>) {
         self.mark(cx, |marks, cx| {
             marks.commenting = None;
@@ -886,7 +938,19 @@ impl FileView {
             1 => Some("One mark isn’t saved yet.".to_owned()),
             _ => Some(format!("{count} marks aren’t saved yet.")),
         };
-        let waits = waits.map(|words| format!("{words} {WHO}"));
+        let removes = marks
+            .added
+            .iter()
+            .any(|own| matches!(own, Mark::Remove { .. }));
+        let adds = marks
+            .added
+            .iter()
+            .any(|own| !matches!(own, Mark::Remove { .. }));
+        let waits = waits.map(|words| {
+            let more = [adds.then_some(WHO), removes.then_some(STAYS)];
+            let all = std::iter::once(words.as_str()).chain(more.into_iter().flatten());
+            all.collect::<Vec<_>>().join(" ")
+        });
         let field = marks.commenting.as_ref().map(|own| {
             row()
                 .w_full()
@@ -912,7 +976,7 @@ impl FileView {
             )
     }
 
-    /// Every comment of the file, and those that aren't saved yet.
+    /// Every mark and comment of the file, and the comments that aren't saved yet.
     pub(super) fn comments(&self, cx: &Context<Self>) -> Vec<Div> {
         let colors = self.host.colors(cx);
         let Some(pdf) = &self.pdf else { return vec![] };
@@ -935,15 +999,51 @@ impl FileView {
                 top: space.map(|space| space.to_page(*at).1),
                 author: Some("You, not saved yet".into()),
                 text: text.clone(),
+                what: "Comment",
+                remove: None,
             })
         });
         let all: Vec<Noted> = noted(about, &sizes).into_iter().chain(own).collect();
         if all.is_empty() {
-            let words = "Nobody has written anything on these pages.";
+            let words = "Nobody has marked anything on these pages.";
             return vec![div().child(kit::note(colors, self.id("comments-none"), words))];
         }
+        let edits = self.looking.is_none()
+            && self
+                .sheet(cx)
+                .and_then(Sheet::shown)
+                .is_some_and(|shown| shown.edit);
         let row = |(at, own): (usize, Noted)| {
             let number = own.page + 1;
+            let is_sent = own
+                .remove
+                .as_ref()
+                .is_some_and(|it| marks.sent.contains(it));
+            let goes = own
+                .remove
+                .as_ref()
+                .is_some_and(|it| marks.added.contains(it));
+            let remove = own.remove.filter(|_| edits && !is_sent).map(|mark| {
+                let words = if goes { "Keep it" } else { "Remove" };
+                self.button(
+                    &format!("comment.{at}.remove"),
+                    words,
+                    true,
+                    cx,
+                    move |this, cx| this.remove_mark(mark.clone(), cx),
+                )
+                .aria_label(format!("{words}: {}, page {number}", own.what))
+            });
+            let state = if is_sent {
+                Some("It is being removed.")
+            } else {
+                goes.then_some("It goes once you save your marks.")
+            };
+            let text = if own.text.is_empty() {
+                own.what.to_owned()
+            } else {
+                own.text
+            };
             let who = own.author.unwrap_or_else(|| "Somebody".into());
             let place = u32::try_from(own.page).ok().zip(own.top);
             let go = place.map(|(page, top)| {
@@ -960,23 +1060,31 @@ impl FileView {
                         cx.notify();
                     },
                 )
-                .aria_label(format!("Go to this comment on page {number}"))
+                .aria_label(format!("Go to this mark on page {number}"))
             });
             div()
                 .flex()
                 .flex_col()
                 .items_start()
                 .gap_1()
-                .child(kit::paragraph(
-                    self.id(&format!("comment.{at}.text")),
-                    own.text,
-                ))
+                .child(kit::paragraph(self.id(&format!("comment.{at}.text")), text))
                 .child(kit::note(
                     colors,
                     self.id(&format!("comment.{at}.who")),
                     format!("{who}, page {number}"),
                 ))
-                .children(go)
+                .children(state.map(|words| {
+                    let id = self.id(&format!("comment.{at}.state"));
+                    kit::status(colors, id, words, false)
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(go)
+                        .children(remove),
+                )
         };
         all.into_iter().enumerate().map(row).collect()
     }

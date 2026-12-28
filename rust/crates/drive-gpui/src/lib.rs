@@ -3,7 +3,10 @@
 
 mod adding;
 mod browser;
+mod canvas;
 mod doc;
+mod find;
+mod grid;
 mod managing;
 mod model;
 mod names;
@@ -15,7 +18,11 @@ mod tests;
 
 use std::rc::Rc;
 
-use aulora_api::Id;
+use aulora_api::{
+    Id,
+    files::{File, Shelf},
+};
+use aulora_client_files::words::clean;
 use aulora_feature::{Access, HostAccount as _, account};
 use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Screen},
@@ -32,7 +39,7 @@ pub use names::{Name, Names};
 use crate::{
     browser::Browser,
     doc::DocView,
-    model::{files, is_changing},
+    model::{files, is_changing, known, need_recent},
     open::FileView,
     paper::Works,
     section::Section,
@@ -42,9 +49,20 @@ use crate::{
 const ID: &str = "drive";
 /// What people see. Nothing in a route or in the code depends on it.
 const NAME: &str = "Drive";
+const FIND: &str = "Search files";
+/// So many files are in Jump: those that were saved last. The search finds the others.
+const JUMP: usize = 50;
 
 /// Register it once, before the first window opens.
 pub struct DriveFeature;
+
+/// Stands for what this account did with files and the server doesn't have, also without a tab.
+/// Another number after each change. It opens nothing: what nobody has looked at since the start is
+/// only in the store, see [`aulora_drive::has_unsaved`]. A line that somebody is still typing isn't
+/// in it, because its tab says so by itself, and neither is what [`Feature::busy`] names.
+pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
+    known(account, cx)?.read(cx).drive(cx)?.unsaved_mark()
+}
 
 impl Feature for DriveFeature {
     fn manifest(&self) -> Manifest {
@@ -61,6 +79,7 @@ impl Feature for DriveFeature {
             Some("channel") => Some("Files of a channel".into()),
             Some("file") => Some("File".into()),
             Some("google") => Some("Google document".into()),
+            Some("search") => Some(FIND.into()),
             Some(_) => None,
         }
     }
@@ -68,6 +87,35 @@ impl Feature for DriveFeature {
     /// The IDs are the server's. They tell nothing by themselves.
     fn restore(&self, _: &Route) -> Restore {
         Restore::Reopen
+    }
+
+    fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
+        let search = self.results().map(|route| (FIND.into(), route));
+        let access = account(server, cx);
+        if let Some(access) = &access {
+            need_recent(access, cx);
+        }
+        let known = access.and_then(|access| known(access.number(), cx));
+        let drive = known.as_ref().and_then(|files| files.read(cx).drive(cx));
+        let recent = drive.and_then(|drive| drive.list(&Shelf::Recent));
+        let recent = recent.map(|list| list.files()).unwrap_or_default();
+        let entry = |file: &File| {
+            let name = clean(file.name.as_deref()?);
+            Some((name.into(), route_to("file", &file.id)?))
+        };
+        let recent = recent.iter().filter(|file| file.deleted_at.is_none());
+        let recent = recent.take(JUMP).filter_map(entry);
+        search.into_iter().chain(recent).collect()
+    }
+
+    fn results(&self) -> Option<Route> {
+        Route::object(ID, "search", "all").ok()
+    }
+
+    fn search(&self, server: &str, phrase: &str, cx: &mut App) {
+        if let Some(access) = account(server, cx) {
+            files(&access, cx).update(cx, |files, cx| files.look_for(phrase, cx));
+        }
     }
 
     fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
@@ -93,7 +141,9 @@ fn screen(route: &Route, access: &Access, host: Host, cx: &mut App) -> Rc<dyn Sc
     }
     let section = object("channel").and_then(Id::new);
     let section = section.map_or(Section::Recent, Section::Channel);
-    Rc::new(Shown(cx.new(|cx| Browser::new(files, host, section, cx))))
+    let seeks = object("search").is_some();
+    let page = cx.new(|cx| Browser::new(files, host, section, seeks, cx));
+    Rc::new(Shown(page))
 }
 
 /// The destination of a file, or of a channel's files.
@@ -184,7 +234,7 @@ impl Works for Page {
         self.screen().map_or(0, |screen| screen.revision(cx))
     }
 
-    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let screen = self.screen().cloned();
         screen.is_some_and(|screen| screen.find(w, cx))
     }

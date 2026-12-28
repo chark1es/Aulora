@@ -542,6 +542,38 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
     world.server.close().await;
 }
 
+/// No client offers it yet. Whoever builds one can rely on this.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_made_of_both_ends_the_conflict() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let (hers, theirs) = (pdf("mira's"), pdf("theo's"));
+    let first = world.save_as("mira", 1, "a", made.head, &hers);
+    let first = first.await.unwrap();
+    let stale = world.save_as("theo", 1, "b", made.head, &theirs);
+    let stale = stale.await.unwrap();
+    let merge = async |save: &str, head: i64| Resolve {
+        file: file(1),
+        once: once(&world, save),
+        conflict: stale.conflict.unwrap(),
+        head,
+        tip: stale.revision,
+        decision: Decision::Merged {
+            upload: world.upload_own("mira", &pdf("both")).await,
+        },
+    };
+    let late = world.act("mira", &merge("early", made.head).await).await;
+    assert_eq!(late.unwrap_err().code, Code::Conflict);
+    let right = merge("merge", first.head).await;
+    let done = world.act("mira", &right).await.unwrap();
+    assert_eq!((done.head, done.conflict), (done.revision, None));
+    // The answer was lost, and nothing is made twice.
+    assert_eq!(world.act("mira", &right).await.unwrap(), done);
+    assert_eq!(world.read("theo", 1).await, pdf("both"));
+    assert_eq!(world.open("theo", 1).await.unwrap().file.conflicts, 0);
+    world.server.close().await;
+}
+
 /// As on a board. Otherwise one person who leaves would keep everybody else on the list.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_has_left_stands_in_nobody_s_way() {

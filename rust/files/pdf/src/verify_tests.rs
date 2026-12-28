@@ -67,6 +67,7 @@ fn checked(
         &document.reader,
         document.pages(),
         &[Mark::Highlight(highlight.clone())],
+        &[],
         document.next,
     )
     .unwrap();
@@ -151,8 +152,14 @@ fn a_page_that_is_shown_differently_is_refused() {
     let bytes = file();
     let document = Document::open(&bytes, Limits::default()).unwrap();
     let asked = [Mark::Highlight(asked())];
-    let mut changes =
-        edit::plan(&document.reader, document.pages(), &asked, document.next).unwrap();
+    let mut changes = edit::plan(
+        &document.reader,
+        document.pages(),
+        &asked,
+        &[],
+        document.next,
+    )
+    .unwrap();
     let mut objects = std::mem::take(&mut changes.objects);
     let tree = ObjectId {
         number: 2,

@@ -395,7 +395,7 @@ failed captures again. Their gaps stay.
 | `drive_revisions` | One row per revision ever seen: first sighting, attribution, import, the interval it is a candidate of, annotation |
 | `drive_imports` | `(link, drive file, remote revision)`, once |
 | `drive_cursors`, `drive_jobs` | Changes tokens; queued work with deadlines and retry counters |
-| `drive_pushes`, `drive_windows`, `drive_traversals` | The journal of a push, its pre-checks and timings, its complete listings |
+| `drive_pushes`, `drive_windows`, `drive_traversals` | The journal of a push, its pre-checks and timings, its complete listings. [`upload-windows.sql`](upload-windows.sql) reports the timings by size |
 | `drive_sessions` | R0 and R7 facts. Never deleted; the URI is encrypted |
 | `drive_gaps`, `drive_owed` | G1 to G8 with evidence, for good; what is still to be looked at, and each revision nothing accounts for |
 | `drive_divergences` | Drive's side while both differ, and the receipt of the resolution |
@@ -487,6 +487,9 @@ from the fake's true history, which the engine cannot read.
 
 ## Proof
 
+What an attacker could try against linked files, and what stops them, is in
+[its own list](../../../docs/rust-redesign/drive-attacks.md).
+
 - **Crashes** ([`tests/crash.rs`](tests/crash.rs)): a push, a lost reply, a
   resume, a pull, a raced push, a divergence and a retirement each die at every
   probe point in turn, then must reach the same result. Real processes are
@@ -529,8 +532,12 @@ from the fake's true history, which the engine cannot read.
   histories, 532 had no race and all ended active. Of the 68 with a race 66 did, and
   2 stopped as diverged. Before step 4 existed none of those 68 stayed active. It
   also counts [the pins](#what-a-busy-file-costs-in-pins).
+- **Many links** ([`tests/many.rs`](tests/many.rs)): 50 linked files, changed on both
+  sides in four rounds, and compared at the end with a list that the engine has no part
+  in. Meanwhile Drive refuses 20 requests over its quota, breaks off a page, loses the
+  cursor and two answers. `MANY_LINKS=1000` is the plan's number.
 - **Long runs.** The workflow's `histories` job, started by hand, runs 5,000
-  sequential and 2,000 interleaved histories. Its `replay` job runs one seed and
+  sequential and 2,000 interleaved histories, and 1,000 links on each kind of drive. Its `replay` job runs one seed and
   prints the evidence.
 
 Run them with the [log's services](../README.md#run):
@@ -542,9 +549,12 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
 
 - **Retry split.** “2 are reserved” is read strictly: at most 3 before the final
   chunk and 2 after it.
-- **Deadlines before the pre-check.** A push job has 10 minutes from creation,
-  checked before every payload send; the push deadline starts at the final
-  pre-check. The largest file the log takes, 100 MiB, needs under three minutes
+- **Deadlines before the pre-check.** A push job has 10 minutes from when a worker
+  takes it, checked before every payload send; the push deadline starts at the final
+  pre-check. Whenever a job was due for a minute or longer and nobody had it, because the
+  server was off or others were before it, that time is given back. What it goes by is
+  read anew when it begins: the grant, the holder, the readers and Drive's head. After ten
+  minutes in the queue the link says since when it waits, and so does the overview for owners. The largest file the log takes, 100 MiB, needs under three minutes
   of payload at the gate's 1 MiB/s.
 - **A failed non-final chunk** ends that session and pauses. Only R5 resumes.
 - **Interval not inspected** blocks pushes but not pulls, so that fixture (d)'s

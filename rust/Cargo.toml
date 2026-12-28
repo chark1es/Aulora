@@ -25,6 +25,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.salsa20]
 opt-level = 3
+# So are the 33 million multiplications for one picture.
+[profile.dev.package.aulora-person]
+opt-level = 3
 
 [workspace.dependencies.aulora-protocol]
 path = "crates/protocol"

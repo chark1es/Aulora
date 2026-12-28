@@ -5,7 +5,7 @@ mod fixtures;
 #[path = "fixtures/marks.rs"]
 mod marks;
 
-use aulora_pdf::{Flatten, Limits, Mark, Point, Session};
+use aulora_pdf::{Flatten, Gone, Limits, Mark, Point, Session};
 use common::*;
 use fixtures::document::{Sheet, file, mixed, simple};
 use fixtures::{FORMS, Form};
@@ -48,6 +48,108 @@ fn ink_and_comments_are_appended_and_listed() {
         assert_eq!(document.annotations(1).unwrap().len(), 2);
         assert!(document.annotations(99).is_err());
     }
+}
+
+fn gone(page: usize, name: &str, text: Option<&str>) -> Gone {
+    Gone {
+        page,
+        name: name.into(),
+        text: text.map(Into::into),
+    }
+}
+
+/// Takes marks off, and adds others.
+fn change(bytes: &[u8], added: &[Mark], gone: &[Gone]) -> Result<Vec<u8>, &'static str> {
+    let document = open(bytes);
+    let done = document.change(&seen(&document), added, gone);
+    done.map(|d| d.bytes).map_err(|why| why.0)
+}
+
+fn kinds(bytes: &[u8], page: usize) -> Vec<String> {
+    let all = open(bytes).annotations(page).unwrap();
+    all.into_iter().map(|own| own.kind).collect()
+}
+
+const ASKS: Option<&str> = Some("Is this “right”?");
+
+#[test]
+fn a_mark_in_the_file_is_taken_off_and_the_rest_stays() {
+    let link = "<< /Type /Annot /Subtype /Link /Rect [1 1 9 9] /NM (link) >>";
+    for form in FORMS {
+        let sheets = [
+            Sheet {
+                extra: format!("/Annots [{link} % the first one\n]"),
+                ..Sheet::default()
+            },
+            Sheet::default(),
+        ];
+        let before = file(&sheets).build(form);
+        let marks = [
+            Mark::Ink(ink(0, "line")),
+            Mark::Comment(comment(0, "note")),
+            Mark::Comment(comment(1, "note")),
+        ];
+        let marked = annotate(&before, &marks).unwrap();
+        let after = change(&marked, &[], &[gone(0, "note", ASKS)]).unwrap();
+        assert!(after.starts_with(&marked), "{form:?}");
+        assert_eq!(kinds(&after, 0), ["Link", "Ink"], "{form:?}");
+        // One of the same name on another page is another one.
+        assert_eq!(kinds(&after, 1), ["Text"], "{form:?}");
+        // In one step with something new, and then nothing of theirs is left.
+        let new = [Mark::Comment(comment(0, "new"))];
+        let after = change(&after, &new, &[gone(0, "line", None)]).unwrap();
+        assert_eq!(kinds(&after, 0), ["Link", "Text"], "{form:?}");
+        let after = change(&after, &[], &[gone(0, "new", ASKS)]).unwrap();
+        assert_eq!(kinds(&after, 0), ["Link"], "{form:?}");
+
+        let refused = |gone: Gone| change(&after, &[], &[gone]).unwrap_err();
+        assert_eq!(
+            refused(gone(0, "line", None)),
+            "the mark isn't there any more"
+        );
+        assert_eq!(
+            refused(gone(1, "note", Some("Yes."))),
+            "somebody changed the mark"
+        );
+        assert_eq!(
+            refused(gone(0, "link", None)),
+            "this can't be taken off the page"
+        );
+        assert!(change(&after, &[], &[gone(9, "note", ASKS)]).is_err());
+    }
+}
+
+#[test]
+fn a_comment_goes_with_its_window_and_stays_if_it_was_answered() {
+    let sheet = Sheet {
+        extra: "/Annots 40 0 R".into(),
+        ..Sheet::default()
+    };
+    let mut file = file(&[sheet]);
+    let note = "/Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (Why?)";
+    file.set(40, "[41 0 R 42 0 R 43 0 R 44 0 R 45 0 R 46 0 R 47 0 R]");
+    file.set(41, format!("<< {note} /NM (own) /Popup 42 0 R >>"));
+    let window = "/Type /Annot /Subtype /Popup /Rect [40 40 90 90]";
+    file.set(42, format!("<< {window} /Parent 41 0 R >>"));
+    file.set(43, format!("<< {note} /NM (asked) >>"));
+    file.set(44, format!("<< {note} /NM (answer) /IRT 43 0 R >>"));
+    file.set(45, format!("<< {note} /NM (locked) /F 128 >>"));
+    file.set(46, format!("<< {note} /NM (twice) >>"));
+    file.set(47, format!("<< {note} /NM (twice) >>"));
+    let before = file.build(Form::Table);
+    let after = change(&before, &[], &[gone(0, "own", Some("Why?"))]).unwrap();
+    assert_eq!(kinds(&after, 0), ["Text"; 5]);
+    let refused = |name: &str| {
+        let gone = gone(0, name, Some("Why?"));
+        change(&before, &[], &[gone]).unwrap_err()
+    };
+    assert_eq!(refused("asked"), "somebody has answered this comment");
+    assert_eq!(refused("locked"), "this can't be taken off the page");
+    assert_eq!(refused("twice"), "the mark isn't there any more");
+    // The answer goes first, and then the question can.
+    let after = change(&after, &[], &[gone(0, "answer", Some("Why?"))]).unwrap();
+    let after = change(&after, &[], &[gone(0, "asked", Some("Why?"))]).unwrap();
+    assert_eq!(kinds(&after, 0), ["Text"; 3]);
 }
 
 #[test]

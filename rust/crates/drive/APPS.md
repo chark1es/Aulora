@@ -40,7 +40,7 @@ bytes whenever `Disk::Read` asks, also after a restart. Give nothing if it isn't
 
 **Memory.** Text, tables, documents and slides come as a whole in `Sheet::content`. A file has at most 100 MB.
 - Draw only the rows in view. [`look::lines` and `look::tables`](../client-edit/src/look.rs) make plain lines and cells of
-  every kind, and cut a table at 20,000 rows and 200 columns.
+  every kind. A table has all its rows and columns, up to a million and 16,384, so draw only the columns in view too.
 - Pages of a PDF aren't in here. [`pages::Column`](../client-files/src/pages.rs) says which are in view and which pictures
   to load. [The desktop's view](../pdf-view/src/pages.rs) shows the order. Let go of pictures that are out of view.
 - A sheet of Google comes in windows: `Drive::show_cells`.
@@ -56,7 +56,7 @@ Nothing is chosen beforehand, and going away means no.
 | **They move or share a picture that is here** | `Say::Asks` with the number of the change. Show `Drive::asks` | `Drive::answer`. After `Take::Clean`, `Say::Saved` names the copy: say that there are two files now |
 | **They have typed something, and others were faster** | `Sheet::stop`, and what they did | `go_on`, or `save_beside` |
 | **Two versions wait** | That they do. Deciding is for the desktop in 2.0 | |
-| **They link a file with Google Drive** | `Google::terms` in full | `link_pick` |
+| **They link a file with Google Drive** | `Google::terms` in full, and `link::depth` of `Google::history`: how many versions there are, and how many more Aulora can keep. `Drive::ask_terms` asks for both | `link_pick` |
 | **A link has stopped** | The reasons in `DriveLink`, and `link::offers` | `decide_link` |
 | **Their words can't be saved any more** (`Drive::rescued`) | The words, on the first page, with a way to copy them | `take_rescued` |
 | **The device can't write** (`Drive::is_unkept`) | That nothing is sent until it can | Nothing. It is tried again |
@@ -71,6 +71,9 @@ the picker opens. If others were faster, both versions wait.
 
 ## Google
 
+- **A document as a whole.** `Drive::show_all` has Google write all of it the way it writes a copy, to look at only. It is
+  in `Doc::overview`, and `is_overview_old` says when the document has changed since. The tabs and cells that can be
+  changed stay in `Doc::content`.
 - **Nobody loads Google's script.** The picker is a page of Google's in the browser. `connections::path::START` with
   `Service::GoogleDrive` gives its address, also for picking more, and `Return` says where the browser comes back to.
   Then `Collect` and `Activate`, as in [the contract](../api/src/connections.rs). Afterwards ask `GetPicked`. A pick is good for a day.

@@ -1,6 +1,6 @@
 //! Looking at background work from the machine itself. Payloads are never
 //! shown, because they can hold private data.
-use crate::{Lane, State};
+use crate::{Lane, Result, State, files};
 use anyhow::ensure;
 use sqlx::{PgConnection, PgExecutor, PgPool};
 
@@ -25,7 +25,7 @@ pub(crate) struct Queue {
 impl Queue {
     /// Every part uses an index and reads a bounded number of rows, or stops at
     /// the first job that this version knows.
-    pub async fn read(state: &State, db: &mut PgConnection) -> sqlx::Result<Self> {
+    pub async fn read(state: &State, db: &mut PgConnection) -> Result<Self> {
         let known: Vec<&str> = state.registry().jobs.keys().copied().collect();
         let (queued, running, dead) = sqlx::query_as::<_, (i64, i64, i64)>(
             "SELECT (SELECT count(*) FROM (SELECT 1 FROM jobs
@@ -54,7 +54,14 @@ impl Queue {
             });
             Some((lane, own.map(|(_, at)| *at).min()?))
         });
-        let late = late.collect();
+        let mut late: Vec<(Lane, i64)> = late.collect();
+        // Files on their way to Google Drive wait in a queue of their own.
+        if let Some(since) = files::behind(state, db, state.now() - LATE_MS).await? {
+            match late.iter_mut().find(|(lane, _)| *lane == Lane::Outside) {
+                Some((_, at)) => *at = since.min(*at),
+                None => late.push((Lane::Outside, since)),
+            }
+        }
         let unknown = sqlx::query_as(
             "SELECT kind, count(*) FROM (
                 (SELECT kind FROM jobs WHERE state = 'queued' AND run_at <= $3

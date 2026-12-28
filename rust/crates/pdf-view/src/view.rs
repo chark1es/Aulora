@@ -782,6 +782,12 @@ impl PdfView {
                 x.on_click(cx.listener(move |this, _, _, cx| this.zoom(to, cx)))
             })
         };
+        let found = !self.search.hits.is_empty();
+        let hit = |id: &str, words: &'static str, on: bool| {
+            button(id, words, found).when(found, |x| {
+                x.on_click(cx.listener(move |this, _, _, cx| this.go_on(on, cx)))
+            })
+        };
         let place = format!("Page {} of {count}", page + 1);
         let can_copy = words.is_some();
         let failed = pages.is_stuck() || pages.sheet(page).is_some_and(|sheet| sheet.has_failed());
@@ -805,6 +811,8 @@ impl PdfView {
                     .on_key_down(cx.listener(Self::field_key))
                     .child(self.field.show_bare(colors, w, cx)),
             )
+            .child(hit("found.before", "Previous place", false))
+            .child(hit("found.next", "Next place", true))
             .children(
                 self.said(cx)
                     .map(|said| kit::status(colors, self.id("said"), said, false).w_auto()),
