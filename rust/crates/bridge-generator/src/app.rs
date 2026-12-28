@@ -138,6 +138,17 @@ const STUBS: &[Stub] = &[
                     pass(INTENT, "intent"),
                 ],
             ),
+            Method {
+                visibility: "public",
+                ..step(
+                    "onRequestPermissionsResult",
+                    &[
+                        pass(INT, "code"),
+                        pass(Type("java.lang.String[]", "JString[]"), "permissions"),
+                        pass(Type("int[]", "jint[]"), "results"),
+                    ],
+                )
+            },
             event(
                 "dump",
                 &[

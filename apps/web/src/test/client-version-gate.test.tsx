@@ -90,6 +90,39 @@ describe("a server that moves to 2.0", () => {
     });
   });
 
+  it("keeps this app on a computer that is too old for 2.0, without anybody asking", async () => {
+    const invoke = vi.fn(async (command: string) =>
+      command === "check_for_app_update"
+        ? { updateAvailable: false, currentVersion: "1.9.2", needs: "macOS 12" }
+        : undefined,
+    );
+    shell.__TAURI__ = { core: { invoke } };
+    const onSwitchServer = vi.fn();
+    render(
+      <ClientVersionRequired
+        policy={policy}
+        serverVersion="2.0.0"
+        address="https://chat.example.com"
+        onSwitchServer={onSwitchServer}
+      />,
+    );
+    expect(await screen.findByText("This computer is too old for Aulora 2")).toBeInTheDocument();
+    expect(screen.getByText(/needs macOS 12 or newer/)).toBeInTheDocument();
+    for (const name of ["Update now", "Get Aulora 2"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "Export unsent messages" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    expect(invoke).toHaveBeenCalledWith("open_external", { url: "https://chat.example.com" });
+    await userEvent.click(screen.getByRole("button", { name: "Use a different server" }));
+    expect(onSwitchServer).toHaveBeenCalledOnce();
+    // It looked once, and never touched the installed app.
+    const asked = invoke.mock.calls.map(([command]) => command);
+    expect(asked.filter((command) => command === "check_for_app_update")).toHaveLength(1);
+    expect(asked).not.toContain("download_app_update");
+    expect(asked).not.toContain("install_app_update");
+  });
+
   it("downloads and installs the 2.0 app from the same place", async () => {
     const invoke = vi.fn(async (command: string) =>
       command === "check_for_app_update"
@@ -113,6 +146,7 @@ describe("a server that moves to 2.0", () => {
     render(<ClientVersionRequired policy={within} serverVersion="1.99.0" />);
     await userEvent.click(screen.getByRole("button", { name: "Update now" }));
     expect(invoke).toHaveBeenCalledWith("check_for_app_update", undefined);
+    expect(invoke).not.toHaveBeenCalledWith("check_for_app_update", { nextMajor: true });
     expect(await screen.findByText(error)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Get Aulora 2" })).not.toBeInTheDocument();
   });

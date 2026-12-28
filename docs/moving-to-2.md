@@ -123,7 +123,7 @@ Tell people when it starts. In `infra/docker` of the old server:
 ```sh
 bridge() { docker compose --profile backups run --rm --no-deps backup bridge "$@"; }
 bridge status
-bridge prepare
+bridge prepare       # everybody can still work. It says how long it takes
 bridge drain         # no new calls. Messages still work
 bridge freeze        # from here on nobody can write
 docker compose stop bot-runner transcriber livekit
