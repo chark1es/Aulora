@@ -23,9 +23,20 @@ const PATIENCE: Duration = Duration::from_millis(500);
 
 pub enum Start {
     /// This is the first app. Keep the lock until it ends.
-    First(#[allow(dead_code)] File),
+    First(#[allow(dead_code)] Lock),
     /// Another app took the message.
     HandedOver,
+}
+
+/// Says that this is the first app, until it is dropped.
+pub struct Lock(File);
+
+impl Drop for Lock {
+    /// Closing the file isn't enough. A program that is being started holds a
+    /// copy of every open file for a moment, and the lock with it.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// Becomes the first app, or hands `link` to the one that is.
@@ -39,6 +50,7 @@ pub fn start(dir: &Path, link: Option<&str>, events: Sender<Event>) -> io::Resul
     let address = dir.join("instance");
     match lock.try_lock() {
         Ok(()) => {
+            let lock = Lock(lock);
             listen(&address, events)?;
             return Ok(Start::First(lock));
         }
@@ -54,6 +66,7 @@ pub fn start(dir: &Path, link: Option<&str>, events: Sender<Event>) -> io::Resul
         }
         thread::sleep(Duration::from_millis(100));
         if lock.try_lock().is_ok() {
+            let lock = Lock(lock);
             listen(&address, events)?;
             return Ok(Start::First(lock));
         }
@@ -168,7 +181,7 @@ mod tests {
                 .join(format!("instance-{test}-{}", std::process::id()));
             Self(dir)
         }
-        fn first(&self) -> (File, Receiver<Event>) {
+        fn first(&self) -> (Lock, Receiver<Event>) {
             let (events, received) = unbounded();
             match start(&self.0, None, events).unwrap() {
                 Start::First(lock) => (lock, received),
@@ -195,6 +208,16 @@ mod tests {
         }
         // The file it left behind doesn't stop the next one.
         drop(lock);
+        scratch.first();
+    }
+
+    #[test]
+    fn a_copy_of_the_lock_file_does_not_keep_the_place() {
+        let scratch = Scratch::new("copy");
+        let (lock, received) = scratch.first();
+        // As a program that is being started has it.
+        let _copy = lock.0.try_clone().unwrap();
+        drop((lock, received));
         scratch.first();
     }
 
