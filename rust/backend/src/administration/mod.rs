@@ -28,6 +28,12 @@ pub(crate) fn changed(ctx: &mut Ctx, what: &'static str) {
     ctx.emit(STREAM, what, json!({}));
 }
 
+/// Counts everything again, after a restore. What the backup had counted is old.
+pub(crate) async fn recount(pool: &sqlx::PgPool, now: i64) -> Result<()> {
+    let mut db = pool.acquire().await?;
+    counts::measure(&mut db, now).await
+}
+
 /// For owners only. It says that something changed, and queries say what.
 struct Feed;
 impl Stream for Feed {

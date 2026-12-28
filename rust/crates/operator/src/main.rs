@@ -57,7 +57,8 @@ The installation is in ./aulora unless --dir says otherwise.
   backup fetch <name>      bring one back from off site
   restore <name>           try a backup without touching the server
   restore <name> --replace put it in place of the live data
-      --force              even if the backup isn't whole
+      --force              even if the backup isn't whole, or files are lost. Without it you
+                           see which. It works with --undo and rollback too
   restore --undo           go back to the data from before the last restore
   restore --forget         give that up. Until then deleted files stay in the storage
   go-live                  let a restored server send mail again
@@ -281,7 +282,7 @@ fn run() -> anyhow::Result<()> {
         }
         ["rollback"] => {
             let _lock = folder.lock()?;
-            updater.rollback(args.has("--restore-backup"))
+            updater.rollback(args.has("--restore-backup"), args.has("--force"))
         }
         ["watch"] => {
             folder.load()?;
@@ -298,7 +299,7 @@ fn run() -> anyhow::Result<()> {
         ["restore"] if args.has("--undo") => {
             let _lock = folder.lock()?;
             folder.load()?;
-            updater.undo_restore()
+            updater.undo_restore(args.has("--force"))
         }
         ["restore"] if args.has("--forget") => operator(&["restore", "forget"]),
         ["restore", name] if args.has("--replace") => {

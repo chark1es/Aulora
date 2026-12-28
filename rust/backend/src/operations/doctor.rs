@@ -292,7 +292,9 @@ async fn deleted_files(state: &State) -> Option<Finding> {
         let mut db = state.pool().acquire().await?;
         let limits = administration::limits(state, &mut db).await?;
         let stored = room::stored(&mut db).await?;
-        Ok::<_, crate::Error>(room::warning(&stored, limits.quota_bytes, state.now()))
+        let stay = super::objects_stay(&mut db).await?;
+        let (quota, now) = (limits.quota_bytes, state.now());
+        Ok::<_, crate::Error>(room::warning(&stored, quota, now, stay))
     };
     let said = look.await.ok()??;
     Some(finding("deleted files", Level::Warning, said))

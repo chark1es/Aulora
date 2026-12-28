@@ -7,7 +7,9 @@ use super::{
 use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
     Clock, Ctx, Env, HttpClient, Outbound, Reply, Request, Result, Sending, Settings, State,
-    access, execute, installation,
+    access,
+    attachments::NoBackup,
+    execute, installation,
     keys::{self, Away},
     modules, start, start_serving,
     view::query,
@@ -251,18 +253,23 @@ async fn a_replaced_database_keeps_every_object() {
     let state = place.begin("https://team.example").await.unwrap();
     assert!(may_delete_objects(&state).await.unwrap());
     assert_eq!(replaced_since(state.pool()).await.unwrap(), None);
-    let old = "aulora_before_20261228t030000z";
+    let old = format!("db_{}_before_20261228t030000z", place.suffix);
     let admin = async |sql: String| sqlx::raw_sql(&sql).execute(&place.admin).await.unwrap();
     admin(format!("CREATE DATABASE {old}")).await;
-    let (may, since) = (
-        may_delete_objects(&state).await.unwrap(),
-        replaced_since(state.pool()).await.unwrap(),
-    );
-    // Before the checks, because every other database here would see it too.
-    admin(format!("DROP DATABASE {old}")).await;
-    assert!(!may);
+    assert!(!may_delete_objects(&state).await.unwrap());
+    // Every cleanup asks here, so none of them has to know.
+    assert!(NoBackup::hold(&state).await.unwrap().is_none());
+    let since = replaced_since(state.pool()).await.unwrap();
     assert_eq!(since, Some(1_798_426_800_000));
+    admin(format!("DROP DATABASE {old}")).await;
     assert!(may_delete_objects(&state).await.unwrap());
+    let lock = NoBackup::hold(&state).await.unwrap().unwrap();
+    lock.release().await;
+    // What another installation in the same Postgres keeps is no concern of this one.
+    let other = format!("other_{}_before_20261228t030000z", place.suffix);
+    admin(format!("CREATE DATABASE {other}")).await;
+    assert!(may_delete_objects(&state).await.unwrap());
+    admin(format!("DROP DATABASE {other}")).await;
     let day = 24 * 60 * 60 * 1000;
     let text = why_it_matters(0, 15 * day);
     assert!(

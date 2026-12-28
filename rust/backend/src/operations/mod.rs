@@ -17,8 +17,7 @@ mod tests;
 
 pub(crate) use doctor::{Effort, Finding, Level, encryption, examine};
 pub(crate) use jobs::{Queue, requeue};
-#[allow(unused_imports)] // The last one waits for the attachments.
-pub(crate) use replaced::{may_delete_objects, replaced_since, why_it_matters};
+pub(crate) use replaced::{may_delete_objects, objects_stay, replaced_since, why_it_matters};
 
 use crate::{Answer, Ctx, Error, Handle, Module, Result, View, access, identity, stored_id};
 use aulora_api::{

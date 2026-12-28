@@ -2,21 +2,25 @@
 //! stay until the operator gives them up. All of them name objects in the same
 //! bucket, so meanwhile nobody may delete an object that only an old one needs.
 use crate::{Result, State};
-use sqlx::PgExecutor;
+use sqlx::{PgConnection, PgExecutor};
 
-/// What a restore replaced. The time follows, as in the name of a backup.
-pub(super) const BEFORE: &str = "aulora_before_";
+/// What a restore replaced. The live database's name stands before it, and the
+/// time follows, as in the name of a backup.
+pub(super) const BEFORE: &str = "_before_";
 /// What a failed update left. Nobody has written into it, so it holds up
 /// nothing, and `restore forget` removes it too.
-pub(super) const FAILED: &str = "aulora_failed_";
+pub(super) const FAILED: &str = "_failed_";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Since when the oldest of them is kept, if there is one.
 pub(crate) async fn replaced_since(db: impl PgExecutor<'_>) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar(
-        "SELECT min((extract(epoch FROM to_timestamp(substr(datname, 15), 'YYYYMMDD\"T\"HH24MISS')
+        "SELECT min((extract(epoch FROM to_timestamp(stamp, 'YYYYMMDD\"T\"HH24MISS')
             ::timestamp AT TIME ZONE 'UTC') * 1000)::bigint)
-         FROM pg_database WHERE datname ~ '^aulora_before_[0-9]{8}t[0-9]{6}z$'",
+         FROM (SELECT substr(datname::text, length(current_database()::text || '_before_') + 1)
+                AS stamp FROM pg_database
+            WHERE starts_with(datname::text, current_database()::text || '_before_')) kept
+         WHERE stamp ~ '^[0-9]{8}t[0-9]{6}z$'",
     )
     .fetch_one(db)
     .await
@@ -37,15 +41,25 @@ pub(crate) fn why_it_matters(since: i64, now: i64) -> String {
     )
 }
 
+/// Whether deleted objects stay in the bucket for now: a replaced database may
+/// need them, or this one is a held copy.
+pub(crate) async fn objects_stay(db: &mut PgConnection) -> sqlx::Result<bool> {
+    // Any such name counts, also one that somebody made by hand.
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_database
+                WHERE starts_with(datname::text, current_database()::text || '_before_'))
+            OR EXISTS (SELECT FROM installation WHERE held_since IS NOT NULL)",
+    )
+    .fetch_one(db)
+    .await
+}
+
 /// Whether objects may be deleted from the bucket. Every cleanup has to ask,
 /// whoever stored them. A held copy may even share the real server's bucket.
-#[allow(dead_code)] // For `NoBackup::hold` of the attachments.
 pub(crate) async fn may_delete_objects(state: &State) -> Result<bool> {
     if state.held().is_some() {
         return Ok(false);
     }
-    // Any such name counts, also one that somebody made by hand.
-    let sql = "SELECT NOT EXISTS (
-        SELECT 1 FROM pg_database WHERE datname LIKE 'aulora\\_before\\_%')";
-    Ok(sqlx::query_scalar(sql).fetch_one(state.pool()).await?)
+    let mut db = state.pool().acquire().await?;
+    Ok(!objects_stay(&mut db).await?)
 }

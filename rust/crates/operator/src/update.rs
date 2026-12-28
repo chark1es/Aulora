@@ -417,7 +417,8 @@ impl Updater<'_> {
     /// Goes back after an update that was accepted. People have used the new
     /// version since, so this is only free of loss if the database kept its
     /// shape.
-    pub fn rollback(&self, lose_writes: bool) -> anyhow::Result<()> {
+    /// `force` gives up stored files that can't be had back.
+    pub fn rollback(&self, lose_writes: bool, force: bool) -> anyhow::Result<()> {
         ensure!(
             self.journal()?.is_none_or(|j| j.stage == Stage::Ready),
             "an update was interrupted. Run auloractl resume first"
@@ -444,10 +445,29 @@ impl Updater<'_> {
         }
         self.maintenance(true);
         self.compose(&["rm", "--stop", "--force", "server", "backup"])?;
+        let files = std::fs::read(self.folder.compose())?;
+        let env = self.folder.load()?;
         self.old_files()?;
         if last.schema_changed {
             self.step(&format!("Restoring the backup {}", last.backup));
-            self.operator(&["restore", &last.backup, "--replace"])?;
+            let run = ["compose", "run", "--rm", "-T", "operator", "restore"];
+            let mut args = [&run[..], &[last.backup.as_str(), "--replace"]].concat();
+            if force {
+                args.push("--force");
+            }
+            // Its report says what was wrong, and which files would be lost.
+            if let Err(e) = self.machine.show(&args) {
+                // The database is as it was, and only the new version can read it.
+                write_private(&self.folder.compose(), &files)?;
+                env.save(&self.folder.env())?;
+                self.up(&["--remove-orphans"])?;
+                self.gate()?;
+                self.maintenance(false);
+                return Err(e.context(format!(
+                    "version {} still runs, with all of its data",
+                    last.to
+                )));
+            }
         }
         self.up(&["--remove-orphans"])?;
         self.gate()?;
@@ -487,9 +507,10 @@ impl Updater<'_> {
     }
 
     /// Goes back to the database from before the last restore.
-    pub fn undo_restore(&self) -> anyhow::Result<()> {
+    pub fn undo_restore(&self, force: bool) -> anyhow::Result<()> {
+        let args = ["undo", "--force"];
         self.exchange(
-            &["undo"],
+            &args[..if force { 2 } else { 1 }],
             "Going back to the database from before the restore",
         )?;
         self.step(
@@ -812,7 +833,7 @@ mod tests {
         updater.prepare(&mut journal).unwrap();
         std::fs::write(place.0.compose(), "new").unwrap();
         assert!(updater.download(release::example("2.2.0")).is_err());
-        assert!(updater.rollback(false).is_err());
+        assert!(updater.rollback(false, false).is_err());
         // Also if it went while the update was undone, and the database is back.
         world.borrow_mut().trial = false;
         assert!(updater.resume().unwrap());
@@ -829,18 +850,18 @@ mod tests {
             }));
             let (place, fake) = stage(world);
             let updater = updater(&place, &fake);
-            assert!(updater.rollback(false).is_err());
+            assert!(updater.rollback(false, false).is_err());
             updater.download(release::example("2.1.0")).unwrap();
             updater.install().unwrap();
             let mut env = place.0.load().unwrap();
             env.set("SMTP_HOST", "changed.since");
             env.save(&place.0.env()).unwrap();
             if migrates {
-                let error = updater.rollback(false).unwrap_err().to_string();
+                let error = updater.rollback(false, false).unwrap_err().to_string();
                 assert!(error.contains("is lost") && error.contains("--restore-backup"));
                 assert_eq!(updater.current().unwrap(), "2.1.0");
             }
-            updater.rollback(migrates).unwrap();
+            updater.rollback(migrates, false).unwrap();
             assert_eq!(updater.current().unwrap(), "2.0.0");
             assert_eq!(fake.count("--replace"), usize::from(migrates));
             let env = place.0.load().unwrap();
@@ -851,8 +872,33 @@ mod tests {
                     .iter()
                     .all(|(name, _)| VERSION_SETTINGS.contains(&name.as_str()))
             );
-            assert!(updater.rollback(true).is_err());
+            assert!(updater.rollback(true, false).is_err());
         }
+    }
+
+    #[test]
+    fn a_way_back_that_is_refused_leaves_the_new_version_running() {
+        let (place, fake) = stage(Rc::new(RefCell::new(World {
+            migrates: true,
+            ..World::default()
+        })));
+        let good = updater(&place, &fake);
+        good.download(release::example("2.1.0")).unwrap();
+        good.install().unwrap();
+        let (files, env) = (compose(&place), place.0.load().unwrap());
+        let refusing = Fake::new(|call| {
+            ensure!(!call.contains(" restore "), "stored files are missing");
+            Ok(String::new())
+        });
+        let stuck = updater(&place, &refusing);
+        let error = format!("{:#}", stuck.rollback(true, false).unwrap_err());
+        assert!(error.contains("2.1.0 still runs"), "{error}");
+        assert_eq!((compose(&place), place.0.load().unwrap()), (files, env));
+        assert!(refusing.position(" restore ") < refusing.position("up -d"));
+        // So it can be tried again, and forced.
+        good.rollback(true, true).unwrap();
+        assert_eq!(fake.count("--replace --force"), 1);
+        assert_eq!(good.current().unwrap(), "2.0.0");
     }
 
     #[test]
@@ -886,7 +932,7 @@ mod tests {
             assert!(text.contains("--forget"), "{text}");
         }
         assert_eq!(fake.count("20261228T030000Z --replace --force"), 1);
-        updater.undo_restore().unwrap();
+        updater.undo_restore(false).unwrap();
         assert!(fake.position("stop server backup") < fake.position("operator restore undo"));
         assert_eq!(fake.count("up -d"), 2);
     }

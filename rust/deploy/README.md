@@ -179,6 +179,12 @@ auloractl go-live
   file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so
   from the first day, and owners get a mail after 14 days and then each week. What a failed update left
   behind holds up nothing, and `--forget` removes it too.
+- **Files that are lost are named, and stop a restore.** The server keeps the data that it had. `--force`
+  goes on without them, for good: their versions then say that they are lost, and older ones can be
+  brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`.
+- **A storage limit counts right after a restore.** Files from after the backup take up space without
+  belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
+  until `--forget`, or until an owner raises the limit.
 - **On a new machine:** install with the old `.env`, then `auloractl backup fetch <name>` and restore.
 
 ## When something is wrong

@@ -35,6 +35,7 @@ In a container of its own:
   restore <name> --rewind         the same, after a failed update
       --force                     even if the backup isn't whole
   restore undo                    go back to the database from before a restore
+      --force                     even if stored files are lost, for good
   restore forget                  remove databases that restores replaced
   trial begin|end                 let a new version prove itself, or accept it
 
@@ -137,9 +138,18 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    if args == ["undo"] {
-        let kept = restore::Restore::new(env).await?.undo().await?;
-        println!("the database from before the restore is back. The other one is kept as {kept}");
+    if let ["undo", rest @ ..] = args {
+        let force = match rest {
+            [] => false,
+            ["--force"] => true,
+            _ => bail!("{USAGE}"),
+        };
+        let report = restore::Restore::new(env).await?.undo(force).await?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        ensure!(
+            report.passed() || force,
+            "stored files are missing, so nothing was changed. --force gives them up for good"
+        );
         return Ok(());
     }
     let mut mode = Mode::Trial;

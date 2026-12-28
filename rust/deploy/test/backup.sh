@@ -129,6 +129,70 @@ if has 'files that people delete stay in the storage' < "$work/doctor"; then fai
 ctl go-live
 aulora test-mail owner@example.com
 
+step 'a file from after the backup outlives the cleanup, there and back'
+later=$(printf '%032x' 7)
+stray=a/$(printf '%052x' 7)
+token=$(python3 -I "$here/client.py" $api sign-in "$(cat "$work/factor")" | tail -n 1)
+ctl backup
+earlier=$(newest)
+python3 -I "$here/client.py" $api make-file "$token" "$later" > "$work/later"
+key=$(sql "SELECT object_key FROM file_object_refs JOIN file_revisions ON id = revision_id
+  WHERE file_id = '$later'")
+object -f -o /dev/null "$(url "$key")"
+# An upload of which only the bucket knows.
+object -f -T "$work/one" "$(url "$stray")"
+there() { [ "$(object -o /dev/null -w '%{http_code}' "$(url "$1")")" = 200 ]; }
+cleaners="kind IN ('files.keep', 'attachments.sweep') AND key = 'periodic'"
+cleaned() {
+  [ "$(sql "SELECT count(*) FROM jobs WHERE $cleaners AND state = 'queued'
+    AND run_at > 0 AND error IS NULL")" = 2 ]
+}
+# As if a week had passed.
+clean_up() {
+  sql "UPDATE attachment_objects SET changed_at = 0 WHERE state = 'doomed'"
+  sql "UPDATE jobs SET run_at = 0, state = 'queued', lease = NULL, lease_until = NULL WHERE $cleaners"
+  wait_for 60 'the cleanup' cleaned
+}
+ctl restore "$earlier" --replace
+proxy_ready
+# As the real server, so that only the kept database holds the cleanup up.
+ctl go-live
+server_ready
+[ "$(sql "SELECT count(*) FROM files WHERE id = '$later'")" = 0 ]
+[ "$(sql "SELECT state FROM file_objects WHERE key = '$key'")" = void ]
+[ "$(sql "SELECT state FROM attachment_objects WHERE key = '$stray'")" = doomed ]
+bytes=$(object -f "$(url "$key")" | wc -c)
+[ "$(sql "SELECT count(*) FROM storage_deleted WHERE bytes = $bytes")" -ge 1 ] || fail 'the quota misses it'
+clean_up
+there "$key" || fail 'the cleanup took what the way back needs'
+there "$stray" || fail 'the cleanup did not wait'
+ctl restore --undo
+proxy_ready
+python3 -I "$here/client.py" $api open-file "$token" "$later" | cmp - "$work/later" ||
+  fail 'the file from after the backup is another one'
+clean_up
+there "$stray" || fail 'the cleanup did not wait after the way back'
+
+step 'once nobody can go back, only what nobody knows is deleted'
+ctl restore --forget
+clean_up
+if there "$stray"; then fail 'the unknown upload stays for good'; fi
+python3 -I "$here/client.py" $api open-file "$token" "$later" | cmp - "$work/later"
+
+step 'a way back to a lost file is refused, and names it, until it is forced'
+ctl restore "$earlier" --replace
+object -f -X DELETE "$(url "$key")"
+if ctl restore --undo > "$work/output" 2>&1; then fail 'it went back to a file without content'; fi
+cat "$work/output"
+grep -q "a version of the file $later, the current one among them" "$work/output"
+proxy_ready
+[ "$(sql "SELECT count(*) FROM files WHERE id = '$later'")" = 0 ] || fail 'something was changed'
+ctl restore --undo --force
+proxy_ready
+python3 -I "$here/client.py" $api query-file "$token" "$later" | has '"lost": true'
+[ "$(sql "SELECT writes_open FROM file_gate")" = t ] || fail 'files stay closed'
+ctl restore --forget
+
 step 'a second copy somewhere else'
 docker run -d --name aulora-test-store --network aulora_out --network-alias elsewhere \
   -e MINIO_ROOT_USER=elsewhere -e MINIO_ROOT_PASSWORD=elsewhere-secret \

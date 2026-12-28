@@ -71,6 +71,10 @@ nothing has held for a day. Their bytes go seven days later, and only under `NoB
 advisory lock `hashtextextended('aulora.backup', 0)`, which a backup holds alone. A backup has its own
 copy of every object, so nothing depends on how many backups are kept. The seven days are for operators
 who copy the database and the bucket by other means. Whatever else deletes objects uses the same two.
+While a database that a restore replaced is kept, `hold` gives nothing, so every byte stays.
+
+After a restore, `adopt` takes over the uploads that the bucket has and the database doesn't know. They
+count as deleted from then on, and go like the others.
 
 An account that is deleted takes its unused uploads with it. What it shared stays, as in 1.x.
 

@@ -49,6 +49,13 @@ class Client:
         call = {"op": f"ci-{time.time_ns()}", "epoch": now, "name": name, "args": args}
         return self.post("/v2/command", call)
 
+    def content(self, file):
+        opened = self.query("files.open", {"file": file})
+        with urllib.request.urlopen(self.site + opened["url"], timeout=60) as answer:
+            content = answer.read()
+        assert content, "an empty document"
+        return hashlib.sha256(content).hexdigest()
+
     def query(self, name, args=None):
         return self.post(f"/v2/query/{name}", args or {})
 
@@ -101,6 +108,19 @@ def main():
         # A code works once, and the one before may have been this one.
         time.sleep(31)
         print(client.sign_in(rest[0]))
+    elif what == "make-file":
+        # An empty document. It prints the digest of what the server gives back.
+        client.token, file = rest
+        once = {"save": f"ci-{time.time_ns()}", "epoch": int(time.time() * 1000)}
+        new = {"file": file, "once": once, "name": "Later.docx", "format": "docx"}
+        client.post("/v2/files/new", {**new, "place": {"kind": "private"}})
+        print(client.content(file))
+    elif what == "query-file":
+        client.token, file = rest
+        print(json.dumps(client.query("files.open", {"file": file})["file"]))
+    elif what == "open-file":
+        client.token, file = rest
+        print(client.content(file))
     elif what == "password":
         print(client.sign_in())
     elif what == "alive":

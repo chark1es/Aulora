@@ -17,7 +17,7 @@ mod upload;
 pub(crate) use serve::describe;
 #[allow(unused_imports)]
 pub(crate) use store::{Holder, attach, copy, held, release};
-pub(crate) use sweep::{GRACE_MS, NoBackup};
+pub(crate) use sweep::{GRACE_MS, NoBackup, adopt};
 #[allow(unused_imports)]
 pub(crate) use upload::max_bytes;
 
