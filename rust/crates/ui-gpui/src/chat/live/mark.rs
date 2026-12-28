@@ -153,11 +153,19 @@ impl Shell {
             return row;
         }
         let shell = self.views.timelines[&tab].shell.clone();
-        let (down, up, out) = (shell.clone(), shell.clone(), shell);
+        let (down, up, out) = (shell.clone(), shell.clone(), shell.clone());
+        let menu = shell;
         row.on_mouse_down(MouseButton::Left, move |e, w, cx| {
             // A control inside the row has already taken the press.
             let alt = e.modifiers == Modifiers::alt() && !w.default_prevented();
             let _ = down.update(cx, |s, _| s.alt_press(alt.then_some((tab, id))));
+        })
+        .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+            let _ = menu.update(cx, |s, cx| {
+                s.dismiss(w, cx);
+                s.open_menu(Menu::Message(tab, id), None, w, cx);
+            });
+            cx.stop_propagation();
         })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| {
             let _ = up.update(cx, |s, cx| {
@@ -207,9 +215,9 @@ impl Timeline {
             return;
         }
         let offset_in_item = if top.item_ix == new {
-            top.offset_in_item + RULE_HEIGHT
+            top.offset_in_item + rule_height()
         } else if Some(top.item_ix) == old {
-            (top.offset_in_item - RULE_HEIGHT).max(px(0.))
+            (top.offset_in_item - rule_height()).max(px(0.))
         } else {
             return;
         };

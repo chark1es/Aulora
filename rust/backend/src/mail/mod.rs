@@ -1,0 +1,138 @@
+//! Outgoing mail over SMTP or Resend.
+//!
+//! Another feature calls [`enqueue`] inside its transaction. The queued copy is
+//! sealed, because a mail can hold a code or a link that lets someone in.
+mod letter;
+mod mime;
+mod send;
+mod settings;
+
+pub(crate) use letter::{Letter, address};
+pub(crate) use settings::configured;
+
+use crate::{Address, Caller, Ctx, Error, Job, Module, Result, Run, State, access, limit};
+use aulora_api::identity::{ChangeMail, GetMailSettings, TestMail, path};
+use aulora_crypto::Context;
+use axum::{Json, Router, extract::State as Shared, routing::post};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+fn context(id: &str) -> Context {
+    Context::new("mail.letter").record(id)
+}
+
+/// Sends a letter soon after this transaction commits, and tries again if the
+/// relay is down. Refuses if no relay is configured.
+pub(crate) async fn enqueue(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
+    let state = ctx.state.clone();
+    configured(&state, ctx.db()).await?;
+    let id = ctx.new_id().to_string();
+    let sealed = state
+        .keys()
+        .seal_string(&context(&id), &serde_json::to_string(letter)?)
+        .map_err(anyhow::Error::from)?;
+    let now = ctx.now;
+    ctx.enqueue(&Outgoing { id, sealed }, None, now).await
+}
+
+/// Like [`enqueue`], for news that isn't worth failing over.
+pub(crate) async fn notify(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
+    let state = ctx.state.clone();
+    match configured(&state, ctx.db()).await {
+        Ok(_) => enqueue(ctx, letter).await,
+        Err(Error::Failure(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Outgoing {
+    id: String,
+    sealed: String,
+}
+
+impl Job for Outgoing {
+    const KIND: &'static str = "mail.send";
+
+    async fn run(self, run: &Run) -> Result<()> {
+        let state = &run.state;
+        let text = state
+            .keys()
+            .open_string(&context(&self.id), &self.sealed)
+            .map_err(anyhow::Error::from)?;
+        let letter: Letter = serde_json::from_str(&text)?;
+        let config = {
+            let mut db = state.pool().acquire().await?;
+            configured(state, &mut db).await?
+        };
+        // Twice at worst: once more if the server stops right after sending.
+        send::deliver(state, &config, &letter, &self.id)
+            .await
+            .map_err(|e| Error::new(aulora_api::Code::Unavailable, e.message()))
+    }
+}
+
+/// Sends one letter now, so that the owner sees at once whether it works.
+async fn test(
+    Shared(state): Shared<State>,
+    caller: Caller,
+    from: Address,
+    Json(wire): Json<TestMail>,
+) -> Result<Json<()>> {
+    let now = state.now();
+    let config = {
+        let mut db = state.pool().acquire().await?;
+        access::require_owner(&mut db, &caller.user, now).await?;
+        limit::take(&mut db, now, &format!("mail.test:{}", from.as_str()), 10, 2).await?;
+        configured(&state, &mut db).await?
+    };
+    let letter = Letter::new(
+        &address(&wire.to)?,
+        "Aulora can send mail",
+        "This is a test from your Aulora server. If you can read it, mail works.",
+    );
+    let id = crate::new_id(now);
+    send::deliver(&state, &config, &letter, id.as_str())
+        .await
+        .map_err(|e| Error::conflict(e.message()))?;
+    // It proves nothing about settings that changed in the meantime.
+    let mut ctx = Ctx::begin(&state, Some(caller)).await?;
+    if settings::tested(ctx.db(), &config, now).await? {
+        sqlx::query("UPDATE setup SET mail_accepted_at = $1 WHERE mail_accepted_at IS NULL")
+            .bind(now)
+            .execute(ctx.db())
+            .await?;
+        access::audit(&mut ctx, "email.sendTest", None, json!({})).await?;
+    }
+    ctx.commit().await?;
+    Ok(Json(()))
+}
+
+async fn change(
+    Shared(state): Shared<State>,
+    caller: Caller,
+    Json(wire): Json<ChangeMail>,
+) -> Result<Json<()>> {
+    let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
+    let now = ctx.now;
+    caller.again(ctx.db(), now, true).await?;
+    access::require_owner(ctx.db(), &caller.user, now).await?;
+    crate::identity::confirmed(&mut ctx).await?;
+    // Not the host, the user or a secret.
+    let saved = json!({"provider": wire.provider});
+    settings::save(&mut ctx, &caller.user, wire).await?;
+    access::audit(&mut ctx, "email.settings.update", None, saved).await?;
+    ctx.commit().await?;
+    Ok(Json(()))
+}
+
+pub fn module() -> Module {
+    Module::new()
+        .job::<Outgoing>()
+        .query::<GetMailSettings>()
+        .routes(
+            Router::new()
+                .route(path::MAIL, post(change))
+                .route(path::MAIL_TEST, post(test)),
+        )
+}

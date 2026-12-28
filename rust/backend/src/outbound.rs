@@ -71,6 +71,19 @@ pub trait HttpClient: Send + Sync {
     fn send(&self, request: Request) -> Sending<'_>;
 }
 
+/// An address that the server may send secrets to: HTTPS, or HTTP on this
+/// machine. Not a link-local one, where clouds keep their credentials.
+pub(crate) fn https_url(text: &str) -> Option<url::Url> {
+    let url = url::Url::parse(text).ok()?;
+    let (local, reachable) = match url.host()? {
+        url::Host::Domain(name) => (name == "localhost", true),
+        url::Host::Ipv4(ip) => (ip.is_loopback(), !ip.is_link_local()),
+        url::Host::Ipv6(ip) => (ip.is_loopback(), !ip.is_unicast_link_local()),
+    };
+    let safe = url.scheme() == "https" || (url.scheme() == "http" && local);
+    (safe && reachable && url.username().is_empty() && url.password().is_none()).then_some(url)
+}
+
 #[derive(Clone)]
 pub struct Outbound(Arc<dyn HttpClient>);
 

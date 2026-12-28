@@ -1,0 +1,124 @@
+use crate::common::*;
+use aulora_storage::*;
+
+#[test]
+fn views_of_one_conversation_never_overwrite_each_other() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    assert_eq!(store.draft("design", "main")?, Draft::default());
+    let save = store.save_draft("design", "main", 0, "from A")?;
+    assert_eq!(save, DraftSave::Saved(1));
+    // View B still holds revision 0.
+    let current = Draft {
+        revision: 1,
+        text: "from A".into(),
+    };
+    let conflict = store.save_draft("design", "main", 0, "from B")?;
+    assert_eq!(conflict, DraftSave::Conflict(current.clone()));
+    assert_eq!(store.draft("design", "main")?, current);
+    // The same text again is not a conflict.
+    let repeated = store.save_draft("design", "main", 0, "from A")?;
+    assert_eq!(repeated, DraftSave::Saved(1));
+    // Other slots, streams and accounts are separate.
+    assert_eq!(store.draft("design", "thread-1")?, Draft::default());
+    assert_eq!(store.draft("random", "main")?, Draft::default());
+    let merged = store.save_draft("design", "main", 1, "both")?;
+    assert_eq!(merged, DraftSave::Saved(2));
+    drop(store);
+    assert_eq!(device.open()?.draft("design", "main")?.text, "both");
+    Ok(())
+}
+
+#[test]
+fn a_cleared_draft_cannot_be_restored_by_an_old_view() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    let _ = store.save_draft("design", "main", 0, "one")?;
+    let cleared = store.save_draft("design", "main", 1, "")?;
+    assert_eq!(cleared, DraftSave::Saved(2));
+    let _ = store.save_draft("design", "main", 2, "two")?;
+    let old = store.save_draft("design", "main", 1, "one, edited")?;
+    assert!(matches!(old, DraftSave::Conflict(d) if d.text == "two"));
+    Ok(())
+}
+
+fn submit<'a>(id: &'a str, revision: u64) -> Submission<'a> {
+    Submission {
+        draft: Some(("main", revision)),
+        ..submission(id, "design")
+    }
+}
+
+#[test]
+fn submission_clears_the_draft_it_was_made_from() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    let _ = store.save_draft("design", "main", 0, "hello")?;
+    // Another view kept typing after revision 1 was submitted.
+    let _ = store.save_draft("design", "main", 1, "hello again")?;
+    store.enqueue(&submit("one", 1))?;
+    assert_eq!(store.draft("design", "main")?.text, "hello again");
+    // A rejected save keeps the draft. An uncertain one clears it with the
+    // operation, once that is confirmed.
+    device.fail(&["commit"]);
+    assert!(store.enqueue(&submit("two", 2)).is_err());
+    assert_eq!(store.draft("design", "main")?.text, "hello again");
+    device.fail(&["committed"]);
+    assert_eq!(store.enqueue(&submit("two", 2))?, Saved::Uncertain);
+    device.fail(&[]);
+    assert!(store.confirm_save()?);
+    drop(store);
+    let store = device.open()?;
+    assert_eq!(operation_ids(&store), ["one", "two"]);
+    let cleared = Draft {
+        revision: 3,
+        text: String::new(),
+    };
+    assert_eq!(store.draft("design", "main")?, cleared);
+    Ok(())
+}
+
+#[test]
+fn windows_hold_ids_only() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    let tab = Descriptor {
+        route: "chat".into(),
+        resource: "channel-1".into(),
+        anchor: Some("message-9".into()),
+    };
+    let window = Window {
+        layout: "v1 leaf".into(),
+        tabs: vec![tab.clone()],
+    };
+    store.save_window("main", &window)?;
+    store.save_window("second", &window)?;
+    store.close_window("second")?;
+    for unsafe_id in [
+        "https://a.test/x?token=1",
+        "../../etc/passwd",
+        "Quarterly plan",
+        "a@b.test",
+        "",
+    ] {
+        let resource = Descriptor {
+            resource: unsafe_id.into(),
+            ..tab.clone()
+        };
+        let anchor = Descriptor {
+            anchor: Some(unsafe_id.into()),
+            ..tab.clone()
+        };
+        for tab in [resource, anchor] {
+            let window = Window {
+                tabs: vec![tab],
+                ..window.clone()
+            };
+            assert!(store.save_window("main", &window).is_err());
+        }
+    }
+    drop(store);
+    let saved = device.open()?.windows()?;
+    assert_eq!(saved, [("main".to_owned(), window)]);
+    Ok(())
+}

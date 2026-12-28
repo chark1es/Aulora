@@ -13,7 +13,7 @@ fn unavailable(colors: Colors, row: Control) -> Control {
 fn menu_width(menu: Menu) -> Pixels {
     match menu {
         Menu::Account => s(72),
-        Menu::Message(..) => MESSAGE_MENU_WIDTH,
+        Menu::Message(..) => message_menu_width(),
         _ => s(68),
     }
 }
@@ -32,11 +32,11 @@ fn item_ring(colors: Colors, style: StyleRefinement) -> StyleRefinement {
 }
 // Join and Jump sit under their own rules in the switcher. In the account
 // menu, rules keep the theme choice apart from the status choice.
-fn ruled(item: Item) -> bool {
+fn ruled(item: &Item) -> bool {
     matches!(
         item.action,
         Action::Jump | Action::Setting | Action::UseTheme(Theme::Dark)
-    ) || item.label == "Join or create a server"
+    ) || &*item.label == "Join or create a server"
 }
 // 01g `.popover .sep`: full width, through the panel's padding.
 fn menu_rule(colors: Colors, i: usize) -> Div {
@@ -59,7 +59,7 @@ fn modal(b: &mut A11ySubtreeBuilder) {
 }
 // 01g `.account .who`: 12px inside the popover's 4px, so a 16px inset; `b`
 // is semibold.
-fn account_header(colors: Colors, status: Control) -> Div {
+fn account_header(colors: Colors, name: SharedString, status: Control) -> Div {
     row()
         .debug_selector(|| "menu.header".into())
         .mx(-s(1))
@@ -71,7 +71,7 @@ fn account_header(colors: Colors, status: Control) -> Div {
         .child(navigation::presence(colors, "eli", 10))
         .child(
             col()
-                .child(label("Eli Rowan").font_weight(weight(Weight::Semibold)))
+                .child(label(name).font_weight(weight(Weight::Semibold)))
                 .child(
                     status
                         .ml(-s(1))
@@ -114,7 +114,9 @@ pub(crate) const TEST_RING: Rgba = Rgba {
     b: 0.,
     a: 1.,
 };
-const MESSAGE_MENU_WIDTH: Pixels = px(t::space(48));
+fn message_menu_width() -> Pixels {
+    s(48)
+}
 impl Shell {
     // Right edges aligned with "More actions", 4px under it, or above it
     // when the window ends there.
@@ -133,17 +135,18 @@ impl Shell {
         };
         panel
             .top(top)
-            .left((button.right() - MESSAGE_MENU_WIDTH).max(s(2)))
+            .left((button.right() - message_menu_width()).max(s(2)))
     }
     fn menu_row(&self, p: &Popup, i: usize, item: Item, cx: &Context<Self>) -> Control {
         let colors = self.colors();
-        let id = item.label;
+        let id = item.label.clone();
+        let action = item.action;
+        let chosen = item.clone();
         let disabled = p.menu.is_some_and(|menu| self.disabled(menu));
         let row = row()
             .id(("menu-item", i))
-            .aria_label(match item.action {
-                Action::Server(1) => "North Bay, 2 mentions",
-                Action::Server(2) => "Open Trail, unread",
+            .aria_label(match action {
+                Action::Server(i) => self.profile.read(cx).servers[i].label(),
                 _ => id,
             })
             .flex_none()
@@ -152,7 +155,7 @@ impl Shell {
             .stable(format!("menu.{i}"))
             .debug_selector(move || format!("menu.{i}"))
             .track_focus(&p.handles[i])
-            .map(|row| match item.action {
+            .map(|row| match action {
                 Action::Tab(_, Some(group)) => row.aria_description(group),
                 _ => row,
             })
@@ -168,13 +171,15 @@ impl Shell {
                     unavailable(colors, x)
                 } else {
                     x.hover(|x| x.bg(c(colors.surface_3))).on_click(cx.listener(
-                        move |this, e: &ClickEvent, w, cx| this.choose(item, e.modifiers(), w, cx),
+                        move |this, e: &ClickEvent, w, cx| {
+                            this.choose(chosen.clone(), e.modifiers(), w, cx)
+                        },
                     ))
                 }
             });
-        self.menu_content(row, p, i, item)
+        self.menu_content(row, p, i, item, cx)
     }
-    fn menu_content(&self, mut row: Control, p: &Popup, i: usize, item: Item) -> Control {
+    fn menu_content(&self, mut row: Control, p: &Popup, i: usize, item: Item, cx: &App) -> Control {
         let colors = self.colors();
         let checked = match item.action {
             Action::Server(j) => Some(j == self.server),
@@ -190,15 +195,19 @@ impl Shell {
             _ if p.menu == Some(Menu::Account) && (1..=4).contains(&i) => Some(i == 1),
             _ => None,
         };
-        self.menu_label(row, item, checked)
+        self.menu_label(row, item, checked, cx)
     }
-    fn menu_label(&self, row: Control, item: Item, checked: Option<bool>) -> Control {
+    fn menu_label(&self, row: Control, item: Item, checked: Option<bool>, cx: &App) -> Control {
         let colors = self.colors();
         let id = item.label;
-        row.when(id == "Set a status message", |x| {
+        let server = match item.action {
+            Action::Server(i) => self.profile.read(cx).servers.get(i),
+            _ => None,
+        };
+        row.when(&*id == "Set a status message", |x| {
             x.gap_1().child(icon(colors, "pen").size(s(3)))
         })
-        .when(id == "Join or create a server", |x| {
+        .when(&*id == "Join or create a server", |x| {
             x.child(icon(colors, "plus").size(s(5)))
         })
         .when(matches!(item.action, Action::Jump), |x| {
@@ -206,18 +215,14 @@ impl Shell {
                 .justify_between()
                 .gap_1()
                 .text_color(c(colors.text_muted))
-                .child(id)
-                .child(if cfg!(target_os = "macos") {
-                    "⌘K"
-                } else {
-                    "Ctrl+K"
-                })
+                .child(id.clone())
+                .child(settings::shortcut("jump", cx))
         })
         .when(!matches!(item.action, Action::Jump), |x| {
             if matches!(item.action, Action::Tab(..)) {
-                x.child(label(id).min_w_0().truncate().flex_1())
+                x.child(label(id.clone()).min_w_0().truncate().flex_1())
             } else {
-                x.child(id).child(spacer())
+                x.child(id.clone()).child(spacer())
             }
         })
         .when_some(checked, |x, v| {
@@ -228,11 +233,14 @@ impl Shell {
                         .child(icon(colors, "check"))
                 })
         })
-        .when(matches!(item.action, Action::Server(1)), |x| {
-            x.child(navigation::badge(colors, "2"))
-        })
-        .when(matches!(item.action, Action::Server(2)), |x| {
-            x.child(navigation::dot(colors))
+        .when_some(server, |x, server| {
+            if server.for_you > 0 {
+                x.child(navigation::badge(colors, server.for_you))
+            } else if server.unread {
+                x.child(navigation::dot(colors))
+            } else {
+                x
+            }
         })
         .when(matches!(item.action, Action::Setting), |x| {
             x.child(if self.server_list { "On" } else { "Off" })
@@ -241,7 +249,7 @@ impl Shell {
             x.h(s(9)).rounded_none()
         })
     }
-    fn pane_start(&self, p: Pane, w: &Window) -> f32 {
+    pub(super) fn pane_start(&self, p: Pane, w: &Window) -> f32 {
         let columns = self.columns(self.width(w));
         let mut x = self.offset();
         if !columns.collapsed(self.width(w)) {
@@ -273,8 +281,8 @@ impl Shell {
         let left = self.offset();
         match menu {
             Menu::Servers => panel.top(s(12)).left(s(4)),
-            Menu::Account => panel.left(px(left) + s(2)).bottom(s(3)),
-            Menu::Tabs(pane) => panel.top(s(22)).left(px(self.pane_start(pane, w)
+            Menu::Account => panel.left(d(left) + s(2)).bottom(s(3)),
+            Menu::Tabs(pane) => panel.top(s(22)).left(d(self.pane_start(pane, w)
                 + self.pane_width(pane, w)
                 - t::space(70))),
             Menu::Compose(tab) => {
@@ -285,10 +293,19 @@ impl Shell {
                     + t::space(9)
                     + if dock { t::DIRECTORY_WIDTH } else { 0. };
                 panel
-                    .left(px(x.min(w.viewport_size().width.as_f32() - t::space(68))))
+                    .left(d(x).min(w.viewport_size().width - s(68)))
                     .bottom(s(25))
             }
             Menu::Message(tab, id) => self.beside_more(panel, tab, id, w),
+            Menu::Tab(_) | Menu::Field => {
+                let at = self.context.at.get();
+                let view = w.viewport_size();
+                // Four items at most, with the panel's padding.
+                let lowest = view.height - s(42);
+                panel
+                    .top((at.bottom() + s(1)).min(lowest).max(px(0.)))
+                    .left(at.left().min(view.width - menu_width(menu) - s(2)))
+            }
         }
     }
     fn menu_panel(&self, menu: Menu, panel: Div, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
@@ -318,14 +335,16 @@ impl Shell {
         let colors = self.colors();
         let mut entries = vec![];
         let mut group = None;
-        for (i, item) in p.items.iter().copied().enumerate() {
-            if ruled(item) {
+        for (i, item) in p.items.iter().cloned().enumerate() {
+            let action = item.action;
+            if ruled(&item) {
                 entries.push(menu_rule(colors, i).into_any_element());
             }
             let entry = self.menu_row(p, i, item, cx);
             entries.push(if menu == Menu::Account && i == 0 {
-                account_header(colors, entry).into_any_element()
-            } else if let Action::Tab(_, Some(name)) = item.action
+                account_header(colors, self.profile.read(cx).account.name.clone(), entry)
+                    .into_any_element()
+            } else if let Action::Tab(_, Some(name)) = action
                 && group != Some(name)
             {
                 // Keep one scroll child per tab, including the first in a group.
@@ -353,7 +372,7 @@ impl Shell {
         row()
             .absolute()
             .inset_0()
-            .pl(px(t::RAIL_WIDTH))
+            .pl(d(t::RAIL_WIDTH))
             .justify_center()
             .items_start()
             .occlude()
@@ -427,7 +446,7 @@ impl Shell {
             .when_some(p.scroll.as_ref(), |x, scroll| x.track_scroll(scroll))
             .px_2()
             .pb_2()
-            .children(items.iter().copied().enumerate().map(|(i, item)| {
+            .children(items.iter().cloned().enumerate().map(|(i, item)| {
                 col()
                     .flex_none()
                     .when(i == 0 || items[i - 1].group() != item.group(), |x| {
@@ -449,7 +468,7 @@ impl Shell {
             .aria_label(if current {
                 SharedString::from(format!("{}, current", item.label))
             } else {
-                SharedString::from(item.label)
+                item.label.clone()
             })
             .aria_selected(selected)
             .when(selected, |x| {
@@ -462,16 +481,20 @@ impl Shell {
             .gap_3()
             .rounded(s(1))
             .font_weight(weight(Weight::Medium))
-            .child(item.label)
+            .child(item.label.clone())
             .child(spacer())
             .child(
-                tiny(if current { "Current" } else { item.shortcut() })
-                    .font_weight(weight(Weight::Regular))
-                    .text_color(c(colors.text_muted)),
+                tiny(if current {
+                    "Current".into()
+                } else {
+                    item.shortcut(cx)
+                })
+                .font_weight(weight(Weight::Regular))
+                .text_color(c(colors.text_muted)),
             )
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                this.choose(item, e.modifiers(), w, cx)
+                this.choose(item.clone(), e.modifiers(), w, cx)
             }))
     }
     pub(crate) fn live_region(&self, w: &mut Window, cx: &Context<Self>) -> Control {
