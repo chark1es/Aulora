@@ -2,6 +2,8 @@
 //! Drafts, unsent messages and the search index are stored in this browser.
 #![cfg(target_family = "wasm")]
 mod actions;
+mod arrange;
+mod channel_menu;
 mod conversation;
 mod counts;
 mod directory;

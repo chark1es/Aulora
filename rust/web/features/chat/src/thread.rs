@@ -15,7 +15,7 @@ use aulora_api::{
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Show, Timeline};
-use leptos::{html::Textarea, prelude::*, task::spawn_local};
+use leptos::{prelude::*, task::spawn_local};
 
 #[component]
 pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
@@ -82,8 +82,8 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             room.see_thread(id.get_value(), message.seq);
         }
     });
-    let actions = Actions::new();
-    let node = NodeRef::<Textarea>::new();
+    let actions = Actions::new(room, true);
+    let node = actions.writing;
     let close = move |_| {
         shell.go(&Route::Channel(room.id()));
     };
@@ -115,7 +115,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
                     "Close thread"
                 </button>
             </header>
-            <div class="messages">
+            <div class="messages" on:contextmenu=move |event| actions.asked(line, &event)>
                 <Show when=move || line.problem.with(Option::is_some)>
                     <p class="problem" role="alert">
                         {move || line.problem.get()}
@@ -141,16 +141,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             <Show when=move || there.get()>
                 <Writer room thread=Some(id.get_value()) actions node />
             </Show>
-            <ActionDialogs
-                room
-                actions
-                in_thread=true
-                after_quote=Callback::new(move |()| {
-                    if let Some(area) = node.get_untracked() {
-                        let _ = area.focus();
-                    }
-                })
-            />
+            <ActionDialogs actions />
         </section>
     }
 }

@@ -14,6 +14,7 @@ Only [`outbox`](src/outbox.rs) uses the [store](../storage/README.md), and it to
 | [`unread`](src/unread.rs) | Badges, their spoken form, and where the unread messages begin |
 | [`typing`](src/typing.rs) | Who is typing, and when to say so |
 | [`outbox`](src/outbox.rs) | How an unsent message, or any other command, is stored, which one leaves next, and what an answer means |
+| [`order`](src/order.rs) | What a move makes of the channels and their categories |
 | [`text`](src/text.rs) | Which part of a text is prose, its length, and positions in UTF-16 |
 
 ## Use it

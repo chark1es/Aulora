@@ -128,7 +128,7 @@ pub fn OwnStatus() -> impl IntoView {
                             class="own-status"
                             type="button"
                             aria-haspopup="dialog"
-                            title="Your status"
+                            data-tip="Your status"
                             on:click=move |_| open.set(true)
                         >
                             <span>{move || workspace().name(&named)}</span>

@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+aulora-web-theme.workspace = true
 js-sys.workspace = true
 leptos.workspace = true
 wasm-bindgen.workspace = true
@@ -14,6 +15,7 @@ workspace = true
 features = [
     "CompositionEvent",
     "CssStyleDeclaration",
+    "Document",
     "DomRect",
     "Element",
     "Event",
@@ -26,9 +28,17 @@ features = [
     "HtmlSelectElement",
     "HtmlTextAreaElement",
     "KeyboardEvent",
+    "MouseEvent",
+    "MouseEventInit",
+    "Navigator",
+    "Node",
+    "NodeList",
+    "PointerEvent",
     "ResizeObserver",
     "ResizeObserverEntry",
     "ScrollIntoViewOptions",
     "ScrollLogicalPosition",
+    "Selection",
     "SubmitEvent",
+    "Window",
 ]

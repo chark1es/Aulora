@@ -4,6 +4,7 @@ use crate::{
     adding::NewCard,
     drag::Drag,
     filter::FilterBar,
+    menu::CardMenu,
     model::Open,
     panel::Opened,
     settings::SettingsButton,
@@ -53,6 +54,7 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Boards) -> AnyView {
         columns.unwrap_or_default()
     });
     let id = StoredValue::new(id);
+    let menu = CardMenu::new(open, id, moving);
     let shown = move || {
         if open.gone.get() {
             return view! {
@@ -106,7 +108,7 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Boards) -> AnyView {
                         "Newer changes may be missing. Aulora is asking for them."
                     </p>
                 </Show>
-                <div class="columns">
+                <div class="columns" on:contextmenu=move |event| menu.asked(&event)>
                     <For each=move || ids.get() key=|column| column.id.clone() let(column)>
                         <OneColumn open board=id.get_value() column=column.id drag filter moving />
                     </For>
@@ -121,6 +123,7 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Boards) -> AnyView {
                 }}
             </div>
             <MoveDialog open moving />
+            {menu.draw()}
         }
         .into_any()
     };

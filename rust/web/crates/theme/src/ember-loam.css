@@ -55,6 +55,28 @@ a.button { display: inline-grid; place-items: center; color: var(--text); text-d
   color: var(--text-muted); font-size: 0.75rem;
 }
 
+/* The page's hidden drawing. Icons point into it, and take the color of the text. */
+.sprite { position: absolute; }
+.icon { flex: none; width: 1rem; height: 1rem; vertical-align: -0.125rem; }
+.icon-button {
+  flex: none; display: inline-grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0;
+  border: 1px solid transparent; border-radius: 0.375rem; background: none; color: var(--text-muted); cursor: pointer;
+}
+.icon-button:hover, .icon-button[aria-pressed="true"], .icon-button[aria-expanded="true"] {
+  background: var(--surface-3); color: var(--text);
+}
+.icon-button .icon { width: 1.125rem; height: 1.125rem; }
+.button > .icon { margin-right: 0.375rem; }
+.tip {
+  position: fixed; margin: 0; z-index: 8; max-width: 16rem; padding: 0.25rem 0.5rem; line-height: 1.25rem;
+  border: 1px solid var(--control); border-radius: 0.375rem; background: var(--surface-3); color: var(--text);
+  font-size: 0.75rem; font-weight: 600;
+}
+.tip.beside { transform: translateY(-50%); }
+.tip:empty { display: none; }
+.empty { display: grid; justify-items: center; gap: 0.5rem; padding: 2rem 1rem; color: var(--text-muted); text-align: center; }
+.empty .icon { width: 2rem; height: 2rem; }
+
 .field { display: grid; gap: 0.25rem; }
 .field label { font-size: 0.875rem; font-weight: 500; }
 .field input, .field select, .field textarea {
@@ -123,22 +145,38 @@ dialog::backdrop { background: var(--scrim); }
   /* The shell sets this while an on-screen keyboard covers part of the page. */
   height: var(--viewport, 100dvh); display: grid;
   grid-template:
-    "rail notices notices" auto "rail pane view" minmax(0, 1fr) / 6rem auto minmax(0, 1fr);
+    "rail notices notices" auto "rail pane view" minmax(0, 1fr) / 4rem auto minmax(0, 1fr);
 }
 .pane {
   grid-area: pane; width: 16rem; min-height: 0; overflow-y: auto;
   border-right: 1px solid var(--border); background: var(--surface-1);
 }
 .pane[hidden], .rail li[hidden], .narrow { display: none; }
-.rail { grid-area: rail; overflow-y: auto; padding: 0.75rem 0.25rem; background: var(--rail); }
-.rail ul { display: flex; flex-direction: column; gap: 0.25rem; }
+.rail {
+  grid-area: rail; display: flex; flex-direction: column; gap: 0.5rem; overflow-y: auto;
+  padding: 0.75rem 0.625rem; background: var(--rail);
+}
+.rail ul { display: flex; flex-direction: column; gap: 0.5rem; }
+.rail .features { flex: 1 0 auto; }
+.rail .servers { padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
+.rail-end:empty { display: none; }
+/* What is about oneself and the server stands at the end. */
+.rail .apart { margin-top: auto; }
 .rail a {
-  display: flex; align-items: center; justify-content: center; gap: 0.25rem;
-  min-height: 2.75rem; padding: 0.25rem; border-radius: 0.5rem;
-  color: var(--rail-text); font-size: 0.875rem; text-align: center; text-decoration: none;
+  position: relative; display: grid; place-items: center; align-content: center;
+  height: 2.75rem; border-radius: 0.5rem; color: var(--rail-text); text-decoration: none;
 }
 .rail a:hover, .rail a[aria-current="page"] { background: var(--surface-3); color: var(--text); }
-.rail a[aria-current="page"] { font-weight: 600; box-shadow: inset 0.125rem 0 var(--text); }
+.rail a[aria-current="page"] { box-shadow: inset 0.125rem 0 var(--text); }
+.rail a.server {
+  height: 2.25rem; margin: 0.25rem; border: 1px solid var(--border); background: var(--surface-2);
+  font-size: 0.75rem; font-weight: 700; overflow-wrap: normal;
+}
+.rail a.server[aria-current="true"] { background: var(--surface-3); color: var(--text); }
+.rail .icon { width: 1.25rem; height: 1.25rem; }
+.rail .label { display: none; }
+.rail .badge { position: absolute; top: 0; right: 0; box-shadow: 0 0 0 0.125rem var(--rail); }
+.rail .badge.dot { top: 0.375rem; right: 0.375rem; }
 .badge {
   min-width: 1.25rem; padding: 0 0.25rem; border-radius: 1rem;
   background: var(--accent); color: var(--on-accent); font-size: 0.75rem; font-weight: 700;
@@ -158,6 +196,10 @@ dialog::backdrop { background: var(--scrim); }
 .page { display: grid; align-content: start; gap: 1rem; padding: 1.5rem; }
 .page h1 { font-size: 1.25rem; line-height: 1.75rem; }
 .links { display: grid; gap: 0.25rem; }
+.groups ul { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.groups a { display: block; padding: 0.375rem 0.75rem; border-radius: 0.375rem; color: var(--text-muted); text-decoration: none; }
+.groups a:hover, .groups a[aria-current="page"] { background: var(--surface-3); color: var(--text); }
+.group { display: grid; gap: 1rem; }
 .choices { display: flex; flex-wrap: wrap; gap: 1rem; border: 1px solid var(--border); border-radius: 0.5rem; }
 .choices label { display: flex; align-items: center; gap: 0.5rem; min-height: 1.5rem; }
 .choices input { accent-color: var(--accent); }
@@ -197,6 +239,42 @@ dialog::backdrop { background: var(--scrim); }
   border: 0; border-radius: 0.375rem; background: none; text-align: left; cursor: pointer;
 }
 .own-status:hover { background: var(--surface-3); }
+
+/* Order and folding of the list of channels */
+.group { padding-bottom: 0.25rem; }
+.group h2 { padding: 0; }
+.fold {
+  display: flex; align-items: center; gap: 0.25rem; width: 100%; min-height: 2rem; padding: 0 0.5rem;
+  border: 0; border-radius: 0.375rem; background: none; text-align: left; cursor: pointer;
+}
+.fold:hover { background: var(--surface-3); }
+.fold::before {
+  content: ""; flex: none; width: 0.375rem; height: 0.375rem; margin-right: 0.125rem;
+  border: solid var(--text-muted); border-width: 0 0.125rem 0.125rem 0; transform: rotate(45deg);
+}
+.fold[aria-expanded="false"]::before { transform: rotate(-45deg); }
+/* The place where something goes. Nothing else moves before it is let go. */
+.directory .drop-before { box-shadow: 0 -0.125rem 0 var(--focus); }
+.group.drop-end { box-shadow: 0 0.125rem 0 var(--focus); }
+.directory .dragged { opacity: 0.5; }
+/* A mouse drags them, which would select their names. */
+.directory li, .fold { -webkit-user-select: none; user-select: none; }
+
+/* The menu of a right click */
+.menu {
+  position: fixed; inset: auto; min-width: 12rem; max-width: min(20rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - 1rem); margin: 0; padding: 0.25rem; overflow-y: auto;
+  border: 1px solid var(--control); border-radius: 0.5rem;
+  background: var(--surface-2); color: var(--text);
+}
+.menu-item {
+  display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: 2.25rem; padding: 0.25rem 0.75rem;
+  border: 0; border-radius: 0.375rem; background: none; text-align: left; cursor: pointer;
+}
+.menu-item:hover, .menu-item:focus { background: var(--surface-3); }
+.menu-item:focus-visible { outline-offset: -0.125rem; }
+.menu-item .icon { color: var(--text-muted); }
+.menu-item.danger, .menu-item.danger .icon { color: var(--danger); }
 
 .view > .room { height: 100%; }
 .room { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -422,10 +500,16 @@ dialog::backdrop { background: var(--scrim); }
   .sheet { grid-column: 1; border-left: 0; }
   .shelves, .writing.split { grid-template-columns: minmax(0, 1fr); }
   .rail { padding: 0.25rem; }
+  /* The settings have the servers too, and whatever stands at the end is elsewhere as well. */
+  .rail .servers, .rail-end { display: none; }
   /* At the end it would cover the rail, and an on-screen keyboard would cover it. */
   .told { top: 0.5rem; bottom: auto; }
   .rail ul { flex-direction: row; overflow-x: auto; }
   .rail li { flex: 1 0 auto; }
+  .rail .apart { margin-top: 0; }
+  /* A finger brings no tips, so the names stand below. */
+  .rail a { height: 3.25rem; min-width: 3.5rem; gap: 0.125rem; padding: 0 0.25rem; }
+  .rail .label { display: block; font-size: 0.6875rem; line-height: 1rem; }
   .rail a[aria-current="page"] { box-shadow: inset 0 0.125rem var(--text); }
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .directory { max-height: 25dvh; border-bottom: 1px solid var(--border); }
@@ -434,5 +518,7 @@ dialog::backdrop { background: var(--scrim); }
   .button, .directory a { transition: background-color 120ms ease-out; }
 }
 @media (forced-colors: active) {
+  .menu-item:focus { outline: 0.125rem solid Highlight; }
+  .directory .drop-before { outline: 0.125rem dashed Highlight; }
   .directory a[aria-current="page"] { border: 1px solid Highlight; }
 }

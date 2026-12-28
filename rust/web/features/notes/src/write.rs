@@ -18,7 +18,7 @@ use aulora_client_notes::{
     folded, lines, mark,
 };
 use aulora_web_shell::{Draft, Storage, pause};
-use aulora_web_ui::{Show, TextField, focus_when_drawn, fresh_id};
+use aulora_web_ui::{Icon, Show, TextField, focus_when_drawn, fresh_id, icon, icons};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;
@@ -284,21 +284,24 @@ impl Writer {
     }
 }
 
-/// What stands on the button, its name, what it does, and its key together with
+/// The icon on the button, its name, what it does, and its key together with
 /// Control or Command. Those of 1.x.
-const MARKS: [(&str, &str, Mark, &str); 9] = [
-    ("B", "Bold", Mark::Bold, "B"),
-    ("I", "Italic", Mark::Italic, "I"),
-    ("H", "Heading", Mark::Heading, ""),
-    ("•", "List", Mark::List, "Shift+8"),
-    ("1.", "Numbered list", Mark::Numbers, "Shift+7"),
-    ("☑", "Checklist", Mark::Ticks, ""),
-    ("❝", "Quote", Mark::Quote, ""),
-    ("<>", "Code", Mark::Code, "E"),
-    ("Link", "Link", Mark::Link, "K"),
+const MARKS: [(Icon, &str, Mark, &str); 9] = [
+    (icons::BOLD, "Bold", Mark::Bold, "B"),
+    (icons::ITALIC, "Italic", Mark::Italic, "I"),
+    (icons::TYPE, "Heading", Mark::Heading, ""),
+    (icons::LIST, "List", Mark::List, "Shift+8"),
+    (icons::NUMBERED, "Numbered list", Mark::Numbers, "Shift+7"),
+    (icons::CHECK, "Checklist", Mark::Ticks, ""),
+    (icons::QUOTE, "Quote", Mark::Quote, ""),
+    (icons::CODE, "Code", Mark::Code, "E"),
+    (icons::LINK, "Link", Mark::Link, "K"),
 ];
 /// The browser has the keys for these itself.
-const STEPS: [(&str, &str, &str); 2] = [("Undo", "undo", "Z"), ("Redo", "redo", "Shift+Z")];
+const STEPS: [(Icon, &str, &str, &str); 2] = [
+    (icons::UNDO, "Undo", "undo", "Z"),
+    (icons::REDO, "Redo", "redo", "Shift+Z"),
+];
 
 fn key_of(event: &KeyboardEvent) -> String {
     // Shift changes what a digit writes, and the keyboard decides into what.
@@ -448,22 +451,22 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
             _ => writer.save(),
         }
     };
-    let button = move |face: &'static str, name: &'static str, key: &'static str, act: Act| {
+    let button = move |face: Icon, name: &'static str, key: &'static str, act: Act| {
         let (keys, tip) = shown_key(name, key);
         view! {
             <button
-                class="button"
+                class="icon-button"
                 type="button"
                 aria-label=name
                 aria-keyshortcuts=keys
-                title=tip
+                data-tip=tip
                 on:click=move |_| {
                     if let Some(area) = node.get_untracked() {
                         act(&area);
                     }
                 }
             >
-                {face}
+                {icon(face)}
             </button>
         }
     };
@@ -478,9 +481,9 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         })
         .collect_view();
     let steps = STEPS
-        .map(|(name, command, key)| {
+        .map(|(face, name, command, key)| {
             button(
-                name,
+                face,
                 name,
                 key,
                 Box::new(move |area: &HtmlTextAreaElement| step(area, command)),
