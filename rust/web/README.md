@@ -379,7 +379,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one bot | 65.5 kB (now 62 kB) |
 | Later: connected accounts | 31 kB (now 29 kB) |
 | Later: the calendar | 54 kB (now 51 kB) |
-| Later: dialogs of the calendar | 40 kB (38 kB before answers to invitations and changes of series) |
+| Later: dialogs of the calendar | 51 kB (38 kB before answers to invitations and changes of series) |
 | Later: GitHub | 84 kB (now 82 kB, and 76 kB before it kept refused comments) |
 | Later: GitHub under messages | 28 kB (now 27 kB) |
 | Later: boards | 80 kB (now 47 kB) |
