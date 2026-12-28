@@ -158,9 +158,13 @@ pub struct Saved {
 #[derive(Debug)]
 pub(crate) enum Asked {
     Check,
-    /// The number is the attempt that it belongs to. Each one counts its tickets from the
-    /// start, and the next can be at another server.
-    SignIn(u64, Ticket),
+    /// Each attempt counts its tickets from the start, and the next can be at another
+    /// server.
+    SignIn {
+        attempt: u64,
+        ticket: Ticket,
+        origin: Origin,
+    },
     Need(u64, Need),
     Sessions(u64),
     SignOut,

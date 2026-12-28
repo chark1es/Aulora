@@ -221,11 +221,26 @@ fn a_late_answer_never_signs_in_to_another_server() {
             refused: Some(Refusal::Expired),
         };
         // Neither its token nor its problem is about this server.
-        let out = match cancels {
-            true => all.handle(late, NOW),
-            false => all.handle(reply(first, session.clone()), NOW),
-        };
-        assert!(out.is_empty() && all.all().is_empty(), "{out:?}");
+        if cancels {
+            assert!(all.handle(late, NOW).is_empty());
+        } else {
+            // The session ends where it began, with its own token.
+            let mut session = session.clone();
+            session["token"] = json!("late");
+            let out = all.handle(reply(first, session), NOW);
+            let [
+                Do::Send {
+                    origin, token, ask, ..
+                },
+            ] = &out[..]
+            else {
+                panic!("the late session stays: {out:?}")
+            };
+            assert_eq!(origin.as_str(), "https://chat.example.org");
+            assert_eq!(token.as_ref().unwrap().expose(), "late");
+            assert_eq!(ask.path, path::SIGN_OUT);
+        }
+        assert!(all.all().is_empty());
         let enter = all.enter().unwrap();
         assert!(enter.is_busy() && enter.problem().is_none());
         let out = all.handle(reply(second, session.clone()), NOW);
@@ -361,6 +376,47 @@ fn without_chance_nobody_goes_to_a_provider() {
     assert!(all.act(Act::Provider("google"), NOW).is_empty());
     let said = Problem::Said("This device couldn’t start a secure sign-in.".into());
     assert_eq!(all.enter().unwrap().problem(), Some(said));
+}
+
+#[test]
+fn only_the_page_that_someone_waits_for_opens() {
+    fn choose_provider(all: &mut Accounts) -> Event {
+        let out = all.act(Act::Provider("google"), NOW);
+        let [Do::Keep { ticket, .. }] = out[..] else {
+            panic!("the visit wasn't saved first: {out:?}")
+        };
+        Event::Saved { ticket, kept: true }
+    }
+    fn page(out: &[Do]) -> Option<&str> {
+        match out {
+            [Do::Browse(page)] => Some(page),
+            [] => None,
+            _ => panic!("something else: {out:?}"),
+        }
+    }
+    let (mut all, _) = started(vec![]);
+    choose_server(&mut all);
+    // Back to the ways of the same server, and there again.
+    let first = choose_provider(&mut all);
+    assert!(all.back());
+    assert_eq!(page(&all.handle(first, NOW)), None);
+    let second = choose_provider(&mut all);
+    assert!(all.back() && all.back());
+    choose(&mut all, "other.example.org");
+    let third = choose_provider(&mut all);
+    assert_eq!(page(&all.handle(second, NOW)), None, "another server");
+    let out = all.handle(third, NOW);
+    assert!(
+        page(&out)
+            .unwrap()
+            .starts_with("https://other.example.org/")
+    );
+    // Someone who gave up altogether.
+    let (mut all, _) = started(vec![]);
+    choose_server(&mut all);
+    let only = choose_provider(&mut all);
+    all.cancel();
+    assert_eq!(page(&all.handle(only, NOW)), None);
 }
 
 #[test]

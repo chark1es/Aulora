@@ -3,7 +3,7 @@
 use aulora_api::{
     Call, Code, Command, Failure, Id, Query,
     access::{Join, RedeemInvite, normalize_code},
-    identity::{Device, RevokeSession, path},
+    identity::{Device, RevokeSession, SignIn as Progress, path},
 };
 use aulora_api_client::{
     Connection, Effect, Reader, Reply, Secret,
@@ -145,7 +145,11 @@ impl Accounts {
             Event::Recalled(saved) => self.recalled(saved, now),
             Event::Saved { ticket, kept } => match self.tickets.waiting.remove(&ticket) {
                 // Without the file it still works, unless the system ends the app meanwhile.
-                Some(Asked::Browse(page)) => vec![Do::Browse(page)],
+                Some(Asked::Browse(page)) => {
+                    let enter = self.enter.as_ref();
+                    let waits = enter.is_some_and(|enter| enter.still_opens(ticket));
+                    waits.then_some(Do::Browse(page)).into_iter().collect()
+                }
                 _ => {
                     if !kept && !self.accounts.is_empty() {
                         self.told.push(Told::Unsaved);
@@ -261,7 +265,13 @@ impl Accounts {
         match step(enter, &mut self.tickets) {
             Outcome::Nothing => vec![],
             Outcome::Do(one) => vec![one],
-            Outcome::Visit(page, visit) => vec![self.keep(Some(visit), Asked::Browse(page))],
+            Outcome::Visit(page, visit) => {
+                let keep = self.keep(Some(visit), Asked::Browse(page));
+                if let (Do::Keep { ticket, .. }, Some(enter)) = (&keep, &mut self.enter) {
+                    enter.opens(*ticket);
+                }
+                vec![keep]
+            }
             Outcome::Done(session) => self.signed_in(*session, now),
         }
     }
@@ -299,9 +309,29 @@ impl Accounts {
             return vec![];
         };
         match asked {
-            Asked::SignIn(attempt, ticket) => self.entering(now, |enter, tickets| {
-                enter.replied(attempt, ticket, reply, refused, tickets)
-            }),
+            Asked::SignIn {
+                attempt,
+                ticket,
+                origin,
+            } => {
+                let token = reply.as_ref().and_then(session_token);
+                let mut out = self.entering(now, |enter, tickets| {
+                    enter.replied(attempt, ticket, reply, refused, tickets)
+                });
+                // Nobody waited for this session any more. Without this it would stay in
+                // the person's list as a device that they don't know.
+                if let Some(token) = token
+                    && self.accounts.iter().all(|it| it.kept.token != token)
+                {
+                    out.push(Do::Send {
+                        ticket: self.tickets.ask(Asked::Nothing),
+                        origin,
+                        token: Some(token),
+                        ask: sign_out(),
+                    });
+                }
+                out
+            }
             Asked::Need(number, need) => self.with(
                 |account| account.number == number,
                 |account, tickets| account.answered(need, answer(reply), now.ticks, tickets),
@@ -614,6 +644,17 @@ fn sign_out() -> Ask {
         method: Method::Post,
         path: path::SIGN_OUT.into(),
         body: Some(Secret::new("{}")),
+    }
+}
+
+/// The token in an answer that signs someone in.
+fn session_token(reply: &Reply) -> Option<Secret> {
+    if reply.status != 200 {
+        return None;
+    }
+    match serde_json::from_str(&reply.body) {
+        Ok(Progress::Session { token, .. }) => token.map(Secret::new),
+        _ => None,
     }
 }
 
