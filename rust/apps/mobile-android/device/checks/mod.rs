@@ -53,6 +53,7 @@ const SERVER: &[(&str, Check)] = &[
     ),
     ("server: signing out leaves nothing", server::signs_out),
     ("server: someone joins with an invite", server::joins),
+    ("links: one fills in the server", server::follows_links),
     // It signs in elsewhere, so nothing may come after it.
     (
         "playing: a film and a sound play, pause, and end with their screen",

@@ -13,7 +13,7 @@ use objc2::{
 };
 use objc2_foundation::{NSInteger, NSString};
 
-use crate::phone::{App, Held, Kind, hold};
+use crate::phone::{App, Held, Kind, follow, hold};
 
 /// Runs when the runner loads this library, before it looks for tests.
 #[used]
@@ -45,6 +45,7 @@ extern "C" fn register() {
     checks! {
         testShows: shows,
         testKeyboard: an_address_has_its_own_keyboard,
+        testLinks: a_link_fills_in_the_server,
         testTurning: typing_goes_on_when_the_phone_is_turned,
         testServerAway: a_server_that_is_away_is_explained,
         testAudit: everyone_can_use_the_first_screen,
@@ -116,6 +117,22 @@ fn typing_goes_on_when_the_phone_is_turned() {
         // Without another tap, so the focus and the cursor have to be where they were.
         app.types(more);
         assert_eq!(field.text(), all);
+    }
+}
+
+/// A link that starts the app comes another way than one that finds it open.
+fn a_link_fills_in_the_server() {
+    let app = open();
+    app.element(Kind::Field, ADDRESS).wait();
+    app.end();
+    for (how, server) in [("started", "one.example.org"), ("found", "two.example.org")] {
+        follow(&format!("aulora://connect?server={server}"));
+        // It says so in words too, and the field has to agree with them.
+        app.with_words(&format!("A link has filled in {server}."))
+            .wait();
+        let address = app.element(Kind::Field, ADDRESS).text();
+        let wanted = format!("https://{server}");
+        assert_eq!(address, wanted, "from a link that {how} the app");
     }
 }
 

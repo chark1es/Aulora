@@ -60,6 +60,11 @@ fonts=crates/ui-gpui/assets/fonts
 cp "$fonts"/{dmsans-400.ttf,dmsans-600.ttf,spacegrotesk-600.ttf} \
   "$fonts"/{dmsans-OFL.txt,spacegrotesk-OFL.txt} "$app/"
 plutil -replace CFBundleIdentifier -string "$bundle_id" "$app/Info.plist"
+# So that a check can open a link. On a phone, the preview has no scheme: links belong to the
+# released app there, which info.py gives it.
+if [[ "$program" == "$name" ]]; then
+  plutil -insert CFBundleURLTypes -json '[{"CFBundleURLSchemes": ["aulora"]}]' "$app/Info.plist"
+fi
 plutil -lint -s "$app/Info.plist"
 # Ad hoc: no certificate, profile or team.
 codesign --force --sign - "$app"

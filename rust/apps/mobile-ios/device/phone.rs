@@ -37,17 +37,44 @@ pub enum Held {
     Sideways = 3,
 }
 
+/// Opens an address as another app does, and says yes when iOS asks whether this one may open.
+pub fn follow(link: &str) {
+    // SAFETY: the one device, its system, and a URL.
+    unsafe {
+        let address: Retained<AnyObject> =
+            msg_send![class!(NSURL), URLWithString: &*NSString::from_str(link)];
+        let device: Retained<AnyObject> = msg_send![class!(XCUIDevice), sharedDevice];
+        let system: Retained<AnyObject> = msg_send![&*device, system];
+        let () = msg_send![&*system, openURL: &*address];
+    }
+    // The question is the home screen's own. iOS doesn't always ask.
+    let question = App::known("com.apple.springboard").element(Kind::Button, "Open");
+    if question.comes(5.) {
+        question.tap();
+    }
+}
+
 impl App {
-    /// Starts the app anew, also if it runs already.
-    pub fn open(id: &str) -> Self {
-        // SAFETY: XCUIApplication's initializer and a method, with what they expect.
+    /// One that may run already. It stays as it is.
+    pub fn known(id: &str) -> Self {
+        // SAFETY: XCUIApplication's initializer, with what it expects.
         unsafe {
             let new: Allocated<AnyObject> = msg_send![class!(XCUIApplication), alloc];
-            let app: Retained<AnyObject> =
-                msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)];
-            let () = msg_send![&*app, launch];
-            Self(app)
+            Self(msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)])
         }
+    }
+
+    pub fn end(&self) {
+        // SAFETY: takes nothing, and waits until the app has gone.
+        let () = unsafe { msg_send![&*self.0, terminate] };
+    }
+
+    /// Starts the app anew, also if it runs already.
+    pub fn open(id: &str) -> Self {
+        let app = Self::known(id);
+        // SAFETY: takes nothing.
+        let () = unsafe { msg_send![&*app.0, launch] };
+        app
     }
 
     pub fn element(&self, kind: Kind, name: &str) -> Element {

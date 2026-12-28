@@ -51,6 +51,34 @@ pub fn begin(phone: &Phone) -> Outcome {
     field(phone, ADDRESS).map(drop)
 }
 
+/// A link that starts the app comes another way than one that finds it open. Neither goes on by
+/// itself.
+pub fn follows_links(phone: &Phone) -> Outcome {
+    begin(phone)?;
+    phone.shell(&format!("am force-stop {APP}"))?;
+    for (how, server) in [("starts", "one.example.org"), ("finds", "two.example.org")] {
+        // The name at the end only says for whom it is. The app's own filter has to take it.
+        phone.shell(&format!(
+            "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE \
+             -d aulora://connect?server={server} {APP}"
+        ))?;
+        let wanted = format!("https://{server}");
+        phone.until(
+            &format!("{wanted}, from a link that {how} the app"),
+            20,
+            || {
+                let nodes = phone.app()?;
+                let is_there = nodes
+                    .iter()
+                    .any(|node| node.hint == ADDRESS && node.text == wanted);
+                Ok(is_there.then_some(()))
+            },
+        )?;
+        phone.find_start("Enter the address")?;
+    }
+    Ok(())
+}
+
 /// A title can have the same words as the button.
 pub fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
