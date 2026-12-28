@@ -684,7 +684,7 @@ impl Engine {
     async fn send(&mut self, capture: Capture) {
         let source = capture.source;
         // Before anything can leave: a new microphone is as quiet as the last.
-        capture.track.set_enabled(!self.muted.contains(&source));
+        capture.enable(!self.muted.contains(&source));
         let size = (capture.width, capture.height);
         let known = self
             .sending

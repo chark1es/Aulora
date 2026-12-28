@@ -18,18 +18,21 @@ aulora-client-calls = { path = "../crates/client-calls" }
 aulora-client-notes = { path = "../crates/client-notes" }
 aulora-client-chat = { path = "../crates/client-chat" }
 aulora-client-connections = { path = "../crates/client-connections" }
+aulora-client-settings = { path = "../crates/client-settings" }
 aulora-chat = { path = "../crates/chat" }
 # With the browser's own tables of letters: see `BrowserUnicode`.
 aulora-storage = { path = "../crates/storage", default-features = false }
 aulora-tokens = { path = "../crates/tokens" }
 aulora-web-board = { path = "features/board" }
 aulora-web-calls = { path = "features/calls" }
+aulora-web-bots = { path = "features/bots" }
 aulora-web-call = { path = "crates/call" }
 aulora-web-notes = { path = "features/notes" }
 aulora-web-chat = { path = "features/chat" }
 aulora-web-client = { path = "crates/client" }
 aulora-web-identity = { path = "features/identity" }
 aulora-web-meetings = { path = "features/meetings" }
+aulora-web-server = { path = "features/server" }
 aulora-web-shell = { path = "crates/shell" }
 aulora-web-storage = { path = "crates/storage" }
 aulora-web-theme = { path = "crates/theme" }

@@ -19,9 +19,9 @@ fn features() -> Vec<Box<dyn View>> {
         Box::new(Later(parts::LIBRARY, parts::NOTES)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
-        Box::new(Later(aulora_web_identity::Preferences, parts::PREFERENCES)),
+        Box::new(Later(parts::SETTINGS, parts::PREFERENCES)),
         Box::new(Later(aulora_web_identity::Recovery, parts::RECOVERY)),
-        Box::new(Later(aulora_web_workspace::Admin, parts::ADMIN)),
+        Box::new(parts::ADMINISTRATION),
     ]
 }
 
@@ -98,7 +98,8 @@ pub fn start() {
         begin,
         above,
         start: Some(Route::Chat),
-        // The last one first.
+        // The last one first. What few people ever open comes when they do: the
+        // pages about the server, and those about bots.
         parts: vec![
             parts::ADMIN,
             parts::SIGN_IN,
