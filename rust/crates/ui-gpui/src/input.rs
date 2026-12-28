@@ -178,9 +178,9 @@ impl TextInput {
         window.request_virtual_keyboard();
 
         if event.modifiers.shift {
-            self.select_to(self.caret_for_mouse_position(event.position), window, cx);
+            self.select_to(self.caret_at(event.position, window), window, cx);
         } else {
-            self.move_to(self.caret_for_mouse_position(event.position), window, cx)
+            self.move_to(self.caret_at(event.position, window), window, cx)
         }
     }
 
@@ -195,7 +195,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
-            self.select_to(self.caret_for_mouse_position(event.position), window, cx);
+            self.select_to(self.caret_at(event.position, window), window, cx);
         }
     }
 
@@ -259,12 +259,10 @@ impl TextInput {
         }
     }
 
-    fn caret_for_mouse_position(&self, position: Point<Pixels>) -> Caret {
-        if self.content.is_empty() {
-            return Caret::from(0);
-        }
-
-        let (Some(bounds), Some(line)) = (self.viewport.as_ref(), self.last_layout.as_ref()) else {
+    /// The place in the text as it is now. A press can come before an edit is
+    /// painted, and the old line's offsets can lie inside a character.
+    fn caret_at(&self, position: Point<Pixels>, window: &Window) -> Caret {
+        let Some(bounds) = self.viewport.filter(|_| !self.content.is_empty()) else {
             return Caret::from(0);
         };
         if position.y < bounds.top() {
@@ -273,7 +271,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len().into();
         }
-        VisualLine::new(line).hit(position.x - self.text_x)
+        self.visual_line(window).hit(position.x - self.text_x)
     }
 
     fn select_to(&mut self, caret: impl Into<Caret>, window: &Window, cx: &mut Context<Self>) {
