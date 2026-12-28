@@ -7,6 +7,7 @@
 
 pub mod chat;
 mod enter;
+pub mod files;
 mod finding;
 mod licences;
 pub mod naming;

@@ -11,6 +11,7 @@ UIKit, no network and no files, so all of it runs in host tests. The desktop has
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
+| [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`finding`](src/finding.rs) | The search for messages |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |

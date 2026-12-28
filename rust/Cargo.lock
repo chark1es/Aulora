@@ -983,6 +983,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-files",
  "aulora-conversation",
  "aulora-notices",
  "aulora-storage",
