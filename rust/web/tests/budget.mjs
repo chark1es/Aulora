@@ -24,10 +24,10 @@ const limits = [
   ["Later: people and invites", /^part-people\./, 33_000],
   // With their groups and the list of other servers, which took 8 kB.
   ["Later: settings", /^part-settings\./, 48_000],
-  ["Later: going somewhere by name", /^part-jump\./, 40_000],
-  ["Later: who is here", /^part-here\./, 40_000],
-  // The list alone is 31 kB.
-  ["Later: emojis", /^part-emoji\./, 60_000],
+  ["Later: going somewhere by name", /^part-jump\./, 18_000],
+  ["Later: who is here", /^part-here\./, 32_000],
+  // Half of it is the list: 1,923 emojis with their names, codes and search words.
+  ["Later: emojis", /^part-emoji\./, 66_000],
   ["Later: administration", /^part-admin\./, 73_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],

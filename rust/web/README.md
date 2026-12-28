@@ -221,7 +221,9 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
-| Later: emojis, of which the list is 31 kB | 60 kB (not measured yet) |
+| Later: going somewhere by name | 18 kB (now 14 kB) |
+| Later: who is here | 32 kB (now 28 kB) |
+| Later: emojis, of which the list is 31 kB | 66 kB (now 65 kB) |
 | Later: administration | 73 kB (now 69 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
