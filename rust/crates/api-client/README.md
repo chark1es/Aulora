@@ -8,6 +8,7 @@ phone. It has no network code, no views and no storage, and it never reads a clo
 | [`check`](src/gate.rs) | Whether this client can use this server. Nothing else runs before it says `Gate::Open` |
 | [`Connection`](src/connection.rs) | What to say on the socket: when to connect again, when a quiet connection counts as lost, which streams to ask for again, and sending an operation again under the same ID |
 | [`Origin`](src/origin.rs) | Which server someone means by the address that they typed. HTTPS, except on this device |
+| [`SignIn`](src/sign_in.rs) | Each step of signing in, registering and visiting a provider |
 | [`Route`](src/route.rs) | Where every channel, card, note and page is, so that a link means the same in every client |
 
 The browser client drives it in [`web.rs`](../../web/crates/client/src/web.rs).
@@ -95,6 +96,16 @@ Each `Connection` stands alone. A client with several servers or accounts keeps 
 
 **`News::Closed`** means lost access only with `Denied` or `NotFound`. Purge nothing for any other
 code.
+
+## Signing in
+
+`sign_in::SignIn` works in the same way. Each thing that a person does gives at most one
+`Effect`: a request to send, a page to open or the finished session. Draw its `step()`, its
+`problem()` and whether it `is_busy()`.
+
+A native client gets a token and keeps it in the system's secure storage. The web client begins
+with `Return::Web` and gets none, because its session is in a cookie. A visit to a provider can
+outlive the app or page: save its `PendingVisit`, and go on with `SignIn::resume` and `returned`.
 
 ## Checks
 

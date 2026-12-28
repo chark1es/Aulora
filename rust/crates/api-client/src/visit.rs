@@ -1,0 +1,214 @@
+//! A visit to a provider in the system browser. The verifier never leaves this device
+//! before the exchange, so whoever catches the way back can't use it.
+
+use aulora_api::identity::{Return, VISIT_MS, path};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use url::{Url, form_urlencoded};
+
+use crate::{Origin, Secret};
+
+/// The way back into a native app. See [`Return::App`].
+const CALLBACK: &str = "aulora://auth/callback";
+
+/// Android can end the app while the browser is in front, and a page is always gone by
+/// then. Keep this until the browser returns, and give it to
+/// [`SignIn::resume`](crate::sign_in::SignIn::resume). It is plain text with `serde`, for
+/// secure storage in an app and for `sessionStorage` in a page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PendingVisit {
+    pub origin: Origin,
+    pub(crate) back: Return,
+    pub(crate) tx: String,
+    pub(crate) verifier: Secret,
+    pub(crate) started_at: i64,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl PendingVisit {
+    pub(crate) fn start(origin: &Origin, back: Return, now: i64, random: [u8; 64]) -> Self {
+        let (tx, verifier) = random.split_at(32);
+        Self {
+            origin: origin.clone(),
+            back,
+            tx: hex(tx),
+            verifier: Secret::new(hex(verifier)),
+            started_at: now,
+        }
+    }
+
+    /// The page to open in the system browser, never in a view of the app.
+    pub(crate) fn page(&self, provider: &str) -> Option<String> {
+        let mut page = Url::parse(self.origin.as_str()).ok()?;
+        page.set_path(path::START);
+        let back = serde_json::to_value(self.back).ok()?;
+        page.query_pairs_mut()
+            .append_pair("provider", provider)
+            .append_pair("return", back.as_str()?)
+            .append_pair(
+                "challenge",
+                &hex(&Sha256::digest(self.verifier.expose().as_bytes())),
+            )
+            .append_pair("tx", &self.tx);
+        Some(page.into())
+    }
+
+    pub(crate) fn is_over(&self, now: i64) -> bool {
+        !(self.started_at..self.started_at + VISIT_MS).contains(&now)
+    }
+
+    /// The code, or the name of what went wrong. `None` if the address isn't the way
+    /// back from this visit. Any app or page can open such an address.
+    pub(crate) fn returned(&self, address: &str) -> Option<Result<Secret, String>> {
+        let address = Url::parse(address).ok()?;
+        let place = &address[..url::Position::AfterPath];
+        // A fragment stays in the browser, so no server on the way can log it.
+        let (expected, result) = match self.back {
+            Return::App => (CALLBACK.to_owned(), address.query()?),
+            Return::Link => (format!("{}/auth/return", self.origin), address.fragment()?),
+            Return::Web => (format!("{}/", self.origin), address.fragment()?),
+        };
+        if place != expected {
+            return None;
+        }
+        let only = |name: &str| {
+            let mut values =
+                form_urlencoded::parse(result.as_bytes()).filter(|(key, _)| key == name);
+            let value = values.next()?.1.into_owned();
+            values.next().is_none().then_some(value)
+        };
+        if only("tx")? != self.tx || only("server")? != self.origin.as_str() {
+            return None;
+        }
+        match (only("code"), only("error")) {
+            (Some(code), None) => Some(Ok(Secret::new(code))),
+            (None, Some(error)) => Some(Err(error)),
+            _ => None,
+        }
+    }
+}
+
+/// The server's fixed list of what can go wrong on a visit.
+pub(crate) fn explain(error: &str) -> &'static str {
+    match error {
+        "auth_cancelled" => "You cancelled the sign-in.",
+        "auth_expired" => "That took too long. Try again.",
+        "provider_unavailable" => "The provider didn’t answer. Try again later.",
+        "rate_limited" => "You’re doing that too often. Wait a moment and try again.",
+        "invalid_provider" => "This server no longer offers that way to sign in.",
+        _ => "The sign-in didn’t work. Try again.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn visit_by(back: Return, seed: u8) -> PendingVisit {
+        let origin = Origin::parse("chat.example.org").unwrap();
+        let random = std::array::from_fn(|i| seed.wrapping_add(i as u8));
+        PendingVisit::start(&origin, back, NOW, random)
+    }
+
+    fn visit() -> PendingVisit {
+        visit_by(Return::App, 1)
+    }
+
+    fn back(visit: &PendingVisit, more: &str) -> String {
+        format!(
+            "aulora://auth/callback?{more}&server=https%3A%2F%2Fchat.example.org&tx={}",
+            visit.tx
+        )
+    }
+
+    #[test]
+    fn the_page_carries_the_digest_and_never_the_verifier() {
+        let visit = visit();
+        let page = Url::parse(&visit.page("google").unwrap()).unwrap();
+        assert_eq!(page.origin().ascii_serialization(), visit.origin.as_str());
+        assert_eq!(page.path(), "/v2/auth/start");
+        let query: Vec<_> = page.query_pairs().into_owned().collect();
+        let digest = hex(&Sha256::digest(visit.verifier.expose()));
+        let expected = [
+            ("provider", "google"),
+            ("return", "app"),
+            ("challenge", digest.as_str()),
+            ("tx", visit.tx.as_str()),
+        ];
+        let expected = expected.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        assert_eq!(query, expected);
+        assert!(!page.as_str().contains(visit.verifier.expose()));
+        assert!((22..=64).contains(&visit.tx.len()));
+        assert_ne!(visit.tx, visit_by(Return::App, 2).tx);
+        assert_ne!(visit.tx, visit.verifier.expose());
+    }
+
+    #[test]
+    fn only_the_way_back_from_this_visit_counts() {
+        let visit = visit();
+        let code = Secret::new("abc");
+        assert_eq!(visit.returned(&back(&visit, "code=abc")), Some(Ok(code)));
+        assert_eq!(
+            visit.returned(&back(&visit, "error=auth_cancelled")),
+            Some(Err("auth_cancelled".into()))
+        );
+        let good = back(&visit, "code=abc");
+        for bad in [
+            good.replace("aulora://", "https://"),
+            good.replace("auth/callback", "auth/other"),
+            good.replace("chat.example.org", "evil.example"),
+            good.replace(&visit.tx, &visit_by(Return::App, 2).tx),
+            // A second value could win in another reader.
+            format!("{good}&tx=other"),
+            format!("{good}&code=other"),
+            format!("{good}&error=auth_failed"),
+            back(&visit, "nothing=here"),
+            "not an address".into(),
+        ] {
+            assert_eq!(visit.returned(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_page_and_a_verified_link_find_the_result_in_the_fragment() {
+        for (back, name, place) in [
+            (Return::Web, "web", "https://chat.example.org/"),
+            (Return::Link, "link", "https://chat.example.org/auth/return"),
+        ] {
+            let visit = visit_by(back, 1);
+            assert!(
+                visit
+                    .page("google")
+                    .unwrap()
+                    .contains(&format!("return={name}&"))
+            );
+            let result = format!(
+                "code=abc&server=https%3A%2F%2Fchat.example.org&tx={}",
+                visit.tx
+            );
+            let address = format!("{place}#{result}");
+            let code = Secret::new("abc");
+            assert_eq!(visit.returned(&address), Some(Ok(code)), "{name}");
+            for bad in [
+                format!("{place}?{result}"),
+                format!("{place}more#{result}"),
+                format!("https://evil.example/#{result}"),
+                format!("aulora://auth/callback?{result}"),
+            ] {
+                assert_eq!(visit.returned(&bad), None, "{bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_visit_ends_after_ten_minutes_or_when_the_clock_goes_back() {
+        let visit = visit();
+        assert!(!visit.is_over(NOW) && !visit.is_over(NOW + VISIT_MS - 1));
+        assert!(visit.is_over(NOW + VISIT_MS) && visit.is_over(NOW - 1));
+    }
+}
