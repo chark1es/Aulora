@@ -7,7 +7,7 @@ use aulora_api::{
         TranscriptStatus,
     },
 };
-use aulora_client_calls::transcript::{LIBRARY, Shelf, at, length};
+use aulora_client_calls::transcript::{LIBRARY, Shelf, at, is_called, length};
 use aulora_web_client::StreamUpdate;
 use aulora_web_shell::{Part, Route, Shell, piece};
 use aulora_web_ui::{Dialog, For, Show, TextField};
@@ -17,14 +17,18 @@ use leptos::{prelude::*, task::spawn_local};
 /// How many answers without a hit one search waits for. Each reads a part of all.
 const PATIENCE: usize = 20;
 
+/// Where it was, unless the reader can't see that channel.
+fn place(transcript: &Transcript) -> Option<String> {
+    let channel = workspace().channel(transcript.channel.as_ref()?)?;
+    Some(workspace().title(&channel))
+}
+
 /// What a transcript is called: its own title, or its place.
 pub fn title(transcript: &Transcript) -> String {
-    let place = || {
-        let channel = workspace().channel(transcript.channel.as_ref()?)?;
-        Some(workspace().title(&channel))
-    };
     let title = transcript.title.clone();
-    title.or_else(place).unwrap_or_else(|| "Call".into())
+    title
+        .or_else(|| place(transcript))
+        .unwrap_or_else(|| "Call".into())
 }
 
 pub fn library(shell: Shell, settings: Part) -> AnyView {
@@ -53,7 +57,13 @@ pub fn library(shell: Shell, settings: Part) -> AnyView {
     });
     // It ends with the view.
     let _kept = StoredValue::new_local(stream);
-    let all = move || shelf.with(|shelf| shelf.as_ref().map_or(vec![], |s| s.all().to_vec()));
+    let name = RwSignal::new(String::new());
+    let all = move || {
+        let wanted = name.get();
+        let mut all = shelf.with(|shelf| shelf.as_ref().map_or(vec![], |s| s.all().to_vec()));
+        all.retain(|one| is_called(&title(one), place(one).as_deref(), &wanted));
+        all
+    };
     let none = move || shelf.with(|shelf| shelf.as_ref().is_some_and(|s| s.all().is_empty()));
     let service = Memo::new(move |_| {
         shelf.with(|shelf| shelf.as_ref().and_then(|shelf| shelf.service().cloned()))
@@ -93,6 +103,17 @@ pub fn library(shell: Shell, settings: Part) -> AnyView {
             </Show>
             <Show when=move || shelf.with(Option::is_some) && !none()>
                 {search(shell)}
+                <TextField label="Filter by title or channel" value=name required=false />
+                <p role="status">
+                    {move || {
+                        let words = if more.get() {
+                            "None of these is called that. There are older ones."
+                        } else {
+                            "No transcript is called that."
+                        };
+                        all().is_empty().then_some(words)
+                    }}
+                </p>
                 <ul role="list" class="rows" aria-label="Transcripts">
                     <For
                         each=all

@@ -185,6 +185,12 @@ test("a transcript is found by what was said, saved as a file, and deleted", asy
   });
   await start(page, "/meetings");
   await expect(view(page).getByText("12 min · 3 lines")).toBeVisible();
+  const name = view(page).getByRole("textbox", { name: "Filter by title or channel" });
+  await name.fill("nothing like this");
+  await expect(view(page).getByText("None of these is called that.")).toBeVisible();
+  await expect(view(page).getByRole("list", { name: "Transcripts" }).getByRole("link")).toHaveCount(0);
+  await name.fill("");
+  await expect(view(page).getByRole("list", { name: "Transcripts" }).getByRole("link")).toHaveCount(1);
   const field = view(page).getByRole("textbox", { name: "Search what was said" });
   await field.fill("friday");
   await field.press("Enter");

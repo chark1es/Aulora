@@ -97,6 +97,20 @@ test("somebody without an invitation knocks, and a host answers from anywhere", 
   await expect(rail.getByRole("link", { name: /1 for you/ })).toHaveCount(0);
 });
 
+test("whoever plans a meeting can go on with a link for guests", async ({ owner }) => {
+  const page = await owner.open("/meetings");
+  await button(view(page), "Plan a meeting").click();
+  const dialog = page.getByRole("dialog", { name: "Plan a meeting" });
+  await dialog.getByRole("textbox", { name: "Title" }).fill("Open day");
+  const kind = { kind: "voice", name: `field-${Date.now()}`, private: false, members: [] };
+  const channel = await owner.run("access.create_channel", kind);
+  await dialog.getByRole("combobox", { name: "Where" }).selectOption(channel);
+  await dialog.getByRole("checkbox", { name: "Then make a link for guests" }).check();
+  await button(dialog, "Plan the meeting").click();
+  await expect(heading(page)).toHaveText("Open day");
+  await expect(page.getByRole("dialog", { name: "Guests" })).toBeVisible();
+});
+
 test("a meeting has one note, and the button says who can read it", async ({ owner, member }) => {
   const rio = await member("Rio Hale");
   await owner.run("access.set_addon", { addon: "notes", enabled: true });

@@ -1,11 +1,12 @@
 //! Planning a meeting, and changing one. It is a part of its own, for whoever opens it.
 use crate::{
+    Hosted, has,
     model::{Book, Draft},
     time::{offset, zone},
 };
 use aulora_api::{
     Id,
-    access::{Channel, ChannelKind, EVERYONE, Permission},
+    access::{Addon, Channel, ChannelKind, EVERYONE, Permission},
     meetings::Meeting,
 };
 use aulora_client_connections::{
@@ -85,6 +86,8 @@ struct Fields {
     invite_only: RwSignal<bool>,
     people: RwSignal<BTreeSet<Id>>,
     roles: RwSignal<BTreeSet<Id>>,
+    /// The links for guests are shown once it is planned.
+    guests: RwSignal<bool>,
 }
 
 impl Fields {
@@ -102,6 +105,7 @@ impl Fields {
             invite_only: RwSignal::new(form.invite_only),
             people: RwSignal::new(form.people.iter().cloned().collect()),
             roles: RwSignal::new(form.roles.iter().cloned().collect()),
+            guests: RwSignal::new(false),
         }
     }
 
@@ -224,6 +228,15 @@ pub fn form(book: Book) -> AnyView {
                 />
             </Show>
             <Show when=names>{invitations(fields)}</Show>
+            <Show when=move || {
+                !changes && has(Addon::GuestCalls) && workspace().can(Permission::CreateGuestLinks)
+            }>
+                <Toggle
+                    label="Then make a link for guests"
+                    checked=fields.guests
+                    on_change=Callback::new(move |on| fields.guests.set(on))
+                />
+            </Show>
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>
@@ -329,7 +342,12 @@ fn save(
     spawn_local(async move {
         match live.run(&create).await {
             Ok(meeting) => {
+                let guests = fields.guests.try_get_untracked() == Some(true);
                 book.draft.set(None);
+                if guests {
+                    let hosted = Hosted::Meeting(meeting.clone());
+                    book.known.guests.set(Some(hosted));
+                }
                 book.shell.follow(from.as_ref(), &Route::Meeting(meeting));
             }
             Err(failure) => refuse(failure.message),
