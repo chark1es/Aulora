@@ -1122,3 +1122,13 @@ notices = "LICENSE.md"
 obligations = "Existing 1.x fixture dependency only. Preserve copyright and license."
 review = "reviewed"
 included = false
+
+[[component]]
+name = "AndroidX RecyclerView"
+source = "https://maven.google.com/web/index.html#androidx.recyclerview:recyclerview:1.4.0"
+version = "1.4.0"
+license = "Apache-2.0"
+notices = "AndroidX and Kotlin license texts. Artifacts and checksums are in apps/mobile-android/androidx.lock."
+obligations = "Android app only. Includes its dependencies core 1.13.0, customview 1.0.0, customview-poolingcontainer 1.0.0, collection 1.4.2, annotation 1.8.1 and Kotlin stdlib 1.8.22, all Apache-2.0. Retain license and attribution."
+review = "reviewed"
+included = true

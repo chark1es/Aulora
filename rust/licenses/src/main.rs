@@ -159,6 +159,7 @@ fn require_reviewed(components: &BTreeMap<&str, &Value>) {
         "av-scenechange SIMD",
         "Windows import libraries",
         "winapi GNU import libraries",
+        "AndroidX RecyclerView",
     ] {
         assert_eq!(text(components[name], "review"), "reviewed");
     }
@@ -202,8 +203,8 @@ mod tests {
     #[test]
     fn required_components() {
         let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
-        assert_eq!(verify_components(&inventory), 34);
-        for i in 0..34 {
+        assert_eq!(verify_components(&inventory), 35);
+        for i in 0..35 {
             let record = inventory["component"].as_array_mut().unwrap().remove(i);
             assert!(std::panic::catch_unwind(|| verify_components(&inventory)).is_err());
             inventory["component"]

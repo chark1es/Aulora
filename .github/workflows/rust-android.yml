@@ -1,0 +1,149 @@
+name: Rust Android spike
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/apps/mobile-android/**"
+      - "rust/crates/bridge-generator/**"
+      - "rust/crates/chat/**"
+      - "rust/crates/tokens/**"
+      - "rust/Cargo.lock"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-android.yml"
+  pull_request:
+    paths:
+      - "rust/apps/mobile-android/**"
+      - "rust/crates/bridge-generator/**"
+      - "rust/crates/chat/**"
+      - "rust/crates/tokens/**"
+      - "rust/Cargo.lock"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-android.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  device:
+    # Builds the signed release APK and drives it on an emulator, from another app.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      IMAGE: system-images;android-36;google_apis;x86_64
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt --target x86_64-linux-android,aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: android-v1
+      - name: Regenerate the bridge and compare it with what was reviewed
+        id: generated
+        run: |
+          generated=apps/mobile-android/generated
+          rm -rf "$generated"
+          cargo run --quiet --locked -p aulora-bridge-generator -- aulora_mobile_android "$generated/app"
+          cargo run --quiet --locked -p aulora-bridge-generator -- device_tests "$generated/device"
+          git add --intent-to-add "$generated"
+          git diff --exit-code -- "$generated"
+      - name: Keep the regenerated bridge if it differs
+        if: failure() && steps.generated.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: regenerated-bridge
+          path: rust/apps/mobile-android/generated/
+          retention-days: 7
+      - name: Lint for Android, with the device tests
+        if: success() || steps.generated.outcome == 'failure'
+        run: |
+          for target in x86_64-linux-android aarch64-linux-android; do
+            cargo clippy --locked -p aulora-mobile-android --lib --examples --target "$target" -- -D warnings
+          done
+      - run: cargo test --locked -p aulora-mobile-android -p aulora-bridge-generator
+        if: success() || steps.generated.outcome == 'failure'
+      - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
+        if: success() || steps.generated.outcome == 'failure'
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install the pinned SDK packages
+        if: success() || steps.generated.outcome == 'failure'
+        run: |
+          manager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" --install "platform-tools" "emulator" "platforms;android-37.0" \
+            "build-tools;37.0.0" "ndk;27.1.12297006" "$IMAGE" >/dev/null
+      - name: Build the release APKs
+        id: build
+        if: success() || steps.generated.outcome == 'failure'
+        run: |
+          apps/mobile-android/build.sh arm64-v8a
+          apps/mobile-android/build.sh x86_64 --device-tests
+      - name: Check the signature, the shrinking and the kept names
+        if: steps.build.outcome == 'success'
+        run: |
+          for abi in arm64-v8a x86_64; do
+            out=target/android-spike/$abi
+            apps/mobile-android/check-apk.sh "$out/aulora-spike.apk" "$out/aulora-spike/generated/keep.pro"
+          done
+      - name: Give the emulator a microphone that hears its own speaker
+        if: steps.build.outcome == 'success'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=loop
+          pactl set-default-sink loop
+          pactl set-default-source loop.monitor
+          pactl info
+      - name: Start the emulator
+        id: emulator
+        if: steps.build.outcome == 'success'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            --name spike --package "$IMAGE" --device pixel_7
+          mkdir -p target/device
+          nohup "$ANDROID_HOME/emulator/emulator" -avd spike -no-window -no-snapshot -no-boot-anim \
+            -gpu swiftshader_indirect -camera-back none -camera-front none \
+            -memory 4096 -cores 4 -allow-host-audio >target/device/emulator.txt 2>&1 &
+          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+      - name: Run the device tests
+        if: steps.emulator.outcome == 'success'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          out=target/android-spike/x86_64
+          apps/mobile-android/device/run.sh "$out/aulora-spike.apk" "$out/device-tests.apk" target/device
+      - name: Keep the report, logs and screenshots
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-${{ github.run_attempt }}
+          path: rust/target/device/
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Keep the APK for the two phones
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aulora-spike-apks
+          path: |
+            rust/target/android-spike/arm64-v8a/aulora-spike.apk
+            rust/target/android-spike/x86_64/aulora-spike.apk
+            rust/target/android-spike/x86_64/device-tests.apk
+          retention-days: 14

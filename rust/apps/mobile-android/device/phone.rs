@@ -1,0 +1,723 @@
+//! The phone as the tests see it: windows, accessibility nodes, a shell, and the
+//! scripted keyboard. Every method returns plain data, so no reference to a node
+//! outlives the call that found it.
+
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Read,
+    os::fd::FromRawFd,
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+use jni::{
+    Env, JavaVM,
+    errors::Result,
+    jni_sig, jni_str,
+    objects::{JCharSequence, JString},
+    refs::{Global, Reference as _},
+    sys::jint,
+};
+
+use crate::{android::*, callbacks::keyboard::KEYBOARD};
+
+pub const APP: &str = "dev.spwnd.aulora.rustspike";
+pub const ACTIVITY: &str = "dev.spwnd.aulora.rustspike/.SpikeActivity";
+const KEYBOARD_ID: &str = "dev.spwnd.aulora.rustspike.device/.ScriptedKeyboard";
+
+// Values of public constants in the Android SDK.
+pub const ACTION_FOCUS: jint = 0x1;
+pub const ACTION_CLICK: jint = 0x10;
+pub const ACTION_LONG_CLICK: jint = 0x20;
+pub const ACTION_SCROLL_FORWARD: jint = 0x1000;
+pub const ACTION_SCROLL_BACKWARD: jint = 0x2000;
+pub const ACTION_SET_TEXT: jint = 0x20_0000;
+const ACTION_SCROLL_TO_POSITION: jint = 0x0102_0037;
+const ARGUMENT_ROW: &str = "android.view.accessibility.action.ARGUMENT_ROW_INT";
+const ARGUMENT_TEXT: &str = "ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE";
+const WINDOW_INPUT_METHOD: jint = 2;
+const FLAG_REPORT_VIEW_IDS: jint = 0x10;
+const FLAG_RETRIEVE_INTERACTIVE_WINDOWS: jint = 0x40;
+
+pub type Outcome<T = ()> = std::result::Result<T, String>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bounds {
+    pub left: jint,
+    pub top: jint,
+    pub right: jint,
+    pub bottom: jint,
+}
+
+impl Bounds {
+    pub fn width(self) -> jint {
+        self.right - self.left
+    }
+
+    pub fn height(self) -> jint {
+        self.bottom - self.top
+    }
+
+    pub fn center(self) -> (jint, jint) {
+        ((self.left + self.right) / 2, (self.top + self.bottom) / 2)
+    }
+
+    pub fn contains(self, other: Self) -> bool {
+        self.left <= other.left
+            && self.top <= other.top
+            && self.right >= other.right
+            && self.bottom >= other.bottom
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
+    }
+}
+
+/// An accessibility node, copied.
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub package: String,
+    pub class: String,
+    pub id: String,
+    pub text: String,
+    pub description: String,
+    pub hint: String,
+    pub state: String,
+    pub bounds: Bounds,
+    pub visible: bool,
+    pub enabled: bool,
+    pub clickable: bool,
+    pub long_clickable: bool,
+    pub editable: bool,
+    pub focusable: bool,
+    pub focused: bool,
+    pub heading: bool,
+    /// The number and label of each action.
+    pub actions: Vec<(jint, String)>,
+    /// How many rows a list says it has.
+    pub rows: Option<jint>,
+    /// The place of a list row.
+    pub row: Option<jint>,
+}
+
+impl Node {
+    /// What a screen reader calls it.
+    pub fn label(&self) -> &str {
+        [&self.description, &self.text, &self.hint]
+            .into_iter()
+            .find(|text| !text.trim().is_empty())
+            .map_or("", |text| text)
+    }
+
+    pub fn is_list(&self) -> bool {
+        self.class.ends_with(".RecyclerView")
+    }
+
+    pub fn can(&self, action: jint) -> bool {
+        self.actions.iter().any(|&(id, _)| id == action)
+    }
+}
+
+pub struct Phone {
+    automation: Global<UiAutomation<'static>>,
+    context: Global<Context<'static>>,
+}
+
+/// Runs `work` with references that end with it.
+fn android<T>(work: impl FnOnce(&mut Env) -> Result<T>) -> Outcome<T> {
+    let vm = JavaVM::singleton().map_err(|error| error.to_string())?;
+    vm.attach_current_thread(work)
+        .map_err(|error| format!("Android: {error}"))
+}
+
+fn text(env: &mut Env, text: &JCharSequence) -> Result<String> {
+    if text.is_null() {
+        return Ok(String::new());
+    }
+    let text = env
+        .call_method(text, jni_str!("toString"), jni_sig!(() -> JString), &[])?
+        .l()?;
+    env.cast_local::<JString>(text)?.try_to_string(env)
+}
+
+fn read(env: &mut Env, node: &AccessibilityNodeInfo) -> Result<Node> {
+    env.with_local_frame(64, |env| {
+        let rect = Rect::new(env)?;
+        node.get_bounds_in_screen(env, &rect)?;
+        let list = node.get_action_list(env)?;
+        let mut actions = Vec::new();
+        for index in 0..list.size(env)? {
+            let action = list.get(env, index)?;
+            let action = env.cast_local::<AccessibilityAction>(action)?;
+            let label = action.get_label(env)?;
+            actions.push((action.get_id(env)?, text(env, &label)?));
+        }
+        let rows = node.get_collection_info(env)?;
+        let row = node.get_collection_item_info(env)?;
+        let id = node.get_view_id_resource_name(env)?;
+        let package = node.get_package_name(env)?;
+        let class = node.get_class_name(env)?;
+        let shown = node.get_text(env)?;
+        let description = node.get_content_description(env)?;
+        let hint = node.get_hint_text(env)?;
+        let state = node.get_state_description(env)?;
+        // An empty field reports its hint as its text.
+        let shown = if node.is_showing_hint_text(env)? {
+            String::new()
+        } else {
+            text(env, &shown)?
+        };
+        Ok(Node {
+            package: text(env, &package)?,
+            class: text(env, &class)?,
+            id: if id.is_null() {
+                String::new()
+            } else {
+                id.try_to_string(env)?
+            },
+            text: shown,
+            description: text(env, &description)?,
+            hint: text(env, &hint)?,
+            state: text(env, &state)?,
+            bounds: bounds(env, &rect)?,
+            visible: node.is_visible_to_user(env)?,
+            enabled: node.is_enabled(env)?,
+            clickable: node.is_clickable(env)?,
+            long_clickable: node.is_long_clickable(env)?,
+            editable: node.is_editable(env)?,
+            focusable: node.is_focusable(env)?,
+            focused: node.is_focused(env)?,
+            heading: node.is_heading(env)?,
+            actions,
+            rows: if rows.is_null() {
+                None
+            } else {
+                Some(rows.get_row_count(env)?)
+            },
+            row: if row.is_null() {
+                None
+            } else {
+                Some(row.get_row_index(env)?)
+            },
+        })
+    })
+}
+
+fn bounds(env: &mut Env, rect: &Rect) -> Result<Bounds> {
+    Ok(Bounds {
+        left: rect.left(env)?,
+        top: rect.top(env)?,
+        right: rect.right(env)?,
+        bottom: rect.bottom(env)?,
+    })
+}
+
+type Visit<'a> = dyn FnMut(&mut Env, &AccessibilityNodeInfo, Node) -> Result<bool> + 'a;
+
+/// Visits a node and everything in it, until `visit` returns true.
+fn walk(env: &mut Env, node: &AccessibilityNodeInfo, visit: &mut Visit) -> Result<bool> {
+    let seen = read(env, node)?;
+    if visit(env, node, seen)? {
+        return Ok(true);
+    }
+    for index in 0..node.get_child_count(env)? {
+        let stop = env.with_local_frame(16, |env| {
+            let child = node.get_child(env, index)?;
+            // It can be gone by now.
+            if child.is_null() {
+                return Ok(false);
+            }
+            walk(env, &child, visit)
+        })?;
+        if stop {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl Phone {
+    pub fn new(env: &mut Env, instrumentation: &Instrumentation) -> Result<Self> {
+        let automation = instrumentation.get_ui_automation(env)?;
+        let info = automation.get_service_info(env)?;
+        let flags = info.flags(env)? | FLAG_REPORT_VIEW_IDS | FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        info.set_flags(env, flags)?;
+        automation.set_service_info(env, &info)?;
+        let context = instrumentation.get_context(env)?;
+        Ok(Self {
+            automation: env.new_global_ref(&automation)?,
+            context: env.new_global_ref(&context)?,
+        })
+    }
+
+    /// Visits every window that belongs to one of `packages`, or every window.
+    fn visit(&self, package: Option<&str>, visit: &mut Visit) -> Outcome<bool> {
+        android(|env| {
+            let windows = self.automation.get_windows(env)?;
+            for index in 0..windows.size(env)? {
+                let window = windows.get(env, index)?;
+                let window = env.cast_local::<AccessibilityWindowInfo>(window)?;
+                let root = window.get_root(env)?;
+                if root.is_null() {
+                    continue;
+                }
+                let name = root.get_package_name(env)?;
+                let name = text(env, &name)?;
+                if package.is_some_and(|package| package != name) {
+                    continue;
+                }
+                if walk(env, &root, visit)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// Everything the app shows, as a screen reader finds it.
+    pub fn app(&self) -> Outcome<Vec<Node>> {
+        self.nodes(Some(APP))
+    }
+
+    pub fn nodes(&self, package: Option<&str>) -> Outcome<Vec<Node>> {
+        let mut nodes = Vec::new();
+        self.visit(package, &mut |_, _, node| {
+            if node.visible {
+                nodes.push(node);
+            }
+            Ok(false)
+        })?;
+        Ok(nodes)
+    }
+
+    /// Does something to the first visible node that `wanted` accepts.
+    fn act(
+        &self,
+        package: Option<&str>,
+        wanted: impl Fn(&Node) -> bool,
+        action: jint,
+        row: Option<jint>,
+    ) -> Outcome<Option<bool>> {
+        let mut done = None;
+        self.visit(package, &mut |env, info, node| {
+            if !node.visible || !wanted(&node) {
+                return Ok(false);
+            }
+            let arguments = Bundle::new(env)?;
+            if let Some(row) = row {
+                let key = env.new_string(ARGUMENT_ROW)?;
+                arguments.put_int(env, &key, row)?;
+            }
+            done = Some(info.perform_action(env, action, &arguments)?);
+            Ok(true)
+        })?;
+        Ok(done)
+    }
+
+    /// Polls until `ready` gives something.
+    pub fn until<T>(
+        &self,
+        what: &str,
+        seconds: u64,
+        mut ready: impl FnMut() -> Outcome<Option<T>>,
+    ) -> Outcome<T> {
+        let start = Instant::now();
+        loop {
+            if let Some(found) = ready()? {
+                return Ok(found);
+            }
+            if start.elapsed() > Duration::from_secs(seconds) {
+                let labels: Vec<_> = self
+                    .nodes(None)?
+                    .into_iter()
+                    .map(|node| node.label().chars().take(40).collect::<String>())
+                    .filter(|label| !label.is_empty())
+                    .take(40)
+                    .collect();
+                return Err(format!("no {what} after {seconds} s. Shown: {labels:?}"));
+            }
+            sleep(Duration::from_millis(80));
+        }
+    }
+
+    pub fn find(&self, label: &str) -> Outcome<Node> {
+        self.until(&format!("“{label}”"), 15, || {
+            let mut nodes = self.app()?.into_iter();
+            Ok(nodes.find(|node| node.label() == label))
+        })
+    }
+
+    pub fn find_start(&self, start: &str) -> Outcome<Node> {
+        self.until(&format!("“{start}…”"), 15, || {
+            let mut nodes = self.app()?.into_iter();
+            Ok(nodes.find(|node| node.label().starts_with(start)))
+        })
+    }
+
+    pub fn shows(&self, label: &str) -> Outcome<bool> {
+        Ok(self.app()?.iter().any(|node| node.label() == label))
+    }
+
+    /// As a screen reader's double tap does.
+    pub fn press(&self, label: &str) -> Outcome {
+        self.find(label)?;
+        self.do_to(label, ACTION_CLICK)
+    }
+
+    pub fn do_to(&self, label: &str, action: jint) -> Outcome {
+        match self.act(Some(APP), |node| node.label() == label, action, None)? {
+            Some(true) => Ok(()),
+            Some(false) => Err(format!("“{label}” refused action {action:#x}")),
+            None => Err(format!("“{label}” is gone")),
+        }
+    }
+
+    /// Presses a control of Android's own, such as in a permission dialog.
+    pub fn press_system(&self, what: &str, wanted: impl Fn(&Node) -> bool) -> Outcome {
+        self.until(what, 20, || {
+            Ok(self
+                .act(None, &wanted, ACTION_CLICK, None)?
+                .filter(|&done| done))
+        })?;
+        Ok(())
+    }
+
+    /// As a finger does.
+    pub fn touch(&self, label: &str) -> Outcome {
+        let (x, y) = self.find(label)?.bounds.center();
+        self.shell(&format!("input tap {x} {y}"))?;
+        Ok(())
+    }
+
+    pub fn open_conversation(&self, title: &str) -> Outcome {
+        let row = self.find_start(&format!("{title}: "))?;
+        self.press(row.label())?;
+        self.until("message field", 15, || {
+            Ok(self.app()?.into_iter().find(|node| node.hint == "Message"))
+        })?;
+        Ok(())
+    }
+
+    pub fn list(&self) -> Outcome<Node> {
+        self.until("list", 15, || {
+            Ok(self.app()?.into_iter().find(Node::is_list))
+        })
+    }
+
+    /// The rows in view, from the top.
+    pub fn rows(&self) -> Outcome<Vec<Node>> {
+        let mut rows = self.app()?;
+        rows.retain(|node| node.row.is_some());
+        rows.sort_by_key(|node| node.row);
+        Ok(rows)
+    }
+
+    /// The rows in view, once they have stopped moving.
+    pub fn settled(&self) -> Outcome<Vec<Node>> {
+        let place = |rows: &[Node]| {
+            let places = rows.iter().map(|node| (node.row, node.bounds));
+            places.collect::<Vec<_>>()
+        };
+        let mut last = Vec::new();
+        self.until("still list", 15, || {
+            let rows = self.rows()?;
+            let now = place(&rows);
+            let still = !now.is_empty() && now == last;
+            last = now;
+            Ok(still.then_some(rows))
+        })
+    }
+
+    /// The same, for a screen that may have no list.
+    pub fn settled_or_empty(&self) -> Outcome<Vec<Node>> {
+        if self.app()?.iter().any(Node::is_list) {
+            self.settled()
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Replaces a field's text, as a screen reader's dictation does.
+    pub fn set_text(&self, hint: &str, wanted: &str) -> Outcome {
+        let mut done = false;
+        self.visit(Some(APP), &mut |env, info, node| {
+            if node.hint != hint || !node.visible {
+                return Ok(false);
+            }
+            let arguments = Bundle::new(env)?;
+            let key = env.new_string(ARGUMENT_TEXT)?;
+            let text = env.new_string(wanted)?;
+            arguments.put_char_sequence(env, &key, &text)?;
+            done = info.perform_action(env, ACTION_SET_TEXT, &arguments)?;
+            Ok(true)
+        })?;
+        if done {
+            Ok(())
+        } else {
+            Err(format!("“{hint}” took no text"))
+        }
+    }
+
+    /// Moves the list one page, as a screen reader does. False at its end.
+    pub fn scroll(&self, action: jint) -> Outcome<bool> {
+        let done = self.act(Some(APP), Node::is_list, action, None)?;
+        self.settled()?;
+        Ok(done == Some(true))
+    }
+
+    pub fn scroll_to(&self, row: jint) -> Outcome {
+        let done = self.act(
+            Some(APP),
+            Node::is_list,
+            ACTION_SCROLL_TO_POSITION,
+            Some(row),
+        )?;
+        self.settled()?;
+        if done == Some(true) {
+            Ok(())
+        } else {
+            Err(format!("the list refused to go to row {row}"))
+        }
+    }
+
+    /// Runs one command as `adb shell` would, without a shell's own syntax.
+    pub fn shell(&self, command: &str) -> Outcome<String> {
+        let file = android(|env| {
+            let command = env.new_string(command)?;
+            let output = self.automation.execute_shell_command(env, &command)?;
+            output.detach_fd(env)
+        })?;
+        // SAFETY: Android just gave up this descriptor, so it is only ours.
+        let mut file = unsafe { File::from_raw_fd(file) };
+        let mut out = Vec::new();
+        file.read_to_end(&mut out)
+            .map_err(|error| format!("{command}: {error}"))?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Leaves a line in the device's log, which the run keeps as evidence.
+    pub fn note(&self, line: &str) -> Outcome {
+        let line = line.replace(' ', "_");
+        self.shell(&format!("log -t AuloraEvidence {line}"))?;
+        Ok(())
+    }
+
+    /// Starts with no saved state and no permissions decided.
+    pub fn fresh(&self, extras: &str) -> Outcome {
+        self.shell(&format!("pm clear {APP}"))?;
+        self.reopen(extras)
+    }
+
+    /// Ends the activity, if there is one, and starts another in its place.
+    pub fn reopen(&self, extras: &str) -> Outcome {
+        let new_task_clear_task = "0x10008000";
+        self.shell(&format!(
+            "am start -W -f {new_task_clear_task} -n {ACTIVITY} {extras}"
+        ))?;
+        self.find_start("#general: ")?;
+        Ok(())
+    }
+
+    /// As from the home screen, which goes back to an activity that is there.
+    pub fn launch(&self) -> Outcome {
+        self.shell(&format!(
+            "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+             -f 0x10200000 -n {ACTIVITY}"
+        ))?;
+        self.until("app", 20, || Ok((!self.app()?.is_empty()).then_some(())))
+    }
+
+    pub fn pid(&self) -> Outcome<Option<u32>> {
+        let pid = self.shell(&format!("pidof {APP}"))?;
+        Ok(pid.trim().parse().ok())
+    }
+
+    /// The app's own counters. See `diagnostics.rs`.
+    pub fn counters(&self) -> Outcome<HashMap<String, u64>> {
+        let dump = self.shell(&format!("dumpsys activity {ACTIVITY}"))?;
+        let line = dump
+            .lines()
+            .map(str::trim)
+            .rfind(|line| line.starts_with("aulora "))
+            .ok_or_else(|| format!("no counters in: {}", dump.trim()))?;
+        Ok(line
+            .split(' ')
+            .filter_map(|pair| {
+                let (name, value) = pair.split_once('=')?;
+                Some((name.to_owned(), value.parse().ok()?))
+            })
+            .collect())
+    }
+
+    pub fn counter(&self, name: &str) -> Outcome<u64> {
+        let counters = self.counters()?;
+        let value = counters.get(name).copied();
+        value.ok_or_else(|| format!("no counter “{name}”"))
+    }
+
+    pub fn until_counter(&self, name: &str, wanted: impl Fn(u64) -> bool) -> Outcome<u64> {
+        let mut last = 0;
+        let found = self.until(name, 20, || {
+            last = self.counter(name)?;
+            Ok(wanted(last).then_some(last))
+        });
+        found.map_err(|error| format!("{name} stayed at {last}: {error}"))
+    }
+
+    pub fn rotate(&self, quarter_turns: jint) -> Outcome {
+        let wide = quarter_turns % 2 == 1;
+        android(|env| self.automation.set_rotation(env, quarter_turns))?;
+        self.until("rotated app", 20, || {
+            let nodes = self.app()?;
+            let root = nodes.first().map(|node| node.bounds);
+            Ok(root
+                .filter(|root| (root.width() > root.height()) == wide)
+                .map(|_| ()))
+        })
+    }
+
+    /// The color of a point on the screen, as 0xRRGGBB.
+    pub fn pixel(&self, x: jint, y: jint) -> Outcome<u32> {
+        let color = android(|env| self.automation.take_screenshot(env)?.get_pixel(env, x, y))?;
+        Ok(color.cast_unsigned() & 0x00ff_ffff)
+    }
+
+    /// Pixels in a dp.
+    pub fn density(&self) -> Outcome<f32> {
+        let answer = self.shell("wm density")?;
+        let dpi: Option<f32> = answer
+            .split_whitespace()
+            .last()
+            .and_then(|dpi| dpi.parse().ok());
+        dpi.map(|dpi| dpi / 160.)
+            .ok_or_else(|| format!("unexpected density: {answer}"))
+    }
+
+    /// Where the keyboard is, if it is shown.
+    pub fn keyboard(&self) -> Outcome<Option<Bounds>> {
+        android(|env| {
+            let windows = self.automation.get_windows(env)?;
+            for index in 0..windows.size(env)? {
+                let window = windows.get(env, index)?;
+                let window = env.cast_local::<AccessibilityWindowInfo>(window)?;
+                if window.get_type(env)? == WINDOW_INPUT_METHOD {
+                    let rect = Rect::new(env)?;
+                    window.get_bounds_in_screen(env, &rect)?;
+                    return bounds(env, &rect).map(Some);
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    pub fn use_scripted_keyboard(&self) -> Outcome {
+        self.shell(&format!("ime enable {KEYBOARD_ID}"))?;
+        let answer = self.shell(&format!("ime set {KEYBOARD_ID}"))?;
+        if answer.contains("selected") {
+            Ok(())
+        } else {
+            Err(format!("Android refused the keyboard: {answer}"))
+        }
+    }
+
+    /// The keyboard's current connection to the app.
+    pub fn connect(&self) -> Outcome<Typist> {
+        self.until("connection from the keyboard to the app", 15, || {
+            android(|env| {
+                let Some(service) = &*KEYBOARD.lock().unwrap() else {
+                    return Ok(None);
+                };
+                let editor = service.get_current_input_editor_info(env)?;
+                let connection = service.get_current_input_connection(env)?;
+                if editor.is_null() || connection.is_null() {
+                    return Ok(None);
+                }
+                let package = editor.package_name(env)?;
+                if package.is_null() || package.try_to_string(env)? != APP {
+                    return Ok(None);
+                }
+                Ok(Some(Typist(env.new_global_ref(&connection)?)))
+            })
+        })
+    }
+
+    /// Takes the audio away from the app, as another app or a call does.
+    pub fn take_audio(&self, gain: jint) -> Outcome<OtherAudio> {
+        android(|env| {
+            let name = env.new_string("audio")?;
+            let manager = self.context.get_system_service(env, &name)?;
+            let manager = env.cast_local::<AudioManager>(manager)?;
+            let request = AudioFocusRequestBuilder::new(env, gain)?.build(env)?;
+            let answer = manager.request_audio_focus(env, &request)?;
+            Ok((
+                answer,
+                OtherAudio {
+                    manager: env.new_global_ref(&manager)?,
+                    request: env.new_global_ref(&request)?,
+                },
+            ))
+        })
+        .and_then(|(answer, audio)| match answer {
+            1 => Ok(audio),
+            _ => Err(format!("Android refused the test audio focus: {answer}")),
+        })
+    }
+}
+
+pub struct OtherAudio {
+    manager: Global<AudioManager<'static>>,
+    request: Global<AudioFocusRequest<'static>>,
+}
+
+impl OtherAudio {
+    pub fn give_back(self) -> Outcome {
+        android(|env| {
+            self.manager
+                .abandon_audio_focus_request(env, &self.request)
+                .map(|_| ())
+        })
+    }
+}
+
+/// Types through one input connection, which Android ends when the field changes
+/// under it.
+pub struct Typist(Global<InputConnection<'static>>);
+
+impl Typist {
+    /// Shows `text` as still being composed, in place of what was.
+    pub fn compose(&self, text: &str) -> Outcome<bool> {
+        android(|env| {
+            let text = env.new_string(text)?;
+            self.0.set_composing_text(env, &text, 1)
+        })
+    }
+
+    /// Enters `text` in place of what was being composed.
+    pub fn commit(&self, text: &str) -> Outcome<bool> {
+        android(|env| {
+            let text = env.new_string(text)?;
+            self.0.commit_text(env, &text, 1)
+        })
+    }
+
+    pub fn finish(&self) -> Outcome<bool> {
+        android(|env| self.0.finish_composing_text(env))
+    }
+
+    /// Composes text again that was entered before.
+    pub fn recompose(&self, start: jint, end: jint) -> Outcome<bool> {
+        android(|env| self.0.set_composing_region(env, start, end))
+    }
+
+    pub fn before_cursor(&self) -> Outcome<String> {
+        android(|env| {
+            let before = self.0.get_text_before_cursor(env, 5000, 0)?;
+            text(env, &before)
+        })
+    }
+}

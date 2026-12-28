@@ -1,0 +1,137 @@
+//! Text from a keyboard that composes, through Android's input connection.
+
+use super::ensure;
+use crate::phone::{Node, Outcome, Phone, Typist};
+
+const ME: &str = "Eli Rowan";
+
+fn open(phone: &Phone) -> Outcome<Typist> {
+    phone.use_scripted_keyboard()?;
+    phone.fresh("")?;
+    phone.open_conversation("#general")?;
+    phone.touch("Message")?;
+    phone.connect()
+}
+
+fn field(phone: &Phone) -> Outcome<Node> {
+    phone.until("message field", 10, || {
+        Ok(phone.app()?.into_iter().find(|node| node.hint == "Message"))
+    })
+}
+
+fn holds(phone: &Phone, wanted: &str) -> Outcome {
+    let mut last = String::new();
+    let found = phone.until("text in the field", 5, || {
+        last = field(phone)?.text;
+        Ok((last == wanted).then_some(()))
+    });
+    found.map_err(|_| format!("the field holds “{last}”, not “{wanted}”"))
+}
+
+/// Sends, and checks that exactly one message holds exactly `body`.
+fn sends(phone: &Phone, body: &str) -> Outcome {
+    let rows = phone.counter("rows")?;
+    phone.press("Send")?;
+    phone.until_counter("rows", |now| now == rows + 1)?;
+    let label = format!("{ME}: {body}");
+    phone.find(&label)?;
+    let count = phone.rows()?.iter().filter(|r| r.label() == label).count();
+    ensure!(count == 1, "“{body}” is there {count} times");
+    ensure!(
+        phone.counter("rows")? == rows + 1,
+        "more than one was added"
+    );
+    holds(phone, "")
+}
+
+pub fn japanese(phone: &Phone) -> Outcome {
+    let keyboard = open(phone)?;
+    for step in ["n", "に", "にh", "にほ", "にほん", "日本"] {
+        ensure!(keyboard.compose(step)?, "“{step}” was refused");
+        holds(phone, step)?;
+    }
+    ensure!(keyboard.commit("日本語")?, "the commit was refused");
+    holds(phone, "日本語")?;
+    keyboard.compose("を")?;
+    keyboard.compose("をはな")?;
+    keyboard.commit("を話す")?;
+    let before = keyboard.before_cursor()?;
+    ensure!(before == "日本語を話す", "the keyboard reads “{before}”");
+    sends(phone, "日本語を話す")
+}
+
+pub fn late(phone: &Phone) -> Outcome {
+    let keyboard = open(phone)?;
+    keyboard.commit("明日 ")?;
+    keyboard.compose("かな")?;
+    holds(phone, "明日 かな")?;
+    // Still composing. What is on the screen is what is sent.
+    sends(phone, "明日 かな")?;
+    let rows = phone.counter("rows")?;
+    // A keyboard that hasn't noticed yet finishes its word through the connection
+    // that it had. Whether Android refuses that or not, nothing may come back.
+    keyboard.finish()?;
+    holds(phone, "")?;
+    let keyboard = phone.connect()?;
+    keyboard.finish()?;
+    holds(phone, "")?;
+    ensure!(phone.counter("rows")? == rows, "the message was sent again");
+    keyboard.compose("次")?;
+    keyboard.commit("次")?;
+    sends(phone, "次")
+}
+
+pub fn emoji_and_rtl(phone: &Phone) -> Outcome {
+    let keyboard = open(phone)?;
+    let emoji = "👩🏽‍💻🇯🇵❤️";
+    keyboard.commit(emoji)?;
+    holds(phone, emoji)?;
+    sends(phone, emoji)?;
+
+    let keyboard = phone.connect()?;
+    keyboard.compose("مرح")?;
+    keyboard.commit("مرحبا")?;
+    keyboard.commit(" بالعالم")?;
+    holds(phone, "مرحبا بالعالم")?;
+    // Correcting an earlier word replaces it, and only it.
+    ensure!(keyboard.recompose(0, 5)?, "the correction was refused");
+    keyboard.compose("أهلا")?;
+    keyboard.finish()?;
+    holds(phone, "أهلا بالعالم")?;
+    sends(phone, "أهلا بالعالم")
+}
+
+pub fn insets(phone: &Phone) -> Outcome {
+    phone.use_scripted_keyboard()?;
+    phone.fresh("")?;
+    phone.open_conversation("#general")?;
+    for turns in [0, 1, 0] {
+        phone.rotate(turns)?;
+        phone.touch("Message")?;
+        let keyboard = phone.until("keyboard", 15, || {
+            Ok(phone.keyboard()?.filter(|bounds| bounds.height() > 100))
+        })?;
+        let mut last = None;
+        let above = phone.until("message field above the keyboard", 10, || {
+            let (send, field) = (phone.find("Send")?.bounds, field(phone)?.bounds);
+            last = Some((send, field));
+            let clear = send.bottom <= keyboard.top && field.bottom <= keyboard.top;
+            Ok(clear.then_some(send))
+        });
+        let above = above.map_err(|_| format!("{last:?} under the keyboard at {keyboard:?}"))?;
+        // The newest message moved up with it.
+        let rows = phone.settled()?;
+        let newest = rows.last().ok_or("no rows")?;
+        ensure!(
+            newest.label().starts_with("Mira Solen: ") && newest.bounds.bottom <= above.top,
+            "the newest message isn’t in view: “{}”",
+            newest.label()
+        );
+        // Closes the keyboard, and nothing else.
+        phone.shell("input keyevent KEYCODE_BACK")?;
+        phone.until("message field back at the bottom", 10, || {
+            Ok((phone.find("Send")?.bounds.bottom > above.bottom).then_some(()))
+        })?;
+    }
+    Ok(())
+}

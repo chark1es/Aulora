@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tests itself, so that it runs in its own process and leaves the app alone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.spwnd.aulora.rustspike.device">
+
+    <instrumentation
+        android:name=".DeviceTests"
+        android:targetPackage="dev.spwnd.aulora.rustspike.device" />
+
+    <application
+        android:extractNativeLibs="false"
+        android:label="Aulora device tests">
+        <service
+            android:name=".ScriptedKeyboard"
+            android:exported="true"
+            android:label="Aulora scripted keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/keyboard" />
+        </service>
+    </application>
+</manifest>
