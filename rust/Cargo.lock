@@ -966,6 +966,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-media-kind"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-mobile-android"
 version = "0.1.0"
 dependencies = [
@@ -1093,6 +1097,7 @@ dependencies = [
 name = "aulora-player"
 version = "0.1.0"
 dependencies = [
+ "aulora-media-kind",
  "aulora-ui-gpui",
  "gpui",
  "image",

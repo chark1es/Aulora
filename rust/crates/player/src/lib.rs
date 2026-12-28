@@ -5,7 +5,6 @@
 //! [`View`] is what someone sees of that, for the chat, for Drive and for everything else.
 
 mod engine;
-mod kind;
 mod shelf;
 #[cfg(any(target_os = "linux", target_os = "windows", test))]
 mod thread;
@@ -13,8 +12,11 @@ mod view;
 
 use std::{fmt, fs::File, path::Path};
 
+use aulora_media_kind::Refused;
+
+pub use aulora_media_kind::{Kind, Turn};
+
 pub use self::{
-    kind::{Kind, Turn},
     shelf::{LocalCopy, clear},
     view::{View, pause_all},
 };
@@ -22,10 +24,8 @@ pub use self::{
 /// What tests of screens need: files, and a player that does what they say.
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures {
-    pub use crate::{
-        engine::fake::{Played, played},
-        kind::samples,
-    };
+    pub use crate::engine::fake::{Played, played};
+    pub use aulora_media_kind::samples;
 }
 
 /// The longest sides of a picture that is drawn. A larger one is made smaller while it plays.
@@ -169,10 +169,10 @@ fn fitting(wide: u32, high: u32) -> (u32, u32) {
 /// Why no player gets this file.
 pub fn look_at(path: &Path) -> Result<Kind, Problem> {
     let mut file = File::open(path).map_err(|_| Problem::Unread)?;
-    let found = kind::kind(&mut file).map_err(|_| Problem::Unread)?;
+    let found = aulora_media_kind::kind(&mut file).map_err(|_| Problem::Unread)?;
     found.map_err(|refused| match refused {
-        kind::Refused::Unknown => Problem::Unknown,
-        kind::Refused::Elsewhere => Problem::Elsewhere,
+        Refused::Unknown => Problem::Unknown,
+        Refused::Elsewhere => Problem::Elsewhere,
     })
 }
 

@@ -21,6 +21,8 @@
 
 ## Files come from strangers
 
+[`aulora-media-kind`](../media-kind/README.md) decides which files a player gets. The phones use the same rule.
+
 - The name and the type that somebody sent are never used. The bytes decide, and the player only gets formats from a
   short list. Playlists, streaming manifests and Windows Media files aren't on it.
 - An MP4 or QuickTime file that keeps a part of itself elsewhere is refused before a player sees it, on every system.

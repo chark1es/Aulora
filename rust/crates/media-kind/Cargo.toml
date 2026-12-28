@@ -1,0 +1,9 @@
+[package]
+name = "aulora-media-kind"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Small files, for the tests of whoever uses this.
+fixtures = []
