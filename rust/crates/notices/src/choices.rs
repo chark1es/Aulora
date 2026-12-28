@@ -2,7 +2,7 @@
 //! channel and conversation, and for Do Not Disturb. `aulora_api::notifications` has the
 //! rules, so the server decides about wakes in the same way.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use aulora_api::{
     Id,
@@ -10,7 +10,7 @@ use aulora_api::{
     people::Choice,
 };
 
-use crate::Roster;
+use crate::{Roster, table::Table};
 
 /// What a choice is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +131,7 @@ pub struct Chosen {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Held {
     workspace: Preference,
-    channels: BTreeMap<Id, Preference>,
+    channels: Table<Id, Preference>,
     dnd: Dnd,
     no_reviews: bool,
     no_connections: bool,
@@ -172,10 +172,9 @@ impl Choices {
         pages.dnd = page.dnd;
         pages.no_reviews = page.no_reviews;
         pages.no_connections = page.no_connections;
-        let channels = page.channels.into_iter();
-        pages
-            .channels
-            .extend(channels.map(|one| (one.channel, one.preference)));
+        for one in page.channels {
+            pages.channels.insert(one.channel, one.preference);
+        }
         if page.next.is_none() {
             self.held = self.pages.take();
         }
@@ -332,7 +331,7 @@ impl<T: PartialEq> Same<T> {
 
 fn apply(held: &mut Held, edit: &One) {
     let preference = match edit.place() {
-        Some(Some(channel)) => held.channels.entry(channel.clone()).or_default(),
+        Some(Some(channel)) => held.channels.get_or(channel.clone(), Preference::default),
         _ => &mut held.workspace,
     };
     match edit {

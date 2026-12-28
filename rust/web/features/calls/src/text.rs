@@ -1,5 +1,5 @@
 //! What is said about calls.
-use crate::desk::{Desk, Trouble};
+use crate::desk::Desk;
 use aulora_api::{
     Id,
     calls::{Call, Participant},
@@ -47,7 +47,10 @@ pub fn state(desk: Desk, row: &Participant) -> String {
 /// Where a call is.
 pub fn title(desk: Desk, call: &Call) -> String {
     let place = call.channel.as_ref().and_then(desk.facts.channel);
-    place.map_or_else(|| "Meeting".to_owned(), |place| place.title)
+    let title = place.map(|place| place.title);
+    title
+        .or_else(|| (desk.facts.meeting)(&call.id))
+        .unwrap_or_else(|| "Meeting".to_owned())
 }
 
 /// How long something lasts, as `1:02:03` or `2:03`.
@@ -96,85 +99,10 @@ pub fn notice(desk: Desk, notice: &Notice) -> String {
             who(ask)
         ),
         Notice::Gone => "You aren't in the call any more.".into(),
-    }
-}
-
-/// What is wrong, and the name of the button that helps.
-pub fn trouble(trouble: Trouble) -> (&'static str, &'static str) {
-    match trouble {
-        Trouble::Refused => (
-            "Nobody hears you, because this browser doesn't let Aulora use the microphone. Allow it in this site's settings, beside the address, and try again.",
-            "Try again",
-        ),
-        Trouble::Missing => (
-            "Nobody hears you, because no microphone was found. Connect one and try again.",
-            "Try again",
-        ),
-        Trouble::Busy => (
-            "Nobody hears you, because the microphone can't be used. Another program may have it.",
-            "Try again",
-        ),
-        Trouble::Lost => (
-            "Nobody hears you, because the microphone was disconnected.",
-            "Use another one",
-        ),
-        Trouble::Unknown => (
-            "Nobody hears you, because the microphone didn't start.",
-            "Try again",
-        ),
-        Trouble::Blocked => (
-            "This browser doesn't play any sound before you allow it.",
-            "Play the call",
-        ),
-        Trouble::Silent => (
-            "You hear nothing, because this browser doesn't start the sound. Check that speakers or headphones are connected, and try again.",
-            "Try again",
-        ),
-        // Only pictures have these.
-        Trouble::Still | Trouble::ShareRefused | Trouble::ShareFailed | Trouble::ShareEnded => {
-            picture(trouble)
+        Notice::NotOpen { .. } => "This call isn't open yet. You can wait on its page.".into(),
+        Notice::MustAsk => "A host has to let you in. You can ask on the page of the call.".into(),
+        Notice::Occupied => {
+            "Another planned call is using this channel right now. Try again when it's over.".into()
         }
-    }
-}
-
-/// The same for the camera and the shared screen.
-pub fn picture(trouble: Trouble) -> (&'static str, &'static str) {
-    match trouble {
-        Trouble::Refused => (
-            "Nobody sees you, because this browser doesn't let Aulora use the camera. Allow it in this site's settings, beside the address, and try again.",
-            "Try again",
-        ),
-        Trouble::Missing => (
-            "Nobody sees you, because no camera was found. Connect one and try again.",
-            "Try again",
-        ),
-        Trouble::Busy => (
-            "Nobody sees you, because the camera can't be used. Another program may have it.",
-            "Try again",
-        ),
-        Trouble::Lost => (
-            "Nobody sees you, because the camera was disconnected.",
-            "Use another one",
-        ),
-        Trouble::Still => (
-            "Your camera sends no picture. Choose another one or turn it off and on.",
-            "Turn it off and on",
-        ),
-        Trouble::ShareRefused => (
-            "Your screen isn't shared, because the computer doesn't let this browser record it. Allow it in the computer's settings and try again.",
-            "Try again",
-        ),
-        Trouble::ShareFailed => (
-            "Your screen isn't shared, because this browser couldn't start it.",
-            "Try again",
-        ),
-        Trouble::ShareEnded => (
-            "Your screen isn't shared any more, because the call had to connect again.",
-            "Share again",
-        ),
-        Trouble::Unknown | Trouble::Blocked | Trouble::Silent => (
-            "Nobody sees you, because the camera didn't start.",
-            "Try again",
-        ),
     }
 }

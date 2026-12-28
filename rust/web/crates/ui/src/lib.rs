@@ -5,23 +5,30 @@ mod composer;
 mod dialog;
 mod drag;
 mod field;
+mod grid;
 mod heights;
 mod icon;
 mod menu;
 mod once;
 mod rows;
+mod text;
 pub use aulora_web_theme::icons::{self, Icon};
-pub use composer::{Assist, Composer, sends};
+pub use composer::{Assist, Composer, composes, sends};
 pub use dialog::{Confirm, Dialog};
 pub use drag::{Drag, Point, scroll_near_edge};
-pub use field::{Choice, Field, TextArea, TextField, Toggle, focus_when_drawn, set_back};
+pub use field::{Choice, Field, TextArea, TextField, Toggle, empties, focus_when_drawn, set_back};
+pub use grid::{Grid, GridCell};
 pub use heights::Heights;
 pub use icon::{IconButton, empty, icon};
 pub use menu::{Menu, MenuItem};
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
+pub use text::Text;
 
-use leptos::task::{spawn_local, tick};
+use leptos::{
+    prelude::{Effect, untrack},
+    task::{spawn_local, tick},
+};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Runs `then` once everything that has just changed is in the page, in the same
@@ -34,6 +41,21 @@ pub fn once_drawn(then: impl FnOnce() + 'static) {
         tick().await;
         tick().await;
         then();
+    });
+}
+
+/// Runs `then` now, and again each time that `what` gives another value. Only what `what`
+/// reads is followed, and not what `then` reads.
+///
+/// A memo with `track()` in an effect looks the same and isn't: if nobody else reads the
+/// memo, it is never worked out, and the effect sleeps for good.
+pub fn follow<T: PartialEq + 'static>(what: impl Fn() -> T + 'static, then: impl Fn() + 'static) {
+    Effect::new(move |before: Option<T>| {
+        let now = what();
+        if before.is_none_or(|before| before != now) {
+            untrack(&then);
+        }
+        now
     });
 }
 

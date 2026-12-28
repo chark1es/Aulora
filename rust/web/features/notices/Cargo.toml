@@ -1,0 +1,58 @@
+[package]
+name = "aulora-web-notices"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Without a browser there are only the tests of `goal.rs`.
+[dev-dependencies]
+aulora-api.workspace = true
+aulora-api-client.workspace = true
+aulora-client-notices.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-account.workspace = true
+aulora-api.workspace = true
+aulora-api-client.workspace = true
+aulora-client-chat.workspace = true
+aulora-client-notices.workspace = true
+aulora-web-client.workspace = true
+aulora-web-identity.workspace = true
+aulora-web-shell.workspace = true
+aulora-web-storage.workspace = true
+aulora-web-ui.workspace = true
+aulora-web-workspace.workspace = true
+js-sys.workspace = true
+leptos.workspace = true
+serde_json = "1"
+wasm-bindgen.workspace = true
+wasm-bindgen-futures = "0.4"
+
+[target.'cfg(target_family = "wasm")'.dependencies.web-sys]
+workspace = true
+features = [
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "BroadcastChannel",
+    "Document",
+    "GainNode",
+    "History",
+    "HtmlElement",
+    "Location",
+    "MessageEvent",
+    "MessagePort",
+    "Navigator",
+    "Notification",
+    "NotificationOptions",
+    "NotificationPermission",
+    "OscillatorNode",
+    "ServiceWorker",
+    "ServiceWorkerContainer",
+    "ServiceWorkerRegistration",
+    "Storage",
+    "StorageEvent",
+    "VisibilityState",
+    "Window",
+]

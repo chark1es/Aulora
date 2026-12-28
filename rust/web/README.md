@@ -113,6 +113,11 @@ account may no longer read. `place.visible` says whether anyone sees the view.
 [`Menu`](crates/ui/src/menu.rs) from `aulora-web-ui` is the menu of a right click, of the context-menu key
 and of a long press. It only repeats what a button or a dialog offers, so make one list of actions for both.
 The browser keeps its own menu for fields, links and pictures, for selected text, and with Shift held.
+
+[`Text`](crates/ui/src/text.rs) is for every field that shows what the server has. Give it each answer with
+`follow`. What comes late fills only a field that nobody has touched, and if somebody else changes the same text
+later, both stand there. Never set the signal of a field from an answer.
+
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 
 Use these from the features that are there already:
@@ -124,8 +129,9 @@ Use these from the features that are there already:
 | [`for_members`](features/workspace/src/lib.rs) | Draws a view for members, and the way in for everyone else |
 
 The server's rights decide what is offered. When it takes a channel away, the open view closes, and its
-messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
-the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
+messages, search index, drafts and unsent messages leave the store at once. The same goes for a board.
+What somebody wrote there and didn't send is [shown to them](crates/shell/src/rescue.rs) once, to copy. A
+stream that ends because the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
 ## Other servers
 
@@ -168,12 +174,17 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   so a channel shows before the server answers. Older pages come from the store first.
 - **Sending.** The [outbox](features/chat/src/outbox.rs) stores a message and clears its draft in one step,
   then sends it under one ID until there is an answer, also after a reload.
+- **One's own messages** stand on the left like all others, or on the right for whoever chooses that in the
+  settings, as in 1.x. The choice stays in this browser, under the key of 1.x.
+- **Files on their way.** A message whose files haven't all arrived [waits](features/chat/src/parcel.rs) above the
+  field with them, and later messages go ahead of it. Closing its thread stops nothing. A reload loses the files,
+  so the browser asks first, and the words come back into the field.
 - **Emojis.** [`aulora-client-emoji`](../crates/client-emoji/README.md) has the list. The
   [picker](features/workspace/src/emoji_picker.rs) and the list are a part that loads when someone opens the
   picker, types a `:code:`, or in the background. What stays in the first screen is
   [`emojis()`](features/workspace/src/emoji.rs): the ones used last, for reactions, and what finds a code in a
-  text. A new use needs only `<EmojiPicker open on_choose />`. Two different skin tones for two people can't be
-  chosen yet.
+  text. A new use needs only `<EmojiPicker open on_choose />`. A right click, Shift+F10 or a finger that rests on
+  an emoji offers its skin tones, and for two people one each.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
   second. Each hit is read from the server before it is shown. What fills it is in a part of its own. A
   search that comes first says that it waits, and goes on without it if it can't be loaded.
@@ -200,7 +211,7 @@ the message that quotes it.
 - **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
   whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
-  changed it, their text stands beside it.
+  changed it, their text stands beside it. A change to a comment or a message is a draft too.
 
 ## Notes
 
@@ -224,17 +235,51 @@ the message that quotes it.
   none, so it is read again when one's own files change, after a break, and once a minute while it is on screen.
 - **Saving.** Content goes up like an [attachment](features/attachments/src/tray.rs). Then
   [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
-  an answer, and the browser asks before the page is left meanwhile.
+  an answer, and the browser asks before the page is left meanwhile. Nothing of it is kept over a reload. It names the
+  version that was on screen when the button was pressed, so whoever saved since is never overwritten. If a file changes
+  or goes away on the disk while it is sent, the upload ends and says so, and nothing of it stays on the server. Chromium
+  refuses to read such a file by itself. Firefox doesn't, the WebKit of the tests on Linux never ended the request, and no
+  page can ask which kind of browser it has. So [each part is read](features/attachments/src/sums.rs) into memory, at most
+  six at once, gets a sum and is sent from there. The whole file is read once more before the end.
+  What this can't see is a file that grows between being picked and being sent: the browser still knows the old size. The
+  test records what each one does then.
+- **A whole folder.** The browser gives everything in it, and what the server takes no file of stays out. It has
+  [one line](features/attachments/src/folder.rs) that says how far it is, one question about the places of its photos,
+  and one button for a new try. Two files are on their way at once, at most 2,000 belong to it, and nothing of it is kept
+  over a reload. By default the server takes 300 uploads at once from one person and then 10 a second
+  (`UPLOAD_RATE_LIMIT`). After that a folder waits, says so, and goes on by itself. So does a single file. A folder that somebody drops onto the page isn't taken, because no test here can
+  drop a real one. The page leads to the button instead.
+- **The place of a photo that is here.** Before somebody new can open a picture, by a move or by sharing it, the server
+  [looks at it](features/files/src/passing.rs) and at its older versions. The person can give the others a clean copy.
 - **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
   [asks once](features/attachments/src/care.rs) about everything that was picked together.
 - **Pasting.** The tests paste a picture with the keys only in Chromium. In Firefox the test looks at what the
   browser offers and leaves out the rest if that is no picture, because Firefox without a window may keep
   only text on its clipboard. So with the keys this was never proven in Firefox, and not at all in Safari. What
   the client does with a pasted file is tested in all three.
-- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Everything else can be
-  saved to disk. Two versions that wait for a decision are shown with author and time. The desktop app decides.
+- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Two versions that wait
+  for a decision are shown with author and time. The desktop app decides.
+- **Documents, slides and tables.** The server reads them out of the file, and [one part](features/files/src/paper.rs)
+  draws them, with [another](features/files/src/sheet.rs) for tables. The answer is
+  [read by hand](../crates/client-edit/src/read.rs), because the decoders of all types of a document weighed more than
+  what draws them. Numbers of lists, colors and fonts are left out, and the page says that it can look different elsewhere.
+  Whoever reads a table keeps their sheet and their cell when someone saves the file.
+- **The pages of a PDF.** The server draws them too. [The viewer](features/attachments/src/pages.rs) loads what is near,
+  and has the text of each page for screen readers and for copying. It takes a file or an attachment.
+- **Search.** [By name](features/files/src/search.rs), on the server. It looks at some thousand names at a time, so the
+  page says if older files haven't been looked at yet.
 
-Not there yet: search, tables, Office files, the pages of a PDF, and Google Drive.
+[`Grid`](crates/ui/src/grid.rs) from `aulora-web-ui` is a table of any size for all features. It has only the cells near its
+viewport in the page, one stop for Tab, and the arrow keys inside.
+
+- **Google Drive.** [One part](features/files/src/google.rs) has what somebody picked, their documents at Google to read,
+  how the link of a file stands, and notices. It comes only for people who have connected Google, which they do with their
+  other accounts. Whatever needs a decision, the desktop app has.
+
+### Google Drive with a real account
+
+The tests play what Google would answer, so they prove nothing about Google. Somebody with an account has to try it once
+before a release, and [one list](../../docs/rust-redesign/google-account-checks.md) has all of it, for every client.
 
 ## Administration
 
@@ -260,6 +305,30 @@ The words, who may do what, and the checks before a request are in
 says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
 else changes the same text meanwhile, both stand there, and the person chooses.
 
+## Notices
+
+[`aulora-client-notices`](../crates/notices/README.md) decides for every client what is announced.
+[`features/notices`](features/notices/src/lib.rs) adds what a browser needs:
+
+- **The rules.** They are a part that is loaded two seconds after the first screen. [`page.rs`](features/notices/src/page.rs)
+  shows them this page's connection and lists, and [`engine.rs`](features/notices/src/engine.rs) carries out
+  what they decide. The chat's number then leaves out what someone doesn't want to hear of.
+- **The settings.** Few people open them, so they and the menu of a channel are another part. They reach the
+  engine only through [`rules.rs`](features/notices/src/rules.rs). A direct call would tie both parts together.
+  They show and change what is stored in this browser before the engine is there. The rest follows with it.
+- **For you.** [`list.rs`](features/notices/src/list.rs) draws what waits, as a part of its own that also goes
+  through `rules.rs`. The rules have the list, which is the server's, so it is the same on every device.
+- **Several tabs.** Each decides for itself, but [one of them](features/notices/src/stage.rs) shows and plays
+  for all. A notice is a card in the page that has the focus, and otherwise the system shows it.
+- **Sounds.** All are made in [`sound.rs`](features/notices/src/sound.rs), also those of a call. The calls feature
+  says when with `call_sound`, `silence` and `declined`, and somebody's switches and volume decide.
+- **Closed pages.** [`device.rs`](features/notices/src/device.rs) turns push on after a click, and registers this
+  browser again at every visit. A push is empty. The service worker asks the server for its kind and says only
+  that there is something, or that someone calls. A page that is open decides instead, with words.
+- **Quiet times.** The service worker gets the times for four weeks ahead, and not the rule for them. A browser
+  can insist on showing something for a push, and then it comes without a sound.
+- **One channel.** `<ChannelNotices shell channel />` has the choices of a channel, for any dialog.
+
 ## Budget
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
@@ -269,22 +338,31 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
-| Guest page, Wasm | 60 kB (now 52 kB) |
+| First screen of the signed-in client, Wasm | 583.3 kB (now 575 kB, and 550 kB again before 2.0) |
+| Guest page, Wasm | 82 kB (now 78 kB) |
+| Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
+| When chosen: the noise network | 175 kB (now 170 kB) |
+| When chosen: what finds a person | 211 kB (now 205 kB) |
+| When chosen: what covers a room | 7.5 kB (now 7.4 kB) |
 | Later: signing in | 32.5 kB (now 31.4 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: going somewhere by name | 18 kB (now 14 kB) |
 | Later: who is here | 32 kB (now 28 kB) |
-| Later: emojis, of which the list is 31 kB | 66 kB (now 62 kB) |
+| Later: emojis, of which the list is 31 kB | 67.5 kB (now 66 kB) |
 | Later: joining | 12 kB (now 10 kB) |
 | Later: one's threads, and filling the index | 18 kB (now 16 kB) |
-| Later: administration | 47 kB (now 43 kB) |
+| Later: administration | 49.7 kB (now 48 kB) |
 | Later: invites, bans and the audit log | 45 kB (now 36 kB) |
-| Later: the server, for its owners | 51.5 kB (now 49 kB) |
+| Later: the server, for its owners | 54.1 kB (now 52 kB) |
 | Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
 | Later: one bot | 65.5 kB (now 62 kB) |
+| Later: connected accounts | 31 kB (now 29 kB) |
+| Later: the calendar | 54 kB (now 51 kB) |
+| Later: dialogs of the calendar | 47 kB (38 kB before answers to invitations and changes of series) |
+| Later: GitHub | 84 kB (now 82 kB, and 76 kB before it kept refused comments) |
+| Later: GitHub under messages | 28 kB (now 27 kB) |
 | Later: boards | 80 kB (now 47 kB) |
 | Later: one card | 85 kB (now 59 kB) |
 | Later: the list of boards, and the search in it | 25 kB (now 22 kB) |
@@ -292,34 +370,83 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: settings of a board | 20 kB (now 16 kB) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
+| Later: calls | 58 kB (now 57 kB, with moderating) |
+| Later: choosing devices | 24 kB (now 23 kB) |
+| With the first call: its engine | 58.6 kB (now 58 kB, with voices and the gate) |
+| With the first call: its small window | 15 kB (now 14.5 kB) |
+| With the first call: its stage | 18 kB (now 14 kB) |
+| With the first transcript: the way of a voice | 9.5 kB (now 9 kB) |
+| Later: moderating a call | 10 kB (now 9.5 kB) |
+| Later: meetings | 37.5 kB (now 36 kB) |
+| Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
+| Later: planning a meeting | 19.5 kB (now 18 kB) |
+| Later: links for guests | 17 kB (now 16 kB) |
+| Later: one transcript | 38 kB (now 36 kB, with the text beside a call) |
+| Later: the list of transcripts | 20.5 kB (now 20 kB) |
+| Later: settings for transcripts | 17 kB (now 16 kB) |
+| Later: what the parts of meetings share | 52 kB (now 50 kB) |
+| Later: what calls, their stage and meetings share | 80 kB (now 77 kB) |
 | Later: showing attachments | 30 kB (now 25 kB) |
-| Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
-| Later: lists of files | 30 kB (now 24 kB) |
-| Later: one file | 35 kB (now 29 kB) |
-| Later: dialogs of channels and messages | 45 kB (now 41 kB) |
-| Later: calls | 40 kB (now 36 kB) |
-| With the first call: its engine | 38 kB (now 35 kB) |
-| With the first call: its stage | 18 kB (now 15 kB) |
-| Later: what calls and their stage share | 62 kB (now 60 kB) |
+| Later: uploading | 20 kB (now 18 kB) |
+| Later: a whole folder | 22.5 kB (now 21 kB) |
+| Later: what these two share, with what takes places out of photos | 71.7 kB (now 71 kB) |
+| Later: lists of files | 30 kB (now 28 kB) |
+| Later: the pages of a PDF | 26 kB (now 25 kB) |
+| Later: documents and slides | 22 kB (now 20 kB) |
+| Later: tables | 27.3 kB (now 27 kB) |
+| Later: the versions of a file | 15.5 kB (now 14 kB) |
+| Later: name, place and people of a file | 22.5 kB (now 21 kB) |
+| Later: what a search for files finds | 9 kB (now 8 kB) |
+| Later: Google Drive | 37.6 kB (now 37 kB) |
+| Later: one file | 28 kB (now 26 kB) |
+| Later: notices | 110 kB (now 104 kB) |
+| Later: For you | 20 kB (now 15 kB) |
+| Later: settings of notices | 40 kB (now 24 kB) |
+| Later: dialogs of channels and messages | 48 kB (39 kB without the search for people) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
 
+`wasm-split-cli` also puts small shared files together, and then every part that needs one of them loads all of it.
+So a single call can cost much more than itself: a button on a card only asked whether an account is connected, and
+the card then loaded a shared file of 14 kB for it. Leave such things to the part that opens later. A type that only
+bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB, and a `NodeRef` for a heading 6 kB.
+
 | Opened first | Limit, Brotli |
 | --- | --- |
-| Signing in | 660 kB (now 600 kB) |
-| One card, by its link, with its board | 750 kB (now 732 kB) |
-| A call, by its link, with its stage and engine | 750 kB |
-| Any other page | 700 kB (now at most 631 kB, for a board) |
+| Signing in | 697.9 kB (now 688 kB) |
+| One card, by its link, with its board | 787.9 kB (now 776 kB) |
+| A call, by its link, with its stage and engine | 807.8 kB (now 796 kB) |
+| Something over the page of meetings, with that page | 750 kB (now at most 738 kB) |
+| Connected accounts, a group on the page of the settings | 787.3 kB (now 776 kB) |
+| An event in the calendar, over the days | 766.7 kB (now 755 kB) |
+| Settings of notices, a group on the page of the settings | 778.1 kB (now 767 kB) |
+| GitHub | 737.9 kB (now 727 kB) |
+| Administration | 733.5 kB (now 723 kB) |
+| Settings | 733.3 kB (now 722 kB) |
+| Calls, before one is open | 728.5 kB (now 718 kB) |
+| A table, by its link | 726.1 kB (now 715 kB) |
+| The rules of notices | 724.2 kB (now 713 kB) |
+| A dialog of a channel or message | 721.6 kB (now 711 kB) |
+| One bot, by its link | 717.3 kB (now 707 kB) |
+| Google Drive | 715.5 kB (now 705 kB) |
+| The calendar | 711.1 kB (now 701 kB) |
+| Any other page | 700 kB (now at most 698 kB, for a file with its dialog) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
 larger, and only names a part that is over. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
 
+What a feature tells the others belongs to the first screen, and its part fills it in: see
+[`rooms.rs`](features/calls/src/rooms.rs). Otherwise whoever asks it one thing downloads all of it.
+
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
 administration, and more. `on_first_use` draws a dialog that is in one when somebody
 opens it. If one can type into it at once, as in a search, only what stands below the field comes later: see
-[`dialogs.rs`](features/chat/src/dialogs.rs). `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+[`dialogs.rs`](features/chat/src/dialogs.rs). `wasm-split-cli` cuts the client apart at those functions. What
+several parts share comes in files of its own, and small ones are joined, even with the first screen. `--request-cost`
+in [`build.sh`](build.sh) says how small: a lower number makes more files, and each page loads less that it doesn't
+need. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
 loaded, its page says so and offers another try.
@@ -374,9 +501,20 @@ page then says that it has stopped, and offers to reload: see [`crash.rs`](crate
 place in the code is in the browser's console. Every browser test fails if this happens, or if an error or a
 promise is left without anyone to catch it.
 
+**The error log** is in the settings and on the page for signing in. [`log`](crates/client/src/log.rs) keeps the last
+200 things that went wrong in memory: requests and commands that failed, the state of the connection, parts that
+couldn't be loaded, and errors that nobody caught. After a crash, the next page knows the place in the code. The page
+takes out addresses, links, IDs and passwords by [the rules of all clients](../crates/client-log/README.md), and shows
+the whole report before anybody copies or saves it. Nothing is sent, and signing out empties it.
+
 The usual cause is a value that is read after its view is gone. After an `await`, use `try_get_untracked` and
 its like, and read what you need before it. State that lives as long as the page is a
 [`Shared`](crates/shell/src/shared.rs), whose signal nobody can lose.
+
+A quieter fault is an effect that never runs again. `memo.track()` only names the memo as a source. If nobody else
+reads it, it is never worked out, so it hears of nothing, and the effect sleeps for good. Use
+[`follow`](crates/ui/src/lib.rs), or read the memo with `memo.with(|_| ())`. A signal can be tracked.
+[`memos.mjs`](tests/memos.mjs) finds this in every check.
 
 ## An account in memory
 
@@ -395,6 +533,11 @@ channels of 500, on CI machines (runs 52207788757 and 52209709123):
 
 Every run of `rust-web.yml` prints these for each browser. Phones still need measuring.
 
+Of a call with a transcript, the server never gets the sound. [`voice.rs`](crates/call/src/voice.rs) sends
+the person's own microphone to the transcriber, for members and guests alike. The browser runs
+[`voice.js`](crates/call/src/voice.js) beside the page for that. It is the only script that isn't written
+in Rust and takes part in a call, and the pages name it in `<meta name="voice">`.
+
 Views wait for the store to open. When a page is hidden or goes away, the writes that IndexedDB
 hasn't confirmed go to `localStorage`, still encrypted, and the next start applies them unless
 something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
@@ -406,12 +549,20 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`apps/web`](apps/web/src/lib.rs) | The signed-in client: the shell and the list of features |
 | [`apps/guest`](apps/guest/src/lib.rs) | The guest page. A separate program: no member cookie, no stored data, none of the client |
 | [`features/identity`](features/identity/src/lib.rs) | Signing in, the account's settings, and the server's mail and sign-in settings |
+| [`features/connections`](features/connections/src/lib.rs) | Accounts at GitHub, Google Calendar and Google Drive, and an owner's GitHub App. Other sections ask [`links()`](features/connections/src/model.rs) what is connected |
+| [`features/github`](features/github/src/lib.rs) | What waits at GitHub, repositories, issues and pull requests, a card made from one, and what is [under messages](features/github/src/cards.rs) with a link |
+| [`features/calendar`](features/calendar/src/lib.rs) | A day, a week, a month or a list with the events at Google and the meetings, the form for an event, and answers to invitations |
 | [`features/workspace`](features/workspace/src/lib.rs) | Joining, people, channels, roles, invites and the audit log |
 | [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
+| [`features/calls`](features/calls/src/lib.rs) | Being in a call: joining, ringing, the bar and the stage |
+| [`features/meetings`](features/meetings/src/lib.rs) | Planned meetings with their doors, guests with their links, and transcripts |
+| [`features/notices`](features/notices/src/lib.rs) | What someone is told about, sounds, push and devices |
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens`. One sheet for all features, so a class stands under the heading of one of them, which a test checks |
+| [`crates/quiet`](crates/quiet/src/lib.rs) | RNNoise for microphones, with its [licence](crates/quiet/licenses/RNNOISE.txt). It runs beside the page |
+| [`crates/cover`](crates/cover/src/lib.rs) | Finds the person in front of a camera, by [`crates/person`](../crates/person/README.md). It runs beside the page too, in [`cover.js`](crates/call/src/cover.js) |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |
@@ -420,6 +571,11 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 `./build.sh <package> <name>` writes `dist/<name>`, with `parts` at the end for the released client, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
+The [transcripts](tests/web-transcripts.spec.mjs) and [who is in a call](tests/web-calls.spec.mjs) run in the
+released client with the fake server, because the real one has none without a transcriber or LiveKit.
+What else the real server can't show in a test, such as an account that GitHub confirms, runs with the
+fake one too: `tests/web-*.spec.mjs`.
 The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
 mail relay and an identity provider around them, and can cut the connection or end a stream.
+The [licences](tests/licences.py) of what isn't Cargo code are compared with `Cargo.lock` and with the built client.
 `rust-web.yml` fails when any check fails in any browser.

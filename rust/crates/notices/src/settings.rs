@@ -5,6 +5,8 @@ use aulora_api::notifications::{Dnd, Reason};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::short::{self, object, words};
+
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60;
 
@@ -101,6 +103,32 @@ impl Sounds {
             }
     }
 }
+
+object!(Sounds default {
+    message: "message",
+    mention: "mention",
+    ring: "ring",
+    joined: "joined",
+    left: "left",
+    connected: "connected",
+    volume: "volume",
+});
+object!(Hours default {
+    on: "on",
+    days: "days",
+    from: "from",
+    to: "to",
+});
+object!(Settings default {
+    on: "on",
+    content: "content",
+    sounds: "sounds",
+    badge: "badge",
+    hours: "hours",
+    paused_until: "pausedUntil",
+    calls_ring: "callsRing",
+});
+words!(Content);
 
 /// Hours in which this device says nothing. They can go past midnight, and then belong to
 /// the day on which they begin.
@@ -209,6 +237,12 @@ fn time(minute: i64, zone: i32) -> i64 {
 }
 
 impl Settings {
+    /// Reads the JSON that serde writes. Nothing if this version can't read it. In a browser this
+    /// is less code than serde's own reader.
+    pub fn read(text: &str) -> Option<Self> {
+        short::read(text)
+    }
+
     /// Until when this device is quiet. `zone` is how many minutes the local time is ahead of
     /// UTC.
     pub fn quiet_until(&self, now: i64, zone: i32) -> Option<i64> {
@@ -251,6 +285,25 @@ mod tests {
             },
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn they_are_read_as_serde_reads_them() {
+        use crate::short::tests::agree;
+        let own = Settings {
+            content: Content::Who,
+            paused_until: Some(5),
+            ..at_night()
+        };
+        let whole = serde_json::to_value(&own).unwrap();
+        for part in ["sounds", "hours"] {
+            assert!(whole[part].is_object());
+        }
+        assert!(agree::<Sounds>(&[whole["sounds"].clone()]) > 7);
+        assert!(agree::<Hours>(&[whole["hours"].clone()]) > 4);
+        assert!(agree::<Settings>(&[whole.clone(), serde_json::json!({})]) > 9);
+        assert_eq!(Settings::read(&whole.to_string()), Some(own));
+        assert_eq!(Settings::read("{"), None);
     }
 
     #[test]
@@ -362,7 +415,7 @@ mod tests {
 
     #[test]
     fn settings_of_an_older_version_keep_what_they_have() {
-        let old: Settings = serde_json::from_str(r#"{"content":"who"}"#).unwrap();
+        let old = Settings::read(r#"{"content":"who"}"#).unwrap();
         assert_eq!(old.content, Content::Who);
         assert!(old.on && old.badge && old.sounds.has(Cue::Ring));
     }

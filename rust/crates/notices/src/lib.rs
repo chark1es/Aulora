@@ -11,6 +11,8 @@ mod host;
 mod list;
 mod notices;
 mod settings;
+mod short;
+mod table;
 #[cfg(test)]
 mod tests;
 mod waits;
@@ -19,6 +21,7 @@ mod words;
 use aulora_account::Do;
 use aulora_api::Id;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub use self::{
     book::{Apart, Back, Job},
@@ -28,6 +31,8 @@ pub use self::{
     notices::{Badge, Notices},
     settings::{Content, Cue, Hours, Settings, Sounds},
 };
+
+use self::short::field;
 
 /// Where something is: for a click on it, and for what a window shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +80,47 @@ pub enum Place {
     Own {
         route: String,
     },
+}
+
+impl short::Read for Place {
+    fn of(data: &Value) -> Option<Self> {
+        let data = data.as_object()?;
+        Some(match data.get("type")?.as_str()? {
+            "channel" => Self::Channel {
+                channel: field(data, "channel")?,
+                message: field(data, "message")?,
+            },
+            "thread" => Self::Thread {
+                channel: field(data, "channel")?,
+                thread: field(data, "thread")?,
+                message: field(data, "message")?,
+            },
+            "call" => Self::Call {
+                call: field(data, "call")?,
+                channel: field(data, "channel")?,
+            },
+            "meeting" => Self::Meeting {
+                meeting: field(data, "meeting")?,
+            },
+            "card" => Self::Card {
+                board: field(data, "board")?,
+                card: field(data, "card")?,
+            },
+            "review" => Self::Review {
+                repository: field(data, "repository")?,
+                number: field(data, "number")?,
+            },
+            "connections" => Self::Connections,
+            "file" => Self::File {
+                file: field(data, "file")?,
+            },
+            "forYou" => Self::ForYou,
+            "own" => Self::Own {
+                route: field(data, "route")?,
+            },
+            _ => return None,
+        })
+    }
 }
 
 impl Place {
@@ -126,6 +172,7 @@ pub enum Kind {
     /// From the app itself.
     Own,
 }
+short::words!(Kind);
 
 /// What the system shows.
 #[derive(Clone, Debug, PartialEq, Eq)]

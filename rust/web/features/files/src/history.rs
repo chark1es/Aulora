@@ -7,9 +7,10 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    files::{Content, Restore, Version},
+    files::{Content, File, Restore, Side, Version},
 };
 use aulora_client_files::{
+    conflict::Compared,
     history::{Versions, read, restore},
     rights::Rights,
     save::Work,
@@ -36,31 +37,56 @@ pub fn save(shell: Shell, file: Id, revision: i64, name: String) {
 #[derive(Clone, Copy)]
 pub struct Past {
     page: Page,
+    /// The current one.
+    revision: Memo<Option<i64>>,
     versions: RwSignal<Versions>,
-    open: RwSignal<bool>,
+    pub open: RwSignal<bool>,
     problem: RwSignal<Option<String>>,
     asking: StoredValue<bool>,
 }
 
+/// What the part draws. It is in the context.
+#[derive(Clone, Copy)]
+pub struct Looks {
+    pub past: Past,
+    /// For all of them: whether this person may make one current, and what they change. Without
+    /// it, only two that wait for a decision.
+    pub list: Option<(Memo<bool>, Changes)>,
+}
+
+/// Draws what is in the context.
+pub fn versions(_: Shell) -> AnyView {
+    let Some(Looks { past, list }) = use_context() else {
+        return ().into_any();
+    };
+    past.follow();
+    match list {
+        Some((saves, changes)) => history(past, saves, changes),
+        None => undecided(past),
+    }
+}
+
 impl Past {
-    /// `revision` is the current version, and `waiting` says that two of them
-    /// have to be told apart.
-    pub fn new(page: Page, revision: Memo<Option<i64>>, waiting: Signal<bool>) -> Self {
-        let past = Self {
+    /// `revision` is the current version.
+    pub fn new(page: Page, revision: Memo<Option<i64>>) -> Self {
+        Self {
             page,
+            revision,
             versions: RwSignal::new(Versions::new(page.id.get_value())),
             open: RwSignal::new(false),
             problem: RwSignal::new(None),
             asking: StoredValue::new(false),
-        };
+        }
+    }
+
+    /// Asks for them as long as they are drawn. Only the part does.
+    fn follow(self) {
         Effect::new(move |_| {
-            let there = revision.get().is_some();
-            if there && (past.open.get() || waiting.get()) {
-                past.versions.update(Versions::changed);
-                past.load();
+            if self.revision.get().is_some() {
+                self.versions.update(Versions::changed);
+                self.load();
             }
         });
-        past
     }
 
     fn load(self) {
@@ -91,14 +117,14 @@ impl Past {
         });
     }
 
-    pub fn version(&self, revision: i64) -> Option<Version> {
+    fn version(&self, revision: i64) -> Option<Version> {
         self.versions
             .with(|versions| versions.get(revision).cloned())
     }
 }
 
-#[component]
-pub fn History(page: Page, past: Past, saves: Memo<bool>, changes: Changes) -> impl IntoView {
+fn history(past: Past, saves: Memo<bool>, changes: Changes) -> AnyView {
+    let page = past.page;
     let shell = page.shell;
     let user = shell.user();
     let all = Memo::new(move |_| {
@@ -198,27 +224,90 @@ pub fn History(page: Page, past: Past, saves: Memo<bool>, changes: Changes) -> i
         }
     };
     view! {
-        <section class="history">
-            <button
-                class="button"
-                type="button"
-                aria-expanded=move || past.open.get().to_string()
-                on:click=move |_| past.open.update(|open| *open = !*open)
-            >
-                "Versions"
-            </button>
-            <Show when=move || past.open.get()>
-                <p class="problem" role="alert">
-                    {move || past.problem.get()}
-                </p>
-                <ol role="list" class="rows" aria-label="Versions of this file">
-                    <For
-                        each=move || all.get()
-                        key=|version| (version.revision, version.kept, version.lost)
-                        children=row
-                    />
-                </ol>
-            </Show>
+        <p class="problem" role="alert">
+            {move || past.problem.get()}
+        </p>
+        <ol role="list" class="rows" aria-label="Versions of this file">
+            <For
+                each=move || all.get()
+                key=|version| (version.revision, version.kept, version.lost)
+                children=row
+            />
+        </ol>
+    }
+    .into_any()
+}
+
+/// Which versions wait for a decision. The desktop app compares them.
+fn undecided(past: Past) -> AnyView {
+    let page = past.page;
+    let pairs = move || {
+        let file = page.file();
+        let conflicts = page.conflicts.get();
+        let compared = |file: &File| {
+            conflicts
+                .into_iter()
+                .map(|conflict| Compared::new(file, conflict))
+                .collect::<Vec<_>>()
+        };
+        file.as_ref().map(compared).unwrap_or_default()
+    };
+    let side = move |of: &Compared, side: Side| {
+        let revision = of.revision(side);
+        let what = match side {
+            Side::Current => "The current version",
+            Side::Other if of.conflict.from_drive => "The version from Google Drive",
+            Side::Other => "The other version",
+        };
+        let said = move || {
+            past.version(revision).map(|version| {
+                let author = workspace().name(&version.author);
+                format!(", by {author}, {}", moment(version.at))
+            })
+        };
+        let save = move |_| {
+            if let Some(file) = page.now() {
+                save(page.shell, file.id.clone(), revision, name(&file));
+            }
+        };
+        view! {
+            <li class="row">
+                <span>{what} {said}</span>
+                <button
+                    class="link"
+                    type="button"
+                    aria-label=format!("Save version {revision}")
+                    on:click=save
+                >
+                    "Save to disk"
+                </button>
+            </li>
+        }
+    };
+    let pair = move |of: Compared| {
+        view! {
+            <li>
+                <ul role="list" class="rows" aria-label="Versions to decide between">
+                    {side(&of, Side::Current)}
+                    {side(&of, Side::Other)}
+                </ul>
+            </li>
+        }
+    };
+    view! {
+        <section class="question" aria-label="A decision is needed">
+            <p>
+                "Two people changed this file at the same time. Both versions are kept. In the \
+                 desktop app you can compare them and decide."
+            </p>
+            <ul role="list">
+                <For
+                    each=pairs
+                    key=|of| (of.conflict.id, of.conflict.tip, of.head)
+                    children=pair
+                />
+            </ul>
         </section>
     }
+    .into_any()
 }

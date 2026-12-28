@@ -20,7 +20,11 @@ WEB = Path(__file__).resolve().parent.parent
 PROGRAMS = {
     "aulora-web": r"app|part-\w+",
     "aulora-web-guest": r"guest(-part-\w+)?",
+    "aulora-web-quiet": "quiet",
+    "aulora-web-cover": "cover",
 }
+# It has nothing but our own code and the weights that the inventory names.
+ALONE = {"aulora-web-cover"}
 
 
 def packages(program):
@@ -42,7 +46,7 @@ def problems(client):
     texts = {same(html.unescape(text)) for text in re.findall(r"<pre>\n(.*?)</pre>", page, re.DOTALL)}
     for program in PROGRAMS:
         found = packages(program)
-        if len(found) < 5:
+        if len(found) < 5 and program not in ALONE:
             yield f"cargo tree says little about {program}"
         for name, version in sorted(found):
             if name + version not in shown:
@@ -76,7 +80,9 @@ def problems(client):
         if not list((client / "assets").glob(one["built"])):
             yield f"{name}: nothing in the client is called {one['built']}"
         notices = (WEB / one["notices"]).read_text()
-        if one["version"] not in notices:
+        # Of a crate of ours, the version says nothing about what is in it.
+        ours = any(package["name"] == one["package"] and "source" not in package for package in lock)
+        if one["source" if ours else "version"] not in notices:
             yield f"{name}: {one['notices']} is for another version"
         if same(notices) not in texts:
             yield f"{name}: the page doesn't have {one['notices']} as it is here"

@@ -6,6 +6,7 @@ use aulora_api::{
 };
 use aulora_client_board::{Change, Detail, Next, Rights};
 use aulora_web_client::{StreamUpdate, Subscription};
+use aulora_web_shell::Draft;
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
@@ -14,10 +15,6 @@ use serde::Deserialize;
 const TRIES: usize = 5;
 
 const GONE: &str = "This card isn't here any more.";
-
-/// What of a card is kept while someone writes it.
-pub const NOTES: &str = "notes";
-pub const COMMENT: &str = "comment";
 
 /// Why a change wasn't saved.
 pub enum Unsaved {
@@ -42,9 +39,9 @@ pub struct Whole {
     subscription: StoredValue<Option<Subscription>, LocalStorage>,
 }
 
-/// Where the drafts of a card are kept. They go when access to its board ends.
-pub fn draft_place(board: &Id, card: &Id, part: &str) -> (String, String) {
-    (format!("board:{board}"), format!("{card}/{part}"))
+/// Also where the drafts of its cards are kept. They go when access to the board ends.
+pub fn board_stream(board: &Id) -> String {
+    format!("board:{board}")
 }
 
 impl Whole {
@@ -107,7 +104,7 @@ impl Whole {
                 _ => {}
             },
             StreamUpdate::Closed(_) => {
-                self.forget_drafts();
+                self.hand_back();
                 self.gone.set(true);
                 self.detail.set(None);
             }
@@ -115,23 +112,36 @@ impl Whole {
         }
     }
 
-    /// Nobody can finish them. The board's own drafts go with the board.
-    fn forget_drafts(&self) {
+    /// Nobody can finish them, so whoever wrote them gets their words back. The board's own
+    /// drafts go with the board.
+    fn hand_back(&self) {
         let card = self.detail.with_untracked(|detail| {
             let card = detail.as_ref()?.held();
             Some((card.board.clone(), card.summary.id.clone()))
         });
-        let (Some((board, id)), Some(local)) = (card, self.open.shell.local()) else {
-            return;
-        };
-        for part in [NOTES, COMMENT] {
-            let (stream, slot) = draft_place(&board, &id, part);
-            local.with(|store| {
-                if let Ok(draft) = store.draft(&stream, &slot) {
-                    let _ = store.save_draft(&stream, &slot, draft.revision, "");
-                }
-            });
+        if let Some((board, id)) = card {
+            let shell = self.open.shell;
+            shell.hand_back(&board_stream(&board), &format!("{id}/"));
         }
+    }
+
+    /// What someone writes on this card, such as a "Comment on" it. `field` is the one with
+    /// the words, if the draft is JSON. Call it in a view, once the card is here.
+    pub fn draft(self, part: &str, what: &'static str, field: Option<&'static str>) -> Draft {
+        let place = self.card.with_untracked(|card| {
+            let card = card.as_ref()?;
+            let slot = format!("{}/{part}", card.summary.id);
+            Some((board_stream(&card.board), slot))
+        });
+        let (stream, slot) = place.unwrap_or_default();
+        let name = Signal::derive(move || {
+            let board = self.open.read(|live| live.board().name.clone())?;
+            let title = self
+                .card
+                .with(|card| card.as_ref().map(|card| card.summary.title.clone()))?;
+            Some(format!("{what} “{title}” on the board “{board}”"))
+        });
+        Draft::new(self.open.shell, stream, slot).named(name, field)
     }
 
     /// Does nothing without a card, or after its view is gone.

@@ -84,7 +84,7 @@ pub fn for_members(shell: Shell, view: impl Fn() -> AnyView + Send + Sync + 'sta
     let standing = Memo::new(move |_| standing.get());
     // Until now the heading was that of the page that waits, and the browser's tab has it.
     Effect::new(move |_| {
-        standing.track();
+        standing.with(|_| ());
         shell.retitle();
     });
     (move || match standing.get() {

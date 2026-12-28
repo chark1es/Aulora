@@ -1604,11 +1604,7 @@ fn a_google_document_stays_on_screen_while_it_is_read_again() {
 fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
     let mut app = App::online();
     let tab = json!({"id": "Costs", "title": "Costs", "level": 0, "size": [1_000, 5]});
-    let nothing = Content::Workbook(Workbook {
-        sheets: vec![],
-        formats: vec![],
-        cells: vec![],
-    });
+    let nothing = Content::Workbook(Workbook::default());
     let read = |revision| Ok(read_google(revision, &tab, &nothing));
     app.call(|drive, now| drive.open_doc(&id("plan"), now));
     app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));

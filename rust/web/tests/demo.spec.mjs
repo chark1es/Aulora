@@ -26,11 +26,53 @@ test("a 1.x server is named, and an upgrade is noticed", async ({ page, server }
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in to Aulora");
 });
 
+test("a page that starts without its server says so, and goes on by itself", async ({ page, context, server }) => {
+  test.setTimeout(90_000);
+  await server("sign-in");
+  const unanswered = (route) => route.abort();
+  await context.route(/\/\.well-known\//, unanswered);
+  await page.goto("/chat");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Can't reach the server");
+  await expect(page.getByRole("status").first()).toHaveText("Check your connection. Aulora keeps trying.");
+  // Nothing of the account is there.
+  await expect(page.locator("[data-view]")).toHaveCount(0);
+  await context.unroute(/\/\.well-known\//, unanswered);
+  // It looks every half minute, without a click.
+  await expect(rows(page)).not.toHaveCount(0, { timeout: 45_000 });
+  // Now a proxy answers in place of its server, as during an update. By now there is a service
+  // worker too, and in WebKit what goes through one can't be stopped as above.
+  await server("outage", { on: true });
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Can't reach the server");
+  await expect(page.locator("[data-view]")).toHaveCount(0);
+  await server("outage", { on: false });
+  // At once when the browser says that the network is back.
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(rows(page)).not.toHaveCount(0, { timeout: 10_000 });
+});
+
 test("an old client is told to reload", async ({ page, server }) => {
   await server("server", { minimum: "9.0.0" });
   await start(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Update needed");
   await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+});
+
+test("a page that is open while its server becomes too new for it says so, and goes on", async ({
+  page,
+  server,
+}) => {
+  await enter(page, server, "/chat");
+  await composer(page).fill("half a thought");
+  await server("server", { minimum: "9.0.0" });
+  await server("drop");
+  await expect(page.getByText(/^The server needs a newer version of Aulora than this page/)).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(composer(page)).toHaveValue("half a thought");
+  await server("server", { minimum: "2.0.0" });
+  await server("drop");
+  await expect(page.getByText(/^The server needs a newer version/)).toHaveCount(0, { timeout: 30_000 });
 });
 
 test("signs in by keyboard, and an ended session closes everything", async ({ page, server }) => {

@@ -14,7 +14,7 @@ use aulora_client_settings::{
 };
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Show, TextField};
+use aulora_web_ui::{Show, TextField, empties};
 use leptos::{prelude::*, task::spawn_local};
 
 const KINDS: &[(&str, &str)] = &[
@@ -27,6 +27,8 @@ const EXPIRIES: &[(&str, &str)] = &[
     ("never", "Never"),
     ("day", "On a day"),
 ];
+
+const SHOWN: &[(&str, &str)] = &[("active", "Active"), ("ended", "Ended"), ("all", "All")];
 
 fn line(list: Paged<Invite>, invite: Invite) -> AnyView {
     let what = match invite.kind {
@@ -111,9 +113,10 @@ fn form(shell: Shell, list: Paged<Invite>) -> AnyView {
             email: filled(email.get_untracked()).filter(|_| kind == InviteKind::Email),
             note: filled(note.get_untracked()),
         };
+        let sent = [email, own, note].map(empties);
         run(shell, command, move |_| {
-            for field in [email, own, note] {
-                field.try_set(String::new());
+            for empty in sent {
+                empty();
             }
             let link = ("The link", secret::invite_link(&origin(), &code));
             if kind == InviteKind::Code {
@@ -170,11 +173,20 @@ fn form(shell: Shell, list: Paged<Invite>) -> AnyView {
 
 pub(crate) fn page(shell: Shell) -> AnyView {
     let list = Paged::new(shell, |before| Invites { before }).follow("workspace", "invite");
+    let shown = Pick::new(options(SHOWN));
+    let wanted = Signal::derive(move || -> fn(&Invite) -> bool {
+        match &*shown.get() {
+            "all" => |_| true,
+            "ended" => |invite| invite.status != InviteStatus::Active,
+            _ => |invite| invite.status == InviteStatus::Active,
+        }
+    });
     view! {
         <Show when=move || workspace().can(Permission::CreateInvites)>{form(shell, list)}</Show>
         <section aria-labelledby="invites-title">
             <h2 id="invites-title">"Invites"</h2>
-            {list.draw("There are none.", line)}
+            {shown.field("Which ones")}
+            {list.draw_only("There are none like that here.", wanted, line)}
         </section>
         <Addresses shell />
     }
@@ -185,7 +197,7 @@ pub(crate) fn page(shell: Shell) -> AnyView {
 #[component]
 fn Addresses(shell: Shell) -> impl IntoView {
     let list = RwSignal::new(Vec::<AllowedAddress>::new());
-    let pattern = RwSignal::new(String::new());
+    let (pattern, note) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     let load = move || {
         spawn_local(async move {
             if let Ok(found) = shell.http().ask(&Allowlist {}).await {
@@ -198,10 +210,13 @@ fn Addresses(shell: Shell) -> impl IntoView {
         event.prevent_default();
         let command = AllowAddress {
             pattern: pattern.get_untracked(),
-            note: None,
+            note: Some(note.get_untracked()).filter(|note| !note.trim().is_empty()),
         };
+        let sent = [pattern, note].map(empties);
         run(shell, command, move |_| {
-            pattern.try_set(String::new());
+            for empty in sent {
+                empty();
+            }
             load();
         });
     };
@@ -210,7 +225,10 @@ fn Addresses(shell: Shell) -> impl IntoView {
         let id = entry.id;
         view! {
             <li class="row">
-                <span>{entry.pattern}</span>
+                <div>
+                    <p>{entry.pattern}</p>
+                    <p class="hint">{entry.note}</p>
+                </div>
                 <button
                     class="button"
                     type="button"
@@ -235,6 +253,12 @@ fn Addresses(shell: Shell) -> impl IntoView {
                     label="Address or domain"
                     hint="sam@example.com, or @example.com for everyone there."
                     value=pattern
+                />
+                <TextField
+                    label="Why it is here"
+                    value=note
+                    required=false
+                    hint="Only people who manage invites see it."
                 />
                 <button class="button" type="submit">
                     "Add"

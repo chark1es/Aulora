@@ -3,7 +3,8 @@
 //! [`aulora_web_call::Page`], where they are explained. Nothing is explained
 //! here, because wasm-bindgen writes that into the script.
 #![cfg(target_family = "wasm")]
-use aulora_web_call::{Mine, Over, Sound, Source, State, Status, Track};
+use aulora_api::calls::VideoCodec;
+use aulora_web_call::{Filter, Mine, Over, Sound, Source, State, Status, Track, codec_name};
 use js_sys::Array;
 use std::rc::Rc;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
@@ -30,6 +31,8 @@ extern "C" {
     fn mine(this: &Page, source: &str, state: &str);
     #[wasm_bindgen(method)]
     fn sound(this: &Page, sound: &str);
+    #[wasm_bindgen(method)]
+    fn shaped(this: &Page, is: bool);
 }
 
 struct Listener(Page);
@@ -83,6 +86,9 @@ impl aulora_web_call::Page for Listener {
         };
         self.0.mine(source.name(), state);
     }
+    fn shaped(&self, is: bool) {
+        self.0.shaped(is);
+    }
     fn sound(&self, sound: Sound) {
         self.0.sound(match sound {
             Sound::Plays => "plays",
@@ -124,6 +130,11 @@ impl Call {
     pub fn allow(&self, identities: Vec<String>) {
         self.0.allow(identities);
     }
+    pub fn codecs(&self, names: Vec<String>) {
+        let named = |codec: &VideoCodec| names.iter().any(|name| name == codec_name(*codec));
+        let codecs = VideoCodec::USED.into_iter().filter(named).collect();
+        self.0.codecs(codecs);
+    }
     pub fn show(&self, who: String, name: &str, width: u32, height: u32) -> Result<(), JsValue> {
         self.0.show(who, source(name)?, width, height);
         Ok(())
@@ -135,6 +146,27 @@ impl Call {
     pub async fn microphone(&self, constraints: JsValue) -> Result<bool, JsValue> {
         self.0.microphone(&constraints).await
     }
+    pub async fn filtered(
+        &self,
+        constraints: JsValue,
+        gain: f64,
+        open: f64,
+        network: bool,
+    ) -> Result<bool, JsValue> {
+        let filter = Filter {
+            gain,
+            open,
+            network,
+        };
+        self.0.filtered(&constraints, filter).await
+    }
+    pub fn filter(&self, gain: f64, open: f64) {
+        self.0.filter(Filter {
+            gain,
+            open,
+            network: false,
+        });
+    }
     pub async fn camera(
         &self,
         constraints: JsValue,
@@ -142,7 +174,10 @@ impl Call {
         height: u32,
         rate: u32,
     ) -> Result<bool, JsValue> {
-        self.0.camera(&constraints, width, height, rate).await
+        self.0.camera(&constraints, width, height, rate, None).await
+    }
+    pub fn lower(&self, lowered: bool) {
+        self.0.lower(lowered);
     }
     pub async fn share(&self, options: JsValue, rate: u32) -> Result<bool, JsValue> {
         self.0.share(options, rate).await
@@ -181,5 +216,38 @@ impl Call {
     #[must_use]
     pub fn connections(&self) -> Array {
         self.0.connections()
+    }
+}
+
+// In the client this is a part of its own, so it isn't weighed with the engine.
+#[cfg(feature = "cover")]
+mod covers {
+    use super::Call;
+    use aulora_web_call::{Behind, Told, cover};
+    use js_sys::Function;
+    use std::rc::Rc;
+    use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+
+    #[wasm_bindgen]
+    impl Call {
+        pub async fn covered(
+            &self,
+            constraints: JsValue,
+            what: String,
+            told: Function,
+        ) -> Result<bool, JsValue> {
+            let behind = match what.as_str() {
+                "blur" => Behind::Blur { strong: true },
+                "colors" => Behind::Colors(["#1e1b4b", "#7c3aed", "#f472b6"]),
+                _ => Behind::Picture(what),
+            };
+            let told: Told = Rc::new(move |why| {
+                let _ = told.call1(&JsValue::NULL, &format!("{why:?}").into());
+            });
+            let covering = cover()(behind, told);
+            self.0
+                .camera(&constraints, 640, 360, 15, Some(covering))
+                .await
+        }
     }
 }

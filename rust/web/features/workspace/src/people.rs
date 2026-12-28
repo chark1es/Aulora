@@ -1,6 +1,6 @@
 //! Who is in the workspace, and what can be done about each.
 use crate::{
-    asked::Pick,
+    asked::{Pick, Text},
     bans::BanDialog,
     dialogs::{LateDialog, late},
     for_members,
@@ -178,7 +178,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
         })
     });
     let name = move || own.with_value(|id| workspace().name(id));
-    let (bio, note) = (RwSignal::new(None::<String>), RwSignal::new(String::new()));
+    let (bio, note) = (RwSignal::new(None::<String>), Text::new(""));
     // Which version of the note this is, and the words of another device that came between.
     let (seen, theirs) = (RwSignal::new(None::<i64>), RwSignal::new(None::<String>));
     let last_online = RwSignal::new(None::<i64>);
@@ -210,15 +210,21 @@ fn person(shell: Shell, id: Id) -> AnyView {
             bio.try_set(profile.bio);
         }
         if let Ok(Some(found)) = http.ask(&GetNote { about }).await {
-            note.try_set(found.body.unwrap_or_default());
+            let saved = found.body.unwrap_or_default();
+            note.follow(saved.clone());
             seen.try_set(Some(found.updated_at));
+            // Somebody who was quicker hasn't seen it, and saving would replace it.
+            let typed = note.value.try_get_untracked();
+            if !saved.is_empty() && typed.is_some_and(|typed| typed != saved) {
+                theirs.try_set(Some(saved));
+            }
         }
     });
     let save_note = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = WriteNote {
             about: user(),
-            body: note.get_untracked(),
+            body: note.value.get_untracked(),
             seen: seen.get_untracked(),
         };
         spawn_local(async move {
@@ -246,11 +252,11 @@ fn person(shell: Shell, id: Id) -> AnyView {
             let words = if text.is_empty() {
                 "You removed this note on another device. Saving again brings it back."
             } else {
-                "You wrote this on another device meanwhile. Saving again replaces it."
+                "Your saved note says this. When you save, yours takes its place."
             };
             let shown = text.clone();
             let take = move |_| {
-                note.set(text.clone());
+                note.value.set(text.clone());
                 theirs.set(None);
             };
             view! {
@@ -264,19 +270,28 @@ fn person(shell: Shell, id: Id) -> AnyView {
     };
     let own_page = move || shell.user().get() == Some(user());
     let can = move |permission| workspace().can(permission);
-    let nickname = RwSignal::new(String::new());
+    let nickname = Text::new("");
+    // It comes again with everything else about them, such as another role.
     Effect::new(move |_| {
-        let known = member.with(|m| m.as_ref()?.as_ref()?.nickname.clone());
-        nickname.set(known.unwrap_or_default());
+        let known = member.with(|m| Some(m.as_ref()?.as_ref()?.nickname.clone()));
+        if let Some(known) = known {
+            nickname.follow(known.unwrap_or_default());
+        }
     });
     let rename = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let text = nickname.get_untracked().trim().to_owned();
+        let Some(typed) = nickname.ready() else {
+            return shell.tell("Choose first which name to keep.");
+        };
+        let text = typed.trim().to_owned();
         let command = SetNickname {
             user: user(),
             nickname: (!text.is_empty()).then_some(text),
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        run(shell, command, move |()| {
+            nickname.saved(typed);
+            shell.say("Saved");
+        });
     };
     let renames = move || {
         if own_page() {
@@ -387,13 +402,14 @@ fn person(shell: Shell, id: Id) -> AnyView {
                     <form class="inline" on:submit=rename>
                         <TextField
                             label="Nickname in this workspace"
-                            value=nickname
+                            value=nickname.value
                             required=false
                         />
                         <button class="button" type="submit">
                             "Save"
                         </button>
                     </form>
+                    {nickname.meanwhile()}
                 </Show>
                 <fieldset class="rights">
                     <legend>"Roles"</legend>
@@ -441,7 +457,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
                 </Show>
                 <Show when=move || !own_page()>
                     <form on:submit=save_note>
-                        <TextArea label="Your private note" value=note />
+                        <TextArea label="Your private note" value=note.value />
                         {meanwhile}
                         <button class="button" type="submit">
                             "Save the note"

@@ -401,7 +401,7 @@ pub(crate) fn preferences(workspace: &Value, channels: &Value) -> Value {
         "noConnections": false, "channels": channels, "next": null})
 }
 
-fn card(card: &str, title: &str) -> Value {
+pub(crate) fn card(card: &str, title: &str) -> Value {
     let summary = json!({"id": card, "column": "c1", "title": title, "priority": "none",
         "labels": [], "assignees": [], "startAt": null, "dueAt": null, "estimateMinutes": null,
         "hasNotes": false, "checklistDone": 0, "checklistTotal": 0, "links": 0, "files": 0,
