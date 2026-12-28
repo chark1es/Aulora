@@ -96,6 +96,27 @@ register(Board { /* … */ });
 
 [The tests](src/features/tests.rs) contain a complete feature.
 
+### Data of a server
+
+This crate knows no network and no account. [`aulora-feature`](../feature/README.md) does, and gives a `Host`
+its account:
+
+```rust,ignore
+use aulora_feature::HostAccount as _;
+
+fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+    // Nothing on a server that nobody is signed in to any more.
+    let model = host.account(cx).map(|access| {
+        let own = access.clone();
+        access.share("boards", cx, move |cx| Boards::new(own, cx))
+    });
+    // …
+}
+```
+
+From there on a model follows streams, asks questions, changes things and uses the account's store. That
+README has the whole contract, an example, and an account for tests.
+
 ## Sample and live data
 
 Two boundaries separate the samples from a server, so features can go live one at
