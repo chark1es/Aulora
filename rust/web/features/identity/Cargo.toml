@@ -12,3 +12,4 @@ aulora-web-ui.workspace = true
 futures-channel = "0.3"
 js-sys.workspace = true
 leptos.workspace = true
+qrcodegen = "1.8"

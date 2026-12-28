@@ -12,4 +12,5 @@ aulora-web-chat.workspace = true
 aulora-web-identity.workspace = true
 aulora-web-shell.workspace = true
 aulora-web-workspace.workspace = true
+leptos.workspace = true
 wasm-bindgen.workspace = true

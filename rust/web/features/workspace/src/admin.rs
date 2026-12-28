@@ -15,7 +15,7 @@ use aulora_api::{
         UpdateWorkspace,
     },
 };
-use aulora_web_identity::{act, moment, run};
+use aulora_web_identity::{MailPage, SignInPage, act, moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
 use aulora_web_ui::{Choice, Confirm, Dialog, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
@@ -23,7 +23,8 @@ use leptos::{prelude::*, task::spawn_local};
 pub struct Admin;
 
 /// The pages, with the rights of which one is enough to see it.
-const PAGES: [(&str, &str, &[Permission]); 6] = [
+/// None at all means that only owners see it.
+const PAGES: [(&str, &str, &[Permission]); 8] = [
     ("workspace", "Workspace", &[Permission::ManageWorkspace]),
     ("channels", "Channels", &[Permission::ManageChannels]),
     ("roles", "Roles", &[Permission::ManageRoles]),
@@ -34,9 +35,14 @@ const PAGES: [(&str, &str, &[Permission]); 6] = [
     ),
     ("bans", "Bans", &[Permission::Ban]),
     ("audit", "Audit log", &[Permission::ViewAuditLog]),
+    ("mail", "Mail", &[]),
+    ("sign-in", "Sign-in", &[]),
 ];
 
 fn may(rights: &[Permission]) -> bool {
+    if rights.is_empty() {
+        return workspace().is_owner();
+    }
     rights.iter().any(|right| workspace().can(*right))
 }
 
@@ -83,6 +89,8 @@ impl View for Admin {
                             "roles" => view! { <Roles shell /> }.into_any(),
                             "invites" => view! { <InvitesPage shell /> }.into_any(),
                             "bans" => view! { <BansPage shell /> }.into_any(),
+                            "mail" => view! { <MailPage shell /> }.into_any(),
+                            "sign-in" => view! { <SignInPage shell /> }.into_any(),
                             _ => view! { <AuditPage shell /> }.into_any(),
                         }}
                     </Show>

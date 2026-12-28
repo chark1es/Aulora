@@ -116,7 +116,7 @@ fn timeline(room: Room, actions: Actions) -> impl IntoView {
                 row=move |number| row(room, line, actions, number)
             />
             <Show when=move || line.behind.get()>
-                <button class="button jump" type="button" on:click=move |_| line.newest()>
+                <button class="button jump end" type="button" on:click=move |_| line.newest()>
                     "Go to the newest message"
                 </button>
             </Show>

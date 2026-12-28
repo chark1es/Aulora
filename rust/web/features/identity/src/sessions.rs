@@ -3,6 +3,7 @@ use aulora_api::identity::{RevokeOthers, RevokeSession, Session, Sessions, path}
 use aulora_web_shell::Shell;
 use aulora_web_ui::Confirm;
 use leptos::{prelude::*, task::spawn_local};
+use std::collections::BTreeMap;
 
 /// A moment in the reader's own language and time zone.
 pub fn moment(at: i64) -> String {
@@ -31,7 +32,7 @@ pub fn sign_out(shell: Shell) {
 }
 
 /// `{}` for the routes that take nothing.
-pub(crate) const NOTHING: std::collections::BTreeMap<(), ()> = std::collections::BTreeMap::new();
+pub(crate) static NOTHING: BTreeMap<(), ()> = BTreeMap::new();
 
 #[component]
 pub(crate) fn SessionList(shell: Shell) -> impl IntoView {

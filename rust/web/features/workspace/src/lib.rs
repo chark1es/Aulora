@@ -25,6 +25,21 @@ pub fn begin(shell: Shell) {
     model::begin(shell);
 }
 
+/// Above every view.
+pub fn above(_: Shell) -> AnyView {
+    view! {
+        <Show when=move || {
+            aulora_web_identity::unfinished() && workspace().is_owner()
+        }>
+            <p class="notice">
+                "Nobody else can join yet, because this server can't send mail. "
+                <a href="/admin/mail">"Set it up"</a>
+            </p>
+        </Show>
+    }
+    .into_any()
+}
+
 /// Draws something for members, and the way in for everyone else.
 pub fn for_members(shell: Shell, view: impl Fn() -> AnyView + Send + Sync + 'static) -> AnyView {
     let standing = workspace().standing();
