@@ -667,7 +667,7 @@ pub const SETTINGS: &[Setting] = &[
     set(
         OBJECTS,
         "UPLOAD_RATE_LIMIT",
-        "30",
+        "120",
         SERVER,
         "How many uploads somebody can begin in a burst.",
     ),

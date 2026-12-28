@@ -272,6 +272,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | Profile pictures and the logo were stored as they were. | They are sealed like every other file. | Nobody. | Nothing. |
 | A logo could be any file that said it was a picture. | It is a PNG, JPEG, GIF, WebP or AVIF by its bytes, up to 4 MB as before. | Owners with an SVG as the logo, when they upload it again. | Export it as PNG. |
 | Files over the limit were refused after the upload. | They are refused before it. | Nobody. | Nothing. |
+| Somebody could begin 30 uploads a minute. | 120, so that a whole folder doesn't take an hour. A value of the owner's own stays. | People who add folders, and scripts that upload. | Set `UPLOAD_RATE_LIMIT` for another number. |
 | A picture without a preview answered with the original when the preview was asked for. | There is no address for a preview then. | Bots that always ask for the preview. | Use the original if `thumbnailUrl` is missing. |
 
 ## Files with a history

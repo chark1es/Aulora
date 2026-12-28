@@ -129,7 +129,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `S3_SECRET_KEY` 🔒 | generated | Its secret. |
 | `FILE_RETENTION_DAYS` |  | For how many days replaced versions of a file keep their content, at least 30. Without it they stay. |
 | `UPLOAD_MAX_BYTES` | 26214400 | The largest upload, until an owner saves a limit in the app. |
-| `UPLOAD_RATE_LIMIT` | 30 | How many uploads somebody can begin in a burst. |
+| `UPLOAD_RATE_LIMIT` | 120 | How many uploads somebody can begin in a burst. |
 | `UPLOAD_RATE_WINDOW_MS` | 60000 | In how many milliseconds that many can begin again. |
 | `DOCUMENT_MEMORY_MB` | half of the machine's | Memory for reading documents, all together, from 128 to 2048. |
 | `DOCUMENT_SECONDS` | 30 | How long reading or changing one document may take. |

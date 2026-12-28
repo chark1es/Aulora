@@ -37,6 +37,10 @@ pub(crate) async fn max_bytes(state: &State, db: &mut PgConnection) -> Result<u6
     Ok(limits.max_upload_bytes.unsigned_abs())
 }
 
+/// So many uploads somebody can begin in a minute if the owner says nothing else. Whole folders
+/// come this way. What protects a server is the space for files and the size of each.
+pub(super) const A_MINUTE: u32 = 120;
+
 /// The variables of 1.x: this many uploads in each window.
 async fn throttle(
     state: &State,
@@ -46,7 +50,9 @@ async fn throttle(
     now: i64,
 ) -> Result<()> {
     let set = |name: &str| state.env().get(name)?.parse::<u32>().ok();
-    let burst = set("UPLOAD_RATE_LIMIT").filter(|n| *n > 0).unwrap_or(30);
+    let burst = set("UPLOAD_RATE_LIMIT")
+        .filter(|n| *n > 0)
+        .unwrap_or(A_MINUTE);
     let window = set("UPLOAD_RATE_WINDOW_MS").filter(|n| *n > 0);
     let burst = burst.saturating_mul(times);
     let window = f64::from(window.unwrap_or(60_000));

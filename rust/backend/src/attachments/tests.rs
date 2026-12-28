@@ -1168,6 +1168,38 @@ async fn uploading_and_deleting_again_and_again_ends_too() {
     world.server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_can_begin_so_many_uploads_in_a_minute() {
+    let begun = async |world: &World| {
+        let mut begun = 0;
+        loop {
+            match world.start("mira", Place::Own, "image/png", PNG).await {
+                Ok(_) => begun += 1,
+                Err(refused) => {
+                    assert_eq!(refused.code(), Code::RateLimited);
+                    return begun;
+                }
+            }
+        }
+    };
+    // The clock stands still, so none come back meanwhile.
+    let Some(world) = world().await else { return };
+    assert_eq!(begun(&world).await, upload::A_MINUTE);
+    // It is only about her, and they come back one by one.
+    let other = world.start("theo", Place::Own, "image/png", PNG).await;
+    other.unwrap();
+    world.server.advance(1_000);
+    assert_eq!(begun(&world).await, upload::A_MINUTE / 60);
+    world.server.close().await;
+    // What an owner has set stays.
+    let own = [("UPLOAD_RATE_LIMIT", "5")];
+    let Some(world) = world_with(&own).await else {
+        return;
+    };
+    assert_eq!(begun(&world).await, 5);
+    world.server.close().await;
+}
+
 /// The board keeps its own list of what its cards show, and answers for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_of_a_board_lives_as_long_as_a_card_shows_it() {
