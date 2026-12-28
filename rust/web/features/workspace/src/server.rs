@@ -1,6 +1,7 @@
 //! The server as its owners see it: whether everything works, and what is on it.
 //! There is nothing to set here.
 use aulora_api::{
+    Code,
     administration::{
         CheckNow, Count, DeadJobs, GetDeadJobs, GetOverview, KeyHealth, Level, Overview, RetryJobs,
         STREAM,
@@ -9,12 +10,15 @@ use aulora_api::{
 };
 use aulora_web_client::{Link, StreamUpdate};
 use aulora_web_identity::{moment, run};
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shell, pause};
 use aulora_web_ui::{For, Show};
 use leptos::{prelude::*, task::spawn_local};
+use std::time::Duration;
 
 /// Where each number of [`aulora_api::administration::Jobs`] stops.
 const MOST_JOBS: i64 = 10_000;
+/// How long a server that couldn't answer is left alone.
+const AGAIN: Duration = Duration::from_secs(5);
 
 fn count(count: Count) -> String {
     if count.exact {
@@ -229,7 +233,12 @@ pub(crate) fn ServerPage(shell: Shell) -> impl IntoView {
                         problem.try_set(None);
                     }
                     (Err(failure), _) | (_, Err(failure)) => {
+                        let busy = matches!(failure.code, Code::Unavailable | Code::RateLimited);
                         problem.try_set(Some(failure.message));
+                        if busy {
+                            pause(AGAIN).await;
+                            again.try_set_value(true);
+                        }
                     }
                 }
                 if !again.try_get_value().unwrap_or(false) {
@@ -269,6 +278,8 @@ pub(crate) fn ServerPage(shell: Shell) -> impl IntoView {
         let from = found.with(|found| found.as_ref().map(|(_, at)| *at));
         match (online.get(), from) {
             (true, Some(_)) => None,
+            // It says itself why there is nothing.
+            (true, None) if problem.with(Option::is_some) => None,
             (true, None) => Some("Loading…".to_owned()),
             (false, Some(at)) => Some(format!("You're offline. This is from {}.", moment(at))),
             (false, None) => Some("You're offline. This shows once you're connected.".to_owned()),
