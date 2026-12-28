@@ -1338,6 +1338,28 @@ async fn a_private_channel_belongs_to_its_people() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whoever_makes_a_channel_is_in_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let public = run(&server, "mod", text("general")).await.unwrap();
+    let private = CreateChannel {
+        private: true,
+        ..text("quiet")
+    };
+    let private = run(&server, "mod", private).await.unwrap();
+    for channel in [public, private] {
+        let page = ChannelMembers {
+            channel,
+            before: None,
+        };
+        let inside = ask(&server, "mod", page).await.unwrap().items;
+        assert_eq!(inside, ids(&["mod"]));
+    }
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_same_people_share_one_conversation() {
     let Some(server) = workspace().await else {
         return;

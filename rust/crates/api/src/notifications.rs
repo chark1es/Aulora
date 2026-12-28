@@ -443,7 +443,9 @@ macro_rules! requests {
 requests! { Command:
     /// Without a level, a channel follows the workspace and the workspace is
     /// at [`Level::All`]. If a channel is set to that itself, every reply in its threads
-    /// is announced as well, and not only those in threads that the person follows.
+    /// is announced as well, and not only those in threads that the person follows. With that
+    /// they join a channel that they aren't in yet, because nothing of it is announced to anybody
+    /// else, and a timeout refuses it. Whoever leaves the channel follows the workspace again.
     SetLevel("notifications.set_level") -> () {
         channel: Option<Id>,
         level: Option<Level>,

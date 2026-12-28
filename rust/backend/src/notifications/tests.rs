@@ -1854,6 +1854,122 @@ async fn whoever_wants_all_messages_of_a_channel_hears_of_its_replies_too() {
     world.server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_wants_everything_of_a_channel_joins_it_with_that() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["ada", "theo"]).await;
+    let level = |channel: &str, level| SetLevel {
+        channel: Some(id(channel)),
+        level,
+    };
+    let plain = || message("plain", members());
+    let inside = async |user: &str, channel: &str| {
+        let sql = format!(
+            "SELECT count(*) FROM channel_members WHERE user_id = '{user}'
+             AND channel_id = '{channel}'"
+        );
+        world.count(&sql).await
+    };
+    // Ada sees the channel and isn't in it. Less than everything needs no joining.
+    world
+        .run("ada", level("general", Some(Level::Mentions)))
+        .await
+        .unwrap();
+    assert_eq!(inside("ada", "general").await, 0);
+    assert_eq!(world.wakes(plain()).await, ["theo"]);
+    world
+        .run("ada", level("general", Some(Level::All)))
+        .await
+        .unwrap();
+    assert_eq!(inside("ada", "general").await, 1);
+    assert_eq!(world.wakes(plain()).await, ["ada", "theo"]);
+
+    // Leaving takes it back, so nobody is shown a choice that does nothing.
+    let chosen = async |user: &str, channel: &str| {
+        let sql = format!(
+            "SELECT count(*) FROM notification_preferences WHERE user_id = '{user}'
+             AND channel_id = '{channel}' AND level IS NOT NULL"
+        );
+        world.count(&sql).await
+    };
+    let leave = |channel: &str| rights::LeaveChannel {
+        channel: id(channel),
+    };
+    world.run("ada", leave("general")).await.unwrap();
+    assert_eq!(chosen("ada", "general").await, 0);
+    assert_eq!(world.wakes(plain()).await, ["theo"]);
+    // But it makes nothing louder.
+    world
+        .run("theo", level("general", Some(Level::Nothing)))
+        .await
+        .unwrap();
+    world.run("theo", leave("general")).await.unwrap();
+    assert_eq!(chosen("theo", "general").await, 1);
+
+    // Somebody in a timeout can't join, so nothing of the choice stays either.
+    let until = world.server.now() + MINUTE;
+    let sql = format!("UPDATE members SET timeout_until = {until} WHERE user_id = 'theo'");
+    world.sql(&sql).await;
+    let refused = world.run("theo", level("side", Some(Level::All))).await;
+    assert_eq!(code(refused), Code::Denied);
+    assert_eq!(inside("theo", "side").await, 0);
+    assert_eq!(chosen("theo", "side").await, 0);
+    // Where they are already, they choose as before.
+    world
+        .run("theo", level("vault", Some(Level::All)))
+        .await
+        .unwrap();
+    // Whoever is taken out of the workspace begins anew when they come back.
+    let kick = rights::Kick { user: id("theo") };
+    world.run("owner", kick).await.unwrap();
+    assert_eq!(chosen("theo", "vault").await, 0);
+    assert_eq!(chosen("theo", "general").await, 1);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followed_thread_needs_no_joined_channel() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["ada"]).await;
+    let root = say("general", "root", chat::Mentions::default());
+    let thread = world.run("mira", root).await.unwrap().id;
+    let woken = async |thread: Option<&Id>| {
+        let message = chat::SendMessage {
+            thread: thread.cloned(),
+            ..say("general", "more", chat::Mentions::default())
+        };
+        world.run("theo", message).await.unwrap();
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let follow = async |following: bool| {
+        let follow = chat::FollowThread {
+            thread: thread.clone(),
+            following,
+        };
+        world.run("ada", follow).await.unwrap();
+    };
+    assert!(woken(Some(&thread)).await.is_empty());
+    follow(true).await;
+    assert_eq!(woken(Some(&thread)).await, ["ada"]);
+    // It is for this thread, and the channel around it stays quiet.
+    assert!(woken(None).await.is_empty());
+    follow(false).await;
+    assert!(woken(Some(&thread)).await.is_empty());
+    // Whoever can't read the channel any more hears nothing of its threads either.
+    follow(true).await;
+    world
+        .sql("UPDATE channels SET private = true WHERE id = 'general'")
+        .await;
+    assert!(woken(Some(&thread)).await.is_empty());
+    world.server.close().await;
+}
+
 /// Who hears of which message. The clients' test has the same table, so that a phone in a pocket
 /// and an open app agree.
 const HEARD: &str = include_str!("../../../crates/api/fixtures/heard.json");
