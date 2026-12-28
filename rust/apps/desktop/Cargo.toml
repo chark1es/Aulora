@@ -22,6 +22,7 @@ aulora-preferences = { path = "../../crates/preferences" }
 aulora-prose = { path = "../../crates/prose" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
+aulora-ui-connections = { path = "../../crates/ui-connections" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
 aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
