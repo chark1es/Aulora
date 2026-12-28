@@ -1,6 +1,10 @@
 //! The requests that wake a device. They carry no content: a browser gets an
 //! empty push, and a phone random IDs that only this server understands.
-use crate::{Answer, Env, Reply, Request, Result, State, Undelivered, View, outbound::public_url};
+use crate::{
+    Answer, Env, Reply, Request, Result, State, Undelivered, View,
+    address::{is_local, is_public},
+    outbound::public_url,
+};
 use aulora_api::{
     Id,
     notifications::{GetPushSettings, NoticeKind, PushSettings},
@@ -13,7 +17,7 @@ use ring::{
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgConnection;
-use std::time::Duration;
+use std::{collections::HashSet, net::IpAddr, time::Duration};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REPLY: usize = 64 * 1024;
@@ -66,10 +70,86 @@ struct Relay {
     token: String,
 }
 
+/// `UNIFIEDPUSH_ALLOWED_HOSTS`, with the meaning that it has for the relay: a
+/// host may use HTTP and an address in a private network. Without a port, only
+/// 80 and 443 count, so that listing one service doesn't open all of a machine.
+#[derive(Default)]
+struct Hosts(HashSet<(String, u16)>);
+
+/// A host as both the list and an address name it.
+fn plain(url: &url::Url) -> Option<String> {
+    let host = url.host_str()?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    Some(host.strip_suffix('.').unwrap_or(host).to_owned())
+}
+
+impl Hosts {
+    const VARIABLE: &str = "UNIFIEDPUSH_ALLOWED_HOSTS";
+
+    /// Also returns the entries that aren't `host` or `host:port`.
+    fn parse(text: &str) -> (Self, Vec<&str>) {
+        let (mut hosts, mut invalid) = (HashSet::new(), Vec::new());
+        for entry in text.split(|c: char| c == ',' || c.is_whitespace()) {
+            if entry.is_empty() {
+                continue;
+            }
+            match Self::entry(entry) {
+                Some((host, Some(port))) => {
+                    hosts.insert((host, port));
+                }
+                Some((host, None)) => {
+                    hosts.extend([(host.clone(), 80), (host, 443)]);
+                }
+                None => invalid.push(entry),
+            }
+        }
+        (Self(hosts), invalid)
+    }
+
+    fn entry(entry: &str) -> Option<(String, Option<u16>)> {
+        // The colons of an IPv6 address are inside of its brackets.
+        let (host, port) = match entry.rsplit_once(':') {
+            Some((host, port)) if !port.ends_with(']') => (host, Some(port.parse().ok()?)),
+            _ => (entry, None),
+        };
+        let name = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+        let bracketed = host.starts_with('[') && host.ends_with(']');
+        if !bracketed && !host.chars().all(name) {
+            return None;
+        }
+        let url = url::Url::parse(&format!("http://{host}/")).ok()?;
+        Some((plain(&url)?, port))
+    }
+
+    /// Whether a wake may go to this UnifiedPush address. The relay looks the
+    /// name up and checks what it finds, with the same list.
+    fn allow(&self, address: &str) -> bool {
+        let Ok(url) = url::Url::parse(address) else {
+            return false;
+        };
+        let listed = matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && plain(&url)
+                .zip(url.port_or_known_default())
+                .is_some_and(|place| self.0.contains(&place));
+        if !listed {
+            return public_url(address).is_some();
+        }
+        let fits = |ip: IpAddr| is_public(ip) || is_local(ip);
+        match url.host() {
+            Some(url::Host::Ipv4(ip)) => fits(ip.into()),
+            Some(url::Host::Ipv6(ip)) => fits(ip.into()),
+            _ => true,
+        }
+    }
+}
+
 /// The operator's push settings. Has no `Debug`, because it holds secrets.
 pub(super) struct Push {
     vapid: Option<Vapid>,
     relay: Option<Relay>,
+    hosts: Hosts,
     server: String,
 }
 
@@ -131,19 +211,37 @@ pub(super) fn complain(env: &Env) {
     for problem in [vapid(env).err(), relay(env).err()].into_iter().flatten() {
         eprintln!("push is off: {problem}");
     }
+    let (_, invalid) = Hosts::parse(env.get(Hosts::VARIABLE).unwrap_or_default());
+    for entry in invalid {
+        eprintln!(
+            "{}: ignoring {entry}, which isn't host or host:port",
+            Hosts::VARIABLE
+        );
+    }
 }
 
 impl Push {
     pub async fn load(state: &State, db: &mut PgConnection) -> Result<Self> {
         let env = environment(state, db).await?;
-        Ok(Self {
-            vapid: vapid(&env).unwrap_or_default(),
-            relay: relay(&env).unwrap_or_default(),
-            server: env
-                .get("AULORA_SERVER_ID")
-                .unwrap_or(&state.settings().origin)
-                .into(),
-        })
+        Ok(Self::of(&env, &state.settings().origin))
+    }
+
+    pub fn of(env: &Env, origin: &str) -> Self {
+        Self {
+            vapid: vapid(env).unwrap_or_default(),
+            relay: relay(env).unwrap_or_default(),
+            hosts: Hosts::parse(env.get(Hosts::VARIABLE).unwrap_or_default()).0,
+            server: env.get("AULORA_SERVER_ID").unwrap_or(origin).into(),
+        }
+    }
+
+    /// Whether a device may be registered with this address.
+    pub fn takes(&self, kind: Kind, address: &str) -> bool {
+        match kind {
+            Kind::Web => public_url(address).is_some(),
+            Kind::UnifiedPush => self.hosts.allow(address),
+            Kind::Ios | Kind::Android => true,
+        }
     }
 
     pub fn is_off(&self) -> bool {
@@ -161,7 +259,9 @@ impl Push {
     fn request(&self, wake: &Wake, now: i64) -> Option<Request> {
         let mut request = match wake.kind {
             Kind::Web => self.vapid.as_ref()?.request(wake, now)?,
-            _ => self.relay.as_ref()?.request(wake, &self.server)?,
+            // The operator may have changed the list since it registered.
+            kind if !self.takes(kind, &wake.address) => return None,
+            _ => self.relay.as_ref()?.request(wake, &self.server),
         };
         request.timeout = TIMEOUT;
         request.max_reply = MAX_REPLY;
@@ -227,10 +327,7 @@ impl Vapid {
 }
 
 impl Relay {
-    fn request(&self, wake: &Wake, server: &str) -> Option<Request> {
-        if wake.kind == Kind::UnifiedPush {
-            public_url(&wake.address)?;
-        }
+    fn request(&self, wake: &Wake, server: &str) -> Request {
         let kind = match wake.about {
             NoticeKind::Ring => "call",
             _ => "message",
@@ -249,7 +346,7 @@ impl Relay {
             "application/json",
             body.to_string(),
         );
-        Some(request.header("authorization", format!("Bearer {}", self.token)))
+        request.header("authorization", format!("Bearer {}", self.token))
     }
 }
 
@@ -308,6 +405,8 @@ fn relay_outcome(result: Result<Reply, Undelivered>) -> Outcome {
             _ => Outcome::Done,
         },
         500 | 504 => Outcome::Done,
+        // Also 410 for an address that the relay's own list refuses. The device
+        // is fine, and works once the operator has listed its host there.
         _ => Outcome::GivenUp,
     }
 }
@@ -371,6 +470,8 @@ mod tests {
         // The relay itself is missing at that address. The device is fine.
         assert_eq!(relay_outcome(reply(404, "")), Outcome::GivenUp);
         assert_eq!(relay_outcome(reply(401, "")), Outcome::GivenUp);
+        let refused = reply(410, r#"{"error":"endpoint-refused"}"#);
+        assert_eq!(relay_outcome(refused), Outcome::GivenUp);
         assert_eq!(relay_outcome(reply(503, "")), Outcome::Later);
         assert_eq!(relay_outcome(reply(202, "")), Outcome::Done);
     }
@@ -390,5 +491,47 @@ mod tests {
             panic!("the bundled relay works");
         };
         assert_eq!(relay.url, "http://push-relay:8790");
+    }
+
+    /// The cases of `infra/push-relay/test/endpoint.test.mjs`, as far as they can
+    /// be decided without looking a name up.
+    #[test]
+    fn a_listed_host_may_be_at_home() {
+        let (hosts, invalid) = Hosts::parse(
+            "ntfy.home:8080, 192.168.1.20 Push.Home.\n[fd00::1]:9000,169.254.169.254,ntfy_1",
+        );
+        assert!(invalid.is_empty(), "{invalid:?}");
+        for good in [
+            "http://ntfy.home:8080/up",
+            "https://NTFY.home:8080/up",
+            "http://ntfy.home.:8080/up",
+            "http://192.168.1.20/up",
+            "https://192.168.1.20/up",
+            "http://push.home/up",
+            "http://[fd00::1]:9000/up",
+            "http://ntfy_1/up",
+            // Whatever is public needs no entry.
+            "https://push.example.com:8443/up",
+        ] {
+            assert!(hosts.allow(good), "{good}");
+        }
+        for bad in [
+            "http://ntfy.home/up",
+            "http://ntfy.home:8081/up",
+            "http://192.168.1.20:8080/up",
+            "http://192.168.1.21/up",
+            "http://user@ntfy.home:8080/up",
+            "ftp://ntfy.home:8080/up",
+            // Link-local stays refused, also if someone lists it.
+            "http://169.254.169.254/up",
+            "http://push.example.com/up",
+            "",
+        ] {
+            assert!(!hosts.allow(bad), "{bad}");
+        }
+        let (hosts, invalid) = Hosts::parse("ntfy.home:8080, http://wrong.home/, a:b,x:99999, ");
+        assert_eq!(invalid, ["http://wrong.home/", "a:b", "x:99999"]);
+        assert_eq!(hosts.0.len(), 1);
+        assert!(!Hosts::default().allow("http://ntfy.home:8080/up"));
     }
 }
