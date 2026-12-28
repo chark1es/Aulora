@@ -18,8 +18,13 @@ use crate::{
     parts::{Look, line, stack},
 };
 
-/// The form can go: its card is made, or nobody wants it any more.
-pub struct Closed;
+/// The form can go.
+pub enum Closed {
+    /// The page of its card opens, and gets the keyboard.
+    Made,
+    /// Nobody wants it any more.
+    Left,
+}
 
 pub struct MakeCard {
     host: Host,
@@ -90,7 +95,7 @@ impl MakeCard {
         cx.notify();
         let Some(making) = self.making(cx) else {
             // Another tab makes one from something else now.
-            cx.emit(Closed);
+            cx.emit(Closed::Left);
             return;
         };
         if let Some(title) = making.title().map(str::to_owned)
@@ -114,7 +119,7 @@ impl MakeCard {
                         let _ = window.update(cx, |_, w, cx| host.open(&route, Place::Here, w, cx));
                     }
                 });
-                cx.emit(Closed);
+                cx.emit(Closed::Made);
             }
             Some(Err(failure)) => {
                 self.sent = None;
@@ -208,7 +213,7 @@ impl Render for MakeCard {
         } else {
             look.waiting("yes", words)
         };
-        let close = cx.listener(|_: &mut Self, _, _, cx| cx.emit(Closed));
+        let close = cx.listener(|_: &mut Self, _, _, cx| cx.emit(Closed::Left));
         let waits = if online {
             "Looking what others will see…"
         } else {

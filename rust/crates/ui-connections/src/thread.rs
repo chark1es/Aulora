@@ -136,14 +136,17 @@ impl ThreadView {
         let form = MakeCard::open(&self.host, model, url, w, cx);
         let focus = self.focus.clone();
         let window = w.window_handle();
-        let closes = cx.subscribe(&form, move |this, _, _: &Closed, cx| {
+        let closes = cx.subscribe(&form, move |this, _, closed: &Closed, cx| {
             this.makes = None;
+            cx.notify();
+            if matches!(closed, Closed::Made) {
+                return;
+            }
             let focus = focus.clone();
             // What had the keyboard is gone.
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, w, cx| w.focus(&focus, cx));
             });
-            cx.notify();
         });
         self.makes = Some((form, closes));
         cx.notify();
