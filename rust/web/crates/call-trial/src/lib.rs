@@ -141,10 +141,19 @@ impl Call {
         gain: f64,
         open: f64,
     ) -> Result<bool, JsValue> {
-        self.0.filtered(&constraints, Filter { gain, open }).await
+        let filter = Filter {
+            gain,
+            open,
+            network: false,
+        };
+        self.0.filtered(&constraints, filter).await
     }
     pub fn filter(&self, gain: f64, open: f64) {
-        self.0.filter(Filter { gain, open });
+        self.0.filter(Filter {
+            gain,
+            open,
+            network: false,
+        });
     }
     pub async fn camera(
         &self,

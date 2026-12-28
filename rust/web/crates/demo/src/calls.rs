@@ -122,6 +122,9 @@ impl Line for Fake {
     }
     fn filter(&self, filter: Filter) {
         self.note(json!(["filter", filter.gain, filter.open > 0.0]));
+        if filter.network {
+            self.note(json!(["network"]));
+        }
     }
     fn speaker(&self, id: String) {
         self.note(json!(["speaker", id]));

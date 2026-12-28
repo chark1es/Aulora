@@ -26,7 +26,6 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
     NoEcho,
-    NoNoise,
     EvenLevel,
     Mirror,
     PushToTalk,
@@ -41,7 +40,6 @@ impl Switch {
     fn field(self) -> (&'static str, bool) {
         match self {
             Self::NoEcho => ("echoCancellation", true),
-            Self::NoNoise => ("noiseSuppression", true),
             Self::EvenLevel => ("autoGainControl", true),
             Self::Mirror => ("mirrorCamera", true),
             Self::PushToTalk => ("pushToTalk", false),
@@ -51,6 +49,24 @@ impl Switch {
         }
     }
 }
+
+/// How noise is taken out of the microphone. 1.x kept it in three fields, of which the more
+/// special one counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noise {
+    Kept,
+    /// By the browser.
+    Usual,
+    /// By RNNoise, a small network that comes with the client. 1.x also had voice isolation,
+    /// and fell back to this one where it couldn't run.
+    Network,
+}
+
+const NOISE: [&str; 3] = [
+    "noiseSuppression",
+    "enhancedNoiseSuppression",
+    "voiceIsolation",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -117,6 +133,8 @@ pub struct Filter {
     pub gain: f64,
     /// The height of a wave that opens the gate, from 0 to 1. At 0 there is none.
     pub open: f64,
+    /// Whether the network takes noise away before that.
+    pub network: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -155,6 +173,25 @@ impl Devices {
 
     pub fn switch(&mut self, switch: Switch, on: bool) {
         self.0.insert(switch.field().0.into(), json!(on));
+    }
+
+    #[must_use]
+    pub fn noise(&self) -> Noise {
+        let is = |field: &str, usual| self.0.get(field).and_then(Value::as_bool).unwrap_or(usual);
+        if !is(NOISE[0], true) {
+            Noise::Kept
+        } else if is(NOISE[1], false) || is(NOISE[2], false) {
+            Noise::Network
+        } else {
+            Noise::Usual
+        }
+    }
+
+    pub fn set_noise(&mut self, noise: Noise) {
+        let wanted = [noise != Noise::Kept, noise == Noise::Network, false];
+        for (field, on) in NOISE.into_iter().zip(wanted) {
+            self.0.insert(field.into(), json!(on));
+        }
     }
 
     #[must_use]
@@ -262,7 +299,7 @@ impl Devices {
     pub fn microphone(&self) -> Value {
         let mut wanted = json!({
             "echoCancellation": self.is(Switch::NoEcho),
-            "noiseSuppression": self.is(Switch::NoNoise),
+            "noiseSuppression": self.noise() != Noise::Kept,
             "autoGainControl": self.is(Switch::EvenLevel),
         });
         if let Some(id) = self.device(Kind::Microphone) {
@@ -291,10 +328,12 @@ impl Devices {
     pub fn filter(&self) -> Option<Filter> {
         let gain = self.level(Level::Own);
         let gate = self.level(Level::Gate);
-        let changes = (gain - 1.0).abs() > 0.001 || gate > 0.0;
+        let network = self.noise() == Noise::Network;
+        let changes = network || (gain - 1.0).abs() > 0.001 || gate > 0.0;
         changes.then(|| Filter {
             gain,
             open: if gate > 0.0 { height(gate) } else { 0.0 },
+            network,
         })
     }
 }
@@ -330,11 +369,12 @@ pub fn change(before: &Devices, after: &Devices) -> Change {
     }
     match (before.filter(), after.filter()) {
         (old, new) if old == new => Change::Nothing,
-        (Some(_), Some(new)) => Change::Filter(new),
+        (Some(old), Some(new)) if old.network == new.network => Change::Filter(new),
         // Whoever only took it back to the middle keeps it until the next time.
-        (Some(_), None) => Change::Filter(Filter {
+        (Some(old), None) if !old.network => Change::Filter(Filter {
             gain: 1.0,
             open: 0.0,
+            network: false,
         }),
         _ => Change::Open,
     }
@@ -448,6 +488,36 @@ mod tests {
         assert!((open - 0.0316).abs() < 0.001, "{open}");
         assert!((loudness(open) - 0.6).abs() < 0.001);
         assert_eq!((loudness(0.0), loudness(1.0)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn the_network_is_what_1x_called_enhanced() {
+        let of = |kept: &str| Devices::read(Some(kept)).noise();
+        assert_eq!(of("{}"), Noise::Usual);
+        assert_eq!(of(r#"{"enhancedNoiseSuppression":true}"#), Noise::Network);
+        assert_eq!(of(r#"{"voiceIsolation":true}"#), Noise::Network);
+        let none = r#"{"noiseSuppression":false,"enhancedNoiseSuppression":true}"#;
+        assert_eq!(of(none), Noise::Kept);
+        for noise in [Noise::Kept, Noise::Usual, Noise::Network] {
+            let mut devices = Devices::default();
+            devices.set_noise(noise);
+            assert_eq!(devices.noise(), noise);
+            let network = devices.filter().is_some_and(|filter| filter.network);
+            assert_eq!(network, noise == Noise::Network);
+            // Without the network it falls back to the browser, and not to nothing.
+            let own = json!(noise != Noise::Kept);
+            assert_eq!(devices.microphone()["noiseSuppression"], own);
+        }
+        // It needs another way through the page, so the microphone is opened again.
+        let (mut usual, mut network) = (Devices::default(), Devices::default());
+        network.set_noise(Noise::Network);
+        assert_eq!(change(&usual, &network), Change::Open);
+        assert_eq!(change(&network, &usual), Change::Open);
+        let mut loud = network.clone();
+        loud.set_level(Level::Own, 1.5);
+        assert!(matches!(change(&network, &loud), Change::Filter(one) if one.network));
+        usual.set_level(Level::Own, 1.5);
+        assert_eq!(change(&loud, &usual), Change::Open);
     }
 
     #[test]

@@ -1,0 +1,12 @@
+# What is in the web client besides Cargo packages. Those are held to deny.toml.
+# The entries are written like those of the desktop's inventory.
+
+[[component]]
+name = "RNNoise weights in nnnoiseless"
+source = "https://github.com/jneem/nnnoiseless"
+version = "0.5.2"
+license = "BSD-3-Clause"
+notices = "crates/quiet/licenses/RNNOISE.txt, from COPYING and AUTHORS in the crate"
+obligations = "Ship the notices with the client: the bundler writes them beside the network, and the choice of it links to them. A fixed network inside the library, not a downloaded model."
+review = "reviewed for the desktop, which has the same version: see crates/media/licenses/inventory.toml"
+included = true

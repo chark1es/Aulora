@@ -23,6 +23,8 @@ const limits = [
   // The engine and the rules of a call. The client has them in two parts.
   ["Guest page, later: the call", /^guest-part-/, 82_000],
   ["Fonts", /\.ttf$/, 120_000],
+  // Its weights alone are 87 kB, which nothing makes smaller.
+  ["When chosen: the noise network", /^quiet\..*\.wasm$/, 160_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],

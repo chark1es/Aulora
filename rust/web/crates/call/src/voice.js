@@ -68,12 +68,38 @@ const HOLD = 0.25;
 const OPENS = 0.005;
 const CLOSES = 0.05;
 
+/** RNNoise, from `crates/quiet`. What goes in comes out clean 480 samples later. */
+class Quiet {
+  constructor(bytes) {
+    // Here it may take its time: nothing is heard yet.
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+    this.clean = exports.quiet_clean;
+    this.frame = new Float32Array(exports.memory.buffer, exports.quiet_frame(), 480);
+    this.made = new Float32Array(480);
+    this.at = 0;
+  }
+
+  run(sound) {
+    for (let at = 0; at < sound.length; at++) {
+      this.frame[this.at] = sound[at];
+      sound[at] = this.made[this.at];
+      this.at += 1;
+      if (this.at === this.frame.length) {
+        this.clean();
+        this.made.set(this.frame);
+        this.at = 0;
+      }
+    }
+  }
+}
+
 registerProcessor(
   "filter",
   class extends AudioWorkletProcessor {
     constructor({ processorOptions }) {
       super();
       this.set(processorOptions);
+      this.quiet = processorOptions.network ? new Quiet(processorOptions.network) : null;
       this.factor = 0;
       this.left = 0;
       this.port.onmessage = ({ data }) => this.set(data);
@@ -96,13 +122,15 @@ registerProcessor(
 
     process([channels], [[out]]) {
       if (!channels?.length || !out) return true;
-      let loudest = 0;
       for (let at = 0; at < out.length; at++) {
         let sample = 0;
         for (const channel of channels) sample += channel[at] / channels.length;
         out[at] = sample;
-        loudest = Math.max(loudest, Math.abs(sample));
       }
+      // Before the gate, which then closes on what is left of the noise.
+      this.quiet?.run(out);
+      let loudest = 0;
+      for (const sample of out) loudest = Math.max(loudest, Math.abs(sample));
       const wanted = this.lets(loudest, out.length) ? this.gain : 0;
       const step = Math.max(this.gain, 1) / ((wanted > this.factor ? OPENS : CLOSES) * sampleRate);
       for (let at = 0; at < out.length; at++) {

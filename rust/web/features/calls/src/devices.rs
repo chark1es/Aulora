@@ -1,8 +1,8 @@
 //! Choosing microphone, speaker and camera, and how they are used. Everything holds at
 //! once and stays in this browser.
 use crate::desk::{Desk, can_share, desk, on_change};
-use aulora_client_calls::devices::{Kind, Level, RATES, SHARES, SIZES, Switch, loudness};
-use aulora_web_call::{Meter, Trouble, devices_of};
+use aulora_client_calls::devices::{Kind, Level, Noise, RATES, SHARES, SIZES, Switch, loudness};
+use aulora_web_call::{Meter, Trouble, devices_of, named};
 use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
@@ -194,6 +194,51 @@ fn test(desk: Desk, listed: RwSignal<u32>) -> AnyView {
     .into_any()
 }
 
+/// Taking noise away, with the way to the licence of the network.
+fn noise(desk: Desk) -> AnyView {
+    const ALL: [(Noise, &str, &str); 3] = [
+        (Noise::Kept, "none", "Leave it in"),
+        (Noise::Usual, "usual", "Remove steady noise"),
+        (
+            Noise::Network,
+            "network",
+            "Remove more, such as keys and fans",
+        ),
+    ];
+    let licence = named("quiet-licence");
+    // A build without the network doesn't offer it.
+    let has_network = licence.is_some();
+    let offered = ALL
+        .into_iter()
+        .filter(move |(noise, ..)| has_network || *noise != Noise::Network);
+    let options: Named = offered
+        .map(|(_, id, name)| (id.to_owned(), name.to_owned()))
+        .collect();
+    let value = Signal::derive(move || {
+        let now = desk.devices.with(|devices| devices.noise());
+        let found = ALL.iter().find(|(noise, ..)| *noise == now);
+        found.map_or(String::new(), |(_, id, _)| (*id).to_owned())
+    });
+    let choose = Callback::new(move |id: String| {
+        if let Some((noise, ..)) = ALL.into_iter().find(|(_, own, _)| *own == id) {
+            desk.arrange(|devices| devices.set_noise(noise));
+        }
+    });
+    let is_network = move || desk.devices.with(|devices| devices.noise()) == Noise::Network;
+    view! {
+        <Choice label="Noise" options value on_change=choose />
+        <Show when=is_network>
+            <p class="hint">
+                "It runs on this device, and your voice arrives a hundredth of a second later. "
+                <a href=licence.clone() target="_blank">
+                    "Licence of RNNoise"
+                </a>
+            </p>
+        </Show>
+    }
+    .into_any()
+}
+
 /// How a screen is shared. It holds from the next time.
 fn sharing(desk: Desk) -> AnyView {
     let sizes: Named = SHARES
@@ -263,7 +308,6 @@ pub fn devices() -> AnyView {
     let speaker = can_choose_speaker();
     let sound = [
         ("Remove the echo of my speakers", Switch::NoEcho),
-        ("Remove steady noise", Switch::NoNoise),
         ("Keep my level even", Switch::EvenLevel),
         ("Talk only while I hold the space bar", Switch::PushToTalk),
         ("Join muted", Switch::JoinMuted),
@@ -281,6 +325,7 @@ pub fn devices() -> AnyView {
             </Show>
             {picker(desk, "Microphone", Kind::Microphone, microphones)}
             {test(desk, listed)}
+            {noise(desk)}
             {slider(desk, "My level", Level::Own, "2", "At 100 % it stays as your microphone gives it.")}
             {slider(
                 desk,
@@ -291,7 +336,7 @@ pub fn devices() -> AnyView {
             )}
             <Show when=move || desk.unshaped.get()>
                 <p role="status">
-                    "This browser sends your microphone as it is, without your level and the gate."
+                    "This browser can't do all of that. Something of your level, the gate or the removal of noise doesn't work here."
                 </p>
             </Show>
             {sound.map(|one| toggle(desk, one)).into_iter().collect_view()}

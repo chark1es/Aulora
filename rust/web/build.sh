@@ -44,6 +44,11 @@ else
   cargo build --locked --profile web --target $target -p "$package"
   bind "$crate" "target/$target/web/$crate.wasm"
 fi
+# The noise network for microphones. It runs beside the page, where nothing of the
+# client is, so it is a program of its own.
+cargo build --locked --profile web --target $target -p aulora-web-quiet
+mkdir -p "target/bindings/$crate/beside"
+cp "target/$target/web/aulora_web_quiet.wasm" "target/bindings/$crate/beside/quiet.wasm"
 # Always, because it has only one form.
 cut aulora-web-guest target/guest-parts
 rm -rf "$out"

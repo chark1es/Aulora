@@ -23,6 +23,8 @@ const KEEP: &str = "degradationPreference";
 /// Makes the track that is sent from the one that a device gives.
 pub trait Shaper {
     fn source(&self) -> &MediaStreamTrack;
+    /// Whether it does everything that was asked for.
+    fn is_whole(&self) -> bool;
     fn set(&self, filter: Filter);
 }
 
@@ -159,10 +161,10 @@ impl Sending {
         }
     }
 
-    /// Whether something is done to it before it is sent.
+    /// Whether everything that was asked for is done to it before it is sent.
     pub fn is_shaped(&self) -> bool {
-        let capture = self.capture.as_ref();
-        capture.is_some_and(|capture| capture.shaper.is_some())
+        let shaper = self.capture.as_ref().and_then(|one| one.shaper.as_ref());
+        shaper.is_some_and(|shaper| shaper.is_whole())
     }
 
     pub fn shape(&self, filter: Filter) {

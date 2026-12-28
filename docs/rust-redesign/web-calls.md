@@ -198,6 +198,16 @@ a drawn copy as in 1.x, so nothing has to be drawn 15 times a second, but it has
 it is a still with the name. Firefox lets no page open one, so there is no button. Both show a shared screen, or
 whoever spoke last.
 
+**V11 is built.** It is RNNoise through `nnnoiseless`, the same version and weights as on the desktop, and as good at
+it: [its numbers](../../rust/crates/media/internals.md#enhanced-noise-suppression) hold here too. It is a Wasm file of
+its own, which only somebody loads who chooses it, and it runs beside the page. Its licence comes with it, and it is in
+the [web client's inventory](../../rust/web/licenses/inventory.toml).
+
+- The browser's own suppression is off only while the network runs. If its file doesn't come within 10 seconds, or
+  something else fails, the microphone is opened with the browser's, and the dialog says that it isn't what was asked.
+- A voice comes 10 ms later with it.
+- Voice isolation (V12) isn't there. Whoever had it on in 1.x gets this, as 1.x did where it couldn't run.
+
 So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
 runtime is Q1 as well, but on the server.
 

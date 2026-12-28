@@ -16,6 +16,7 @@ workspace = true
 features = [
     "AnalyserNode",
     "AudioContext",
+    "AudioContextOptions",
     "AudioContextState",
     "AudioDestinationNode",
     "AudioNode",

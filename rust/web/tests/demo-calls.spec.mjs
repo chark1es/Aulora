@@ -912,7 +912,7 @@ test("devices are chosen in the middle of a call, hold at once, and stay chosen"
   await dialog.getByRole("slider", { name: "Level of the others" }).fill("0.5");
   await expect.poll(() => last("loudness")).toEqual(["loudness", 0.5]);
   await calls.says(0, "unshaped");
-  await expect(dialog.getByText(/^This browser sends your microphone as it is/)).toBeVisible();
+  await expect(dialog.getByText(/^This browser can't do all of that/)).toBeVisible();
   await dialog.getByRole("combobox", { name: /^Largest picture/ }).selectOption("1080p");
   await dialog.getByRole("checkbox", { name: "Join muted" }).check();
   expect(await chosen(page)).toEqual({
@@ -1200,6 +1200,84 @@ test("after a yes the camera of a hidden room still waits for a click", async ({
   expect(await calls.pictures()).toEqual([]);
   await camera.click();
   await expect(camera).toHaveAttribute("aria-pressed", "true");
+});
+
+test("the network takes hiss away and leaves a voice, in this browser", async ({ page }) => {
+  await start(page, "/chat/porch");
+  // The files of the build, on the thread for sound, but with a sound that is made up.
+  const change = (what) =>
+    page.evaluate(async (what) => {
+      const named = (name) => document.querySelector(`meta[name=${name}]`).content;
+      const network = await (await fetch(named("quiet"))).arrayBuffer();
+      const RATE = 48_000;
+      const context = new OfflineAudioContext(1, 3 * RATE, RATE);
+      await context.audioWorklet.addModule(named("voice"));
+      const buffer = context.createBuffer(1, 3 * RATE, RATE);
+      const sound = buffer.getChannelData(0);
+      let [seed, once, twice] = [1, 0, 0];
+      for (let at = 0; at < sound.length; at++) {
+        if (what === "hiss") {
+          seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+          once += 0.5 * ((seed >>> 16) / 65_536 - 0.5 - once);
+          twice += 0.5 * (once - twice);
+          sound[at] = twice;
+        } else {
+          for (let tone = 1; tone < 25; tone++) {
+            sound[at] += Math.sin((2 * Math.PI * 140 * tone * at) / RATE) / tone;
+          }
+        }
+      }
+      // After a second, when also the delay is over.
+      const loud = (all) => {
+        const part = all.subarray(RATE);
+        return 10 * Math.log10(part.reduce((sum, one) => sum + one * one, 0) / part.length + 1e-12);
+      };
+      const wanted = what === "hiss" ? -50 : -26;
+      const gain = 10 ** ((wanted - loud(sound)) / 20);
+      for (let at = 0; at < sound.length; at++) sound[at] *= gain;
+      const source = new AudioBufferSourceNode(context, { buffer });
+      const processorOptions = { gain: 1, open: 0, network };
+      const filter = new AudioWorkletNode(context, "filter", {
+        processorOptions,
+        outputChannelCount: [1],
+      });
+      source.connect(filter).connect(context.destination);
+      source.start();
+      const out = await context.startRendering();
+      return loud(out.getChannelData(0)) - wanted;
+    }, what);
+  expect(await change("hiss")).toBeLessThan(-20);
+  expect(Math.abs(await change("voice"))).toBeLessThan(1);
+});
+
+test("the network is offered with its licence, and takes the browser's place", async ({
+  page,
+  server,
+  rust,
+}) => {
+  // As 1.x kept it.
+  await equipped(page, { enhancedNoiseSuppression: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const about = async (what) => (await calls.heard())[0].filter(([name]) => name === what);
+  await expect.poll(() => about("network")).not.toHaveLength(0);
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  const noise = dialog.getByRole("combobox", { name: "Noise" });
+  await expect(noise).toHaveValue("network");
+  const licence = await dialog.getByRole("link", { name: "Licence of RNNoise" }).getAttribute("href");
+  const text = await page.request.get(licence);
+  expect(text.ok()).toBe(true);
+  expect(await text.text()).toContain("Xiph.Org Foundation");
+  const opened = (await about("microphone")).length;
+  await noise.selectOption("Remove steady noise");
+  await expect.poll(async () => (await about("microphone")).length).toBe(opened + 1);
+  await expect(dialog.getByRole("link", { name: "Licence of RNNoise" })).toHaveCount(0);
+  expect(await chosen(page)).toMatchObject({
+    noiseSuppression: true,
+    enhancedNoiseSuppression: false,
+    voiceIsolation: false,
+  });
 });
 
 test("signing out ends the call", async ({ page, server, rust }) => {

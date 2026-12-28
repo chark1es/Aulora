@@ -196,6 +196,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Guest page, Wasm | 82 kB (80 kB before its second JSON parser was gone) |
 | Guest page, later: the call | 82 kB (78 kB before) |
 | Fonts | 120 kB (now 118 kB) |
+| When chosen: the noise network | 160 kB (not measured yet) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
@@ -292,6 +293,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens`. One sheet for all features, so a class stands under the heading of one of them, which a test checks |
+| [`crates/quiet`](crates/quiet/src/lib.rs) | RNNoise for microphones, with its [licence](crates/quiet/licenses/RNNOISE.txt). It runs beside the page |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |

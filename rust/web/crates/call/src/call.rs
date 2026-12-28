@@ -2,7 +2,7 @@
 //! engine, so a page may call it from within its own listener.
 use crate::{
     engine::Engine,
-    filter::shape,
+    filter::{network, shape},
     hearing::Sound,
     js,
     mail::{Event, Mail},
@@ -225,8 +225,24 @@ impl Call {
         let wish = self.wish(Source::Microphone);
         let options = MediaStreamConstraints::new();
         options.set_audio(constraints);
-        let raw = opened(&options).await?;
-        let shaped = shape(&raw, filter).await;
+        let network = if filter.network {
+            network().await
+        } else {
+            None
+        };
+        // Two in a row would make a voice hollow. Without ours the browser's own stays.
+        let own = |on: bool| js::set(constraints, "noiseSuppression", &on.into());
+        if network.is_some() {
+            own(false);
+        }
+        let mut raw = opened(&options).await?;
+        let mut shaped = shape(&raw, filter, network.as_ref()).await;
+        if network.is_some() && shaped.is_none() {
+            raw.stop();
+            own(true);
+            raw = opened(&options).await?;
+            shaped = shape(&raw, filter, None).await;
+        }
         let (track, shaper) = shaped.map_or((raw, None), |(made, shaper)| (made, Some(shaper)));
         let capture = Capture {
             source: Source::Microphone,

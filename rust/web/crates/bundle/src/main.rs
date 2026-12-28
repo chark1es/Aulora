@@ -12,6 +12,8 @@ const WORKER: &str = include_str!("sw.js");
 const BOOT: &str = include_str!("boot.js");
 /// Runs beside the page, so it can't be a part of a program.
 const VOICE: &str = include_str!("../../call/src/voice.js");
+/// Has to be there for whoever gets the network.
+const QUIET_LICENCE: &str = include_str!("../../quiet/licenses/RNNOISE.txt");
 const ICON: &[u8] = include_bytes!("../../../../crates/ui-gpui/assets/aulora.svg");
 /// What `wasm-split-cli` writes to load the parts.
 const LOADER: &str = "__wasm_split.js";
@@ -140,6 +142,20 @@ impl Output {
         fs::write(self.root.join("assets").join(&name), body)?;
         self.assets.push(name.clone());
         Ok(name)
+    }
+
+    /// The noise network, if the build has one, and how the client finds it.
+    fn quiet(&mut self, bindings: &Path) -> io::Result<String> {
+        let file = bindings.join("beside/quiet.wasm");
+        if !file.exists() {
+            return Ok(String::new());
+        }
+        let network = self.asset("quiet", "wasm", &stripped(&fs::read(file)?)?)?;
+        let licence = self.asset("quiet-licence", "txt", QUIET_LICENCE.as_bytes())?;
+        Ok(format!(
+            "\n    <meta name=\"quiet\" content=\"/assets/{network}\" />\
+             \n    <meta name=\"quiet-licence\" content=\"/assets/{licence}\" />"
+        ))
     }
 
     /// Writes one entry's module and the script that starts it.
@@ -275,13 +291,16 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
     let voice = out.asset("voice", "js", VOICE.as_bytes())?;
     let voice = format!("<meta name=\"voice\" content=\"/assets/{voice}\" />");
     let (boot, head) = out.entry("app", app)?;
+    let quiet = out.quiet(app)?;
     let head = format!(
-        "{head}\n    {voice}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />"
+        "{head}\n    {voice}{quiet}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />"
     );
     let index = page("Aulora", &style, &boot, &head);
     fs::write(root.join("index.html"), &index)?;
-    // The worker keeps only what the signed-in client needs.
-    let kept: Vec<String> = out.assets.iter().map(|a| format!("/assets/{a}")).collect();
+    // The worker keeps only what the signed-in client needs. Few people choose the noise
+    // network, and the browser keeps it for them.
+    let kept = out.assets.iter().filter(|name| !name.starts_with("quiet"));
+    let kept: Vec<String> = kept.map(|name| format!("/assets/{name}")).collect();
     let version = digest(index.as_bytes());
     let worker = WORKER
         .replace("__VERSION__", &version)
@@ -425,6 +444,25 @@ mod tests {
             .join(FONTS);
         let out = root.join("out");
         build(&app, &guest, &fonts, &out).unwrap();
+        let has_quiet = |page: &str| {
+            let page = fs::read_to_string(out.join(page)).unwrap();
+            page.contains("name=\"quiet\"")
+        };
+        assert!(!has_quiet("index.html"));
+        fs::create_dir(app.join("beside")).unwrap();
+        fs::write(app.join("beside/quiet.wasm"), wasm("network")).unwrap();
+        build(&app, &guest, &fonts, &out).unwrap();
+        assert!(has_quiet("index.html") && !has_quiet("guest.html"));
+        let network = format!(
+            "quiet.{}.wasm",
+            digest(&stripped(&wasm("network")).unwrap())
+        );
+        assert!(out.join("assets").join(&network).exists());
+        assert!(
+            !fs::read_to_string(out.join("sw.js"))
+                .unwrap()
+                .contains(&network)
+        );
         let read = |name: &str| fs::read_to_string(out.join(name)).unwrap();
         let voice = read("index.html");
         let voice = voice
