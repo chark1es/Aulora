@@ -206,7 +206,8 @@ pub async fn issue_setup_token(state: &State, rotate: bool) -> Result<Option<Str
 /// and nobody owns it yet. Returns whether it did.
 pub async fn seed_owner(state: &State) -> Result<bool> {
     let env = state.env();
-    let (Some(email), Some(password)) = (env.get("OWNER_EMAIL"), env.get("OWNER_PASSWORD")) else {
+    let (Some(email), Some(password)) = (env.get("OWNER_EMAIL"), env.exact("OWNER_PASSWORD"))
+    else {
         return Ok(false);
     };
     let workspace = env.get("WORKSPACE_NAME").unwrap_or("Aulora");

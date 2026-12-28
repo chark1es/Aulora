@@ -68,6 +68,13 @@ jobs:
             export "SERVICE_PASSWORD_64_$name=fixture"
           done
           docker compose -f deploy/compose.coolify.yaml --profile '*' config --quiet
+          # Coolify starts no profiles, so there the token turns the transcriber on.
+          transcribers() {
+            docker compose -f deploy/compose.coolify.yaml config --format json |
+              jq .services.transcriber.deploy.replicas
+          }
+          [ "$(transcribers)" = 0 ]
+          [ "$(TRANSCRIBER_TOKEN=fixture transcribers)" = 1 ]
       - run: cargo test -p aulora-operator --locked --no-fail-fast
       - name: Test the server's part against Postgres
         env:
@@ -211,8 +218,8 @@ jobs:
             scripts: install roles update service
           - part: back up, damage, restore, Vault
             scripts: backup vault
-          - part: move from 1.x, TLS, old addresses, calls
-            scripts: import tls
+          - part: owner, move from 1.x, TLS, old addresses, calls
+            scripts: owner import tls
     name: stack (${{ matrix.part }})
     env:
       FROM: 2.0.0-ci.1

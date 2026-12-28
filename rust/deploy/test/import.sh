@@ -23,8 +23,33 @@ if ctl install --yes --no-start --answers "$work/answers" 2> "$work/errors"; the
   fail 'it would end the notifications of every browser'
 fi
 grep -q 'Copy both from the old server' "$work/errors"
-"$ctl" push-keys >> "$work/answers"
+
+step 'a server that was set up without them learns them from the old .env'
+answers > "$work/answers"
 ctl install --yes --no-start --answers "$work/answers"
+new=$(setting AULORA_ENCRYPTION_KEY)
+{
+  echo 'SITE_URL=http://localhost:8080/'
+  cat "$old/answers"
+  "$ctl" push-keys
+  echo 'POSTGRES_PASSWORD=synthetic-of-the-old-server'
+} > "$work/old.env"
+of_old() { sed -n "s/^$1=//p" "$work/old.env" | tr -d "'\""; }
+cp "$site/.env" "$work/before"
+ctl import --old-env "$work/old.env" < /dev/null | tee "$work/compared"
+cmp "$site/.env" "$work/before" || fail 'it changed something without an answer'
+grep -q 'missing here: .*BETTER_AUTH_SECRET' "$work/compared"
+grep -q 'different here: .*AULORA_ENCRYPTION_KEY' "$work/compared"
+for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PRIVATE_KEY; do
+  if grep -qF -- "$(of_old $name)" "$work/compared"; then fail "it showed $name"; fi
+done
+if grep -q POSTGRES_PASSWORD "$work/compared"; then fail 'the new database has its own password'; fi
+printf 'yes\n%.0s' {1..9} | ctl import --old-env "$work/old.env"
+for name in AULORA_ENCRYPTION_KEY AULORA_ENCRYPTION_KEY_VERSION BETTER_AUTH_SECRET \
+  VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+  [ "$(setting $name)" = "$(of_old $name)" ] || fail "it didn't take over $name"
+done
+[ "$(setting AULORA_ENCRYPTION_KEY)" != "$new" ]
 move() { ctl import "$old" --digest "$digest" --rehearsal; }
 
 step 'another digest is refused'

@@ -13,6 +13,7 @@ pub enum To {
     Owner,
     LiveKit,
     Turn,
+    Transcriber,
     Postgres,
     Storage,
     /// Compose itself, or `auloractl`.
@@ -73,23 +74,23 @@ const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
 const PEOPLE: &[To] = &[To::Server, To::Owner];
 const HOST: &[To] = &[To::Host];
 
-const WORKSPACE: &str = "Workspace and first owner";
-const NETWORK: &str = "Addresses and TLS";
-const MAIL: &str = "Mail";
-const SIGN_IN: &str = "Sign-in";
+pub(crate) const WORKSPACE: &str = "Workspace and first owner";
+pub(crate) const NETWORK: &str = "Addresses and TLS";
+pub(crate) const MAIL: &str = "Mail";
+pub(crate) const SIGN_IN: &str = "Sign-in";
 const CHAT: &str = "Chat";
-const MOVE: &str = "Moving from 1.x";
-const ENCRYPTION: &str = "Encryption keys";
+pub(crate) const MOVE: &str = "Moving from 1.x";
+pub(crate) const ENCRYPTION: &str = "Encryption keys";
 const DATABASE: &str = "Database";
-const OBJECTS: &str = "File storage";
-const CALLS: &str = "Calls";
+pub(crate) const OBJECTS: &str = "File storage";
+pub(crate) const CALLS: &str = "Calls";
 const MEETINGS: &str = "Meetings";
-const PUSH: &str = "Push notifications";
-const CONNECTED: &str = "Connected accounts";
+pub(crate) const PUSH: &str = "Push notifications";
+pub(crate) const CONNECTED: &str = "Connected accounts";
 const BOTS: &str = "Bots";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
-const LICENSE: &str = "Commercial license";
+pub(crate) const LICENSE: &str = "Commercial license";
 
 /// What the installer makes up if it isn't set.
 const MADE: &str = "generated";
@@ -768,15 +769,43 @@ pub const SETTINGS: &[Setting] = &[
         MEETINGS,
         "TRANSCRIBER_TOKEN",
         "",
-        SERVER,
-        "The secret that the server shares with the transcriber. Without it there are no transcripts.",
+        &[To::Server, To::Transcriber],
+        "The secret that the server shares with the transcriber. Without it there are no transcripts. `auloractl transcriber on` makes one. On Coolify, setting it is what turns the transcriber on.",
     ),
     set(
         MEETINGS,
         "TRANSCRIBER_URL",
         "http://transcriber:8787",
         SERVER,
-        "Where the server reaches the transcriber.",
+        "Where the server reaches the transcriber. Set it only for one of your own.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_MEMORY_LIMIT",
+        "2g",
+        &[To::Transcriber],
+        "How much memory the transcriber may use. Its model takes up to 1.5 GB.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_CPUS",
+        "2",
+        &[To::Transcriber],
+        "How many processors it may use. Docker refuses more than the machine has.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_THREADS",
+        "chosen by itself",
+        &[To::Transcriber],
+        "How many threads work on one piece of sound.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_MAX_STREAMS",
+        "32",
+        &[To::Transcriber],
+        "How many voices it takes at the same time.",
     ),
     set(
         MEETINGS,
@@ -1013,6 +1042,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         UPDATES,
+        "AULORA_TRANSCRIBER_IMAGE",
+        "the one of 1.x",
+        HOST,
+        "Another image for the transcriber, by digest. It has to speak the same protocol.",
+    ),
+    set(
+        UPDATES,
         "COMPOSE_PROJECT_NAME",
         "aulora",
         HOST,
@@ -1023,7 +1059,7 @@ pub const SETTINGS: &[Setting] = &[
         "COMPOSE_PROFILES",
         "",
         HOST,
-        "Optional services: `calls`, `turn` and `vault`, with commas between them.",
+        "Optional services: `calls`, `turn`, `transcriber` and `vault`, with commas between them.",
     ),
     set(
         UPDATES,
@@ -1277,6 +1313,7 @@ mod tests {
             ("backup", To::Backup),
             ("operator", To::Owner),
             ("coturn", To::Turn),
+            ("transcriber", To::Transcriber),
             ("postgres", To::Postgres),
             ("minio", To::Storage),
         ];
@@ -1337,15 +1374,44 @@ mod tests {
         }
     }
 
+    /// Another program is exchanged in this service and nowhere else.
+    #[test]
+    fn the_transcriber_is_off_by_default_and_the_same_in_both_files() {
+        let block = |file: &str| -> (Vec<String>, Vec<String>) {
+            let services = services(file);
+            let lines = services["transcriber"].lines().map(str::trim);
+            let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+            let switch = |line: &str| {
+                ["profiles:", "deploy:", "replicas:"]
+                    .iter()
+                    .any(|start| line.starts_with(start))
+            };
+            lines.map(str::to_owned).partition(|line| switch(line))
+        };
+        let (bundled, coolify) = (block(COMPOSE), block(COOLIFY));
+        assert_eq!(bundled.1, coolify.1);
+        assert_eq!(bundled.0, ["profiles: [transcriber]"]);
+        // Coolify starts no profiles, so the token says it there.
+        assert_eq!(coolify.0, ["deploy:", "replicas: 0${TRANSCRIBER_TOKEN:+1}"]);
+        let text = bundled.1.join("\n");
+        for path in ["ingest", "model", "hello"] {
+            assert!(text.contains(&format!("http://server:38200/transcription/{path}")));
+        }
+        assert!(text.contains("mem_limit:") && !text.contains("ports:"));
+    }
+
     #[test]
     fn every_foreign_image_is_pinned() {
         for file in [COMPOSE, COOLIFY] {
             for line in file.lines() {
                 if let Some(image) = line.trim().strip_prefix("image: ") {
                     let pinned = image
+                        .trim_end_matches('}')
                         .split_once("@sha256:")
                         .is_some_and(|(_, digest)| digest.len() == 64);
-                    assert!(pinned || image.starts_with("${AULORA_"), "{image}");
+                    // Ours come from the release, and nothing starts without it.
+                    let released = image.starts_with("${AULORA_") && image.contains("_IMAGE:?");
+                    assert!(pinned || released, "{image}");
                 }
             }
         }

@@ -15,6 +15,8 @@
 #   `auloractl push-keys`. A server that comes from 1.x keeps its old pair
 #   AULORA_VERSION and the three AULORA_*_IMAGE lines of the release, which
 #   `auloractl release show` prints after it has checked the signature
+# For transcripts of calls, set TRANSCRIBER_TOKEN too, from `openssl rand -hex 32`.
+# It takes up to 2 GB of memory.
 # Then open 7881/tcp and 7882/udp for calls, and 3478 for the relay once
 # TURN_URLS points at it.
 #
@@ -404,10 +406,40 @@ services:
       - "3478:3478/tcp"
     networks: [relay]
 
+  # Turns the voices of a call into text, for transcripts. It runs once
+  # TRANSCRIBER_TOKEN is set, and not before.
+  # The program and its image are those of 1.x, which still say "Convex" for
+  # the server. Only this service knows them, so another program is exchanged
+  # here. It downloads its model when an owner asks, so it needs the Internet.
+  transcriber:
+    <<: *sealed
+    image: ${AULORA_TRANSCRIBER_IMAGE:-ghcr.io/chark1es/aulora-transcriber:1.9.1@sha256:48cc9aa8d6353baffe60c53b645e430774c997e227a6ccce38b3bc42e81d0998}
+    # 0 or 01, because Coolify starts no profiles.
+    deploy:
+      replicas: 0${TRANSCRIBER_TOKEN:+1}
+    environment:
+      TRANSCRIBER_TOKEN: ${TRANSCRIBER_TOKEN:-}
+      CONVEX_INGEST_URL: http://server:38200/transcription/ingest
+      CONVEX_MODEL_STATUS_URL: http://server:38200/transcription/model
+      CONVEX_HELLO_URL: http://server:38200/transcription/hello
+      MODELS_DIR: /models
+      TRANSCRIBER_THREADS: ${TRANSCRIBER_THREADS:-}
+      TRANSCRIBER_MAX_STREAMS: ${TRANSCRIBER_MAX_STREAMS:-32}
+    volumes: ["transcriber:/models"]
+    tmpfs: ["/tmp:size=64m,mode=1777", "/home/transcriber:size=8m,mode=755"]
+    pids_limit: 512
+    mem_limit: ${TRANSCRIBER_MEMORY_LIMIT:-2g}
+    cpus: ${TRANSCRIBER_CPUS:-2}
+    # The same network as the proxy and the server, and only that one. With a
+    # network of its own, the proxy would have two addresses, and the server
+    # believes only one.
+    networks: [front]
+
 volumes:
   postgres:
   minio:
   backup:
+  transcriber:
 
 networks:
   # Nothing in it reaches the Internet or can be reached from there.

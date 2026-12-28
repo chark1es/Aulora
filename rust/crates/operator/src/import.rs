@@ -2,6 +2,7 @@
 //! that sees the export and the database while nothing else writes to either.
 use crate::{
     host::{Folder, Machine, download},
+    old_env::{self, Ask},
     push,
     update::{Stage, Updater},
 };
@@ -49,17 +50,21 @@ pub fn run(
     export: &Path,
     step: &Step,
     json: bool,
+    old: Option<(&Path, Ask<'_>)>,
 ) -> anyhow::Result<()> {
-    let env = folder
-        .load()
-        .context("write the settings first, with auloractl install --no-start")?;
+    let first = "write the settings first, with auloractl install --no-start";
+    folder.load().context(first)?;
+    let _lock = folder.lock()?;
+    if let Some((file, ask)) = old {
+        old_env::run(machine, folder, file, ask)?;
+    }
+    let env = folder.load().context(first)?;
     // Nothing else would say that everyone's browser stays silent from now on.
     ensure!(
         env.get(push::PUBLIC).is_some() && env.get(push::PRIVATE).is_some(),
         "VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are missing. Copy both from the old server's .env, \
          because browsers know the server by them"
     );
-    let _lock = folder.lock()?;
     let updater = Updater {
         machine,
         folder,
@@ -167,7 +172,7 @@ mod tests {
     fn nothing_else_runs_while_the_export_comes_in() {
         let (place, export) = place();
         let fake = Fake::new(|_| Ok(String::new()));
-        run(&fake, &place.0, export.0.path(), &copy(), false).unwrap();
+        run(&fake, &place.0, export.0.path(), &copy(), false, None).unwrap();
         let order = [
             "stop server backup",
             "operator setup-database",
@@ -179,7 +184,7 @@ mod tests {
         let verify = Step::Verify {
             accept_rejected: Some("2".into()),
         };
-        run(&fake, &place.0, export.0.path(), &verify, true).unwrap();
+        run(&fake, &place.0, export.0.path(), &verify, true, None).unwrap();
         assert_eq!(
             fake.count("import --verify /export --accept-rejected 2 --json"),
             1
@@ -195,7 +200,7 @@ mod tests {
                 let running = served && call.contains("ps --status running");
                 Ok(if running { "id" } else { "" }.into())
             });
-            assert!(run(&fake, &place.0, export.0.path(), &copy(), false).is_err());
+            assert!(run(&fake, &place.0, export.0.path(), &copy(), false, None).is_err());
             assert_eq!(fake.count("up -d"), usize::from(served));
         }
     }
@@ -205,7 +210,7 @@ mod tests {
         let (place, export) = place();
         std::fs::remove_file(export.0.path().join("convex.zip")).unwrap();
         let fake = Fake::new(|_| Ok(String::new()));
-        assert!(run(&fake, &place.0, export.0.path(), &copy(), false).is_err());
+        assert!(run(&fake, &place.0, export.0.path(), &copy(), false, None).is_err());
         assert_eq!(fake.calls.borrow().len(), 0);
     }
 
@@ -214,9 +219,36 @@ mod tests {
         let (place, export) = place();
         EnvFile::default().save(&place.0.env()).unwrap();
         let fake = Fake::new(|_| Ok(String::new()));
-        let error = run(&fake, &place.0, export.0.path(), &copy(), false).unwrap_err();
+        let error = run(&fake, &place.0, export.0.path(), &copy(), false, None).unwrap_err();
         assert!(error.to_string().contains("VAPID_PUBLIC_KEY"));
         assert_eq!(fake.calls.borrow().len(), 0);
+    }
+
+    #[test]
+    fn the_old_settings_come_before_the_data() {
+        let (place, export) = place();
+        EnvFile::default().save(&place.0.env()).unwrap();
+        let old = place.0.path().join("old.env");
+        std::fs::write(
+            &old,
+            "SITE_URL=https://team.example.com\nVAPID_PUBLIC_KEY=a\n",
+        )
+        .unwrap();
+        let fake = Fake::new(|_| Ok(String::new()));
+        let no: Ask<'_> = &|_| false;
+        let path = export.0.path();
+        let result = run(
+            &fake,
+            &place.0,
+            path,
+            &copy(),
+            false,
+            Some((old.as_path(), no)),
+        );
+        assert!(result.is_err());
+        let said = fake.said.borrow().join("\n");
+        assert!(said.contains("missing here") && said.contains("VAPID_PUBLIC_KEY"));
+        assert_eq!(fake.count("operator"), 0);
     }
 
     #[test]

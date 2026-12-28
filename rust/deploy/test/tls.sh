@@ -225,6 +225,34 @@ relayed_over_tls
   fail 'the relay was restarted, which ends calls'
 [ "$(stat -c %a "$site/tls/tls.key")" = 600 ]
 
+step 'a transcriber, once somebody turns it on'
+ctl transcriber on
+knock() { python3 -I "$here/voice.py" team.example.com 8443 "$work/authority.pem"; }
+wait_for 90 'the transcriber' knock
+knock
+listener=$(compose ps -q transcriber)
+facts=$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.Config.User}}' "$listener")
+[ "$facts" = '2147483648 true [ALL] transcriber' ] || fail "it isn't locked down: $facts"
+[ -z "$(docker port "$listener")" ] || fail 'it is open to the outside'
+for path in health admin/model ws/ ''; do
+  [ "$(code "https://team.example.com:8443/transcribe/$path")" = 404 ] || fail "/transcribe/$path is open"
+done
+knows_token() {
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" |
+    has -xF "TRANSCRIBER_TOKEN=$(setting TRANSCRIBER_TOKEN)"
+}
+[ -n "$(setting TRANSCRIBER_TOKEN)" ]
+knows_token "$listener"
+knows_token "$(compose ps -q server)" || fail 'the server has another token'
+
+step 'and off again'
+ctl transcriber off
+[ -z "$(docker ps -aq --filter label=com.docker.compose.service=transcriber)" ] || fail 'it is still there'
+[ -z "$(setting TRANSCRIBER_TOKEN)" ]
+[ "$(code https://team.example.com:8443/transcribe/ws)" = 503 ]
+docker volume inspect aulora_transcriber > /dev/null || fail 'its model is gone'
+ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
+
 step 'while the server is away, clients hear so'
 compose stop server
 [ "$(code https://team.example.com:8443/v2/config)" = 503 ]

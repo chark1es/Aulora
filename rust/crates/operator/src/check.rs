@@ -66,6 +66,23 @@ pub fn email(text: &str) -> anyhow::Result<String> {
     Ok(text.to_owned())
 }
 
+/// What the server asks of the first owner's password. It would refuse another
+/// one too, but only at its start, which then fails.
+pub fn owner_password(text: &str) -> anyhow::Result<String> {
+    let length = text.chars().count();
+    let has = |kind: fn(&char) -> bool| usize::from(text.chars().any(|c| kind(&c)));
+    let kinds = has(char::is_ascii_lowercase)
+        + has(char::is_ascii_uppercase)
+        + has(char::is_ascii_digit)
+        + has(|c| !c.is_ascii_alphanumeric());
+    ensure!(
+        (8..=128).contains(&length) && (length >= 16 || kinds >= 3),
+        "a password needs 8 characters with three of lower case, upper case, numbers and symbols, \
+         or 16 characters of any kind, and at most 128"
+    );
+    Ok(text.to_owned())
+}
+
 /// The setting with the root key of `local`. A server from 1.x can have the
 /// older one, and gets no other, because its data is sealed with it.
 pub fn root_key(env: &EnvFile) -> Option<&'static str> {
@@ -82,6 +99,35 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         None => problems.push("AULORA_SITE_URL is missing. It is the public address".into()),
         Some(Err(e)) => problems.push(format!("AULORA_SITE_URL: {e:#}")),
         Some(Ok(_)) => {}
+    }
+    if let Some(Err(e)) = get("OWNER_EMAIL").map(email) {
+        problems.push(format!("OWNER_EMAIL: {e:#}"));
+    }
+    if let Some(password) = env.exact("OWNER_PASSWORD") {
+        if let Err(e) = owner_password(password) {
+            problems.push(format!("OWNER_PASSWORD: {e:#}"));
+        }
+        if get("OWNER_EMAIL").is_none() {
+            problems.push("OWNER_PASSWORD needs OWNER_EMAIL, the address of its account".into());
+        }
+    }
+    // These become a part of an address, or of another program's file. The
+    // installer makes up fitting ones, and people can bring others.
+    for (name, also) in [
+        ("POSTGRES_PASSWORD", "-_.~"),
+        ("AULORA_DB_OWNER_PASSWORD", "-_.~"),
+        ("AULORA_DB_SERVER_PASSWORD", "-_.~"),
+        ("AULORA_DB_BACKUP_PASSWORD", "-_.~"),
+        ("LIVEKIT_API_KEY", "-_.~+/="),
+        ("LIVEKIT_API_SECRET", "-_.~+/="),
+        ("TURN_SECRET", "-_.~+/="),
+    ] {
+        let fits = |c: char| c.is_ascii_alphanumeric() || also.contains(c);
+        if !env.exact(name).unwrap_or_default().chars().all(fits) {
+            problems.push(format!(
+                "{name} may only have letters without accents, digits and {also}"
+            ));
+        }
     }
     if get("AULORA_EMAIL_FROM").is_none() {
         problems.push("AULORA_EMAIL_FROM is missing. It is the sender of the server's mail".into());
@@ -141,6 +187,12 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
     }
     if on("turn") && (get("TURN_SECRET").is_none() || get("TURN_URLS").is_none()) {
         problems.push("the call relay is on, and TURN_SECRET or TURN_URLS is missing".into());
+    }
+    if on("transcriber") && get("TRANSCRIBER_TOKEN").is_none() {
+        problems.push(
+            "the transcriber is on, and TRANSCRIBER_TOKEN is missing. Run auloractl transcriber on"
+                .into(),
+        );
     }
     let secure = get("TURN_URLS").is_some_and(|urls| urls.contains("turns:"));
     if on("turn") && secure && get("AULORA_TLS") != Some("on") {
@@ -444,6 +496,21 @@ mod tests {
         for (address, count) in [("192.168.1.20", 4), ("192.168.1.0/24", 5), ("a.example", 5)] {
             env.set("NODE_IP", address);
             assert_eq!(problems(&env).len(), count, "{address}");
+        }
+        env.set("NODE_IP", "192.168.1.20");
+        for (name, value, count) in [
+            ("OWNER_PASSWORD", "hunter2", 6),
+            ("OWNER_EMAIL", "mira", 6),
+            ("OWNER_EMAIL", "mira@example.com", 5),
+            ("OWNER_PASSWORD", " Hunter 2 $# ", 4),
+            ("AULORA_DB_SERVER_PASSWORD", "p@ss", 5),
+            ("AULORA_DB_SERVER_PASSWORD", "pass", 4),
+            ("TURN_SECRET", "a b", 5),
+        ] {
+            env.set(name, value);
+            let found = problems(&env);
+            assert_eq!(found.len(), count, "{name}: {found:?}");
+            assert!(!found.join(" ").contains("unter"));
         }
         env.set("SMPT_HOST", "typo");
         assert_eq!(unknown(&env), ["SMPT_HOST"]);

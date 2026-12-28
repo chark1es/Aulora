@@ -3,13 +3,14 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import struct
 import sys
 import time
 import urllib.error
 import urllib.request
 
-PASSWORD = "a long synthetic password 7391"
+PASSWORD = os.environ.get("CI_PASSWORD", "a long synthetic password 7391")
 EMAIL = "owner@example.com"
 
 
@@ -100,6 +101,8 @@ def main():
         # A code works once, and the one before may have been this one.
         time.sleep(31)
         print(client.sign_in(rest[0]))
+    elif what == "password":
+        print(client.sign_in())
     elif what == "alive":
         client.token = rest[0]
         print(client.query("identity.me")["email"])

@@ -417,6 +417,32 @@ services:
       - "5349:5349/tcp"
     networks: [relay]
 
+  # Turns the voices of a call into text, for transcripts. `auloractl transcriber on` starts it.
+  # The program and its image are those of 1.x, which still say "Convex" for
+  # the server. Only this service knows them, so another program is exchanged
+  # here. It downloads its model when an owner asks, so it needs the Internet.
+  transcriber:
+    <<: *sealed
+    image: ${AULORA_TRANSCRIBER_IMAGE:-ghcr.io/chark1es/aulora-transcriber:1.9.1@sha256:48cc9aa8d6353baffe60c53b645e430774c997e227a6ccce38b3bc42e81d0998}
+    profiles: [transcriber]
+    environment:
+      TRANSCRIBER_TOKEN: ${TRANSCRIBER_TOKEN:-}
+      CONVEX_INGEST_URL: http://server:38200/transcription/ingest
+      CONVEX_MODEL_STATUS_URL: http://server:38200/transcription/model
+      CONVEX_HELLO_URL: http://server:38200/transcription/hello
+      MODELS_DIR: /models
+      TRANSCRIBER_THREADS: ${TRANSCRIBER_THREADS:-}
+      TRANSCRIBER_MAX_STREAMS: ${TRANSCRIBER_MAX_STREAMS:-32}
+    volumes: ["transcriber:/models"]
+    tmpfs: ["/tmp:size=64m,mode=1777", "/home/transcriber:size=8m,mode=755"]
+    pids_limit: 512
+    mem_limit: ${TRANSCRIBER_MEMORY_LIMIT:-2g}
+    cpus: ${TRANSCRIBER_CPUS:-2}
+    # The same network as the proxy and the server, and only that one. With a
+    # network of its own, the proxy would have two addresses, and the server
+    # believes only one.
+    networks: [front]
+
   # A key manager on the same machine. `auloractl vault setup` prepares it, and
   # `auloractl vault unseal` opens it after each restart.
   vault:
@@ -442,6 +468,7 @@ volumes:
   tls:
   certificates:
   vault:
+  transcriber:
 
 networks:
   # Nothing in it reaches the Internet or can be reached from there.

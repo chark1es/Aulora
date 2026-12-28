@@ -144,6 +144,13 @@ pub fn add_profile(env: &mut crate::env_file::EnvFile, name: &str) {
     }
 }
 
+pub fn remove_profile(env: &mut crate::env_file::EnvFile, name: &str) {
+    let old = env.get("COMPOSE_PROFILES").unwrap_or_default();
+    let others = old.split(',').filter(|profile| profile.trim() != name);
+    let others = others.collect::<Vec<_>>().join(",");
+    env.set("COMPOSE_PROFILES", &others);
+}
+
 /// Opens Vault with the key from the file or, if that is elsewhere, `key`.
 pub fn unseal(machine: &dyn Machine, folder: &Folder, key: Option<String>) -> anyhow::Result<()> {
     let vault = Vault { machine };

@@ -10,10 +10,15 @@ auloractl install --yes --answers my.env   # without questions
 auloractl install --dry-run         # what it would do
 ```
 
-It asks for the public address, the first owner's address and a mail relay. It makes up every
-password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
+It asks for the public address, the first owner's address and a mail relay. Whoever types a password
+there gets the owner's account at once. Without one, the installer prints a token, and the account is made
+in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
 can join (exit code 3). Run it again to repair an installation or finish the setup: it keeps the
 settings that are there. [SETTINGS.md](SETTINGS.md) lists every setting.
+
+Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
+one with spaces or `#` into single quotes. A variable that your shell has exported is no answer: only
+`.env` counts.
 
 **Copy `AULORA_ENCRYPTION_KEY` from `.env` to another machine.** No backup can be read without it, and
 backups don't contain it.
@@ -29,6 +34,7 @@ backups don't contain it.
 | `certificate` | Runs before each start and at a renewal: gives the proxy and the relay their own copies |
 | `backup` | Makes the nightly backup and those that owners ask for |
 | `livekit`, `coturn`, `vault` | Optional: `--calls`, `--relay` and `auloractl vault setup` |
+| `transcriber` | Optional: `auloractl transcriber on` |
 
 Images are pinned by digest. A signed release names those of our own.
 
@@ -70,18 +76,48 @@ around the network. `NODE_IP` is the only exception, and never a range. `TURN_UR
 that the apps can reach. `auloractl check` sends
 data through the relay to LiveKit and back.
 
+## Transcripts of calls
+
+`auloractl transcriber on` starts the program that turns voices into text, and `auloractl transcriber off`
+removes it again. It is off by default. An owner then turns transcripts on in the app and downloads the
+model there, about 650 MB. It needs up to 2 GB of memory, which `TRANSCRIBER_MEMORY_LIMIT` limits, and no
+graphics card.
+
+- Clients send each voice to `/transcribe/ws`. Nothing else of the program can be reached from outside,
+  and what it hears it tells the server inside the deployment, where the proxy refuses `/transcription/`.
+- Sound is never stored. Transcripts stay readable after `off`, and the model stays in the volume
+  `transcriber`.
+- It is the program of 1.x. Which one 2.0 will use isn't decided. Only the service `transcriber` in the
+  Compose files knows it, so another one is exchanged there. `AULORA_TRANSCRIBER_IMAGE` tries another image
+  that speaks the same protocol.
+- On Coolify, setting `TRANSCRIBER_TOKEN` turns it on.
+
+## Bots
+
+This server runs no bots itself, and there is no bot runner in this deployment. Whether 2.0 will have one
+isn't decided. Bots that run elsewhere work with their token. **Bots that ran inside a 1.x server move
+with their code and settings, and stand still.** The report of the import names each of them. To go on,
+run the program elsewhere. `AULORA_HOSTED_BOTS` and `BOT_RUNNER_TOKEN` are for tests with a runner of your
+own.
+
 ## Moving from Aulora 1
 
 [The guide](../../docs/rust-redesign/import.md) says what to export, which old settings to bring, and
 what changes for people. On the new machine:
 
 ```sh
-auloractl install --no-start --answers my.env      # with the old secrets and sign-in settings
+auloractl install --no-start                       # asks for the new address and mail relay
+auloractl import --old-env /path/to/old/.env       # takes over what you allow
 auloractl import /path/to/export --digest <sha256>
 auloractl import /path/to/export --verify
 auloractl install                                  # starts it. Look at it before you send anyone there
 ```
 
+- `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, a storage or
+  LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what is missing here or
+  different, never shows a value, and copies nothing without a question. Encryption keys can only change
+  before anything has run here. Settings that an owner saved in the old app aren't in that file, and the
+  import brings those by itself. A value with a `$` it leaves to you, because Compose may have replaced it.
 - `import` keeps the server and the backups stopped and shows the export to the importer read-only. If it
   is interrupted, run the same command again.
 - No server starts on an import that isn't finished and verified. `install`, `check` and `update` say so
@@ -200,5 +236,5 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
 signs them with a key that ends with that job. Then three jobs run `test/` on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
-interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; a rehearsed
-move from 1.x, TLS, the old addresses and calls.
+interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; an owner with
+an awkward password, a rehearsed move from 1.x, TLS, the old addresses, calls and the transcriber.

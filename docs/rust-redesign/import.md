@@ -25,6 +25,8 @@ thrown away.
    | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if it isn't the old one, as far as the export can tell |
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
+   After step 4, `auloractl import --old-env <the old .env>` can do this for you. It lists by name what is
+   missing or different, and takes over what you allow.
 4. Write the new server's settings without starting it: `auloractl install --no-start`. See
    [the deployment guide](../../rust/deploy/README.md#moving-from-aulora-1).
 5. Import, then verify:

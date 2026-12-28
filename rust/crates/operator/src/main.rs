@@ -5,12 +5,15 @@ use aulora_operator::{
     host::{Folder, Host, Machine, ask, ask_secret},
     import::{self, Step},
     install::{self, Options, Unfinished},
-    push, release, service, settings,
+    old_env, push, release, service, settings, transcriber,
     update::{self, Updater},
     vault,
     watch::Watcher,
 };
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 const USAGE: &str = "\
 usage: auloractl <command> [--dir <folder>]
@@ -23,6 +26,7 @@ The installation is in ./aulora unless --dir says otherwise.
       --cert, --key <file> let the bundled proxy use this certificate
       --calls              add LiveKit
       --relay              add LiveKit and a call relay
+      --transcriber        add the program that writes transcripts of calls
       --new-push-keys      end everyone's browser notifications and begin anew
       --yes                ask nothing, and fail if something is missing
       --dry-run            show the plan and change nothing
@@ -31,6 +35,8 @@ The installation is in ./aulora unless --dir says otherwise.
       --local-images <tag> use images that were built on this machine
   import <folder>          move the export of a 1.x server into an empty database
       --digest <sha256>    as `bridge export` printed it
+      --old-env <file>     compare the settings with the .env of the 1.x server, and take over
+                           what you allow. It works without a folder too
       --rehearsal          try it. This database can never become a real server
       --verify             afterwards: compare the database with the export
       --accept-rejected <number>  if the report names damaged rows, exactly so many
@@ -56,6 +62,8 @@ The installation is in ./aulora unless --dir says otherwise.
   restore --forget         give that up. Until then deleted files stay in the storage
   go-live                  let a restored server send mail again
 
+  transcriber on|off       the program that writes transcripts of calls
+
   vault setup              move the root key into the bundled Vault
   vault unseal [--ask]     open it after a restart
   reload-certificate       after a renewal, also with --cert and --key
@@ -75,7 +83,8 @@ struct Args {
     values: Vec<(String, String)>,
 }
 
-const WITH_VALUE: [&str; 10] = [
+const WITH_VALUE: [&str; 11] = [
+    "--old-env",
     "--digest",
     "--accept-rejected",
     "--dir",
@@ -87,7 +96,8 @@ const WITH_VALUE: [&str; 10] = [
     "--local-images",
     "--url",
 ];
-const FLAGS: [&str; 17] = [
+const FLAGS: [&str; 18] = [
+    "--transcriber",
     "--undo",
     "--forget",
     "--rehearsal",
@@ -169,6 +179,7 @@ impl Args {
             certificate: self.certificate()?,
             calls: self.has("--calls") || self.has("--relay"),
             relay: self.has("--relay"),
+            transcriber: self.has("--transcriber"),
             new_push_keys: self.has("--new-push-keys"),
         })
     }
@@ -222,7 +233,24 @@ fn run() -> anyhow::Result<()> {
                 },
                 _ => bail!("import needs either --digest <sha256> or --verify"),
             };
-            import::run(&host, &folder, export.as_ref(), &step, args.has("--json"))
+            let ask: old_env::Ask<'_> = &yes;
+            let old = args.value("--old-env");
+            let old = old.map(|file| (Path::new(file), ask));
+            import::run(
+                &host,
+                &folder,
+                export.as_ref(),
+                &step,
+                args.has("--json"),
+                old,
+            )
+        }
+        ["import"] => {
+            let file = args.value("--old-env");
+            let file = file.context("import needs the folder of an export, or --old-env <file>")?;
+            folder.load()?;
+            let _lock = folder.lock()?;
+            old_env::run(&host, &folder, file.as_ref(), &yes)
         }
         ["check"] => {
             ensure!(
@@ -283,6 +311,14 @@ fn run() -> anyhow::Result<()> {
             folder.load()?;
             updater.go_live()
         }
+        ["transcriber", "on"] => {
+            let _lock = folder.lock()?;
+            transcriber::on(&host, &folder)
+        }
+        ["transcriber", "off"] => {
+            let _lock = folder.lock()?;
+            transcriber::off(&host, &folder)
+        }
         ["vault", "setup"] => {
             let _lock = folder.lock()?;
             vault::setup(&host, &folder)
@@ -329,6 +365,11 @@ fn run() -> anyhow::Result<()> {
         }
         _ => bail!("{USAGE}"),
     }
+}
+
+/// Nobody there to answer is a no.
+fn yes(question: &str) -> bool {
+    ask(question, Some("no")).is_ok_and(|answer| answer == "yes")
 }
 
 fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result<()> {

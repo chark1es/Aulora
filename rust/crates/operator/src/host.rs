@@ -1,6 +1,6 @@
 //! The machine: Docker, the network and the folder of an installation. Tests
 //! replace all of it with [`Machine`].
-use crate::env_file::EnvFile;
+use crate::{env_file::EnvFile, settings::SETTINGS};
 use anyhow::{Context, anyhow, bail, ensure};
 use std::{
     io::Write,
@@ -66,6 +66,12 @@ impl Host {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("docker");
         command.args(args);
+        // Compose prefers a variable of this shell to the one in `.env`. An
+        // exported AWS_REGION would then decide for the server, and only until
+        // someone starts it from elsewhere.
+        for setting in SETTINGS {
+            command.env_remove(setting.name);
+        }
         if self.folder.is_dir() {
             command.current_dir(&self.folder);
         }
@@ -287,16 +293,13 @@ impl Drop for Lock {
     }
 }
 
-/// Reads one answer from the terminal.
+/// Reads one answer from the terminal, without spaces around it.
 pub fn ask(question: &str, default: Option<&str>) -> anyhow::Result<String> {
-    let mut out = std::io::stdout();
-    match default {
-        Some(default) if !default.is_empty() => write!(out, "{question} [{default}]: ")?,
-        _ => write!(out, "{question}: ")?,
-    }
-    out.flush()?;
-    let mut line = String::new();
-    ensure!(std::io::stdin().read_line(&mut line)? > 0, "no answer");
+    let question = match default {
+        Some(default) if !default.is_empty() => format!("{question} [{default}]"),
+        _ => question.to_owned(),
+    };
+    let line = read_line(&question)?;
     let line = line.trim();
     Ok(if line.is_empty() {
         default.unwrap_or_default().to_owned()
@@ -305,7 +308,17 @@ pub fn ask(question: &str, default: Option<&str>) -> anyhow::Result<String> {
     })
 }
 
-/// Reads a password without showing it, where the terminal can do that.
+fn read_line(question: &str) -> anyhow::Result<String> {
+    let mut out = std::io::stdout();
+    write!(out, "{question}: ")?;
+    out.flush()?;
+    let mut line = String::new();
+    ensure!(std::io::stdin().read_line(&mut line)? > 0, "no answer");
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Reads a password without showing it, where the terminal can do that. Spaces
+/// around it stay, because they can belong to it.
 pub fn ask_secret(question: &str) -> anyhow::Result<String> {
     let quiet = |on: bool| {
         cfg!(unix)
@@ -321,7 +334,7 @@ pub fn ask_secret(question: &str) -> anyhow::Result<String> {
     } else {
         format!("{question} (it will be visible)")
     };
-    let answer = ask(&label, None);
+    let answer = read_line(&label);
     if hidden {
         quiet(false);
         println!();
@@ -428,7 +441,21 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::{fake::Temporary, why_silent};
+    use super::{Host, fake::Temporary, why_silent};
+
+    #[test]
+    fn settings_come_from_the_file_and_not_from_the_shell() {
+        let command = Host::new(".").command(&["info"]);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .filter_map(|(name, _)| name.to_str())
+            .collect();
+        for name in ["SMTP_PASSWORD", "AWS_REGION", "COMPOSE_PROFILES"] {
+            assert!(removed.contains(&name), "{name}");
+        }
+        assert!(!removed.contains(&"DOCKER_HOST") && !removed.contains(&"PATH"));
+    }
 
     #[test]
     fn silence_has_a_reason() {
