@@ -1053,6 +1053,7 @@ mod tests {
                 sheet: 0,
                 cells: cells.iter().map(cell).collect(),
             }],
+            from_1904: false,
         })
     }
 
