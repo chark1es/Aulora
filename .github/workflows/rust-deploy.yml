@@ -266,7 +266,7 @@ jobs:
           key: deploy-ctl-v1
       - name: Find the version before this one
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: 8dfdcf005b8e691b2a39bda1cba2fc47572f8e26
         run: |
           # The newest release of 2.x that this grew from. Before there is one, what this
           # change is based on: so a migration that was edited afterwards is found too. Whoever
