@@ -103,6 +103,8 @@ bind! { TextView => "android.widget.TextView",
     constructors { fn new(context: Context) },
     methods {
         fn add_text_changed_listener(watcher: TextWatcher),
+        fn get_line_count() -> jint,
+        fn get_line_height() -> jint,
         fn get_selection_end() -> jint,
         fn get_selection_start() -> jint,
         fn get_text() -> JCharSequence,

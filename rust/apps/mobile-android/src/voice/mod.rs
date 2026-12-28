@@ -6,8 +6,8 @@
 //! package's work.
 
 mod engine;
-mod notification;
-mod output;
+pub mod notification;
+pub mod output;
 
 use std::cell::{Cell, RefCell};
 
@@ -26,7 +26,7 @@ use crate::{
     model::voice::{Choice, Order, Output, Phase, Reason, Voice, next},
 };
 
-const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
+pub const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
 const NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
 /// The action of the notification itself, which leads back to the audio screen.
 const OPEN: &str = "audio";
@@ -34,15 +34,15 @@ const OPEN: &str = "audio";
 const END: &str = "end";
 
 // Values of public constants in the Android SDK.
-const AUDIO_SERVICE: &str = "audio";
-const FOREGROUND_SERVICE_TYPE_MICROPHONE: jint = 128;
+pub const AUDIO_SERVICE: &str = "audio";
+pub const FOREGROUND_SERVICE_TYPE_MICROPHONE: jint = 128;
 /// Whatever the manifest says.
-const FOREGROUND_SERVICE_TYPE_MANIFEST: jint = -1;
+pub const FOREGROUND_SERVICE_TYPE_MANIFEST: jint = -1;
 const STOP_FOREGROUND_REMOVE: jint = 1;
-const AUDIOFOCUS_GAIN_TRANSIENT: jint = 2;
-const AUDIOFOCUS_REQUEST_GRANTED: jint = 1;
-const MODE_NORMAL: jint = 0;
-const MODE_IN_COMMUNICATION: jint = 3;
+pub const AUDIOFOCUS_GAIN_TRANSIENT: jint = 2;
+pub const AUDIOFOCUS_REQUEST_GRANTED: jint = 1;
+pub const MODE_NORMAL: jint = 0;
+pub const MODE_IN_COMMUNICATION: jint = 3;
 const USAGE_VOICE_COMMUNICATION: jint = 2;
 const CONTENT_TYPE_SPEECH: jint = 1;
 
@@ -74,9 +74,12 @@ struct Call {
     ending: Option<Phase>,
 }
 
+/// Marks the answers to the trial's questions.
+const ASKS: jint = 1;
+
 /// Takes one step of cleaning up, whatever happened before it and whatever comes of it.
 /// The steps after it are as important.
-fn tidy<T>(env: &mut Env, step: impl FnOnce(&mut Env) -> Result<T>) {
+pub fn tidy<T>(env: &mut Env, step: impl FnOnce(&mut Env) -> Result<T>) {
     env.exception_clear();
     if step(env).is_err() {
         env.exception_clear();
@@ -99,24 +102,25 @@ fn change(env: &mut Env, change: impl FnOnce(&mut Voice)) -> Result<()> {
 
 /// Asks for the microphone. Android answers at once if the person decided before.
 pub fn ask(env: &mut Env, activity: &Activity) -> Result<()> {
-    request(env, activity, MICROPHONE)
+    request(env, activity, MICROPHONE, ASKS)
 }
 
-fn request(env: &mut Env, activity: &Activity, permission: &str) -> Result<()> {
+/// Android gives the answer to the activity, with the number `code`.
+pub fn request(env: &mut Env, activity: &Activity, permission: &str, code: jint) -> Result<()> {
     let permission = env.new_string(permission)?;
     let array = JObjectArray::<JString>::new(env, 1, &permission)?;
-    activity.request_permissions(env, &array, 1)
+    activity.request_permissions(env, &array, code)
 }
 
 /// Asks for the notification that shows while the microphone is on. Sound never waits for the
 /// answer, and Android repeats the question after a first no, so each run asks once at most.
-fn ask_for_notifications(env: &mut Env, activity: &Activity) -> Result<()> {
+pub fn ask_for_notifications(env: &mut Env, activity: &Activity, code: jint) -> Result<()> {
     // Before Android 13, notifications are allowed until someone turns them off.
     if !since(33) || ASKED.get() || notification::allowed(env, activity.as_ref())? {
         return Ok(());
     }
     ASKED.set(true);
-    request(env, activity, NOTIFICATIONS)
+    request(env, activity, NOTIFICATIONS, code)
 }
 
 pub fn answered(env: &mut Env, activity: &Activity, answers: &[(String, bool)]) -> Result<()> {
@@ -135,7 +139,7 @@ pub fn answered(env: &mut Env, activity: &Activity, answers: &[(String, bool)]) 
                 env.exception_clear();
                 return change(env, |state| state.phase = Phase::Stopped(Reason::Refused));
             }
-            ask_for_notifications(env, activity)
+            ask_for_notifications(env, activity, ASKS)
         }
         Some((_, false)) => change(env, |state| {
             state.phase = Phase::Stopped(Reason::MicrophoneDenied);
@@ -177,7 +181,7 @@ fn has_action(env: &mut Env, intent: &Intent, wanted: &str) -> Result<bool> {
 pub fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
     let context: &Context = service.as_ref();
     let hidden = !notification::allowed(env, context)?;
-    let started = notification::build(env, context, Phase::Live).and_then(|notification| {
+    let started = notification::of_trial(env, context, Phase::Live).and_then(|notification| {
         // Android 11 brought the type for the microphone.
         let kind = if since(30) {
             FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -213,7 +217,7 @@ pub fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
     end(env, Phase::Stopped(refused))
 }
 
-fn leave_foreground(env: &mut Env, service: &Service) {
+pub fn leave_foreground(env: &mut Env, service: &Service) {
     tidy(env, |env| {
         service.stop_foreground(env, STOP_FOREGROUND_REMOVE)
     });
@@ -456,7 +460,7 @@ impl Call {
 }
 
 /// Speech in a call, for focus and for playback.
-fn attributes<'local>(env: &mut Env<'local>) -> Result<AudioAttributes<'local>> {
+pub fn attributes<'local>(env: &mut Env<'local>) -> Result<AudioAttributes<'local>> {
     AudioAttributesBuilder::new(env)?
         .set_usage(env, USAGE_VOICE_COMMUNICATION)?
         .set_content_type(env, CONTENT_TYPE_SPEECH)?
