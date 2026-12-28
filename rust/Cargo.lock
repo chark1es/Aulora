@@ -1513,6 +1513,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-client-calls",
  "aulora-client-notes",
+ "aulora-desktop-people",
  "aulora-feature",
  "aulora-local-files",
  "aulora-settings",

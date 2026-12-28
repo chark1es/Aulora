@@ -11,6 +11,7 @@ aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
 aulora-client-calls = { path = "../client-calls" }
 aulora-client-notes = { path = "../client-notes" }
+aulora-desktop-people = { path = "../desktop-people" }
 aulora-feature = { path = "../feature" }
 aulora-local-files = { path = "../local-files" }
 aulora-settings = { path = "../settings" }

@@ -118,7 +118,8 @@ pub fn workspace(view: &mut View, form: &mut Form) {
     }
     form.save(view);
     if can.is_ok() {
-        picture(form, "Logo", &Page::Workspace, logo == Ok(true));
+        let now = form.logo(view);
+        picture(form, now, "Logo", &Page::Workspace, logo == Ok(true));
         form.guarded("icon", "Draw another icon", can, |view, _, cx| {
             // Any text gives an icon of its own, for as long as there is no logo.
             let seed = view.new_id(cx);
@@ -439,7 +440,7 @@ fn members(view: &mut View, channel: &Id, can: May, form: &mut Form) {
             change(view, command, cx);
         });
         let name = called(view, person, form.cx);
-        form.row(person.as_str(), name, "", vec![remove]);
+        form.person(view, person, name, "", vec![remove]);
     }
     form.more(view, &question);
     let channel = channel.clone();
@@ -498,7 +499,8 @@ fn out(view: &mut View, channel: &Id, can: May, form: &mut Form) {
             ""
         };
         let name = called(view, person, form.cx);
-        form.row(&format!("out.{person}"), name, detail, vec![back]);
+        let face = form.face(view, person, 9);
+        form.row_with(face, &format!("out.{person}"), name, detail, vec![back]);
     }
     let without: Vec<Id> = people.into_iter().chain(owners).collect();
     let field = ("keep-out", "Keep someone out");
@@ -637,7 +639,11 @@ fn overrides(view: &mut View, can: May, form: &mut Form) {
             let next = if shown { String::new() } else { own.clone() };
             view.pick("override", next, cx);
         });
-        form.row(&key, name.clone(), detail, vec![toggle]);
+        let face = match target {
+            Target::Member(user) => form.face(view, user, 9),
+            Target::Role(_) => None,
+        };
+        form.row_with(face, &key, name.clone(), detail, vec![toggle]);
         if shown {
             each_right(&field, grants, can, form);
         }

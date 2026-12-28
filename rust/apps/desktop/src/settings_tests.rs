@@ -1,6 +1,6 @@
 //! The settings as whole screens, with real accounts. The test plays the server, and nothing
 //! here ever reaches a network.
-use crate::{chat::tests::Stage, desktop::tests::type_in};
+use crate::{chat::tests::Stage, desktop::tests::type_in, people_tests::answer_later};
 use aulora_account::{Event, fixtures};
 use aulora_api::{
     Code, Failure, Server,
@@ -749,4 +749,24 @@ fn a_file_of_a_bot_gets_another_name_with_the_keyboard(cx: &mut TestAppContext) 
         json!([{"path": "main.py", "content": "print(1)"}])
     );
     assert_eq!(args["delete"], json!(["start.py"]));
+}
+
+#[gpui::test]
+fn whoever_is_in_a_list_is_there_with_their_picture(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.go("administration/page/people", cx);
+    let mut theo = fixtures::person("theo", "Theo", None);
+    theo["avatar"] = "f1".into();
+    let found = json!({"items": [theo], "next": null});
+    stage.answer("people.directory", &found, cx);
+    // The name is there at once, for screen readers too. The picture has none of its own.
+    assert!(stage.page(cx).contains("Theo. No role"));
+    answer_later(&mut stage, "people.by_id", &json!([theo]), cx);
+    let about = json!([{"id": "f1", "uploader": "theo", "size": 90, "name": "me",
+        "mime": "image/png", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/f1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    stage.wait("the picture", cx, |this, _| !this.fetches.is_empty());
+    assert!(stage.page(cx).contains("Theo. No role"));
 }

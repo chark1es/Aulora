@@ -201,7 +201,8 @@ pub fn bots(view: &mut View, form: &mut Form) {
         }
         for bot in &bots {
             let to = Page::Bot(bot.id.clone());
-            form.link(bot.id.as_str(), bot.name.clone(), state(bot), to);
+            let face = form.face(view, &bot.user, 9);
+            form.link_with(face, bot.id.as_str(), bot.name.clone(), state(bot), to);
         }
     }
     if can.is_err() {

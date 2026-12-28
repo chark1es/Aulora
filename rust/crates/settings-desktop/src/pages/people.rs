@@ -256,7 +256,8 @@ pub fn people(view: &mut View, form: &mut Form) {
         let detail = member.map(|member| standing(member, &roles, now));
         let to = Page::Person(person.user.clone());
         let detail = detail.unwrap_or_default();
-        form.link(person.user.as_str(), name_of(person), detail, to);
+        let face = form.face(view, &person.user, 9);
+        form.link_with(face, person.user.as_str(), name_of(person), detail, to);
     }
     form.more(view, &question);
 }
@@ -284,7 +285,7 @@ pub fn person(view: &mut View, id: &Id, form: &mut Form) {
     };
     let name = name_of(&profile.person);
     form.section("Who it is");
-    form.text(name.clone());
+    form.whose(view, id, name.clone());
     if let Some(bio) = &profile.bio {
         form.text(bio.clone());
     }
@@ -870,7 +871,7 @@ pub fn bans(view: &mut View, form: &mut Form) {
                 change(view, Unban { user }, cx);
             },
         );
-        form.row(ban.user.as_str(), name, detail.join(" · "), vec![lift]);
+        form.person(view, &ban.user, name, detail.join(" · "), vec![lift]);
     }
     form.more(view, &question);
 }
