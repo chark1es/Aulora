@@ -135,6 +135,10 @@ pub fn stays() {
     if !leaves_out("type") {
         app.types(" two");
     }
+    // The phone writes a text down a moment after the last letter: `WRITE_MS` in
+    // `crates/notebook`. The runner can end the app sooner than that, and nobody promises what
+    // was typed right before a crash.
+    sleep(Duration::from_secs(1));
     let app = open();
     holds(&app.element(Kind::Area, TEXT), "one two");
 }

@@ -34,9 +34,12 @@ missing, read `<name>.new`. If neither parses, say in words what the person can 
 since then can still be in it.
 
 **In 2.0** [`aulora-from-1x`](../../rust/crates/from-1x/README.md) reads both files, for all native apps, and changes
-neither, except when somebody deletes their account: then that account's part goes. Signing out changes nothing. The
-desktop names the workspaces on its first page. Unsent messages can be copied there, and after signing in also put into
-their conversation, where the person sends them.
+neither, except when somebody deletes their account: then that account's part goes. Signing out changes nothing. If 1.x
+runs at that moment or a file is locked, the person hears that, and the app tries again at each start. If nobody can say
+whether 1.x runs, they also hear where the rest is. The old web view's store has everybody's data in one place, so it
+only goes with the last account. Otherwise the desktop says where it is, for people who want to delete it themselves.
+The desktop names the workspaces on its first page. Unsent messages can be copied there, and after signing in also put
+into their conversation, where the person sends them.
 
 **Whoever skipped 1.9.2** has none of these files. On phones,
 [`aulora-from-1x-phone`](../../rust/crates/from-1x-phone/README.md) reads the older store of 1.x itself, once, also

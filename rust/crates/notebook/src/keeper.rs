@@ -124,6 +124,24 @@ pub struct Keeper {
     open: u64,
 }
 
+/// Whether this device has text of notes that nobody has saved, also if nobody has looked at any
+/// since the start. Ask before all of it is deleted. Can wait for the disk.
+///
+/// # Errors
+///
+/// The store can't be read. Then there can be some.
+pub fn has_unsaved(store: &Store) -> Result<bool> {
+    let open = store.draft(STREAM, OPEN)?;
+    let open: Vec<Id> = serde_json::from_str(&open.text).unwrap_or_default();
+    for note in open {
+        let draft = store.draft(STREAM, &draft_slot(&note))?;
+        if Editing::restored(&draft.text).is_some_and(|editing| editing.is_changed()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Keeper {
     /// Can wait for the disk, so never call it where something is drawn.
     pub fn run(&mut self, store: &mut Store, job: Job) -> Vec<Back> {

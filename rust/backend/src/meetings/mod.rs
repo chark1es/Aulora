@@ -12,7 +12,7 @@ mod transcripts;
 mod turn;
 mod watch;
 
-pub(crate) use plan::copies_ended;
+pub(crate) use plan::{copies_ended, without_note};
 pub(crate) use stream::seen;
 pub use transcripts::{TranscriberHealth, transcriber_health};
 pub(crate) use transcripts::{ask_transcriber, summary_problem};
@@ -44,6 +44,11 @@ pub fn module() -> Module {
             "guest codecs",
             include_str!("../../migrations/0802_guest_codecs.sql"),
         )
+        .migration(
+            1010,
+            "meeting notes",
+            include_str!("../../migrations/1010_meeting_notes.sql"),
+        )
         .sealed("meetings", "title", scope::SCHEDULED_CALL, "id")
         .sealed("meetings", "description", scope::SCHEDULED_CALL, "id")
         .sealed("guests", "name", scope::GUEST_IDENTITY, "id")
@@ -64,6 +69,7 @@ pub fn module() -> Module {
         .command::<api::LockMeeting>()
         .command::<api::CancelMeeting>()
         .command::<api::CopyMeeting>()
+        .command::<api::NoteOfMeeting>()
         .command::<api::JoinMeeting>()
         .command::<api::AskToJoin>()
         .command::<api::StopAsking>()

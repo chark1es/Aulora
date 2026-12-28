@@ -14,11 +14,16 @@ use aulora_api::{
         self, ChangeMail, ChangeSettings, GetMailSettings, GetSignInSettings, MailProvider, Tls,
     },
     people::{GetProfile, GetStatus, Profile, SetBio, SetName, SetStatusText},
+    transcripts::{self, ChangeTranscription, GetTranscriptionSettings, TestSummaries},
 };
 use aulora_api_client::{Secret, sign_in::Request};
+use aulora_client_calls::transcript::retention;
 use aulora_client_settings::features::{PEOPLE_IN_A_CALL, people_in_a_call};
 
-use crate::{Field, Grants, Page, Settings, Step, UNCHANGED, Why, acts::Act, parse_rights, words};
+use crate::{
+    Field, Grants, Page, Settings, Step, UNCHANGED, Why, acts::Act, making::Then, parse_rights,
+    words,
+};
 
 const MEANWHILE: &str = "Somebody else has changed this since you began. Choose which one to keep, \
     then save again.";
@@ -26,6 +31,9 @@ const NUMBER: &str = "Enter a whole number.";
 const DAYS: &str = "Enter a number of days, or 0 to keep the log forever.";
 const BYTES: &str = "Enter a size such as 25 MB or 2 GiB. 0 means no limit.";
 const RELAY: &str = "Choose how mail is sent first.";
+const ANSWERS: &str = "The service answers.";
+/// The address of OpenRouter never changes, so nobody has to type it.
+const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 /// A bot can be everywhere that its rights reach.
 pub const EVERYWHERE: &str = "*";
 
@@ -37,6 +45,13 @@ fn tls(tls: Tls) -> &'static str {
         Tls::Implicit => "implicit",
         Tls::Starttls => "starttls",
         Tls::None => "none",
+    }
+}
+
+fn writer(provider: transcripts::Provider) -> &'static str {
+    match provider {
+        transcripts::Provider::Openrouter => "openrouter",
+        transcripts::Provider::OpenaiCompatible => "other",
     }
 }
 
@@ -148,6 +163,18 @@ impl Settings {
                 let mut all = self.answer(&GetSignInSettings {}).value?.settings.iter();
                 let setting = all.find(|one| one.key == *key)?;
                 Some(setting.value.clone().unwrap_or_default())
+            }
+            (Page::Transcripts, _) => {
+                let found = self.answer(&GetTranscriptionSettings {}).value?;
+                match field {
+                    Field::Provider => Some(writer(found.provider).into()),
+                    Field::Address => Some(found.base_url.clone()),
+                    Field::Model => Some(found.model.clone()),
+                    Field::Language => Some(found.language.clone().unwrap_or_default()),
+                    Field::Style => Some(found.style.clone().unwrap_or_default()),
+                    Field::KeptDays => Some(found.retention_days.to_string()),
+                    _ => None,
+                }
             }
             (Page::Mail, _) => {
                 let mail = self.answer(&GetMailSettings {}).value?;
@@ -359,6 +386,7 @@ impl Settings {
                 add(Act::request(page, request), changes.to_vec());
             }
             Page::Mail => add(self.mail(account, None, None)?, changes.to_vec()),
+            Page::Transcripts => add(self.transcripts(account, None)?, changes.to_vec()),
             Page::Bot(bot) => {
                 let command = UpdateBot {
                     bot: bot.clone(),
@@ -455,16 +483,121 @@ impl Settings {
         let Some(account) = accounts.account(self.number) else {
             return Step::default();
         };
-        let fields = self.changed(&page).into_iter();
-        let saves = fields.map(|field| {
-            let text = self.field(account, &page, &field).text;
-            (field, text)
-        });
-        let saves: Vec<Change> = saves.collect();
+        let saves = self.unsaved(account, &page);
         match self.mail(account, password, resend_key) {
             Ok(act) => self.start(accounts, vec![act.saving(saves)], now),
             Err(why) => self.refuse(accounts, &page, why, now),
         }
+    }
+
+    fn unsaved(&self, account: &Account, page: &Page) -> Vec<Change> {
+        let fields = self.changed(page).into_iter();
+        let saves = fields.map(|field| {
+            let text = self.field(account, page, &field).text;
+            (field, text)
+        });
+        saves.collect()
+    }
+
+    /// Changes how transcripts are summed up and kept. Without a key the server keeps the one
+    /// that it has, unless the address is another.
+    pub fn save_transcripts(
+        &mut self,
+        accounts: &mut Accounts,
+        key: Option<&Secret>,
+        now: Now,
+    ) -> Step {
+        let page = Page::Transcripts;
+        if key.is_none() {
+            return self.save(accounts, &page, now);
+        }
+        let Some(account) = accounts.account(self.number) else {
+            return Step::default();
+        };
+        let fields = self.changed(&page);
+        let theirs = |field: &Field| self.field(account, &page, field).meanwhile.is_some();
+        if fields.iter().any(theirs) {
+            return self.refuse(accounts, &page, MEANWHILE, now);
+        }
+        let saves = self.unsaved(account, &page);
+        match self.transcripts(account, key) {
+            Ok(act) => self.start(accounts, vec![act.saving(saves)], now),
+            Err(why) => self.refuse(accounts, &page, why, now),
+        }
+    }
+
+    /// The server forgets the key, so nobody can ask for a summary any more.
+    pub fn forget_transcripts_key(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        let change = ChangeTranscription {
+            key: Some(String::new()),
+            ..ChangeTranscription::default()
+        };
+        let request = Request::post(transcripts::path::SETTINGS, &change);
+        let act = Act::request(&Page::Transcripts, request);
+        self.start(accounts, vec![act], now)
+    }
+
+    /// Asks the service for one word, with what is typed and not only with what is saved.
+    pub fn test_transcripts(
+        &mut self,
+        accounts: &mut Accounts,
+        key: Option<&Secret>,
+        now: Now,
+    ) -> Step {
+        let page = Page::Transcripts;
+        let Some(account) = accounts.account(self.number) else {
+            return Step::default();
+        };
+        let (provider, address) = self.service(account);
+        let wanted = TestSummaries {
+            provider: Some(provider),
+            base_url: Some(address),
+            key: key.map(|key| key.expose().to_owned()),
+            model: Some(self.typed(account, &page, &Field::Model)),
+        };
+        let request = Request::post(transcripts::path::TEST, &wanted);
+        let act = Act::request(&page, request).then(Then::Say(ANSWERS));
+        self.start(accounts, vec![act], now)
+    }
+
+    fn typed(&self, account: &Account, page: &Page, field: &Field) -> String {
+        self.field(account, page, field).text.trim().to_owned()
+    }
+
+    /// Who writes summaries, and where.
+    fn service(&self, account: &Account) -> (transcripts::Provider, String) {
+        let typed = |field: Field| self.typed(account, &Page::Transcripts, &field);
+        if typed(Field::Provider) == writer(transcripts::Provider::Openrouter) {
+            (transcripts::Provider::Openrouter, OPENROUTER.to_owned())
+        } else {
+            let address = typed(Field::Address);
+            (transcripts::Provider::OpenaiCompatible, address)
+        }
+    }
+
+    fn transcripts(&self, account: &Account, key: Option<&Secret>) -> Result<Act, String> {
+        let page = Page::Transcripts;
+        let found = self.answer(&GetTranscriptionSettings {}).value;
+        let found = found.ok_or_else(|| Why::Unknown.message())?;
+        // Only what is different, so that nobody else's change is lost.
+        let changed = |field: Field, before: &str| {
+            let text = self.typed(account, &page, &field);
+            (text != before).then_some(text)
+        };
+        let or_none = |text: &Option<String>| text.clone().unwrap_or_default();
+        let (provider, address) = self.service(account);
+        let days = retention(&self.typed(account, &page, &Field::KeptDays))?;
+        let change = ChangeTranscription {
+            provider: (provider != found.provider).then_some(provider),
+            base_url: (address != found.base_url).then_some(address),
+            key: key.map(|key| key.expose().to_owned()),
+            model: changed(Field::Model, &found.model),
+            language: changed(Field::Language, &or_none(&found.language)),
+            style: changed(Field::Style, &or_none(&found.style)),
+            retention_days: (days != found.retention_days).then_some(days),
+        };
+        let request = Request::post(transcripts::path::SETTINGS, &change);
+        Ok(Act::request(&page, request))
     }
 
     fn mail(

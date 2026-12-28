@@ -18,6 +18,19 @@ def control(case):
     return "reported" in case or probed or case["kind"] in ("grammar", "shared", "values")
 
 
+def once_gone(line):
+    """What to say of a case in which LibreOffice went away and then read the
+    same file. It passes, but nobody may overlook it: one that comes again in
+    another run is no chance. GitHub shows such a line beside the run."""
+    if "went_away" not in line:
+        return None
+    name = line["case"]
+    return (
+        f"::warning title=LibreOffice went away in {name}::It ended once while it "
+        f"read {name}, and a fresh one read the same file. First: {line['went_away']}"
+    )
+
+
 def judge(case, line):
     if "error" in line:
         excused = line.get("before_too") and not control(case)
@@ -101,10 +114,14 @@ def main(output, root):
         elif case["kind"] == "grammar":
             print(f"{path.parent.name}: {case['accepted']} accepted formulas read")
     totals = {k: sum(l.get(k, 0) for l in lines) for k in ("kept", "unjudged")}
+    gone = [said for said in map(once_gone, lines) if said]
+    for said in gone:
+        print(said)
     print(f"stored results kept {totals['kept']}, not judged {totals['unjudged']}")
     print(
         f"oracle: {len(cases)} cases, {len(failures)} failures, "
-        f"{skipped} that LibreOffice failed on before the edit too"
+        f"{skipped} that LibreOffice failed on before the edit too, "
+        f"{len(gone)} in which it went away once"
     )
     for failure in failures:
         print("  " + failure)
