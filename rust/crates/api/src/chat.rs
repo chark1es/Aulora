@@ -243,6 +243,15 @@ pub struct ThreadPage {
     pub next: Option<ThreadCursor>,
 }
 
+/// How far the stream `chat:<channel>` is. Everything in a channel that a search can find or lose
+/// moves it: a message, a reply, an edit and a deletion.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Head {
+    pub channel: Id,
+    pub head: i64,
+}
+
 /// Newest first, with the replies of threads and with deleted messages.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -364,6 +373,9 @@ requests! { Query:
         #[serde(default)]
         before: Option<i64>,
     }
+    /// Of every channel that the caller can read. Whoever keeps an index sees here which
+    /// channels have something new for it.
+    Heads("chat.heads") -> Vec<Head> {}
     /// The newest pin first.
     Pins("chat.pins") -> Page<Message> {
         channel: Id,

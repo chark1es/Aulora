@@ -146,6 +146,7 @@ barriers for old epochs and history checks, five automatic requeues, and a
 restart that keeps order and count. Operations are opaque bytes with a stream,
 so later commands can use it too.
 
+- `succeed` ends one operation and puts another in its place, in one step.
 - An error from `enqueue` means nothing was saved.
 - `Uncertain` means the commit started and its result is unknown. Nothing is
   sent until `confirm_save` succeeds.

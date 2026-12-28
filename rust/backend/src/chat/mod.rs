@@ -73,6 +73,7 @@ pub fn module() -> Module {
         .query::<api::Locate>()
         .query::<api::MessagesById>()
         .query::<api::Archive>()
+        .query::<api::Heads>()
         .query::<api::Pins>()
         .query::<api::Reactors>()
         .query::<api::UnreadCounts>()
