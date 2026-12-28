@@ -11,7 +11,8 @@ root=$(git -C "$crate" rev-parse --show-toplevel)
 serve=$root/rust/target/debug/examples/serve
 work=$(mktemp -d)
 "$serve" 38200 Harbor >"$work/origin" </dev/null &
-trap 'kill $!' EXIT
+server=$!
+trap 'kill "$server"' EXIT
 until [[ -s $work/origin ]]; do sleep 0.1; done
 LEGACY_ORIGIN=$(<"$work/origin")
 export LEGACY_ORIGIN
