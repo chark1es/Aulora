@@ -6,6 +6,7 @@ pub mod faults;
 pub mod tally;
 
 use crate::common::*;
+use aulora_files::Choice;
 use aulora_sync::{LinkState, Planted};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -175,7 +176,32 @@ async fn lose_access_mid_push(world: &mut World, rng: &mut ChaCha8Rng) {
     }
 }
 
+/// A person reviews a G8 or resolves the newest conflict, if there is any.
+async fn decide(world: &World, rng: &mut ChaCha8Rng) {
+    let gaps = world.status().await.gaps;
+    let doubt = gaps.iter().find(|g| g.reason == "G8" && !g.reviewed);
+    if let Some(gap) = doubt.filter(|_| rng.random_bool(0.6)) {
+        let engine = &world.engine;
+        // Refused while something is still being recovered.
+        let _ = engine.review(&world.mira, &world.link, gap.id).await;
+        return;
+    }
+    let files = &world.base.files;
+    let open = files.conflicts(&world.mira, &world.file).await.unwrap();
+    if !open.is_empty() {
+        let choice = match rng.random_range(0..3) {
+            0 => Choice::Head,
+            1 => Choice::Branch,
+            _ => Choice::Merged,
+        };
+        world.resolve(choice).await;
+    }
+}
+
 async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
+    if rng.random_bool(0.12) {
+        return decide(world, rng).await;
+    }
     match rng.random_range(0..100) {
         0..18 => save(world, rng).await,
         18..24 => edit(world, rng).await,

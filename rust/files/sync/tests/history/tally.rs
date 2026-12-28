@@ -23,6 +23,17 @@ pub async fn count(world: &World) {
             .into_iter()
             .map(|s| format!("session {s}")),
     );
+    if let Some(copy) = &status.copy {
+        seen.push(format!("copy delivered: {}", copy.delivered));
+    }
+    if status.gaps.iter().any(|g| g.reviewed) {
+        seen.push("reviewed".into());
+    }
+    let delivered = "SELECT count(*) FROM drive_divergences
+                     WHERE link_id=$1 AND closed_at IS NOT NULL";
+    if world.count(delivered).await > 0 {
+        seen.push("resolution delivered".into());
+    }
     if !status.captures.is_empty() {
         seen.push("captured".into());
     }

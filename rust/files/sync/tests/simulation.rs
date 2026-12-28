@@ -12,13 +12,16 @@ use aulora_sync::Planted;
 use common::{runner::setting, *};
 
 /// What any full run must have been through.
-const REQUIRED: [&str; 18] = [
+const REQUIRED: [&str; 21] = [
     "Aulora committed",
     "resumed",
     "ended Active",
     "ended Stopped",
     "owed delivery",
     "owed revision",
+    "copy delivered: true",
+    "resolution delivered",
+    "reviewed",
     "captured",
     "pin acked-unproven",
     "G1 a listing left it out",

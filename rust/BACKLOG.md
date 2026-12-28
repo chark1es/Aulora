@@ -59,8 +59,8 @@ The [sync engine](files/sync/README.md) has run only against its fake.
 - No `Drive` adapter for Google exists.
 - Linking an existing Aulora file, approval of a workspace link by a manager, and
   unlinking are not built.
-- The simulations drive no copy, resolution, review or disconnect. Those have only
-  their named cases and the crash tests.
+- The simulations drive no change of who may see a file, no supplied bytes and no
+  disconnect. Those have only their named cases.
 - Each proof reads a link's whole observation ledger. An observation also makes a
   log commit that began before it start again, which has not been measured on a
   busy file.
