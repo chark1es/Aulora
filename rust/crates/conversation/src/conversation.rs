@@ -1102,7 +1102,7 @@ impl Conversation {
             (Some(Act::Edit(edit)), Ok(())) => {
                 // Unless they went on writing meanwhile.
                 let slot = Slot::Edit(edit.message);
-                if self.draft(&slot) == edit.body {
+                if self.draft(&slot).trim_end() == edit.body {
                     self.drafts.remove(&slot);
                     self.keep_unfinished(&mut out);
                 }
@@ -1232,8 +1232,9 @@ impl Conversation {
     }
 
     /// Sends what is written in a slot, and empties it. Files that are attached there go with
-    /// it. `id` is a new one, and `copy`
-    /// another if a reply goes to the channel too. `names` are those that can be named here.
+    /// it, and blanks at the end don't: completing a name leaves one. `id` is a new one, and
+    /// `copy` another if a reply goes to the channel too. `names` are those that can be named
+    /// here.
     ///
     /// # Errors
     ///
@@ -1251,8 +1252,10 @@ impl Conversation {
             Slot::Thread(root) => Some(root.clone()),
             Slot::Edit(_) => return Err(Unsendable::Empty),
         };
-        let body = self.draft(slot).to_owned();
-        match check(&body) {
+        let draft = self.draft(slot).to_owned();
+        // Those at the start can mean code.
+        let body = draft.trim_end();
+        match check(body) {
             Err(Unsendable::Empty) if self.attached.contains(slot) => {}
             checked => checked?,
         }
@@ -1265,8 +1268,8 @@ impl Conversation {
         let quotes = quoted.is_some() || awaited.is_some();
         let message = SendMessage {
             channel: self.channel.clone(),
-            mentions: names.resolve(&body),
-            body: body.clone(),
+            mentions: names.resolve(body),
+            body: body.to_owned(),
             reply_to: quoted.as_ref().map(|quoted| quoted.id.clone()).or(awaited),
             attachments: vec![],
             thread,
@@ -1281,7 +1284,8 @@ impl Conversation {
             Want::Send { id, message, slot }
         });
         let place = message.thread.clone().map_or(Place::Channel, Place::Thread);
-        self.saving.insert(id.clone(), (slot.clone(), body, quoted));
+        self.saving
+            .insert(id.clone(), (slot.clone(), draft, quoted));
         self.drafts.insert(slot.clone(), String::new());
         out.wants.push(Want::Send {
             id,
@@ -1362,13 +1366,15 @@ impl Conversation {
         self.finish(out, now)
     }
 
-    /// Sends the new text. It stays in its slot until the server has it.
+    /// Sends the new text, without blanks at its end. It stays in its slot until the server
+    /// has it.
     ///
     /// # Errors
     ///
     /// If it is empty or too long.
     pub fn save_edit(&mut self, message: &Id, now: Now) -> Result<Out, Unsendable> {
-        let body = self.draft(&Slot::Edit(message.clone())).to_owned();
+        let draft = self.draft(&Slot::Edit(message.clone()));
+        let body = draft.trim_end().to_owned();
         let mut lines = std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
         let has_files = lines.any(|line| {
             let row = line.position(message).and_then(|at| line.row(at));
