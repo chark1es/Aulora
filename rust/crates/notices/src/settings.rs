@@ -3,6 +3,7 @@
 
 use aulora_api::notifications::{Dnd, Reason};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60;
@@ -60,6 +61,37 @@ impl Default for Sounds {
 }
 
 impl Sounds {
+    /// What someone chose in 1.x: `sounds` in its `migration/v1/choices.json`. Every value is
+    /// looked at again, and one that is missing or makes no sense counts as the usual one.
+    /// Nothing if nobody had changed anything there.
+    ///
+    /// 1.x had one switch for all sounds, which is every switch here. It could also play twice as
+    /// loud as the sounds are, and here they are never louder than that.
+    pub fn of_1x(sounds: &Value) -> Option<Self> {
+        let sounds = sounds.as_object()?;
+        let usual = Self::default();
+        let volume = sounds.get("volume").and_then(Value::as_f64);
+        let volume = volume.map_or(usual.volume, |volume| {
+            (volume.clamp(0., 1.) * 100.).round() as u8
+        });
+        let is_on = sounds.get("enabled").and_then(Value::as_bool);
+        let is_heard = is_on.unwrap_or(true) && volume > 0;
+        let on = |event: &str| {
+            let own = sounds.get("events").and_then(|events| events.get(event));
+            is_heard && own.and_then(Value::as_bool).unwrap_or(true)
+        };
+        Some(Self {
+            message: on("message"),
+            mention: on("mention"),
+            ring: on("call-ring"),
+            joined: on("call-join"),
+            left: on("call-leave"),
+            connected: on("call-connect"),
+            // Whoever turns one on again wants to hear it.
+            volume: if volume == 0 { usual.volume } else { volume },
+        })
+    }
+
     pub fn has(&self, cue: Cue) -> bool {
         self.volume > 0
             && match cue {
@@ -186,7 +218,7 @@ impl Settings {
     }
 
     /// When a new answer from [`Settings::quiet_until`] can be expected.
-    pub(crate) fn next_change(&self, now: i64, zone: i32) -> Option<i64> {
+    pub fn next_change(&self, now: i64, zone: i32) -> Option<i64> {
         self.quiet_until(now, zone).or_else(|| {
             let next = self.hours.next(minute(now, zone))?;
             Some(time(next, zone))
@@ -219,6 +251,49 @@ mod tests {
             },
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn sounds_of_1x_become_the_same_here_and_nonsense_the_usual_ones() {
+        let of = |text: &str| Sounds::of_1x(&serde_json::from_str(text).unwrap());
+        // As in the full example of 1.9.2.
+        let some = r#"{"enabled": true, "volume": 0.3, "events": {"message": true,
+            "mention": true, "call-ring": false, "call-connect": true, "call-join": false,
+            "call-leave": true}}"#;
+        let some = of(some).unwrap();
+        let expected = Sounds {
+            ring: false,
+            joined: false,
+            volume: 30,
+            ..Sounds::default()
+        };
+        assert_eq!(some, expected);
+        for usual in [
+            "{}",
+            r#"{"volume": "loud", "enabled": 1, "events": []}"#,
+            r#"{"events": {"message": null, "call-ring": "no"}}"#,
+        ] {
+            assert_eq!(of(usual), Some(Sounds::default()), "{usual}");
+        }
+        assert_eq!(of("null"), None);
+        assert_eq!(of(r#"{"volume": 1.8}"#).unwrap().volume, 100);
+        let silent = Sounds {
+            message: false,
+            mention: false,
+            ring: false,
+            joined: false,
+            left: false,
+            connected: false,
+            volume: 40,
+        };
+        let off = r#"{"enabled": false, "volume": 0.4, "events": {"message": true}}"#;
+        assert_eq!(of(off), Some(silent));
+        // It was silent, and isn't without a volume once a switch is on again.
+        let usual = Sounds {
+            volume: Sounds::default().volume,
+            ..silent
+        };
+        assert_eq!(of(r#"{"volume": 0}"#), Some(usual));
     }
 
     #[test]

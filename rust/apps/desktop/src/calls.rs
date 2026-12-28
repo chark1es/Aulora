@@ -4,6 +4,8 @@ use crate::people::{CallsMoved, People, id_of};
 use aulora_account::Account;
 use aulora_api::{Code, Command as Change, Id, meetings::Meeting};
 use aulora_calls::{Unsent, words};
+use aulora_for_you::Model as Alerts;
+use aulora_from_1x::Part;
 use aulora_media::{
     audio::{Ringing, device::AudioHost},
     control::{JoinTarget, Participant, UserId},
@@ -13,18 +15,20 @@ use aulora_media::{
     share::ShareHost,
 };
 use aulora_ui_gpui::{
-    CallRequest, CallState,
+    CallRequest, CallState, Shell,
     diagnostics::{Level, record},
     features::{Feature, Host, Manifest, Screen},
 };
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, SharedString,
     Subscription, Task, WindowHandle,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
+    fs::{self, File},
+    io::{self, Write as _},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -45,6 +49,16 @@ pub use above::BackToCall;
 pub use float::Float;
 use page::CallsView;
 use pictures::Pictures;
+
+/// A full disk leaves the file as it was.
+fn write(file: &Path, settings: &Settings) -> io::Result<()> {
+    let beside = file.with_extension("new");
+    let mut new = File::create(&beside)?;
+    new.write_all(&serde_json::to_vec(settings)?)?;
+    new.sync_all()?;
+    drop(new);
+    fs::rename(&beside, file)
+}
 
 pub type Screens = Arc<dyn ShareHost>;
 /// What the ringtone plays on.
@@ -105,8 +119,14 @@ pub struct Calling {
     /// The account, and what there is to show.
     now: Option<(u64, CallView)>,
     rings: Vec<Ring>,
-    /// The ringtone, while it is heard.
-    ringing: Option<Ringing>,
+    /// The ringtone, while it is heard, and how loud it is in percent.
+    ringing: Option<(u8, Ringing)>,
+    /// They say whether a call may ring now, and how loud.
+    alerts: Option<Entity<Alerts>>,
+    /// What they know of [`Self::rings_itself`].
+    told: bool,
+    /// It turned out that this computer can't play the ringtone now.
+    is_mute: bool,
     /// Goes while there is a call, for its length, and while one rings, for its end.
     seconds: Option<Task<()>>,
     /// The tabs in which the notice about the transcript is on the screen.
@@ -123,8 +143,14 @@ pub struct Calling {
     asks: Option<Asks>,
     /// The small window that stays on top.
     above: Option<WindowHandle<Above>>,
+    /// Where the settings are kept.
     file: Option<PathBuf>,
+    /// Someone has changed the settings here, now or in an earlier run.
+    is_chosen: bool,
+    /// Waits until it is known what 1.x has left.
+    past: Option<Subscription>,
     _follows: Subscription,
+    _hears: Option<Subscription>,
 }
 
 impl EventEmitter<BackToCall> for Calling {}
@@ -143,10 +169,10 @@ impl Calling {
         let pictures = Pictures::new(people.clone(), cx);
         let folder = people.read(cx).folder();
         let file = folder.map(|folder| folder.join("calls.json"));
-        let kept = file.as_ref().map(std::fs::read_to_string);
         cx.new(|cx: &mut Context<Self>| {
             let mut this = Self {
                 _follows: cx.subscribe(&people, |this, _, _: &CallsMoved, cx| this.moved(cx)),
+                past: Some(cx.observe(&people, |this, _, cx| this.take_past(cx))),
                 people,
                 pictures,
                 screens,
@@ -154,6 +180,9 @@ impl Calling {
                 now: None,
                 rings: vec![],
                 ringing: None,
+                alerts: None,
+                told: false,
+                is_mute: false,
                 seconds: None,
                 noticing: HashSet::new(),
                 volumes: HashMap::new(),
@@ -163,19 +192,25 @@ impl Calling {
                 asks: None,
                 above: None,
                 file,
+                is_chosen: false,
+                _hears: None,
             };
-            match kept {
-                Some(Ok(kept)) => this.apply(Settings::from_json(&kept), cx),
-                // Nobody has chosen anything here yet.
-                Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Some(Err(error)) => {
-                    record(Level::Warning, "calls", format!("settings: {error}"));
-                    this.apply(Settings::unreadable(), cx);
-                }
-                None => {}
-            }
+            this.load(cx);
             this
         })
+    }
+
+    /// Without them no call rings.
+    pub fn follow_alerts(&mut self, alerts: Entity<Alerts>, cx: &mut Context<Self>) {
+        self._hears = Some(cx.observe(&alerts, |this, _, cx| this.ring(cx)));
+        self.alerts = Some(alerts);
+        self.ring(cx);
+    }
+
+    /// The first window has opened, or the last one is gone. It matters before a call comes:
+    /// see [`Self::rings_itself`].
+    pub fn look_at_windows(&mut self, cx: &mut Context<Self>) {
+        self.ring(cx);
     }
 
     fn moved(&mut self, cx: &mut Context<Self>) {
@@ -201,7 +236,7 @@ impl Calling {
         self.now.as_ref().map(|(_, view)| view)
     }
 
-    fn look_for_rings(&mut self, cx: &App) {
+    fn look_for_rings(&mut self, cx: &mut Context<Self>) {
         let people = self.people.read(cx);
         let now = aulora_account::now();
         let all = people.calls().ringing(people.accounts(), now);
@@ -222,21 +257,51 @@ impl Calling {
         self.ring(cx);
     }
 
+    /// Whether the ringtone for calls is this one's to play, so that nobody else plays another:
+    /// a window is there that shows who calls, and this computer can play it. It is so during
+    /// a call too, and stays silent then.
+    ///
+    /// The one place that decides this. Otherwise a system notice has to make the sound.
+    pub fn rings_itself(&self, cx: &App) -> bool {
+        let mut windows = cx.windows().into_iter();
+        self.speakers.is_some()
+            && !self.is_mute
+            && windows.any(|window| window.downcast::<Shell>().is_some())
+    }
+
     /// Lets the ringtone begin or end. It doesn't play into a call: the corner of the window
     /// says it there.
-    fn ring(&mut self, cx: &App) {
-        let calls = self.people.read(cx).calls();
-        let now = aulora_account::now();
-        let mut rings = self.rings.iter();
-        let is_heard =
-            !self.is_busy() && rings.any(|ring| calls.is_loud(ring.number, &ring.call, now));
-        if !is_heard {
-            self.ringing = None;
-        } else if self.ringing.is_none()
-            && let Some(speakers) = self.speakers.clone()
+    fn ring(&mut self, cx: &mut Context<Self>) {
+        if self.rings.is_empty() {
+            // Speakers can be there again for the next one.
+            self.is_mute = false;
+        } else if self
+            .ringing
+            .as_ref()
+            .is_some_and(|(_, own)| own.is_silent())
         {
-            let device = calls.settings().output_device_id.clone();
-            self.ringing = Some(Ringing::start(speakers, device));
+            self.is_mute = true;
+        }
+        let Some(alerts) = self.alerts.clone() else {
+            return;
+        };
+        let itself = self.rings_itself(cx);
+        if self.told != itself {
+            // At once, or for a moment both would ring, or nobody.
+            self.told = itself;
+            alerts.update(cx, |alerts, cx| alerts.rings_itself(itself, cx));
+        }
+        let is_heard = itself && !self.is_busy() && !self.rings.is_empty();
+        let volume = alerts.read(cx).ringing().filter(|_| is_heard);
+        if self.ringing.as_ref().map(|(volume, _)| *volume) == volume {
+            return;
+        }
+        // The old one ends first.
+        self.ringing = None;
+        if let Some((volume, speakers)) = volume.zip(self.speakers.clone()) {
+            let device = self.settings(cx).output_device_id.clone();
+            let ringing = Ringing::start(speakers, device, f32::from(volume) / 100.);
+            self.ringing = Some((volume, ringing));
         }
     }
 
@@ -436,6 +501,9 @@ impl Calling {
                 calls.decline(number, &call, accounts, now)
             });
         });
+        if let Some(alerts) = self.alerts.clone() {
+            alerts.update(cx, |alerts, cx| alerts.declined(number, &ring.call, cx));
+        }
     }
 
     /// Something that the engine has no part in, such as muting someone else.
@@ -453,24 +521,67 @@ impl Calling {
     }
 
     fn apply(&mut self, settings: Settings, cx: &mut Context<Self>) {
-        self.pictures
-            .update(cx, |pictures, _| pictures.mirror = settings.mirror_camera);
         self.people
             .update(cx, |people, _| people.calls_mut().set_settings(settings));
         cx.notify();
+    }
+
+    /// Reads what someone has chosen here. If nobody has, 1.x can have hidden their room, so
+    /// the camera asks first until that is known.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let kept = match self.file.as_ref().map(fs::read_to_string) {
+            Some(Ok(kept)) => Some(Settings::from_json(&kept)),
+            Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+                record(Level::Warning, "calls", format!("settings: {error}"));
+                Some(Settings::unreadable())
+            }
+            _ => None,
+        };
+        self.is_chosen = kept.is_some();
+        self.apply(kept.unwrap_or_else(Settings::unreadable), cx);
+        self.take_past(cx);
+    }
+
+    /// Goes on with what someone chose in 1.x, unless they have chosen something here. 1.x's
+    /// choices are offered again at each start until ours are on the disk.
+    fn take_past(&mut self, cx: &mut Context<Self>) {
+        let Some(past) = self.people.read(cx).past() else {
+            return;
+        };
+        let left = past.voice().map(Settings::from_1x_voice);
+        self.past = None;
+        let is_kept = if self.is_chosen {
+            self.file.as_ref().is_some_and(|file| file.exists())
+        } else {
+            let is_kept = left.as_ref().is_some_and(|left| self.keep(left));
+            self.apply(left.unwrap_or_default(), cx);
+            is_kept
+        };
+        if is_kept {
+            self.people
+                .update(cx, |people, _| people.past_chosen(Part::Voice));
+        }
     }
 
     /// Changes the settings for calls, and keeps them on this computer.
     fn set(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let mut settings = self.settings(cx).clone();
         change(&mut settings);
-        if let Some(file) = &self.file
-            && let Ok(text) = serde_json::to_string(&settings)
-            && let Err(error) = std::fs::write(file, text)
-        {
+        self.is_chosen = true;
+        self.keep(&settings);
+        self.apply(settings, cx);
+    }
+
+    /// Whether they are on the disk now.
+    fn keep(&self, settings: &Settings) -> bool {
+        let Some(file) = &self.file else {
+            return false;
+        };
+        let written = write(file, settings);
+        if let Err(error) = &written {
             record(Level::Warning, "calls", format!("settings: {error}"));
         }
-        self.apply(settings, cx);
+        written.is_ok()
     }
 
     fn volume(&self, user: &UserId) -> f32 {
@@ -610,6 +721,10 @@ impl Feature for CallsFeature {
             Some("channel") => Some("Call".into()),
             Some(_) => None,
         }
+    }
+    /// The ID is that of a channel, which the server made. Nobody is in the call because of it.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
         let channel = route.id().filter(|_| route.kind() == Some("channel"));

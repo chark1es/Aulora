@@ -211,6 +211,7 @@ pub enum Spot {
     Channels(u64),
     Account(u64),
     Devices(u64),
+    Notices(u64),
     Licences(u64),
     Search(u64),
     Members(u64),
@@ -228,6 +229,7 @@ impl Spot {
             Self::Channels(number)
             | Self::Account(number)
             | Self::Devices(number)
+            | Self::Notices(number)
             | Self::Licences(number)
             | Self::Search(number)
             | Self::Members(number)

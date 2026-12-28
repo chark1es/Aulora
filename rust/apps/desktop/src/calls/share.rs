@@ -87,9 +87,7 @@ impl CallsView {
                                 id: one.id,
                                 kind: one.kind,
                                 name: one.name.into(),
-                                preview: one
-                                    .preview
-                                    .and_then(|frame| pictures::image(&frame, false)),
+                                preview: one.preview.and_then(|frame| pictures::image(&frame)),
                             });
                             Found::Choices(choices.collect())
                         }

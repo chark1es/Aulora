@@ -194,6 +194,7 @@ Google Calendar is new in 2.0, so nothing changes there.
 | Postgres, MinIO and the Convex dashboard were open on the machine's ports. | Only the proxy is. | Scripts that connected to them. | Use `docker compose exec`, or publish a port in `compose.override.yaml`. |
 | After a change of the root key, old data kept the old one for good. | It is sealed again in the background, uploaded files too. `auloractl key remove` takes the old key out of the settings once nothing needs it. **Backups from before still do.** | Operators who change the key. Uploaded files take more space for a while. | Read [Changing the root key](../../rust/deploy/README.md#changing-the-root-key). |
 | The bundled Vault kept its keys in memory and lost them on a restart. | It keeps them on disk and has to be unsealed after a restart. | Operators who used `--profile ekm`. | `auloractl vault unseal`. |
+| The push relay had a profile of its own and a port on the machine. | `auloractl push-relay on` starts it, and only the server reaches it. `import --old-env` takes it along if its keys are in the old `.env`. It is still the program of 1.9.1, and serves Apple and Google, but not UnifiedPush. | Operators whose relay ran next to the server. People whose phones use UnifiedPush. | Put a key that was in a file into `APNS_KEY_P8` or `FCM_SERVICE_ACCOUNT_JSON`. |
 | The bundled relay needed 49160–49200/udp open and `TURN_EXTERNAL_IP` behind NAT. | It needs only 3478, and 5349/tcp for TLS. | Operators with a relay. | Close the range in the firewall and remove the setting. |
 | Installing meant cloning the repository, and updates built images on the machine if none were published. | `auloractl` needs only Docker and signed releases. | Operators with local changes to the source. | Build the images and use `--local-images`. |
 
@@ -284,6 +285,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 - Office files, PDFs, pictures and text can be edited on the server. When two people edit the same
   version, both changes are kept if they are in different places. Otherwise the second person is told
   and decides. They can always keep their version beside the other.
+- Before others can read a picture, the app offers to remove the place and camera data. PDFs and Office
+  files aren't looked at, so the names, places and photos inside them stay as they are.
 - An animated GIF is only shown, because an edit would lose its animation.
 - Formulas are worked out as Excel does. The app says where LibreOffice shows something else, and
   where a result can't be told.
@@ -308,7 +311,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | An open app held back every push, also in a hidden tab. | Only a device that someone is using does. | People who left a tab open. Their phone is woken now. | Nothing |
 | Invisible people were woken while they used the app. | They aren't, like everyone else. | People who are invisible | Nothing |
 | A `#channel` mention also woke people who couldn't read the message. | They have to be able to read it when it is delivered. | Members of a mentioned channel without access to the other one | Nothing |
-| Every reply in a thread woke everyone who had joined the channel. | The same, except for people who unfollowed the thread. They are woken only if the reply names them or their role, and then follow it again. | Nobody, until they unfollow a thread | Nothing |
+| Every reply in a thread woke everyone who had joined the channel. | **You hear of a reply if you follow its thread, or if you are named in it.** You follow a thread once you begin it, write in it or are named in it. To follow another one, open it and choose **Follow**. To hear of every reply in a channel, set that channel to **All messages** in its notification settings. If you unfollow a thread, you hear of it only when a reply names you or your role, and then you follow it again. Muted channels stay quiet. | People who read threads along without writing in them. After an import, a channel with settings of its own from 1.x, such as one that was hidden, usually counts as set to all messages, so nothing gets quieter there. | Tell people about it, because their phones get quieter |
+| Whoever wrote the first message of a thread had it in their list of threads only if they replied or were named, too. | It is in their list from the next reply on. | People who begin threads | Nothing |
 | Someone who was named in a public channel that they hadn't joined wasn't woken. | They are, if they can read it. | People who are mentioned there | Nothing |
 | `@everyone` asked for `ViewChannel`. | It asks for `ReadHistory`, like all messages. | People who see a channel and can't read it | Nothing |
 | A push to a browser about a call waited for up to four weeks. | It ends with the ringing, after 60 seconds. | People whose browser was closed | Nothing |
@@ -316,6 +320,13 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | Do Not Disturb silenced only `@everyone` and `@here`. | The same, and people can choose more. | Nobody, until they choose | Nothing |
 | A failed push was tried again even if it may have arrived. | It is tried again only if it surely didn't. | Nobody is woken twice. In rare cases a wake is lost. | Nothing |
 | Pushes for ordinary messages weren't tried again, and dead addresses stayed. | They are tried for up to a day, and dead ones are removed. | People with a bad connection to their push service | Nothing |
+
+### For you
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Only mentions and threads were in a list, and each device knew for itself what it had announced. | Missed calls, meetings, cards, reviews and lost connections are in it, too. What was seen is the same on every device. | Everyone | Nothing |
+| There was no list of missed calls or of cards. | It has the newest 200 entries for up to 90 days. After an import it is empty and fills with what happens from then on. Mentions and threads come from their own marks, so what was unread before the move still is. | Everyone, on the first day | Nothing |
 
 ### Preferences
 
@@ -418,7 +429,7 @@ every script. The same goes for one that saves the files of a bot. All others ke
 | Backups could fail for months, and only the backup list said so. | Owners get a mail when one fails or none was made for two days, and again each week. | Owners | Repair the backups. With `BACKUP_ENABLED=false` nobody gets mail. |
 | The push relay's switch, address and server ID in the panel did nothing. Only the environment counted. | They work. The address and the token are saved together. | Owners who use the panel. **The import leaves the old values behind:** they did nothing, and now they could stop push that works. | Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as before, or enter them in the app. |
 | An `http` address was accepted for the push relay. | An owner can enter only `https`. The deployment can still set `http`. | Owners with a relay on a private network | `PUSH_RELAY_URL` in the deployment |
-| A switch in the panel turned off nightly backups. Before the last release of 1.x it turned off only the note about them. | It is gone. | Owners who used it | `BACKUP_ENABLED=false` |
+| A switch in the panel turned off nightly backups. Before the last release of 1.x it turned off only the note about them. | It turns them off, and it moves along if the old server followed it. A deployment with `BACKUP_ENABLED=false` makes none, whatever the switch says. | Owners who used it | `BACKUP_ENABLED=false` |
 | `AULORA_ICE_SERVERS` could be set. | It is gone. `TURN_URLS` adds relays. | Operators with their own STUN server | `TURN_URLS`, or `LIVEKIT_STUN_SERVERS` |
 | Calls asked STUN servers of Google and others for addresses. | Nobody outside is asked. The server has to know its address, `NODE_IP`. | Operators behind a router or the NAT of a cloud: the installer asks for the public address. | `NODE_IP`, or a server of your choice in `LIVEKIT_STUN_SERVERS` |
 | `TURN_URLS` took any text. | Every entry must start with `turn:` or `turns:`. | Owners who mistyped one | Nothing |

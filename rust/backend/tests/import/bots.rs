@@ -82,6 +82,11 @@ async fn tokens_and_addresses_go_on_and_no_program_starts() {
     let bots = ask(&server, "owner", Bots {}).await;
     let helper = bots.iter().find(|bot| bot.id == id("b1")).unwrap();
     assert!(helper.enabled && helper.deployed.is_none());
+    let still = |bots: &[Bot]| {
+        let still = bots.iter().filter(|bot| bot.stands_still);
+        still.map(|bot| bot.id.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(still(&bots), ["b1"]);
     assert_eq!((helper.revision, helper.status), (7, Status::Stopped));
     assert_eq!(helper.token_hint.as_deref(), Some("kkkk"));
     assert_eq!(helper.channels, Some(vec![id("c1")]));
@@ -120,6 +125,7 @@ async fn tokens_and_addresses_go_on_and_no_program_starts() {
         revision: 7,
     };
     run(&server, "owner", deploy).await.unwrap();
+    assert!(still(&ask(&server, "owner", Bots {}).await).is_empty());
 
     // The old token gives a session, with the old rights.
     let bot = format!("Bot {}", secret("abt_"));

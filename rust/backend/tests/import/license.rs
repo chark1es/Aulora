@@ -99,6 +99,7 @@ async fn everything_is_stored_or_has_a_reason() {
             AND NOT final_reported",
         "license_activity WHERE license_id = 'license-1' AND user_id = 'deleted'",
         "storage_limits WHERE quota_bytes = 5368709120 AND max_upload_bytes = 52428800",
+        "installation WHERE nights_off_since = 4",
         "instance_overrides WHERE key = 'TURN_URLS' AND updated_at = 4
             AND updated_by = 'former-owner'",
         "instance_overrides WHERE key = 'AUTH_RATE_LIMIT_MAX'",
@@ -114,7 +115,7 @@ async fn everything_is_stored_or_has_a_reason() {
     has(&report, "left", "env-LIVEKIT_URL", "1.x ignored it");
     has(&report, "left", "env-PUSH_RELAY_URL", "1.x ignored it");
     has(&report, "noted", "is1", "could stop push that works");
-    has(&report, "noted", "is1", "BACKUP_ENABLED");
+    has(&report, "noted", "is1", "they stay off");
     let mut behind = report.behind.iter();
     let backups = behind.find(|table| table.table == "backups").unwrap();
     assert_eq!(backups.rows, 1);
