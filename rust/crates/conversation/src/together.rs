@@ -3,14 +3,17 @@
 
 use std::{
     collections::VecDeque,
+    ops::Range,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
 
 use aulora_account::{
-    Accounts, Chance, Do, Event, Kept as SignedIn, Lists, Now as Clock, Saved, Timer, fixtures,
+    Accounts, Bytes, Chance, Do, Event, Kept as SignedIn, Lists, Now as Clock, Saved, Timer,
+    fixtures,
 };
 use aulora_api::{
     Code, Failure, Server,
+    attachments::{PART, Variant},
     chat::{self, ChannelSnapshot},
     identity::Device,
 };
@@ -68,6 +71,13 @@ struct App {
     frames: Vec<Value>,
     /// Requests, with their tickets.
     asked: Vec<(u64, String)>,
+    /// Parts of files that went to the server: ticket, path and length.
+    puts: Vec<(u64, String, usize)>,
+    /// Parts that were asked for: ticket, address and which.
+    fetches: Vec<(u64, String, Option<Range<u64>>)>,
+    reads: Vec<Read>,
+    parts: Vec<Part>,
+    frees: Vec<String>,
 }
 
 impl App {
@@ -117,6 +127,11 @@ impl App {
             says: vec![],
             frames: vec![],
             asked: vec![],
+            puts: vec![],
+            fetches: vec![],
+            reads: vec![],
+            parts: vec![],
+            frees: vec![],
         };
         this.carry(first);
         this.take(step);
@@ -159,13 +174,26 @@ impl App {
                     let frame: Value = serde_json::from_str(&text).unwrap();
                     let about_chat = |key: &str| {
                         let text = frame[key].as_str().unwrap_or_default();
-                        text.starts_with("chat:") || text.starts_with("chat.")
+                        let ours = ["chat:", "chat.", "attachments."];
+                        ours.iter().any(|start| text.starts_with(start))
                     };
                     if about_chat("stream") || about_chat("name") {
                         self.frames.push(frame);
                     }
                 }
                 Do::Send { ticket, ask, .. } => self.asked.push((ticket, ask.path)),
+                Do::Put {
+                    ticket,
+                    path,
+                    bytes,
+                    ..
+                } => self.puts.push((ticket, path, bytes.0.len())),
+                Do::Fetch {
+                    ticket,
+                    path,
+                    range,
+                    ..
+                } => self.fetches.push((ticket, path, range)),
                 Do::Wake {
                     timer: timer @ Timer::Live(_),
                     ..
@@ -178,6 +206,9 @@ impl App {
     fn take(&mut self, step: Step) {
         self.carry(step.dos);
         self.says.extend(step.says);
+        self.reads.extend(step.reads);
+        self.parts.extend(step.parts);
+        self.frees.extend(step.frees);
         self.wake = step.wake.map(|after| self.now().ticks + after);
         self.jobs.extend(step.jobs);
     }
@@ -514,6 +545,38 @@ fn the_next_start_goes_on_where_the_last_one_ended() {
 }
 
 #[test]
+fn shared_text_is_kept_when_its_view_goes_before_the_draft_comes() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.call(|talks, accounts, now| talks.close(accounts, &id("c"), now));
+    // Twice without an answer in between. The second time, someone opens it again at once.
+    for (text, opens) in [("one", false), ("two", true)] {
+        app.call(|talks, accounts, now| {
+            let channel = id("c");
+            let mut all = talks.open(accounts, &channel, now);
+            let add = |talk: &mut Conversation, now| talk.add_text(Slot::Channel, text.into(), now);
+            let mut more = vec![talks.with(accounts, &channel, now, add)];
+            more.push(talks.close(accounts, &channel, now));
+            if opens {
+                more.push(talks.open(accounts, &channel, now));
+            }
+            for step in more {
+                all.jobs.extend(step.jobs);
+                all.dos.extend(step.dos);
+                all.says.extend(step.says);
+            }
+            all
+        });
+    }
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "a thought\none\ntwo");
+    app.restart();
+    app.open("c");
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "a thought\none\ntwo");
+}
+
+#[test]
 fn lost_access_hands_the_words_back_and_leaves_nothing() {
     let mut app = App::online();
     app.open("c");
@@ -676,4 +739,441 @@ fn lost_access_also_clears_what_isnt_open() {
     app.open("c");
     assert!(app.talk("c").messages().is_empty());
     assert_eq!(app.talk("c").draft(&Slot::Channel), "");
+}
+
+// Files.
+
+/// One full part and a small one.
+const SIZE: u64 = PART + 5;
+
+fn picture(source: &str) -> Picked {
+    Picked {
+        source: source.into(),
+        name: "tiles.png".into(),
+        mime: "image/png".into(),
+        size: SIZE,
+        modified: Some(1),
+        dimensions: None,
+        thumbnail_size: None,
+    }
+}
+
+fn about(url: &str) -> Value {
+    json!([{"id": "a1", "uploader": "theo", "size": SIZE, "name": "tiles.png",
+        "mime": "image/png", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": url, "thumbnailUrl": null}])
+}
+
+impl App {
+    /// Conversation `c`, with nothing in it.
+    fn in_c() -> Self {
+        let mut this = Self::online();
+        this.open("c");
+        this.has("c", 100, window(1..=1, false, false));
+        this
+    }
+
+    fn add(&mut self, name: &str) -> u64 {
+        let mut file = None;
+        self.call(|talks, accounts, now| {
+            let (added, step) = talks.add(accounts, &id("c"), &Slot::Channel, name.into(), now);
+            file = added;
+            step
+        });
+        file.unwrap()
+    }
+
+    fn pick(&mut self, file: u64, source: &str) {
+        self.call(|talks, accounts, now| talks.picked(accounts, file, picture(source), now));
+    }
+
+    fn added(&self) -> Vec<Added> {
+        self.talks.added(&id("c"), &Slot::Channel)
+    }
+
+    /// The whole frames of the operations with this name.
+    fn calls(&self, name: &str) -> Vec<&Value> {
+        let own = self.frames.iter().filter(|frame| frame["name"] == name);
+        own.collect()
+    }
+
+    /// The server takes the last operation with this name.
+    fn takes(&mut self, name: &str, output: Value) {
+        let last = self.calls(name).last().map(|frame| frame["op"].clone());
+        let op = last.unwrap_or_else(|| panic!("no {name} in {:?}", self.frames));
+        self.done(op.as_str().unwrap(), output);
+    }
+
+    fn starts(&mut self, upload: &str) {
+        let started = json!({"id": upload, "partSize": PART, "parts": 2});
+        self.takes("attachments.start", started);
+    }
+
+    /// Reads whatever is wanted, and hands it in.
+    fn read_all(&mut self) {
+        for read in std::mem::take(&mut self.reads) {
+            let length = usize::try_from(read.bytes.end - read.bytes.start).unwrap();
+            let bytes = Some(Bytes(vec![7; length]));
+            self.call(|talks, accounts, now| talks.read(accounts, &read, bytes, now));
+        }
+    }
+
+    /// The server answers every part that is on its way.
+    fn answer_parts(&mut self, status: u16) {
+        for (ticket, ..) in std::mem::take(&mut self.puts) {
+            let body = String::new();
+            self.happens(Event::Replied {
+                ticket,
+                reply: Some(Reply { status, body }),
+                refused: None,
+            });
+        }
+    }
+
+    /// Everything about the file that is on its way.
+    fn arrives(&mut self, upload: &str) {
+        self.starts(upload);
+        self.read_all();
+        self.answer_parts(204);
+        self.takes("attachments.finish", json!(upload));
+    }
+
+    /// The app ends and starts again, with another connection.
+    fn starts_again(&mut self) {
+        self.cut();
+        self.restart();
+        self.reads.clear();
+        self.puts.clear();
+        self.reconnect(START + 1);
+    }
+
+    fn fetched(&mut self, status: u16, bytes: Vec<u8>) {
+        let (ticket, ..) = self.fetches.pop().unwrap();
+        let bytes = Some(Bytes(bytes));
+        self.happens(Event::Fetched {
+            ticket,
+            status,
+            bytes,
+        });
+    }
+}
+
+#[test]
+fn a_message_waits_for_its_files_and_later_ones_go_ahead() {
+    let mut app = App::in_c();
+    let file = app.add("tiles.png");
+    assert_eq!(app.added()[0].going, Going::Preparing);
+    // The app is still copying it, and the person has sent the message already.
+    app.send("c", "o1", "Look");
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "");
+    assert!(app.added().is_empty() && app.calls("chat.send").is_empty());
+    let waits = &app.talks.unsent()[0];
+    assert_eq!(
+        (waits.message.body.as_str(), &waits.failed),
+        ("Look", &None)
+    );
+    assert_eq!(app.talks.waits_for(&id("o1"))[0].file, file);
+    assert!(app.talks.is_busy());
+
+    app.send("c", "o2", "Meanwhile");
+    assert_eq!(app.calls("chat.send")[0]["op"], "o2");
+    assert_eq!(app.waits(), ["o2", "o1"], "it stays at the end");
+    app.arrived("o2");
+
+    app.pick(file, "copy-1");
+    let start = &app.calls("attachments.start")[0]["args"];
+    assert_eq!(start["place"], json!({"kind": "channel", "id": "c"}));
+    assert_eq!(start["size"], SIZE);
+    app.starts("a1");
+    let parts: Vec<_> = app.reads.iter().map(|read| read.bytes.clone()).collect();
+    assert_eq!(parts, [0..PART, PART..SIZE]);
+    assert!(app.reads.iter().all(|read| read.source == "copy-1"));
+    app.read_all();
+    assert_eq!(app.puts[1].1, "/v2/attachments/a1/original/1");
+    assert_eq!(app.puts[1].2, 5);
+    app.answer_parts(204);
+    let sent = Going::Sending {
+        done: SIZE,
+        all: SIZE,
+        waits: false,
+    };
+    assert_eq!(app.talks.waits_for(&id("o1"))[0].going, sent);
+    assert_eq!(app.calls("chat.send").len(), 1);
+    app.takes("attachments.finish", json!("a1"));
+    let message = app.calls("chat.send")[1].clone();
+    assert_eq!(message["op"], "o1");
+    assert_eq!(message["args"]["attachments"], json!(["a1"]));
+    assert_eq!(app.frees, ["copy-1"]);
+    app.arrived("o1");
+    assert!(app.talks.unsent().is_empty() && !app.talks.is_busy());
+}
+
+#[test]
+fn an_upload_and_its_message_go_on_after_a_restart() {
+    let mut app = App::in_c();
+    let file = app.add("tiles.png");
+    app.pick(file, "copy-1");
+    app.starts("a1");
+    app.read_all();
+    // Only the first part arrives.
+    app.puts.truncate(1);
+    app.answer_parts(204);
+    // Files need no words.
+    app.send("c", "o1", "");
+    app.starts_again();
+    assert_eq!(app.talks.sources().collect::<Vec<_>>(), ["copy-1"]);
+    assert!(app.says.contains(&Say::Sources));
+    app.open("c");
+    assert_eq!(app.talks.unsent()[0].id, id("o1"));
+    // What the server has counts, whatever was written down here.
+    let progress = json!({"finished": false, "original": [0], "thumbnail": []});
+    app.answer("attachments.progress", &progress);
+    assert_eq!(app.reads.len(), 1);
+    assert_eq!(app.reads[0].bytes, PART..SIZE);
+    app.read_all();
+    app.answer_parts(204);
+    app.takes("attachments.finish", json!("a1"));
+    let message = &app.calls("chat.send")[0];
+    assert_eq!(message["op"], "o1");
+    assert_eq!(message["args"]["attachments"], json!(["a1"]));
+}
+
+#[test]
+fn a_file_that_was_being_prepared_when_the_app_ended_is_lost() {
+    let mut app = App::in_c();
+    for (message, name) in [("o1", "tiles.png"), ("o2", "map.pdf"), ("o3", "plan.txt")] {
+        app.add(name);
+        app.send("c", message, "Look");
+    }
+    app.starts_again();
+    let failed = |app: &App, at: usize| app.talks.unsent()[at].failed.clone();
+    let why = failed(&app, 0).unwrap();
+    assert!(why.starts_with("tiles.png: "), "{why}");
+    assert!(app.calls("chat.send").is_empty());
+    let lost = |app: &App, message: &str| app.talks.waits_for(&id(message))[0].file;
+
+    // Without it.
+    let file = lost(&app, "o1");
+    app.call(|talks, accounts, now| talks.remove(accounts, file, now));
+    let message = &app.calls("chat.send")[0];
+    assert_eq!(message["op"], "o1");
+    assert_eq!(message["args"]["attachments"], json!([]));
+    app.arrived("o1");
+    // Chosen again.
+    let file = lost(&app, "o2");
+    app.pick(file, "copy-2");
+    app.arrives("a2");
+    let message = &app.calls("chat.send")[1];
+    assert_eq!(message["args"]["attachments"], json!(["a2"]));
+    app.arrived("o2");
+    // Or not at all.
+    app.call(|talks, accounts, now| talks.discard(accounts, id("o3"), now));
+    assert!(app.talks.unsent().is_empty());
+    app.restart();
+    assert!(app.talks.unsent().is_empty());
+}
+
+#[test]
+fn a_file_that_cant_be_read_says_so_and_can_be_tried_again() {
+    let mut app = App::in_c();
+    let file = app.add("tiles.png");
+    app.pick(file, "copy-1");
+    app.starts("a1");
+    let read = app.reads.remove(0);
+    app.call(|talks, accounts, now| talks.read(accounts, &read, None, now));
+    assert!(matches!(app.added()[0].going, Going::Failed(_)));
+    assert_eq!(app.calls("attachments.discard")[0]["args"]["id"], "a1");
+    // What was read for the old one is too late.
+    let late = app.reads.remove(0);
+    let bytes = || Some(Bytes(vec![7; 5]));
+    app.call(|talks, accounts, now| talks.read(accounts, &late, bytes(), now));
+    assert!(app.puts.is_empty());
+    app.call(|talks, accounts, now| talks.send_again(accounts, file, now));
+    app.arrives("a2");
+    assert_eq!(app.added()[0].going, Going::There);
+
+    // It is only attached so far, and somebody changes their mind.
+    app.call(|talks, accounts, now| talks.remove(accounts, file, now));
+    assert_eq!(app.calls("attachments.discard")[1]["args"]["id"], "a2");
+    assert_eq!(app.frees, ["copy-1"]);
+    let sent = app.talk("c").draft(&Slot::Channel).is_empty();
+    assert!(sent && app.added().is_empty() && !app.talks.is_busy());
+}
+
+#[test]
+fn a_rest_is_no_failure() {
+    let mut app = App::in_c();
+    let file = app.add("tiles.png");
+    app.pick(file, "copy-1");
+    app.starts("a1");
+    app.read_all();
+    app.says.clear();
+    app.call(|talks, accounts, now| talks.pause(accounts, now));
+    assert!(app.says.contains(&Say::Rested));
+    // The system cuts what is on its way.
+    app.answer_parts(503);
+    app.pass(120_000);
+    assert!(app.reads.is_empty() && app.puts.is_empty());
+    let sending = |app: &App| match app.added()[0].going {
+        Going::Sending { waits, .. } => waits,
+        _ => panic!("it failed"),
+    };
+    assert!(sending(&app));
+    app.call(|talks, accounts, now| talks.go_on(accounts, now));
+    assert_eq!(app.reads.len(), 2, "both again, and at once");
+    assert!(!sending(&app));
+}
+
+#[test]
+fn an_upload_that_the_server_gave_up_begins_again_by_itself() {
+    let mut app = App::in_c();
+    let file = app.add("tiles.png");
+    app.pick(file, "copy-1");
+    app.arrives("a1");
+    // Finished, and then nobody was online for more than a day.
+    app.cut();
+    app.send("c", "o1", "Look");
+    app.pass(25 * 60 * 60 * 1000);
+    app.frames.clear();
+    app.reconnect(START + 1);
+    assert!(app.calls("chat.send").is_empty(), "its file is gone there");
+    app.arrives("a2");
+    let message = &app.calls("chat.send")[0];
+    assert_eq!(message["args"]["attachments"], json!(["a2"]));
+}
+
+#[test]
+fn a_download_comes_in_parts_and_asks_for_a_new_address() {
+    let mut app = App::in_c();
+    let ids = || vec![id("a1"), id("a9")];
+    app.call(|talks, accounts, now| talks.describe(accounts, &id("c"), ids(), now));
+    assert_eq!(app.talks.file(&id("a1")), About::Unknown);
+    app.answer("attachments.get", &about("/v2/attachments/content/t1"));
+    assert!(matches!(app.talks.file(&id("a1")), About::Here(it) if it.size == SIZE));
+    assert_eq!(app.talks.file(&id("a9")), About::Gone);
+    assert!(app.says.contains(&Say::Files(ids())));
+
+    let mut load = 0;
+    app.call(|talks, accounts, now| {
+        let (number, step) = talks.load(accounts, &id("a1"), Variant::Original, now);
+        load = number;
+        step
+    });
+    assert_eq!(app.fetches[0].2, Some(0..PART));
+    app.fetched(206, vec![7; usize::try_from(PART).unwrap()]);
+    let first = app.parts.remove(0);
+    assert_eq!((first.load, first.from, first.is_last), (load, 0, false));
+    // A large file must not pile up while the last part is written.
+    assert!(app.fetches.is_empty());
+    app.call(|talks, accounts, now| talks.wrote(accounts, load, now));
+    assert_eq!(app.fetches[0].2, Some(PART..SIZE));
+    // The address has ended meanwhile.
+    let gone = json!({"code": "not_found", "message": "Not there."}).to_string();
+    app.fetched(404, gone.into_bytes());
+    assert!(app.parts.is_empty());
+    app.answer("attachments.get", &about("/v2/attachments/content/t2"));
+    assert_eq!(app.fetches[0].1, "/v2/attachments/content/t2");
+    app.fetched(206, vec![7; 5]);
+    let last = app.parts.remove(0);
+    assert_eq!((last.from, last.is_last), (PART, true));
+    assert!(!app.talks.is_busy());
+
+    // It isn't there any more.
+    app.call(|talks, accounts, now| talks.load(accounts, &id("a1"), Variant::Original, now).1);
+    let gone = json!({"code": "not_found", "message": "Not there."}).to_string();
+    app.fetched(404, gone.into_bytes());
+    app.answer("attachments.get", &json!([]));
+    let end = app.parts.remove(0);
+    assert!(end.bytes.is_err() && end.is_last);
+    assert_eq!(app.talks.file(&id("a1")), About::Gone);
+}
+
+#[test]
+fn lost_access_takes_the_files_too_and_hands_the_words_back() {
+    let mut app = App::in_c();
+    let file = app.add("tiles.png");
+    app.pick(file, "copy-1");
+    app.send("c", "o1", "Look at this");
+    app.call(|talks, accounts, now| talks.describe(accounts, &id("c"), vec![id("a1")], now));
+    app.answer("attachments.get", &about("/v2/attachments/content/t1"));
+    app.says.clear();
+    let error = Failure {
+        code: Code::Denied,
+        message: "No.".into(),
+        retry_after_ms: None,
+    };
+    let stream = "chat:c".into();
+    app.hear(Server::Closed { stream, error });
+    let words = app.says.iter().find_map(|say| match say {
+        Say::Rescue { words, .. } => Some(words),
+        _ => None,
+    });
+    assert_eq!(words.unwrap()[0].text, "Look at this");
+    assert_eq!(app.frees, ["copy-1"]);
+    assert_eq!(app.talks.file(&id("a1")), About::Unknown);
+    assert!(app.talks.unsent().is_empty() && !app.talks.is_busy());
+    app.restart();
+    assert!(app.talks.sources().next().is_none());
+}
+
+#[test]
+fn a_message_takes_only_so_many_files() {
+    let mut app = App::in_c();
+    for _ in 0..chat::MAX_ATTACHMENTS {
+        app.add("tiles.png");
+    }
+    app.says.clear();
+    app.call(|talks, accounts, now| {
+        let name = "one more".into();
+        let (file, step) = talks.add(accounts, &id("c"), &Slot::Channel, name, now);
+        assert_eq!(file, None);
+        step
+    });
+    assert!(matches!(&app.says[0], Say::Tell(why) if why.contains("10")));
+    // The server said meanwhile how large one can be.
+    let limits = json!({"maxBytes": 1024 * 1024, "partSize": PART, "maxThumbnail": 1});
+    // It was asked once, for all of them.
+    app.answer("attachments.limits", &limits);
+    assert!(!app.is_asked("attachments.limits"));
+    let file = app.added()[0].file;
+    app.pick(file, "copy-1");
+    assert!(matches!(&app.added()[0].going, Going::Failed(why) if why.contains("1 MB")));
+    // An owner allows more, which counts from the answer on.
+    app.call(|talks, accounts, now| talks.ask_largest(accounts, now));
+    assert_eq!(app.talks.largest(), Some(1024 * 1024));
+    let limits = json!({"maxBytes": 1024_u64.pow(3), "partSize": PART, "maxThumbnail": 1});
+    app.answer("attachments.limits", &limits);
+    assert_eq!(app.talks.largest(), Some(1024_u64.pow(3)));
+    app.pick(file, "copy-2");
+    assert!(!matches!(&app.added()[0].going, Going::Failed(_)));
+}
+
+#[test]
+fn what_is_late_of_an_old_upload_doesnt_count_for_the_new_one() {
+    let mut app = App::in_c();
+    let file = app.add("tiles.png");
+    app.pick(file, "copy-1");
+    app.starts("a1");
+    app.read_all();
+    let late = app.puts.pop().unwrap();
+    // The server has given it up, and says so to the first part.
+    let gone = json!({"code": "not_found", "message": "Not there."}).to_string();
+    let says = |ticket: u64| Event::Replied {
+        ticket,
+        reply: Some(Reply {
+            status: 404,
+            body: gone.clone(),
+        }),
+        refused: None,
+    };
+    let (first, ..) = app.puts.pop().unwrap();
+    app.happens(says(first));
+    app.pass(2_000);
+    app.starts("a2");
+    app.happens(says(late.0));
+    assert_eq!(app.calls("attachments.start").len(), 2, "not a third time");
+    app.read_all();
+    app.answer_parts(204);
+    app.takes("attachments.finish", json!("a2"));
+    assert_eq!(app.added()[0].going, Going::There);
 }

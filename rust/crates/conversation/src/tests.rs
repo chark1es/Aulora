@@ -438,7 +438,7 @@ fn lost_access_takes_everything_and_hands_over_the_words() {
     screen.run(|talk| talk.typed(Slot::Channel, "more".into(), at(0)));
     screen.run(|talk| talk.go_to(id("m2"), at(0)));
     screen.run(|talk| talk.opened(Some((1, window(1..=3, false, false))), at(0)));
-    screen.talk.found_draft(Slot::Channel, "old".into());
+    screen.run(|talk| talk.found_draft(Slot::Channel, "old".into(), at(0)));
     assert!(screen.rows.is_empty() && screen.wants.is_empty());
     assert_eq!(screen.talk.draft(&Slot::Channel), "");
 }
@@ -448,16 +448,85 @@ fn lost_access_takes_everything_and_hands_over_the_words() {
 #[test]
 fn a_draft_is_kept_and_a_late_one_doesnt_undo_what_was_typed() {
     let mut screen = Screen::with(window(1..=3, false, false), 3);
-    screen.talk.found_draft(Slot::Channel, "from before".into());
+    screen.run(|talk| talk.found_draft(Slot::Channel, "from before".into(), at(0)));
     assert_eq!(screen.talk.draft(&Slot::Channel), "from before");
     screen.run(|talk| talk.typed(Slot::Channel, String::new(), at(0)));
-    screen.talk.found_draft(Slot::Channel, "from before".into());
+    screen.run(|talk| talk.found_draft(Slot::Channel, "from before".into(), at(0)));
     assert_eq!(screen.talk.draft(&Slot::Channel), "");
     let kept = Want::Keep(Keep::Draft {
         slot: Slot::Channel,
         text: String::new(),
     });
     assert_eq!(screen.wants, [kept]);
+}
+
+/// What the device is told to keep as the draft of the channel, in order.
+fn kept_drafts(screen: &Screen) -> Vec<&str> {
+    let kept = screen.wants.iter().filter_map(|want| match want {
+        Want::Keep(Keep::Draft { text, .. }) => Some(text.as_str()),
+        _ => None,
+    });
+    kept.collect()
+}
+
+#[test]
+fn shared_text_goes_below_a_draft_whenever_that_comes() {
+    let add = |screen: &mut Screen, text: &str| {
+        screen.run(|talk| talk.add_text(Slot::Channel, text.into(), at(0)));
+    };
+    let find = |screen: &mut Screen, text: &str| {
+        screen.run(|talk| talk.found_draft(Slot::Channel, text.into(), at(0)));
+    };
+    // Later, and also if there is none.
+    for (earlier, text) in [("from before", "from before\none\ntwo"), ("", "one\ntwo")] {
+        let mut screen = Screen::with(window(1..=3, false, false), 3);
+        add(&mut screen, "one");
+        add(&mut screen, "two");
+        assert!(screen.wants.is_empty());
+        // A field that shows that it is empty hasn't written anything.
+        screen.run(|talk| talk.typed(Slot::Channel, String::new(), at(0)));
+        assert_eq!(screen.talk.draft(&Slot::Channel), "");
+        find(&mut screen, earlier);
+        assert_eq!(screen.talk.draft(&Slot::Channel), text);
+        assert_eq!(kept_drafts(&screen), [text]);
+        // It is there already.
+        add(&mut screen, "three");
+        assert_eq!(screen.talk.draft(&Slot::Channel), format!("{text}\nthree"));
+    }
+    // Someone writes in between, which is newer than the store.
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    add(&mut screen, "one");
+    screen.run(|talk| talk.typed(Slot::Channel, "typed".into(), at(0)));
+    find(&mut screen, "from before");
+    assert_eq!(screen.talk.draft(&Slot::Channel), "typed\none");
+    assert_eq!(kept_drafts(&screen), ["typed\none"]);
+}
+
+#[test]
+fn shared_text_asks_for_the_draft_of_a_closed_thread_once() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let slot = Slot::Thread(id("m1"));
+    for text in ["one", "two"] {
+        screen.run(|talk| talk.add_text(slot.clone(), text.into(), at(0)));
+    }
+    assert_eq!(screen.wants, [Want::Draft(slot.clone())]);
+    screen.run(|talk| talk.found_draft(slot.clone(), "from before".into(), at(0)));
+    assert_eq!(screen.talk.draft(&slot), "from before\none\ntwo");
+}
+
+#[test]
+fn shared_text_is_handed_back_when_access_is_lost() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    screen.run(|talk| talk.add_text(Slot::Channel, "one".into(), at(0)));
+    let closed = News::Closed {
+        stream: "chat:c".into(),
+        error: failure(Code::Denied),
+    };
+    screen.hear(&closed, 0);
+    assert_eq!(screen.rescued(), [(Slot::Channel, "one".into())]);
+    screen.wants.clear();
+    screen.run(|talk| talk.add_text(Slot::Channel, "two".into(), at(0)));
+    assert_eq!(screen.rescued(), [(Slot::Channel, "two".into())]);
 }
 
 #[test]
@@ -468,7 +537,7 @@ fn a_message_leaves_its_field_and_comes_back_if_it_cant_be_saved() {
         talk.send(&Slot::Channel, id(own), None, &names, at(0))
     };
     assert_eq!(send(&mut screen.talk, "o1"), Err(Unsendable::Empty));
-    screen.run(|talk| talk.typed(slot.clone(), "hello".into(), at(0)));
+    screen.run(|talk| talk.typed(slot.clone(), "  hello \n".into(), at(0)));
     screen.run(|talk| talk.quote(slot.clone(), Some(&id("m2")), at(0)));
     screen.wants.clear();
     screen.run(|talk| send(talk, "o1").unwrap());
@@ -486,14 +555,16 @@ fn a_message_leaves_its_field_and_comes_back_if_it_cant_be_saved() {
         panic!("{:?}", screen.wants)
     };
     assert!(!typing.typing);
-    assert_eq!(message.body, "hello");
+    // Completing a name leaves a space at the end. Those at the start can mean code.
+    assert_eq!(message.body, "  hello");
     assert_eq!(message.reply_to, Some(id("m2")));
     assert_eq!(screen.talk.draft(&slot), "");
     assert!(screen.talk.quoted(&slot).is_none());
 
     screen.run(|talk| talk.typed(slot.clone(), "and more".into(), at(0)));
     screen.run(|talk| talk.saved(&id("o1"), Err("Too many.".into()), at(0)));
-    assert_eq!(screen.talk.draft(&slot), "hello\nand more");
+    // As they were typed.
+    assert_eq!(screen.talk.draft(&slot), "  hello \n\nand more");
     // With what it replies to.
     assert_eq!(screen.talk.quoted(&slot).unwrap().id, id("m2"));
     assert_eq!(screen.wants.last(), Some(&Want::Tell("Too many.".into())));
@@ -526,12 +597,13 @@ fn an_edit_stays_until_the_server_has_it() {
     let (own, slot) = (id("m2"), Slot::Edit(id("m2")));
     screen.run(|talk| talk.start_edit(&own, at(0)));
     assert_eq!(screen.talk.draft(&slot), "text 2");
-    screen.run(|talk| talk.typed(slot.clone(), "better".into(), at(0)));
+    screen.run(|talk| talk.typed(slot.clone(), "better ".into(), at(0)));
     screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
-    let (act, _) = screen.act();
+    let (act, edit) = screen.act();
+    assert!(matches!(edit, Act::Edit(edit) if edit.body == "better"));
     let refused = Err(failure(Code::Unavailable));
     screen.run(|talk| talk.done(act, refused, at(0)));
-    assert_eq!(screen.talk.draft(&slot), "better");
+    assert_eq!(screen.talk.draft(&slot), "better ");
     screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
     let (act, _) = screen.act();
     screen.run(|talk| talk.done(act, Ok(()), at(0)));

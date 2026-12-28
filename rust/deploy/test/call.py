@@ -1,9 +1,10 @@
 """A call between two people whose networks let nothing through but the call relay.
 
-    call.py <LiveKit> <relay> <seconds>       with LIVEKIT_KEY, LIVEKIT_SECRET and TURN_SECRET
+    call.py <LiveKit> <relay> <seconds> [any]     with LIVEKIT_KEY, LIVEKIT_SECRET and TURN_SECRET
 
 One sends a tone and a green picture, and the other has to hear and see them. Both use
-LiveKit's own SDK, told to take relayed ways only. It fails if nothing came in time."""
+LiveKit's own SDK, told to take relayed ways only. It fails if nothing came in time, or if
+anything could have gone past the relay. With `any` they may, so then it has to fail."""
 import array
 import asyncio
 import base64
@@ -19,6 +20,7 @@ import traceback
 from livekit import rtc
 
 url, relay, patience = sys.argv[1], sys.argv[2], float(sys.argv[3])
+anyhow = sys.argv[4:] == ["any"]
 key, secret, relay_secret = (os.environ[n] for n in ("LIVEKIT_KEY", "LIVEKIT_SECRET", "TURN_SECRET"))
 ROOM = f"aulora-test-{os.urandom(6).hex()}"
 WIDTH, HEIGHT, RATE = 320, 240, 48000
@@ -35,12 +37,13 @@ def token(who):
     return (signed + b"." + base64.urlsafe_b64encode(tag).rstrip(b"=")).decode()
 
 
-def only_the_relay(who):
+def through_the_relay(who):
     """As the server signs people in to the relay."""
     name = f"{int(time.time()) + 300}:{who}"
     password = hmac.new(relay_secret.encode(), name.encode(), hashlib.sha1).digest()
     server = rtc.IceServer(urls=[relay], username=name, password=base64.b64encode(password).decode())
-    ways = rtc.RtcConfiguration(ice_transport_type=rtc.IceTransportType.TRANSPORT_RELAY, ice_servers=[server])
+    allowed = rtc.IceTransportType.TRANSPORT_ALL if anyhow else rtc.IceTransportType.TRANSPORT_RELAY
+    ways = rtc.RtcConfiguration(ice_transport_type=allowed, ice_servers=[server])
     return rtc.RoomOptions(rtc_config=ways)
 
 
@@ -74,28 +77,72 @@ async def seen(track):
             return
 
 
+# As stats.proto of the SDK numbers them.
+PEER_REFLEXIVE, RELAYED = 2, 3
+
+
+def past_the_relay(own):
+    """Those of a side's own addresses that the relay didn't give out.
+
+    LiveKit is behind Docker and answers with another address than the relay named. Then
+    libwebrtc copies the relay's candidate, puts the new address in and calls it
+    peer-reflexive (Connection::MaybeUpdateLocalCandidate). The copy still says how the
+    relay is reached and what the relay had named. Only a port at a relay has the first."""
+    given = {(one.address, one.port) for one in own if one.candidate_type == RELAYED}
+
+    def relayed(one):
+        copied = one.candidate_type == PEER_REFLEXIVE and one.HasField("relay_protocol")
+        return one.candidate_type == RELAYED or copied and (one.related_address, one.related_port) in given
+    return [f"type {one.candidate_type} at {one.address}:{one.port}" for one in own if not relayed(one)]
+
+
 async def ways(room):
-    """Which kinds of addresses of its own this side has, and whom it reaches."""
-    found = await room.get_rtc_stats()
-    own, other = set(), set()
+    """Whom this side reached, or what its statistics say if they don't tell yet."""
+    found, listed = await room.get_rtc_stats(), {}
     for one in [*found.publisher_stats, *found.subscriber_stats]:
         kind = one.WhichOneof("stats")
-        if kind == "local_candidate":
-            own.add(one.local_candidate.candidate.candidate_type)
-        elif kind == "remote_candidate":
-            other.add(one.remote_candidate.candidate.address)
-    return own, other
+        if kind in ("local_candidate", "remote_candidate", "candidate_pair", "transport"):
+            stats = getattr(one, kind)
+            listed.setdefault(kind, {})[stats.rtc.id] = stats
+    own = {name: one.candidate for name, one in listed.get("local_candidate", {}).items()}
+    direct = past_the_relay(own.values())
+    assert not direct, f"it could go past the relay: {', '.join(direct)}"
+    pairs = {name: one.candidate_pair for name, one in listed.get("candidate_pair", {}).items()}
+    transports = {name: one.transport for name, one in listed.get("transport", {}).items()}
+    used = [pairs[one.selected_candidate_pair_id] for one in transports.values()
+            if one.selected_candidate_pair_id in pairs]
+    used = [pair for pair in used if pair.bytes_sent + pair.bytes_received > 0]
+    # Every one of its own addresses is of the relay, as was seen above.
+    others = listed.get("remote_candidate", {})
+    if used and all(p.local_candidate_id in own and p.remote_candidate_id in others for p in used):
+        return {others[pair.remote_candidate_id].candidate.address for pair in used}, None
+    said = [f"{len(own)} addresses of its own"]
+    said += [f"{name} chose {one.selected_candidate_pair_id or 'nothing'}" for name, one in transports.items()]
+    said += [f"{name}: state {one.state}, {one.bytes_sent} bytes out, {one.bytes_received} in"
+             for name, one in pairs.items()]
+    return None, "; ".join(said)
 
 
-async def call():
-    alice, bob, came = rtc.Room(), rtc.Room(), asyncio.Queue()
+async def reached(room):
+    """Where this side's pictures and sound went. It could take no way but the relay."""
+    # They have only just arrived, and the statistics can be older than that.
+    for _ in range(20):
+        there, said = await ways(room)
+        if there:
+            return there
+        await asyncio.sleep(0.5)
+    raise AssertionError(f"nothing says which way was taken: {said}")
+
+
+async def call(alice, bob):
+    came = asyncio.Queue()
 
     @bob.on("track_subscribed")
     def arrived(track, publication, _):
         came.put_nowait((track, publication))
 
-    await bob.connect(url, token("bob"), only_the_relay("bob"))
-    await alice.connect(url, token("alice"), only_the_relay("alice"))
+    await bob.connect(url, token("bob"), through_the_relay("bob"))
+    await alice.connect(url, token("alice"), through_the_relay("alice"))
     sound, picture = rtc.AudioSource(RATE, 1), rtc.VideoSource(WIDTH, HEIGHT)
     sending = [asyncio.create_task(speak(sound)), asyncio.create_task(show(picture))]
     for track, options in (
@@ -116,22 +163,26 @@ async def call():
             assert publication.mime_type.lower() == "video/vp8", publication.mime_type
             print("the other sees the picture", flush=True)
     for room in (alice, bob):
-        own, other = await ways(room)
-        # 3 is a relayed one. Any other would mean that this proves nothing.
-        assert own == {3}, f"it had other ways than the relay: {own}"
-        print(f"relayed to {', '.join(sorted(other))}", flush=True)
+        print(f"relayed to {', '.join(sorted(await reached(room)))}", flush=True)
     for task in sending:
         task.cancel()
 
 
 async def main():
+    rooms, why = [rtc.Room(), rtc.Room()], None
     try:
-        await asyncio.wait_for(call(), patience)
+        await asyncio.wait_for(call(*rooms), patience)
     except TimeoutError:
-        return f"nothing came through the relay in {patience:.0f} seconds"
+        why = f"nothing came through the relay in {patience:.0f} seconds"
     except Exception:
-        return traceback.format_exc()
-    return None
+        why = traceback.format_exc()
+    # Gives the relay its addresses back. Otherwise it keeps them for ten minutes.
+    for room in rooms:
+        try:
+            await asyncio.wait_for(room.disconnect(), 5)
+        except Exception as fault:
+            print(f"it didn't hang up: {fault!r}", file=sys.stderr)
+    return why
 
 
 why = asyncio.run(main())

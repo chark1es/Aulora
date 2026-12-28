@@ -164,6 +164,16 @@ pub fn choice(
         .child(tiny(about).text_color(c(colors.text_muted)))
 }
 
+/// A button that shows what the caller puts into it, such as a picture. `spoken` says what a
+/// press does.
+pub fn frame(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    spoken: impl Into<SharedString>,
+) -> Stateful<Div> {
+    control(colors, id, spoken)
+}
+
 /// Something to open that takes more than one line. `spoken` is all that is in it.
 pub fn entry(
     colors: Colors,

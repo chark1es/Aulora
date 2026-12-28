@@ -7,6 +7,7 @@
 
 mod conversation;
 mod drawer;
+mod files;
 mod line;
 mod naming;
 mod post;
@@ -32,6 +33,7 @@ use aulora_api::{
 pub use self::{
     conversation::{Conversation, Pinned, Thread},
     drawer::{Back, Drawer, Job},
+    files::{About, Added, Going, Part, Picked, Read, too_large},
     line::{Change, Key, Line, Row},
     naming::{nameable, named},
     post::{Leave, Post},

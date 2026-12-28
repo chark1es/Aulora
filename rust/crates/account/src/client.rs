@@ -1,5 +1,7 @@
 //! Everyone who is signed in on this device, and someone who is adding a workspace.
 
+use std::ops::Range;
+
 use aulora_api::{
     Call, Code, Command, Failure, Id, Query,
     access::{Join, RedeemInvite, normalize_code},
@@ -11,8 +13,8 @@ use aulora_api_client::{
 };
 
 use crate::{
-    Account, Act, Ask, Asked, Chance, Do, Enter, Event, Kept, Now, Refusal, Saved, Tickets, Timer,
-    Told, Unopened,
+    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Kept, Now, Refusal, Saved, Tickets,
+    Timer, Told, Unopened,
     account::{Work, query},
     enter::Outcome,
 };
@@ -187,6 +189,14 @@ impl Accounts {
                 reply,
                 refused,
             } => self.replied(ticket, reply, refused, now),
+            Event::Fetched {
+                ticket,
+                status,
+                bytes,
+            } => {
+                self.fetched(ticket, status, bytes);
+                vec![]
+            }
             Event::Received { socket, frame } => self.with(
                 |account| account.has_socket(socket),
                 |account, tickets| account.received(frame, now.ticks, tickets),
@@ -409,8 +419,31 @@ impl Accounts {
                     |account, tickets| account.unauthorized(now.ticks, tickets),
                 )
             }
-            Asked::Check | Asked::Nothing | Asked::Browse(_) => vec![],
+            Asked::Check | Asked::Nothing | Asked::Browse(_) | Asked::Bytes(_) => vec![],
         }
+    }
+
+    fn fetched(&mut self, ticket: u64, status: u16, bytes: Option<Bytes>) {
+        let Some(Asked::Bytes(number)) = self.tickets.waiting.remove(&ticket) else {
+            return;
+        };
+        if self.account(number).is_none() {
+            return;
+        }
+        let bytes = match bytes {
+            Some(bytes) if matches!(status, 200 | 206) => Ok(bytes),
+            // Why not is in words, as for any other question.
+            bytes => {
+                let body = bytes.and_then(|bytes| String::from_utf8(bytes.0).ok());
+                let reply = body.map(|body| Reply { status: 0, body });
+                Err(answer(reply).err().unwrap_or_else(unanswered))
+            }
+        };
+        self.told.push(Told::Fetched {
+            number,
+            ticket,
+            bytes,
+        });
     }
 
     /// Someone starts to add a workspace, from the first step.
@@ -600,6 +633,43 @@ impl Accounts {
         Some((ticket, vec![send]))
     }
 
+    /// Sends a part of a file to a path of [`aulora_api::attachments::part`]. The answer comes as
+    /// for [`Accounts::ask`], and is empty.
+    pub fn put(&mut self, number: u64, path: String, bytes: Bytes) -> Option<(u64, Vec<Do>)> {
+        let kept = self.account(number)?.kept.clone();
+        let ticket = self.tickets.ask(Asked::App(number));
+        let put = Do::Put {
+            ticket,
+            origin: kept.origin,
+            token: kept.token,
+            path,
+            bytes,
+        };
+        Some((ticket, vec![put]))
+    }
+
+    /// Gets the bytes at an address that the server gave, such as in
+    /// [`Attachment::url`](aulora_api::attachments::Attachment::url), or this part of them.
+    /// [`Told::Fetched`] brings them. Without a part it can be a small picture only.
+    pub fn fetch(
+        &mut self,
+        number: u64,
+        path: &str,
+        range: Option<Range<u64>>,
+    ) -> Option<(u64, Vec<Do>)> {
+        // Anything else could name another server.
+        let path = path.starts_with('/').then(|| path.to_owned())?;
+        let origin = self.account(number)?.kept.origin.clone();
+        let ticket = self.tickets.ask(Asked::Bytes(number));
+        let fetch = Do::Fetch {
+            ticket,
+            origin,
+            path,
+            range,
+        };
+        Some((ticket, vec![fetch]))
+    }
+
     /// Changes something, under an operation of its own. It is sent again until there is an
     /// answer, which is [`News::Done`] or [`News::Failed`] with this ID. It is lost if the
     /// app ends. For what has to survive that, see [`Accounts::transmit`]. Nothing without
@@ -702,18 +772,22 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The text of a good answer, or why there is none.
-fn answer(reply: Option<Reply>) -> Result<String, Failure> {
-    let unavailable = || Failure {
+fn unanswered() -> Failure {
+    Failure {
         code: Code::Unavailable,
         message: UNANSWERED.into(),
         retry_after_ms: None,
-    };
+    }
+}
+
+/// The text of a good answer, or why there is none.
+fn answer(reply: Option<Reply>) -> Result<String, Failure> {
     match reply {
-        Some(reply) if reply.status == 200 => Ok(reply.body),
+        // The second has nothing to say, such as about a part of a file that arrived.
+        Some(reply) if matches!(reply.status, 200 | 204) => Ok(reply.body),
         // A proxy in front of the server answers with a page of its own.
-        Some(reply) => Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unavailable())),
-        None => Err(unavailable()),
+        Some(reply) => Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unanswered())),
+        None => Err(unanswered()),
     }
 }
 

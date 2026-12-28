@@ -1,6 +1,8 @@
 //! One list of messages with a field to write in: a channel, or one of its threads. What to do
 //! with a message is on its row, for whoever points at it or has it in focus. All tabs share the
 //! conversation, and each has its own place in the list.
+pub(super) mod files;
+
 use super::naming::Naming;
 use crate::{
     body::{self, Shown},
@@ -19,9 +21,9 @@ use aulora_ui_gpui::{
     rows::{ListState, RowKey, list},
 };
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, ListOffset, Modifiers, PromptButton, PromptLevel, SharedString, Stateful,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, KeyDownEvent, ListOffset, Modifiers, PromptButton, PromptLevel, Role, SharedString,
+    Stateful, Subscription, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::{
@@ -52,6 +54,14 @@ const EMOJI: [(&str, &str); 6] = [
 /// Someone wants to see the replies to this message.
 pub struct OpenThread(pub Id);
 impl EventEmitter<OpenThread> for Lane {}
+
+/// Someone wants to see a picture of this message, out of all that it has.
+pub struct OpenPicture {
+    pub message: Id,
+    pub files: Vec<Id>,
+    pub at: usize,
+}
+impl EventEmitter<OpenPicture> for Lane {}
 
 /// What someone can do with a message.
 #[derive(Clone, Copy, PartialEq)]
@@ -174,7 +184,9 @@ impl Lane {
             Place::Thread(_) => ("thread", "Reply in the thread", "Write a reply"),
         };
         let id = host.control_id(&format!("{prefix}.composer"));
-        let composer = Field::text(id, label, 8, cx).placeholder(hint, cx);
+        let composer = Field::text(id, label, 8, cx)
+            .placeholder(hint, cx)
+            .leave_files(cx);
         if let Place::Thread(root) = &place {
             people.update(cx, |people, cx| {
                 people.open_thread(number, &channel, root, cx)
@@ -334,6 +346,7 @@ impl Lane {
                 let text = body::plain(message.body.as_deref().unwrap_or_default(), &names);
                 self.spoken = format!("{name}: {text}").into();
             }
+            Say::Files(files) => self.files_known(files, cx),
             // It says which conversation only by who is in front.
             Say::Tell(problem) if self.looked.get().is_some() => {
                 self.problem = Some(problem.clone().into());
@@ -370,7 +383,7 @@ impl Lane {
     /// Everyone in these messages needs a name.
     fn meet(&self, messages: &[Id], cx: &mut Context<Self>) {
         let Some(line) = self.line(cx) else { return };
-        let mut people = vec![];
+        let (mut people, mut files) = (vec![], vec![]);
         for id in messages {
             let Some(row) = line.position(id).and_then(|at| line.row(at)) else {
                 continue;
@@ -383,8 +396,10 @@ impl Lane {
                     .map(|quote| quote.author.clone()),
             );
             people.extend(row.message.mentions.users.iter().cloned());
+            files.extend(row.message.attachments.iter().cloned());
         }
         self.ask_for(people, cx);
+        self.describe(files, cx);
     }
 
     fn ask_for(&self, people: Vec<Id>, cx: &mut Context<Self>) {
@@ -720,6 +735,13 @@ impl Lane {
         cx.notify();
     }
 
+    /// Gives the keyboard back to a message that someone was at.
+    pub(super) fn come_back(&mut self, message: Id, cx: &mut Context<Self>) {
+        self.current = Some(message.clone());
+        self.target = Some(message);
+        cx.notify();
+    }
+
     /// Goes to a message, wherever it is in the conversation.
     pub(super) fn go_to(&mut self, message: Id, cx: &mut Context<Self>) {
         self.moves = true;
@@ -765,7 +787,7 @@ impl Lane {
         if !self.composer.focus_handle(cx).is_focused(w) || self.composer.is_composing(cx) {
             return;
         }
-        if self.naming_key(event, w, cx) {
+        if self.naming_key(event, w, cx) || self.paste_files(event, cx) {
             cx.stop_propagation();
             cx.notify();
         } else if stroke.key == "enter"
@@ -838,6 +860,7 @@ impl Lane {
         // Following the end, the top isn't an index of a row.
         let end = end.or_else(|| (top >= count).then(|| count.checked_sub(1)).flatten());
         let seq = end.and_then(|at| Some(line.row(at)?.message.seq));
+        self.look_at_pictures(cx);
         let looks = w.is_window_active() && self.host.is_shown(cx);
         let sight = looks.then_some(seq);
         let (above, below) = (
@@ -869,7 +892,7 @@ impl Lane {
 
     /// The tab is behind another one now, and isn't drawn. What arrives meanwhile is new to
     /// whoever comes back.
-    fn look_away(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look_away(&mut self, cx: &mut Context<Self>) {
         if self.looked.take().is_none() {
             return;
         }
@@ -895,19 +918,13 @@ impl Lane {
 
     /// The one message that Tab leads to: where someone was last, or else the newest in view.
     fn find_stop(&self, cx: &App) -> Option<usize> {
-        let seen = |at: usize| self.list.bounds_for_item(at).is_some();
+        let seen = self.list.in_view();
         let line = self.line(cx)?;
         let current = self.current.as_ref().and_then(|id| line.position(id));
-        let current = current.filter(|at| seen(*at));
+        let current = current.filter(|at| seen.contains(at));
         current.or_else(|| {
             let last = self.rows.len().checked_sub(1)?;
-            let top = self.list.logical_scroll_top().item_ix.min(last);
-            Some(
-                (top..=last)
-                    .take_while(|at| seen(*at))
-                    .last()
-                    .unwrap_or(last),
-            )
+            Some(seen.end.checked_sub(1).unwrap_or(last).min(last))
         })
     }
 
@@ -960,6 +977,7 @@ impl Lane {
         if let Some(extras) = extras(message) {
             spoken += &format!(". {extras}");
         }
+        spoken += &self.spoken_files(message, cx);
         let id = self.id(&format!("row.{}", message.id));
         // Its buttons are only there for whoever is at it, so that Tab doesn't have to pass
         // all of a long conversation.
@@ -1003,6 +1021,7 @@ impl Lane {
                     .child(quote)
             }))
             .child(text)
+            .children(self.files(message, here, cx))
             .children(below);
         let side = if joined {
             div().flex_none().w(kit::space(9))
@@ -1084,7 +1103,7 @@ impl Lane {
             .children(buttons.collect::<Vec<_>>())
     }
 
-    /// Reactions and replies, each a button, and files in words.
+    /// Reactions and replies, each a button.
     fn below(&self, message: &Message, here: bool, cx: &Context<Self>) -> Option<Div> {
         if message.deleted_at.is_some() {
             return None;
@@ -1120,9 +1139,7 @@ impl Lane {
             .tab_stop(here)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenThread(root.clone()))))
         });
-        let files = message.attachments.len();
-        let files = (files > 0).then(|| kit::muted(colors, count(files as u32, "file", "files")));
-        let nothing = reactions.is_empty() && replies.is_none() && files.is_none();
+        let nothing = reactions.is_empty() && replies.is_none();
         (!nothing).then(|| {
             div()
                 .flex()
@@ -1132,7 +1149,6 @@ impl Lane {
                 .pt_1()
                 .children(reactions)
                 .children(replies)
-                .children(files)
         })
     }
 
@@ -1159,6 +1175,10 @@ impl Lane {
         let Some(body) = &message.body else {
             return muted("The server can’t open this message any more.");
         };
+        if body.trim().is_empty() && !message.attachments.is_empty() {
+            // Files need no words.
+            return (div().into_any_element(), String::new());
+        }
         let Shown { drawn, plain } = body::show(
             self.id(&format!("body.{}", message.id)),
             body,
@@ -1179,7 +1199,7 @@ impl Lane {
     }
 
     /// What the server hasn't confirmed, below the messages.
-    fn waiting(&self, cx: &Context<Self>) -> Vec<Div> {
+    fn waiting(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         let colors = self.host.colors(cx);
         let Some(talk) = self.talk(cx) else {
             return vec![];
@@ -1191,13 +1211,18 @@ impl Lane {
                 None => "Sending…".to_owned(),
             };
             let (again, away) = (unsent.id.clone(), unsent.id.clone());
+            // Text alone says nothing to screen readers.
             div()
+                .id(id("waits"))
+                .role(Role::Group)
+                .aria_label(format!("Not sent yet: {}", unsent.message.body))
                 .flex()
                 .flex_col()
                 .w_full()
                 .px_6()
                 .py_1()
                 .child(kit::text(unsent.message.body.clone()))
+                .children(self.waits_for(&unsent.id, cx))
                 .child(kit::status(
                     colors,
                     id("unsent"),
@@ -1270,7 +1295,7 @@ fn count(count: u32, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// Reactions, replies and files, in words for screen readers.
+/// Reactions and replies, in words for screen readers.
 fn extras(message: &Message) -> Option<String> {
     if message.deleted_at.is_some() {
         return None;
@@ -1281,10 +1306,6 @@ fn extras(message: &Message) -> Option<String> {
         .collect();
     let replies = message.replies.iter();
     parts.extend(replies.map(|replies| count(replies.count, "reply", "replies")));
-    let files = message.attachments.len();
-    if files > 0 {
-        parts.push(count(files as u32, "file", "files"));
-    }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
@@ -1404,11 +1425,21 @@ impl Render for Lane {
                 .pb_4()
                 .on_key_down(cx.listener(Self::composer_key))
                 .children(self.quoting(cx))
+                .children(self.adding(cx))
                 .child(
                     div()
-                        .relative()
-                        .child(self.composer.show_bare(colors, w, cx))
-                        .children(self.name_list(w, cx)),
+                        .flex()
+                        .items_end()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .relative()
+                                .child(self.composer.show_bare(colors, w, cx))
+                                .children(self.name_list(w, cx)),
+                        )
+                        .children(self.attach_button(cx)),
                 )
                 .into_any_element(),
         };
@@ -1420,6 +1451,10 @@ impl Render for Lane {
             .min_h_0()
             .w_full()
             .bg(kit::color(colors.chat))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.bg(kit::color(colors.accent_soft))
+            })
+            .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.drop_files(files, cx)))
             .child(messages)
             .children(self.waiting(cx))
             .children(self.problem.clone().map(|problem| {

@@ -358,11 +358,11 @@ impl Shell {
         self.lost(&local.with(|store| store.purge(streams)));
     }
 
-    /// Deletes every stored stream that isn't in this list of all that this
-    /// account may read.
-    pub fn retain(&self, streams: &BTreeSet<&str>) {
+    /// Deletes every stored stream of this kind, such as `chat:`, that isn't in
+    /// the list of all that this account may read.
+    pub fn retain(&self, kind: &str, streams: &BTreeSet<&str>) {
         let Some(local) = self.local() else { return };
-        self.lost(&local.with(|store| store.retain(streams)));
+        self.lost(&local.with(|store| store.retain(kind, streams)));
     }
 
     fn lost(&self, purged: &Purged) {

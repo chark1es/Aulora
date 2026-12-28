@@ -32,8 +32,9 @@ aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
 # Days and times where the reader is.
 jiff = "0.2.46"
-# Pictures in a call. GPUI has it already.
-image = { version = "0.25", default-features = false }
+# Small pictures of what someone sends, and those in messages. GPUI has it already.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+aulora-client-files = { path = "../../crates/client-files" }
 serde_json = "1"
 zeroize = "1"
 

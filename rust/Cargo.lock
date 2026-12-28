@@ -603,7 +603,9 @@ dependencies = [
  "aulora-api-client",
  "aulora-client-chat",
  "aulora-storage",
+ "bytes",
  "futures-util",
+ "http-body",
  "reqwest",
  "rustix 1.1.6",
  "rustls",
@@ -725,6 +727,15 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-client-calls"
 version = "0.1.0"
 dependencies = [
@@ -745,6 +756,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-clean"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
@@ -761,6 +776,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-files",
  "aulora-storage",
  "serde",
  "serde_json",
@@ -804,6 +820,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-calls",
  "aulora-client-chat",
+ "aulora-client-files",
  "aulora-conversation",
  "aulora-media",
  "aulora-preferences",
@@ -991,6 +1008,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-chat",
  "aulora-screens",
+ "aulora-storage",
  "aulora-tokens",
  "aulora-ui-uikit",
  "block2 0.6.2",
@@ -999,11 +1017,15 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-image-io",
  "objc2-security",
  "objc2-ui-kit",
+ "objc2-uniform-type-identifiers",
  "rustls",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -1093,6 +1115,8 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-clean",
+ "aulora-client-files",
  "aulora-conversation",
  "aulora-notices",
  "aulora-storage",
@@ -1200,6 +1224,7 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
  "serde",
@@ -3365,7 +3390,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4236,7 +4261,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.57.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -6181,6 +6206,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-image-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6291,6 +6326,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
 ]
 
@@ -7047,8 +7083,8 @@ version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6e4d69d0fa3e7f6f9cf6b53a0e83e4fc99ba3586f65ce166cff30bd13bb4ad2"
 dependencies = [
- "heck 0.4.1",
- "itertools 0.13.0",
+ "heck 0.5.0",
+ "itertools 0.14.0",
  "log",
  "multimap",
  "petgraph",
@@ -7067,7 +7103,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

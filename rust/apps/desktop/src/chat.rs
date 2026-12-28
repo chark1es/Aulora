@@ -5,6 +5,7 @@ mod lane;
 mod naming;
 #[cfg(test)]
 mod tests;
+mod viewer;
 
 pub use self::find::FindView;
 use crate::{
@@ -22,12 +23,21 @@ use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, SharedString, Subscription, Window, div, prelude::*,
 };
-use lane::{Lane, OpenThread};
+use lane::{Lane, OpenPicture, OpenThread};
+use viewer::{Closed, Viewer};
 
 /// What is beside the messages.
 enum Side {
     Thread(Id, Entity<Lane>),
     Pins(FocusHandle),
+}
+
+/// A picture in place of everything else, and where it came from.
+struct Viewing {
+    viewer: Entity<Viewer>,
+    from: Entity<Lane>,
+    message: Id,
+    _closed: Subscription,
 }
 
 pub struct ChatView {
@@ -37,11 +47,12 @@ pub struct ChatView {
     pub channel: Id,
     main: Entity<Lane>,
     side: Option<Side>,
-    /// The next frame gives the keyboard to the side.
+    viewing: Option<Viewing>,
+    /// The next frame gives the keyboard to the side, or to the picture.
     enters: bool,
     /// The message that this tab goes to, which can be in a thread.
     wanted: Option<Id>,
-    _follows: [Subscription; 4],
+    _follows: [Subscription; 5],
 }
 
 impl ChatView {
@@ -64,6 +75,9 @@ impl ChatView {
             cx.subscribe(&main, |this, _, open: &OpenThread, cx| {
                 this.open_thread(open.0.clone(), cx);
             }),
+            cx.subscribe(&main, |this, lane, open: &OpenPicture, cx| {
+                this.open_picture(lane, open, cx);
+            }),
             cx.on_release(move |this, cx| {
                 closing.update(cx, |people, cx| {
                     people.close(this.number, &this.channel, cx);
@@ -77,6 +91,7 @@ impl ChatView {
             channel,
             main,
             side: None,
+            viewing: None,
             enters: false,
             wanted: None,
             _follows: follows,
@@ -130,9 +145,42 @@ impl ChatView {
             let (number, channel) = (self.number, self.channel.clone());
             let place = Place::Thread(root.clone());
             let lane = cx.new(|cx| Lane::new(people, host, number, channel, place, cx));
+            // It ends with the thread.
+            cx.subscribe(&lane, |this, lane, open: &OpenPicture, cx| {
+                this.open_picture(lane, open, cx);
+            })
+            .detach();
             self.side = Some(Side::Thread(root, lane));
         }
         cx.notify();
+    }
+
+    fn open_picture(&mut self, from: Entity<Lane>, open: &OpenPicture, cx: &mut Context<Self>) {
+        let (people, host, number) = (self.people.clone(), self.host.clone(), self.number);
+        let (files, at) = (open.files.clone(), open.at);
+        let viewer = cx.new(|cx| Viewer::new(people, host, number, files, at, cx));
+        // Nobody sees the messages meanwhile, so nothing of them counts as read.
+        self.main.update(cx, |lane, cx| lane.look_away(cx));
+        if let Some(Side::Thread(_, lane)) = &self.side {
+            lane.update(cx, |lane, cx| lane.look_away(cx));
+        }
+        let closed = cx.subscribe(&viewer, |this, _, _: &Closed, cx| this.close_picture(cx));
+        self.viewing = Some(Viewing {
+            viewer,
+            from,
+            message: open.message.clone(),
+            _closed: closed,
+        });
+        self.enters = true;
+        cx.notify();
+    }
+
+    /// Back to the message that the picture is in.
+    fn close_picture(&mut self, cx: &mut Context<Self>) {
+        if let Some(Viewing { from, message, .. }) = self.viewing.take() {
+            from.update(cx, |lane, cx| lane.come_back(message, cx));
+            cx.notify();
+        }
     }
 
     fn open_pins(&mut self, cx: &mut Context<Self>) {
@@ -150,6 +198,7 @@ impl ChatView {
 
     /// Shows a message, also one in a thread or from long ago.
     pub fn go_to(&mut self, message: Id, cx: &mut Context<Self>) {
+        self.viewing = None;
         self.wanted = Some(message.clone());
         self.main.update(cx, |lane, cx| lane.go_to(message, cx));
     }
@@ -373,7 +422,10 @@ impl ChatView {
 
 impl Focusable for ChatView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.main.focus_handle(cx)
+        match &self.viewing {
+            Some(viewing) => viewing.viewer.focus_handle(cx),
+            None => self.main.focus_handle(cx),
+        }
     }
 }
 
@@ -381,16 +433,23 @@ impl Render for ChatView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.host.colors(cx);
         if std::mem::take(&mut self.enters) {
-            match &self.side {
-                Some(Side::Thread(_, lane)) => w.focus(&lane.focus_handle(cx), cx),
-                Some(Side::Pins(focus)) => w.focus(focus, cx),
-                None => {}
+            match (&self.viewing, &self.side) {
+                (Some(viewing), _) => w.focus(&viewing.viewer.focus_handle(cx), cx),
+                (None, Some(Side::Thread(_, lane))) => w.focus(&lane.focus_handle(cx), cx),
+                (None, Some(Side::Pins(focus))) => w.focus(focus, cx),
+                (None, None) => {}
             }
         }
         if self.talk(cx).is_none_or(Conversation::is_closed) {
             // The list of channels says so too, a moment later.
             let words = "You can’t see this conversation any more.";
             return kit::page(self.id("closed"), words).child(kit::text(words));
+        }
+        if let Some(viewing) = &self.viewing {
+            return div()
+                .id(self.id("viewing"))
+                .size_full()
+                .child(viewing.viewer.clone());
         }
         let note = self.note(cx).map(|note| {
             div()

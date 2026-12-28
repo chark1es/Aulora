@@ -1,5 +1,8 @@
 //! Everyone who is signed in, as one model that all windows share. `aulora-account` decides
 //! and does the work. This turns it into what the shell shows.
+mod transfers;
+
+pub use self::transfers::{NO_DIALOG, Picture, Saving};
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
     Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
@@ -117,6 +120,14 @@ struct Talking {
     searches: usize,
     /// Nothing while the index rests.
     ahead: Option<Ahead>,
+    /// Those of messages that are open.
+    pictures: BTreeMap<Id, Picture>,
+    /// Those in full size, and how many tabs show each.
+    large: BTreeMap<Id, (usize, Picture)>,
+    /// Where each download goes.
+    loads: BTreeMap<u64, transfers::Sink>,
+    /// What someone saves, or has saved, by its file.
+    saving: BTreeMap<Id, Saving>,
 }
 
 /// How the index of the search is being filled.
@@ -418,10 +429,20 @@ impl People {
         let Some(talking) = self.talking.get_mut(&number) else {
             return;
         };
-        let ((jobs, says, wake), step) = self.desk.ask(|accounts, now| {
-            let step = call(&mut talking.talks, accounts, now);
-            ((step.jobs, step.says, step.wake), step.dos)
+        let (did, dos) = self.desk.ask(|accounts, now| {
+            let mut step = call(&mut talking.talks, accounts, now);
+            let dos = std::mem::take(&mut step.dos);
+            (step, dos)
         });
+        // This app copies nothing, so it has nothing to delete for `frees`.
+        let aulora_conversation::Step {
+            jobs,
+            says,
+            wake,
+            reads,
+            parts,
+            ..
+        } = did;
         // A view tells what it shows after each frame. Most often that changes nothing, and
         // then nothing may draw again.
         if !jobs.is_empty() || !says.is_empty() {
@@ -458,7 +479,9 @@ impl People {
         for say in says {
             cx.emit(Heard { number, say });
         }
-        self.follow(step, cx);
+        self.read_files(number, reads, cx);
+        self.take_parts(number, parts, cx);
+        self.follow(dos, cx);
     }
 
     /// Everyone who is signed in can talk.
@@ -481,6 +504,10 @@ impl People {
                 phrase: SharedString::default(),
                 searches: 0,
                 ahead: None,
+                pictures: BTreeMap::new(),
+                large: BTreeMap::new(),
+                loads: BTreeMap::new(),
+                saving: BTreeMap::new(),
             };
             self.talking.insert(number, talking);
             self.talk(number, cx, |_, _, _| first);
@@ -563,6 +590,8 @@ impl People {
         *views -= 1;
         if *views == 0 {
             talking.views.remove(channel);
+            let files = talking.shown_files(channel);
+            self.forget_pictures(number, &files, cx);
             self.talk(number, cx, |talks, accounts, now| {
                 talks.close(accounts, channel, now)
             });
@@ -639,13 +668,17 @@ impl People {
     /// Tries a message again that the server refused.
     pub fn retry(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
         if let Some(id) = self.accounts().new_id() {
-            self.talk(number, cx, |talks, _, now| talks.retry(failed, id, now));
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.retry(accounts, failed, id, now)
+            });
         }
     }
 
     /// Gives up a message that the server refused.
     pub fn discard(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
-        self.talk(number, cx, |talks, _, now| talks.discard(failed, now));
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.discard(accounts, failed, now)
+        });
     }
 
     /// Fills the index of the search. While someone searches that is quick, whatever it costs.
@@ -730,7 +763,10 @@ impl People {
 
     fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
         for told in step.told {
-            if let Told::News { number, .. } | Told::Answer { number, .. } = &told {
+            if let Told::News { number, .. }
+            | Told::Answer { number, .. }
+            | Told::Fetched { number, .. } = &told
+            {
                 self.talk(*number, cx, |talks, accounts, now| {
                     talks.told(accounts, &told, now)
                 });
@@ -821,7 +857,7 @@ impl People {
             }
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
-            Told::News { .. } => {}
+            Told::News { .. } | Told::Fetched { .. } => {}
         }
     }
 

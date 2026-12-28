@@ -300,8 +300,13 @@ impl<K: KeyProvider + 'static> Desk<K> {
                     self.shelves.remove(&owner);
                 }
             }
-            // `aulora-conversation` tells the store what it has to know of these.
-            Told::News { .. } | Told::Answer { .. } | Told::Unsaved | Told::Untold => {}
+            // This is only about which stores are open. The app gets all of these in
+            // `Step::told`, and `aulora-conversation` tells the store what it has to know.
+            Told::News { .. }
+            | Told::Answer { .. }
+            | Told::Fetched { .. }
+            | Told::Unsaved
+            | Told::Untold => {}
         }
     }
 

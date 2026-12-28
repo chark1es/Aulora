@@ -62,10 +62,14 @@ pub enum Action {
     EndSession(u64, String),
     OpenChannel(u64, Id),
     OpenSearch(u64),
+    /// Puts what another app shares into the field of this conversation.
+    ShareIn(u64, Id),
     MoreResults(u64),
     /// A message with those around it: the channel, and then the message.
     OpenMessage(u64, Id, Id),
     Message(Room, Id, Does),
+    /// Saves a file of a message on the phone, by its account.
+    SaveFile(u64, Id),
     /// What others made that is in the app.
     OpenLicences(u64),
     /// One of those, by its place in the list.
@@ -107,13 +111,15 @@ pub enum Spot {
     Devices(u64),
     Licences(u64),
     Search(u64),
+    /// Where something from another app goes.
+    Sharing,
 }
 
 impl Spot {
     /// Whose list it is. Nothing for the one of all workspaces.
     pub fn account(self) -> Option<u64> {
         match self {
-            Self::Workspaces => None,
+            Self::Workspaces | Self::Sharing => None,
             Self::Channels(number)
             | Self::Devices(number)
             | Self::Licences(number)
@@ -137,6 +143,8 @@ pub struct Shape {
     /// The messages of this room, with a field below them. The app draws both from
     /// [`Client::board`](crate::Client::board), and `rows` is empty.
     pub room: Option<Room>,
+    /// The app loads and draws this picture, by its account, and lets someone make it larger.
+    pub picture: Option<(u64, Id)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,7 +161,8 @@ pub struct View {
 /// Every screen that is open, also those that another one covers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Open {
-    /// Adding a workspace, or sign-ins that can't be opened. It lies on everything else.
+    /// Adding a workspace, a choice where something from another app goes, or sign-ins that
+    /// can't be opened. It lies on everything else.
     pub cover: Option<View>,
     pub workspaces: View,
     /// The workspace that is shown, by its account, with its screens from the bottom up.

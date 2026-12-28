@@ -1,22 +1,41 @@
 //! The iPhone app. `aulora-screens` decides what is shown and what a tap means, without
-//! UIKit. `app` runs it on the main thread and carries out what it wants, and `form` and
-//! `list` draw what it describes on the stacks of `aulora-ui-uikit`. `vault`, `keychain` and
+//! UIKit. `app` runs it on the main thread and carries out what it wants, and `form`, `list`,
+//! `talk` and `look` draw what it describes on the stacks of `aulora-ui-uikit`. `files`, `pick`,
+//! `image`, `going` and `tile` are for files in messages. `vault`, `keychain` and
 //! `trust` are what iOS adds to the network's thread of `aulora-account`.
 
 #[cfg(target_os = "ios")]
 pub mod app;
 #[cfg(target_os = "ios")]
+mod entry;
+#[cfg(target_os = "ios")]
+mod files;
+#[cfg(target_os = "ios")]
 mod form;
+#[cfg(target_os = "ios")]
+mod going;
+#[cfg(target_os = "ios")]
+mod image;
 #[cfg(target_os = "ios")]
 pub mod keychain;
 #[cfg(target_os = "ios")]
 mod list;
 #[cfg(target_os = "ios")]
+mod look;
+#[cfg(target_os = "ios")]
+mod message;
+#[cfg(target_os = "ios")]
 mod network;
+#[cfg(target_os = "ios")]
+mod pick;
 #[cfg(target_os = "ios")]
 mod scene;
 #[cfg(target_os = "ios")]
 mod screen;
+#[cfg(target_os = "ios")]
+mod talk;
+#[cfg(target_os = "ios")]
+mod tile;
 #[cfg(target_os = "ios")]
 pub mod trust;
 pub mod vault;

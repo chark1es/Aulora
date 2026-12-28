@@ -6,12 +6,17 @@
 //! screen is made of, and `panes` what is open.
 
 pub mod chat;
+pub mod chores;
+pub mod copies;
 mod enter;
+pub mod files;
 mod finding;
 mod licences;
 pub mod naming;
 pub mod panes;
+pub mod pictures;
 mod rooms;
+mod sharing;
 pub mod stores;
 pub mod text;
 pub mod view;
@@ -34,9 +39,11 @@ use serde::{Deserialize, Serialize};
 pub use self::rooms::Errand;
 use self::{
     chat::{Hint, Room},
+    files::Coming,
     finding::{Ahead, Finding},
     panes::Panes,
     rooms::Rooms,
+    sharing::Sharing,
     stores::Stored,
     view::{Action, Badge, Button, Kind, Open, Row, Shape, Spot, Typed, View},
 };
@@ -51,8 +58,8 @@ const UNTOLD: &str = "You’re signed out on this phone, but the server couldn�
 
 const UNOPENED: &str = "This phone can’t open the messages that it kept for this account. They stay \
     where they are, and new ones last until the app ends.";
-const UNCLEARED: &str = "You’re signed out, but some of the data may still be on this phone. Clear the \
-    app’s storage in the settings.";
+const UNCLEARED: &str = "You’re signed out, but some of the data may still be on this phone. It goes when \
+    you remove the app.";
 
 /// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +74,8 @@ enum Pane {
     Message(Room, Id),
     /// Whether to delete it.
     Delete(Room, Id),
+    /// A file of a message, by its account.
+    File(u64, Id),
     /// Words that couldn't be sent any more.
     Rescued,
     /// The search for messages.
@@ -159,6 +168,14 @@ pub struct Client {
     naming: BTreeSet<Room>,
     /// Where someone was in each room. Nothing means at its end.
     readings: BTreeMap<Room, Option<(i64, f32)>>,
+    /// Files that a message waits for.
+    coming: Coming,
+    /// The rooms where someone wanted to send before they had answered every question.
+    sending: BTreeSet<Room>,
+    /// Something from another app, until someone has chosen where it goes.
+    sharing: Option<Sharing>,
+    /// The accounts that still write something down after [`Client::pause`].
+    resting: BTreeSet<u64>,
     /// By account, from conversations that are gone.
     rescued: Vec<(u64, String)>,
     hints: Vec<Hint>,
@@ -197,6 +214,10 @@ impl Client {
             carets: BTreeMap::new(),
             naming: BTreeSet::new(),
             readings: BTreeMap::new(),
+            coming: Coming::default(),
+            sending: BTreeSet::new(),
+            sharing: None,
+            resting: BTreeSet::new(),
             rescued: vec![],
             hints: vec![],
             now: Now { ticks: 0, unix: 0 },
@@ -265,7 +286,8 @@ impl Client {
             Stored::Back { account, backs } => {
                 self.rooms.back(&mut self.accounts, account, backs, now)
             }
-            Stored::Unopened(_) => {
+            Stored::Unopened(account) => {
+                self.rooms.unopened.insert(account);
                 self.tell(UNOPENED);
                 vec![]
             }
@@ -302,8 +324,13 @@ impl Client {
                 self.panes.go(Some(number));
             }
             Told::Left {
-                name, by_server, ..
+                number,
+                name,
+                by_server,
+                ..
             } => {
+                // It has nothing to write down any more.
+                self.rested(number);
                 self.notice = by_server.then(|| format!("You were signed out of {name}."));
                 self.forget();
                 if self.accounts.all().is_empty() && self.accounts.enter().is_none() {
@@ -313,10 +340,11 @@ impl Client {
                     }
                 }
             }
-            Told::News { .. } | Told::Answer { .. } => {}
+            Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
+        self.only_for_members();
     }
 
     /// Opens what was open in the last run, for the accounts that are still here.
@@ -371,6 +399,7 @@ impl Client {
         self.spots
             .retain(|spot, _| spot.account().is_none_or(is_there));
         self.rescued.retain(|(number, _)| is_there(*number));
+        self.coming.retain(is_there);
     }
 
     /// Someone goes away from a list. `top` is its first row in view, and how much of that
@@ -513,6 +542,9 @@ impl Client {
                 self.panes.push(*account, Pane::Room(room));
                 return vec![];
             }
+            Action::ShareIn(account, channel) => {
+                return self.share_in(*account, channel, now);
+            }
             Action::OpenSearch(number) => {
                 self.notice = None;
                 self.spots.remove(&Spot::Search(*number));
@@ -542,6 +574,12 @@ impl Client {
             Action::Message(room, message, does) => {
                 self.notice = None;
                 return self.does(room, message, does, now);
+            }
+            Action::SaveFile(account, file) => {
+                self.notice = None;
+                let hint = self.saving(*account, file);
+                self.hints.extend(hint);
+                return vec![];
             }
             Action::CopyRescued => {
                 let here = self.panes.here();
@@ -585,6 +623,10 @@ impl Client {
 
     /// False if there is nothing to go back to. Android then leaves the app.
     pub fn back(&mut self) -> bool {
+        if self.sharing.take().is_some() {
+            self.notice = None;
+            return true;
+        }
         if self.accounts.enter().is_some() {
             if let Some(out) = self.accounts.back() {
                 self.owed.extend(out);
@@ -616,6 +658,9 @@ impl Client {
         }
         if !self.accounts.is_ready() {
             return None;
+        }
+        if let Some(view) = self.choosing_place(self.notice.clone()) {
+            return Some(view);
         }
         if let Some(enter) = self.accounts.enter() {
             return Some(enter::view(enter, self.has_others, self.authority));
@@ -652,8 +697,10 @@ impl Client {
         if !self.accounts.is_ready() {
             return None;
         }
+        let sharing = self.choosing_place(self.notice.clone());
         let enter = self.accounts.enter();
-        let cover = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
+        let enter = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
+        let cover = sharing.or(enter);
         let here = self.panes.here().copied();
         let account = here.and_then(|here| self.accounts.account(here));
         // Said once, so only where someone looks.
@@ -699,6 +746,7 @@ impl Client {
                 self.room(room, notice, status)
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
+            Pane::File(number, file) => self.file(*number, file, notice),
             Pane::Search => {
                 let number = account.number;
                 let (talks, finding) = (self.rooms.talks(number), self.finding.get(&number));
@@ -749,6 +797,7 @@ impl Client {
                 is_list: true,
                 spot: Some(Spot::Workspaces),
                 room: None,
+                picture: None,
             },
             status: notice,
             busy: false,
@@ -872,6 +921,7 @@ fn channels(
             is_list: true,
             spot: Some(Spot::Channels(account.number)),
             room: None,
+            picture: None,
         },
         status: notice.or(status).or(empty),
         busy: false,
@@ -933,6 +983,7 @@ fn joining(account: &Account, authority: &'static str) -> View {
             is_list: false,
             spot: None,
             room: None,
+            picture: None,
         },
         status,
         busy,
@@ -954,6 +1005,7 @@ fn stuck() -> View {
             is_list: false,
             spot: None,
             room: None,
+            picture: None,
         },
         status: None,
         busy: false,
@@ -1013,6 +1065,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             is_list: true,
             spot: Some(Spot::Devices(account.number)),
             room: None,
+            picture: None,
         },
         status: account.problem.clone().or(loading),
         busy: false,
@@ -1037,6 +1090,7 @@ fn ending(account: &Account, session: &str) -> View {
             is_list: false,
             spot: None,
             room: None,
+            picture: None,
         },
         status: None,
         busy: false,

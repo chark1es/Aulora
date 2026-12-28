@@ -133,6 +133,19 @@ impl SqliteBackend {
         Ok(backend)
     }
 
+    /// Whether the store with this [`Account::storage_name`] still has something, for an app
+    /// that keeps more beside it. False after signing out. Also true if that can't be told,
+    /// so that nothing is deleted by mistake.
+    pub fn holds(root: &Path, name: &str) -> bool {
+        let dir = root.join(name);
+        let denied = dir.join("denied").try_exists().unwrap_or(false);
+        let is_there = match fs::metadata(dir.join("store.db")) {
+            Ok(file) => file.len() > 0,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        };
+        is_there && !denied
+    }
+
     #[doc(hidden)]
     pub fn set_step_hook(&mut self, hook: StepHook) {
         self.hook = Some(hook);
@@ -381,6 +394,25 @@ fn delete(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_that_was_cleared_holds_nothing() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("aulora-holds-{}", std::process::id()));
+        let account = Account::new("https://fixture.test", "mira")?;
+        let name = account.storage_name();
+        assert!(!SqliteBackend::holds(&root, &name));
+        drop(SqliteBackend::open(&root, &account)?);
+        assert!(SqliteBackend::holds(&root, &name));
+        // The app ended after the mark, and before the rest was deleted.
+        let mut store = SqliteBackend::open(&root, &account)?;
+        store.block()?;
+        assert!(!SqliteBackend::holds(&root, &name));
+        store.remove()?;
+        assert!(!SqliteBackend::holds(&root, &name));
+        drop(store);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn a_copy_of_the_lock_file_does_not_keep_a_closed_store_locked() -> Result<()> {

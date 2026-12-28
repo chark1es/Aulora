@@ -1,6 +1,8 @@
 //! The app itself with the real server, which `device/server/start.sh` starts and fills.
 //! `device/server/people.mjs` has the same names.
 
+use std::{thread::sleep, time::Duration};
+
 use super::{
     accessibility::{BUTTON, audit},
     ensure,
@@ -21,6 +23,8 @@ const INVITE: &str = "Invite link or code";
 const MESSAGE: &str = "Message";
 const SEARCH: &str = "Search messages";
 const CHANNEL: &str = "north-ridge";
+/// Where `device/server/start.sh` puts it, Android calls it that too.
+const PHOTO: &str = "aulora-photo.jpg";
 
 fn open(phone: &Phone) -> Outcome {
     phone.shell(&format!(
@@ -86,14 +90,18 @@ fn open_channel(phone: &Phone) -> Outcome {
     field(phone, MESSAGE).map(drop)
 }
 
-/// The row of a message, which a screen reader reads as a whole.
+/// The row of a message, which a screen reader reads as a whole. A space at the end of the text
+/// makes no difference, such as the one after a name that was completed.
 fn said(phone: &Phone, author: &str, text: &str) -> Outcome<Node> {
+    // The time follows. The line that a reply quotes has the name and the text too, but not
+    // this.
+    let author_and_time = format!("{author}, ");
     phone.until(&format!("“{text}” from {author}"), 20, || {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
             let label = node.label();
             // While it is on its way, more comes after the text.
-            label.contains(author) && label.ends_with(text)
+            label.contains(&author_and_time) && label.trim_end().ends_with(text)
         }))
     })
 }
@@ -104,7 +112,17 @@ fn send(phone: &Phone, text: &str) -> Outcome {
     said(phone, "You", text)?;
     let left = field(phone, MESSAGE)?;
     ensure!(left.is_empty(), "the field still holds “{left}”");
-    Ok(())
+    sending(phone, false)
+}
+
+/// Waits until the button beside the field can be pressed, or can't be.
+fn sending(phone: &Phone, possible: bool) -> Outcome {
+    let word = if possible { "enabled" } else { "disabled" };
+    phone.until(&format!("button “Send” that is {word}"), 10, || {
+        let mut nodes = phone.app()?.into_iter();
+        let button = nodes.find(|node| node.class == BUTTON && node.label() == "Send");
+        Ok(button.filter(|button| button.enabled == possible).map(drop))
+    })
 }
 
 /// A message goes to the server and stays, and so does what isn't sent yet.
@@ -115,6 +133,10 @@ pub fn writes(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     open_channel(phone)?;
     said(phone, "Mira Solen", FIRST)?;
+    // There is nothing to send yet, and the button says so.
+    sending(phone, false)?;
+    phone.set_text(MESSAGE, SECOND)?;
+    sending(phone, true)?;
     let room = [("Back", BUTTON), ("Send", BUTTON)];
     audit(phone, "conversation", &room)?;
     send(phone, SECOND)?;
@@ -151,7 +173,7 @@ pub fn writes(phone: &Phone) -> Outcome {
     // The next process shows it all from its own store, and the draft too.
     phone.set_text(MESSAGE, "And the maps")?;
     phone.settled()?;
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    sleep(Duration::from_secs(2));
     phone.shell(&format!("am force-stop {APP}"))?;
     open(phone)?;
     open_channel(phone)?;
@@ -172,6 +194,109 @@ pub fn writes(phone: &Phone) -> Outcome {
     phone.press(found.label())?;
     said(phone, "Mira Solen", FIRST)?;
     field(phone, MESSAGE).map(drop)
+}
+
+/// From Android's own app for files to the server and back. What comes back is what everyone
+/// else gets.
+pub fn sends_a_photo(phone: &Phone) -> Outcome {
+    // `device/server/photo.mjs` writes these into it.
+    const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
+    const SAVED: &str = "/sdcard/Download/aulora-photo.jpg";
+    let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
+    let original = phone.shell_bytes(&format!("cat /sdcard/Pictures/{PHOTO}"))?;
+    ensure!(
+        SECRETS.iter().all(|word| contains(&original, word)),
+        "the photo has no place to begin with, in {} bytes",
+        original.len()
+    );
+    phone.shell(&format!("rm -f {SAVED}"))?;
+
+    signed_in(phone)?;
+    open_channel(phone)?;
+    phone.press("Add files")?;
+    pick(phone)?;
+    // It needs no words.
+    phone.find_start(&format!("{PHOTO} · "))?;
+    phone.picture("photo-added")?;
+    sending(phone, true)?;
+    press_button(phone, "Send")?;
+    let row = phone.until("the photo in a message", 60, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            // The time follows once it is sent, and what it is once the server has said so.
+            label.contains("You, ") && label.contains(&format!("{PHOTO}, Picture, "))
+        }))
+    })?;
+    phone.picture("photo-sent")?;
+
+    phone.press(row.label())?;
+    phone.press(&format!("Open {PHOTO}"))?;
+    let picture = phone.until("the photo in large", 30, || {
+        let nodes = phone.app()?;
+        // The line goes once it is there.
+        if nodes.iter().any(|node| node.label() == "Loading…") {
+            return Ok(None);
+        }
+        let mut pictures = nodes.into_iter();
+        Ok(pictures.find(|node| node.class == "android.widget.ImageView" && node.label() == PHOTO))
+    })?;
+    audit(phone, "a photo", &[("Back", BUTTON), ("Save", BUTTON)])?;
+    phone.picture("photo-opened")?;
+    // The camera was held sideways, and says so beside the place. Only the place may go.
+    ensure!(
+        picture.bounds.height() > picture.bounds.width(),
+        "the photo lies on its side: {:?}",
+        picture.bounds
+    );
+
+    press_button(phone, "Save")?;
+    phone.find("Saved in Downloads.")?;
+    let saved = phone.shell_bytes(&format!("cat {SAVED}"))?;
+    ensure!(
+        saved.starts_with(&[0xff, 0xd8]) && saved.ends_with(&[0xff, 0xd9]),
+        "what was saved is no whole photo, in {} bytes",
+        saved.len()
+    );
+    for word in SECRETS {
+        ensure!(
+            !contains(&saved, word),
+            "others get “{}” with the photo",
+            String::from_utf8_lossy(word)
+        );
+    }
+    phone.note(&format!(
+        "the photo had {} bytes, and {} without its place",
+        original.len(),
+        saved.len()
+    ))
+}
+
+/// Picks the photo as a person does. Which app offers the files, and what stands before it,
+/// differs between versions of Android.
+fn pick(phone: &Phone) -> Outcome {
+    let is_files = |node: &Node| node.package.contains("documentsui");
+    let photo = phone.until("the photo in Android’s own files", 40, || {
+        let nodes = phone.nodes(None)?;
+        if let Some(photo) = nodes
+            .iter()
+            .find(|node| is_files(node) && node.label() == PHOTO)
+        {
+            return Ok(Some(photo.clone()));
+        }
+        // The question whether to open the files or the camera. Without a camera there can be
+        // only one answer, and then some versions don't ask.
+        let answer = nodes
+            .iter()
+            .find(|node| node.package != APP && !is_files(node) && node.label() == "Files");
+        if let Some(answer) = answer {
+            phone.tap(answer)?;
+            sleep(Duration::from_secs(1));
+        }
+        Ok(None)
+    })?;
+    phone.picture("photo-picked")?;
+    phone.tap(&photo)
 }
 
 /// Everything that Theo sees, in the order of the list.

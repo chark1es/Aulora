@@ -265,6 +265,58 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                     });
                 });
             }
+            Do::Put {
+                ticket,
+                origin,
+                token,
+                path,
+                bytes,
+            } => {
+                let server = self.server(&origin);
+                let owed = self.owe(Event::Replied {
+                    ticket,
+                    reply: None,
+                    refused: None,
+                });
+                spawn_local(async move {
+                    let Some(server) = server else {
+                        return drop(owed);
+                    };
+                    let reply = server.put(&path, bytes, &token).await;
+                    let refused = server.refused().filter(|_| reply.is_none());
+                    owed.pay(Event::Replied {
+                        ticket,
+                        reply,
+                        refused,
+                    });
+                });
+            }
+            Do::Fetch {
+                ticket,
+                origin,
+                path,
+                range,
+            } => {
+                let server = self.server(&origin);
+                let owed = self.owe(Event::Fetched {
+                    ticket,
+                    status: 0,
+                    bytes: None,
+                });
+                spawn_local(async move {
+                    let Some(server) = server else {
+                        return drop(owed);
+                    };
+                    if let Some((status, bytes)) = server.fetch(&path, range).await {
+                        let bytes = Some(bytes);
+                        owed.pay(Event::Fetched {
+                            ticket,
+                            status,
+                            bytes,
+                        });
+                    }
+                });
+            }
             Do::Open {
                 socket,
                 origin,
@@ -330,7 +382,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{Ask, Refusal};
+    use crate::{Ask, Bytes, Refusal};
 
     /// Trusts nobody.
     #[derive(Debug)]
@@ -506,6 +558,13 @@ mod tests {
 
     /// Reads one request, waits for the word, and answers with `body`. Returns the request.
     fn serve(body: &'static str) -> (Origin, Sender<()>, thread::JoinHandle<String>) {
+        serve_as("200 OK", body)
+    }
+
+    fn serve_as(
+        status: &'static str,
+        body: &'static str,
+    ) -> (Origin, Sender<()>, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let origin = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
@@ -518,9 +577,17 @@ mod tests {
                 stream.read_exact(&mut byte).unwrap();
                 request.push(byte[0]);
             }
+            let head = String::from_utf8(request.clone()).unwrap().to_lowercase();
+            let length = head
+                .lines()
+                .find_map(|it| it.strip_prefix("content-length: "));
+            let length = length.map_or(0, |length| length.parse().unwrap());
+            let mut sent = vec![0; length];
+            stream.read_exact(&mut sent).unwrap();
+            request.extend(sent);
             wait.recv().unwrap();
             let length = body.len();
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n");
             stream.write_all((head + body).as_bytes()).unwrap();
             String::from_utf8(request).unwrap()
         });
@@ -606,5 +673,44 @@ mod tests {
             wait(&net, 1)[..],
             [Event::Closed { socket: 2, .. }]
         ));
+    }
+
+    #[test]
+    fn the_token_goes_with_what_is_sent_and_not_with_an_address() {
+        let net = start(|| true);
+        let (origin, go, asked) = serve_as("204 No Content", "");
+        net.order(Do::Put {
+            ticket: 1,
+            origin,
+            token: Secret::new("mira"),
+            path: "/v2/attachments/a1/original/0".into(),
+            bytes: Bytes(b"tiles".to_vec()),
+        });
+        go.send(()).unwrap();
+        let events = wait(&net, 1);
+        assert!(matches!(
+            &events[0],
+            Event::Replied { ticket: 1, reply: Some(reply), .. } if reply.status == 204
+        ));
+        let request = asked.join().unwrap();
+        assert!(request.starts_with("PUT /v2/attachments/a1/original/0 "));
+        assert!(request.contains("Bearer mira") && request.ends_with("\r\n\r\ntiles"));
+
+        let (origin, go, asked) = serve_as("206 Partial Content", "ile");
+        net.order(Do::Fetch {
+            ticket: 2,
+            origin,
+            path: "/v2/attachments/content/t1".into(),
+            range: Some(1..4),
+        });
+        go.send(()).unwrap();
+        let events = wait(&net, 1);
+        assert!(matches!(
+            &events[0],
+            Event::Fetched { ticket: 2, status: 206, bytes: Some(bytes) } if bytes.0 == b"ile"
+        ));
+        let request = asked.join().unwrap().to_lowercase();
+        assert!(request.contains("range: bytes=1-3"), "{request}");
+        assert!(!request.contains("authorization"));
     }
 }
