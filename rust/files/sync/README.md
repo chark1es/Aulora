@@ -529,8 +529,12 @@ from the fake's true history, which the engine cannot read.
   histories, 532 had no race and all ended active. Of the 68 with a race 66 did, and
   2 stopped as diverged. Before step 4 existed none of those 68 stayed active. It
   also counts [the pins](#what-a-busy-file-costs-in-pins).
+- **Many links** ([`tests/many.rs`](tests/many.rs)): 50 linked files, changed on both
+  sides in four rounds, and compared at the end with a list that the engine has no part
+  in. Meanwhile Drive refuses 20 requests over its quota, breaks off a page, loses the
+  cursor and two answers. `MANY_LINKS=1000` is the plan's number.
 - **Long runs.** The workflow's `histories` job, started by hand, runs 5,000
-  sequential and 2,000 interleaved histories. Its `replay` job runs one seed and
+  sequential and 2,000 interleaved histories, and 1,000 links on each kind of drive. Its `replay` job runs one seed and
   prints the evidence.
 
 Run them with the [log's services](../README.md#run):
