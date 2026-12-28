@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use serde_json::json;
 
-use super::world::{App, MINUTE, call, channel, no, preferences};
+use super::world::{App, MINUTE, START, call, channel, no, preferences};
 use crate::*;
 
 fn general() -> Scope {
@@ -221,6 +221,63 @@ fn offline_a_choice_waits_and_says_so() {
     assert_eq!(app.changes.len(), 1);
     app.settle_change(None);
     assert!(!app.notices.choices(app.number()).unwrap().is_busy());
+}
+
+fn joins_at(app: &App, scope: &Scope, now: i64) -> Joins {
+    let account = app.accounts.account(app.number()).unwrap();
+    let choices = app.notices.choices(app.number()).unwrap();
+    choices.of(&account.lists, scope, now).unwrap().joins
+}
+
+fn joins(app: &App, scope: &Scope) -> Joins {
+    joins_at(app, scope, app.server_now())
+}
+
+#[test]
+fn everything_of_a_channel_joins_it_and_says_so_before() {
+    let mut app = App::world(|world| {
+        world.categories = vec![json!({"id": "g", "name": "Outside", "position": 0})];
+        for channel in &mut world.channels {
+            channel["category"] = json!("g");
+        }
+        // They see it and aren't in it.
+        world.channels[0]["joined"] = json!(false);
+    });
+    let trips = Scope::Channel(id("trips"));
+    let category = Scope::Category(id("g"));
+    assert_eq!(joins(&app, &general()), Joins::Channel);
+    assert_eq!(joins(&app, &category), Joins::Channels);
+    for scope in [&trips, &Scope::Channel(id("dm")), &Scope::Workspace] {
+        assert_eq!(joins(&app, scope), Joins::Nothing);
+        assert_eq!(joins(&app, scope).words(), None);
+    }
+    app.say("general", "theo", "one");
+    assert!(app.shown.is_empty());
+
+    // The server does both.
+    app.choose(Edit::Level(general(), Some(Level::All)));
+    let (name, args) = app.settle_change(None);
+    assert_eq!(name, "notifications.set_level");
+    assert_eq!(args, json!({"channel": "general", "level": "all"}));
+    app.world.channels[0]["joined"] = json!(true);
+    app.change_rights();
+    assert_eq!(joins(&app, &general()), Joins::Nothing);
+    app.say("general", "theo", "two");
+    assert_eq!(app.sees(), [("Theo Park in #general", "two")]);
+}
+
+#[test]
+fn nobody_is_offered_to_join_in_a_timeout() {
+    let app = App::world(|world| {
+        world.channels[0]["joined"] = json!(false);
+        world.timeout = Some(START + MINUTE as i64);
+    });
+    assert_eq!(joins(&app, &general()), Joins::Refused);
+    // Where they are already, everything can be chosen.
+    let trips = Scope::Channel(id("trips"));
+    assert_eq!(joins(&app, &trips), Joins::Nothing);
+    let after = START + 2 * MINUTE as i64;
+    assert_eq!(joins_at(&app, &general(), after), Joins::Channel);
 }
 
 #[test]
