@@ -206,7 +206,7 @@ impl<S: ObjectStore> Files<S> {
         let publication = Publication {
             actor,
             command,
-            payload: command.payload(actor, command.content(staged)),
+            payload: command.payload(&self.digests, actor, command.content(staged)),
             staged,
             attach,
         };
@@ -228,7 +228,7 @@ impl<S: ObjectStore> Files<S> {
         let access = self
             .policy_rows(&mut db, actor, command, found.done.is_none())
             .await?;
-        if !command.is_payload(&found.payload, actor, publication.content()) {
+        if !command.is_payload(&self.digests, &found.payload, actor, publication.content()) {
             return Err(Error::Reused);
         }
         if let Some(done) = found.done {
@@ -295,7 +295,7 @@ impl<S: ObjectStore> Files<S> {
         };
         // Authorize first, so that a refused actor learns nothing.
         self.editor(&mut db, actor, command.file(), false).await?;
-        if !command.is_payload(&found.payload, actor, publication.content()) {
+        if !command.is_payload(&self.digests, &found.payload, actor, publication.content()) {
             return Err(Error::Reused);
         }
         Ok(Some(done))

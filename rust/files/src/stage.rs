@@ -2,7 +2,6 @@
 
 use crate::{Actor, Error, Files, Format, ObjectStore, tx};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Member {
@@ -255,7 +254,7 @@ impl<S: ObjectStore> Files<S> {
                 .fork()
                 .map_or(command.file(), |f| &f.file)
                 .to_owned(),
-            digest: Sha256::digest(bytes).to_vec(),
+            digest: self.digests.content(bytes),
             length: bytes.len() as i64,
         };
         tx::retry(|| self.insert_stage(actor, command, &staged)).await?;
@@ -305,7 +304,7 @@ impl<S: ObjectStore> Files<S> {
         .bind(&actor.member)
         .bind(command.save())
         .bind(needs)
-        .bind(command.payload(actor, command.content(Some(staged))))
+        .bind(command.payload(&self.digests, actor, command.content(Some(staged))))
         .bind(&staged.digest)
         .bind(staged.length)
         .bind(self.clock.now_ms() + self.policy.lease_ms)

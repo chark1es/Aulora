@@ -1,7 +1,6 @@
 //! Save receipts: claimed first by a commit, and read by replays.
 
 use crate::{Actor, Command, Error, Files, ObjectStore, newfile::taken, payload::Content, tx};
-use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
 /// What a command committed. A replay returns the same one.
@@ -132,9 +131,9 @@ impl<S: ObjectStore> Files<S> {
         let Some(found) = stored.map(prior) else {
             return Ok(None);
         };
-        let content = content.map(|b| (Sha256::digest(b).to_vec(), b.len() as i64));
+        let content = content.map(|b| (self.digests.content(b), b.len() as i64));
         let content: Content = content.as_ref().map(|(d, length)| (&d[..], *length));
-        if !command.is_payload(&found.payload, actor, content) {
+        if !command.is_payload(&self.digests, &found.payload, actor, content) {
             return Err(Error::Reused);
         }
         Ok(found.done)

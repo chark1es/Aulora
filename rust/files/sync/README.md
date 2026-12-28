@@ -39,6 +39,12 @@ the same transaction. The log gained that command, the hook, and `Holder`: what 
 background job reads and imports as, a type that no save, create or resolve
 takes.
 
+**Checksums.** The engine never stores an MD5. As soon as Drive states one, or the
+engine works one out, it becomes a keyed digest ([`tagged.rs`](src/engine/tagged.rs)).
+D16 only asks whether two are equal, and equal MD5s have equal digests. Drive's own
+IDs, versions, times and sizes stay readable, because the engine has to name them in
+requests and order them.
+
 The lock order is the [log's](../README.md#lock-order): gate, file head (and
 holds under it), link rows by ID, then the rows of their copies, then that link's
 jobs, then a Changes cursor, then objects and streams. A link row is always locked `FOR NO KEY UPDATE`.
@@ -524,7 +530,7 @@ from the fake's true history, which the engine cannot read.
   prints the evidence.
 
 Run them with the [log's services](../README.md#run):
-`cargo test --locked -p aulora-sync`.
+`cargo test --locked -p aulora-drive-sync`.
 
 ## Choices where the documents were silent or in tension
 

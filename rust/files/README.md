@@ -8,7 +8,7 @@ layer and no UI.
 The [`aulora-documents`](documents/src/lib.rs) crate makes
 [targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits),
 and [`aulora-pdf`](pdf/src/lib.rs) adds
-[highlights to PDFs](#pdf-highlights). [`aulora-sync`](sync/README.md) is the
+[highlights to PDFs](#pdf-highlights). [`aulora-drive-sync`](sync/README.md) is the
 first part of two-way Google Drive sync, run only against a fake of Drive.
 
 The owner authorised starting this server work before Checkpoint B
@@ -48,7 +48,7 @@ cargo deny --config ../deny.toml check licenses
 ```
 
 Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`
-and `-p aulora-pdf` need no services. `-p aulora-sync` needs both.
+and `-p aulora-pdf` need no services. `-p aulora-drive-sync` needs both.
 
 [The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
 `docker run` lines.
@@ -75,6 +75,16 @@ Times are milliseconds from an injected clock.
 | `file_jobs` | Stale-editor alerts |
 | `file_expiries`, `file_holds` | Retention log; protection hooks |
 | `file_gate`, `file_backups` | Restore switch; backups in progress |
+
+**Digests.** Nothing in the database says which document a file is, not even to
+somebody who has that document. Every stored digest is an HMAC under a key that the
+host keeps (`KeyProvider::digest_key`): of a revision, a stage, a command, and in
+[sync](sync/README.md) of Drive's MD5s. They are only ever compared with each other,
+so none has to be readable. The key is random, made once and never replaced. The host
+seals it like any other secret, so a rotation of its root key seals it again and
+leaves the digests as they are. Three things still show: a file's length, that two
+files hold the same bytes, and for backups the plain digest of each *sealed* object,
+which a fresh nonce makes different every time.
 
 ## Log invariants
 

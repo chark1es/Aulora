@@ -6,7 +6,7 @@ use super::{
     Engine, Planted,
     access::unusable,
     call::{context, point, request},
-    link::{NewLink, Original, md5_hex},
+    link::{NewLink, Original},
     worker::{Claim, Outcome},
 };
 use crate::{
@@ -15,7 +15,6 @@ use crate::{
     store::{self, COPY_ACCESS, COPY_DONE, Copy, Link, LinkState},
 };
 use aulora_files::{Holder, ObjectStore};
-use sha2::{Digest, Sha256};
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Whatever the original's drive, the copy is in the holder's own.
@@ -234,8 +233,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         let id = self.id();
         let content = Content {
-            sha: Sha256::digest(&bytes).to_vec(),
-            md5: md5_hex(&bytes),
+            sha: self.files.digests().content(&bytes),
+            md5: self.drive.of(&bytes),
             size: bytes.len() as u64,
         };
         let new = NewLink {

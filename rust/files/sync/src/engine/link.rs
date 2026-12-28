@@ -17,8 +17,6 @@ use crate::{
     store::{self, Counter, Entry, Obs, Source},
 };
 use aulora_files::{Actor, Attach, Create, Format, Host, Member, ObjectStore, Receipt, Step};
-use md5::{Digest, Md5};
-use sha2::Sha256;
 use sqlx::PgConnection;
 
 /// A file picked in Drive, and where it goes in Aulora.
@@ -279,7 +277,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let format = format_of(&original.name)?;
         let id = self.id();
         let content = Content {
-            sha: Sha256::digest(&original.bytes).to_vec(),
+            sha: self.files.digests().content(&original.bytes),
             md5: original.head.md5.clone(),
             size: original.head.size,
         };
@@ -352,7 +350,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let request = self.drive.head(&call, &pick.drive_file, shared);
             let head = self.once(point!("head"), request).await?;
             let same = head.revision == before.revision && head.md5 == before.md5;
-            if same && md5_hex(&bytes) == head.md5 && bytes.len() as u64 == head.size {
+            if same && self.drive.of(&bytes) == head.md5 && bytes.len() as u64 == head.size {
                 let original = Original {
                     name: meta.name,
                     head,
@@ -420,11 +418,4 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .await?;
         Ok(())
     }
-}
-
-pub(crate) fn md5_hex(bytes: &[u8]) -> String {
-    Md5::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }

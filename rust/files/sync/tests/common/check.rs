@@ -20,7 +20,6 @@ pub use dump::dump;
 
 use super::{World, Writer, fake::Write};
 use access::nobody_sees_more;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Check = Result<(), String>;
@@ -164,7 +163,7 @@ async fn sessions(world: &World) -> HashMap<String, Session> {
     .await
     .unwrap();
     let session = |(id, operation, floor_seq, sent_at, last)| {
-        let watched_until = last + aulora_sync::rules::WATCH_MS;
+        let watched_until = last + aulora_drive_sync::rules::WATCH_MS;
         let session = Session {
             operation,
             floor_seq,
@@ -246,8 +245,8 @@ impl Records {
     }
 }
 
-fn sha(bytes: &[u8]) -> Vec<u8> {
-    Sha256::digest(bytes).to_vec()
+fn digest(world: &World, bytes: &[u8]) -> Vec<u8> {
+    world.base.files.digests().content(bytes)
 }
 
 /// 1: no Aulora revision is lost or changed, and no Drive edit goes under
@@ -259,7 +258,7 @@ async fn revisions_kept(world: &World, records: &Records) -> Check {
     for id in records.revisions.keys() {
         let bytes = world.bytes(*id).await;
         let digest = &records.revisions[id].0;
-        ensure!(sha(&bytes) == *digest, "revision {id} changed");
+        ensure!(digest(world, &bytes) == *digest, "revision {id} changed");
     }
     Ok(())
 }
@@ -351,7 +350,10 @@ fn pair_and_imports(world: &World, records: &Records) -> Check {
         ensure!(was_head, "{drive} was never head on Drive");
         let bytes = world.fake.bytes_of(&world.drive_file, &drive);
         let digest = &records.revisions[&aulora].0;
-        ensure!(sha(&bytes) == *digest, "{drive} is not revision {aulora}");
+        ensure!(
+            digest(world, &bytes) == *digest,
+            "{drive} is not revision {aulora}"
+        );
     }
     ensure!(
         records.imports.contains_key(&records.pair_drive),

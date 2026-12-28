@@ -3,8 +3,8 @@
 
 mod common;
 
+use aulora_drive_sync::LinkState;
 use aulora_files::{Choice, Resolve};
-use aulora_sync::LinkState;
 use common::*;
 
 const U: &str = "synthetic-U";
@@ -338,7 +338,7 @@ both!(rt6_a_new_link_to_the_file_finds_the_same_pins, |shared| {
     let b = displace(&world, U, B).await;
     world.run().await;
     let before = world.status().await.pins;
-    let pick = aulora_sync::Pick {
+    let pick = aulora_drive_sync::Pick {
         grant: world.grant.clone(),
         drive_file: world.drive_file.clone(),
         file: format!("{:032x}", 0xabc),

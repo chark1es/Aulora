@@ -3,7 +3,7 @@
 mod common;
 mod history;
 
-use aulora_sync::{LinkState, Planted};
+use aulora_drive_sync::{LinkState, Planted};
 use common::*;
 
 const U: &str = "synthetic-U";

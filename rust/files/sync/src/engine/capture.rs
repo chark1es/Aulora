@@ -10,7 +10,6 @@ use super::{
     access::barred,
     call::{Budget, Held, point},
     drain::download_context,
-    link::md5_hex,
     pull::log_error,
     worker::{Outcome, record_outcome},
 };
@@ -259,7 +258,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     return Ok(Got::Bytes(bytes));
                 }
                 Ok(bytes) => {
-                    let (got, length) = (md5_hex(&bytes), bytes.len() as u64);
+                    let (got, length) = (self.drive.of(&bytes), bytes.len() as u64);
                     if got == *md5 && length == size {
                         return Ok(Got::Bytes(bytes));
                     }

@@ -80,7 +80,7 @@ impl<S: ObjectStore> Files<S> {
     /// Encrypt and upload the staged bytes, read back what the store holds, and
     /// mark the stage verified only if it is them.
     pub async fn upload(&self, actor: &Actor, staged: &Staged, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() as i64 != staged.length || Sha256::digest(bytes)[..] != staged.digest {
+        if bytes.len() as i64 != staged.length || self.digests.content(bytes) != staged.digest {
             return Err(Error::Invalid("bytes do not match the stage"));
         }
         self.may_upload(actor, staged).await?;
@@ -161,7 +161,7 @@ impl<S: ObjectStore> Files<S> {
         };
         let binding = crypto::Binding { key, file, digest };
         let (plaintext, version) = crypto::open(&*self.keys, &binding, &envelope)?;
-        if plaintext.len() as i64 != length || Sha256::digest(&plaintext)[..] != *digest {
+        if plaintext.len() as i64 != length || self.digests.content(&plaintext) != digest {
             return Err(Error::Altered);
         }
         Ok(Loaded {

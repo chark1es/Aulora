@@ -5,7 +5,6 @@ use super::{
     Engine, Planted,
     access::barred,
     drain::download_context,
-    link::md5_hex,
     observe::About,
     worker::{Claim, Outcome},
 };
@@ -298,7 +297,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .await?;
         if self.planted(Planted::TrustFirstRead) {
             let content = Content {
-                sha: Sha256::digest(&bytes).to_vec(),
+                sha: self.files.digests().content(&bytes),
                 md5: first.md5.clone(),
                 size: first.size,
             };
@@ -310,11 +309,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         let (second, _) = self.read_head(link, budget, Source::HeadRead, None).await?;
         let same = second.revision == first.revision && second.md5 == first.md5;
-        if !same || md5_hex(&bytes) != first.md5 || bytes.len() as u64 != first.size {
+        if !same || self.drive.of(&bytes) != first.md5 || bytes.len() as u64 != first.size {
             return Ok(None);
         }
         let content = Content {
-            sha: Sha256::digest(&bytes).to_vec(),
+            sha: self.files.digests().content(&bytes),
             md5: first.md5.clone(),
             size: first.size,
         };
@@ -338,7 +337,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let bytes = self.bytes_of(holder, &link.file, head.id).await?;
         let content = Content {
             sha: head.digest,
-            md5: md5_hex(&bytes),
+            md5: self.drive.of(&bytes),
             size: bytes.len() as u64,
         };
         Ok((head.id, content))

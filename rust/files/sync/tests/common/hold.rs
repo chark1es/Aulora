@@ -1,7 +1,7 @@
 //! A second worker that stops at a chosen point until it is let go.
 
 use super::World;
-use aulora_sync::Engine;
+use aulora_drive_sync::Engine;
 use std::{
     sync::{
         Arc,

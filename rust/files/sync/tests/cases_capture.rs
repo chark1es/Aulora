@@ -3,7 +3,7 @@
 
 mod common;
 
-use aulora_sync::LinkState;
+use aulora_drive_sync::LinkState;
 use common::*;
 
 const U: &str = "synthetic-U";
@@ -35,7 +35,7 @@ async fn went_on_without(world: &World, revision: &str) {
     assert!(status.captures.is_empty(), "{status:?}");
     assert_eq!(status.state, LinkState::Active, "{status:?}");
     assert!(status.owed.is_empty(), "{status:?}");
-    let named = |r: &&aulora_sync::GapNote| r.revision.as_deref() == Some(revision);
+    let named = |r: &&aulora_drive_sync::GapNote| r.revision.as_deref() == Some(revision);
     assert_eq!(status.gaps.iter().filter(named).count(), 1, "{status:?}");
     world.fake.state().faults.clear();
     let next = world.push("synthetic-U2").await;

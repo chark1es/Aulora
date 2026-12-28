@@ -79,6 +79,10 @@ impl KeyProvider for Keys {
     fn key(&self, version: u32) -> Option<Zeroizing<[u8; 32]>> {
         (version == 1).then(|| Zeroizing::new(self.0))
     }
+
+    fn digest_key(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new([7; 32])
+    }
 }
 
 /// A hang is a failure, not a stuck job.

@@ -93,7 +93,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Every suite reports, even after one has failed.
       # The Drive sync engine has a job of its own below.
-      - run: cargo test --locked --workspace --exclude aulora-sync --no-fail-fast
+      - run: cargo test --locked --workspace --exclude aulora-drive-sync --no-fail-fast
       - run: cargo test --locked -p aulora-documents --test oracle --test grammar --test shared -- --ignored
       - name: Test the oracle's own judgments
         run: python3 -I documents/oracle/selftest.py
@@ -170,9 +170,9 @@ jobs:
         run: |
           set -f
           # shellcheck disable=SC2086 # Each word is an argument, and Cargo reads the glob.
-          cargo test --locked -p aulora-sync --no-fail-fast $TESTS
+          cargo test --locked -p aulora-drive-sync --no-fail-fast $TESTS
       - if: matrix.suite == 'cases'
-        run: cargo test --locked -p aulora-sync --doc
+        run: cargo test --locked -p aulora-drive-sync --doc
       - name: Every test file is in one of the suites
         if: matrix.suite == 'cases'
         run: |
@@ -224,7 +224,7 @@ jobs:
           workspaces: rust/files
       - name: Start Postgres and MinIO
         run: ./ci-services.sh
-      - run: cargo test --locked -p aulora-sync --test ${{ matrix.test }} ${{ matrix.only }} -- --nocapture
+      - run: cargo test --locked -p aulora-drive-sync --test ${{ matrix.test }} ${{ matrix.only }} -- --nocapture
 
   replay:
     if: github.event_name == 'workflow_dispatch' && inputs.seed != ''
@@ -250,4 +250,4 @@ jobs:
           workspaces: rust/files
       - name: Start Postgres and MinIO
         run: ./ci-services.sh
-      - run: cargo test --locked -p aulora-sync --test "$SUITE" histories_keep_every_invariant -- --nocapture
+      - run: cargo test --locked -p aulora-drive-sync --test "$SUITE" histories_keep_every_invariant -- --nocapture

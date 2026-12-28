@@ -6,6 +6,7 @@ mod auth;
 mod collect;
 mod commit;
 mod crypto;
+mod digest;
 mod error;
 mod format;
 mod host;
@@ -30,6 +31,7 @@ mod upload;
 pub use auth::{Actor, Holder};
 pub use collect::{Collected, Swept};
 pub use crypto::{Binding, KeyProvider, open, seal};
+pub use digest::Digests;
 pub use error::Error;
 pub use format::Format;
 pub use host::{Access, Change, Host, NewFile};
@@ -78,6 +80,7 @@ pub struct Files<S> {
     host: Arc<dyn Host>,
     store: Arc<S>,
     keys: Arc<dyn KeyProvider>,
+    digests: Digests,
     clock: Arc<dyn Clock>,
     policy: Policy,
     probe: Option<Probe>,
@@ -91,6 +94,7 @@ impl<S> Clone for Files<S> {
             host: self.host.clone(),
             store: self.store.clone(),
             keys: self.keys.clone(),
+            digests: self.digests.clone(),
             clock: self.clock.clone(),
             policy: self.policy,
             probe: self.probe.clone(),
@@ -127,6 +131,7 @@ impl<S: ObjectStore> Files<S> {
             pool,
             host,
             store,
+            digests: Digests::new(keys.digest_key()),
             keys,
             clock,
             policy,
@@ -137,6 +142,11 @@ impl<S: ObjectStore> Files<S> {
 
     pub fn host(&self) -> &dyn Host {
         &*self.host
+    }
+
+    /// What a revision's digest is made with.
+    pub fn digests(&self) -> &Digests {
+        &self.digests
     }
 
     /// The largest file a save or an import may hold.

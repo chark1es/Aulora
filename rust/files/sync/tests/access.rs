@@ -2,8 +2,8 @@
 
 mod common;
 
+use aulora_drive_sync::{LinkState, Pick};
 use aulora_files::revoke_grant;
-use aulora_sync::{LinkState, Pick};
 use common::*;
 
 const U: &str = "synthetic-U";

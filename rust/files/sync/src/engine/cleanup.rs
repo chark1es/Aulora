@@ -149,6 +149,7 @@ impl<D: SyntheticDrive, S: ObjectStore> Engine<D, S> {
         let call = request(&case.link);
         let request = self
             .drive
+            .inner
             .delete_revision(&call, &case.file, &case.revision);
         match self.once(point!("delete revision"), request).await {
             // Gone already: an earlier attempt's answer was lost.

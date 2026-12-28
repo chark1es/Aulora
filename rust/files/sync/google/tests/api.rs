@@ -3,12 +3,12 @@
 
 mod google;
 
-use aulora_google_drive::{
-    AccessToken, Endpoint, Event, GoogleDrive, Quota, TokenError, TokenReply, Tokens, Trace,
-};
-use aulora_sync::{
+use aulora_drive_sync::{
     Call, ChangesQuery, Chunk, Drive, DriveError, Grant, Grantee, NewFile, Role, SessionUri,
     UploadReply,
+};
+use aulora_google_drive::{
+    AccessToken, Endpoint, Event, GoogleDrive, Quota, TokenError, TokenReply, Tokens, Trace,
 };
 use google::{Does, Google};
 use std::{

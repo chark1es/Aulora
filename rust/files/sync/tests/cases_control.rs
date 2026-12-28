@@ -4,7 +4,7 @@
 
 mod common;
 
-use aulora_sync::LinkState;
+use aulora_drive_sync::LinkState;
 use common::*;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
