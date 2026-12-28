@@ -523,7 +523,9 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .library > header, .note > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .library h1, .note h1 { flex: 1; min-width: 10rem; font-size: 1.25rem; line-height: 1.75rem; overflow-wrap: anywhere; }
 .note header a.button { font-weight: 600; }
-.shelves { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 1.5rem; }
+/* Rows that are stretched to the height of the other column would give their skipped content
+   another size each time, and the page would never stand still. */
+.shelves { display: grid; grid-template-columns: 16rem minmax(0, 1fr); align-items: start; gap: 1.5rem; }
 .shelves h2 { font-size: 0.9375rem; }
 .shelves section > .field { max-width: 16rem; margin-top: 0.5rem; }
 .places { display: grid; align-content: start; gap: 0.25rem; }
@@ -535,7 +537,8 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .place:hover { background: var(--surface-2); }
 .place[aria-current="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .place.over { border-color: var(--focus); }
-.note-list { display: grid; gap: 0.5rem; margin-top: 0.75rem; }
+.note-list { margin-top: 0.75rem; }
+.note-list > li + li { margin-top: 0.5rem; }
 .note-row {
   position: relative; display: grid; gap: 0.25rem; padding: 0.625rem 2.75rem 0.625rem 0.75rem;
   border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface-1);

@@ -92,6 +92,17 @@ test("picked files, one's documents and notices are in one place", async ({ owne
   const picks = list(page, "Picked files");
   await expect(picks.getByRole("listitem")).toHaveCount(3);
   await expect(picks).toContainText("It is too large.");
+  // It stands still beside the longer list of places, or nobody could press anything in it.
+  const heights = () =>
+    picks.evaluate(async (list) => {
+      const seen = new Set();
+      for (let n = 0; n < 20; n++) {
+        await new Promise(requestAnimationFrame);
+        seen.add(list.getBoundingClientRect().height);
+      }
+      return seen.size;
+    });
+  await expect.poll(heights).toBe(1);
   await expect(list(page, "Notices")).toContainText("Two people changed Tides.docx.");
 
   await press(picks, "Put it on your list: Crew");
