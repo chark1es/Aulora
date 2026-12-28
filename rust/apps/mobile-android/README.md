@@ -54,6 +54,9 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
 - **Photos.** A picture up to 32 MB is read once before it is copied, for its size and for a small one of at most 640
   pixels that others see first. A HEIC photo becomes a JPEG, because few others can show it. One that this phone can't
   read goes as it is.
+- **Camera.** `+` offers the phone's camera app beside the files. It writes the photo into a folder of this app and may
+  open nothing else there. The photo isn't in the gallery, and its copy goes once it is in the message. If Android ends
+  the app while someone takes a photo, that photo is lost.
 - **Not everything is taken.** Another app can name any address. Paths, and addresses of this app itself, are
   refused, so that nobody can have it send its own files away.
 - **Saving.** A file is loaded into the private folder and then put into Android's Downloads. Other apps see it once
@@ -63,7 +66,7 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
   file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they
   are shown. [`pictures`](../../crates/screens/src/pictures.rs) decides which are loaded and which leave the memory.
 
-Not there yet: PDFs in the app, making a picture larger with two fingers, the camera, files that other apps share with this one, and going on with
+Not there yet: PDFs in the app, making a picture larger with two fingers, files that other apps share with this one, and going on with
 an upload while the app is closed. It goes on at the next start.
 
 ## How a screen comes about

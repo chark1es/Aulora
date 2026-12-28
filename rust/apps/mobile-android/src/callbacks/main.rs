@@ -112,11 +112,13 @@ pub fn on_activity_result<'local>(
     _: jlong,
     _: MainActivity<'local>,
     code: jint,
-    _: jint,
+    result: jint,
     intent: Intent<'local>,
 ) -> Result<()> {
+    // A value of `Activity`.
+    const RESULT_OK: jint = -1;
     match app::running() {
-        Some(app) if code == app::PICK && !intent.is_null() => app.picked(env, &intent),
+        Some(app) if code == app::PICK => app.picked(env, &intent, result == RESULT_OK),
         _ => Ok(()),
     }
 }
