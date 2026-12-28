@@ -280,6 +280,7 @@ impl Room {
         let places = aulora_from_1x::Places {
             data: Some(self.0.join("theirs")),
             web: None,
+            cache: None,
         };
         Past::open(&self.0.join("ours"), &places).unwrap()
     }

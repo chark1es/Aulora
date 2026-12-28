@@ -96,6 +96,10 @@ impl<'a> Reader<'a> {
             .map(|b| u32::from_be_bytes(*b))
             .collect())
     }
+    /// Whether nothing is left, such as of a record from before something was added.
+    pub fn is_over(&self) -> bool {
+        self.0.is_empty()
+    }
     pub fn end(self) -> Result<()> {
         if self.0.is_empty() {
             Ok(())

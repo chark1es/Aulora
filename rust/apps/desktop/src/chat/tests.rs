@@ -1802,3 +1802,23 @@ fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppC
     let there = stage.focused(cx);
     assert!(there.contains("The lake"), "{there}");
 }
+
+#[gpui::test]
+fn a_link_to_github_has_a_card_below_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let url = "https://github.com/ridgeline/maps/pull/7";
+    let linked = message(1, "theo", &format!("Look at {url}"));
+    stage.has(vec![linked, message(2, "theo", "Nothing else")], 2, cx);
+    stage.name_everyone(cx);
+    // What Theo showed everybody. It needs no account there.
+    let shared = json!({"url": url, "title": "Show the tide", "kind": "pull", "state": "open"});
+    let cards = json!([{"message": "m1", "shared": shared}]);
+    stage.answer("github.cards", &cards, cx);
+    let page = stage.page(cx);
+    let card = "Show the tide, ridgeline/maps#7, Pull request, open";
+    assert!(page.contains(&format!("From GitHub: {card}")), "{page}");
+    // The first Tab leads to the row, and then its card is in reach.
+    stage.press("shift-tab", cx);
+    stage.press("up", cx);
+    stage.tab_to(card, cx);
+}

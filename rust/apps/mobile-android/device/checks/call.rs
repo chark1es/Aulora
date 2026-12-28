@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     android::since,
-    phone::{MAIN, Node, Outcome, Phone},
+    phone::{APP, MAIN, Node, Outcome, Phone},
 };
 
 const LINE: &str = "127.0.0.1:38445";
@@ -192,8 +192,24 @@ pub fn calls(phone: &Phone) -> Outcome {
     leaves(phone)
 }
 
-/// Waits until her camera's green is on the screen, and not only a place for it.
+/// What her camera sees, 0xRRGGBB. `mira.mjs` has it too.
+const HER_GREEN: u32 = 0x00_c800;
+
+/// Waits until her camera's green is on the screen, and not only a place for it. It has to be that
+/// very green, but for what two conversions and the encoder take away.
 fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
+    sees_color(phone, when, |now| steps(now, HER_GREEN) <= CLOSE)
+}
+
+/// How many steps of 255 a color may be off.
+const CLOSE: u8 = 8;
+
+fn steps(one: u32, other: u32) -> u8 {
+    let parts = one.to_be_bytes().into_iter().zip(other.to_be_bytes());
+    parts.fold(0, |most, (one, other)| most.max(one.abs_diff(other)))
+}
+
+fn sees_color(phone: &Phone, when: &str, is_it: impl Fn(u32) -> bool) -> Outcome<Node> {
     let mut last = 0;
     let seen = phone.until(&format!("green of her camera, {when}"), 40, || {
         let mut nodes = phone.app()?.into_iter();
@@ -202,13 +218,12 @@ fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
         };
         let (x, y) = place.bounds.center();
         last = phone.pixel(x, y)?;
-        let [_, red, green, blue] = last.to_be_bytes();
-        Ok((green > 150 && red < 90 && blue < 90).then_some(place))
+        Ok(is_it(last).then_some(place))
     });
     seen.map_err(|error| format!("the last color was {last:06x}: {error}"))
 }
 
-/// Her camera comes, stays when someone turns the phone, and goes.
+/// Her camera comes, stays when someone turns the phone or leaves the app, and goes.
 pub fn sees(phone: &Phone) -> Outcome {
     begins(phone)?;
     press_row(phone, HER_ROW)?;
@@ -239,11 +254,127 @@ pub fn sees(phone: &Phone) -> Outcome {
         "the phone wasn’t turned, or the picture stayed where it was"
     );
     phone.rotate(0)?;
-    sees_green(phone, "upright again")?;
+    let place = sees_green(phone, "upright again")?;
+
+    // Behind another app Android keeps her in a small window, with nothing else of ours in it.
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    let small = phone.until("the small window", 20, || {
+        let mut nodes = phone.app()?.into_iter();
+        let her = nodes.find(|node| node.label() == HER_CAMERA);
+        Ok(her.filter(|her| her.bounds.width() * 4 < place.bounds.width() * 3))
+    })?;
+    sees_green(phone, "in the small window")?;
+    phone.picture("camera-small")?;
+    ensure!(
+        !phone.shows("Leave call")? && !phone.shows("You")?,
+        "the small window, {:?}, has the whole screen in it",
+        small.bounds
+    );
+    until_she(phone, "the phone’s sound from the small window", is_heard)?;
+    open(phone)?;
+    phone.find("Leave call")?;
+    let large = sees_green(phone, "in the app again")?;
+    ensure!(
+        large.bounds == place.bounds,
+        "she is at {:?} now, and was at {:?}",
+        large.bounds,
+        place.bounds
+    );
     mira("dark")?;
     phone.until("end of her camera", 20, || {
         Ok((!phone.shows(HER_CAMERA)?).then_some(()))
     })?;
+    sees_her(phone, HER)?;
+
+    // A canvas comes in BT.709 from 0 to 255, and LiveKit's Rust part doesn't pass that on. So
+    // this isn't her green, and only the report says what it is: BACKLOG.md, “Colors of a call
+    // that aren't BT.601”.
+    mira("canvas")?;
+    let place = sees_color(phone, "painted", |now| {
+        let [_, red, green, blue] = now.to_be_bytes();
+        green > 150 && red < 90 && blue < 90
+    })?;
+    let (x, y) = place.bounds.center();
+    phone.note(&format!(
+        "{HER_GREEN:06x}, painted in her browser, is {:06x} on the phone",
+        phone.pixel(x, y)?
+    ))?;
+    mira("dark")?;
+    leaves(phone)
+}
+
+/// What is shared, from left to right. `mira.mjs` has the same.
+const COLORS: [u32; 4] = [0x00_0000, 0xff_ffff, HER_GREEN, 0x80_8080];
+const HER_SCREEN: &str = "Mira Solen’s screen";
+
+/// The four colors on the phone, once they stand still. `size` is that of the shared picture,
+/// which is there in full, in the middle of its place.
+fn four_colors(phone: &Phone, size: (f64, f64)) -> Outcome<Vec<u32>> {
+    let mut last = Vec::new();
+    let seen = phone.until("four colors that stand still", 60, || {
+        // An encoder makes a picture better for a while after it has come.
+        sleep(Duration::from_secs(1));
+        let mut nodes = phone.app()?.into_iter();
+        let Some(place) = nodes.find(|node| node.label() == HER_SCREEN) else {
+            return Ok(None);
+        };
+        let (x, y) = place.bounds.center();
+        let (width, height) = (place.bounds.width(), place.bounds.height());
+        let scale = (f64::from(width) / size.0).min(f64::from(height) / size.1);
+        // The middle of each column, and a bit below that of the picture: above it are the
+        // browser's own bars.
+        let down = y + (size.1 * scale * 0.1) as i32;
+        let across = |at: i32| x + (size.0 * scale * f64::from(2 * at - 3) / 8.) as i32;
+        let now: Vec<u32> = (0..4)
+            .map(|at| phone.pixel(across(at), down))
+            .collect::<Outcome<_>>()?;
+        let green = |color: u32| color.to_be_bytes()[2];
+        let is_still = now == last && green(now[0]) < 100 && green(now[1]) > 150;
+        last.clone_from(&now);
+        Ok(is_still.then_some(now))
+    });
+    seen.map_err(|error| format!("the last ones were {last:06x?}: {error}"))
+}
+
+/// A tab and a whole screen that somebody shares from a browser. They have the right colors: at
+/// most 2 steps off when that was measured. BACKLOG.md, “Colors of a call that aren't BT.601”, has
+/// the numbers.
+pub fn colors(phone: &Phone) -> Outcome {
+    begins(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    phone.find("Leave call")?;
+    for (wish, name) in [("tab", "tab"), ("desktop", "whole screen")] {
+        mira(wish)?;
+        mira("enter")?;
+        sees_her(phone, HER)?;
+        let shared = mira("share")?;
+        let side = |name: &str| shared[name].as_f64().filter(|side| *side > 0.);
+        let size = side("width").zip(side("height"));
+        let size = size.ok_or_else(|| format!("nobody knows how large it is: {shared}"))?;
+        let seen = four_colors(phone, size)?;
+        phone.picture(&format!("shared-{wish}"))?;
+        let mut most = 0;
+        let each = COLORS.iter().zip(&seen).map(|(sent, seen)| {
+            let off = steps(*sent, *seen);
+            most = most.max(off);
+            format!("{sent:06x} is {seen:06x}, {off} off")
+        });
+        let each = each.collect::<Vec<_>>().join("; ");
+        phone.note(&format!(
+            "a {name} that a browser shares, as {}: {each}. It writes it as {}",
+            shared["surface"], shared["written"]
+        ))?;
+        ensure!(most <= CLOSE, "the colors of a {name} are wrong: {each}");
+        mira("leave")?;
+        phone.until("end of her screen", 20, || {
+            Ok((!phone.shows(HER_SCREEN)?).then_some(()))
+        })?;
+    }
+    mira("usual")?;
+    mira("enter")?;
     sees_her(phone, HER)?;
     leaves(phone)
 }
@@ -271,6 +402,96 @@ fn until_turned(phone: &Phone, quarters: u64) -> Outcome {
 
 fn is_dark(now: &Value) -> bool {
     now["camera"] == false && now["frames"] == 0
+}
+
+/// Whether Android says that this app records the screen.
+fn records_screen(phone: &Phone) -> Outcome<bool> {
+    Ok(phone.shell("dumpsys media_projection")?.contains(APP))
+}
+
+fn until_records(phone: &Phone, wanted: bool) -> Outcome {
+    let what = if wanted {
+        "recording of the screen"
+    } else {
+        "end of the recording"
+    };
+    phone.until(what, 20, || {
+        Ok((records_screen(phone)? == wanted).then_some(()))
+    })
+}
+
+/// Lets others see everything. Since Android 14 the question offers one app first.
+fn allow_screen(phone: &Phone) -> Outcome {
+    const START: [&str; 4] = ["Start now", "Start", "Share screen", "Next"];
+    let mut is_all = false;
+    phone.until("answer about the screen", 60, || {
+        if phone.shows("Stop sharing")? {
+            return Ok(Some(()));
+        }
+        let nodes = phone.nodes(None)?;
+        let find = |wanted: &dyn Fn(&Node) -> bool| {
+            let mut others = nodes.iter().filter(|node| node.package != APP);
+            others.find(|node| wanted(node))
+        };
+        let all = find(&|node| node.label().to_lowercase().contains("entire screen"));
+        let choice = find(&|node| node.class == "android.widget.Spinner");
+        let step = if is_all || (all.is_none() && choice.is_none()) {
+            find(&|node| node.enabled && START.contains(&node.label()))
+        } else {
+            all.or(choice)
+        };
+        if let Some(step) = step
+            && phone.tap(step)?
+        {
+            is_all |= all.is_some();
+            sleep(Duration::from_secs(1));
+        }
+        Ok(None)
+    })
+}
+
+/// Theo's screen is seen once Android has asked, also while he is in another app, and nothing is
+/// recorded before that or afterwards.
+pub fn shares(phone: &Phone) -> Outcome {
+    let is_seen = |now: &Value| {
+        let side = |name: &str| now[name].as_i64().unwrap_or(0);
+        now["shares"] == true && side("frames") > 0 && side("height") > side("width")
+    };
+    let is_over = |now: &Value| now["shares"] == false && now["frames"] == 0;
+    let until = |what: &str, wanted: &dyn Fn(&Value) -> bool| {
+        until_wish(phone, "screen", what, wanted).map(drop)
+    };
+    begins(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    until("no screen yet", &is_over)?;
+    ensure!(!records_screen(phone)?, "it records before anybody asked");
+
+    press_button(phone, "Share screen")?;
+    allow_screen(phone)?;
+    until("the phone’s screen", &is_seen)?;
+    until_records(phone, true)?;
+    phone.picture("shares")?;
+    // Showing other apps is what it is for.
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(5));
+    until("the screen behind another app", &is_seen)?;
+    open(phone)?;
+    press_button(phone, "Stop sharing")?;
+    until("the end of the screen", &is_over)?;
+    until_records(phone, false)?;
+    until_she(phone, "the sound afterwards", is_heard)?;
+
+    // The call takes it along.
+    press_button(phone, "Share screen")?;
+    allow_screen(phone)?;
+    until("the phone’s screen again", &is_seen)?;
+    leaves(phone)?;
+    until_records(phone, false)
 }
 
 /// Theo's camera goes on after Android's own question, films with either side however the phone is
