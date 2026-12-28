@@ -85,8 +85,10 @@ In a note of 500 paragraphs, over 200 letters, on 28 December 2026 (commit `cd3f
 | --- | ---: | ---: | ---: |
 | Desktop, with a screen reader | 8.1 ms | 8.2 ms | 14.7 ms |
 | Desktop, without one | 1.6 ms | 2.5 ms | 5.9 ms |
-| Shared part of the phones | 1.0 ms | 1.1 ms | 1.2 ms |
+| Phones, shared part, a letter | 1.0 ms | 1.1 ms | 1.2 ms |
 
 One frame has 16.7 ms. This was a machine of GitHub's with an Intel Xeon 6975P-C, which is fast. A phone is several times
-slower, and its own field and lists come on top: those aren't measured yet. The workflow `rust-typing.yml` measures
+slower, and its own field and lists come on top: those aren't measured yet. Neither is a pause in typing on the phones,
+after which the text is kept and read again. On an AMD EPYC 9V74, the desktop with a screen reader took 10.8 ms in the
+median and 12.6 ms in the 95th percentile. The workflow `rust-typing.yml` measures
 again, by hand.

@@ -1,5 +1,7 @@
 //! Notes, from what a screen shows to what leaves for the server.
 
+use std::time::{Duration, Instant};
+
 use aulora_api::notes::{
     Folder, Library, Note, NoteChange, NoteSummary, NoteText, Revision, RevisionAction,
     RevisionEntry, Tag,
@@ -879,9 +881,44 @@ fn a_note_that_is_not_here_says_so_and_old_ones_say_how_old() {
     assert!(phone.labels().is_empty());
 }
 
-/// Prints how long each letter takes on the largest library, in microseconds: what the app's
-/// main thread does here, without its own field and list, and without the store, which has a
-/// thread of its own. The workflow "Rust typing times" reads that and says what is too much.
+impl Phone {
+    /// Does what the stores have to do, and says how long their answers hold up the main
+    /// thread. The stores themselves have threads of their own.
+    fn answers(&mut self) -> Duration {
+        let mut spent = Duration::ZERO;
+        loop {
+            let errands = self.client.errands();
+            if errands.is_empty() {
+                return spent;
+            }
+            for errand in errands {
+                let Errand::Run { account, work } = errand else {
+                    panic!("only work for a store: {errand:?}")
+                };
+                let (store, hands) = self.stores.get_mut(&account).unwrap();
+                let backs = hands.run(store, work);
+                let stored = Stored::Back { account, backs };
+                let begun = Instant::now();
+                self.client.stored(stored, later(self.ticks));
+                spent += begun.elapsed();
+            }
+        }
+    }
+
+    /// How many letters the rows of the note below the fields end with.
+    fn read_letters(&mut self) -> usize {
+        let (_, screens) = self.client.open().unwrap().stack.unwrap();
+        let [.., reading, _] = &screens[..] else {
+            panic!("no note below its fields")
+        };
+        let last = &reading.rows.last().unwrap().detail;
+        last.len() - last.trim_end_matches('a').len()
+    }
+}
+
+/// Prints how long the main thread is busy on the largest library, in microseconds: with each
+/// letter, and with each pause after which the text is kept and read again. The app's own field
+/// and list come on top. The workflow "Rust typing times" reads that and says what is too much.
 #[test]
 #[ignore = "a measurement"]
 fn how_long_a_key_takes() {
@@ -895,7 +932,24 @@ fn how_long_a_key_takes() {
     let (account, paper) = (phone.account, paper("n0"));
     let mut text = long.body.clone();
     let (mut times, mut pauses) = (vec![], vec![]);
-    for typed in 1..=200 {
+    for typed in 0..200 {
+        let next = phone.ticks + 100;
+        // The timer comes between two letters.
+        if let Some(at) = phone.client.wake().filter(|at| *at < next) {
+            phone.ticks = phone.ticks.max(at);
+            let now = phone.now();
+            let begun = Instant::now();
+            phone.client.tick(now);
+            let mut spent = begun.elapsed();
+            spent += phone.answers();
+            let begun = Instant::now();
+            assert!(phone.client.open().is_some());
+            spent += begun.elapsed();
+            // Everything that was typed so far was read again.
+            assert_eq!(phone.read_letters(), typed);
+            pauses.push(spent.as_micros().to_string());
+        }
+        phone.ticks = next;
         text.push('a');
         let end = text.encode_utf16().count();
         let typing = Typing {
@@ -903,36 +957,18 @@ fn how_long_a_key_takes() {
             chosen: end..end,
             is_composing: false,
         };
-        phone.ticks += 100;
         let now = phone.now();
-        let begun = std::time::Instant::now();
-        let client = &mut phone.client;
-        let mut out = client.wrote_page((account, &paper, 1), typing, now);
-        // What waits for a pause comes between two letters, and holds up the next one.
-        let pauses_now = client.wake().is_some_and(|at| at <= now.ticks);
-        if pauses_now {
-            let begun = std::time::Instant::now();
-            out.extend(client.tick(now));
-            pauses.push(begun.elapsed().as_micros().to_string());
-        }
-        let page = client.page(account, &paper, now).unwrap();
-        let open = client.open().unwrap();
-        times.push(begun.elapsed().as_micros().to_string());
+        let begun = Instant::now();
+        phone.client.wrote_page((account, &paper, 1), typing, now);
+        let page = phone.client.page(account, &paper, now).unwrap();
+        assert!(phone.client.open().is_some());
+        let spent = begun.elapsed() + phone.answers();
+        times.push(spent.as_micros().to_string());
         assert!(page.fields[1].fill.is_none());
-        if pauses_now {
-            // The whole text was read again: the note below the fields ends with every letter.
-            let (_, screens) = open.stack.unwrap();
-            let [.., reading, _] = &screens[..] else {
-                panic!("no note below its fields")
-            };
-            let last = &reading.rows.last().unwrap().detail;
-            assert_eq!(last.len() - last.trim_end_matches('a').len(), typed);
-        }
-        phone.settle(out);
     }
-    assert!(pauses.len() > 10);
+    assert!(pauses.len() > 10, "only {} pauses", pauses.len());
     let paragraphs = text.split("\n\n").count();
     let (times, pauses) = (times.join(" "), pauses.join(" "));
-    println!("typing: Shared part of the phones | {paragraphs} | {times}");
-    println!("typing: Of that, a pause in typing | {paragraphs} | {pauses}");
+    println!("typing: Phones, shared part, a letter | {paragraphs} | {times}");
+    println!("typing: Phones, shared part, a pause | {paragraphs} | {pauses}");
 }

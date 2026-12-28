@@ -21,8 +21,9 @@ The measurements above still decide whether it is enough.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 
-- **Typing in a very long note on the phones, before 2.0.** The part that both share is fast enough. The field and
-  the lists of the apps aren't measured yet. The iPhone's `fit` in `paper.rs` measures the height of the whole text
+- **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter is fast
+  enough. A pause in typing, after which the whole text is read again, isn't measured yet, and neither are the field
+  and the lists of the apps. The iPhone's `fit` in `paper.rs` measures the height of the whole text
   again with every letter. That is measured on the simulator, once it has its server.
 - **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
   screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
