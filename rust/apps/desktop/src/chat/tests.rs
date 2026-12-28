@@ -24,7 +24,7 @@ use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
 use serde_json::{Value, json};
-use std::{rc::Rc, time::Duration};
+use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
 pub(crate) fn id(text: &str) -> Id {
     fixtures::id(text)
@@ -63,6 +63,8 @@ pub(crate) struct Stage {
     pub(crate) frames: Vec<Value>,
     /// Requests that wait for an answer: ticket and path.
     pub(crate) asked: Vec<(u64, String)>,
+    /// What each question says, by its ticket.
+    questions: BTreeMap<u64, Value>,
     /// Parts of files on their way to the server: ticket and bytes.
     pub(crate) puts: Vec<(u64, Vec<u8>)>,
     /// Tickets of files that were asked for.
@@ -89,6 +91,7 @@ impl Stage {
             socket: 0,
             frames: vec![],
             asked: vec![],
+            questions: BTreeMap::new(),
             puts: vec![],
             fetches: vec![],
             events,
@@ -166,7 +169,12 @@ impl Stage {
                     Do::Frame { text, .. } => {
                         self.frames.push(serde_json::from_str(&text).unwrap());
                     }
-                    Do::Send { ticket, ask, .. } => self.asked.push((ticket, ask.path)),
+                    Do::Send { ticket, ask, .. } => {
+                        let says = ask.body.as_ref().map(|body| body.expose());
+                        let says = says.map(|says| serde_json::from_str(says).unwrap());
+                        self.questions.extend(says.map(|says| (ticket, says)));
+                        self.asked.push((ticket, ask.path));
+                    }
                     Do::Put { ticket, bytes, .. } => self.puts.push((ticket, bytes.0)),
                     Do::Fetch { ticket, .. } => self.fetches.push(ticket),
                     _ => {}
@@ -178,6 +186,34 @@ impl Stage {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("{what} never came. The server got {:?}", self.frames);
+    }
+
+    /// Until the store has done everything, and all that follows from its answers. It has a
+    /// thread of its own, so they can come at any time.
+    fn rests(&mut self, cx: &mut TestAppContext) {
+        let news = Rc::new(std::cell::Cell::new(false));
+        let (heard, people) = (news.clone(), self.people.clone());
+        let _hears = cx.update(|cx| cx.observe(&people, move |_, _| heard.set(true)));
+        let mut quiet = 0;
+        for _ in 0..100 {
+            let done = Rc::new(std::cell::Cell::new(false));
+            let ends = done.clone();
+            cx.update(|cx| {
+                let saved = self.people.read(cx).saved();
+                cx.spawn(async move |_| {
+                    saved.await;
+                    ends.set(true);
+                })
+                .detach();
+            });
+            self.wait("the store", cx, |_, _| done.get());
+            // One answer can lead to the next question without a word about it.
+            quiet = if news.replace(false) { 0 } else { quiet + 1 };
+            if quiet == 3 {
+                return;
+            }
+        }
+        panic!("the store never came to rest");
     }
 
     pub(crate) fn happens(&self, event: Event, cx: &mut TestAppContext) {
@@ -226,17 +262,40 @@ impl Stage {
         self.hear(frame, cx);
     }
 
+    /// The part of this answer that a server would give to an open question. Nothing if it is
+    /// another question. One about people names them, and gets nobody else.
+    ///
+    /// The app also asks about whoever's picture it shows, such as Mira's own. That is a moment
+    /// later, by the clock of the computer, so nobody knows during which part of a test.
+    fn fitting(&self, (ticket, to): &(u64, String), query: &str, answer: &Value) -> Option<Value> {
+        if !to.ends_with(&format!("/{query}")) {
+            return None;
+        }
+        let people = answer.as_array().filter(|_| query == "people.by_id");
+        let Some(people) = people else {
+            return Some(answer.clone());
+        };
+        let named = self.questions[ticket]["users"].as_array().unwrap();
+        let mut people = people.clone();
+        people.retain(|person| named.contains(&person["user"]));
+        (!people.is_empty()).then(|| people.into())
+    }
+
+    /// Whether a question waits that this would answer.
+    pub(crate) fn is_asked(&self, query: &str, answer: &Value) -> bool {
+        let mut asked = self.asked.iter();
+        asked.any(|one| self.fitting(one, query, answer).is_some())
+    }
+
     /// Waits for a question of this kind, and answers all of them.
     pub(crate) fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
-        let path = format!("/{query}");
-        self.wait(query, cx, |this, _| {
-            this.asked.iter().any(|(_, to)| to.ends_with(&path))
-        });
-        for (ticket, to) in std::mem::take(&mut self.asked) {
-            if !to.ends_with(&path) {
-                self.asked.push((ticket, to));
+        self.wait(query, cx, |this, _| this.is_asked(query, answer));
+        for one in std::mem::take(&mut self.asked) {
+            let Some(answer) = self.fitting(&one, query, answer) else {
+                self.asked.push(one);
                 continue;
-            }
+            };
+            let (ticket, _) = one;
             let reply = Reply {
                 status: 200,
                 body: answer.to_string(),
@@ -892,9 +951,10 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
-    let stage = Stage::new(cx);
+    let mut stage = Stage::new(cx);
+    let desktop = stage.desktop.clone();
     let quit = |cx: &mut TestAppContext| {
-        cx.update(|cx| stage.desktop.request_quit(cx));
+        cx.update(|cx| desktop.request_quit(cx));
         cx.run_until_parked();
     };
     BUSY.set(Some("A card is still being moved."));
@@ -908,7 +968,9 @@ fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
     // It has arrived, so there is nothing to ask any more.
     BUSY.set(None);
     quit(cx);
-    assert!(!cx.has_pending_prompt() && crate::session::has_agreed());
+    assert!(!cx.has_pending_prompt());
+    // The store has a thread of its own, and the app waits for that.
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
 }
 
 #[gpui::test]
@@ -1126,7 +1188,9 @@ fn whoever_is_flooded_can_still_sign_out(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_feature_that_does_nothing_wakes_nobody(cx: &mut TestAppContext) {
-    let stage = Stage::new(cx);
+    let mut stage = Stage::new(cx);
+    // What the start has asked the store for wakes others too.
+    stage.rests(cx);
     let server = stage.server(cx);
     let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
     let heard = Rc::new(std::cell::Cell::new(0));
