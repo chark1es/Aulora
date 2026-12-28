@@ -163,8 +163,16 @@ test("a push wakes the browser while no page is open, and says nothing of what i
     await person.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
     const page = await person.open("/settings/notifications");
     const away = section(page, "When Aulora is closed");
+    // The browser allows it, and the server doesn't take it. Then the page says so.
+    const refusal = { code: "invalid", message: "A push address must be a public https address." };
+    await context.route("**/v2/push/device", (route) => route.fulfill({ status: 400, json: refusal }));
+    await away.getByRole("button", { name: "Turn on notifications" }).click();
+    await expect(away.getByRole("alert")).toContainText("the server didn't take it");
+    await expect(away.getByRole("alert")).toContainText(refusal.message);
+    await context.unroute("**/v2/push/device");
     await away.getByRole("button", { name: "Turn on notifications" }).click();
     await expect(away.getByText(/^On\. /)).toBeVisible();
+    await expect(away.getByRole("alert")).toBeEmpty();
     const devices = section(page, "Devices that the server wakes");
     await expect(devices.getByRole("listitem").filter({ hasText: "This one" })).toHaveCount(1);
     // It stays on, and stays one device.

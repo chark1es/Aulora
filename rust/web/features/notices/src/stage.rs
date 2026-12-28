@@ -361,9 +361,10 @@ pub(crate) fn above(shell: Shell, _: Option<Place>) -> AnyView {
 
 fn one(card: Card) -> AnyView {
     let title = fresh_id("notice");
+    let named = title.clone();
     let (open, close) = (card.id.clone(), card.id);
     view! {
-        <li class="notice-card" aria-labelledby=title.clone()>
+        <li class="notice-card" aria-labelledby=named>
             <strong id=title>{card.title}</strong>
             <p>{card.body}</p>
             <div class="actions">

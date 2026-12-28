@@ -2,7 +2,7 @@
 //! it while no page is open.
 use crate::{engine, goal};
 use aulora_api::{
-    Failure, Id,
+    Code, Failure, Id,
     notifications::{
         Devices, GetPushSettings, PushKeys, PushTarget, REGISTER_DEVICE, RegisterDevice,
         Registered, RevokeDevice,
@@ -27,6 +27,7 @@ const SETTINGS: &str = "aulora.notices";
 const DEVICE: &str = "aulora.push";
 /// Until when nobody wants to be asked.
 const LATER: &str = "aulora.push-later";
+const FAILED: &str = "The browser couldn't turn notifications on. Try again.";
 const MONTH: i64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,55 +162,90 @@ pub(crate) fn badge(count: u32) {
 /// again, which also says that the device is still in use.
 pub(crate) fn begin(shell: Shell, user: Option<Id>) {
     let own = here();
+    if user.is_none() && own.user.with_value(Option::is_some) {
+        // The server's entry goes with the session. Whoever comes back wants it again, and that
+        // isn't the same as if someone had taken this device off the list.
+        let saved = read(DEVICE).unwrap_or_default();
+        if let Some((who, _)) = saved.split_once(' ') {
+            write(DEVICE, Some(&format!("{who} ")));
+        }
+    }
     own.user.set_value(user.clone());
     own.state.set(State::Unknown);
     own.problem.set(None);
     own.missed.set(false);
     let Some(user) = user else { return };
     spawn_local(async move {
-        let state = find(shell, &user).await;
+        let (state, problem) = match find(shell, &user).await {
+            Ok(state) => (state, None),
+            Err(problem) => (State::Off, Some(problem)),
+        };
         // Someone else can have signed in meanwhile.
         if own.user.with_value(|now| now.as_ref() == Some(&user)) {
             own.state.set(state);
+            own.problem.set(problem);
             own.changed.update(|n| *n = n.wrapping_add(1));
         }
     });
 }
 
-async fn find(shell: Shell, user: &Id) -> State {
+/// What the server said when it didn't take this browser. The browser allows notifications, so
+/// without these words nobody would know why none come.
+fn untaken(failure: &Failure) -> String {
+    format!(
+        "This browser allows notifications, but the server didn't take it. {}",
+        failure.message
+    )
+}
+
+/// An error is why it is off, for someone who had turned it on.
+async fn find(shell: Shell, user: &Id) -> Result<State, String> {
     match push::way() {
         Way::Open => {}
-        Way::Blocked => return State::Blocked,
-        Way::Install => return State::Install,
-        Way::None => return State::Unsupported,
+        Way::Blocked => return Ok(State::Blocked),
+        Way::Install => return Ok(State::Install),
+        Way::None => return Ok(State::Unsupported),
     }
     let http = shell.http();
     // Without an answer the next visit finds out.
     let Ok(server) = http.ask(&GetPushSettings {}).await else {
-        return State::Unknown;
+        return Ok(State::Unknown);
     };
     let Some(key) = server.web_key else {
-        return State::NoKey;
+        return Ok(State::NoKey);
     };
     here().key.set_value(Some(key.clone()));
     let saved = read(DEVICE).unwrap_or_default();
     let device = match saved.split_once(' ') {
         Some((own, device)) if own == user.as_str() && push::allowed() => device.to_owned(),
-        _ => return State::Off,
+        _ => return Ok(State::Off),
     };
     let Ok(devices) = http.ask(&Devices {}).await else {
-        return State::On;
+        return Ok(State::On);
     };
     let known = devices.iter().any(|one| one.id.as_str() == device);
-    if !known && push::is_subscribed().await {
+    let subscribed = push::is_subscribed().await;
+    if !known && subscribed && !device.is_empty() {
         // Someone took this device off the list, from here or from another one.
         write(DEVICE, None);
         let _ = push::unsubscribe().await;
-        return State::Off;
+        return Ok(State::Off);
     }
-    match push::renew(&key).await {
-        Ok(found) if register(shell, user, found).await.is_ok() => State::On,
-        _ => State::Off,
+    let found = match push::renew(&key).await {
+        Ok(found) => found,
+        Err(_) => return Err(FAILED.to_owned()),
+    };
+    match register(shell, user, found).await {
+        Ok(()) => Ok(State::On),
+        // The server still has it from before, and the next visit tells it again.
+        Err(failure)
+            if known
+                && subscribed
+                && matches!(failure.code, Code::Unavailable | Code::RateLimited) =>
+        {
+            Ok(State::On)
+        }
+        Err(failure) => Err(untaken(&failure)),
     }
 }
 
@@ -239,11 +275,10 @@ pub(crate) fn turn_on(shell: Shell) {
     own.problem.set(None);
     own.missed.set(false);
     spawn_local(async move {
-        const FAILED: &str = "The browser couldn't turn notifications on. Try again.";
         let (state, problem) = match push::subscribe(&key).await {
             Ok(found) => match register(shell, &user, found).await {
                 Ok(()) => (State::On, None),
-                Err(failure) => (State::Off, Some(failure.message)),
+                Err(failure) => (State::Off, Some(untaken(&failure))),
             },
             // Someone can also close the question without an answer.
             Err(Refused::Blocked) if push::way() == Way::Blocked => (State::Blocked, None),
