@@ -8,11 +8,13 @@ export const phone = () => base.info().project.name.endsWith("-phone");
 /**
  * WebKit writes this line when a page is left while one of its requests is on
  * its way. Playwright takes every such line for an error that nobody caught.
- * This one is caught: `Http` turns it into "no answer". A promise that really
- * has nobody begins with "Unhandled Promise Rejection" instead.
+ * This one is caught: `Http` turns it into "no answer", and the loader of the
+ * parts into a part that isn't here yet, which 5-parts.spec.mjs tests. A
+ * promise that really has nobody begins with "Unhandled Promise Rejection"
+ * instead.
  */
 const CUT_OFF =
-  /^Fetch API cannot load https:\/\/localhost:38443\/v2\/[\w./-]+ due to access control checks\.$/;
+  /^Fetch API cannot load https:\/\/localhost:38443\/(v2\/[\w./-]+|assets\/[\w.-]+\.(wasm|js)) due to access control checks\.$/;
 // The message by itself is cut at its first colon. The stack begins with all of it.
 const isCutOff = (error, context) =>
   context.browser()?.browserType().name() === "webkit" &&
