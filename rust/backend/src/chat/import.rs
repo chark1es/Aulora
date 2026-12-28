@@ -64,18 +64,24 @@ fn parts(channels: Vec<(String, u64)>) -> Vec<Part> {
 
 /// Numbers the messages of these channels, connects them and writes them. Returns each
 /// one that named something that is gone, and whether that was its thread or its quote.
+///
+/// A message without a thread or quote looks for itself there. With nothing to look for,
+/// all of them would be alike, and a join that hashes them couldn't put any on disk.
+/// `nextval` only counts, once for each row that comes out of the sort.
 const PLACE: &str = "WITH mine AS MATERIALIZED (
         SELECT id, channel_id, author_id, created_at, deleted_at, thread, quote,
             row_number() OVER (PARTITION BY channel_id ORDER BY place, id) AS seq
         FROM message_imports WHERE channel_id = ANY($1)
     ), linked AS MATERIALIZED (
         SELECT m.id, m.channel_id, m.author_id, m.created_at, m.deleted_at, m.seq,
-            t.id AS thread_id, q.id AS reply_to,
+            CASE WHEN m.thread IS NOT NULL THEN t.id END AS thread_id,
+            CASE WHEN m.quote IS NOT NULL THEN q.id END AS reply_to,
             m.thread IS NOT NULL AND t.id IS NULL AS no_thread,
             m.quote IS NOT NULL AND q.id IS NULL AS no_quote
         FROM mine m
-        LEFT JOIN mine t ON t.id = m.thread AND t.channel_id = m.channel_id AND t.thread IS NULL
-        LEFT JOIN mine q ON q.id = m.quote AND q.channel_id = m.channel_id
+        LEFT JOIN mine t ON t.id = coalesce(m.thread, m.id) AND t.channel_id = m.channel_id
+            AND t.thread IS NULL
+        LEFT JOIN mine q ON q.id = coalesce(m.quote, m.id) AND q.channel_id = m.channel_id
     ), repliers AS (
         -- 1.x also counted replies that were deleted later.
         SELECT thread_id, author_id, count(*) AS count, max(created_at) AS last, max(seq) AS seq
@@ -90,8 +96,8 @@ const PLACE: &str = "WITH mine AS MATERIALIZED (
             reply_to, attachments, mention_users, mention_channels, mention_categories,
             mention_everyone, mention_here, edited_at, deleted_at, pinned_at, system_kind,
             system_target, reply_count, last_reply_at, repliers)
-        SELECT i.id, i.channel_id, l.seq, i.author_id, i.created_at, i.body, l.thread_id,
-            l.reply_to, i.attachments, i.mention_users, i.mention_channels,
+        SELECT i.id, i.channel_id, l.seq + 0 * nextval('message_imports_written'),
+            i.author_id, i.created_at, i.body, l.thread_id, l.reply_to, i.attachments, i.mention_users, i.mention_channels,
             i.mention_categories, i.mention_everyone, i.mention_here, i.edited_at,
             i.deleted_at, i.pinned_at, i.system_kind, i.system_target, coalesce(t.count, 0),
             t.last, coalesce(t.people, '{}')
@@ -195,6 +201,8 @@ impl MessageRow {
 impl Import for Messages {
     const FEATURE: &'static str = FEATURE;
     const TABLE: &'static str = MESSAGES;
+    const WRITTEN: Option<&'static str> =
+        Some("SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM message_imports_written");
     const REFERENCES: &'static [Reference] = &[
         Reference::needs("channelId", "access", "channels"),
         Reference::person("authorId"),

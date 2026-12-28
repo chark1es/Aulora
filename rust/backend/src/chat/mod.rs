@@ -45,6 +45,11 @@ pub fn module() -> Module {
             "message imports",
             include_str!("../../migrations/0401_message_imports.sql"),
         )
+        .migration(
+            402,
+            "message imports written",
+            include_str!("../../migrations/0402_message_imports_written.sql"),
+        )
         .stream::<stream::Chat>()
         .stream::<stream::Activity>()
         .job::<cleanup::Forget>()

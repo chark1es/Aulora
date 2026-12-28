@@ -11,6 +11,7 @@ on:
       - "rust/backend/src/import/target.rs"
       - "rust/backend/migrations/0400_chat.sql"
       - "rust/backend/migrations/0401_message_imports.sql"
+      - "rust/backend/migrations/0402_message_imports_written.sql"
       - "rust/backend/tests/import/scale.rs"
       - ".github/workflows/rust-import-scale.yml"
   workflow_dispatch:

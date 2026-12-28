@@ -55,6 +55,9 @@ pub trait Import: Send + Sync + 'static {
     /// How many rows share a transaction. Fewer for rows that take long: a run that
     /// stopped begins with the first row that wasn't committed.
     const BATCH: usize = BATCH_ROWS;
+    /// A query for how many rows the [`parts`](Self::parts) have written, ever. Another
+    /// connection asks it while one of them runs, so only something like a sequence works.
+    const WRITTEN: Option<&'static str> = None;
     /// Fields that name rows of other tables, or people.
     const REFERENCES: &'static [Reference] = &[];
     /// The fields that this part needs. A row that doesn't fit is rejected.
@@ -453,6 +456,7 @@ pub(crate) struct Entry {
     pub(super) batch: usize,
     pub(super) references: &'static [Reference],
     pub(super) store: BatchFn,
+    pub(super) written: Option<&'static str>,
     pub(super) parts: PartsFn,
     pub(super) part: PartFn,
     pub(super) finish: FinishFn,
@@ -468,6 +472,7 @@ impl Entry {
             batch: I::BATCH,
             references: I::REFERENCES,
             store: store::<I>,
+            written: I::WRITTEN,
             parts: parts::<I>,
             part: part::<I>,
             finish: finish::<I>,
