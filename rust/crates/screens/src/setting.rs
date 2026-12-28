@@ -24,7 +24,7 @@ use crate::{
     chat::Room,
     input::Held,
     paper::{self, At, Paper, Typing},
-    sections::{Outcome, Part},
+    sections::{Fits, Outcome, Part},
     stores::Work,
     view::{Action, Button, Typed},
 };
@@ -116,7 +116,7 @@ pub(crate) struct Desk {
     /// The account goes, once the server has said so.
     deletes: bool,
     /// Closes with the next change that works, because it was only there for that.
-    pub closes: Option<fn(&Pane) -> bool>,
+    pub closes: Option<Fits>,
     /// The session or the device that someone ends now.
     pub ending: Option<Id>,
 }

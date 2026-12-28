@@ -564,7 +564,7 @@ impl Client {
         };
         // Such a form is done as soon as this has worked.
         // Unless it was the answer to a question that came up on the way.
-        let goes: Option<fn(&crate::Pane) -> bool> = match pane {
+        let goes: Option<crate::sections::Fits> = match pane {
             Pane::Password => Some(|pane| *pane == crate::Pane::Own(Pane::Password)),
             Pane::Address => Some(|pane| *pane == crate::Pane::Own(Pane::Address)),
             Pane::FactorOff => Some(|pane| *pane == crate::Pane::Own(Pane::FactorOff)),
