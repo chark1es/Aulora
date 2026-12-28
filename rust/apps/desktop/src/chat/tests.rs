@@ -753,6 +753,33 @@ fn other_features_use_the_account_of_their_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_app_ends_only_once_the_store_has_everything(cx: &mut TestAppContext) {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering::SeqCst};
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let written = Arc::new(AtomicBool::new(false));
+    let slow = written.clone();
+    let work = move |_: &mut aulora_storage::Store| {
+        std::thread::sleep(Duration::from_millis(50));
+        slow.store(true, SeqCst);
+    };
+    cx.update(|cx| access.store(work, cx)).detach();
+    let ended = Rc::new(std::cell::Cell::new(None));
+    let (ends, before) = (ended.clone(), written.clone());
+    cx.update(|cx| {
+        let saved = stage.people.read(cx).saved();
+        cx.spawn(async move |_| {
+            saved.await;
+            ends.set(Some(before.load(SeqCst)));
+        })
+        .detach();
+    });
+    stage.wait("the store", cx, |_, _| ended.get().is_some());
+    assert_eq!(ended.get(), Some(true));
+}
+
+#[gpui::test]
 fn a_feature_that_does_nothing_wakes_nobody(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let server = stage.server(cx);

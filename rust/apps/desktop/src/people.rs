@@ -268,6 +268,10 @@ impl People {
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
+        // The system gives that a moment, and mostly there is nothing left to write.
+        people.update(cx, |_, cx| {
+            cx.on_app_quit(|this: &mut Self, _| this.saved()).detach();
+        });
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while let Ok((number, backs)) = came.recv().await {
@@ -555,6 +559,23 @@ impl People {
             if let Err(error) = past.arrived(account.kept.origin.as_str()) {
                 record(Level::Warning, "from 1.x", error.kind().to_string());
             }
+        }
+    }
+
+    /// Ends once the disk has everything that was written until now, such as drafts and unsent
+    /// messages: each store has a thread of its own, which can be behind. Wait for it before
+    /// something replaces the app.
+    pub fn saved(&self) -> impl Future<Output = ()> + use<> {
+        let (sender, waits) = async_channel::unbounded::<()>();
+        for account in self.accounts().all() {
+            let sender = sender.clone();
+            // It goes after all that was asked for before, and also without a store.
+            self.desk
+                .store(account.number, |_| (), move |()| drop(sender));
+        }
+        async move {
+            // Nobody sends anything. It fails once all of them are done.
+            let _ = waits.recv().await;
         }
     }
 
