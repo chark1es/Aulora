@@ -384,8 +384,7 @@ test("a message that the server refuses for its limit keeps its place", async ({
   owner,
   newChannel,
 }) => {
-  test.slow();
-  const id = await newChannel("limit");
+  const [id, other] = [await newChannel("limit"), await newChannel("other-device")];
   // As released: thirty at once, and then three a second.
   await stage(owner.context, "limit", { on: true });
   let refused = 0;
@@ -396,13 +395,17 @@ test("a message that the server refuses for its limit keeps its place", async ({
       }),
     ),
   );
-  const { page, send, arrived } = await flood(owner, id);
-  await send(20, "quickly");
-  await stage(owner.context, "outage", { on: true });
-  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
-  await send(12, "offline");
-  await stage(owner.context, "outage", { on: false });
-  await send(18, "after that");
+  const { send, arrived } = await flood(owner, id);
+  // Another device of the same person uses all of it up. What comes right after
+  // that is more than the server takes in this time.
+  const taken = () =>
+    owner.say(other, "filler").then(
+      () => true,
+      () => false,
+    );
+  let fillers = 0;
+  while (await taken()) expect(++fillers).toBeLessThan(200);
+  await send(15, "after that");
   await arrived();
   // Otherwise this has shown nothing.
   expect(refused).toBeGreaterThan(0);
