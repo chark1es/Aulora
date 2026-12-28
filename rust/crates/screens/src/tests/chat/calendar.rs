@@ -16,6 +16,7 @@ const EVENTS: &str = "/v2/query/calendar.events";
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const FORM: Paper = Paper::Services(Text::Event);
+const REPLY: Paper = Paper::Services(Text::Reply);
 
 fn connection(state: &str, access: &str) -> Value {
     let is_active = state == "active";
@@ -235,7 +236,8 @@ fn an_event_changes_only_where_someone_may_change_it() {
     phone.press("10:00");
     phone.press("10:15");
     assert_eq!(phone.row("Ends at").detail, "10:45");
-    phone.press("Mail the guests about the change");
+    // Nobody gets a mail before somebody says so.
+    assert_eq!(phone.row("Let Google mail the guests").check, Some(false));
     phone.button(&FORM, "Save");
     let args = phone.args("calendar.update");
     assert_eq!(
@@ -287,6 +289,110 @@ fn an_event_is_deleted_only_after_a_question() {
     );
     assert_eq!(phone.title(), "15 January to 13 February 2027");
     assert_eq!(phone.row("Deleting “Standup”").detail, "Not sent yet");
+}
+
+/// The stand-up as one of a series, which someone may change.
+fn series() -> Value {
+    let mut own = standup();
+    own["series"] = json!("Standup");
+    own["reaches"] = json!(["one", "later", "all"]);
+    own
+}
+
+#[test]
+fn a_change_of_a_series_says_which_times_it_is_for() {
+    let mut phone = Phone::new().with_events("write", &[series()]);
+    phone.press("Calendar");
+    phone.answer(EVENTS, events(&[series()]));
+    phone.press("Standup");
+    phone.press("Change");
+    assert_eq!(phone.row("Only this one").check, Some(true));
+    phone.press("This and all later ones");
+    let rows = view(&mut phone.client).rows;
+    let said = |words: &str| rows.iter().any(|row| row.detail.contains(words));
+    assert!(said("go back to the series") && said("asks the guests again"));
+    phone.put(&FORM, 0, "Sit-down");
+    phone.press("Let Google mail the guests");
+    phone.button(&FORM, "Save");
+    let args = phone.args("calendar.update");
+    assert_eq!(
+        (&args["reach"], &args["notify"]),
+        (&json!("later"), &json!(true))
+    );
+    let start = json!({"at": NOW.unix + HOUR, "zone": "Etc/UTC"});
+    assert_eq!(args["at"], start);
+
+    phone.press("Delete");
+    phone.press("All of them");
+    phone.press("Delete without a mail");
+    let args = phone.args("calendar.delete");
+    assert_eq!((&args["reach"], &args["at"]), (&json!("all"), &start));
+}
+
+#[test]
+fn someone_answers_an_invitation_with_a_note() {
+    let dinner = || {
+        let mut own = standup();
+        own["editable"] = json!(false);
+        own["invited"] = json!(true);
+        own["guests"] = json!([
+            {"email": "theo@example.org", "name": "Theo", "answer": "accepted", "own": false,
+                "organizer": true, "note": "I cook"},
+            {"email": "mira@example.org", "name": null, "answer": "needsAction", "own": true,
+                "organizer": false},
+        ]);
+        own
+    };
+    let mut phone = Phone::new().with_events("read", &[dinner()]);
+    phone.press("Calendar");
+    phone.answer(EVENTS, events(&[dinner()]));
+    phone.press("Standup");
+    assert_eq!(phone.row("Theo").detail, "Coming, organizer. “I cook”");
+    assert_eq!(phone.labels(), ["Allow changes"]);
+    assert!(!titles(&mut phone.client).contains(&"Maybe".to_owned()));
+
+    let mut phone = Phone::new().with_events("write", &[dinner()]);
+    phone.press("Calendar");
+    phone.answer(EVENTS, events(&[dinner()]));
+    phone.press("Standup");
+    phone.press("Maybe");
+    assert_eq!(phone.title(), "Do you come?");
+    phone.press("Yes");
+    phone.put(&REPLY, 0, &"x".repeat(1001));
+    let labels = phone.sheet(&REPLY).buttons.into_iter();
+    assert_eq!(labels.map(|one| one.label).collect::<Vec<_>>(), ["Cancel"]);
+    phone.put(&REPLY, 0, "I bring bread");
+    assert_eq!(
+        phone.row("Let Google mail the organizer").check,
+        Some(false)
+    );
+    phone.button(&REPLY, "Send the answer");
+    let args = phone.args("calendar.respond");
+    assert_eq!(args["answer"], "accepted");
+    assert_eq!(args["note"], "I bring bread");
+    assert_eq!(
+        (&args["notify"], &args["at"]),
+        (&json!(false), &Value::Null)
+    );
+    assert_eq!(phone.title(), "Standup");
+    assert_eq!(phone.row("Answering “Standup”").detail, "Not sent yet");
+}
+
+#[test]
+fn a_calendar_that_only_says_when_somebody_is_busy_says_so() {
+    let mut busy = standup();
+    busy["title"] = Value::Null;
+    busy["busy"] = json!(true);
+    busy["editable"] = json!(false);
+    busy["guests"] = json!([]);
+    let mut phone = Phone::new().with_events("write", &[busy.clone()]);
+    phone.press("Calendar");
+    phone.answer(EVENTS, events(&[busy]));
+    phone.press("Work: busy");
+    let rows = view(&mut phone.client).rows;
+    let why = "This calendar only shares when somebody is busy.";
+    assert!(rows.iter().any(|row| row.detail == why));
+    assert!(!titles(&mut phone.client).contains(&"Change".to_owned()));
 }
 
 #[test]

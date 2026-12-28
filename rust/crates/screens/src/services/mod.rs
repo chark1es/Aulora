@@ -11,6 +11,7 @@ mod github;
 mod linked;
 mod meetings;
 mod plan;
+mod reply;
 mod seen;
 mod times;
 
@@ -18,6 +19,7 @@ use aulora_account::{Account, Accounts, Do, Now, Standing};
 use aulora_api::{
     Id,
     access::Permission,
+    calendar::{Answer, Reach},
     connections::{Access, Service as Connected},
     github::Kind as Sort,
     meetings::Meeting,
@@ -41,6 +43,7 @@ pub use self::{
     event::{Line, Put},
     linked::Card,
     plan::{Choose, Set},
+    reply::Reply,
 };
 use crate::{
     Client,
@@ -87,6 +90,9 @@ pub enum Pane {
     EventForm,
     /// Which calendars are shown, and when to remind of what is in them.
     Calendars,
+    /// The answer to an invitation. It is short, so nothing of it is kept.
+    #[serde(skip)]
+    Reply,
     // The others name repositories and files. That may not be in a file which isn't sealed.
     #[serde(skip)]
     Repository(Shown),
@@ -110,6 +116,8 @@ pub enum Text {
     Comment(String),
     /// The title, the place and the description of an event.
     Event,
+    /// The note to an answer.
+    Reply,
 }
 
 /// What a tap means. Whatever can't be undone comes from an [`Ask`].
@@ -183,7 +191,13 @@ pub enum Act {
     /// These name an event as [`Pane::Event`] does.
     ChangeEvent(Date, String),
     /// Whether Google tells the guests.
-    DeleteEvent(Date, String, bool),
+    DeleteEvent(Date, String, Reach, bool),
+    /// Begins an answer to the invitation of this event.
+    Answers(Date, String, Answer),
+    /// Changes something in it.
+    Reply(Reply),
+    SendReply,
+    DropReply,
     /// Opens the form for a meeting at the time of this event.
     MeetAt(Date, String),
     /// Offers what can be chosen for one line of the form for an event.
@@ -287,6 +301,7 @@ impl Pane {
             | Self::Calendars => true,
             Self::Leave(_)
             | Self::Confirm
+            | Self::Reply
             | Self::Repository(_)
             | Self::Thread(_)
             | Self::Files(_)
@@ -386,6 +401,7 @@ impl Client {
             Pane::Calendar(days, on) => seen.calendar(numbers, *days, *on),
             Pane::Event(day, mark) => seen.event(numbers, *day, mark),
             Pane::EventForm => seen.event_form(numbers),
+            Pane::Reply => seen.reply(numbers),
             Pane::Calendars => seen.calendars(numbers),
         };
         view.status = notice.or(view.status);
@@ -561,15 +577,29 @@ impl Client {
                 }
                 vec![]
             }
-            Act::DeleteEvent(day, mark, tells) => {
+            Act::DeleteEvent(day, mark, reach, tells) => {
                 let (today, offset) = (self.today(account), self.zone.offset);
                 self.with_services(|desks, accounts| {
                     let found = desks.of(account);
                     let found = found.and_then(|desk| desk.entry(*day, mark, today?, &offset));
                     let event = found.and_then(|one| one.event);
-                    desks.delete_event(accounts, account, event, *tells, now)
+                    desks.delete_event(accounts, account, event, (*reach, *tells), now)
                 })
             }
+            Act::Answers(day, mark, answer) => {
+                self.begin_reply(account, *day, mark, *answer);
+                vec![]
+            }
+            Act::Reply(reply) => {
+                if let Some(desk) = self.sections.services.of_mut(account) {
+                    desk.reply_with(*reply);
+                }
+                vec![]
+            }
+            Act::SendReply => {
+                self.with_services(|desks, accounts| desks.send_reply(accounts, account, now))
+            }
+            Act::DropReply => self.with_services(|desks, _| desks.drop_reply(account)),
             Act::SaveEvent => {
                 let offset = self.zone.offset;
                 self.with_services(|desks, accounts| {
@@ -724,6 +754,21 @@ impl Client {
         if is_other {
             self.tell(DRAFTED);
         }
+    }
+
+    /// Opens the answer to an invitation, with this one chosen.
+    fn begin_reply(&mut self, account: u64, day: Date, mark: &str, answer: Answer) {
+        let Some(today) = self.today(account) else {
+            return;
+        };
+        let offset = self.zone.offset;
+        let desk = self.sections.services.of_mut(account);
+        let is_there =
+            desk.is_some_and(|desk| desk.begin_reply((day, mark), answer, today, &offset));
+        if !is_there {
+            return self.tell(NO_CHANCE);
+        }
+        self.panes.push(account, crate::Pane::Services(Pane::Reply));
     }
 
     /// Opens the form for a meeting with the title and the time of an event.

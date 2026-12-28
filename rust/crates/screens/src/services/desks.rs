@@ -5,7 +5,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use aulora_account::{Account, Accounts, Now, Told};
 use aulora_api::{
     Id,
-    calendar::Event,
+    calendar::{Answer, Event, MAX_NOTE, Reach},
     connections::Service,
     identity::Return,
     meetings::{MAX_DESCRIPTION, MAX_DURATION, MAX_TITLE, MIN_DURATION},
@@ -15,6 +15,7 @@ use aulora_client_connections::{
     calendar::{Change, Entry, Span, View as Days, title, writable},
     day::{Date, Offset, local, start_of},
     event::{self, soon},
+    invite::{self, Invite},
     meeting::Form,
 };
 use aulora_connections::{
@@ -28,6 +29,7 @@ use super::{
     github::is_asked,
     linked::offering,
     plan::{Command, DRAFT, Plan, Set},
+    reply::{Reply, Replying},
     seen::Drawn,
 };
 use crate::{
@@ -51,7 +53,7 @@ fn fields(text: &Text) -> usize {
     match text {
         Text::Meeting => 2,
         Text::Event => 3,
-        Text::Comment(_) => 1,
+        Text::Comment(_) | Text::Reply => 1,
     }
 }
 
@@ -67,6 +69,10 @@ fn is_plan(pane: &crate::Pane) -> bool {
 
 fn is_event_form(pane: &crate::Pane) -> bool {
     matches!(pane, crate::Pane::Services(Pane::EventForm))
+}
+
+fn is_reply(pane: &crate::Pane) -> bool {
+    matches!(pane, crate::Pane::Services(Pane::Reply))
 }
 
 fn is_event(pane: &crate::Pane) -> bool {
@@ -92,6 +98,8 @@ pub(crate) struct Desk {
     /// The same for an event, and the day on which a new one begins.
     pub event: Option<Writing>,
     begins: Option<Date>,
+    /// The answer to an invitation, while someone gives it.
+    pub reply: Option<Replying>,
     /// Something in the calendar is different, so the reminders may be too.
     pub reminds: bool,
     /// The marks of events that nobody may be reminded of any more.
@@ -130,6 +138,7 @@ impl Desk {
             noting: None,
             event: None,
             begins: None,
+            reply: None,
             reminds: true,
             forgotten: vec![],
             open: vec![],
@@ -428,6 +437,31 @@ impl Desk {
         Some(false)
     }
 
+    /// False if there is nothing to answer here.
+    pub fn begin_reply(
+        &mut self,
+        (day, mark): (Date, &str),
+        answer: Answer,
+        today: Date,
+        offset: Offset,
+    ) -> bool {
+        let event = self.entry(day, mark, today, offset);
+        let event = event.and_then(|one| one.event);
+        let can = |event: &Event| Invite::of(event, access(&self.services)) == Invite::Yes;
+        let Some(event) = event.filter(can) else {
+            return false;
+        };
+        self.leave_fields(&Text::Reply);
+        self.reply = Some(Replying::new(event, answer));
+        true
+    }
+
+    pub fn reply_with(&mut self, reply: Reply) {
+        if let Some(own) = &mut self.reply {
+            own.put(reply);
+        }
+    }
+
     /// Fills the form for a meeting with the title and the time of an event. True if there is a
     /// draft of another one, which stays.
     pub fn meet_at(
@@ -582,6 +616,29 @@ impl Desk {
         })
     }
 
+    fn reply_page(&self, account: u64) -> Option<paper::Page> {
+        let own = self.reply.as_ref()?;
+        let parts = [Blank {
+            label: "Note for everyone, optional",
+            text: &own.note,
+            most: MAX_NOTE,
+            is_long: false,
+        }];
+        let (fields, is_over) = self.fields(&Text::Reply, &parts, false);
+        let mut buttons = vec![];
+        if !is_over {
+            let send = action(account, Act::SendReply);
+            buttons.push(Button::main(send, "Send the answer"));
+        }
+        buttons.push(Button::other(action(account, Act::DropReply), "Cancel"));
+        Some(paper::Page {
+            fields,
+            buttons,
+            has_marks: false,
+            starts_in: None,
+        })
+    }
+
     /// What the form for an event begins with: the draft that is there, or a new one. Nothing
     /// until the phone has said whether there is a draft, or if there is no calendar for it.
     fn writing(&self, now: i64, zone: &Zone) -> Option<Writing> {
@@ -732,6 +789,9 @@ impl Desks {
         {
             desk.leave_fields(&Text::Event);
             desk.event = Some(event);
+        }
+        if !open.contains(&Pane::Reply) {
+            desk.reply = None;
         }
         let today = local(server, offset).0;
         let meetings = desk.services.meetings();
@@ -981,7 +1041,7 @@ impl Desks {
         accounts: &mut Accounts,
         account: u64,
         event: Option<Event>,
-        notify: bool,
+        (reach, notify): (Reach, bool),
         now: Now,
     ) -> Outcome {
         let mut out = Outcome::default();
@@ -996,10 +1056,12 @@ impl Desks {
         };
         let wish = Wish::Delete {
             title: title(&event).to_owned(),
+            at: invite::at(&event),
             calendar: event.calendar,
             event: event.event,
             version: event.version,
             notify,
+            reach,
         };
         // It was written in no form, so it must not take somebody's draft with it.
         out.join(
@@ -1008,6 +1070,32 @@ impl Desks {
             }),
         );
         out.closes.push((account, is_event));
+        out
+    }
+
+    /// Sends the answer to an invitation, and closes it. The event shows it until Google has it.
+    pub fn send_reply(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
+        let reply = self.of(account).and_then(|desk| desk.reply.as_ref());
+        // The button isn't there with a note that is too long.
+        let Some(wish) = reply.and_then(Replying::wish) else {
+            return Outcome::default();
+        };
+        let mut out = self.drop_reply(account);
+        out.join(
+            self.call(accounts, account, now, |services, accounts, now| {
+                services.change_event(accounts, wish, "", now)
+            }),
+        );
+        out
+    }
+
+    pub fn drop_reply(&mut self, account: u64) -> Outcome {
+        if let Some(desk) = self.of_mut(account) {
+            desk.reply = None;
+            desk.leave_fields(&Text::Reply);
+        }
+        let mut out = Outcome::default();
+        out.closes.push((account, is_reply));
         out
     }
 
@@ -1250,6 +1338,7 @@ impl Part for Desks {
         match paper {
             Paper::Services(Text::Meeting) => self.of(account)?.page(account),
             Paper::Services(Text::Event) => self.of(account)?.event_page(account),
+            Paper::Services(Text::Reply) => self.of(account)?.reply_page(account),
             Paper::Services(Text::Comment(draft)) => self.of(account)?.comment_page(account, draft),
             Paper::Board(_)
             | Paper::Note(_)
@@ -1287,6 +1376,10 @@ impl Part for Desks {
                 Some(event) => event.text_of(field).clone(),
                 None => return Outcome::default(),
             },
+            (Text::Reply, ..) => match &desk.reply {
+                Some(reply) => reply.note.clone(),
+                None => return Outcome::default(),
+            },
             _ => return Outcome::default(),
         };
         let held = desk.held.entry((text.clone(), field)).or_default();
@@ -1297,6 +1390,10 @@ impl Part for Desks {
         if let Text::Comment(draft) = text {
             desk.comments.insert(draft.clone(), both);
             desk.keep_at.get_or_insert(now.ticks + SOON);
+        } else if *text == Text::Reply {
+            if let Some(reply) = &mut desk.reply {
+                reply.note = both;
+            }
         } else if *text == Text::Event {
             if let Some(event) = &mut desk.event {
                 *event.text_of(field) = both;
