@@ -239,7 +239,7 @@ impl Shell {
         col()
             .id("workspace")
             .size_full()
-            .when(self.popup.is_some() && self.menu().is_none(), |x| {
+            .when(self.covered() || w.has_active_prompt(), |x| {
                 // Keep the rendered background available for focus restoration,
                 // but remove it from platform reader navigation during a dialog.
                 x.stable("background")

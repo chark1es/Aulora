@@ -10,7 +10,7 @@ use aulora_preferences::{
 use aulora_ui_gpui::{
     MoveToWindow, Shell, ThemeChosen,
     diagnostics::{self, Level, record},
-    init,
+    init, use_own_dialogs,
 };
 use desktop::Desktop;
 use gpui::{
@@ -277,6 +277,9 @@ fn main() {
     });
     application.run(move |cx: &mut App| {
         init(cx);
+        if cfg!(target_os = "linux") {
+            use_own_dialogs(cx);
+        }
         // By default GPUI quits outside macOS once no window is open, even if
         // one is still opening. `Windows` waits for it instead.
         cx.set_quit_mode(QuitMode::Explicit);

@@ -4,6 +4,8 @@ mod board;
 mod chat;
 mod commands;
 pub mod diagnostics;
+mod dialog;
+pub use dialog::use_own_dialogs;
 mod document;
 mod drafts;
 pub mod features;
