@@ -99,10 +99,12 @@ features = [
     "block2",
     "NSArray",
     "NSAttributedString",
+    "NSData",
     "NSDate",
     "NSDateFormatter",
     "NSDictionary",
     "NSError",
+    "NSFileManager",
     "NSFormatter",
     "NSGeometry",
     "NSIndexPath",
@@ -116,9 +118,28 @@ features = [
     "NSProgress",
     "NSRange",
     "NSString",
+    "NSTimeZone",
     "NSURL",
     "NSValue",
     "objc2-core-foundation",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-user-notifications]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "bitflags",
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationServiceExtension",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
 ]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-ui-kit]

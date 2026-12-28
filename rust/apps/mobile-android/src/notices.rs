@@ -15,7 +15,7 @@ use jni::{
     Env,
     errors::Result,
     objects::{JObjectArray, JString},
-    refs::{Global, Reference as _},
+    refs::{Global, Reference},
     sys::jint,
 };
 
@@ -34,11 +34,15 @@ pub enum Heard {
     },
     /// Where Google finds this phone.
     Address(Option<String>),
+    /// Someone doesn't want to answer a call.
+    Declined(String, Option<Place>),
 }
 
 /// Someone touched a notice.
 pub enum Touch {
     Notice(String, Option<Place>),
+    /// The button of a call.
+    Answer(String, Option<Place>),
     /// One that Android showed by itself, because the relay is an older one.
     Push(String, Option<Id>),
 }
@@ -66,6 +70,8 @@ const MENTIONS: &str = "mentions";
 const OPEN: &str = "dev.spwnd.aulora.NOTICE ";
 const EXTRA_ID: &str = "notice";
 const EXTRA_PLACE: &str = "place";
+/// Only with the button that answers a call.
+const EXTRA_ANSWER: &str = "answer";
 const EXTRA_SERVER: &str = "serverId";
 const EXTRA_WAKE: &str = "messageId";
 /// The one notice for everything that the server couldn't be asked about.
@@ -78,6 +84,9 @@ const IMPORTANCE_DEFAULT: jint = 3;
 const IMPORTANCE_HIGH: jint = 4;
 const FLAG_IMMUTABLE: jint = 0x0400_0000;
 const FLAG_UPDATE_CURRENT: jint = 0x0800_0000;
+const FLAGS: jint = FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT;
+/// The sound goes on until the notice is gone, or someone has looked at it.
+const FLAG_INSISTENT: jint = 0x4;
 const GROUP_ALERT_SUMMARY: jint = 1;
 const TYPE_RINGTONE: jint = 1;
 const USAGE_NOTIFICATION_RINGTONE: jint = 6;
@@ -193,14 +202,29 @@ pub fn touched(env: &mut Env, intent: &Intent) -> Result<Option<Touch>> {
     if intent.get_flags(env)? & FROM_HISTORY != 0 {
         return Ok(None);
     }
-    if let Some(id) = extra(env, intent, EXTRA_ID)? {
-        let place = extra(env, intent, EXTRA_PLACE)?;
-        let place = place.and_then(|text| serde_json::from_str(&text).ok());
-        return Ok(Some(Touch::Notice(id, place)));
+    if let Some((id, place)) = named(env, intent)? {
+        let answers = extra(env, intent, EXTRA_ANSWER)?.is_some();
+        return Ok(Some(if answers {
+            Touch::Answer(id, place)
+        } else {
+            Touch::Notice(id, place)
+        }));
     }
     let server = extra(env, intent, EXTRA_SERVER)?;
     let wake = extra(env, intent, EXTRA_WAKE)?;
     Ok(server.map(|server| Touch::Push(server, wake.and_then(Id::new))))
+}
+
+/// Which notice this intent is from, and where that leads.
+pub fn named(env: &mut Env, intent: &Intent) -> Result<Option<(String, Option<Place>)>> {
+    let Some(id) = extra(env, intent, EXTRA_ID)? else {
+        return Ok(None);
+    };
+    let place = extra(env, intent, EXTRA_PLACE)?;
+    Ok(Some((
+        id,
+        place.and_then(|text| serde_json::from_str(&text).ok()),
+    )))
 }
 
 fn extra(env: &mut Env, intent: &Intent, name: &str) -> Result<Option<String>> {
@@ -340,7 +364,18 @@ fn opens<'local>(
     id: &str,
     extras: &[(&str, &str)],
 ) -> Result<PendingIntent<'local>> {
-    let class = env.new_string(MainActivity::class_name().to_string())?;
+    let intent = leads::<MainActivity>(env, context, id, extras)?;
+    PendingIntent::get_activity(env, context, 0, &intent, FLAGS)
+}
+
+/// An intent for one of our own classes. Two with another `id` are two for Android.
+fn leads<'local, T: Reference>(
+    env: &mut Env<'local>,
+    context: &Context,
+    id: &str,
+    extras: &[(&str, &str)],
+) -> Result<Intent<'local>> {
+    let class = env.new_string(T::class_name().to_string())?;
     let action = env.new_string(format!("{OPEN}{id}"))?;
     let mut intent = Intent::new(env)?
         .set_class_name(env, context, &class)?
@@ -349,8 +384,7 @@ fn opens<'local>(
         let (name, value) = (env.new_string(name)?, env.new_string(value)?);
         intent = intent.put_text(env, &name, &value)?;
     }
-    let flags = FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT;
-    PendingIntent::get_activity(env, context, 0, &intent, flags)
+    Ok(intent)
 }
 
 fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
@@ -396,9 +430,36 @@ fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
         let left = until - app::unix();
         builder = builder.set_timeout_after(env, left.max(1))?;
     }
+    if notice.kind == Kind::Ring {
+        for (name, button) in answers(env, context, notice, &place)? {
+            let name = env.new_string(name)?;
+            let image = Icon::create_with_resource(env, context, icon)?;
+            let action = NotificationActionBuilder::new(env, &image, &name, &button)?.build(env)?;
+            builder = builder.add_action(env, &action)?;
+        }
+    }
     let shown = builder.build(env)?;
+    if notice.cue == Some(Cue::Ring) {
+        let flags = shown.flags(env)?;
+        shown.set_flags(env, flags | FLAG_INSISTENT)?;
+    }
     let tag = env.new_string(&notice.id)?;
     manager.notify_tagged(env, &tag, 0, &shown)
+}
+
+/// The buttons of a call that rings.
+fn answers<'local>(
+    env: &mut Env<'local>,
+    context: &Context,
+    notice: &Notice,
+    place: &str,
+) -> Result<[(&'static str, PendingIntent<'local>); 2]> {
+    let own = [(EXTRA_ID, notice.id.as_str()), (EXTRA_PLACE, place)];
+    let declines = leads::<NoticeReceiver>(env, context, &notice.id, &own)?;
+    let declines = PendingIntent::get_broadcast(env, context, 0, &declines, FLAGS)?;
+    let answers = [own[0], own[1], (EXTRA_ANSWER, "yes")];
+    let answers = opens(env, context, &format!("answer {}", notice.id), &answers)?;
+    Ok([("Decline", declines), ("Answer", answers)])
 }
 
 /// Google wants something to be shown for each push that wakes the phone.

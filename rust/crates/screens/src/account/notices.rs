@@ -66,7 +66,8 @@ pub enum Turn {
     Content(Content),
     Badge(bool),
     Sound(Sound, bool),
-    /// In percent.
+    /// In percent, from 10 on. The switches are there for silence, and without any volume the
+    /// notices would lose their sounds too.
     Volume(u8),
     CallsRing(bool),
     /// Quiet for so many minutes from now on, or not any more.
@@ -86,7 +87,7 @@ impl Turn {
             Self::Content(content) => settings.content = content,
             Self::Badge(on) => settings.badge = on,
             Self::Sound(sound, on) => *sound.of(&mut settings.sounds) = on,
-            Self::Volume(percent) => settings.sounds.volume = percent.min(100),
+            Self::Volume(percent) => settings.sounds.volume = percent.clamp(10, 100),
             Self::CallsRing(on) => settings.calls_ring = on,
             Self::Pause(minutes) => {
                 settings.paused_until = minutes.map(|minutes| now + i64::from(minutes) * MINUTE);
@@ -360,14 +361,8 @@ impl Seen<'_> {
 
         list.heading("Sounds in calls");
         let volume = sounds.volume;
-        let percent = |volume: u8| {
-            if volume == 0 {
-                "Silent".to_owned()
-            } else {
-                format!("{volume}%")
-            }
-        };
-        let options = (0..=10_u8).map(|tenth| tenth * 10);
+        let percent = |volume: u8| format!("{volume}%");
+        let options = (1..=10_u8).map(|tenth| tenth * 10);
         let options = options.map(|at| {
             let turn = self.turn(Turn::Volume(at));
             Choice::new(percent(at), at == volume, turn)

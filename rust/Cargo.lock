@@ -1099,6 +1099,7 @@ dependencies = [
  "objc2-security",
  "objc2-ui-kit",
  "objc2-uniform-type-identifiers",
+ "objc2-user-notifications",
  "rustls",
  "serde_json",
  "zeroize",

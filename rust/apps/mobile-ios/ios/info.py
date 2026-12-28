@@ -2,6 +2,7 @@
 """Writes the released app's Info.plist from the preview's.
 
 Usage: info.py <Info.plist> <what actool says about the icon> <output> <version> <build number>
+       info.py <Push.plist> <the released app's Info.plist> <output>
 """
 
 import pathlib
@@ -53,7 +54,20 @@ def tools():
     }
 
 
+def push(info, app):
+    """The process for pushes. The store wants the same versions as in the app."""
+    same = ("CFBundleShortVersionString", "CFBundleVersion", "CFBundleSupportedPlatforms",
+            "MinimumOSVersion", "UIDeviceFamily", "UIRequiredDeviceCapabilities")
+    tools = {key: value for key, value in app.items() if key.startswith(("DT", "BuildMachine"))}
+    return info | tools | {key: app[key] for key in same}
+
+
 def main():
+    if len(sys.argv) == 4:
+        source, app, output = map(pathlib.Path, sys.argv[1:])
+        info = push(plistlib.loads(source.read_bytes()), plistlib.loads(app.read_bytes()))
+        output.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+        return
     source, icon, output, version, number = sys.argv[1:]
     read = lambda path: plistlib.loads(pathlib.Path(path).read_bytes())
     info = released(read(source), read(icon), version, number) | tools()

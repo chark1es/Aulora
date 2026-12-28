@@ -125,6 +125,7 @@ An app also does this:
 | `Hint::Authenticator` | Open the address in an app for codes, or say that there is none |
 | `Hint::Picture` | Let someone choose one picture, make it ready with `chores::portrait` in a thread of its own, and hand it to `Client::portrait` |
 | A provider's page was closed | Call `Client::visit_closed` |
+| At the start, after an update from 1.x | Hand the text of `choices.json` to `Client::sounds_from_1x` until `Client::has_sounds_of_1x` is true, which it is from the next start on |
 | At the start | Say with `Client::version` which version this is, for a copy of the error log |
 
 The error log only takes words that stand in the code, names of questions and commands, and numbers. So no message, name,
@@ -239,7 +240,7 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 | Tell it | When |
 | --- | --- |
 | `allowed` | At every start, whenever the app comes to the front, and after the system's question |
-| `found` | Apple or Google said where they find this phone, or another place |
+| `reachable_at` | Apple or Google said where they find this phone, or another place |
 | `woken` | A push came, with its `serverId` and `messageId`. `Alert::Done` is its end |
 | `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
 | `tapped_push` | They touched a text that the system showed for a push by itself |

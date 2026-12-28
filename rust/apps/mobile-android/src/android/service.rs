@@ -11,7 +11,9 @@ bind! { Service => "android.app.Service",
     },
 }
 
-bind! { Notification => "android.app.Notification", }
+bind! { Notification => "android.app.Notification",
+    fields { flags: jint },
+}
 
 bind! { NotificationAction => "android.app.Notification$Action", }
 
@@ -46,6 +48,9 @@ bind! { NotificationChannel => "android.app.NotificationChannel",
     constructors { fn new(id: JString, name: JCharSequence, importance: jint) },
     methods { fn set_sound(sound: Uri, attributes: AudioAttributes) },
 }
+
+/// What gets an intent without a window.
+bind! { BroadcastReceiver => "android.content.BroadcastReceiver", }
 
 bind! { NotificationStyle => "android.app.Notification$Style", }
 
@@ -90,6 +95,7 @@ bind! { NotificationManager => "android.app.NotificationManager",
 bind! { PendingIntent => "android.app.PendingIntent",
     methods {
         static fn get_activity(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
+        static fn get_broadcast(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
         static fn get_service(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
     },
 }

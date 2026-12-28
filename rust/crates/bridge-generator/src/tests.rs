@@ -60,6 +60,10 @@ fn sessions_of_different_classes_never_share_a_number() {
         first("PushService"),
         "private static long sessions = 3L << 32;"
     );
+    assert_eq!(
+        first("NoticeReceiver"),
+        "private static long sessions = 4L << 32;"
+    );
 }
 
 #[test]
