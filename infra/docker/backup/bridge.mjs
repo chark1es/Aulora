@@ -1,7 +1,7 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- The operator names the export directory; file names inside it are fixed. */
 // Operator command for the move to Aulora 2.0. Run it through the backup image:
 //
-//   docker compose --profile backups run --rm backup bridge <command>
+//   docker compose --profile backups run --rm --no-deps backup bridge <command>
 //
 // docs/rust-redesign/bridge-export.md has the procedure and the export format.
 

@@ -15,7 +15,7 @@ Run every command from `infra/docker` through the backup image. It must be the s
 release as the server.
 
 ```sh
-bridge() { docker compose --profile backups run --rm backup bridge "$@"; }
+bridge() { docker compose --profile backups run --rm --no-deps backup bridge "$@"; }
 
 bridge status        # phase, backfills and scheduled jobs
 bridge prepare       # finish the counters and wait for every backfill
@@ -26,6 +26,9 @@ bridge gate 2.0.0    # send 1.x clients to the update screen
 bridge export        # write the export and print its manifest digest
 bridge verify /backup/bridge/<time>   # check a copy
 ```
+
+Keep `--no-deps`. Without it Compose starts `setup` again before each command, which would
+redeploy onto the frozen server.
 
 Skip `livekit` in the `stop` command if the streaming profile is off. Also put
 `AULORA_MIN_CLIENT_VERSION=2.0.0` in `.env`, so that a later `setup` run keeps it. Don't

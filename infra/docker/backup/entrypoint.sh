@@ -79,7 +79,7 @@ esac
 export CONVEX_SELF_HOSTED_URL
 export CONVEX_SELF_HOSTED_ADMIN_KEY="$ADMIN_KEY"
 
-# --- Move to 2.0: `docker compose run --rm backup bridge <command>` ----------
+# --- Move to 2.0: `docker compose run --rm --no-deps backup bridge <command>` ----------
 # Runs before BACKUP_TOKEN is set, so it changes nothing on a frozen server.
 if [ "${1:-}" = "bridge" ]; then
   shift

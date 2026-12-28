@@ -31,7 +31,7 @@ Adjust the alias, bucket and day count to the deployment. Pruning remote objects
 `bridge` freezes the server and writes the final export that the 2.0 importer reads:
 
 ```sh
-docker compose --profile backups run --rm backup bridge status
+docker compose --profile backups run --rm --no-deps backup bridge status
 ```
 
 The [export guide](../../../docs/rust-redesign/bridge-export.md) has the full procedure, the checks and the manifest format. Don't use `bridge` for ordinary backups.
