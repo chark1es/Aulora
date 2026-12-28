@@ -2,6 +2,7 @@
 //! They look and behave like the shell's own. Take the colors from the window, and give
 //! every control an ID that is on screen only once.
 use super::*;
+use std::cell::{Cell, RefCell};
 
 /// A distance that grows with the text size, in steps of four pixels.
 pub fn space(units: u16) -> Pixels {
@@ -54,6 +55,85 @@ pub fn item(
         .aria_label(spoken)
         .track_focus(focus)
         .focus_visible(|x| x.shadow(ring(colors)))
+}
+
+/// Several controls that are one stop for Tab, such as the entries of a list or the buttons of a
+/// toolbar. The arrow keys go from one to the next, and Home and End to the first and the last.
+/// So nobody has to pass all of them to get further, in either direction.
+///
+/// Give [`all`](Self::all) the controls in their order, and call [`key`](Self::key) for each key
+/// that their container hears.
+#[derive(Default)]
+pub struct Walk {
+    focus: RefCell<Vec<FocusHandle>>,
+    /// How many there are now, and which of them Tab comes to.
+    count: Cell<usize>,
+    at: Cell<usize>,
+    /// The one that had the keyboard when it was drawn last.
+    here: Cell<Option<usize>>,
+}
+
+impl Walk {
+    /// Tab comes to the one that has the keyboard, or else to the `chosen` one, or else to where
+    /// somebody was before. `reveal` gets the number of one that the keyboard has just come to.
+    pub fn all(
+        &self,
+        controls: impl IntoIterator<Item = Stateful<Div>>,
+        chosen: Option<usize>,
+        reveal: impl FnOnce(usize),
+        w: &Window,
+        cx: &App,
+    ) -> Vec<Stateful<Div>> {
+        let controls: Vec<_> = controls.into_iter().collect();
+        let count = controls.len();
+        let mut focus = self.focus.borrow_mut();
+        while focus.len() < count {
+            focus.push(cx.focus_handle());
+        }
+        let here = focus.iter().take(count).position(|own| own.is_focused(w));
+        let at = here.or(chosen).unwrap_or(self.at.get());
+        let at = at.min(count.saturating_sub(1));
+        self.count.set(count);
+        self.at.set(at);
+        if self.here.replace(here) != here
+            && let Some(here) = here
+            && w.last_input_was_keyboard()
+        {
+            reveal(here);
+        }
+        let each = controls.into_iter().zip(&*focus).enumerate();
+        each.map(|(own, (control, focus))| {
+            control
+                .track_focus(&focus.clone().tab_stop(own == at))
+                .aria_position_in_set(own + 1)
+                .aria_size_of_set(count)
+        })
+        .collect()
+    }
+
+    /// Goes on by an arrow key, Home or End.
+    pub fn key(&self, event: &KeyDownEvent, w: &mut Window, cx: &mut App) {
+        let stroke = &event.keystroke;
+        if stroke.modifiers != Modifiers::default() {
+            return;
+        }
+        let focus = self.focus.borrow();
+        let all = focus.iter().take(self.count.get());
+        let Some(here) = all.clone().position(|own| own.is_focused(w)) else {
+            return;
+        };
+        let last = all.len() - 1;
+        let to = match stroke.key.as_str() {
+            "up" | "left" => here.saturating_sub(1),
+            "down" | "right" => (here + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        w.focus(&focus[to], cx);
+        // Nothing around it scrolls by the same key, also at an end.
+        cx.stop_propagation();
+    }
 }
 
 /// Someone's first letter in a circle, until their picture is here.

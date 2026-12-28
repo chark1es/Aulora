@@ -19,7 +19,7 @@ use aulora_client_edit::{
 use aulora_ui_gpui::{
     Field,
     features::Host,
-    kit::{self, Kind},
+    kit::{self, Kind, Walk},
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, FontStyle, FontWeight,
@@ -117,6 +117,8 @@ pub struct Paper {
     pub stage: Stage,
     /// The table that is shown.
     pub table: usize,
+    /// The names of all sheets, which are one stop for Tab.
+    sheets: Walk,
     /// Nothing for a table that is here as a whole.
     part: Option<Part>,
     pub grid: Grid,
@@ -152,6 +154,7 @@ impl Paper {
             slide: None,
             stage: Stage::default(),
             table: 0,
+            sheets: Walk::default(),
             part: None,
             grid: Grid::default(),
             past: None,
@@ -1213,7 +1216,11 @@ pub trait Shows: Sized + 'static {
             .p_4()
             .gap_2()
             .when(sheets.len() > 1, |x| {
-                x.child(div().flex().flex_wrap().gap_1().children(sheets))
+                let sheets = paper.sheets.all(sheets, Some(paper.table), |_| {}, w, cx);
+                let line = div().flex().flex_wrap().gap_1().children(sheets);
+                x.child(line.on_key_down(cx.listener(|this, event, w, cx| {
+                    this.paper().sheets.key(event, w, cx);
+                })))
             })
             .children(self.drawn_sheet(held, table, cx))
             .children(field)

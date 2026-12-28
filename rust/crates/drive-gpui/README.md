@@ -60,6 +60,10 @@ what is in a chart, and the screen says so. A picture is a box with its name if 
 or if the presentation is Google's. A shape is saved when somebody lets go of it. With the
 keyboard that is a moment after the last key, so that ten presses are one step.
 
+**Nobody has to pass everything with Tab.** The slides, the shapes on a slide, the two lines of buttons for a shape and the
+names of a workbook's sheets are one stop each. The arrow keys, Home and End go through them, and a screen reader hears
+which of how many one is at. Tab comes to what is chosen, or else to where somebody was before. `kit::Walk` does that.
+
 **Several cells are chosen** with Shift and the arrow keys, with Shift and a click, or by pulling. “Format” opens what can be
 changed about them. Before cells become one, the screen says how many others hold something, since only the first is kept.
 Nobody can choose a font or make a rule for colours: what the file has of those stays.

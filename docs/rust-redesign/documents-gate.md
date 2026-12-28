@@ -38,7 +38,7 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | Lost access ends the view, the edit and every address | Proved: `server`, `access_lost_in_the_middle_ends_the_edit_and_the_view`, `lost_access_ends_the_stream_the_address_and_the_save` |
 | A word that an input method composes isn't taken before it is finished | By code: a line takes Enter only if nothing is being composed. The field itself is proved in `ui-gpui` |
 | Never an outside editor, a viewer link of Drive or a silent conversion | By code: nothing in Drive's screens opens an address outside. A copy in another format is always a button that says so |
-| Everything can be done with the keyboard alone | Proved for a line, a cell, a slide, a shape, a picture, a mark in a PDF and a decision between two versions: `window` |
+| Everything can be done with the keyboard alone | Proved for a line, a cell, a slide, a shape, a picture, a mark in a PDF and a decision between two versions: `window`. The slides, the shapes, a shape's two lines of buttons and the names of a workbook's sheets are one stop for Tab each, with the arrow keys, Home and End inside: `window`, `slides_shapes_and_buttons_are_one_stop_each` ◦ |
 | Screen readers with documents | **Nothing.** Owner evidence |
 
 ## Google Docs, Sheets and Slides

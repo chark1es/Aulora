@@ -25,13 +25,43 @@ const FIND: &str = if cfg!(target_os = "macos") {
     "ctrl-f"
 };
 
-/// Goes on with Tab until something has the keyboard whose name begins like this.
+/// What the slides, the shapes and the buttons for a shape are called. Each of these is one stop for
+/// Tab, and the arrow keys go through it.
+const WALKS: [&str; 8] = [
+    "Slide ",
+    "Shape: ",
+    "Text: ",
+    "Picture: ",
+    "Left",
+    "Narrower",
+    "Fill: ",
+    "Line: ",
+];
+
+/// Goes on with Tab until something has the keyboard whose name begins like this, and with the arrow
+/// keys through what is one stop.
 fn tab_until(stage: &Stage, beginning: &str, cx: &mut TestAppContext) {
     let mut passed = vec![];
     for _ in 0..100 {
-        let here = stage.focused(cx);
+        let mut here = stage.focused(cx);
         if here.starts_with(beginning) {
             return;
+        }
+        // The canvas is called after its slide, and moves a shape by the same keys.
+        let walks = WALKS.iter().any(|own| here.starts_with(own)) && !here.contains(" with ");
+        if walks {
+            stage.press("home", cx);
+            loop {
+                let next = stage.focused(cx);
+                if next.starts_with(beginning) {
+                    return;
+                }
+                stage.press("down", cx);
+                here = stage.focused(cx);
+                if here == next {
+                    break;
+                }
+            }
         }
         passed.push(here);
         stage.press("tab", cx);
@@ -1166,6 +1196,60 @@ fn saves(stage: &mut Stage, now: &Value, cx: &mut TestAppContext) -> Value {
     edits
 }
 
+/// Nobody has to pass every shape and every colour to get further.
+#[gpui::test]
+fn slides_shapes_and_buttons_are_one_stop_each(cx: &mut TestAppContext) {
+    let boat = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
+    let mut deck = boats(1, &boat, &Value::Null);
+    let slides = &mut deck["content"]["holds"]["slides"];
+    let one = slides[0].clone();
+    *slides = json!([one, one, one]);
+    let mut stage = open_as("boats.pptx", "pptx", &deck["content"], cx);
+    says(&mut stage, "Slide 1 with 2 shapes", cx);
+    let goes = |stage: &Stage, keys, name: &str, cx: &mut TestAppContext| {
+        stage.press(keys, cx);
+        let here = stage.focused(cx);
+        assert!(
+            here.starts_with(name),
+            "{keys} goes to {here}, not to {name}"
+        );
+    };
+    press_on(&stage, "Slide 2", cx);
+    says(&mut stage, "Slide 2 with 2 shapes", cx);
+    goes(&stage, "end", "Slide 3", cx);
+    // There is nothing behind the last one.
+    goes(&stage, "down", "Slide 3", cx);
+    goes(&stage, "home", "Slide 1", cx);
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let focus = page["gpui_focus"].as_str().unwrap();
+    let said = page["nodes"][focus]["aria"].to_string();
+    assert!(
+        said.contains("\"position_in_set\":1") && said.contains("\"size_of_set\":3"),
+        "{said}"
+    );
+
+    goes(&stage, "tab", "Slide 2 with 2 shapes", cx);
+    // In both directions the shown slide is next, wherever somebody was in the list.
+    goes(&stage, "shift-tab", "Slide 2", cx);
+    goes(&stage, "tab", "Slide 2 with 2 shapes", cx);
+    goes(&stage, "tab", "Options for Slide 2", cx);
+    goes(&stage, "tab", "Shape: Lake", cx);
+    goes(&stage, "down", "Shape: Boat", cx);
+    stage.press("enter", cx);
+    // Now there are two lines of buttons for it, and the list is entered where it is.
+    assert_eq!(stage.focused(cx), "Slide 2 with 2 shapes");
+    goes(&stage, "tab", "Left", cx);
+    goes(&stage, "right", "Right", cx);
+    goes(&stage, "tab", "Fill: none", cx);
+    goes(&stage, "end", "Line: ", cx);
+    goes(&stage, "tab", "Options for Slide 2", cx);
+    goes(&stage, "tab", "Shape: Boat", cx);
+    goes(&stage, "shift-tab", "Options for Slide 2", cx);
+    goes(&stage, "shift-tab", "Line: ", cx);
+    goes(&stage, "shift-tab", "Right", cx);
+    goes(&stage, "shift-tab", "Slide 2 with 2 shapes", cx);
+}
+
 #[gpui::test]
 fn a_shape_is_moved_resized_and_painted_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let first = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
@@ -2061,22 +2145,15 @@ fn how_long_a_frame_takes_in_a_presentation() {
         prefer_character_input: false,
     });
     view.simulate_mouse_up(middle, left, plain);
-    // The list of slides is in front of the canvas, which has the keyboard, and behind it is every
-    // shape.
-    let is_first = |name: &str| name == "Slide 1" || name.starts_with("Slide 1: ");
-    for _ in 0..30 {
-        if is_first(&stage.focused(&mut cx)) {
-            break;
-        }
-        stage.press("shift-tab", &mut cx);
-    }
+    // The list of slides is right in front of the canvas, which has the keyboard.
+    stage.press("shift-tab", &mut cx);
     let here = stage.focused(&mut cx);
-    assert!(is_first(&here), "{here}");
+    assert!(here.starts_with("Slide 1: "), "{here}");
     // Both the key and letting go of it, which is more than one frame.
     let what = "Presentation, another of 20 slides";
     let mut taken = vec![];
     for _ in 1..20 {
-        stage.press("tab", &mut cx);
+        stage.press("down", &mut cx);
         let start = std::time::Instant::now();
         stage.press("enter", &mut cx);
         taken.push(start.elapsed().as_micros().to_string());
