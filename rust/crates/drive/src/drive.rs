@@ -303,6 +303,11 @@ impl Drive {
         self.passings.asks(act)
     }
 
+    /// The file whose change waits under this number.
+    pub fn changed_file(&self, act: u64) -> Option<&Id> {
+        self.passings.file(act)
+    }
+
     /// Whether the server still looks at the picture of this change.
     pub fn is_looking(&self, act: u64) -> bool {
         self.passings.is_looking(act)

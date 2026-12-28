@@ -4,7 +4,9 @@
 mod adding;
 mod browser;
 mod doc;
+mod managing;
 mod model;
+mod names;
 mod open;
 mod paper;
 mod section;
@@ -24,6 +26,8 @@ use gpui::{
     AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, SharedString, Window,
     div, prelude::*,
 };
+
+pub use names::{Name, Names};
 
 use crate::{
     browser::Browser,
