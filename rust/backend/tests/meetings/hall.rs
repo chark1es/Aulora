@@ -331,6 +331,7 @@ impl Hall {
             meeting: meeting.clone(),
             client: person.client.clone(),
             takeover: false,
+            decodes: vec![],
             claim: None,
         };
         self.run(person, &join).await

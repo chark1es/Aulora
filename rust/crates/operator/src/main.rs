@@ -5,7 +5,7 @@ use aulora_operator::{
     host::{Folder, Host, Machine, ask, ask_secret},
     import::{self, Step},
     install::{self, Options, Unfinished},
-    old_env, push, release, service, settings, transcriber,
+    key, old_env, push, release, service, settings, transcriber,
     update::{self, Updater},
     vault,
     watch::Watcher,
@@ -65,6 +65,9 @@ The installation is in ./aulora unless --dir says otherwise.
 
   transcriber on|off       the program that writes transcripts of calls
 
+  key status               every version of the root key, and what needs an older one
+  key remove <version>     take one out of the settings that nothing needs any more
+      --yes                don't ask. Backups from before still need it
   vault setup              move the root key into the bundled Vault
   vault unseal [--ask]     open it after a restart
   reload-certificate       after a renewal, also with --cert and --key
@@ -326,6 +329,15 @@ fn run() -> anyhow::Result<()> {
         ["transcriber", "off"] => {
             let _lock = folder.lock()?;
             transcriber::off(&host, &folder)
+        }
+        ["key", "status"] => key::status(&host, &folder),
+        ["key", "remove", version] => {
+            let _lock = folder.lock()?;
+            let agreed = || {
+                let question = "Remove it now? yes or no";
+                Ok(args.has("--yes") || ask(question, Some("no"))? == "yes")
+            };
+            key::remove(&host, &folder, version, &agreed)
         }
         ["vault", "setup"] => {
             let _lock = folder.lock()?;

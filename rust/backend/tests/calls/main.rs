@@ -1,6 +1,7 @@
 //! Calls through their commands, queries, stream, jobs and webhooks. LiveKit is
 //! played by [`livekit`], except in [`live`].
 mod access;
+mod codecs;
 mod entry;
 mod live;
 mod livekit;

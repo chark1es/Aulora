@@ -400,9 +400,9 @@ impl Trip<'_> {
         })
     }
 
-    /// Google takes no number twice, so an edit whose answer was lost can be sent again: at
-    /// most one of the two gets in. That holds as long as the first one's number would still
-    /// be there.
+    /// Each edit leaves its number in the spreadsheet. After a lost answer that is looked up
+    /// first, and only once the lost request can't arrive any more is the edit sent again.
+    /// That Google should refuse a number that is there already is one safety more.
     pub async fn edit_sheet(
         &self,
         fresh: bool,
@@ -425,11 +425,11 @@ impl Trip<'_> {
             }
             return self.landed_sheet(None).await;
         }
-        // From here on nothing says "not changed" while an earlier try can still arrive.
-        let moved = |why: String| match before {
-            Some(at) if now < at + LATE_MS => Err(unknown()),
-            _ => Ok(moved(why)),
-        };
+        if before.is_some_and(|at| now < at + LATE_MS) {
+            // It isn't there, and the earlier try can still arrive. Google should refuse the
+            // same number twice, but nobody promises that.
+            return Err(unknown());
+        }
         if before.is_some_and(|at| now >= at + STALE_MS) {
             let (_, modified) = look(state, self.connection, self.drive_file).await?;
             let revision = modified.to_string();
@@ -452,7 +452,7 @@ impl Trip<'_> {
         for step in steps(&change).map_err(refused)? {
             match plan.step(step) {
                 Ok(()) => {}
-                Err(Refusal::Moved(why)) => return moved(why),
+                Err(Refusal::Moved(why)) => return Ok(moved(why)),
                 Err(why) => return Err(refused(why)),
             }
         }
@@ -465,10 +465,10 @@ impl Trip<'_> {
             Ok(false) => {
                 let (_, modified) = look(state, self.connection, self.drive_file).await?;
                 if modified.to_string() != asked {
-                    return moved("the document has changed since you opened it".into());
+                    return Ok(moved("the document has changed since you opened it"));
                 }
             }
-            Err(Refusal::Moved(why)) => return moved(why),
+            Err(Refusal::Moved(why)) => return Ok(moved(why)),
             Err(why) => return Err(refused(why)),
         }
         let open = seen.iter().map(|window| (window.sheet, window.area));
@@ -520,7 +520,7 @@ impl Trip<'_> {
     }
 }
 
-fn moved(why: String) -> EditedGoogle {
+fn moved(why: impl std::fmt::Display) -> EditedGoogle {
     EditedGoogle::Moved {
         revision: None,
         why: format!("That doesn't fit any more: {why}."),

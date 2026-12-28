@@ -76,11 +76,19 @@ apart, their text is overwritten, and neither of them is told. Google keeps it i
 goes for rows that somebody adds in that second: then the edit lands beside its place, and `review` shows it only
 for cells that were set, not for formats.
 
+Google's data doesn't show afterwards that this has happened. The last person who changed the file is then the one
+whose edit overwrote the other's, the time is that edit's, and Drive's `version` rises by a number that nobody states,
+also for changes that aren't in any cell. So there is no note after a save that could be wrong or missing. **The editor's
+help says it once**, in these words: "If you and somebody in Google Sheets change the same cell within the same second,
+only one of the two stays. The other is in Google's version history."
+
 Every edit also creates **developer metadata** in the spreadsheet, in the same request, with a number that comes
-from the save's ID. Google doesn't take a number twice. So an edit whose answer was lost can be sent again at once:
-at most one of the two gets in. The metadata is visible only to the Google project of this server, and goes with
-the first edit of the same person after ten minutes. A repeat that comes later than that, after somebody has
-written, is answered with `Unsure`.
+from the save's ID. After a lost answer the server looks for that number: if it is there, the edit is in. If not, the
+server waits until two minutes after the lost request, looks again, and only then sends the edit once more. Google
+should refuse a number that is there already, which would also stop a request that arrives later still. Nothing here
+depends on that alone. The metadata is visible only to the Google project of this server, and goes with the first edit
+of the same person after ten minutes. A repeat that comes later than that, after somebody has written, is answered
+with `Unsure`.
 
 Not possible here: charts, filters, pivot tables, notes, comments, protected ranges, rules for formats, frozen
 rows, and text with several looks in one cell. What is there stays as it is.
@@ -131,7 +139,8 @@ they are.
 The tests use stand-ins for [Docs](../../../../files/sync/google/tests/google/docs.rs),
 [Sheets](../../../../files/sync/google/tests/google/sheets.rs) and
 [Slides](../../../../files/sync/google/tests/google/slides.rs) that were written from Google's published
-description of 17 December 2026. To be checked with a real account:
+description of 17 December 2026. The order to try things in is in
+[To try with real Google accounts](../../../../../docs/rust-redesign/google-account-checks.md). To be checked:
 
 - how two changes to the same words come out, and how old a target revision may be;
 - which style a paragraph has after two were joined;
@@ -139,8 +148,7 @@ description of 17 December 2026. To be checked with a real account:
 - that `drive.file` lets the Docs API write to a picked document;
 - that nothing in Google's editor shows the named range, also after a copy of the document;
 - **that Sheets refuses a metadata ID that is taken.** Its description calls the ID unique in the
-  spreadsheet and lets a client choose it, but doesn't say what happens to a second one. If a second one is let in, a lost answer needs the same waiting as
-  in Docs;
+  spreadsheet and lets a client choose it, but doesn't say what happens to a second one;
 - that `modifiedTime` in Drive changes with every edit of a spreadsheet, and how soon;
 - how exactly Slides gives back a place that was set, and which look a paragraph has after two were joined;
 - which sign Slides reports for a list with boxes to tick.

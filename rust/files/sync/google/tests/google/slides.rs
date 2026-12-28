@@ -372,7 +372,7 @@ impl Presentation {
                 let element = self.element(&id)?;
                 // From the last, so that the places of the others stay.
                 for at in ends(element, &body["textRange"])?.into_iter().rev() {
-                    let before = element.text[..at].iter();
+                    let mut before = element.text[..at].iter();
                     let before = before.rposition(|unit| matches!(unit, Unit::End(..)));
                     let start = before.map_or(0, |at| at + 1);
                     let tabs = element.text[start..at].iter();

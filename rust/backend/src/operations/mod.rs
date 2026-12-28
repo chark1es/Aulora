@@ -15,6 +15,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub use doctor::watch_calls;
 pub(crate) use doctor::{Effort, Finding, Level, encryption, examine};
 pub(crate) use jobs::{Queue, requeue};
 pub(crate) use replaced::{may_delete_objects, objects_stay, replaced_since, why_it_matters};

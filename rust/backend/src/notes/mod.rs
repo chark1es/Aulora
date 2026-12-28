@@ -18,6 +18,7 @@ use crate::{
     access::{self, Member, Permission, Scope},
 };
 use aulora_api::{Id, access::Addon, notes as api};
+use aulora_crypto::scope;
 use serde_json::json;
 
 pub fn module() -> Module {
@@ -27,6 +28,13 @@ pub fn module() -> Module {
             "notes",
             include_str!("../../migrations/1000_notes.sql"),
         )
+        .sealed("note_folders", "name", scope::NOTE_FOLDER, "id")
+        .sealed("note_tags", "name", scope::NOTE_TAG, "id")
+        .sealed("notes", "title", scope::NOTE_PAGE, "id")
+        .sealed("notes", "body", scope::NOTE_PAGE, "id")
+        .sealed("notes", "preview", scope::NOTE_PAGE, "id")
+        .sealed("note_revisions", "before", scope::NOTE_REVISION, "id")
+        .sealed("note_revisions", "after", scope::NOTE_REVISION, "id")
         .stream::<stream::Notes>()
         .job::<purge::PurgeNote>()
         .import::<import::Folders>()

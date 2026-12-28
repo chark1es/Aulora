@@ -13,7 +13,8 @@ auloractl install --dry-run         # what it would do
 It asks for the public address, the first owner's address and a mail relay. Whoever types a password
 there gets the owner's account at once. Without one, the installer prints a token, and the account is made
 in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
-can join (exit code 3). Run it again to repair an installation or finish the setup: it keeps the
+can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the
+letter and says what comes next. Run it again to repair an installation or finish the setup: it keeps the
 settings that are there. [SETTINGS.md](SETTINGS.md) lists every setting.
 
 Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
@@ -80,12 +81,34 @@ LiveKit tells the server who came and went at `/v2/calls/livekit`, inside the de
 The proxy refuses that path to everyone. With a LiveKit elsewhere, the server therefore notices a crashed
 app only when it looks by itself, up to 30 seconds later.
 
-**In a private network** (at home, in an office, over a VPN), LiveKit can't find its address by asking
-the Internet. Set `NODE_IP` to this machine's own address there, such as `192.168.1.20`, before
-`auloractl install --relay`. The relay refuses every private address, so that nobody can use it to look
-around the network. `NODE_IP` is the only exception, and never a range. `TURN_URLS` must name an address
-that the apps can reach. `auloractl check` sends
-data through the relay to LiveKit and back.
+**The address of calls.** Apps send sound and pictures to `NODE_IP`, so LiveKit has to know it. By itself it
+would ask STUN servers of Twilio and Google, and send every app there too. Ours asks nobody. Instead,
+`auloractl install --calls` sets `NODE_IP` where it is certain:
+
+| This server | `NODE_IP` |
+| --- | --- |
+| has a public address of its own, as most rented ones | That one, by itself |
+| is in a private network, and its name leads to it there (at home, in an office, over a VPN) | Its own address there, by itself |
+| is behind a router, or the NAT of a cloud | **The public address, and only you can say it.** The installer asks. The router has to pass 7881/tcp and 7882/udp on to this machine |
+| runs on Coolify, or with Compose by hand | Set it yourself. Nothing looks for it |
+
+- **Without an address there are no calls**, instead of silent ones. LiveKit then doesn't start, and its log has
+  the line to add. Apps offer no calls, and owners see the reason in the overview of the administration.
+- The server also asks LiveKit at each start which address it gives to apps. As long as that is one that only
+  containers reach, it refuses calls, and says so in the same places.
+- If the address changes, set the new one and run `auloractl install`.
+- If your public address changes often, name a STUN server that you trust in `LIVEKIT_STUN_SERVERS` and leave
+  `NODE_IP` empty. LiveKit then asks it at each start. Every app in a call asks it too, so whoever runs it
+  learns the addresses of your people.
+- `auloractl check` joins an empty call and says what apps hear: the address, and every STUN server.
+
+The relay refuses every private address, so that nobody can use it to look around the network. A private
+`NODE_IP` is the only exception, and never a range. It asks nobody for its address either. `TURN_URLS` must name
+an address that the apps can reach. `auloractl check` sends data through the relay to LiveKit and back.
+
+**Codecs.** Cameras use VP8, and shares may use VP9 or AV1. H.264 is left out, because not every app can
+show it. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` changes the list, and `aulora doctor` asks
+LiveKit what it really allows, also one of your own.
 
 ## Transcripts of calls
 
@@ -119,11 +142,12 @@ own.
 
 [Moving your server](../../docs/moving-to-2.md) leads through it, step by step. What the commands do:
 
-- `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, a storage or
-  LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what is missing here or
-  different, never shows a value, and copies nothing without a question. Encryption keys can only change
-  before anything has run here. Settings that an owner saved in the old app aren't in that file, and the
-  import brings those by itself. A value with a `$` it leaves to you, because Compose may have replaced it.
+- `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, limits, the nightly
+  backup, a storage or LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what
+  is missing here or different, never shows a value, and copies nothing without a question. Encryption keys
+  can only change before anything has run here. Settings that an owner saved in the old app aren't in that
+  file, and the import brings those by itself. A value with a `$` it leaves to you, because Compose may
+  have replaced it.
 - `import` keeps the server and the backups stopped and shows the export to the importer read-only. If it
   is interrupted, run the same command again.
 - No server starts on an import that isn't finished and verified. `install`, `check` and `update` say so
@@ -199,7 +223,7 @@ auloractl go-live
 with older settings, and runs `aulora doctor`
 in the server: database, roles, keys, jobs, storage, mail, push relay, LiveKit, relay and backups. Each
 line says what to do. `docker compose exec server /aulora help` lists the rest, such as `jobs`,
-`setup-token`, `recover-factor` and `rotate-key`.
+`setup-token`, `recover-factor`, `rotate-key` and `keys`.
 
 **Mail.** `auloractl install` ends with a real letter, and so does `auloractl test-mail <address>`. `doctor`,
 and the owners' overview once a day and after each change, sign in at the relay and name the sender, and
@@ -213,10 +237,39 @@ update from the app: it makes a backup, then sets the commit and image digests o
 deploys. Coolify doesn't stop the server before the backup. It has no trial either: a new version
 starts its work and lets people in at once, and nothing brings the old one back by itself.
 
+## Changing the root key
+
+1. Put the old key into `AULORA_RETIRED_KEYS`, for example `{"1":{"AULORA_ENCRYPTION_KEY":"<old key>"}}`.
+   Then set the new one in `AULORA_ENCRYPTION_KEY`, and `AULORA_ENCRYPTION_KEY_VERSION` to a number that
+   was never used. `auloractl vault setup` does all of this for Vault.
+2. `docker compose up -d`, on every machine that runs a server. Nothing changes yet.
+3. `docker compose exec server /aulora rotate-key`. New data has the new key within a minute.
+
+From then on the server seals everything again in the background, while people work: every sealed column
+and every uploaded file. Owners see the progress in the overview, and `auloractl key status` prints it. A
+restart or another server goes on where it stopped. Two things take time:
+
+- **A month** for the receipts of commands, which name the key that made them.
+- **Uploaded files** are stored again, and the old objects stay for seven days like deleted ones. The server
+  goes on in portions, so that these take at most half of the storage limit. Without a limit it is 5 GiB, or
+  half of what is stored if that is more. Expect weeks for a large bucket.
+
+**The old key can go** once the server has looked through the whole database and found nothing of it.
+`auloractl key remove 1` then says which backups still need the key, saves it to `old-key-1.json`, and takes
+it out of `.env`. With Coolify, run `aulora remove-key 1` in the server and take it out of the variables by
+hand.
+
+> **Every backup from before still needs the old key.** Without it nobody can open them, and nobody can help.
+> Keep `old-key-1.json` on another machine for as long as you keep one of those backups. To restore one, put
+> the file's content into `AULORA_RETIRED_KEYS` first.
+
+If some values can't be opened, the overview says how many, and the old key stays in use.
+
 ## The bundled Vault
 
 `auloractl vault setup` makes a root key that only Vault can open, under a new key version, and lets the
-server use it. The old key stays for old data. Move `vault-unseal.json` to another machine, because whoever has it and `.env` has
+server use it. The old key stays [until nothing needs it](#changing-the-root-key). Move
+`vault-unseal.json` to another machine, because whoever has it and `.env` has
 the key. After a restart, Vault stays closed until `auloractl vault unseal`. The server waits for it: it
 answers everything with 503, says why at `/health/ready` and in `doctor`, and serves within seconds once
 Vault is open. The same goes for any key manager that can't be reached. If it refuses the token or

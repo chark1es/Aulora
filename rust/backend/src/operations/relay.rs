@@ -25,7 +25,7 @@ use tokio_rustls::{
     client::TlsStream,
     rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 const COOKIE: u32 = 0x2112_a442;
 const BINDING: u16 = 0x0001;
@@ -438,22 +438,40 @@ fn accept(offer: &str, name: &str, password: &str, fingerprint: &str) -> String 
     answer
 }
 
-fn letters(count: usize) -> String {
+pub(super) fn letters(count: usize) -> String {
     (0..count)
         .map(|_| char::from(rand::random_range(b'a'..=b'z')))
         .collect()
 }
 
-/// Sends data through the relay to LiveKit and back. Returns the address that
-/// it reached, or what is wrong in words that follow the relay's name. It speaks
-/// no TLS with LiveKit, so that has to be in a network of our own.
-pub(super) async fn try_out(
-    relay: &Address,
-    secret: &str,
-    livekit: &LiveKit<'_>,
-    now: i64,
-) -> Result<SocketAddr, String> {
-    let unwilling = || "it can't be tried, because LiveKit let nobody into a call".to_owned();
+/// The STUN servers that LiveKit tells an app to ask, in its answer to a join.
+fn stun_servers(message: &str) -> Vec<String> {
+    let ends = |c: char| !c.is_ascii_alphanumeric() && !".:-[]".contains(c);
+    let starts = message.match_indices("stun:");
+    let named = starts.filter_map(|(at, start)| message[at + start.len()..].split(ends).next());
+    named.map(str::to_owned).collect()
+}
+
+/// An empty call of our own, in which LiveKit knows us.
+struct Call {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    our_name: String,
+    theirs: Offer,
+    told: Told,
+}
+
+/// What every app in a call hears from LiveKit.
+#[derive(Debug, PartialEq)]
+pub(super) struct Told {
+    /// Where to send media.
+    pub media: SocketAddrV4,
+    /// Whom to ask for one's own address.
+    pub stun: Vec<String>,
+}
+
+/// Joins a room of its own. It speaks no TLS with LiveKit, so that has to be in a
+/// network of ours.
+async fn enter(livekit: &LiveKit<'_>, now: i64) -> Option<Call> {
     let room = format!("aulora-doctor-{}", letters(12));
     let grants = json!({"roomJoin": true, "room": room, "canPublish": false,
         "canPublishData": false, "canSubscribe": true, "hidden": true});
@@ -462,18 +480,19 @@ pub(super) async fn try_out(
     let url = format!("{base}/rtc?protocol=9&auto_subscribe=1&access_token={token}");
     // The error can hold the address, and with it the token.
     let joined = timeout(Duration::from_secs(5), connect_async(url)).await;
-    let (mut call, _) = joined.map_err(|_| unwilling())?.map_err(|_| unwilling())?;
+    let (mut socket, _) = joined.ok()?.ok()?;
     let (our_name, our_password) = (letters(8), letters(24));
     let fingerprint: Vec<String> = rand::random::<[u8; 32]>()
         .iter()
         .map(|byte| format!("{byte:02X}"))
         .collect();
-    let (mut theirs, mut address) = (None, None);
+    let (mut theirs, mut media, mut stun) = (None, None, Vec::new());
     let introduced = timeout(Duration::from_secs(10), async {
-        while theirs.is_none() || address.is_none() {
-            let message = call.next().await?.ok()?.into_data();
+        while theirs.is_none() || media.is_none() {
+            let message = socket.next().await?.ok()?.into_data();
             let message = String::from_utf8_lossy(&message);
-            address = address.or_else(|| media_address(&message));
+            media = media.or_else(|| media_address(&message));
+            stun.extend(stun_servers(&message));
             if theirs.is_none()
                 && let Some(found) = offer(&message)
             {
@@ -485,23 +504,51 @@ pub(super) async fn try_out(
                 );
                 let answer = json!({"answer": {"type": "answer", "sdp": description}});
                 let answer = Message::Text(answer.to_string().into());
-                call.send(answer).await.ok()?;
+                socket.send(answer).await.ok()?;
                 theirs = Some(found);
             }
         }
         Some(())
     });
-    if introduced.await != Ok(Some(())) {
-        return Err(unwilling());
-    }
-    let (Some(theirs), Some(peer)) = (theirs, address) else {
-        return Err(unwilling());
+    introduced.await.ok()??;
+    let told = Told {
+        media: media?,
+        stun,
     };
+    Some(Call {
+        socket,
+        our_name,
+        theirs: theirs?,
+        told,
+    })
+}
+
+/// Joins an empty call only to hear that.
+pub(super) async fn what_apps_hear(livekit: &LiveKit<'_>, now: i64) -> Option<Told> {
+    let mut call = enter(livekit, now).await?;
+    let _ = call.socket.close(None).await;
+    Some(call.told)
+}
+
+/// Sends data through the relay to LiveKit and back. Returns the address that
+/// it reached, or what is wrong in words that follow the relay's name.
+pub(super) async fn try_out(
+    relay: &Address,
+    secret: &str,
+    livekit: &LiveKit<'_>,
+    now: i64,
+) -> Result<SocketAddr, String> {
+    let unwilling = "it can't be tried, because LiveKit let nobody into a call";
+    let mut call = enter(livekit, now).await.ok_or(unwilling)?;
+    let (theirs, peer) = (&call.theirs, call.told.media);
 
     let id = rand::random();
     let role = if theirs.lite { CONTROLLING } else { CONTROLLED };
     let question = Packet::new(BINDING, &id)
-        .with(USERNAME, format!("{}:{our_name}", theirs.name).as_bytes())
+        .with(
+            USERNAME,
+            format!("{}:{}", theirs.name, call.our_name).as_bytes(),
+        )
         .with(PRIORITY, &0x7e00_00ff_u32.to_be_bytes())
         .with(role, &rand::random::<[u8; 8]>())
         .signed(theirs.password.as_bytes())
@@ -511,13 +558,14 @@ pub(super) async fn try_out(
     let result = match turn.permit(peer).await {
         Ok(()) if turn.carry(peer, &question, &id).await => Ok(peer.into()),
         Ok(()) => Err(format!(
-            "it takes packets for LiveKit at {peer}, and none come back. Check that this machine \
-             can reach that address itself"
+            "it takes packets for LiveKit at {peer}, and none come back. In a private network, set \
+             NODE_IP to this machine's own address there. Otherwise check that this machine can \
+             reach that address itself"
         )),
         Err(e) => Err(e),
     };
     turn.release().await;
-    let _ = call.close(None).await;
+    let _ = call.socket.close(None).await;
     result
 }
 
@@ -580,6 +628,19 @@ mod tests {
         }
         assert!(!answer.contains("theirs") && !answer.contains("candidate"));
         assert_eq!(offer("nothing"), None);
+    }
+
+    #[test]
+    fn stun_servers_are_found_between_other_bytes() {
+        let join =
+            "\u{8}\u{1}J=\n\u{1d}stun:stun.l.google.com:19302\n\u{10}stun:127.0.0.1:9\u{12}\u{0}R";
+        let found = stun_servers(join);
+        assert_eq!(found, ["stun.l.google.com:19302", "127.0.0.1:9"]);
+        assert_eq!(
+            stun_servers(r#"["stun:a.example:3478"]"#),
+            ["a.example:3478"]
+        );
+        assert!(stun_servers("a=ice-ufrag:stunned turn:a.example").is_empty());
     }
 
     #[test]

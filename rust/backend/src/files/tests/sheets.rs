@@ -650,14 +650,18 @@ async fn rows_are_added_once_also_when_google_s_answer_is_lost() {
     );
     assert_eq!((rig.rows(), rig.writes()), (51, 1));
 
-    // It didn't arrive. It can be sent again at once, here on two servers.
+    // It didn't arrive. That is certain only after a while, and then it is sent again, here
+    // on two servers.
     let seen = rig.read().await.revision;
     let edit = rig.edit("b", &seen, vec![insert_rows("2")]);
     rig.google
         .fault("POST", ":batchUpdate", Does::Fail(503, "backendError"));
     let waiting = rig.send(&edit).await.unwrap_err();
     assert_eq!(waiting.code, Code::Unavailable);
+    let waiting = rig.send(&edit).await.unwrap_err();
+    assert_eq!(waiting.code, Code::Unavailable);
     assert_eq!((rig.rows(), rig.writes()), (51, 2));
+    rig.world.server.advance(3 * MINUTE);
     let (pool, settings) = (
         rig.world.server.state.pool().clone(),
         rig.world.server.state.settings().clone(),

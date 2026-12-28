@@ -17,7 +17,7 @@ use aulora_api::{
 };
 use google::{
     Does, Google,
-    slides::{Element, Presentation, still},
+    slides::{Element, Presentation},
 };
 use serde_json::{Value, json};
 

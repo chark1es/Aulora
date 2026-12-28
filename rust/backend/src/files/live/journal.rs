@@ -6,7 +6,7 @@ use crate::{Error, Result, State};
 use aulora_api::{Id, files::EditedGoogle};
 use aulora_crypto::Context;
 
-const ANSWER: &str = "file.google.edit";
+pub(in crate::files) const ANSWER: &str = "file.google.edit";
 
 /// One edit of one document.
 pub(super) struct Edit<'a> {

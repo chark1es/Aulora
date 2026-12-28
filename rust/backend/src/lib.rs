@@ -38,6 +38,7 @@ mod notifications;
 pub mod operations;
 mod outbound;
 mod people;
+mod reseal;
 mod roles;
 mod session;
 mod socket;
@@ -69,6 +70,8 @@ pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{
     Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
 };
+#[doc(hidden)]
+pub use reseal::unnamed_seals;
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 pub use waiting::start_serving;
@@ -114,6 +117,7 @@ pub fn modules() -> Vec<Module> {
         meetings::module(),
         notifications::module(),
         people::module(),
+        reseal::module(),
         board::module(),
         notes::module(),
         connections::module(),
@@ -250,6 +254,7 @@ struct Inner {
     providers: identity::Cache,
     files: files::Cache,
     connections: people::Connections,
+    call_address: calls::MediaAddress,
     held: Option<String>,
 }
 
@@ -281,6 +286,10 @@ impl State {
     pub fn held(&self) -> Option<&str> {
         self.0.held.as_deref()
     }
+    /// Such a server is held for good.
+    pub(crate) fn is_rehearsal(&self) -> bool {
+        self.held() == Some(import::REHEARSAL)
+    }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
     }
@@ -290,6 +299,10 @@ impl State {
     /// The sockets of this process, for presence.
     pub(crate) fn connections(&self) -> &people::Connections {
         &self.0.connections
+    }
+    /// Whether LiveKit sends apps to an address that they can reach.
+    pub(crate) fn call_address(&self) -> &calls::MediaAddress {
+        &self.0.call_address
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
@@ -428,8 +441,9 @@ async fn build(
 ) -> anyhow::Result<(Router, State)> {
     let keys = keys::load(&pool, &settings).await?;
     let mut held = installation::held(&pool, &settings).await?;
-    if held.is_none() && import::is_rehearsal(&pool).await? {
-        held = Some("it is a rehearsal of the move from 1.x".into());
+    // Also a restored copy of one, because that can't go live either.
+    if import::is_rehearsal(&pool).await? {
+        held = Some(import::REHEARSAL.into());
     }
     // Keys are fetched with the real client, also by a server that is held.
     let for_keys = (!settings.without_keys).then(|| settings.clone());
@@ -450,6 +464,7 @@ async fn build(
         providers: identity::Cache::default(),
         files: files::Cache::default(),
         connections: people::Connections::default(),
+        call_address: calls::MediaAddress::default(),
         held,
     }));
     connections::seams::join_drive(&state);
@@ -463,6 +478,8 @@ async fn build(
         None => router,
     };
     if let Some(settings) = for_keys {
+        let server = Arc::downgrade(&state.0);
+        tokio::spawn(keys::follow(server, settings.clone()));
         tokio::spawn(keys::open_missing(state.clone(), settings));
     }
     Ok((router, state))

@@ -82,9 +82,9 @@ The desktop keeps drawing by itself. These conditions hold:
 3. PDFium still writes no PDF in the server.
 4. The version is pinned by checksum. Whoever publishes a release looks at
    PDFium's and Chrome's security notices first, and at any other time once they
-   hear of a flaw that is being used. A fix for such a flaw reaches servers in a
-   release of its own within three days, and until then the notice to operators
-   says to turn pages off. Any other fix comes with the next release. CI warns
+   hear of a flaw that is being used. For such a flaw the project aims to ship a
+   release of its own within three days; the owner hasn't confirmed that time yet.
+   Until the release is out, the notice to operators says to turn pages off. Any other fix comes with the next release. CI warns
    once the pinned version is older than 60 days.
 5. Pages are kept in memory only, and are gone as soon as anybody's access ends
    or a file is deleted.

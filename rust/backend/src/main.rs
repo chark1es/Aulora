@@ -1,8 +1,9 @@
 use anyhow::{anyhow, bail};
 use aulora_backend::{
     Error, PAGE_WORKER, Settings, State, WORKER, WorkerHealth, document_worker, examine_workers,
-    import, issue_setup_token, modules, operations::cli, page_worker, recover_factor, seed_owner,
-    spawn_workers, start, start_serving, stopped,
+    import, issue_setup_token, modules,
+    operations::{self, cli},
+    page_worker, recover_factor, seed_owner, spawn_workers, start, start_serving, stopped,
 };
 use sqlx::PgPool;
 use std::{net::SocketAddr, path::Path, process::ExitCode};
@@ -58,6 +59,7 @@ async fn serve() -> anyhow::Result<()> {
     } else {
         eprintln!("this is a rehearsal of an import, so no job runs and no mail leaves");
     }
+    operations::watch_calls(&state).await;
     println!("listening on {address}");
     // Once, for those who never run `doctor`. Nobody waits for it.
     let looked_at = state.clone();
