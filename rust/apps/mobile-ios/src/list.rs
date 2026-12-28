@@ -19,11 +19,11 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSObjectUIAccessibility,
-    UIAccessibilityCustomAction, UIAccessibilityTraitButton, UIAccessibilityTraitHeader,
-    UIAccessibilityTraitNone, UIAccessibilityTraitSelected, UIAccessibilityTraitToggleButton,
-    UIButton, UIButtonType, UIColor, UIContextMenuConfiguration, UIEdgeInsets, UIFontTextStyleBody,
-    UIFontTextStyleHeadline, UIFontTextStyleSubheadline, UIFontTextStyleTitle2,
-    UIFontTextStyleTitle3, UIImage, UIImageView, UIListContentConfiguration,
+    NSObjectUIAccessibilityAction, UIAccessibilityCustomAction, UIAccessibilityTraitButton,
+    UIAccessibilityTraitHeader, UIAccessibilityTraitNone, UIAccessibilityTraitSelected,
+    UIAccessibilityTraitToggleButton, UIButton, UIButtonType, UIColor, UIContextMenuConfiguration,
+    UIEdgeInsets, UIFontTextStyleBody, UIFontTextStyleHeadline, UIFontTextStyleSubheadline,
+    UIFontTextStyleTitle2, UIFontTextStyleTitle3, UIImage, UIImageView, UIListContentConfiguration,
     UINavigationItemSearchBarPlacement, UIScrollViewDelegate, UISearchController,
     UISearchResultsUpdating, UIStackView, UIStackViewAlignment, UISwitch, UITableView,
     UITableViewCell, UITableViewCellSelectionStyle, UITableViewController, UITableViewDataSource,
