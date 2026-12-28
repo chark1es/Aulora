@@ -69,6 +69,11 @@ test("the rail has icons, and says what they mean", async ({ owner }) => {
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
   await expect(tip).toHaveText("People");
+  // The mouse is somewhere else. What the focus brought stays all the same.
+  await page.mouse.move(700, 500);
+  await page.mouse.move(720, 520);
+  await page.waitForTimeout(400);
+  await expect(tip).toHaveText("People");
   await page.keyboard.press("Tab");
   await expect(tip).not.toHaveText("People");
 });
