@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { createStagedUpdater } from "./stage.mjs";
+import { createStagedUpdater, run } from "./stage.mjs";
 
 const directories = [];
 const IMAGES = new Map([
@@ -88,13 +88,22 @@ function fixture(options = {}) {
       }
       if (args[1] === "pull" && args.includes("web") && options.failPull)
         throw new Error("Pull failed.");
-      if (args[1] === "run" && failSetup) throw new Error("Setup failed.");
+      if (args[1] === "run" && failSetup)
+        throw Object.assign(new Error("Setup failed."), { output: options.setupLog });
     }
     return "";
   };
-  const updater = createStagedUpdater({ repoRoot, dockerDir, execute, check: async () => plan });
+  const reported = [];
+  const updater = createStagedUpdater({
+    repoRoot,
+    dockerDir,
+    execute,
+    check: async () => plan,
+    report: (text) => reported.push(text),
+  });
   return {
     updater,
+    reported,
     dockerDir,
     calls,
     setImage: (id) => {
@@ -337,6 +346,28 @@ describe("published images", () => {
     await expect(f.updater.restart()).rejects.toThrow("Setup failed.");
     expect(f.calls.at(-1)[1].join(" ")).toBe("compose --profile backups start backup");
     expect(f.updater.ready()).not.toBeNull();
+  });
+
+  it("shows why setup failed, without secrets", async () => {
+    const token = "0123456789abcdef".repeat(3);
+    const f = fixture({
+      releaseTag: true,
+      setupLog: `[setup] ERROR: could not deploy the functions\nsetup token: ${token}\n`,
+    });
+    await f.updater.download();
+    f.failSetup();
+    await expect(f.updater.restart()).rejects.toThrow("Setup failed.");
+    const shown = f.reported.join("\n");
+    expect(shown).toContain("ERROR: could not deploy the functions\nsetup token: ***");
+    expect(shown).not.toContain(token);
+  });
+
+  it("keeps a failed command's output out of the printed error", async () => {
+    const failed = run("bash", ["-c", "echo synthetic-output; exit 3"], tmpdir());
+    const error = await failed.catch((cause) => cause);
+    expect(error.code).toBe(3);
+    expect(error.output).toContain("synthetic-output");
+    expect(Object.keys(error)).not.toContain("output");
   });
 
   it("updates the backup runner after a download by an older updater", async () => {

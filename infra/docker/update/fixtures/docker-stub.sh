@@ -17,6 +17,8 @@ case "${command//--profile backups /}" in
   'compose ps -q backup') if [ "$BACKUPS" = true ]; then echo backup-container; fi ;;
   'compose --profile push-relay ps -q push-relay' | 'compose --profile turn ps -q coturn')
     if [ "$RELAYS" = true ]; then echo relay-container; fi ;;
+  'compose logs '*)
+    printf '%s\n' 'postgres-init-1 | Postgres at postgres:5432 did not answer' 'the setting synthetic-short' ;;
   'inspect --format {{.Image}} engine-container') echo "$RUNNING_IMAGE" ;;
 esac
 if [[ "$*" == 'compose run --rm setup' && "$FAIL_HEALTH" == setup ]]; then exit 1; fi

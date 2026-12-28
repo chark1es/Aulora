@@ -28,6 +28,11 @@ async function scratchCheckout() {
     resolve(dockerDir, "deploy.sh"),
     bunFile(new URL("../deploy.sh", import.meta.url)),
   );
+  await bunWrite(
+    resolve(dockerDir, "helpers.sh"),
+    bunFile(new URL("../helpers.sh", import.meta.url)),
+  );
+  await bunWrite(resolve(dockerDir, ".env"), "BACKUP_TOKEN=synthetic-short\n");
   mkdirSync(resolve(dockerDir, "update"));
   copyFileSync(
     new URL("./service-image.sh", import.meta.url),
@@ -123,6 +128,19 @@ it("deploy preserves the old stamp on engine or web health failure", async () =>
     expect(f.result.status).not.toBe(0);
     expect(f.stamp).toBe("0.1.0\n");
     if (fail === "engine") expect(f.calls).not.toContain("compose run --rm setup");
+  }
+});
+
+it("deploy shows why the engine did not start, without secrets", async () => {
+  for (const missing of [false, true]) {
+    const f = await deploy({ missing, fail: "engine" });
+    expect(f.result.status).toBe(1);
+    expect(f.calls).toContain(
+      "compose logs --no-color --tail=60 postgres-init minio-init convex-backend",
+    );
+    expect(f.result.stderr).toContain("Postgres at postgres:5432 did not answer");
+    expect(f.result.stderr).toContain("the setting ***");
+    expect(f.result.stderr).not.toContain("synthetic-short");
   }
 });
 

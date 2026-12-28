@@ -30,6 +30,8 @@ set -euo pipefail
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "$self")"
+# shellcheck source=helpers.sh
+. ./helpers.sh
 
 compose=(docker compose)
 pull=0
@@ -158,6 +160,12 @@ if ! engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")";
   "${compose[@]}" pull convex-backend
   engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"
 fi
+# Compose only names the step that failed. `setup` below prints its own log.
+engine_failed() {
+  echo "deploy.sh: the Convex engine did not start. The end of its log and of the steps before it, without secrets:" >&2
+  "${compose[@]}" logs --no-color --tail=60 postgres-init minio-init convex-backend 2>&1 | mask_secrets ./.env >&2 || true
+  exit 1
+}
 engine_container="$("${compose[@]}" ps -a -q convex-backend)"
 engine_running=""
 if [ -n "$engine_container" ]; then
@@ -166,12 +174,12 @@ fi
 if [ -z "$engine_container" ]; then
   # A fresh deployment also needs Postgres/object-storage dependencies started.
   # `--wait` already gates on the engine healthcheck, so no second wait is needed.
-  "${compose[@]}" up -d --no-build --wait --wait-timeout 120 convex-backend
+  "${compose[@]}" up -d --no-build --wait --wait-timeout 120 convex-backend || engine_failed
 else
   if [ "$engine_running" != "$engine_target" ]; then
     "${compose[@]}" up -d --no-deps --no-build --force-recreate convex-backend
   fi
-  "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend
+  "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend || engine_failed
 fi
 
 # Backend first. The release's schema and functions must accept both the old

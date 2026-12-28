@@ -32,6 +32,9 @@ DOCKER_DIR="$ROOT/infra/docker"
 ENV_FILE="${AULORA_ENV_FILE:-$DOCKER_DIR/.env}"
 ENV_EXAMPLE="$DOCKER_DIR/.env.example"
 
+# shellcheck source=infra/docker/helpers.sh
+. "$DOCKER_DIR/helpers.sh"
+
 log() { printf '[install] %s\n' "$*"; }
 die() { printf '[install] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -237,6 +240,14 @@ write_env() {
 
 compose() { ( cd "$DOCKER_DIR" && docker compose --env-file "$ENV_FILE" "$@" ); }
 
+# `web` waits for `setup`, so Compose itself fails when one of the first steps
+# does, and it only names the step. Its log has the reason.
+start_failed() {
+  printf '[install] The end of the log of the first steps, without secrets:\n' >&2
+  compose logs --no-color --tail=60 postgres-init minio-init setup 2>&1 | mask_secrets "$ENV_FILE" >&2 || true
+  die "$1 Correct the reason above and run the installer again; it keeps your settings and data."
+}
+
 if [ "$DRY_RUN" = "1" ]; then
   if [ -f "$ENV_FILE" ]; then
     log "DRY RUN: would reuse $ENV_FILE"
@@ -294,12 +305,13 @@ else
   BUILD_FLAG=(--build)
 fi
 log "starting the stack…"
-compose up -d "${BUILD_FLAG[@]}"
+if ! compose up -d "${BUILD_FLAG[@]}"; then
+  start_failed "the stack did not start."
+fi
 
 log "waiting for first-run setup (idempotent)…"
 if ! compose wait setup; then
-  compose logs --tail=100 setup
-  die "setup failed; inspect the setup logs above"
+  start_failed "setup failed."
 fi
 
 # A fresh install already has BOT_RUNNER_TOKEN in the env file. An older env file

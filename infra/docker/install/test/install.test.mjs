@@ -357,7 +357,9 @@ function releaseFixture() {
   git(upstream, "init", "-q", "-b", "main");
   cpSync(INSTALL, join(upstream, "install.sh"));
   mkdirSync(join(upstream, "infra/docker"), { recursive: true });
-  cpSync(join(REPO_ROOT, "infra/docker/.env.example"), join(upstream, "infra/docker/.env.example"));
+  for (const file of ["infra/docker/.env.example", "infra/docker/helpers.sh"]) {
+    cpSync(join(REPO_ROOT, file), join(upstream, file));
+  }
   const commit = (message) => {
     writeFileSync(join(upstream, "marker.txt"), message);
     git(upstream, "add", ".");
@@ -374,10 +376,10 @@ function releaseFixture() {
   return { dir, clone, git, head: () => git(clone, "rev-parse", "HEAD") };
 }
 
-function runFrom(clone, dir, args, extraEnv = {}) {
+function runFrom(clone, dir, args, extraEnv = {}, docker = dockerStub()) {
   const bin = join(dir, "docker-stub");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "docker"), dockerStub(), { mode: 0o755 });
+  writeFileSync(join(bin, "docker"), docker, { mode: 0o755 });
   const env = {
     ...process.env,
     AULORA_ENV_FILE: join(dir, ".env"),
@@ -528,5 +530,63 @@ test("installer rejects Docker Compose older than 2.24 before touching anything"
     assert.equal(existsSync(join(dir, ".env")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Puts the clone on a release tag that its own version names, so the installer
+// pulls the published images.
+function atRelease(f) {
+  mkdirSync(join(f.clone, "packages/convex/convex/lib"), { recursive: true });
+  writeFileSync(
+    join(f.clone, "packages/convex/convex/lib/env.ts"),
+    'export const AULORA_VERSION = "1.0.1";\n',
+  );
+  f.git(f.clone, "add", ".");
+  f.git(f.clone, "commit", "-q", "-m", "version");
+  f.git(f.clone, "tag", "v1.0.1");
+}
+
+// Records each call with the image tag it would use, and fails as told.
+const RECORDING_DOCKER = `#!/usr/bin/env bash
+${VERSION_CASE}
+printf '%s | %s\\n' "$*" "\${AULORA_IMAGE_TAG:-release}" >> "$CALLS"
+case "$*" in
+  *" up -d --no-build") [ "\${FAIL_UP:-}" != 1 ] || exit 1 ;;
+  *" wait setup") [ "\${FAIL_WAIT:-}" != 1 ] || exit 1 ;;
+  *" logs "*) cat "$SETUP_LOG" ;;
+esac
+exit 0
+`;
+
+test("shows why the first steps failed, without passwords or tokens", { skip }, () => {
+  for (const failure of ["FAIL_UP", "FAIL_WAIT"]) {
+    const f = releaseFixture();
+    try {
+      atRelease(f);
+      const log = join(f.dir, "setup-log");
+      const token = "0123456789abcdef".repeat(3);
+      writeFileSync(
+        log,
+        `setup-1  | [setup] ERROR: could not deploy the functions
+setup-1  | rejected ${OWNER.at(-1)}
+setup-1  | setup token: ${token}
+postgres-init-1  | failed to fetch anonymous token
+`,
+      );
+      const calls = join(f.dir, "calls");
+      const env = { CALLS: calls, SETUP_LOG: log, [failure]: "1" };
+      const result = runFrom(f.clone, f.dir, OWNER, env, RECORDING_DOCKER);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /ERROR: could not deploy the functions/);
+      assert.match(result.stderr, /failed to fetch anonymous token/);
+      assert.match(result.stderr, /setup token: \*\*\*/);
+      const output = result.stdout + result.stderr;
+      assert.ok(!output.includes(token), "the token is hidden");
+      assert.ok(!output.includes(OWNER.at(-1)), "the password is hidden");
+      assert.match(readFileSync(calls, "utf8"), / logs .*postgres-init minio-init setup/);
+      assert.doesNotMatch(result.stdout, /ready\. Open/);
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true });
+    }
   }
 });
