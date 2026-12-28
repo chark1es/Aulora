@@ -107,6 +107,22 @@ impl Aim {
         self.went(places);
     }
 
+    /// They are all further down by this much, without any layout. It counts as a move, unless
+    /// somebody did that and has seen it.
+    pub fn scrolled(&mut self, by: f64, is_seen: bool, now: Instant) {
+        let there = self.stand.iter().map(|place| Place {
+            top: place.top + by,
+            bottom: place.bottom + by,
+            ..*place
+        });
+        let there = there.collect();
+        if is_seen {
+            self.settled(there);
+        } else {
+            self.laid_out(there, now);
+        }
+    }
+
     /// Somebody begins to scroll, so this touch is for no row.
     pub fn scrolls(&mut self) {
         self.moves.forget();
@@ -252,6 +268,30 @@ mod tests {
         aim.went(stand(&[3, 4, 5], 0.));
         aim.laid_out(stand(&[3, 4, 5], 0.), after(1_400));
         aim.touched(60., after(1_450));
+        assert_eq!(aim.take(), Meant::Now);
+    }
+
+    /// A page goes to the caret by itself while a text grows, and to wherever a finger moves it.
+    #[test]
+    fn a_page_that_scrolls_by_itself_has_moved_its_rows() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut aim = Aim::default();
+        aim.laid_out(stand(&[1, 2, 3], 100.), after(0));
+        aim.scrolled(-50., false, after(1_000));
+        // Android says the same again after the layout.
+        aim.laid_out(stand(&[1, 2, 3], 50.), after(1_010));
+        aim.touched(110., after(1_100));
+        assert_eq!(aim.take(), Meant::Row(1));
+        aim.touched(110., after(1_500));
+        assert_eq!(aim.take(), Meant::Now);
+        // Now somebody scrolls, right after it has moved once more.
+        aim.scrolled(-50., false, after(2_000));
+        aim.scrolled(-10., true, after(2_050));
+        aim.touched(110., after(2_100));
+        assert_eq!(aim.take(), Meant::Now);
+        aim.laid_out(stand(&[1, 2, 3], -10.), after(2_110));
+        aim.touched(80., after(2_120));
         assert_eq!(aim.take(), Meant::Now);
     }
 

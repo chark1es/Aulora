@@ -85,6 +85,29 @@ const STUBS: &[Stub] = &[
         module: "list",
         ..LISTENER
     },
+    // A page with fields. It sees every touch before what is on it does, and says when it has
+    // scrolled. The wheel of a mouse comes as another kind of event.
+    Stub {
+        class: "PageScroll",
+        parent: Type("android.widget.ScrollView", "ScrollView"),
+        interface: false,
+        takes: &[pass(CONTEXT, "context")],
+        methods: &[
+            watch(BOOLEAN, "dispatchTouchEvent", &[pass(TOUCH, "touch")]),
+            watch(BOOLEAN, "onGenericMotionEvent", &[pass(TOUCH, "touch")]),
+            step(
+                "onScrollChanged",
+                &[
+                    skip(INT, "left"),
+                    pass(INT, "top"),
+                    skip(INT, "oldLeft"),
+                    pass(INT, "oldTop"),
+                ],
+            ),
+        ],
+        module: "list",
+        ..LISTENER
+    },
     Stub {
         class: "ButtonListener",
         parent: Type("android.view.View$OnClickListener", "OnClickListener"),
@@ -191,7 +214,7 @@ const STUBS: &[Stub] = &[
     // Android's own way to follow a link has the text take every touch, and then nothing of
     // the row around it can be tapped. This takes only those on a link, which opens in the
     // browser. A screen reader finds the links in the list of what to do with a message. A touch
-    // with a mark from `on_intercept_touch_event` is for the row, because that has just moved.
+    // with a mark from `callbacks::list` is for the row, because that has just moved.
     Stub {
         class: "MessageText",
         parent: Type("android.widget.TextView", "TextView"),

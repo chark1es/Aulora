@@ -3,6 +3,7 @@
 mod back;
 mod frame;
 mod list;
+mod page;
 mod rich;
 mod rows;
 mod style;
@@ -11,6 +12,7 @@ pub use back::Back;
 pub(crate) use frame::fit;
 pub use frame::{BACK_BUTTON, Frame, Heading, LINE_BUTTON};
 pub use list::{List, Place};
+pub use page::Page;
 pub use rich::{Look, Mark, set_rich_text};
 pub use rows::{Role, describe, describe_as, empty_row, full_width, hide, put};
 pub use style::{Style, TARGET};
@@ -45,6 +47,15 @@ pub fn argb(color: Color) -> jint {
 
 pub fn show_if(env: &mut Env, view: &View, visible: bool) -> Result<()> {
     view.set_visibility(env, if visible { VISIBLE } else { GONE })
+}
+
+/// How far a view is from the left and from the top of the window.
+pub fn place_of(env: &mut Env, view: &View) -> Result<(jint, jint)> {
+    let place = JIntArray::new(env, 2)?;
+    view.get_location_in_window(env, &place)?;
+    let mut left_and_top = [0; 2];
+    place.get_region(env, 0, &mut left_and_top)?;
+    Ok(left_and_top.into())
 }
 
 /// Has a screen reader say `text`.

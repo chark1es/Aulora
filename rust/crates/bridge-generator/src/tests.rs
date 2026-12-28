@@ -37,6 +37,25 @@ fn the_activity_calls_android_first_and_numbers_its_session() {
     assert!(!java.contains("super.dump("));
 }
 
+/// A page scrolls as Android has it scroll, and Rust only looks on.
+#[test]
+fn a_view_that_is_watched_still_decides() {
+    let java = source(&UI, "PageScroll");
+    assert!(java.contains(
+        "public boolean dispatchTouchEvent(android.view.MotionEvent touch) {\n        \
+         nativeDispatchTouchEvent(session, screen, touch);\n        \
+         return super.dispatchTouchEvent(touch);\n    }"
+    ));
+    assert!(java.contains("native void nativeDispatchTouchEvent(long session, int screen, "));
+    assert!(java.contains(
+        "super.onScrollChanged(left, top, oldLeft, oldTop);\n        \
+         nativeOnScrollChanged(session, screen, top, oldTop);"
+    ));
+    assert!(java.contains("PageScroll(long session, int screen, android.content.Context context)"));
+    let rust = UI.rust();
+    assert!(rust.contains("sig = (session: jlong, screen: jint, top: jint, old_top: jint),"));
+}
+
 /// Rust finds an activity by its number alone.
 #[test]
 fn sessions_of_different_classes_never_share_a_number() {
