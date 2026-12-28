@@ -98,7 +98,7 @@ pub(super) async fn register(
     limited(&state, &format!("register:{}", address.as_str()), 10, 2).await?;
     {
         let mut db = state.pool().acquire().await?;
-        proof::limit_mail(&mut db, now, &email).await?;
+        proof::limit_mail(&state, &mut db, &email).await?;
     }
     let hash = passwords::hash(wire.password).await?;
     let mut ctx = Ctx::begin(&state, None).await?;
@@ -119,7 +119,7 @@ pub(super) async fn password(
 ) -> Result<Response> {
     // An address that can't exist gets the answer of one that doesn't.
     let email = mail::address(&wire.email).unwrap_or_default();
-    let account_key = email_key("sign-in", &email);
+    let account_key = email_key(&state, "sign-in", &email)?;
     limited(&state, &format!("sign-in:{}", address.as_str()), 30, 20).await?;
     limited(&state, &account_key, 10, 2).await?;
     let found: Option<(String, Option<String>)> = {

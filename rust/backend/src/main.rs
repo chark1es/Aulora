@@ -1,9 +1,10 @@
 use anyhow::{anyhow, bail};
 use aulora_backend::{
-    Error, Settings, State, issue_setup_token, modules, operations::cli, recover_factor,
+    Error, Settings, State, import, issue_setup_token, modules, operations::cli, recover_factor,
     seed_owner, spawn_workers, start, start_serving, stopped,
 };
-use std::net::SocketAddr;
+use sqlx::PgPool;
+use std::{net::SocketAddr, path::Path};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -22,6 +23,10 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(32)
         .connect(&url)
         .await?;
+    // Before the server is built, because that refuses while an import is open.
+    if let ["import", rest @ ..] = &args[..] {
+        return move_from_1x(&pool, &settings, rest).await;
+    }
     if !args.is_empty() {
         settings.without_keys = true;
         let (_, state) = start(pool, settings, modules()).await?;
@@ -35,7 +40,11 @@ async fn main() -> anyhow::Result<()> {
     if seed_owner(&state).await.map_err(failure)? {
         println!("the owner's account was created");
     }
-    spawn_workers(&state, 4);
+    if import::open(&state).await? {
+        spawn_workers(&state, 4);
+    } else {
+        eprintln!("this is a rehearsal of an import, so no job runs and no mail leaves");
+    }
     println!("listening on {address}");
     axum::serve(
         listener,
@@ -72,6 +81,60 @@ async fn command(state: &State, args: &[&str]) -> anyhow::Result<()> {
             println!("the second factor was removed and every session ended");
         }
         _ => bail!("{}", cli::USAGE),
+    }
+    Ok(())
+}
+
+const IMPORT_USAGE: &str =
+    "usage: aulora import <directory> --digest <sha256> [--rehearsal] [--json]
+       aulora import --verify <directory> [--accept-rejected <number>] [--json]
+       aulora import --status";
+
+/// Moves the export of a frozen 1.x server into an empty database.
+async fn move_from_1x(pool: &PgPool, settings: &Settings, args: &[&str]) -> anyhow::Result<()> {
+    let (mut directory, mut digest, mut accepted) = (None, None, 0);
+    let (mut verify, mut rehearsal, mut json) = (false, false, false);
+    let usage = || anyhow!(IMPORT_USAGE);
+    if args == ["--status"] {
+        if let Some(why) = import::refusal(pool, settings).await? {
+            println!("{why}");
+        }
+        return Ok(());
+    }
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--verify" => verify = true,
+            "--rehearsal" => rehearsal = true,
+            "--json" => json = true,
+            "--digest" => digest = Some(args.next().ok_or_else(usage)?),
+            "--accept-rejected" => {
+                let number = args.next().ok_or_else(usage)?;
+                accepted = number.parse().map_err(|_| usage())?;
+            }
+            option if option.starts_with("--") => return Err(usage()),
+            path if directory.is_none() => directory = Some(Path::new(path)),
+            _ => return Err(usage()),
+        }
+    }
+    let directory = directory.ok_or_else(usage)?;
+    let report = if verify {
+        if digest.is_some() || rehearsal {
+            return Err(usage());
+        }
+        import::verify(pool, settings, modules(), directory, accepted).await?
+    } else {
+        let mut options = import::Options::new(digest.ok_or_else(usage)?);
+        options.rehearsal = rehearsal;
+        import::run(pool, settings, modules(), directory, &options).await?
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{report}");
+    }
+    if verify && !report.verified {
+        bail!("the import isn't verified");
     }
     Ok(())
 }

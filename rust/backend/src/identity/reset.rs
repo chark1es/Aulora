@@ -75,7 +75,7 @@ pub(super) async fn forgot(
     limited(&state, &format!("reset:{}", address.as_str()), 10, 2).await?;
     {
         let mut db = state.pool().acquire().await?;
-        limit_mail(&mut db, state.now(), &email).await?;
+        limit_mail(&state, &mut db, &email).await?;
     }
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;

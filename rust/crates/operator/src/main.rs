@@ -3,6 +3,7 @@ use aulora_operator::{
     check,
     env_file::{EnvFile, is_name},
     host::{Folder, Host, Machine, ask, ask_secret},
+    import::{self, Step},
     install::{self, Options, Unfinished},
     release, service, settings,
     update::{self, Updater},
@@ -27,6 +28,12 @@ The installation is in ./aulora unless --dir says otherwise.
       --no-start           write the files and stop
       --release <url>      take the version announced there
       --local-images <tag> use images that were built on this machine
+  import <folder>          move the export of a 1.x server into an empty database
+      --digest <sha256>    as `bridge export` printed it
+      --rehearsal          try it. This database can never become a real server
+      --verify             afterwards: compare the database with the export
+      --accept-rejected <number>  if the report names damaged rows, exactly so many
+      --json               print the whole report
   check                    look for problems, on this machine and in the server
   test-mail <address>      send a test mail
 
@@ -64,7 +71,9 @@ struct Args {
     values: Vec<(String, String)>,
 }
 
-const WITH_VALUE: [&str; 8] = [
+const WITH_VALUE: [&str; 10] = [
+    "--digest",
+    "--accept-rejected",
     "--dir",
     "--set",
     "--answers",
@@ -74,7 +83,10 @@ const WITH_VALUE: [&str; 8] = [
     "--local-images",
     "--url",
 ];
-const FLAGS: [&str; 11] = [
+const FLAGS: [&str; 14] = [
+    "--rehearsal",
+    "--verify",
+    "--json",
     "--calls",
     "--relay",
     "--yes",
@@ -186,6 +198,19 @@ fn run() -> anyhow::Result<()> {
     };
     match words[..] {
         ["install"] => install::run(&host, &folder, &args.options()?),
+        ["import", export] => {
+            let step = match (args.value("--digest"), args.has("--verify")) {
+                (Some(digest), false) => Step::Copy {
+                    digest: digest.to_owned(),
+                    rehearsal: args.has("--rehearsal"),
+                },
+                (None, true) => Step::Verify {
+                    accept_rejected: args.value("--accept-rejected").map(str::to_owned),
+                },
+                _ => bail!("import needs either --digest <sha256> or --verify"),
+            };
+            import::run(&host, &folder, export.as_ref(), &step, args.has("--json"))
+        }
         ["check"] => {
             ensure!(
                 check::all(&host, &folder)?,

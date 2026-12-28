@@ -5,9 +5,9 @@ use crate::{
 };
 use anyhow::{Context, anyhow, bail};
 use aulora_crypto::{
-    BoxFuture, Error as KeyError, HttpClient, HttpRequest, HttpResponse, KeyState, Keyring,
-    NewVersion, ProviderError, ProviderKind, Providers, Registry, Remote, RotationError, Secret,
-    Status, StoreError, TransportFailed, VersionRecord, rotate,
+    BoxFuture, ConfigError, Error as KeyError, HttpClient, HttpRequest, HttpResponse, KeyState,
+    Keyring, NewVersion, ProviderError, ProviderKind, Providers, Registry, Remote, RotationError,
+    Secret, Status, StoreError, TransportFailed, VersionRecord, rotate,
 };
 use sqlx::PgPool;
 use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
@@ -15,10 +15,11 @@ use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 /// For one request to a key manager, with its redirects.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-fn providers(settings: &Settings) -> anyhow::Result<Providers> {
+/// Where the operator's variables say that each key comes from.
+pub(crate) fn providers(settings: &Settings) -> Result<Providers, ConfigError> {
     let remote = Remote::new(Arc::new(Bridge(settings.outbound.clone())), TIMEOUT);
     let lookup = |name: &str| settings.env.get(name).map(str::to_owned);
-    Ok(Providers::from_env(&lookup, &remote)?)
+    Providers::from_env(&lookup, &remote)
 }
 
 /// The registered keys as they are, to look at. It registers nothing, and a
@@ -246,7 +247,7 @@ impl HttpClient for Bridge {
     }
 }
 
-struct PgRegistry(PgPool);
+pub(crate) struct PgRegistry(pub PgPool);
 
 impl PgRegistry {
     async fn changed(&self, sql: &str, values: &[&str]) -> Result<bool, StoreError> {
@@ -342,4 +343,15 @@ impl Registry for PgRegistry {
         )
         .await
     }
+}
+
+/// Activates the key that these variables describe, as an operator's rotation
+/// does.
+#[cfg(test)]
+pub(crate) async fn rotate_to(state: &crate::State, env: &crate::Env) -> anyhow::Result<()> {
+    let remote = Remote::new(Arc::new(Bridge(state.outbound().clone())), TIMEOUT);
+    let lookup = |name: &str| env.get(name).map(str::to_owned);
+    let providers = Providers::from_env(&lookup, &remote)?;
+    rotate(state.keys(), &providers, &PgRegistry(state.pool().clone())).await?;
+    Ok(())
 }

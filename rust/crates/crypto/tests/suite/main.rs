@@ -1,6 +1,7 @@
 mod envelopes;
 mod factors;
 mod files;
+mod fingerprint;
 mod postgres;
 mod providers;
 mod reseal;

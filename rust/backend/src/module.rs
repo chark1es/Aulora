@@ -1,6 +1,10 @@
 //! How a feature plugs in. Each feature exports one [`Module`] and lists it in
 //! [`crate::modules`]. Two features never share a file.
-use crate::{Ctx, Error, Result, Run, State, View};
+use crate::{
+    Ctx, Error, MessageHook, Result, Run, State, View,
+    chat::HookEntry,
+    import::{self, Check, Import},
+};
 use aulora_api::Id;
 use axum::Router;
 use serde::{Serialize, de::DeserializeOwned};
@@ -199,10 +203,13 @@ pub struct Module {
     pub(crate) streams: Vec<(&'static str, StreamEntry)>,
     pub(crate) jobs: Vec<(&'static str, JobEntry)>,
     pub(crate) cleanups: Vec<CleanupEntry>,
+    pub(crate) message_hooks: Vec<HookEntry>,
     pub(crate) append_only: Vec<&'static str>,
     pub(crate) kept: Vec<&'static str>,
     pub(crate) capabilities: Vec<&'static str>,
     pub(crate) routes: Option<Router<State>>,
+    pub(crate) imports: Vec<import::Entry>,
+    pub(crate) import_checks: Vec<import::CheckEntry>,
 }
 
 impl Module {
@@ -271,6 +278,21 @@ impl Module {
         });
         self
     }
+    /// Moves this feature's part of one 1.x table. See [`crate::import`].
+    pub fn import<I: Import>(mut self) -> Self {
+        self.imports.push(import::Entry::new::<I>());
+        self
+    }
+    /// Compares what the whole feature does after an import with 1.x.
+    pub fn import_check<C: Check>(mut self) -> Self {
+        self.import_checks.push(import::CheckEntry::new::<C>());
+        self
+    }
+    /// Takes part in the transaction of every message, see the chat README.
+    pub fn message_hook<H: MessageHook>(mut self) -> Self {
+        self.message_hooks.push(HookEntry::of::<H>());
+        self
+    }
     /// Announced in the public configuration, so that clients can show the feature.
     pub fn capability(mut self, name: &'static str) -> Self {
         self.capabilities.push(name);
@@ -293,6 +315,7 @@ pub(crate) struct Registry {
     pub streams: HashMap<&'static str, StreamEntry>,
     pub jobs: HashMap<&'static str, JobEntry>,
     pub cleanups: Vec<CleanupEntry>,
+    pub message_hooks: Vec<HookEntry>,
     pub capabilities: Vec<String>,
 }
 
@@ -336,6 +359,10 @@ impl Registry {
             cleanups: modules
                 .iter_mut()
                 .flat_map(|m| m.cleanups.drain(..))
+                .collect(),
+            message_hooks: modules
+                .iter_mut()
+                .flat_map(|m| m.message_hooks.drain(..))
                 .collect(),
             capabilities,
         }

@@ -101,7 +101,7 @@ pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
         &random_key()?,
     )?;
     ensure!(wrapped.starts_with("vault:"), "Vault sealed nothing");
-    if env.get("AULORA_ENCRYPTION_KEY").is_some() {
+    if crate::check::root_key(&env).is_some() {
         let old = env.get("AULORA_ENCRYPTION_KEY_VERSION").unwrap_or("1");
         let new = old
             .parse::<u32>()

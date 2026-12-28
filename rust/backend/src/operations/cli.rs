@@ -23,6 +23,9 @@ In the running server:
   go-live                         let a restored copy act as the real server
 
 In a container of its own:
+  import <folder> --digest <sha256>   move the export of a 1.x server in
+  import --verify <folder>            compare it with the export
+  import --status                     say why no server may start on it
   setup-database                  roles, database, migrations and rights
   schema                          the newest migration and how many ran
   backup run|watch|list           make one, serve requests and nights, list

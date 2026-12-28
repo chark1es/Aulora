@@ -391,7 +391,6 @@ pub(super) async fn exchange(
     Body(wire): Body<Exchange>,
 ) -> Result<Response> {
     let mut ctx = Ctx::begin(&state, None).await?;
-    let now = ctx.now;
     let identity = collect(&mut ctx, &wire.code, &wire.verifier).await?;
     let mut ended = false;
     let sign_in = match accounts::resolve(&mut ctx, &identity, false).await? {
@@ -402,7 +401,7 @@ pub(super) async fn exchange(
             sign_in::noting(sign_in, removed)
         }
         Resolved::Unproven(email) => {
-            proof::limit_mail(ctx.db(), now, &email).await?;
+            proof::limit_mail(&state, ctx.db(), &email).await?;
             let mailed = proof::ask(&mut ctx, &email, Purpose::Provider(&identity)).await?;
             SignIn::Verify(mailed)
         }

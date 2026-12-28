@@ -7,6 +7,7 @@ use serde_json::Value;
 
 pub mod access;
 pub mod administration;
+pub mod chat;
 mod frame;
 mod id;
 pub mod identity;

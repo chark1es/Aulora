@@ -66,6 +66,27 @@ around the network. `NODE_IP` is the only exception, and never a range. `TURN_UR
 that the apps can reach. `auloractl check` sends
 data through the relay to LiveKit and back.
 
+## Moving from 1.x
+
+[The guide](../../docs/rust-redesign/import.md) says what to export, which old settings to bring, and
+what changes for people. On the new machine:
+
+```sh
+auloractl install --no-start --answers my.env      # with the old secrets and sign-in settings
+auloractl import /path/to/export --digest <sha256>
+auloractl import /path/to/export --verify
+auloractl install                                  # starts it. Look at it before you send anyone there
+```
+
+- `import` keeps the server and the backups stopped and shows the export to the importer read-only. If it
+  is interrupted, run the same command again.
+- No server starts on an import that isn't finished and verified. `install`, `check` and `update` say so
+  at once.
+- A server from 1.x without `AULORA_ENCRYPTION_KEY` was sealed with `INSTANCE_SECRET`. Set that, and the
+  installer makes no other key.
+- `--rehearsal` tries the move with any 1.x build. With `AULORA_OPEN_REHEARSAL=1` a server starts on it. It
+  runs no jobs and reaches nobody, and the database can never become the real server.
+
 ## Updates
 
 ```sh
