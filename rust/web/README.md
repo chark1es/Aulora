@@ -191,7 +191,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
 | Later: administration | 65 kB (now 50 kB) |
-| Later: connected accounts | 30 kB (not measured yet) |
+| Later: connected accounts | 41.5 kB (39.4 kB when measured) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |
