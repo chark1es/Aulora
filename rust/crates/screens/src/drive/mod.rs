@@ -3,6 +3,7 @@
 //! what a tap means. A phone shows files, and the desktop changes what is in them.
 
 mod about;
+mod changing;
 mod desks;
 mod loads;
 mod reading;
@@ -19,12 +20,16 @@ use aulora_client_files::{
     viewer::{Viewer, kind},
     words::{clean, size},
 };
-use aulora_drive::{Drive, Fresh, Sheet};
+use aulora_drive::{Drive, Fresh, Sheet, Take};
+use aulora_people::Of;
 use serde::{Deserialize, Serialize};
 
-pub use self::desks::{Back, Job};
+pub use self::{
+    changing::Text,
+    desks::{Back, Job},
+};
 pub(crate) use self::{
-    desks::{Desk, Desks},
+    desks::{Desk, Desks, SLOT},
     loads::is_load,
 };
 use self::{
@@ -54,6 +59,14 @@ pub enum Pane {
     Row(Id, usize, usize),
     /// One page of a PDF, from zero, as large as someone wants it.
     Page(Id, u32),
+    Name(Id),
+    /// Who may use it by name.
+    Sharing(Id),
+    Versions(Id),
+    /// An older one.
+    Version(Id, i64),
+    /// Whether others may read a picture as it is, by the number of the change that waits.
+    Question(u64),
 }
 
 /// A list of files. The server has no folders.
@@ -82,6 +95,44 @@ pub enum Act {
     /// Whether this phone keeps the file for reading without a connection.
     Keep(Id, bool),
     Save(Id),
+    SaveVersion(Id, i64),
+    /// Gives it the name that is in the field.
+    Rename(Id),
+    Move(Id, FilePlace),
+    /// Whether this person may edit it. Without that, they lose it.
+    Share(Id, Id, Option<bool>),
+    Delete(Id),
+    Undelete(Id),
+    /// Makes this version the current one.
+    Restore(Id, i64),
+    Answer(u64, Take),
+}
+
+impl Pane {
+    /// Whether it is there again after a restart.
+    pub(crate) fn lasts(&self) -> bool {
+        !matches!(self, Self::Question(_))
+    }
+
+    /// The list of people whose search stands above this screen.
+    pub(crate) fn list(&self) -> Option<Of> {
+        matches!(self, Self::Sharing(_)).then_some(Of::Choice)
+    }
+
+    /// The file that it is about.
+    fn file(&self) -> Option<&Id> {
+        match self {
+            Self::File(id)
+            | Self::About(id)
+            | Self::Row(id, ..)
+            | Self::Page(id, _)
+            | Self::Name(id)
+            | Self::Sharing(id)
+            | Self::Versions(id)
+            | Self::Version(id, _) => Some(id),
+            Self::Home | Self::List(_) | Self::Question(_) => None,
+        }
+    }
 }
 
 const OFFLINE: &str = "You’re offline, so this can be old.";
@@ -244,6 +295,8 @@ fn file_row(account: &Account, file: &File, list: &mut List<'_>) {
     if file.deleted_at.is_none() {
         row.tap = Some((open(number, Pane::File(file.id.clone())), "Open"));
         row.more = Some(open(number, Pane::About(file.id.clone())));
+    } else if let Some(back) = changing::undelete(account, file) {
+        row.tap = Some((back, "Bring it back"));
     }
     if let Some(Mark::Conflicts(count)) = mark {
         row.badge = Some(Badge {
@@ -445,7 +498,7 @@ fn opened(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> Vie
     }
     pages(number, sheet, file, &mut list);
     if let Some(reading) = desk.reading(id) {
-        held(number, id, reading, &mut list);
+        held(number, id, reading, true, &mut list);
         let is_whole = status.is_none() && sheet.content().is_some();
         if is_whole && reading.pieces.is_empty() {
             list.row("empty", "", "This file is empty.");
@@ -520,8 +573,9 @@ fn one_page(account: &Account, desk: &Desk, id: &Id, at: u32) -> View {
     }
 }
 
-/// Lines and tables, as far as someone wanted to see them.
-fn held(number: u64, id: &Id, reading: &Reading, list: &mut List<'_>) {
+/// Lines and tables, as far as someone wanted to see them. Of an older version there is only the
+/// beginning, and nothing to choose.
+fn held(number: u64, id: &Id, reading: &Reading, is_current: bool, list: &mut List<'_>) {
     let pick = |title: &str, options: Vec<Choice>| {
         let pick = Pick {
             title: title.to_owned(),
@@ -530,7 +584,7 @@ fn held(number: u64, id: &Id, reading: &Reading, list: &mut List<'_>) {
         };
         Action::Pick(number, Box::new(pick))
     };
-    if reading.is_book && reading.tables.len() > 1 {
+    if is_current && reading.is_book && reading.tables.len() > 1 {
         let sheets = reading.tables.iter().enumerate();
         let sheets = sheets.map(|(at, table)| {
             let then = action(number, Act::Sheet(id.clone(), at));
@@ -542,7 +596,7 @@ fn held(number: u64, id: &Id, reading: &Reading, list: &mut List<'_>) {
         list.tap("sheet", "Sheet", name, sheets, "Choose another");
     }
     let groups = reading.groups();
-    if groups.len() > 1 {
+    if is_current && groups.len() > 1 {
         let shown = groups.iter().find(|(from, _)| *from == reading.column);
         let shown = shown.map_or("", |(_, name)| name.as_str()).to_owned();
         let options = groups.iter().map(|(from, name)| {
@@ -569,14 +623,22 @@ fn held(number: u64, id: &Id, reading: &Reading, list: &mut List<'_>) {
                 let own = list.row(&key, "", "");
                 own.cells = reading.cells(*table, *row);
                 let columns = reading.tables.get(*table).map_or(0, |own| own.columns);
-                if columns > COLUMNS || own.cells.as_ref().is_some_and(|own| own.is_cut()) {
+                let is_cut = own.cells.as_ref().is_some_and(|own| own.is_cut());
+                if is_current && (columns > COLUMNS || is_cut) {
                     let to = open(number, Pane::Row(id.clone(), *table, *row));
                     own.tap = Some((to, "Show the whole row"));
                 }
             }
         }
     }
-    if reading.pieces.len() > reading.most {
+    let has_wide = reading.tables.iter().any(|table| table.columns > COLUMNS);
+    if !is_current && (reading.pieces.len() > reading.most || has_wide) {
+        list.row(
+            "rest",
+            "",
+            "This is only a part of it. Save a copy to see the rest.",
+        );
+    } else if reading.pieces.len() > reading.most {
         let more = action(number, Act::MoreOf(id.clone()));
         list.tap("more", "Show more", "", more, "Show");
     }
@@ -630,6 +692,14 @@ impl Client {
             Pane::About(file) => about::view(own, numbers, desk, file),
             Pane::Row(file, table, row) => whole_row(own, numbers, desk, (file, *table, *row)),
             Pane::Page(file, page) => one_page(own, desk, file, *page),
+            Pane::Name(file) => changing::renaming(own, desk, file),
+            Pane::Sharing(file) => {
+                let people = &self.sections.people.of(account)?.people;
+                changing::sharing(own, numbers, desk, people, file)
+            }
+            Pane::Versions(file) => changing::versions(own, numbers, desk, file),
+            Pane::Version(file, version) => changing::version(own, numbers, desk, (file, *version)),
+            Pane::Question(change) => changing::question(own, desk, *change),
         };
         view.status = notice.or(view.status);
         Some(view)
@@ -671,7 +741,7 @@ impl Client {
                     Pane::Home => self.spots.remove(&Spot::Drive(account)),
                     Pane::List(_) => self.spots.remove(&Spot::Files(account)),
                     Pane::File(_) => self.spots.remove(&Spot::File(account)),
-                    Pane::About(_) | Pane::Row(..) | Pane::Page(..) => None,
+                    _ => None,
                 };
                 self.panes.push(account, crate::Pane::Drive(pane.clone()));
                 vec![]
@@ -702,6 +772,18 @@ impl Client {
                 self.hints.extend(hint);
                 vec![]
             }
+            Act::SaveVersion(file, version) => {
+                let hint = self.saving_version(account, file, *version);
+                self.hints.extend(hint);
+                vec![]
+            }
+            Act::Rename(_)
+            | Act::Move(..)
+            | Act::Share(..)
+            | Act::Delete(_)
+            | Act::Undelete(_)
+            | Act::Restore(..)
+            | Act::Answer(..) => self.change_act(account, act, now),
         }
     }
 
@@ -779,6 +861,14 @@ impl Client {
                 // Nothing of a file may stay in sight.
                 self.panes
                     .cut_in(&account, |pane| matches!(pane, crate::Pane::Drive(_)));
+            }
+            if let Some(desk) = self.sections.drive.of_mut(account) {
+                for gone in desk.closing() {
+                    self.panes.cut_in(
+                        &account,
+                        |pane| matches!(pane, crate::Pane::Drive(pane) if gone.fits(pane)),
+                    );
+                }
             }
             let mut wanted = Wanted::default();
             for pane in self.panes.open(&account) {

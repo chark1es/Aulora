@@ -62,9 +62,11 @@ impl Default for Reading {
 }
 
 impl Reading {
-    /// Follows what is there of the file now.
-    pub fn follow(&mut self, sheet: &Sheet) {
-        let Some((revision, content)) = sheet.content() else {
+    /// Follows what is there of this version of the file now.
+    pub fn follow(&mut self, sheet: Option<&Sheet>, revision: Option<i64>) {
+        let found = sheet.zip(revision);
+        let found = found.and_then(|(sheet, own)| Some((sheet, own, sheet.content_of(own)?)));
+        let Some((sheet, revision, content)) = found else {
             if self.from.is_some() {
                 // Nothing of it may stay.
                 *self = Self::default();

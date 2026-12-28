@@ -3,16 +3,20 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use aulora_account::{Accounts, Bytes, Now, Told};
-use aulora_api::{Failure, Id, files::Shelf};
+use aulora_api::{
+    Failure, Id,
+    files::{File, Shelf},
+};
 use aulora_client_files::{
     pages::MOST_BYTES,
     viewer::{Can, Pdf},
 };
-use aulora_drive::{Disk, Drive, Runner, Say, Step, To};
+use aulora_drive::{Disk, Drive, Runner, Say, Step, Take, To};
 use aulora_storage::{Account as Owner, Store};
 
 use super::{
-    Pane,
+    Pane, Text,
+    changing::{CLEANED, Doing, MOST_IN_NAME, known_name},
     loads::{Loads, State},
     reading::Reading,
 };
@@ -21,10 +25,14 @@ use crate::{
     chat::Hint,
     files::{self, Chore},
     finding::PAUSE,
+    input::Held,
+    keeping::{Keeper, What as Kept},
+    paper::{self, At, Paper, Typing},
     people::time,
     pictures::What,
     sections::{self, Outcome},
     stores::Work,
+    view::Button,
 };
 
 /// A phone shows files, and the desktop changes them.
@@ -32,6 +40,8 @@ const CAN: Can = Can {
     edit: false,
     pdf: Pdf::Server,
 };
+/// The names that somebody has typed and not saved.
+pub(crate) const SLOT: &str = "drive/names";
 /// There is one search at a time.
 pub(super) const VIEW: u64 = 1;
 const OFFLINE: &str = "This page can’t be loaded without a connection.";
@@ -68,8 +78,31 @@ impl Job {
 pub(super) struct Wanted {
     pub lists: Vec<Shelf>,
     pub files: Vec<Id>,
+    pub names: Vec<Id>,
+    /// Files whose versions are listed, and older versions that are shown.
+    pub versions: Vec<Id>,
+    pub old: Vec<(Id, i64)>,
+    pub questions: Vec<u64>,
     /// The first screen, with its search.
     pub is_searched: bool,
+}
+
+/// Screens that have nothing to show any more.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Gone {
+    Name(Id),
+    File(Id),
+    Question(u64),
+}
+
+impl Gone {
+    pub fn fits(&self, pane: &Pane) -> bool {
+        match self {
+            Self::Name(file) => *pane == Pane::Name(file.clone()),
+            Self::File(file) => pane.file() == Some(file),
+            Self::Question(act) => *pane == Pane::Question(*act),
+        }
+    }
 }
 
 pub(crate) struct Desk {
@@ -84,7 +117,16 @@ pub(crate) struct Desk {
     look_at: Option<u64>,
     readings: BTreeMap<Id, Reading>,
     loads: Loads,
+    old: BTreeMap<(Id, i64), Reading>,
     channels: Vec<Id>,
+    /// What someone changes, until the server has answered.
+    acts: BTreeMap<u64, (Id, Doing)>,
+    /// Changes that wait for an answer of this person.
+    asking: Vec<u64>,
+    gone: Vec<Gone>,
+    names: BTreeMap<Id, String>,
+    held: BTreeMap<Id, Held>,
+    keeper: Keeper,
     is_resting: bool,
 }
 
@@ -100,7 +142,9 @@ fn lost(load: u64, why: String) -> files::Part {
 
 impl Desk {
     fn new(accounts: &mut Accounts, number: u64, now: Now) -> Option<(Self, Outcome)> {
-        let kept = &accounts.account(number)?.kept;
+        let account = accounts.account(number)?;
+        let keeper = Keeper::new(account, SLOT);
+        let kept = &account.kept;
         let owner = Owner::new(kept.origin.as_str(), kept.user.as_str());
         let me = kept.user.clone();
         let (runner, first) = Runner::new(accounts, number, me, CAN, now);
@@ -114,10 +158,18 @@ impl Desk {
             look_at: None,
             readings: BTreeMap::new(),
             loads: Loads::default(),
+            old: BTreeMap::new(),
             channels: vec![],
+            acts: BTreeMap::new(),
+            asking: vec![],
+            gone: vec![],
+            names: BTreeMap::new(),
+            held: BTreeMap::new(),
+            keeper,
             is_resting: false,
         };
-        let out = this.carried(accounts, first, now);
+        let mut out = this.carried(accounts, first, now);
+        out.errands.push(this.keeper.open());
         Some((this, out))
     }
 
@@ -131,6 +183,50 @@ impl Desk {
 
     pub fn reading_mut(&mut self, file: &Id) -> Option<&mut Reading> {
         self.readings.get_mut(file)
+    }
+
+    pub fn old(&self, file: &Id, revision: i64) -> Option<&Reading> {
+        self.old.get(&(file.clone(), revision))
+    }
+
+    /// An open file, if this person may still see it.
+    pub fn known(&self, file: &Id) -> Option<&File> {
+        let sheet = self.drive().file(file)?;
+        sheet.file().filter(|_| !sheet.fresh().is_gone())
+    }
+
+    /// The name in its field, or the one that it has.
+    pub fn name_of(&self, file: &Id) -> String {
+        let typed = self.names.get(file).cloned();
+        typed.unwrap_or_else(|| self.known(file).map(known_name).unwrap_or_default())
+    }
+
+    fn acts_on(&self, file: &Id) -> impl Iterator<Item = (u64, Doing)> {
+        let own = self.acts.iter().filter(move |(_, (own, _))| own == file);
+        own.map(|(act, (_, doing))| (*act, *doing))
+    }
+
+    /// Something is on its way for this file.
+    pub fn is_changing(&self, file: &Id) -> bool {
+        self.acts_on(file).next().is_some()
+    }
+
+    pub fn is_looking(&self, file: &Id) -> bool {
+        self.acts_on(file)
+            .any(|(act, _)| self.drive().is_looking(act))
+    }
+
+    pub(super) fn closing(&mut self) -> Vec<Gone> {
+        std::mem::take(&mut self.gone)
+    }
+
+    /// Somebody has answered the question about this change.
+    pub fn answered(&mut self, act: u64, take: Option<Take>) {
+        self.asking.retain(|own| *own != act);
+        if take == Some(Take::Leave) {
+            // Nothing more comes of it.
+            self.acts.remove(&act);
+        }
     }
 
     /// Whether what stands in the field hasn't been looked for yet.
@@ -226,9 +322,34 @@ impl Desk {
                     out.chores.push(self.part(lost(load, why)));
                 }
             }
-            Say::Acted {
-                result: Err(why), ..
-            } => out.tells.push(why),
+            Say::Asks(act) => {
+                self.asking.push(act);
+                let question = crate::Pane::Drive(Pane::Question(act));
+                out.opens.push((self.number, question));
+            }
+            Say::Acted { act, result } => {
+                let own = self.acts.remove(&act);
+                self.answered(act, None);
+                match (result, own) {
+                    (Err(why), _) => out.tells.push(why),
+                    (Ok(()), Some((file, doing))) => {
+                        out.tells.extend(doing.words().map(str::to_owned));
+                        match doing {
+                            Doing::Name => self.gone.push(Gone::Name(file)),
+                            Doing::Delete => self.gone.push(Gone::File(file)),
+                            Doing::Restore | Doing::Other => {}
+                        }
+                    }
+                    (Ok(()), None) => {}
+                }
+            }
+            Say::Saved { act, .. } => {
+                if let Some((_, doing)) = self.acts.remove(&act) {
+                    // Whoever wanted others to see a picture has a copy for them now.
+                    let words = doing.words().unwrap_or(CLEANED);
+                    out.tells.push(words.to_owned());
+                }
+            }
             // Whoever draws a screen asks for the others.
             _ => {}
         }
@@ -253,6 +374,20 @@ impl Desk {
     ) -> (R, Outcome) {
         let (result, step) = self.runner.with(accounts, now, act);
         (result, self.carried(accounts, step, now))
+    }
+
+    /// Lets someone change this file, and remembers what they wait for.
+    pub(super) fn begin(
+        &mut self,
+        accounts: &mut Accounts,
+        file: &Id,
+        doing: Doing,
+        now: Now,
+        act: impl FnOnce(&mut Drive, aulora_drive::Now) -> (u64, aulora_drive::Out),
+    ) -> Outcome {
+        let (number, step) = self.runner.with(accounts, now, act);
+        self.acts.insert(number, (file.clone(), doing));
+        self.carried(accounts, step, now)
     }
 
     // What an app loads.
@@ -433,6 +568,18 @@ impl Desk {
     pub(super) fn follow(&mut self, accounts: &mut Accounts, wanted: Wanted, now: Now) -> Outcome {
         let mut out = Outcome::default();
         let old = std::mem::replace(&mut self.wanted, wanted);
+        // Whoever goes away from a question has said no.
+        for act in self.asking.clone() {
+            if !self.wanted.questions.contains(&act) {
+                self.answered(act, Some(Take::Leave));
+                out.join(self.call(accounts, now, |drive, now| {
+                    drive.answer(act, Take::Leave, now)
+                }));
+            }
+        }
+        let asked = self.wanted.questions.iter().copied();
+        let over = asked.filter(|act| !self.asking.contains(act));
+        self.gone.extend(over.map(Gone::Question));
         let new_lists = self.wanted.lists.clone();
         for shelf in new_lists.iter().filter(|own| !old.lists.contains(own)) {
             out.join(self.call(accounts, now, |drive, now| drive.open_list(shelf, now)));
@@ -460,14 +607,100 @@ impl Desk {
                 drive.tick(now)
             }));
         }
+        for file in self.wanted.versions.clone() {
+            if !old.versions.contains(&file) {
+                out.join(self.call(accounts, now, |drive, now| drive.history(&file, now)));
+            }
+        }
+        out.join(self.follow_old(accounts, now));
+        self.follow_names(now);
         let drive = self.runner.drive();
         for (file, reading) in &mut self.readings {
-            match drive.file(file) {
-                Some(sheet) => reading.follow(sheet),
-                None => *reading = Reading::default(),
+            let sheet = drive.file(file);
+            let revision = sheet.and_then(|sheet| Some(sheet.content()?.0));
+            reading.follow(sheet, revision);
+        }
+        for ((file, revision), reading) in &mut self.old {
+            reading.follow(drive.file(file), Some(*revision));
+        }
+        out
+    }
+
+    /// Reads older versions that are shown.
+    fn follow_old(&mut self, accounts: &mut Accounts, now: Now) -> Outcome {
+        let mut out = Outcome::default();
+        let wanted = self.wanted.old.clone();
+        self.old.retain(|own, _| wanted.contains(own));
+        for own in wanted {
+            let (file, revision) = own.clone();
+            self.old.entry(own).or_default();
+            let drive = self.runner.drive();
+            let waits = drive.file(&file).is_some_and(|sheet| {
+                let is_new = sheet.content_of(revision).is_none();
+                is_new && sheet.can_read() && sheet.problem(revision).is_none()
+            });
+            // Asking once more for one that is on its way changes nothing.
+            if waits && drive.is_online() {
+                out.join(self.call(accounts, now, |drive, now| {
+                    drive.read_version(&file, revision, now)
+                }));
             }
         }
         out
+    }
+
+    /// A name that somebody typed goes with its screen.
+    fn follow_names(&mut self, now: Now) {
+        let wanted = &self.wanted.names;
+        self.names.retain(|file, _| wanted.contains(file));
+        self.held.retain(|file, _| wanted.contains(file));
+        self.remember(now);
+    }
+
+    fn words(&self) -> String {
+        if self.names.is_empty() {
+            return String::new();
+        }
+        let names: Vec<(&Id, &String)> = self.names.iter().collect();
+        serde_json::to_string(&names).unwrap_or_default()
+    }
+
+    fn remember(&mut self, now: Now) {
+        let words = self.words();
+        self.keeper.remember(&words, now);
+    }
+
+    fn page(&self, file: &Id) -> Option<paper::Page> {
+        let known = known_name(self.known(file)?);
+        let name = self.name_of(file);
+        let empty = Held::default();
+        let held = self.held.get(file).unwrap_or(&empty);
+        let is_saving = self.acts_on(file).any(|(_, doing)| doing == Doing::Name);
+        let state = if is_saving {
+            Some(("Saving…", false))
+        } else if name.trim().is_empty() {
+            Some(("Enter a name.", true))
+        } else if name.trim().len() > MOST_IN_NAME {
+            Some(("This name is too long.", true))
+        } else {
+            None
+        };
+        let mut buttons = vec![];
+        if state.is_none() && name.trim() != known {
+            let save = super::action(self.number, super::Act::Rename(file.clone()));
+            buttons.push(Button::main(save, "Save"));
+        }
+        let field = paper::Field {
+            label: "Name",
+            fill: held.fill(&name),
+            state: state.map(|(words, needs)| (words.to_owned(), needs)),
+            ..paper::Field::default()
+        };
+        Some(paper::Page {
+            fields: vec![field],
+            buttons,
+            has_marks: false,
+        })
     }
 
     /// Everyone whose name stands on these screens.
@@ -481,9 +714,18 @@ impl Desk {
         let open = open.filter_map(|file| drive.file(file)?.file());
         let mut all = vec![];
         for file in lists.chain(found).chain(open) {
-            for user in [&file.saved_by, &file.owner] {
+            let named = file.people.iter().map(|person| &person.user);
+            for user in [&file.saved_by, &file.owner].into_iter().chain(named) {
                 if !all.contains(user) {
                     all.push(user.clone());
+                }
+            }
+        }
+        for file in &self.wanted.versions {
+            let versions = drive.file(file).and_then(|sheet| sheet.versions());
+            for version in versions.into_iter().flat_map(|own| own.latest_first()) {
+                if !all.contains(&version.author) {
+                    all.push(version.author.clone());
                 }
             }
         }
@@ -523,6 +765,24 @@ impl Desks {
 
     pub fn accounts(&self) -> Vec<u64> {
         self.0.keys().copied().collect()
+    }
+
+    /// The store has the names that somebody typed.
+    pub fn kept(&mut self, account: u64, what: Kept) {
+        let Some(desk) = self.0.get_mut(&account) else {
+            return;
+        };
+        match what {
+            Kept::Rested => desk.keeper.rested(),
+            Kept::Opened(words) => {
+                let names: Vec<(Id, String)> = serde_json::from_str(&words).unwrap_or_default();
+                // Nothing that was typed since is replaced.
+                for (file, name) in names {
+                    desk.names.entry(file).or_insert(name);
+                }
+                desk.keeper.opened(&words);
+            }
+        }
     }
 
     /// The store of an account has something to say.
@@ -590,7 +850,8 @@ impl sections::Part for Desks {
     }
 
     fn wake(&self) -> Option<u64> {
-        let wakes = self.0.values().flat_map(|desk| [desk.wake, desk.look_at]);
+        let desks = self.0.values();
+        let wakes = desks.flat_map(|desk| [desk.wake, desk.look_at, desk.keeper.wake()]);
         wakes.flatten().min()
     }
 
@@ -598,6 +859,10 @@ impl sections::Part for Desks {
         let mut out = Outcome::default();
         for desk in self.0.values_mut() {
             out.join(desk.look_now(accounts, now));
+            if desk.keeper.is_due(now) {
+                let words = desk.words();
+                out.errands.extend(desk.keeper.write_down(words));
+            }
             if desk.wake.is_some_and(|at| at <= now.ticks) {
                 out.join(desk.call(accounts, now, Drive::tick));
             }
@@ -614,7 +879,8 @@ impl sections::Part for Desks {
     fn pause(&mut self, accounts: &mut Accounts, now: Now) -> Outcome {
         let mut out = Outcome::default();
         for desk in self.0.values_mut() {
-            out.join(desk.call(accounts, now, Drive::rest));
+            let words = desk.words();
+            out.errands.extend(desk.keeper.rest(words));
             desk.is_resting = true;
             out.errands.push(desk.store(Job::Rest));
         }
@@ -622,12 +888,50 @@ impl sections::Part for Desks {
     }
 
     fn is_resting(&self) -> bool {
-        self.0.values().any(|desk| desk.is_resting)
+        let mut desks = self.0.values();
+        desks.any(|desk| desk.is_resting || desk.keeper.is_resting())
     }
 
     fn go_on(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         for desk in self.0.values_mut() {
             desk.is_resting = false;
+            desk.keeper.rested();
+        }
+        Outcome::default()
+    }
+
+    fn page(&self, _: &Accounts, (account, paper): (u64, &Paper), _: Now) -> Option<paper::Page> {
+        let Paper::Drive(Text::Name(file)) = paper else {
+            return None;
+        };
+        self.of(account)?.page(file)
+    }
+
+    fn held(&mut self, (account, paper, field): At<'_>) -> Option<&mut Held> {
+        let Paper::Drive(Text::Name(file)) = paper else {
+            return None;
+        };
+        let desk = self.0.get_mut(&account).filter(|_| field == 0)?;
+        Some(desk.held.entry(file.clone()).or_default())
+    }
+
+    fn wrote(
+        &mut self,
+        _: &mut Accounts,
+        (account, paper, field): At<'_>,
+        typing: Typing,
+        now: Now,
+    ) -> Outcome {
+        if let (Paper::Drive(Text::Name(file)), Some(desk)) = (paper, self.0.get_mut(&account))
+            && field == 0
+        {
+            let known = desk.name_of(file);
+            let held = desk.held.entry(file.clone()).or_default();
+            let both = held.wrote(typing.text, typing.chosen, typing.is_composing, &known);
+            if both != known {
+                desk.names.insert(file.clone(), both);
+                desk.remember(now);
+            }
         }
         Outcome::default()
     }
@@ -643,11 +947,20 @@ impl Pane {
                     wanted.lists.push(shelf);
                 }
             }
-            Self::File(file) | Self::About(file) | Self::Row(file, ..) | Self::Page(file, _) => {
-                if !wanted.files.contains(file) {
-                    wanted.files.push(file.clone());
-                }
+            Self::Name(file) => wanted.names.push(file.clone()),
+            Self::Versions(file) => wanted.versions.push(file.clone()),
+            Self::Version(file, revision) => {
+                // It says who saved it, and when.
+                wanted.versions.push(file.clone());
+                wanted.old.push((file.clone(), *revision));
             }
+            Self::Question(act) => wanted.questions.push(*act),
+            Self::File(_) | Self::About(_) | Self::Row(..) | Self::Page(..) | Self::Sharing(_) => {}
+        }
+        if let Some(file) = self.file()
+            && !wanted.files.contains(file)
+        {
+            wanted.files.push(file.clone());
         }
     }
 }

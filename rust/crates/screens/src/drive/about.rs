@@ -5,7 +5,9 @@ use aulora_api::{Id, files::File};
 use aulora_client_files::{rights::Rights, viewer::Viewer};
 use aulora_drive::{Fresh, Sheet};
 
-use super::{Act, Desk, action, age, conflicts, listing, name, place, sort, weight, who};
+use super::{
+    Act, Desk, LOADING, action, age, changing, conflicts, listing, name, place, sort, weight, who,
+};
 use crate::{
     Numbers,
     rows::List,
@@ -33,12 +35,30 @@ pub(super) fn view(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &I
     }
     let title = file.map_or_else(|| "File".to_owned(), name);
     let mut view = listing(title, None, list);
-    view.status = age(drive, fresh);
+    view.status = state(desk, id);
     view
 }
 
+/// What is happening to a file, or how old this is.
+pub(super) fn state(desk: &Desk, id: &Id) -> Option<String> {
+    let drive = desk.drive();
+    let Some(sheet) = drive.file(id) else {
+        return Some(LOADING.to_owned());
+    };
+    let words = if sheet.fresh().is_gone() {
+        return age(drive, sheet.fresh());
+    } else if desk.is_looking(id) {
+        "Looking whether the picture says where it was taken…"
+    } else if desk.is_changing(id) {
+        "One moment…"
+    } else {
+        return age(drive, sheet.fresh());
+    };
+    Some(words.to_owned())
+}
+
 fn rows(account: &Account, desk: &Desk, (sheet, file): (&Sheet, &File), list: &mut List<'_>) {
-    let (number, id) = (account.number, &file.id);
+    let number = account.number;
     let user = &account.kept.user;
     list.row("sort", sort(file), weight(file));
     let by = format!("Saved by {}", who(account, &file.saved_by));
@@ -51,8 +71,14 @@ fn rows(account: &Account, desk: &Desk, (sheet, file): (&Sheet, &File), list: &m
     }
     if let Err(why) = (Rights { file, user }).read() {
         list.row("why", "", why.message());
-        return;
+    } else {
+        copies(number, desk, (sheet, file), list);
     }
+    changing::offer(account, file, list);
+}
+
+fn copies(number: u64, desk: &Desk, (sheet, file): (&Sheet, &File), list: &mut List<'_>) {
+    let id = &file.id;
     if can_stay(sheet) {
         let kept = desk.drive().kept(id) == Some(true);
         let turn = action(number, Act::Keep(id.clone(), !kept));

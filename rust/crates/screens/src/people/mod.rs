@@ -292,7 +292,7 @@ fn state(people: &People, of: Of) -> Option<String> {
     is_empty.then(|| "Nobody has a name like this.".to_owned())
 }
 
-fn more(account: u64, people: &People, of: Of, list: &mut List<'_>) {
+pub(crate) fn more(account: u64, people: &People, of: Of, list: &mut List<'_>) {
     if people.listed(of).more {
         let more = action(account, Act::More(of));
         list.tap("more", "Show more", "", more, "Show");
@@ -609,6 +609,7 @@ impl Client {
         let of = match self.panes.top()? {
             crate::Pane::People(pane) => pane.list(),
             crate::Pane::Channels(pane) => pane.list(),
+            crate::Pane::Drive(pane) => pane.list(),
             _ => None,
         };
         Some((*self.panes.here()?, of?))
@@ -715,6 +716,7 @@ impl Client {
                 match pane {
                     crate::Pane::People(pane) => pane.wants(&mut wanted),
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
+                    crate::Pane::Drive(pane) => wanted.lists.extend(pane.list()),
                     crate::Pane::Room(room) => {
                         wanted.people.extend(beside::authors(&self.rooms, room));
                     }

@@ -138,6 +138,7 @@ impl Sections {
         match paper {
             Paper::Setting(..) => &self.setting,
             Paper::People(_) => &self.people,
+            Paper::Drive(_) => &self.drive,
         }
     }
 
@@ -145,6 +146,7 @@ impl Sections {
         match paper {
             Paper::Setting(..) => &mut self.setting,
             Paper::People(_) => &mut self.people,
+            Paper::Drive(_) => &mut self.drive,
         }
     }
 

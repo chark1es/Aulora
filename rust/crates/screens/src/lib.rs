@@ -138,7 +138,7 @@ impl Pane {
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
-            Self::Drive(_) => true,
+            Self::Drive(pane) => pane.lasts(),
             Self::Message(..)
             | Self::Delete(..)
             | Self::Emoji(..)
@@ -461,8 +461,11 @@ impl Client {
                     self.take(outcome)
                 }
                 Backs::Settings(None) | Backs::Drive(None) | Backs::Words(None) => vec![],
+                Backs::Words(Some(back)) if back.slot == drive::SLOT => {
+                    self.sections.drive.kept(account, back.what);
+                    vec![]
+                }
                 Backs::Words(Some(back)) => {
-                    // There is only one part yet that keeps words like this.
                     debug_assert_eq!(back.slot, people::SLOT);
                     let desks = &mut self.sections.people;
                     let outcome = desks.back(&mut self.accounts, account, back.what, now);

@@ -885,14 +885,6 @@ impl Drive {
         self.finish(now)
     }
 
-    /// The app can end at any moment from now on. Writes down what waits for that.
-    pub fn rest(&mut self, now: Now) -> Out {
-        if self.write_at.is_some() {
-            self.write_down();
-        }
-        self.finish(now)
-    }
-
     /// After the time in [`Out::wake`].
     pub fn tick(&mut self, now: Now) -> Out {
         if self.write_at.is_some_and(|at| at <= now.ticks) {
