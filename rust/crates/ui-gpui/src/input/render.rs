@@ -8,7 +8,7 @@ type RunLayout = Rc<RefCell<Option<Drawn>>>;
 
 /// The lines, and where on screen they are.
 struct Drawn {
-    lines: Lines,
+    lines: Rc<Lines>,
     origin: Point<Pixels>,
     height: Pixels,
 }
@@ -344,6 +344,7 @@ impl TextInput {
             // stands there: see `Shell::talk_down`.
             .key_context(match (self.marked_range.is_some(), self.is_area()) {
                 (true, _) => "Typing",
+                (false, true) if self.enters => "Typing TextInput TextArea TextPage",
                 (false, true) => "Typing TextInput TextArea",
                 (false, false) => "Typing TextInput",
             })
@@ -565,7 +566,7 @@ mod tests {
     use super::*;
 
     /// The lines of the last frame.
-    fn drawn(field: &TextInput) -> Lines {
+    fn drawn(field: &TextInput) -> Rc<Lines> {
         field.last_layout.as_ref().unwrap().visual()
     }
     fn width(field: &TextInput) -> Pixels {

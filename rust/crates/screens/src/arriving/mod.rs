@@ -679,7 +679,9 @@ impl Client {
                 self.hints.push(Hint::Store);
                 vec![]
             }
-            Does::CheckVersion => account.map_or_else(Vec::new, |account| self.check(account, now)),
+            Does::CheckVersion => {
+                account.map_or_else(Vec::new, |account| self.ask_version(account, now))
+            }
             Does::MailCode => {
                 let request = Request::post(path::VERIFY_OWN, &serde_json::json!({}));
                 account.map_or_else(Vec::new, |account| self.confirm(account, request))
@@ -713,10 +715,10 @@ impl Client {
     }
 
     /// Asks an account's server which version of this app it takes.
-    fn check(&mut self, account: u64, now: Now) -> Vec<Do> {
+    fn ask_version(&mut self, account: u64, now: Now) -> Vec<Do> {
         let known = self.arriving.versions.entry(account).or_default();
         known.asked = now.ticks;
-        self.accounts.check(account).into_iter().collect()
+        self.accounts.ask_version(account).into_iter().collect()
     }
 
     /// One step of confirming the address of an account. The second of two quick taps does
@@ -909,7 +911,7 @@ impl Client {
             } => {
                 let known = self.arriving.versions.get(number);
                 if known.is_none_or(|known| now.ticks >= known.asked + HOLDS) {
-                    let out = self.check(*number, now);
+                    let out = self.ask_version(*number, now);
                     self.owed.extend(out);
                 }
             }

@@ -20,10 +20,12 @@ pub mod naming;
 pub mod panes;
 pub mod paper;
 pub mod pictures;
+#[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
 pub mod reacting;
 pub mod review;
 mod rooms;
+#[allow(dead_code, reason = "the first section uses it")]
 mod rows;
 mod sections;
 mod sharing;

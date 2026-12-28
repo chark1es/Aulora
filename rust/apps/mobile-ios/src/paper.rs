@@ -294,7 +294,8 @@ impl Field {
             } else {
                 color(|p| p.text_muted)
             };
-            self.state.setTextColor(Some(&ink));
+            // SAFETY: a plain setter, and a label takes any color.
+            unsafe { self.state.setTextColor(Some(&ink)) };
         }
         if self.theirs.say(new.theirs.as_deref()) {
             let theirs = new.theirs.iter();
@@ -306,7 +307,11 @@ impl Field {
 
 impl PageScreen {
     // There is no text of any kind before the first section brings one.
-    #[allow(unreachable_code, reason = "`Paper` can still be empty")]
+    #[allow(
+        unreachable_code,
+        unused_variables,
+        reason = "`Paper` can still be empty"
+    )]
     pub fn new(
         view: &View,
         place: Place,

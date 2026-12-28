@@ -556,7 +556,7 @@ impl Accounts {
 
     /// Asks an account's server again which version it runs, and which one it wants of this
     /// app. [`Told::Version`] says it. Nothing without the account.
-    pub fn check(&mut self, number: u64) -> Option<Do> {
+    pub fn ask_version(&mut self, number: u64) -> Option<Do> {
         let origin = self.account(number)?.kept.origin.clone();
         let ticket = self.tickets.ask(Asked::Version(number));
         Some(Do::Check { ticket, origin })
@@ -734,7 +734,11 @@ impl Accounts {
         let args = serde_json::to_value(command).ok()?;
         let own = op.clone();
         let out = self.live(number, now, |live, now| {
-            live.command(own, C::NAME, args, now)
+            if C::LARGE {
+                live.large_command(own, C::NAME, args, now)
+            } else {
+                live.command(own, C::NAME, args, now)
+            }
         });
         Some((op, out))
     }

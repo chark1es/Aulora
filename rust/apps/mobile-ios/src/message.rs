@@ -18,10 +18,10 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     NSBackgroundColorAttributeName, NSFontAttributeName, NSForegroundColorAttributeName,
     NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSUnderlineStyle,
-    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIFontTextStyleBody,
-    UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel, UILayoutConstraintAxis, UIStackView,
-    UIStackViewAlignment, UITableViewCell, UITableViewCellSelectionStyle, UITableViewCellStyle,
-    UIView,
+    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIFontTextStyle,
+    UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
+    UILayoutConstraintAxis, UIStackView, UIStackViewAlignment, UITableViewCell,
+    UITableViewCellSelectionStyle, UITableViewCellStyle, UIView,
 };
 
 use crate::tile::Tile;

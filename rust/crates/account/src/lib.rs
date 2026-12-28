@@ -300,7 +300,7 @@ pub enum Told {
     /// signs in. It can be the way back from connecting another service. Any program can open
     /// such an address, so compare it with the visit that waits, and ignore every other one.
     Returned { address: Secret },
-    /// What came of [`Accounts::check`].
+    /// What came of [`Accounts::ask_version`].
     Version { number: u64, gate: Gate },
     /// A sign-in lasts only until the app ends, because it couldn't be saved.
     Unsaved,
