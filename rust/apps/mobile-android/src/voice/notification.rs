@@ -51,6 +51,17 @@ pub fn service_intent<'local>(
     }
 }
 
+/// For a button outside of the app: a press tells the service this.
+pub fn tells_service<'local>(
+    env: &mut Env<'local>,
+    context: &Context,
+    action: &str,
+) -> Result<PendingIntent<'local>> {
+    let does = service_intent(env, context, Some(action))?;
+    // Android tells them apart by their actions.
+    PendingIntent::get_service(env, context, 0, &does, FLAG_IMMUTABLE)
+}
+
 /// What a notification says and does. Each kind has a channel, which people can turn off by
 /// itself in Android's settings.
 pub struct Content<'a, 'local> {
@@ -76,7 +87,7 @@ pub fn build<'local>(
     let channel = NotificationChannel::new(env, &channel_id, &channel_name, IMPORTANCE_LOW)?;
     manager(env, context)?.create_notification_channel(env, &channel)?;
 
-    let icon = icon(env, context)?;
+    let icon = drawable(env, context, "ic_audio")?;
     let open = PendingIntent::get_activity(env, context, 0, &content.open, FLAG_IMMUTABLE)?;
     let title = env.new_string(content.title)?;
     let text = env.new_string(content.text)?;
@@ -88,9 +99,7 @@ pub fn build<'local>(
         .set_ongoing(env, true)?;
     let image = Icon::create_with_resource(env, context, icon)?;
     for (label, action) in content.buttons {
-        let does = service_intent(env, context, Some(action))?;
-        // Android tells them apart by their actions.
-        let does = PendingIntent::get_service(env, context, 0, &does, FLAG_IMMUTABLE)?;
+        let does = tells_service(env, context, action)?;
         let label = env.new_string(label)?;
         let button = NotificationActionBuilder::new(env, &image, &label, &does)?.build(env)?;
         builder = builder.add_action(env, &button)?;
@@ -133,8 +142,9 @@ pub fn show(env: &mut Env, context: &Context, id: jint, notification: &Notificat
     manager(env, context)?.notify(env, id, notification)
 }
 
-fn icon(env: &mut Env, context: &Context) -> Result<jint> {
-    let name = env.new_string("ic_audio")?;
+/// Android's number for a picture of the app.
+pub fn drawable(env: &mut Env, context: &Context, name: &str) -> Result<jint> {
+    let name = env.new_string(name)?;
     let kind = env.new_string("drawable")?;
     let package = context.get_package_name(env)?;
     context
