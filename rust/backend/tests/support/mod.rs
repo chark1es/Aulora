@@ -1,5 +1,8 @@
 //! A server on a database of its own. Features use this for their tests too.
 #![allow(dead_code)]
+pub mod authority;
+pub mod office;
+
 use aulora_api::{Call, Client, Command, Id, Server};
 use aulora_backend::{Caller, Clock, Env, Module, Settings, State, new_id, start, token_hash};
 use futures_util::{SinkExt, StreamExt};

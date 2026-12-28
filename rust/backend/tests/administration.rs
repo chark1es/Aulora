@@ -1,0 +1,589 @@
+//! What owners see and change about the server.
+mod support;
+
+use aulora_api::{
+    Client, Code, Command, Query, Server,
+    access::Demote,
+    administration::*,
+    identity::{Source, path as auth},
+};
+use aulora_backend::{execute, query};
+use serde_json::{Value, json};
+use support::{
+    authority::{DAY, RELAY},
+    office::{Office, id, office},
+};
+
+const MINUTE: i64 = 60 * 1000;
+const HOUR: i64 = 60 * MINUTE;
+
+async fn overview(office: &Office) -> Overview {
+    office.ask("mira", &GetOverview {}).await.unwrap()
+}
+
+/// What is said about one thing, the worst first.
+fn about(overview: &Overview, what: &str) -> Vec<(Level, String)> {
+    let checks = overview.checks.iter().filter(|check| check.what == what);
+    checks
+        .map(|check| (check.level, check.detail.clone()))
+        .collect()
+}
+
+async fn change(office: &Office, set: Value, clear: Value) -> support::office::Answer {
+    let token = office.token("mira").await;
+    let wire = json!({"set": set, "clear": clear});
+    office.post(path::SETTINGS, Some(&token), wire).await
+}
+
+async fn variable(office: &Office, key: &str) -> Variable {
+    let environment = office.ask("mira", &GetEnvironment {}).await.unwrap();
+    let mut variables = environment.variables.into_iter();
+    variables.find(|variable| variable.key == key).unwrap()
+}
+
+/// A run that ended this long ago.
+async fn backup(office: &Office, state: &str, age: i64) {
+    sqlx::query(
+        "INSERT INTO backup_runs (id, trigger, state, requested_at, finished_at, bytes, one_disk,
+            message, checked_at, check_passed)
+         VALUES ($1, 'scheduled', $2, $3, $3, 7, false,
+            CASE WHEN $2 = 'failed' THEN 'the disk is full' END, $3, $2 <> 'failed')",
+    )
+    .bind(format!("run-{:x}", rand::random::<u64>()))
+    .bind(state)
+    .bind(office.server.now() - age)
+    .execute(office.server.state.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_here_is_for_anyone_but_owners() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let storage = json!({"quotaBytes": 0, "maxUploadBytes": 1024});
+    let state = &office.server.state;
+    for user in ["boss", "lena", "robo", "stranger"] {
+        let (caller, token) = office.server.sign_in(user).await;
+        for name in [GetOverview::NAME, GetDeadJobs::NAME, GetEnvironment::NAME] {
+            let refused = query(state, &caller, name, json!({})).await;
+            assert_eq!(refused.unwrap_err().code(), Code::Denied, "{user} {name}");
+        }
+        for (name, args) in [
+            (CheckNow::NAME, json!({})),
+            (RetryJobs::NAME, json!({"kind": "x"})),
+            (SetStorage::NAME, storage.clone()),
+        ] {
+            let call = aulora_api::Call {
+                op: id(&format!("op-{:x}", rand::random::<u64>())),
+                epoch: office.server.now(),
+                name: name.into(),
+                args,
+            };
+            let refused = execute(state, &caller, &call).await;
+            assert_eq!(refused.unwrap_err().code(), Code::Denied, "{user} {name}");
+        }
+        let wire = json!({"set": [["TURN_TTL_SECONDS", "60"]]});
+        let answer = office.post(path::SETTINGS, Some(&token), wire).await;
+        answer.refused("denied");
+        let mut socket = office.server.connect(&token).await;
+        socket.subscribe(STREAM, None).await;
+        let Some(Server::Closed { error, .. }) = socket.next().await else {
+            panic!("{user} follows the owners' stream");
+        };
+        assert_eq!(error.code, Code::Denied);
+    }
+    assert_eq!(
+        office
+            .number("SELECT count(*) FROM instance_overrides")
+            .await,
+        0
+    );
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_overview_counts_and_says_what_is_missing() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    office
+        .sql(
+            "INSERT INTO channels (id, kind, name, dm_key, created_at) VALUES
+                ('c', 'text', NULL, NULL, 1), ('d', 'dm', NULL, 'dm:lena:mira', 1)",
+        )
+        .await;
+    let new = overview(&office).await;
+    let exact = |value| Count { value, exact: true };
+    assert_eq!(
+        (new.counts.members, new.counts.channels),
+        (exact(5), exact(1))
+    );
+    assert_eq!((new.counts.devices, new.counts.files), (None, None));
+    assert_eq!(new.api_version, aulora_api::API_VERSION);
+    assert!(!new.database_version.is_empty() && new.schema >= 1601);
+    assert_eq!(new.checked_at, None);
+    // A new server isn't alarmed about its first night.
+    let backups = about(&new, "backups");
+    assert_eq!(backups[0].0, Level::Warning, "{backups:?}");
+    assert_eq!(about(&new, "license")[0].0, Level::Off);
+    assert_eq!(new.keys.len(), 1);
+    assert!(new.keys[0].active && new.keys[0].health == KeyHealth::Ready);
+
+    office.drain().await;
+    let looked = overview(&office).await;
+    assert_eq!(looked.checked_at, Some(office.server.now()));
+    // Nothing is configured, and nothing is asked on the network.
+    assert_eq!(about(&looked, "object storage")[0].0, Level::Broken);
+    assert_eq!(about(&looked, "calls")[0].0, Level::Off);
+    assert_eq!(about(&looked, "push relay")[0].0, Level::Off);
+    assert_eq!(about(&looked, "mail")[0].0, Level::Ok);
+    let levels: Vec<Level> = looked.checks.iter().map(|check| check.level).collect();
+    assert_eq!(levels[0], Level::Broken);
+    assert_eq!(levels.last(), Some(&Level::Off));
+
+    office.server.advance(2 * HOUR);
+    let stale = overview(&office).await;
+    assert_eq!(about(&stale, "checkup")[0].0, Level::Warning);
+    // The periodic jobs are late as well.
+    assert_eq!(about(&stale, "jobs")[0].0, Level::Broken);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_workspace_is_counted_in_the_background() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    office
+        .sql(
+            "INSERT INTO users (id, created_at) SELECT 'u' || n, 1 FROM generate_series(1, 6000) n;
+             INSERT INTO members (user_id, joined_at) SELECT 'u' || n, 1
+                FROM generate_series(1, 6000) n",
+        )
+        .await;
+    let before = overview(&office).await.counts.members;
+    assert!(!before.exact && before.value > 5000 && before.value < 6005);
+    office.drain().await;
+    let after = overview(&office).await.counts;
+    let measured = Count {
+        value: 6005,
+        exact: false,
+    };
+    assert_eq!(after.members, measured);
+    assert!(after.channels.exact);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_hear_when_backups_fail_or_stop() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let hour_later = async || {
+        office.server.advance(HOUR);
+        office.drain().await;
+        office.letters()
+    };
+    backup(&office, "succeeded", 0).await;
+    assert!(hour_later().await.is_empty());
+    let fine = overview(&office).await;
+    assert_eq!(about(&fine, "backups")[0].0, Level::Ok);
+    assert_eq!(fine.backups.last_good_at, Some(office.server.now() - HOUR));
+
+    // A failure is told at once, although there is a good one from today.
+    backup(&office, "failed", 0).await;
+    let failed = overview(&office).await;
+    assert_eq!(about(&failed, "backups")[0].0, Level::Broken);
+    assert!(about(&failed, "backups")[0].1.contains("the disk is full"));
+    let last = failed.backups.last.unwrap();
+    assert_eq!(last.message.as_deref(), Some("the disk is full"));
+    let letters = hour_later().await;
+    let to: Vec<&str> = letters.iter().map(|(to, _)| to.as_str()).collect();
+    assert_eq!(to, ["mira@example.com", "theo@example.com"]);
+    assert!(letters[0].1.contains("the disk is full"));
+    // Once, until a week has passed.
+    assert!(hour_later().await.is_empty());
+    office.server.advance(6 * DAY);
+    assert!(hour_later().await.is_empty());
+    office.server.advance(DAY);
+    let letters = hour_later().await;
+    assert_eq!(letters.len(), 2);
+    assert!(letters[0].1.contains("Backups have stopped"));
+
+    // After a good one the next trouble is news again.
+    backup(&office, "succeeded", 0).await;
+    assert!(hour_later().await.is_empty());
+    office.server.advance(2 * DAY);
+    assert_eq!(hour_later().await.len(), 2);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_never_had_a_backup_says_so_after_two_days() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    office.drain().await;
+    assert!(office.letters().is_empty());
+    office.server.advance(2 * DAY);
+    // Two workers look at the same moment.
+    tokio::join!(office.drain(), office.drain());
+    let letters = office.letters();
+    assert_eq!(letters.len(), 2, "{letters:?}");
+    assert!(letters[0].1.contains("There is no backup"));
+    let none = overview(&office).await;
+    assert_eq!(about(&none, "backups")[0].0, Level::Broken);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deployment_without_nightly_backups_gets_no_mail() {
+    let Some(office) = office(&[("BACKUP_ENABLED", "false")]).await else {
+        return;
+    };
+    office.drain().await;
+    office.server.advance(30 * DAY);
+    office.drain().await;
+    assert!(office.letters().is_empty());
+    let off = overview(&office).await;
+    assert!(!off.backups.nightly);
+    assert!(about(&off, "backups")[0].1.contains("BACKUP_ENABLED"));
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dead_jobs_are_seen_and_tried_again() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    office.drain().await;
+    office
+        .sql(
+            "INSERT INTO jobs (id, kind, payload, state, run_at, attempts, error, created_at)
+             VALUES ('a', 'x.send', '{\"private\": 1}', 'dead', 0, 8, 'older', 0),
+                ('b', 'x.send', '{}', 'dead', 0, 8, 'newer', 1),
+                ('c', 'x.other', '{}', 'dead', 0, 8, NULL, 1)",
+        )
+        .await;
+    let seen = overview(&office).await;
+    assert_eq!(seen.jobs.dead, 3);
+    assert_eq!(about(&seen, "jobs")[0].0, Level::Warning);
+    let dead = office.ask("mira", &GetDeadJobs {}).await.unwrap();
+    let expected = DeadJobs {
+        kind: "x.send".into(),
+        count: 2,
+        error: Some("newer".into()),
+        newest_at: 1,
+    };
+    assert_eq!((dead.len(), &dead[0]), (2, &expected));
+    assert!(!serde_json::to_string(&dead).unwrap().contains("private"));
+
+    let retry = RetryJobs {
+        kind: "x.send".into(),
+    };
+    assert_eq!(office.run_as("op-retry", "mira", &retry).await.unwrap(), 2);
+    let queued = "SELECT count(*) FROM jobs WHERE kind = 'x.send' AND state = 'queued'
+        AND attempts = 0 AND error IS NULL";
+    assert_eq!(office.number(queued).await, 2);
+    // They give up again, and the first request comes a second time.
+    office
+        .sql("UPDATE jobs SET state = 'dead' WHERE kind = 'x.send'")
+        .await;
+    assert_eq!(office.run_as("op-retry", "mira", &retry).await.unwrap(), 2);
+    assert_eq!(office.number(queued).await, 0);
+    let none = RetryJobs {
+        kind: "x.none".into(),
+    };
+    let refused = office.run("mira", &none).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Conflict);
+    assert_eq!(office.audited("instance.jobs.retry").await, 1);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_value_wins_at_once_and_can_be_taken_back() {
+    let Some(office) = office(&[("AUTH_RATE_LIMIT_MAX", "50")]).await else {
+        return;
+    };
+    let attempt = async || {
+        let wire = json!({"email": "nobody@example.com", "password": "wrong-wrong"});
+        office.post(auth::SIGN_IN, None, wire).await
+    };
+    for _ in 0..3 {
+        attempt().await.refused("invalid");
+    }
+    change(&office, json!([["AUTH_RATE_LIMIT_MAX", " 2 "]]), json!([]))
+        .await
+        .ok();
+    attempt().await.refused("invalid");
+    attempt().await.refused("invalid");
+    attempt().await.refused("rate_limited");
+    let saved = variable(&office, "AUTH_RATE_LIMIT_MAX").await;
+    assert_eq!((saved.source, saved.place), (Source::Owner, Place::Here));
+    assert_eq!(saved.value.as_deref(), Some("2"));
+    assert_eq!(saved.updated_at, Some(office.server.now()));
+
+    // A value that can't be opened any more leaves the deployment's in force.
+    office
+        .sql("UPDATE instance_overrides SET sealed = replace(sealed, 'v1.1.', 'v1.9.')")
+        .await;
+    office.server.advance(MINUTE);
+    for _ in 0..3 {
+        attempt().await.refused("invalid");
+    }
+    change(&office, json!([]), json!(["AUTH_RATE_LIMIT_MAX"]))
+        .await
+        .ok();
+    let back = variable(&office, "AUTH_RATE_LIMIT_MAX").await;
+    // What the deployment set is only said to be there.
+    assert_eq!((back.source, back.value), (Source::Environment, None));
+    assert_eq!(office.audited("instance.env.override").await, 1);
+    assert_eq!(office.audited("instance.env.reset").await, 1);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_goes_in_and_never_comes_out() {
+    let deployment = [
+        ("PUSH_RELAY_URL", "https://deployment.example"),
+        ("PUSH_RELAY_TOKEN", "deploy-deploy-deploy"),
+    ];
+    let Some(office) = office(&deployment).await else {
+        return;
+    };
+    // The deployment's token never goes to an address that an owner typed.
+    let half = change(&office, json!([["PUSH_RELAY_URL", RELAY]]), json!([])).await;
+    half.refused("invalid");
+    let set = json!([
+        ["PUSH_RELAY_URL", RELAY],
+        ["PUSH_RELAY_TOKEN", "owner-owner-owner"]
+    ]);
+    change(&office, set, json!([])).await.ok();
+    let half = change(&office, json!([]), json!(["PUSH_RELAY_TOKEN"])).await;
+    half.refused("invalid");
+
+    let token = variable(&office, "PUSH_RELAY_TOKEN").await;
+    assert!(token.secret);
+    assert_eq!((token.source, token.value), (Source::Owner, None));
+    let environment = office.ask("mira", &GetEnvironment {}).await.unwrap();
+    let shown = serde_json::to_string(&environment).unwrap();
+    for table in [
+        "instance_overrides",
+        "audit_log",
+        "stream_events",
+        "receipts",
+    ] {
+        let text = format!("{shown}{}", office.dump(table).await);
+        for secret in [
+            "owner-owner-owner",
+            "deploy-deploy-deploy",
+            "deployment.example",
+        ] {
+            assert!(!text.contains(secret), "{table} has {secret}");
+        }
+    }
+    assert!(office.dump("audit_log").await.contains("PUSH_RELAY_TOKEN"));
+
+    // The checkup asks the owner's relay and not the deployment's.
+    office.drain().await;
+    assert_eq!(office.net.take("/health")[0].url, format!("{RELAY}/health"));
+    assert_eq!(
+        about(&overview(&office).await, "push relay")[0].0,
+        Level::Ok
+    );
+    office.net.trick(|tricks| tricks.status = Some(502));
+    office.run("mira", &CheckNow {}).await.unwrap();
+    office.run("theo", &CheckNow {}).await.unwrap();
+    office.drain().await;
+    assert_eq!(office.net.take("/health").len(), 1);
+    let broken = overview(&office).await;
+    assert_eq!(about(&broken, "push relay")[0].0, Level::Broken);
+    // Switched off, nobody is asked.
+    change(&office, json!([["PUSH_RELAY_ENABLED", "false"]]), json!([]))
+        .await
+        .ok();
+    office.run("mira", &CheckNow {}).await.unwrap();
+    office.drain().await;
+    assert!(office.net.take("/health").is_empty());
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_changes_change_nothing() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let good = ["TURN_TTL_SECONDS", "60"];
+    for (set, clear) in [
+        (json!([]), json!([])),
+        (
+            json!([good, ["AULORA_SITE_URL", "https://x.example"]]),
+            json!([]),
+        ),
+        (json!([good, ["TURN_TTL_SECONDS", "61"]]), json!([])),
+        (json!([good]), json!(["TURN_TTL_SECONDS"])),
+        (json!([good, ["TURN_URLS", "https://x.example"]]), json!([])),
+        (json!([good]), json!(["DATABASE_URL"])),
+    ] {
+        let label = format!("{set} {clear}");
+        let answer = change(&office, set, clear).await;
+        assert_eq!(answer.body["code"], "invalid", "{label}");
+    }
+    let (_, token) = office.server.sign_in("mira").await;
+    office.server.advance(11 * MINUTE);
+    let wire = json!({ "set": [good] });
+    let answer = office.post(path::SETTINGS, Some(&token), wire).await;
+    answer.refused("confirm_required");
+    assert_eq!(
+        office
+            .number("SELECT count(*) FROM instance_overrides")
+            .await,
+        0
+    );
+    assert_eq!(office.audited("instance.env.override").await, 0);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_deployment_can_forbid_changes() {
+    let locked = [("AULORA_ALLOW_UI_ENV_OVERRIDES", "false")];
+    let Some(office) = office(&locked).await else {
+        return;
+    };
+    let answer = change(&office, json!([["TURN_TTL_SECONDS", "60"]]), json!([])).await;
+    answer.refused("denied");
+    let environment = office.ask("mira", &GetEnvironment {}).await.unwrap();
+    assert!(environment.locked);
+    // Storage limits are no variables, as in 1.x.
+    let limits = SetStorage {
+        quota_bytes: 0,
+        max_upload_bytes: 1024,
+    };
+    office.run("mira", &limits).await.unwrap();
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_variable_says_where_it_can_be_changed() {
+    let Some(office) = office(&[("GITHUB_CLIENT_SECRET", "synthetic")]).await else {
+        return;
+    };
+    for (key, place, source) in [
+        ("GITHUB_CLIENT_SECRET", Place::SignIn, Source::Environment),
+        ("AULORA_EMAIL_FROM", Place::Mail, Source::Environment),
+        ("TURN_URLS", Place::Here, Source::Unset),
+        ("UPLOAD_MAX_BYTES", Place::Storage, Source::Unset),
+        (
+            "AULORA_ENCRYPTION_KEY",
+            Place::Deployment,
+            Source::Environment,
+        ),
+        (
+            "AULORA_ALLOW_UI_ENV_OVERRIDES",
+            Place::Deployment,
+            Source::Unset,
+        ),
+    ] {
+        let found = variable(&office, key).await;
+        assert_eq!((found.place, found.source), (place, source), "{key}");
+        assert_eq!(found.value, None, "{key}");
+        assert!(!found.help.is_empty());
+    }
+    // One that identity keeps.
+    let token = office.token("mira").await;
+    let wire = json!({"set": [["GITHUB_CLIENT_ID", "id"], ["GITHUB_CLIENT_SECRET", "own"]]});
+    office.post(auth::SETTINGS, Some(&token), wire).await.ok();
+    let found = variable(&office, "GITHUB_CLIENT_SECRET").await;
+    assert_eq!((found.source, found.value), (Source::Owner, None));
+    // Nothing that only other containers get, because its state is unknown.
+    let environment = office.ask("mira", &GetEnvironment {}).await.unwrap();
+    let keys: Vec<&str> = environment
+        .variables
+        .iter()
+        .map(|v| v.key.as_str())
+        .collect();
+    assert!(!keys.contains(&"POSTGRES_PASSWORD") && keys.contains(&"DATABASE_URL"));
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn storage_limits_come_from_the_owner_once_saved() {
+    const GIB: i64 = 1024 * 1024 * 1024;
+    let Some(office) = office(&[("UPLOAD_MAX_BYTES", "2048")]).await else {
+        return;
+    };
+    let limits = async || {
+        let storage = overview(&office).await.storage;
+        (storage.quota_bytes, storage.max_upload_bytes)
+    };
+    assert_eq!(limits().await, (0, 2048));
+    let set = |quota_bytes, max_upload_bytes| SetStorage {
+        quota_bytes,
+        max_upload_bytes,
+    };
+    for wrong in [
+        set(-1, 1024),
+        set(0, 1023),
+        set(2048, 4096),
+        set(1 << 53, 1024),
+        set(0, 1 << 53),
+    ] {
+        let refused = office.run("mira", &wrong).await.unwrap_err();
+        assert_eq!(refused.code(), Code::Invalid, "{wrong:?}");
+    }
+    assert_eq!(limits().await, (0, 2048));
+    // Two owners at once: one of them is last, and both are in the log.
+    let (one, two) = (set(GIB, GIB), set(0, 4096));
+    let (a, b) = tokio::join!(office.run("mira", &one), office.run("theo", &two));
+    a.unwrap();
+    b.unwrap();
+    assert!([(GIB, GIB), (0, 4096)].contains(&limits().await));
+    assert_eq!(office.audited("instance.storage.update").await, 2);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_follow_changes_until_they_are_no_owners() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let token = office.token("theo").await;
+    let mut socket = office.server.connect(&token).await;
+    socket.subscribe(STREAM, None).await;
+    let Some(Server::Snapshot { data, .. }) = socket.next().await else {
+        panic!("no snapshot");
+    };
+    assert_eq!(data, json!({}));
+    let Some(Server::Ready { cursor, .. }) = socket.next().await else {
+        panic!("not ready");
+    };
+    let limits = SetStorage {
+        quota_bytes: 0,
+        max_upload_bytes: 1024,
+    };
+    office.run("mira", &limits).await.unwrap();
+    let Some(Server::Event { kind, data, .. }) = socket.next().await else {
+        panic!("no event");
+    };
+    assert_eq!((kind.as_str(), data), ("storage", Some(json!({}))));
+
+    // Back after a lost connection, it gets what it missed.
+    drop(socket);
+    let mut socket = office.server.connect(&token).await;
+    let stream = STREAM.into();
+    let cursor = Some(cursor);
+    socket.send(&Client::Subscribe { stream, cursor }).await;
+    assert!(matches!(socket.next().await, Some(Server::Event { .. })));
+    assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
+
+    let demote = Demote { user: id("theo") };
+    office.run("mira", &demote).await.unwrap();
+    office.run("mira", &limits).await.unwrap();
+    let Some(Server::Closed { error, .. }) = socket.next().await else {
+        panic!("the stream goes on");
+    };
+    assert_eq!(error.code, Code::Denied);
+    office.server.close().await;
+}
