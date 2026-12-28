@@ -7,7 +7,7 @@ use aulora_ui_uikit::deck::{Deck, Stack};
 use aulora_ui_uikit::theme::{color, letter};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSet, NSSize, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIApplicationDelegate, UIButton,
@@ -48,8 +48,14 @@ define_class!(
             if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
                 let mtm = self.mtm();
                 app::start(mtm).connect(scene, mtm);
-                // A link that started the app comes only here.
-                follow(&how.URLContexts());
+                // A link that started the app comes only here. Apple says that this is never
+                // null, and without a link it is. The binding believes Apple, and ends the app.
+                // SAFETY: the property's own type, with room for null.
+                let links: Option<Retained<NSSet<UIOpenURLContext>>> =
+                    unsafe { msg_send![how, URLContexts] };
+                if let Some(links) = links {
+                    follow(&links);
+                }
             }
         }
 
