@@ -28,6 +28,7 @@ use crate::{
     log::Log,
     paper::Paper,
     rows::List,
+    sections::Fits,
     signing_out, state,
     view::{Action, Button, Face, Kind, Row, Shape, Spot, Typed, View},
     with_switch,
@@ -559,7 +560,7 @@ impl Client {
             return vec![];
         };
         // Such a form is done as soon as this has worked.
-        let goes: Option<fn(&crate::Pane) -> bool> = match pane {
+        let goes: Option<Fits> = match pane {
             Pane::Password => Some(|pane| *pane == crate::Pane::Own(Pane::Password)),
             Pane::Address => Some(|pane| *pane == crate::Pane::Own(Pane::Address)),
             Pane::FactorOff => Some(|pane| *pane == crate::Pane::Own(Pane::FactorOff)),
