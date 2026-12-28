@@ -30,8 +30,8 @@ pub fn under_channels(draw: Draw) {
     UNDER.set(Some(draw));
 }
 
-fn under(channel: Id) -> Option<AnyView> {
-    UNDER.get().map(|draw| draw(channel))
+fn under(channel: &Id) -> Option<AnyView> {
+    UNDER.get().map(|draw| draw(channel.clone()))
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -248,7 +248,7 @@ fn Line(id: Id, arranging: Arranging, #[prop(into)] folded: Signal<bool>) -> imp
             }
         >
             <Entry id=id.clone() />
-            {under(id)}
+            {under(&id)}
         </li>
     }
 }
@@ -272,7 +272,7 @@ fn GroupView(kind: Kind, all: Memo<Vec<Group>>, arranging: Arranging, folds: Fol
                     <For each=channels key=Clone::clone let(id)>
                         <li data-channel=id.to_string()>
                             <Entry id=id.clone() />
-                            {under(id)}
+                            {under(&id)}
                         </li>
                     </For>
                 </ul>
