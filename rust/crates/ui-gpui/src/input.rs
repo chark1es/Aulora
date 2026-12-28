@@ -178,7 +178,7 @@ impl TextInput {
 
     /// The order of the current text on screen. A key can arrive before an edit
     /// is painted, so shape the text again when the last layout is out of date.
-    fn lines(&self, window: &Window, cx: &App) -> Lines {
+    fn lines(&self, window: &Window, cx: &App) -> Rc<Lines> {
         if let Some(shaped) = self.last_layout.as_ref().filter(|it| it.fits(self)) {
             return shaped.visual();
         }
