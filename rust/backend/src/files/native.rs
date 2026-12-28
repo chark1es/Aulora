@@ -360,7 +360,7 @@ impl Act for api::ViewGoogle {
                 match known(at) {
                     Some(found) => found,
                     None => {
-                        let _room = files.room().await?;
+                        let _room = files.room(&caller.user).await?;
                         let bytes = export(state, connection, &entry.drive_file, &native, format);
                         let bytes = bytes.await?;
                         let made =
@@ -467,7 +467,7 @@ impl Act for api::CopyGoogle {
                 "A copy is an Office file of the same kind, or a PDF.",
             ));
         }
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         // Its time first: what changes while Google writes then counts as newer, and is
         // fetched the next time.
         let (native, modified_at) = look(state, connection, &entry.drive_file).await?;
@@ -559,7 +559,7 @@ impl Act for api::RefreshCopy {
         };
         let entry = own(state, caller, &google).await?;
         let connection = entry.connection()?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let (native, modified_at) = look(state, connection, &entry.drive_file).await?;
         if modified_at == seen_at {
             return Ok(Refreshed::Unchanged { modified_at });
