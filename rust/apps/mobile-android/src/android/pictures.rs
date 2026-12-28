@@ -82,3 +82,17 @@ bind! { ImageView => "android.widget.ImageView",
 bind! { ScaleType => "android.widget.ImageView$ScaleType",
     fields { static center_crop { name = "CENTER_CROP", sig = ScaleType, get = center_crop } },
 }
+
+bind! { Surface => "android.view.Surface", }
+bind! { SurfaceHolder => "android.view.SurfaceHolder",
+    methods {
+        fn add_callback(callback: SurfaceHolderCallback),
+        fn get_surface() -> Surface,
+    },
+}
+bind! { SurfaceHolderCallback => "android.view.SurfaceHolder$Callback", }
+bind! { SurfaceView => "android.view.SurfaceView",
+    is_instance_of = { View },
+    constructors { fn new(context: Context) },
+    methods { fn get_holder() -> SurfaceHolder },
+}

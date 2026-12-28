@@ -164,6 +164,17 @@ impl People {
         self.finish(accounts, Step::default(), now)
     }
 
+    /// Looks for people whose name has this in it, at once, for [`Of::Found`]. That list is
+    /// neither opened nor closed: without a name it is gone.
+    pub fn find(&mut self, accounts: &mut Accounts, name: &str, now: Now) -> Step {
+        if name.trim().is_empty() {
+            self.lists.remove(&Of::Found);
+        } else if self.searched(Of::Found) != name {
+            self.lists.insert(Of::Found, List::named(name));
+        }
+        self.finish(accounts, Step::default(), now)
+    }
+
     /// What is in that field.
     pub fn searched(&self, of: Of) -> &str {
         self.lists.get(&of).map_or("", List::name)
@@ -400,7 +411,7 @@ impl People {
             },
             Some(Doing::Note(about, text)) => {
                 if let Some(note) = self.notes.get_mut(&about) {
-                    note.saved(text);
+                    note.saved(text, output.as_i64());
                 }
                 step.says.push(Say::Saved(about));
             }

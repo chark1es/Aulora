@@ -22,7 +22,7 @@ pub(crate) use calc::calculate;
 pub use calc::{Calculated, Outcome, Scope};
 pub(crate) use edit::plan;
 pub use form::{BookModel, CellFormat, ColumnModel, Horizontal, RowModel, SheetEdit, SheetModel};
-pub(crate) use form::{Shape, plan as reshape, read};
+pub(crate) use form::{Shape, loses, plan as reshape, read};
 
 /// The largest and smallest sizes of number Excel holds, other than nought.
 const LARGEST: f64 = 9.999_999_999_999_99e307;

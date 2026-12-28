@@ -3,20 +3,21 @@
 use super::*;
 use crate::desktop::{
     Desktop,
-    tests::{start, windows},
+    tests::{settle, start, windows},
 };
 use aulora_account::{Do, Event, Kept, Saved, fixtures};
 use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Limit, Room, call, hosts};
 use aulora_client_notices::Cue;
+use aulora_client_update::Phase as Update;
 use aulora_from_1x::{Past, Places};
 use aulora_media::{
     audio::device::{
         AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
     },
     engine::TileKey,
-    settings::{BackgroundEffect, CameraResolution, ShareResolution, Suppression},
+    settings::{BackgroundEffect, BlurStrength, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
 };
@@ -134,6 +135,7 @@ impl Stage {
             user: fixtures::id("mira"),
             session: fixtures::id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![mira],
@@ -792,6 +794,85 @@ fn someone_says_how_they_sound_and_look(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn someone_chooses_what_is_behind_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    let now = |stage: &Stage, cx: &mut TestAppContext| {
+        let all = settings(stage, cx);
+        (all.background_effect, all.background_image)
+    };
+    stage.choose("My room, a little blurred", cx);
+    assert_eq!(now(&stage, cx).0, BackgroundEffect::Blur);
+    assert_eq!(settings(&stage, cx).background_blur, BlurStrength::Light);
+    stage.choose("Sand", cx);
+    assert_eq!(now(&stage, cx), (BackgroundEffect::Image, "sand".into()));
+    // Their own one, which isn't on this computer.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.set(|all| all.background_image = "custom".into(), cx);
+        });
+    });
+    stage.sees("so your room is blurred", cx);
+    stage.choose("My room, as it is", cx);
+    assert_eq!(now(&stage, cx).0, BackgroundEffect::None);
+}
+
+#[gpui::test]
+fn someone_puts_their_own_picture_behind_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::starts(cx);
+    let left = json!({"backgroundEffect": "blur"});
+    stage.finds(Some(&choices(&left)), cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    let kept = stage.folder.0.join("ours/calls-background.jpg");
+    let chosen = stage.folder.0.join("lake.png");
+    let pick = |stage: &Stage, cx: &mut TestAppContext| {
+        stage.choose("Use a picture of mine…", cx);
+        assert!(cx.did_prompt_for_paths());
+        let chosen = stage.folder.0.join("lake.png");
+        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    };
+    stage.sees("it stayed there", cx);
+    fs::write(&chosen, "no picture").unwrap();
+    pick(&stage, cx);
+    stage.sees("This picture can’t be read", cx);
+    assert!(!kept.exists());
+
+    image::RgbImage::from_pixel(1_600, 900, image::Rgb([90, 120, 30]))
+        .save(&chosen)
+        .unwrap();
+    pick(&stage, cx);
+    stage.sees("My own picture", cx);
+    assert!(!stage.page(cx).contains("it stayed there"));
+    let now = settings(&stage, cx);
+    assert_eq!(now.background_effect, BackgroundEffect::Image);
+    assert_eq!(now.background_image, "custom");
+    let drawn = image::open(&kept).unwrap();
+    assert_eq!((drawn.width(), drawn.height()), (1_280, 720));
+    // The next run has it too.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.cover.set(None);
+            calling.load_cover(cx);
+        });
+    });
+    stage.wait("the picture", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).has_cover())
+    });
+
+    // Without it the room is blurred, and never shown.
+    stage.choose("Forget my picture", cx);
+    assert!(!kept.exists());
+    assert_eq!(
+        settings(&stage, cx).background_effect,
+        BackgroundEffect::Blur
+    );
+}
+
+#[gpui::test]
 fn whoever_hid_their_room_is_asked_before_anybody_sees_it(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     cx.update(|cx| {
@@ -989,6 +1070,35 @@ fn the_window_on_top_goes_with_the_call_and_never_ends_it(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_workspace_can_turn_the_pictures_on_top_off(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let mut entered = stage.join(None, cx);
+    stage.choose("Keep on top", cx);
+    stage.wait("the window", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).above.is_some())
+    });
+    let asks = |stage: &Stage, cx: &mut TestAppContext| {
+        let window = cx.update(|cx| stage.calling.read(cx).above).unwrap();
+        let asked = window.update(cx, |above, _, _| above.asked.is_some());
+        asked.unwrap()
+    };
+    entered["version"] = json!(3);
+    entered["participants"][0]["media"]["camera"] = json!(true);
+    stage.event(2, &entered, cx);
+    stage.wait("Theo’s camera", cx, asks);
+    let voice = fixtures::channel("voice", "voice", 0);
+    let mut workspace = fixtures::workspace(&[], &[voice]);
+    workspace["workspace"]["pipVideoEnabled"] = json!(false);
+    stage.snapshot("workspace", workspace.clone(), cx);
+    stage.wait("no picture", cx, move |stage, cx| !asks(stage, cx));
+    // The window stays, with their name.
+    assert!(cx.update(|cx| stage.calling.read(cx).above.is_some()));
+    workspace["workspace"]["pipVideoEnabled"] = json!(true);
+    stage.snapshot("workspace", workspace, cx);
+    stage.wait("the picture again", cx, asks);
+}
+
+#[gpui::test]
 fn the_app_leaves_the_call_before_it_ends(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     let left = cx.update(|cx| {
@@ -1011,6 +1121,67 @@ fn the_app_leaves_the_call_before_it_ends(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn no_update_restarts_the_app_during_a_call(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    // Closing the window leaves the app running.
+    let tray = aulora_ui_gpui::settings::System {
+        tray: true,
+        ..Default::default()
+    };
+    cx.update(|cx| aulora_ui_gpui::settings::Settings::set_system(tray, cx));
+    let updating = cx.update(|cx| crate::update::tests::offered(&stage.desktop, cx));
+    let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+    let refused = |stage: &Stage, cx: &mut TestAppContext| {
+        assert!(cx.update(|cx| stage.calling.read(cx).is_busy()));
+        cx.update(|cx| stage.desktop.request_restart(cx));
+        settle(&stage.people, cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(phase(cx), Update::Ready);
+    };
+
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.sees("Call in voice", cx);
+    stage.choose("Join", cx);
+    stage.wait("the way in", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).is_busy())
+    });
+    // The server hasn't answered yet, so the menus know of no call.
+    assert!(cx.update(|cx| stage.calling.read(cx).shown(cx).is_none()));
+    refused(&stage, cx);
+
+    stage.let_in(None, cx);
+    refused(&stage, cx);
+
+    stage.choose("Keep on top", cx);
+    stage.wait("the window", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).above.is_some())
+    });
+    let mut main = VisualTestContext::from_window(stage.window.into(), cx);
+    assert!(main.simulate_close(), "the call goes on without it");
+    let closed = stage.window.update(cx, |_, w, _| w.remove_window());
+    closed.unwrap();
+    cx.run_until_parked();
+    assert!(windows(&stage.desktop, cx).is_empty());
+    refused(&stage, cx);
+
+    let left = cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.leave_for_good(cx))
+    });
+    assert!(left.is_some());
+    stage.command("calls.leave", cx);
+    stage.wait("the end", cx, |stage, cx| {
+        !cx.update(|cx| stage.calling.read(cx).is_busy())
+    });
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    stage.wait("the new version", cx, |_, cx| {
+        phase(cx) == Update::Installing
+    });
+}
+
+#[gpui::test]
 fn a_build_without_an_engine_says_so(cx: &mut TestAppContext) {
     let (desktop, _events) = start(cx);
     cx.executor().allow_parking();
@@ -1021,6 +1192,7 @@ fn a_build_without_an_engine_says_so(cx: &mut TestAppContext) {
         user: fixtures::id("mira"),
         session: fixtures::id("s1"),
         token: Secret::new("t0ken"),
+        deleting: false,
     };
     let saved = Saved {
         accounts: vec![mira],

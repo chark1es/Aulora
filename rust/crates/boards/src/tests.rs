@@ -16,8 +16,8 @@ use aulora_api::{
     attachments::Started,
     board::{
         Board, BoardChange, BoardSnapshot, BoardSummary, Card, CardChange, CardHit, CardPage,
-        CardSnapshot, CardSummary, ChecklistItem, Column, ColumnOrder, Comment, CommentPage, Label,
-        Priority, SearchCards, Timer, UpdateCard,
+        CardSnapshot, CardSummary, ChecklistItem, Column, ColumnOrder, Comment, CommentChange,
+        CommentPage, Label, Priority, SearchCards, Timer, UpdateCard,
     },
 };
 use aulora_api_client::{Link, News};
@@ -128,6 +128,7 @@ fn comment(name: &str, author: &str, body: &str) -> Comment {
         body: Some(body.into()),
         at: 5,
         updated_at: 5,
+        revision: 0,
     }
 }
 
@@ -947,6 +948,59 @@ fn what_someone_wrote_is_there_after_a_restart() {
 }
 
 #[test]
+fn whoever_signs_out_loses_what_the_server_lacks() {
+    let (boards, _) = Boards::new();
+    assert_eq!(boards.has_unsaved(), None, "the store hasn't said it yet");
+    let has = |rig: &Rig| rig.boards.has_unsaved().expect("the store has said it");
+    let mut rig = Rig::ready();
+    rig.open_card();
+    assert!(!has(&rig));
+
+    // On an open card, on a closed one, and after a restart.
+    rig.write(Spot::Notes, "Bring tar");
+    assert!(has(&rig));
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    rig.call(|boards, now| boards.close(&id("b"), now));
+    assert!(rig.boards.card(&id("c1")).is_none());
+    assert!(has(&rig));
+    rig.restart();
+    assert!(has(&rig));
+    rig.open();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    rig.call(|boards, now| boards.discard(&id("c1"), &Spot::Notes, now));
+    rig.waits(500);
+    assert!(!has(&rig));
+    rig.restart();
+    assert!(!has(&rig));
+
+    // On the board itself.
+    let mut rig = Rig::ready();
+    let new_card = BoardSpot::NewCard("todo".into());
+    rig.call(|boards, now| boards.write_board(&id("b"), &new_card, "Paint".into(), now));
+    assert!(has(&rig));
+
+    // A comment that waits in the outbox, until the server has it.
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Comment, "I have a ladder");
+    rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
+    rig.posts();
+    rig.waits(500);
+    assert!(has(&rig));
+    rig.takes(None);
+    assert!(!has(&rig));
+
+    // A change without an answer, and a file on its way.
+    rig.change(Change::Priority(Priority::High));
+    assert!(has(&rig));
+    let (act, _) = rig.sent();
+    rig.done(act, 2);
+    assert!(!has(&rig));
+    rig.attach(false);
+    assert!(has(&rig));
+}
+
+#[test]
 fn a_change_without_a_connection_waits_and_says_so() {
     let mut rig = Rig::ready();
     rig.open_card();
@@ -1066,7 +1120,7 @@ fn only_ones_own_comments_can_be_changed_and_older_ones_can_be_loaded() {
     rig.save(spot.clone());
     let (act, sent) = rig.sent();
     assert_eq!(sent.name(), "board.edit_comment");
-    rig.done(act, Value::Null);
+    rig.done(act, 1);
     assert_eq!(rig.state(&spot), None);
 
     assert!(rig.sheet().has_older());
@@ -1082,6 +1136,59 @@ fn only_ones_own_comments_can_be_changed_and_older_ones_can_be_loaded() {
     rig.answers(ask, page);
     assert_eq!(rig.sheet().comments().len(), 3);
     assert!(!rig.sheet().has_older());
+}
+
+/// The same person changes one comment on two devices.
+#[test]
+fn a_comment_that_was_changed_elsewhere_is_never_written_over_unseen() {
+    let mut rig = Rig::ready();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    let mut found = whole(card());
+    found.comments.comments = vec![comment("k2", "mira", "Mine")];
+    rig.arrives("card:c1", 1, found);
+    rig.quiet();
+    let spot = Spot::EditComment(id("k2"));
+    let revision = |act: &Act| match act {
+        Act::EditComment(edit) => edit.revision,
+        other => panic!("{other:?}"),
+    };
+    // One edit after the other, before the first one's event is here.
+    rig.write(spot.clone(), "Mine, better");
+    rig.save(spot.clone());
+    let (act, sent) = rig.sent();
+    assert_eq!(revision(&sent), 0);
+    rig.done(act, 1);
+    assert_eq!(rig.state(&spot), None);
+    assert_eq!(rig.sheet().text(&spot), "Mine, better");
+    rig.write(spot.clone(), "Mine, best");
+    rig.save(spot.clone());
+    let (act, sent) = rig.sent();
+    assert_eq!(revision(&sent), 1);
+    // The other device was faster, and this one hasn't heard of it yet.
+    rig.refuses(act, Code::Conflict, "It was changed meanwhile.");
+    assert_eq!(rig.state(&spot), Some(&FormState::Contested));
+    rig.call(|boards, now| boards.replace(&id("c1"), &spot, now));
+    let (act, sent) = rig.sent();
+    assert_eq!(revision(&sent), 1, "nobody can agree to what isn't here");
+    rig.refuses(act, Code::Conflict, "It was changed meanwhile.");
+    let mut theirs = comment("k2", "mira", "From the phone");
+    theirs.revision = 2;
+    let change = CommentChange {
+        id: id("k2"),
+        comment: Some(theirs),
+    };
+    rig.event("card:c1", 2, "comment", change);
+    assert_eq!(rig.state(&spot), Some(&FormState::Contested));
+    assert_eq!(rig.sheet().text(&spot), "Mine, best");
+    assert_eq!(rig.sheet().saved(&spot), Some("From the phone"));
+    rig.save(spot.clone());
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.replace(&id("c1"), &spot, now));
+    let (act, sent) = rig.sent();
+    assert_eq!(revision(&sent), 2);
+    rig.done(act, 3);
+    assert_eq!(rig.state(&spot), None);
+    assert_eq!(rig.sheet().saved(&spot), Some("Mine, best"));
 }
 
 // Access that ends.

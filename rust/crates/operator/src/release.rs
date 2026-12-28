@@ -10,6 +10,10 @@ use std::{collections::BTreeMap, fmt};
 /// always a release of 1.x, because its servers and apps look there.
 pub const MANIFEST_URL: &str =
     "https://github.com/chark1es/Aulora/releases/download/server-stable/aulora-server.json";
+/// The same for servers that take previews too. The newest of both kinds is here, because the
+/// numbers of releases only go up.
+pub const BETA_URL: &str =
+    "https://github.com/chark1es/Aulora/releases/download/server-beta/aulora-server.json";
 /// The images that every deployment needs.
 pub const IMAGES: [&str; 3] = ["proxy", "server", "tools"];
 const FORMAT: u32 = 1;
@@ -49,6 +53,17 @@ impl fmt::Display for Refused {
     }
 }
 impl std::error::Error for Refused {}
+
+/// Where a server with these settings looks: at the operator's `own` address, or at the page
+/// of its channel. As in 1.x, everything but `beta` is the stable one.
+pub fn address<'a>(own: Option<&'a str>, channel: Option<&str>) -> &'a str {
+    let takes_previews = channel.is_some_and(|name| name.trim().eq_ignore_ascii_case("beta"));
+    own.unwrap_or(if takes_previews {
+        BETA_URL
+    } else {
+        MANIFEST_URL
+    })
+}
 
 /// The keys that were built in, or the operator's own instead of them.
 pub fn keys(own: Option<&str>) -> Vec<String> {
@@ -233,6 +248,22 @@ mod tests {
         release.images.remove("tools");
         let bytes = serde_json::to_vec(&release).unwrap();
         assert!(sign(&bytes, &private).is_err());
+    }
+
+    #[test]
+    fn only_the_beta_channel_leads_to_previews() {
+        for channel in [None, Some("stable"), Some(""), Some("nightly")] {
+            assert_eq!(address(None, channel), MANIFEST_URL, "{channel:?}");
+        }
+        for channel in ["beta", " Beta "] {
+            assert_eq!(address(None, Some(channel)), BETA_URL);
+        }
+        let own = "https://releases.example/a.json";
+        assert_eq!(address(Some(own), Some("beta")), own);
+        // Whoever goes back to finished versions keeps the preview until a newer one is out.
+        let newer = |new: &str, old: &str| example(new).is_newer_than(old);
+        assert!(!newer("2.0.1", "2.1.0-rc.1"));
+        assert!(newer("2.1.0", "2.1.0-rc.1"));
     }
 
     #[test]

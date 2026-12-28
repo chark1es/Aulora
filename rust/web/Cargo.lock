@@ -300,6 +300,7 @@ name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
+ "aulora-client-clean",
  "serde",
 ]
 

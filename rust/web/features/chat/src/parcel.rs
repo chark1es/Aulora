@@ -178,13 +178,10 @@ impl Parcels {
             attachments: files,
             ..message
         };
-        match deliver(message, also, NO_DRAFT) {
-            Ok(problem) => {
+        match outbox().send(message, also, NO_DRAFT) {
+            Ok(()) => {
                 self.take(room, parcel);
                 parcel.end();
-                if let Some(problem) = problem {
-                    room.shell.tell(problem);
-                }
             }
             Err(problem) => parcel.problem.set(Some(problem)),
         }
@@ -231,28 +228,6 @@ impl Parcel {
     fn end(self) {
         later(move || self.tray.end());
     }
-}
-
-/// Sends a message, and for a reply also its copy to the channel. An error means that
-/// nothing was sent, and a text that only the copy wasn't.
-pub fn deliver(
-    message: SendMessage,
-    also: bool,
-    draft: (&str, u64),
-) -> Result<Option<String>, String> {
-    // A file belongs to one message, so the copy has only the words.
-    let copy =
-        (also && message.thread.is_some() && !message.body.is_empty()).then(|| SendMessage {
-            thread: None,
-            reply_to: None,
-            attachments: vec![],
-            ..message.clone()
-        });
-    outbox().send(message, draft)?;
-    let copied = copy.map_or(Ok(()), |copy| outbox().send(copy, NO_DRAFT));
-    Ok(copied
-        .err()
-        .map(|text| format!("The reply is on its way, but not in the channel. {text}")))
 }
 
 /// What waits in the channel, or in one of its threads.

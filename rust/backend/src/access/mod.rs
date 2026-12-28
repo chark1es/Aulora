@@ -34,6 +34,7 @@ pub(crate) use account::{
 pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 #[allow(unused_imports)]
 pub(crate) use codes::CodeKey;
+pub(crate) use directs::{bot_leaves, bot_left};
 pub(crate) use invites::mailed as invite_mailed;
 #[allow(unused_imports)]
 pub(crate) use settings::{
@@ -41,9 +42,9 @@ pub(crate) use settings::{
 };
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, effective, enter, hold, look, member, members_among, participant,
-    participates, readable_channels, readers_of, require, require_owner, viewers_of,
-    visible_channels,
+    Member, allowed, change, effective, enter, hold, insiders_of, look, member, members_among,
+    participant, participates, readable_channels, readers_of, reads_beyond, require, require_owner,
+    viewers_of, visible_channels,
 };
 pub(crate) use stream::superseded;
 pub(crate) use views::{browse, members as member_views};
@@ -68,6 +69,11 @@ pub fn module() -> Module {
             202,
             "invite mail",
             include_str!("../../migrations/0202_invite_mail.sql"),
+        )
+        .migration(
+            203,
+            "conversations that a bot has left",
+            include_str!("../../migrations/0203_bots_leave.sql"),
         )
         .sealed("channels", "name", seal::NAME, "''")
         .sealed("channels", "topic", seal::TOPIC, "''")

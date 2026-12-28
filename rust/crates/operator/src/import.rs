@@ -4,7 +4,7 @@ use crate::{
     host::{Folder, Machine, download},
     old_env::{self, Ask},
     push,
-    update::{Stage, Updater},
+    update::Updater,
 };
 use anyhow::{Context, ensure};
 use std::path::Path;
@@ -70,10 +70,7 @@ pub fn run(
         folder,
         progress: &|_| {},
     };
-    ensure!(
-        updater.journal()?.is_none_or(|j| j.stage == Stage::Ready),
-        "an update was interrupted. Run auloractl resume first"
-    );
+    updater.undisturbed()?;
     let export = std::path::absolute(export)?;
     let manifest = export.join("manifest.json");
     for file in [&manifest, &export.join("convex.zip")] {
@@ -92,10 +89,6 @@ pub fn run(
     }
     let running = ["compose", "ps", "--status", "running", "-q", "server"];
     let running = !machine.docker(&running, None)?.is_empty();
-    machine.say("Stopping the server and the backups, so that nothing else writes");
-    machine.docker(&["compose", "stop", "server", "backup"], None)?;
-    machine.docker(&[&RUN[..], &["operator", "setup-database"]].concat(), None)?;
-
     let mount = format!("{}:/export:ro", export.display());
     let user = owner_of(&manifest);
     let mut args = RUN.to_vec();
@@ -120,13 +113,19 @@ pub fn run(
     if json {
         args.push("--json");
     }
-    let result = machine.show(&args);
-    if result.is_err() && running {
-        // It served people, so this wasn't a database to import into.
-        machine.say("Starting the server again");
-        machine.docker(&["compose", "up", "-d"], None)?;
+    let work = || {
+        machine.docker(&[&RUN[..], &["operator", "setup-database"]].concat(), None)?;
+        machine.show(&args)
+    };
+    machine.say("Stopping the server and the backups, so that nothing else writes");
+    if running {
+        // It serves people, so this is hardly a database to import into. Whatever comes of it,
+        // the server has to run again.
+        updater.without_a_server("an import", None, work)?;
+    } else {
+        machine.docker(&["compose", "stop", "server", "backup"], None)?;
+        work()?;
     }
-    result?;
     machine.say(match step {
         Step::Copy { .. } => {
             "\nNow compare it with the export: auloractl import <folder> --verify\n\
@@ -193,16 +192,41 @@ mod tests {
 
     #[test]
     fn a_failed_import_leaves_the_server_stopped_unless_it_served() {
-        for served in [false, true] {
+        for (served, fails) in [
+            (false, "operator import"),
+            (true, "operator import"),
+            // Before the import began.
+            (true, "operator setup-database"),
+            (true, "stop server"),
+        ] {
             let (place, export) = place();
             let fake = Fake::new(move |call| {
-                ensure!(!call.contains("operator import"), "it isn't empty");
+                ensure!(!call.contains(fails), "it isn't empty");
                 let running = served && call.contains("ps --status running");
                 Ok(if running { "id" } else { "" }.into())
             });
             assert!(run(&fake, &place.0, export.0.path(), &copy(), false, None).is_err());
-            assert_eq!(fake.count("up -d"), usize::from(served));
+            assert_eq!(fake.count("up -d"), usize::from(served), "{fails}");
+            assert!(!place.0.state().join("update.json").exists());
         }
+    }
+
+    #[test]
+    fn after_an_import_no_server_starts_before_the_comparison() {
+        let (place, export) = place();
+        let fake = Fake::new(|call| {
+            Ok(if call.contains("ps --status running") {
+                "id"
+            } else if call.contains("import --status") {
+                "the import isn't verified"
+            } else {
+                ""
+            }
+            .into())
+        });
+        run(&fake, &place.0, export.0.path(), &copy(), false, None).unwrap();
+        assert_eq!(fake.count("up -d"), 0);
+        assert!(!place.0.state().join("update.json").exists());
     }
 
     #[test]

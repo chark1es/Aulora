@@ -615,13 +615,13 @@ below protect them.**
 | --- | --- |
 | A tag `v2.0.0`, or any other `vX.Y.Z` that isn't 1.x | `install.sh` and `install.ps1` of 1.7.0 to 1.9.1 take the highest such tag when the checkout isn't exactly on a release. Every updater up to 1.9.1 offers it if `latest.json` can't be read and GitHub calls it the latest. With automatic updates it then builds that commit on the live server |
 | A tag such as `v2.0.0-rc.1` | The same updaters offer it on the beta channel, even if it is never the latest |
-| Anything but the newest 1.x release as GitHub's "latest" | 1.x servers and desktop apps look there. Create every other release with `--latest=false`, also `apps-stable` and `server-stable` |
+| Anything but the newest 1.x release as GitHub's "latest" | 1.x servers and desktop apps look there. Create every other release with `--latest=false`, also `apps-stable`, `server-stable` and `server-beta` |
 | A "latest" release without `latest.json`, or one whose `version` or `workspace` isn't 1.x | Apps and servers find no update, or 2.0 |
 | 2.x images as `latest`, `1` or `1.x` of `aulora-web`, `aulora-setup`, `aulora-smtp-gateway`, `aulora-bot-runner`, `aulora-transcriber`, `aulora-backup` or `aulora-push-relay` | Servers that set `AULORA_IMAGE_TAG=latest` would run them |
 | 2.x on the branch `release` | Installations up to 1.6.2 were made from it and pull it |
 | A deleted or moved 1.x tag, release or image | Older servers update through them, and people come to 2.0 through 1.9.2 |
 
-2.x uses the tags `aulora-2.Y.Z`, `apps-stable` and `server-stable`. No released updater or installer
+2.x uses the tags `aulora-2.Y.Z`, `apps-stable`, `server-stable` and `server-beta`. No released updater or installer
 takes them for a version.
 
 ### How people get the 2.0 app

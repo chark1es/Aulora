@@ -109,7 +109,9 @@ async fn the_stored_rows_say_what_1x_said() {
         "workspace WHERE id = 'server1' AND settings->>'auditDays' = '90'
             AND settings->'addons' = '[\"kanban\", \"github\"]' AND settings->>'maxCallParticipants' = '12'
             AND settings->'allowedEmailDomains' = '[\"example.com\"]'
-            AND settings->>'videoEnabled' = 'false' AND settings->>'voiceEnabled' = 'true'",
+            AND settings->>'videoEnabled' = 'false' AND settings->>'voiceEnabled' = 'true'
+            AND settings->>'pipVideoEnabled' = 'false'
+            AND settings->>'videoReductionEnabled' = 'true'",
         "sign_in_methods WHERE method = 'google' AND NOT enabled",
         "mail_settings WHERE host = 'mail.example.com' AND port = 465 AND tls = 'implicit'
             AND password_sealed IS NOT NULL",
@@ -360,5 +362,54 @@ async fn a_push_key_must_be_here_and_1x_never_took_one_from_the_app() {
     assert!(!report.verified);
     let missing = report.of_kind("difference").next().unwrap();
     assert!(missing.message.contains("2 browsers"), "{report}");
+    world.close().await;
+}
+
+/// 1.x keeps the key of Resend when an owner switches mail off.
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_that_was_switched_off_stays_behind_with_its_key() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let mut export = workspace();
+    let key = Root::key(KEY).seal("2", "email-setting", "resend-api-key", "synthetic");
+    export.change("emailSettings", "mail1", |row| {
+        *row = json!({
+            "_id": row["_id"], "_creationTime": row["_creationTime"], "provider": "none",
+            "from": "Aulora <aulora@example.com>", "resendApiKeyCiphertext": key,
+        });
+    });
+    let digest = export.write(&world.directory);
+    let report = world.import(&real(&digest)).await.unwrap();
+    has(&report, "left", "emailSettings", "mail1", "switched off");
+    assert_eq!(world.count("mail_settings").await, 0);
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_about_very_many_rows_stays_small() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    moved(&world, &workspace()).await;
+    world
+        .sql(
+            "INSERT INTO import_notes SELECT 'chat', 'messages', 'gone-' || lpad(n::text, 6, '0'),
+                'unresolved', 'the quoted message is gone' FROM generate_series(1, 30000) n;
+             INSERT INTO import_notes SELECT 'chat', 'messages', 'odd-' || n, 'unresolved',
+                'a reason of its own ' || n FROM generate_series(1, 30000) n",
+        )
+        .await;
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+    assert!(report.count("unresolved") >= 60_000);
+    assert!(report.of_kind("unresolved").count() <= 20_000);
+    let text = report.to_string();
+    assert!(text.contains("gone-000005 and 29995 more"), "{text:.2000}");
+    assert!(text.contains("more, for other reasons"));
+    // The table has all of them, for whoever needs them.
+    assert!(world.count("import_notes WHERE kind = 'unresolved'").await >= 60_000);
     world.close().await;
 }

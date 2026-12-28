@@ -122,6 +122,10 @@ pub struct Call {
     pub room: i64,
     pub started_at: i64,
     pub ringing: Vec<Id>,
+    /// The viewer has called too often, so nobody was rung. Say so. The call goes on, and people
+    /// can join it. Never true once somebody else is there.
+    #[serde(default)]
+    pub unrung: bool,
     /// Who shares a screen. One person at a time.
     pub sharer: Option<Id>,
     /// In the order in which they came.

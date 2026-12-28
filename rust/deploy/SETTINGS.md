@@ -217,7 +217,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | --- | --- | --- |
 | `BACKUP_ENABLED` | true | Whether a backup is made every night. Owners can ask for one in either case. |
 | `BACKUP_HOUR_UTC` | 3 | The hour of the nightly backup, in UTC. |
-| `BACKUP_RETENTION` | 7 | How many backups to keep, here and off site. |
+| `BACKUP_RETENTION` | 7 | How many whole backups to keep, here and off site. The last one of each day counts for itself, so with 7 there can be up to 13. Each has a dump of the database of its own, and stored files are there only once. `auloractl check` says how much they take. |
 | `BACKUP_PATH` | a Docker volume | A folder for backups. User 999 must be able to write there. |
 | `BACKUP_SEPARATE_DISK` | false | `true` if `BACKUP_PATH` is on another disk than Docker's data. It silences the warning. |
 | `BACKUP_S3_ENDPOINT_URL` |  | An S3 store somewhere else, for a second copy of each backup. |
@@ -240,7 +240,8 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn`, `transcriber`, `push-relay` and `vault`, with commas between them. |
 | `AULORA_AUTO_UPDATE` | false | `true` downloads new versions by itself. Installing one always waits for an owner. |
 | `AULORA_UPDATE_INTERVAL_SECONDS` | 21600 | How often `auloractl watch` looks for a new version. |
-| `AULORA_UPDATE_MANIFEST_URL` | the newest release | Where signed releases are announced. The signature is at the same address with `.sig`. |
+| `AULORA_UPDATE_CHANNEL` | stable | `beta` offers previews of the next version too. They can have faults. After going back to `stable`, the server stays on its preview until a finished version is newer. |
+| `AULORA_UPDATE_MANIFEST_URL` | the newest release | Where signed releases are announced, whatever the channel. The signature is at the same address with `.sig`. |
 | `AULORA_RELEASE_PUBLIC_KEY` | built in | Trusts your own releases and no others. |
 | `AULORA_MIN_CLIENT_VERSION` | 2.0.0 | Older apps must update before they can enter. |
 | `AULORA_RECOMMENDED_CLIENT_VERSION` |  | Older apps are asked to update. |
