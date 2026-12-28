@@ -37,6 +37,8 @@ The updaters of releases 1.5.0 to 1.9.1 stop with this message. They read the en
 | **Restart** in the instance settings, or `./update.sh --restart` | Do it again. The first attempt has already moved the checkout to the new release, so the second one uses its corrected updater. Until then the server runs the old release unchanged |
 | `./deploy.sh` in a checkout of 1.5.0 to 1.9.1 | Check out a later release and run it there |
 
+The app only says that the host updater failed. The message itself is in the updater's log and in `infra/docker/.update-status.json`.
+
 Don't run `docker compose up` between the two attempts: the checkout already names the new images, but the backend functions are still the old ones.
 
 If you use `./deploy.sh --rollback` and it says that the pinned image is not a web image, a previous updater noted the wrong one. Check out the release you want and run `./deploy.sh` there.

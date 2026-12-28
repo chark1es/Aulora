@@ -45,7 +45,11 @@ compose() { server docker compose --profile backups "$@" 2> /dev/null; }
 cleanup() {
   local status=$?
   if [ "$status" != 0 ]; then
-    cat "$WORK"/*.log 2> /dev/null | grep -vi 'token\|secret\|password' | tail -n 80 >&2 || true
+    # The newest last, each under its name.
+    for file in $(ls -tr "$WORK"/*.log 2> /dev/null); do
+      printf '\n--- %s\n' "$(basename "$file")" >&2
+      grep -vi 'token\|secret\|password' "$file" | tail -n 40 >&2 || true
+    done
     compose ps -a >&2 || true
     compose logs --no-color --tail=30 backup web convex-backend >&2 || true
   fi
@@ -148,7 +152,13 @@ EOF
 healthy
 [ "$(version)" = "$FROM" ] || bad "the server reports $(version)"
 [ "$(state backup .Config.Image)" = "$MIRROR/aulora-backup:$FROM" ] || bad "another backup image runs"
-ok "$FROM runs"
+# The update has to cope with a runner that restarts forever, so wait until it does.
+for _ in $(seq 60); do
+  [ "$(state backup .RestartCount)" -lt 2 ] || break
+  sleep 2
+done
+[ "$(state backup .RestartCount)" -ge 2 ] || bad "the backup runner of $FROM was expected to restart"
+ok "$FROM runs, and its backup runner keeps restarting"
 printf 'its backup runner: %s, %s restarts\n' "$(state backup .State.Status)" \
   "$(state backup .RestartCount)"
 printf 'Compose %s lists %s images for "config --images convex-backend"\n' \
@@ -200,6 +210,7 @@ case "$SCENARIO" in
       > /dev/null || bad "the update can't be tried again"
     ok "the checkout moved, and the server still runs $FROM in the same containers"
 
+    grep -q serviceImage "$SERVER/infra/docker/update/stage.mjs" || bad "the updater is still the old one"
     step "./update.sh --restart again, now with the code of $TO"
     server ./update.sh --restart > "$WORK/again.log" 2>&1 || bad "the second attempt failed"
     updated

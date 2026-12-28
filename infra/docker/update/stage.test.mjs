@@ -1,3 +1,4 @@
+/* eslint-disable security/detect-non-literal-fs-filename -- Paths are the repository checkout, build output or a temp fixture, joined from fixed names or this script's own arguments, never request data. */
 import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -292,14 +293,26 @@ describe("published images", () => {
     expect(f.updater.ready()?.imageIds.backup.name).toBe("backup:local");
     expect(lines(f)).not.toContain(recreate);
     await f.updater.restart();
-    expect(lines(f).indexOf(recreate)).toBeGreaterThan(
-      lines(f).indexOf("compose run --rm setup"),
-    );
+    const stop = lines(f).indexOf("compose --profile backups stop backup");
+    const setup = lines(f).indexOf("compose run --rm setup");
+    expect(stop).toBeGreaterThan(-1);
+    expect(setup).toBeGreaterThan(stop);
+    expect(lines(f).indexOf(recreate)).toBeGreaterThan(setup);
+    expect(lines(f)).not.toContain("compose --profile backups start backup");
     const other = fixture({ releaseTag: true });
     await other.updater.download();
     await other.updater.restart();
     expect(other.updater.ready()).toBeNull();
     expect(lines(other)).not.toContain(recreate);
+  });
+
+  it("starts the old backup runner again when setup fails", async () => {
+    const f = fixture({ releaseTag: true, backups: true });
+    await f.updater.download();
+    f.failSetup();
+    await expect(f.updater.restart()).rejects.toThrow("Setup failed.");
+    expect(f.calls.at(-1)[1].join(" ")).toBe("compose --profile backups start backup");
+    expect(f.updater.ready()).not.toBeNull();
   });
 
   it("updates the backup runner after a download by an older updater", async () => {
