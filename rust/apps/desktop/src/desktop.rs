@@ -36,6 +36,9 @@ use std::{
     time::Duration,
 };
 
+/// The longest that the app waits for the disk before it ends.
+const WRITING: Duration = Duration::from_secs(5);
+
 pub struct Desktop {
     pub windows: Rc<Windows<Shell>>,
     /// A run without the reader's files, tray and questions.
@@ -70,6 +73,8 @@ pub struct Desktop {
     asking: Cell<Option<AnyWindowHandle>>,
     /// Quit was chosen without a window, and the question needs one.
     quitting: Cell<bool>,
+    /// The app only waits for the disk now, and then ends.
+    leaving: Cell<bool>,
     /// Whether quitting would lose anything, as of the last change without a
     /// window. The system can ask when nothing else can be read.
     loses: Cell<bool>,
@@ -257,6 +262,7 @@ impl Desktop {
             menu_keys: RefCell::default(),
             asking: Cell::default(),
             quitting: Cell::default(),
+            leaving: Cell::default(),
             loses: Cell::default(),
             events,
         });
@@ -294,7 +300,8 @@ impl Desktop {
     fn park(&self, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
         let goes_on = self.keep(view, cx);
         if !goes_on && !waits {
-            session::agree();
+            // It goes on until the disk has everything.
+            return self.end(cx);
         }
         goes_on
     }
@@ -720,16 +727,47 @@ impl Desktop {
         (ending, stake)
     }
 
-    /// The reader knows what goes with the app.
-    fn end(&self, cx: &App) {
-        session::agree();
-        cx.quit();
+    /// The reader knows what goes with the app. True if it still waits until the disk has what
+    /// they wrote. A disk that doesn't answer can't keep the app for ever.
+    fn end(&self, cx: &mut App) -> bool {
+        let Some(people) = self.people.get() else {
+            session::agree();
+            cx.quit();
+            return false;
+        };
+        if self.leaving.replace(true) {
+            return true;
+        }
+        let (saved, executor) = (people.read(cx).saved(), cx.background_executor().clone());
+        let late = executor.timer(WRITING);
+        let (ends, ended) = async_channel::bounded::<()>(1);
+        let gives_up = ends.clone();
+        let writes = async move {
+            saved.await;
+            let _ = ends.try_send(());
+        };
+        let waits = async move {
+            late.await;
+            let _ = gives_up.try_send(());
+        };
+        executor.spawn(writes).detach();
+        executor.spawn(waits).detach();
+        cx.spawn(async move |cx| {
+            let _ = ended.recv().await;
+            cx.update(|cx| {
+                session::agree();
+                cx.quit();
+            });
+        })
+        .detach();
+        true
     }
 
     /// Quits, after asking if that would end a call or lose work.
     pub fn request_quit(self: &Rc<Self>, cx: &mut App) {
         if self.losing(None, cx).1.loss == Loss::default() {
-            return self.end(cx);
+            self.end(cx);
+            return;
         }
         let desktop = self.clone();
         // The Dock and the system ask an app that is behind others or hidden.

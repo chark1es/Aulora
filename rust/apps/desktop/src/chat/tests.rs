@@ -780,6 +780,26 @@ fn the_app_ends_only_once_the_store_has_everything(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quitting_waits_for_a_slow_disk(cx: &mut TestAppContext) {
+    use std::sync::mpsc::channel;
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let (goes_on, waits) = channel::<()>();
+    let work = move |_: &mut aulora_storage::Store| {
+        let _ = waits.recv();
+    };
+    cx.update(|cx| access.store(work, cx)).detach();
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    // Quitting twice is no way around it.
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && !crate::session::has_agreed());
+    goes_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+#[gpui::test]
 fn a_feature_that_does_nothing_wakes_nobody(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let server = stage.server(cx);

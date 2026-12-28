@@ -268,7 +268,8 @@ impl People {
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
-        // The system gives that a moment, and mostly there is nothing left to write.
+        // GPUI gives this only a moment. The app waits longer before it quits by itself, so
+        // this is for what someone wrote since then, and for a system that ends the app.
         people.update(cx, |_, cx| {
             cx.on_app_quit(|this: &mut Self, _| this.saved()).detach();
         });
