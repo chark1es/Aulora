@@ -10,10 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::identity::Device;
 use aulora_screens::{
-    Client,
+    Client, Place,
     view::{Action, Kind, Typed},
 };
-use aulora_ui_uikit::turn;
+use aulora_ui_uikit::{saved::File, turn};
 use objc2::{ClassType, MainThreadMarker};
 use objc2_foundation::{
     NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString,
@@ -21,7 +21,7 @@ use objc2_foundation::{
 use objc2_ui_kit::{UIApplication, UIDevice, UIWindowScene};
 
 use crate::scene::{self, Window};
-use crate::{keychain::Keychain, trust::AppleTrust, vault::Vault, visit::Visit};
+use crate::{keychain::Keychain, network::Network, trust::AppleTrust, vault::Vault, visit::Visit};
 
 /// The version that a server's minimum is compared with.
 pub const VERSION: &str = "2.0.0";
@@ -42,6 +42,11 @@ pub struct App {
     /// The sheet for signing in with a provider, with its number.
     visit: RefCell<Option<(u64, Visit)>>,
     visits: Cell<u64>,
+    /// Where someone is, for the next run, and what the file has of it.
+    file: File,
+    written: RefCell<Option<Place>>,
+    /// Tells about the network for as long as the process lives.
+    _network: Option<Network>,
 }
 
 pub fn main() {
@@ -108,7 +113,8 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     if let Some(app) = running() {
         return app;
     }
-    let mark = own_folder().join("signed-in");
+    let folder = own_folder();
+    let mark = folder.join("signed-in");
     let net = Net::start(
         VERSION,
         format!("Aulora/{VERSION} (iOS)"),
@@ -126,13 +132,20 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         name: UIDevice::currentDevice(mtm).model().to_string(),
         platform: "ios".into(),
     };
-    let (client, first) = Client::new(device, CHANCE, AUTHORITY);
+    let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    let file = File::new(folder.join("open"));
+    if let Some(place) = file.read() {
+        client.resume(place);
+    }
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
         window: RefCell::new(None),
         visit: RefCell::new(None),
         visits: Cell::new(0),
+        file,
+        written: RefCell::new(None),
+        _network: Network::watch(network),
     });
     APP.set(Some(app.clone()));
     app.carry_out(first);
@@ -150,6 +163,13 @@ fn news() {
         }
         todo
     });
+}
+
+/// The network came, went, or is another one.
+fn network(there: bool) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.network(there, now));
+    }
 }
 
 /// Draws again what couldn't be drawn during a transition.
@@ -206,6 +226,19 @@ impl App {
         let todo = decide(&mut self.client.borrow_mut(), now());
         self.carry_out(todo);
         self.draw();
+        self.write_place();
+    }
+
+    /// iOS can end the app at any time and doesn't say so.
+    fn write_place(&self) {
+        let place = self.client.borrow().place();
+        if place.is_none() || *self.written.borrow() == place {
+            return;
+        }
+        // If it fails, the next run begins at the start.
+        if self.file.write(&place).is_ok() {
+            self.written.replace(place);
+        }
     }
 
     fn carry_out(&self, todo: Vec<Do>) {

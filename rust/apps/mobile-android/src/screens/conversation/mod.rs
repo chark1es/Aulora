@@ -28,6 +28,7 @@ use crate::{
         length,
     },
     state::State,
+    ui::set_clipboard,
 };
 
 const SEND_BUTTON: jint = 100;
@@ -40,8 +41,6 @@ const MESSAGE_ROW: jint = 104;
 const EDIT_BUTTON: jint = 105;
 const SAVE_BUTTON: jint = 106;
 const CANCEL_EDIT_BUTTON: jint = 107;
-
-const CLIPBOARD_SERVICE: &str = "clipboard";
 
 // Spoken by TalkBack. The screen already shows what happened.
 const ADDED: &str = "Message added";
@@ -331,16 +330,6 @@ impl Conversation {
         say(env, row, if copied { COPIED } else { NOT_COPIED })?;
         Ok(copied)
     }
-}
-
-fn set_clipboard(env: &mut Env, context: &Context, text: &str) -> Result<()> {
-    let name = env.new_string(CLIPBOARD_SERVICE)?;
-    let service = context.get_system_service(env, &name)?;
-    let clipboard = env.cast_local::<ClipboardManager>(service)?;
-    let label = env.new_string("Message")?;
-    let text = env.new_string(text)?;
-    let clip = ClipData::new_plain_text(env, &label, &text)?;
-    clipboard.set_primary_clip(env, &clip)
 }
 
 impl Screen for Conversation {

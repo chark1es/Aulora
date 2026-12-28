@@ -1,0 +1,417 @@
+//! Conversations, with a store in memory that answers at once.
+
+use aulora_api::{
+    access::Permissions,
+    chat::{ChannelSnapshot, Mentions, Message, Window},
+};
+use aulora_conversation::Drawer;
+use aulora_storage::{Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Store};
+
+use super::*;
+use crate::chat::{Board, Does, Room, Said, State, Text};
+
+struct NoKeys;
+
+impl KeyProvider for NoKeys {
+    fn wrap(&self, _: &Owner, _: &DataKey) -> Result<Vec<u8>, KeyError> {
+        Err(KeyError::Unavailable("nothing is kept".into()))
+    }
+    fn unwrap(&self, _: &Owner, _: &[u8]) -> Result<DataKey, KeyError> {
+        Err(KeyError::Missing)
+    }
+    fn destroy(&self, _: &Owner) -> Result<(), KeyError> {
+        Ok(())
+    }
+}
+
+fn id(text: &str) -> Id {
+    Id::new(text).unwrap()
+}
+
+fn message(seq: i64, author: &str) -> Message {
+    Message {
+        id: id(&format!("m{seq}")),
+        channel: id("general"),
+        seq,
+        author: id(author),
+        at: seq * 600_000,
+        body: Some(format!("text {seq}")),
+        thread: None,
+        reply_to: None,
+        attachments: vec![],
+        mentions: Mentions::default(),
+        mentions_me: false,
+        reactions: vec![],
+        replies: None,
+        edited_at: None,
+        deleted_at: None,
+        pinned_at: None,
+        system: None,
+    }
+}
+
+/// Mira's phone, in a workspace with one channel.
+struct Phone {
+    client: Client,
+    stores: BTreeMap<u64, (Store, Drawer)>,
+    account: u64,
+    socket: u64,
+    ticks: u64,
+    /// Everything that left, since someone looked.
+    out: Vec<Do>,
+    errands: Vec<String>,
+}
+
+impl Phone {
+    fn new() -> Self {
+        let (client, out) = one_account();
+        let account = client.accounts.all()[0].number;
+        let mut this = Self {
+            client,
+            stores: BTreeMap::new(),
+            account,
+            socket: socket(&out),
+            ticks: 0,
+            out: vec![],
+            errands: vec![],
+        };
+        this.settle(out);
+        this.hear(welcome());
+        this.hear(snapshot("user:mira", user(true, &[], false)));
+        let mut general = channel("general", "text", 0);
+        general["permissions"] = json!(Permissions::ALL.bits().to_string());
+        this.hear(snapshot("workspace", workspace(&[], &[general])));
+        this.out.clear();
+        this
+    }
+
+    /// With the channel open, and these messages in it.
+    fn with(messages: Vec<Message>) -> Self {
+        let mut this = Self::new();
+        this.act(&Action::OpenChannel(this.account, id("general")));
+        let window = Window {
+            messages,
+            older: false,
+            newer: false,
+        };
+        let data = serde_json::to_value(ChannelSnapshot { window, read: 0 }).unwrap();
+        this.hear(snapshot("chat:general", data));
+        this.hear(Server::Ready {
+            stream: "chat:general".into(),
+            cursor: 1,
+        });
+        this.client.hints();
+        this
+    }
+
+    fn room(&self) -> Room {
+        Room {
+            account: self.account,
+            channel: id("general"),
+            thread: None,
+        }
+    }
+
+    fn now(&self) -> Now {
+        later(self.ticks)
+    }
+
+    fn settle(&mut self, out: Vec<Do>) {
+        self.out.extend(out);
+        loop {
+            let errands = self.client.errands();
+            if errands.is_empty() {
+                return;
+            }
+            for errand in errands {
+                match errand {
+                    Errand::Open { account, owner } => {
+                        self.errands.push(format!("open {account}"));
+                        let memory = MemoryBackend::default();
+                        let store = Store::open(memory, NoKeys, owner, Default::default());
+                        let own = (store.unwrap(), Drawer::default());
+                        self.stores.insert(account, own);
+                    }
+                    Errand::Run { account, job } => {
+                        let (store, drawer) = self.stores.get_mut(&account).unwrap();
+                        let backs = drawer.run(store, job);
+                        let stored = Stored::Back { account, backs };
+                        let out = self.client.stored(stored, later(self.ticks));
+                        self.out.extend(out);
+                    }
+                    Errand::Close(account) => self.errands.push(format!("close {account}")),
+                    Errand::Clear(account) => self.errands.push(format!("clear {account}")),
+                }
+            }
+        }
+    }
+
+    fn call(&mut self, call: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
+        let now = self.now();
+        let out = call(&mut self.client, now);
+        self.settle(out);
+    }
+
+    fn hear(&mut self, frame: Server) {
+        let socket = self.socket;
+        self.call(|client, now| client.handle(Event::Received { socket, frame }, now));
+    }
+
+    fn event(&mut self, seq: i64, message: &Message) {
+        self.hear(Server::Event {
+            stream: "chat:general".into(),
+            seq,
+            kind: "message".into(),
+            data: Some(serde_json::to_value(message).unwrap()),
+        });
+    }
+
+    fn act(&mut self, action: &Action) {
+        self.call(|client, now| client.act(action, &Typed::default(), now));
+    }
+
+    fn does(&mut self, message: &str, does: Does) {
+        let action = Action::Message(self.room(), id(message), does);
+        self.act(&action);
+    }
+
+    /// Someone types, as the field reports it.
+    fn write(&mut self, text: &str) {
+        let room = self.room();
+        self.call(|client, now| client.write(&room, text.into(), now));
+    }
+
+    fn send(&mut self) {
+        let room = self.room();
+        self.call(|client, now| client.send(&room, now));
+    }
+
+    fn board(&mut self) -> Board {
+        let (room, now) = (self.room(), self.now());
+        self.client.board(&room, now).unwrap()
+    }
+
+    fn rows(&mut self) -> Vec<Said> {
+        let (room, count) = (self.room(), self.board().keys.len());
+        let rows = (0..count).map(|at| self.client.said(&room, at).unwrap());
+        rows.collect()
+    }
+
+    /// The commands of this kind that left, as the server reads them.
+    fn left(&mut self, name: &str) -> Vec<Value> {
+        let calls = self.out.iter().filter_map(|one| match one {
+            Do::Frame { text, .. } => serde_json::from_str::<Value>(text).ok(),
+            _ => None,
+        });
+        calls.filter(|call| call["name"] == name).collect()
+    }
+
+    fn done(&mut self, call: &Value, output: Value) {
+        let op = id(call["op"].as_str().unwrap());
+        self.hear(Server::Done { op, output });
+    }
+
+    /// Lets time pass, and does what was to happen meanwhile.
+    fn pass(&mut self, time: u64) {
+        self.ticks += time;
+        self.call(Client::tick);
+    }
+}
+
+#[test]
+fn someone_opens_a_channel_and_writes() {
+    let mut phone = Phone::with(vec![message(1, "theo"), message(2, "mira")]);
+    let shown = view(&mut phone.client);
+    assert_eq!(shown.shape.title, "general");
+    assert_eq!(shown.shape.room, Some(phone.room()));
+    assert_eq!(shown.status, None);
+    // Nobody knows yet what to call Theo, and the phone asks.
+    let requests = sent(&phone.out);
+    let (ticket, _, _) = *requests
+        .iter()
+        .find(|(_, path, _)| *path == "/v2/query/people.by_id")
+        .unwrap();
+    let before = phone.board().keys;
+    phone.call(|client, now| {
+        let theo = person("theo", "Theo Park", None);
+        client.handle(reply(ticket, 200, json!([theo])), now)
+    });
+    // Its row is the same one, and looks different.
+    let after = phone.board().keys;
+    assert_eq!(before[0].0, after[0].0);
+    assert_ne!(before[0].1, after[0].1);
+    let rows = phone.rows();
+    assert_eq!(rows[0].author, "Theo Park");
+    assert_eq!(rows[1].author, "You");
+    assert_eq!(rows[1].before, rows[0].at);
+    assert_eq!(rows[0].spoken(Some("9:41")), "New. Theo Park, 9:41: text 1");
+
+    phone.write("hello");
+    assert_eq!(phone.board().field.fill, None);
+    phone.send();
+    // The field has to be emptied, and the message waits below the others.
+    assert_eq!(phone.board().field.fill.as_deref(), Some(""));
+    assert_eq!(phone.client.hints(), [Hint::End(phone.room())]);
+    let waiting = phone.rows().pop().unwrap();
+    assert_eq!(waiting.text, Text::Message("hello".into()));
+    assert_eq!(waiting.state, State::Sending);
+    let call = phone.left("chat.send").remove(0);
+    assert_eq!(call["args"]["body"], "hello");
+    phone.event(
+        2,
+        &Message {
+            body: Some("hello".into()),
+            ..message(3, "mira")
+        },
+    );
+    phone.done(&call, json!({"id": "m3", "seq": 3, "at": 0}));
+    let rows = phone.rows();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].state, State::Here);
+}
+
+#[test]
+fn a_field_is_left_alone_while_someone_types() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    // Android fills a new field once, also with nothing.
+    assert_eq!(phone.board().field.fill.as_deref(), Some(""));
+    phone.write("he");
+    phone.event(2, &message(2, "theo"));
+    assert_eq!(phone.board().field.fill, None);
+    phone.write(&"a".repeat(4_001));
+    let problem = phone.board().field.problem;
+    assert_eq!(problem.as_deref(), Some("This is one character too long."));
+    phone.send();
+    assert!(phone.left("chat.send").is_empty());
+    phone.write("  ");
+    assert_eq!(phone.board().field.problem, None);
+    phone.client.hints();
+    phone.send();
+    let said = Hint::Say("Write a message first".into());
+    assert_eq!(phone.client.hints(), [said]);
+}
+
+#[test]
+fn a_message_can_be_answered_changed_and_deleted() {
+    let mut phone = Phone::with(vec![message(1, "theo"), message(2, "mira")]);
+    phone.does("m1", Does::Choose);
+    let of_theo = titles(&mut phone.client);
+    assert!(of_theo.contains(&"Reply".into()) && !of_theo.contains(&"Edit".into()));
+    phone.does("m1", Does::Reply);
+    // The list of what to do is gone, and the field says what it is for.
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+    assert_eq!(
+        phone.board().field.cue.as_deref(),
+        Some("Replying to …: text 1")
+    );
+    phone.write("yes");
+    phone.send();
+    let call = phone.left("chat.send").remove(0);
+    assert_eq!(call["args"]["replyTo"], "m1");
+    assert_eq!(phone.board().field.cue, None);
+
+    phone.write("later");
+    phone.does("m2", Does::Edit);
+    let field = phone.board().field;
+    assert!(field.is_edit);
+    assert_eq!(field.fill.as_deref(), Some("text 2"));
+    phone.write("text two");
+    phone.send();
+    let call = phone.left("chat.edit").remove(0);
+    assert_eq!(call["args"], json!({"message": "m2", "body": "text two"}));
+    // What was there before the edit is back.
+    let field = phone.board().field;
+    assert!(!field.is_edit);
+    assert_eq!(field.fill.as_deref(), Some("later"));
+
+    phone.does("m2", Does::Delete);
+    assert_eq!(view(&mut phone.client).shape.title, "Delete this message?");
+    assert!(phone.left("chat.delete").is_empty());
+    phone.act(&Action::Continue);
+    assert_eq!(phone.left("chat.delete").len(), 1);
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+}
+
+#[test]
+fn only_what_someone_sees_counts_as_read() {
+    let mut phone = Phone::with(vec![message(1, "theo"), message(2, "theo")]);
+    let room = phone.room();
+    let look = |phone: &mut Phone, last: i64| {
+        phone.call(|client, now| client.look(&room, Some(last), now));
+    };
+    look(&mut phone, 1);
+    // They go on before anyone could have read it.
+    phone.does("m1", Does::Choose);
+    phone.pass(1_000);
+    assert!(phone.left("chat.mark_read").is_empty());
+    // It is covered, so what the list reports then means nothing.
+    look(&mut phone, 2);
+    phone.pass(1_000);
+    assert!(phone.left("chat.mark_read").is_empty());
+    phone.act(&Action::Back);
+    look(&mut phone, 2);
+    phone.call(|client, now| client.shown(false, now));
+    phone.pass(1_000);
+    assert!(phone.left("chat.mark_read").is_empty());
+    phone.call(|client, now| client.shown(true, now));
+    look(&mut phone, 2);
+    phone.pass(1_000);
+    let marks = phone.left("chat.mark_read");
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0]["args"]["seq"], 2);
+}
+
+#[test]
+fn an_open_channel_is_open_again_in_the_next_run() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.does("m1", Does::Choose);
+    let text = serde_json::to_string(&phone.client.place()).unwrap();
+    let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
+    client.resume(serde_json::from_str::<Option<_>>(&text).unwrap().unwrap());
+    let saved = Saved {
+        accounts: vec![kept("mira")],
+        visit: None,
+    };
+    client.handle(Event::Recalled(Ok(saved)), NOW);
+    let account = client.accounts.all()[0].number;
+    // The list of what to do with a message isn't.
+    let room = view(&mut client).shape.room.unwrap();
+    assert_eq!((room.account, room.channel), (account, id("general")));
+}
+
+#[test]
+fn words_for_a_conversation_that_is_gone_can_be_copied() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.write("a thought");
+    phone.hear(Server::Closed {
+        stream: "chat:general".into(),
+        error: Failure {
+            code: Code::Denied,
+            message: "No.".into(),
+            retry_after_ms: None,
+        },
+    });
+    let shown = view(&mut phone.client);
+    assert_eq!(shown.shape.title, "Not sent");
+    assert!(shown.shape.text.unwrap().ends_with("a thought"));
+    phone.act(&Action::CopyRescued);
+    assert_eq!(phone.client.hints(), [Hint::Copy("a thought".into())]);
+    phone.act(&Action::Back);
+    let field = phone.board().field;
+    assert!(field.refusal.is_some());
+    assert!(phone.client.rescued.is_empty());
+}
+
+#[test]
+fn signing_out_clears_the_store_and_a_lost_session_doesnt() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let account = phone.account;
+    phone.act(&Action::SignOut(account));
+    let all = [format!("open {account}"), format!("clear {account}")];
+    assert_eq!(phone.errands, all);
+
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.hear(Server::SignInRequired);
+    let all = [format!("open {account}"), format!("close {account}")];
+    assert_eq!(phone.errands, all);
+}

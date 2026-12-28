@@ -441,9 +441,10 @@ impl People {
         *tabs -= 1;
         if *tabs == 0 {
             talking.threads.remove(&key);
-            self.with(number, channel, cx, |talk, _| {
+            self.with(number, channel, cx, |talk, now| {
                 talk.close_thread(root);
-                Out::default()
+                // An empty answer would also stop what is timed.
+                talk.tick(now)
             });
         }
     }
@@ -478,7 +479,7 @@ impl People {
             Ok(out) => out,
             Err(why) => {
                 sent = Err(why);
-                Out::default()
+                conversation.tick(now)
             }
         });
         sent
@@ -498,7 +499,7 @@ impl People {
 
     /// Finds out what these people are called.
     pub fn meet(&mut self, number: u64, people: Vec<Id>, cx: &mut Context<Self>) {
-        self.run(|accounts, _| accounts.meet(number, people), cx);
+        self.run(|accounts, _| accounts.ask_names(number, people), cx);
     }
 
     fn follow(&mut self, step: Step, cx: &mut Context<Self>) {

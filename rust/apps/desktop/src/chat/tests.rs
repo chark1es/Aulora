@@ -1,6 +1,9 @@
 //! The whole view, with real accounts and a store in memory. The test plays the server, and
 //! nothing here ever reaches a network.
-use super::*;
+use super::{
+    lane::{day_name, why},
+    *,
+};
 use crate::{
     desktop::{
         Desktop,
@@ -12,14 +15,15 @@ use aulora_account::{Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
     Code, Failure, Server,
     access::Permission,
-    chat::{ChannelSnapshot, Mentions, Window as Messages},
+    chat::{ChannelSnapshot, Mentions, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
+use aulora_client_chat::text::Unsendable;
 use aulora_ui_gpui::Shell;
-use gpui::{TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
 use serde_json::{Value, json};
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 fn id(text: &str) -> Id {
     fixtures::id(text)
@@ -56,8 +60,8 @@ struct Stage {
     socket: u64,
     /// What went to the server on the connection.
     frames: Vec<Value>,
-    /// The tickets of questions for names.
-    names: Vec<u64>,
+    /// Requests that wait for an answer: ticket and path.
+    asked: Vec<(u64, String)>,
     _events: async_channel::Receiver<crate::Event>,
 }
 
@@ -79,7 +83,7 @@ impl Stage {
             window,
             socket: 0,
             frames: vec![],
-            names: vec![],
+            asked: vec![],
             _events: events,
         };
         let mira = Kept {
@@ -108,6 +112,10 @@ impl Stage {
             Permission::ViewChannel,
             Permission::ReadHistory,
             Permission::SendMessages,
+            Permission::SendInThreads,
+            Permission::CreateThreads,
+            Permission::AddReactions,
+            Permission::PinMessages,
         ];
         let rights = rights
             .into_iter()
@@ -146,9 +154,7 @@ impl Stage {
                     Do::Frame { text, .. } => {
                         self.frames.push(serde_json::from_str(&text).unwrap());
                     }
-                    Do::Send { ticket, ask, .. } if ask.path.ends_with("/people.by_id") => {
-                        self.names.push(ticket);
-                    }
+                    Do::Send { ticket, ask, .. } => self.asked.push((ticket, ask.path)),
                     _ => {}
                 }
             }
@@ -206,26 +212,33 @@ impl Stage {
         self.hear(frame, cx);
     }
 
-    /// Answers whoever asked for names.
-    fn name_everyone(&mut self, cx: &mut TestAppContext) {
-        self.wait("a question for names", cx, |this, _| !this.names.is_empty());
-        for ticket in std::mem::take(&mut self.names) {
-            let all = json!([
-                fixtures::person("theo", "Theo Park", None),
-                fixtures::person("mira", "Mira Solen", None),
-            ]);
-            let reply = Some(Reply {
+    /// Waits for a question of this kind, and answers all of them.
+    fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
+        let path = format!("/{query}");
+        self.wait(query, cx, |this, _| {
+            this.asked.iter().any(|(_, to)| to.ends_with(&path))
+        });
+        for (ticket, to) in std::mem::take(&mut self.asked) {
+            if !to.ends_with(&path) {
+                self.asked.push((ticket, to));
+                continue;
+            }
+            let reply = Reply {
                 status: 200,
-                body: all.to_string(),
-            });
-            let refused = None;
+                body: answer.to_string(),
+            };
             let event = Event::Replied {
                 ticket,
-                reply,
-                refused,
+                reply: Some(reply),
+                refused: None,
             };
             self.happens(event, cx);
         }
+    }
+
+    fn name_everyone(&mut self, cx: &mut TestAppContext) {
+        let all = json!([fixtures::person("theo", "Theo Park", None)]);
+        self.answer("people.by_id", &all, cx);
     }
 
     /// Everything that a screen reader finds in the window.
@@ -239,8 +252,35 @@ impl Stage {
 
     fn press(&self, keys: &str, cx: &mut TestAppContext) {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
-        view.simulate_keystrokes(keys);
+        for key in keys.split(' ') {
+            view.simulate_keystrokes(key);
+            // A button answers when the key comes up again.
+            let keystroke = Keystroke::parse(key).unwrap();
+            view.simulate_event(KeyUpEvent { keystroke });
+        }
         view.run_until_parked();
+    }
+
+    /// The name of what has the keyboard.
+    fn focused(&self, cx: &mut TestAppContext) -> String {
+        let page: Value = serde_json::from_str(&self.page(cx)).unwrap();
+        let focus = page["gpui_focus"].as_str().unwrap_or_default();
+        let label = page["nodes"][focus]["aria"]["label"].as_str();
+        label.unwrap_or_default().to_owned()
+    }
+
+    /// Goes on with Tab until something with this name has the keyboard.
+    fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
+        let mut passed = vec![];
+        for _ in 0..60 {
+            let here = self.focused(cx);
+            if here == name {
+                return;
+            }
+            passed.push(here);
+            self.press("tab", cx);
+        }
+        panic!("Tab never came to {name}, only to {passed:?}");
     }
 
     /// The operations with this name that went out.
@@ -309,7 +349,7 @@ fn messages_are_read_written_and_sent(cx: &mut TestAppContext) {
     stage.wait("the end of sending", cx, |this, cx| {
         !this.page(cx).contains("Sending…")
     });
-    assert!(stage.page(cx).contains("Mira Solen"));
+    assert!(stage.page(cx).contains("You, "));
     // Enter sent it once, and the field is empty.
     stage.press("enter", cx);
     assert_eq!(stage.left("chat.send").len(), 1);
@@ -363,4 +403,113 @@ fn lost_access_leaves_only_what_the_person_wrote(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Discard");
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn everything_about_a_message_works_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let own = message(2, "mira", "On my wya");
+    stage.has(vec![message(1, "theo", "Ready?"), own.clone()], 2, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    // One step from the composer to the newest message, and Up to the one before.
+    stage.press("shift-tab", cx);
+    assert!(stage.focused(cx).contains("On my wya"));
+    stage.press("up", cx);
+    assert!(stage.focused(cx).starts_with("Theo Park"));
+    // Someone else's message can't be changed.
+    assert!(!stage.page(cx).contains("Edit message"));
+    stage.tab_to("React with an emoji", cx);
+    stage.press("enter", cx);
+    assert!(
+        stage.focused(cx).contains("Ready?"),
+        "Tab goes on from there"
+    );
+    stage.tab_to("Heart", cx);
+    stage.press("enter", cx);
+    stage.wait("the reaction", cx, |this, _| {
+        !this.left("chat.react").is_empty()
+    });
+    let args = json!({"message": "m1", "emoji": "❤️", "on": true});
+    assert_eq!(stage.left("chat.react")[0]["args"], args);
+
+    stage.press("down", cx);
+    stage.tab_to("Edit message", cx);
+    stage.press("enter", cx);
+    // The field has the text and the keyboard.
+    assert_eq!(stage.focused(cx), "Edit message");
+    stage.press("backspace backspace backspace w a y enter", cx);
+    stage.wait("the new text", cx, |this, _| {
+        !this.left("chat.edit").is_empty()
+    });
+    let edit = stage.left("chat.edit")[0].clone();
+    assert_eq!(edit["args"], json!({"message": "m2", "body": "On my way"}));
+    let edited = Message {
+        body: Some("On my way".into()),
+        edited_at: Some(own.at + 1),
+        ..own
+    };
+    stage.event(11, &edited, cx);
+    let op = id(edit["op"].as_str().unwrap());
+    let output = Value::Null;
+    stage.hear(Server::Done { op, output }, cx);
+    assert!(stage.page(cx).contains("On my way, edited"));
+    assert_eq!(stage.focused(cx), "Message", "back in the composer");
+
+    stage.press("shift-tab", cx);
+    stage.tab_to("Delete message", cx);
+    stage.press("enter", cx);
+    assert_eq!(cx.pending_prompt().unwrap().0, "Delete this message?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(stage.left("chat.delete").is_empty());
+}
+
+#[gpui::test]
+fn a_thread_opens_beside_the_channel(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let root = Message {
+        replies: Some(Replies {
+            count: 1,
+            last_at: 0,
+            people: vec![id("theo")],
+        }),
+        ..message(1, "theo", "Where do we meet?")
+    };
+    stage.has(vec![root.clone()], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("1 reply", cx);
+    stage.press("enter", cx);
+    let reply = Message {
+        thread: Some(id("m1")),
+        ..message(2, "theo", "At the boat house")
+    };
+    let thread = ThreadView {
+        root,
+        replies: Messages {
+            messages: vec![reply],
+            older: false,
+            newer: false,
+        },
+        following: false,
+    };
+    let thread = serde_json::to_value(thread).unwrap();
+    stage.answer("chat.thread", &thread, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("At the boat house") && page.contains("Where do we meet?"));
+    // Whoever writes now replies in the thread.
+    assert_eq!(stage.focused(cx), "Reply in the thread");
+    type_in(stage.window, "Fine", cx);
+    stage.press("enter", cx);
+    stage.wait("the reply", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    let sent = &stage.left("chat.send")[0]["args"];
+    assert_eq!(sent["thread"], "m1");
+    assert_eq!(sent["body"], "Fine");
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(!stage.page(cx).contains("At the boat house"));
 }

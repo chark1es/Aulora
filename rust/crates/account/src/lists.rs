@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use aulora_api::{
     Id,
     access::{
-        Access, Category, Channel, ChannelKind, Cursor, MemberChange, Page, Permission, Preference,
-        UserSnapshot, Workspace, WorkspaceSnapshot,
+        Access, Category, Channel, ChannelKind, Cursor, Me, MemberChange, Page, Permission,
+        Preference, UserSnapshot, Workspace, WorkspaceSnapshot,
     },
     people::{MAX_LOOKUP, Person},
 };
@@ -19,9 +19,6 @@ use serde_json::Value;
 pub const WORKSPACE: &str = "workspace";
 /// The stream with names.
 pub const PEOPLE: &str = "people";
-
-/// Someone who has no name here any more.
-const FORMER: &str = "Former member";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Standing {
@@ -79,9 +76,10 @@ pub struct Lists {
     user: Option<Id>,
     standing: Standing,
     about: Option<Workspace>,
+    /// Their own rights in the workspace.
+    me: Option<Me>,
     categories: Vec<Category>,
     channels: BTreeMap<Id, Channel>,
-    timeout_until: Option<i64>,
     /// The conversations, newest first.
     recent: Vec<Id>,
     preferences: BTreeMap<Id, Preference>,
@@ -89,6 +87,8 @@ pub struct Lists {
     names: BTreeMap<Id, Option<String>>,
     /// Names that were asked for.
     asked: BTreeSet<Id>,
+    /// Grows whenever someone's name is another one.
+    renamed: u64,
     channel_pages: Pages,
     direct_pages: Pages,
 }
@@ -246,7 +246,9 @@ impl Lists {
     pub fn found(&mut self, wanted: &[Id], people: Vec<Person>) {
         // Whoever isn't in the answer has no name here.
         for user in wanted {
-            self.names.insert(user.clone(), None);
+            if !people.iter().any(|person| person.user == *user) {
+                self.call(user.clone(), None);
+            }
         }
         for person in people {
             self.meet(person);
@@ -255,7 +257,14 @@ impl Lists {
 
     fn meet(&mut self, person: Person) {
         let nickname = person.member.and_then(|member| member.nickname);
-        self.names.insert(person.user, nickname.or(person.name));
+        self.call(person.user, nickname.or(person.name));
+    }
+
+    fn call(&mut self, user: Id, name: Option<String>) {
+        if self.names.get(&user) != Some(&name) {
+            self.names.insert(user, name);
+            self.renamed += 1;
+        }
     }
 
     fn member(&mut self) -> Vec<Need> {
@@ -276,6 +285,7 @@ impl Lists {
             standing: Standing::Outside,
             channel_pages: std::mem::take(&mut self.channel_pages),
             direct_pages: std::mem::take(&mut self.direct_pages),
+            renamed: self.renamed + 1,
             ..Self::default()
         };
         match before {
@@ -286,12 +296,11 @@ impl Lists {
     }
 
     fn set_access(&mut self, access: Access) -> Vec<Need> {
-        let Some(me) = &access.me else {
+        if access.me.is_none() {
             return self.outside();
-        };
-        let until = me.timeout_until;
+        }
+        self.me = access.me;
         let mut needs = self.member();
-        self.timeout_until = until;
         if access.more && !access.channels.is_empty() {
             let after = access.channels.last().map(|channel| channel.id.clone());
             let round = self.channel_pages.restart(access.channels);
@@ -330,7 +339,7 @@ impl Lists {
     }
 
     /// Asks for the names that nobody asked for yet.
-    fn ask(&mut self, people: Vec<Id>) -> Vec<Need> {
+    pub(crate) fn ask(&mut self, people: Vec<Id>) -> Vec<Need> {
         let mut wanted = vec![];
         for person in people {
             if self.user.as_ref() != Some(&person) && self.asked.insert(person.clone()) {
@@ -343,26 +352,41 @@ impl Lists {
             .collect()
     }
 
-    /// Asks for the names of people that something else shows, such as those who wrote
-    /// messages. Each is asked for once, and stays current from then on.
-    pub(crate) fn meets(&mut self, people: impl IntoIterator<Item = Id>) -> Vec<Need> {
-        if self.standing != Standing::Member {
-            return vec![];
+    /// What to call someone. Dots stand in until the name is here, which
+    /// [`Accounts::ask_names`](crate::Accounts::ask_names) asks for.
+    pub fn called(&self, person: &Id) -> &str {
+        if self.user.as_ref() == Some(person) {
+            return "You";
         }
-        let new = people.into_iter();
-        let new: Vec<Id> = new
-            .filter(|person| self.asked.insert(person.clone()))
-            .collect();
-        new.chunks(MAX_LOOKUP)
-            .map(|some| Need::Names(some.to_vec()))
-            .collect()
+        match self.names.get(person) {
+            Some(Some(name)) => name,
+            Some(None) => "Former member",
+            None => "…",
+        }
     }
 
-    /// What this person calls someone, also themselves. Nothing until it is known: see
-    /// [`Accounts::meet`](crate::Accounts::meet).
-    pub fn person(&self, user: &Id) -> Option<&str> {
-        let name = self.names.get(user)?;
-        Some(name.as_deref().unwrap_or(FORMER))
+    /// Another number once anyone is called something else.
+    pub fn renamed(&self) -> u64 {
+        self.renamed
+    }
+
+    /// Everyone whose name is here.
+    pub fn people(&self) -> impl Iterator<Item = (&Id, &str)> {
+        let all = self.names.iter();
+        all.filter_map(|(id, name)| Some((id, name.as_deref()?)))
+    }
+
+    pub fn channel(&self, id: &Id) -> Option<&Channel> {
+        self.channels.get(id)
+    }
+
+    pub fn channels(&self) -> impl Iterator<Item = &Channel> {
+        self.channels.values()
+    }
+
+    /// Nothing until the workspace has said so.
+    pub fn me(&self) -> Option<&Me> {
+        self.me.as_ref()
     }
 
     /// What this person calls a channel: its name, or the others in it.
@@ -372,13 +396,7 @@ impl Lists {
         }
         let others = channel.people.iter();
         let others = others.filter(|person| Some(*person) != self.user.as_ref());
-        let names: Vec<&str> = others
-            .map(|person| match self.names.get(person) {
-                Some(Some(name)) => name,
-                Some(None) => FORMER,
-                None => "…",
-            })
-            .collect();
+        let names: Vec<&str> = others.map(|person| self.called(person)).collect();
         if names.is_empty() {
             "Just you".into()
         } else {
@@ -394,16 +412,6 @@ impl Lists {
         };
         let counted = self.channels.values().filter(counts);
         counted.map(|channel| channel.id.clone()).collect()
-    }
-
-    /// A channel or conversation that this person may see.
-    pub fn channel(&self, id: &Id) -> Option<&Channel> {
-        self.channels.get(id)
-    }
-
-    /// Until when this person can read, and not take part. It can have passed.
-    pub fn timeout_until(&self) -> Option<i64> {
-        self.timeout_until
     }
 
     /// Whether this person put the channel away.
@@ -510,29 +518,6 @@ mod tests {
         let needs = lists.snapshot("user:mira", &user(true, &[], false));
         assert_eq!(needs, [Need::Follow(true)]);
         lists
-    }
-
-    #[test]
-    fn who_wrote_something_is_asked_for_once_and_forgotten_with_the_workspace() {
-        let mut lists = joined();
-        let all = [id("theo"), id("mira"), id("gone")];
-        assert_eq!(lists.meets(all.clone()), [Need::Names(all.to_vec())]);
-        assert!(lists.meets(all.clone()).is_empty());
-        assert_eq!(lists.person(&id("theo")), None);
-        let found = json!([
-            person("theo", "Theo Park", None),
-            person("mira", "Mira", None)
-        ]);
-        lists.found(&all, serde_json::from_value(found).unwrap());
-        for (user, name) in [("theo", "Theo Park"), ("mira", "Mira"), ("gone", FORMER)] {
-            assert_eq!(lists.person(&id(user)), Some(name));
-        }
-        // Another name comes by itself.
-        lists.event("profile", &person("theo", "Theo", None));
-        assert_eq!(lists.person(&id("theo")), Some("Theo"));
-        lists.lost();
-        assert_eq!(lists.person(&id("theo")), None);
-        assert!(lists.meets(all).is_empty(), "nobody may ask any more");
     }
 
     #[test]

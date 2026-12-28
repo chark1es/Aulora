@@ -109,12 +109,6 @@ impl ChatView {
                 }
             }
             Say::Show { channel, .. } if *channel == self.channel => self.moves = false,
-            Say::Rescue { channel, .. } if *channel == self.channel => {
-                let gone = self.talk(cx).is_none_or(Conversation::is_closed);
-                if gone {
-                    self.side = None;
-                }
-            }
             _ => return,
         }
         cx.notify();
@@ -153,8 +147,8 @@ impl ChatView {
 
     fn name(&self, user: &Id, cx: &App) -> SharedString {
         let account = self.people.read(cx).accounts().account(self.number);
-        let name = account.and_then(|account| account.lists.person(user));
-        name.unwrap_or("…").to_owned().into()
+        let name = account.map_or("…", |account| account.lists.called(user));
+        name.to_owned().into()
     }
 
     fn id(&self, name: &str) -> SharedString {
@@ -192,7 +186,7 @@ impl ChatView {
             Some(body) => {
                 let account = self.people.read(cx).accounts().account(self.number);
                 let people = message.mentions.users.iter().filter_map(|user| {
-                    let name = account?.lists.person(user)?;
+                    let name = account?.lists.called(user);
                     Some((user.clone(), name.to_owned()))
                 });
                 let names = Names {
@@ -384,6 +378,11 @@ impl Render for ChatView {
                 Some(Side::Pins(focus)) => w.focus(focus, cx),
                 None => {}
             }
+        }
+        if self.talk(cx).is_none_or(Conversation::is_closed) {
+            // The list of channels says so too, a moment later.
+            let words = "You can’t see this conversation any more.";
+            return kit::page(self.id("closed"), words).child(kit::text(words));
         }
         let note = self.note(cx).map(|note| {
             div()

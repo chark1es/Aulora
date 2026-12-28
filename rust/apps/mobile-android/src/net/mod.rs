@@ -7,34 +7,48 @@ mod vault;
 
 use std::path::Path;
 
-use aulora_account::thread::Net;
+use aulora_account::{shelf::Place, thread::Net};
+use aulora_screens::stores::Stores;
 use jni::{
     Env, JavaVM,
     errors::{Error, Result},
     refs::{LoaderContext, Reference},
 };
 
-pub use self::trust::report;
+pub use self::{keys::PhoneKeys, trust::report};
 use self::{trust::AndroidTrust, vault::Vault};
 use crate::{android::*, app::VERSION};
 
 /// `folder` is private to the app and left out of backups. Without one, nothing is kept.
 pub fn start(env: &mut Env, folder: Option<&Path>) -> Result<Net> {
     load_bindings(env)?;
-    let looper = Looper::get_main_looper(env)?;
-    let handler = Handler::new(env, &looper)?;
-    let handler = env.new_global_ref(&handler)?;
-    let notice = NetNotice::new(env, 0, 0)?;
-    let notice = env.new_global_ref(&notice)?;
+    let wake = waker(env)?;
     let file = folder.map(|folder| folder.join("accounts"));
     Net::start(
         VERSION,
         format!("Aulora/{VERSION} (Android)"),
         move || Vault::new(file),
         AndroidTrust::new,
-        move || with_env(|env| handler.post(env, &notice)) == Ok(true),
+        wake,
     )
     .map_err(|_| Error::NullPtr("network thread"))
+}
+
+/// The accounts' stores, beside the sign-ins. Each has a thread of its own, which wakes the
+/// main one in the same way.
+pub fn stores(env: &mut Env, folder: Option<&Path>) -> Result<Stores<PhoneKeys>> {
+    let place = folder.map(|folder| Place::new(folder.join("stores"), || PhoneKeys));
+    Ok(Stores::new(place, waker(env)?))
+}
+
+/// Has the main thread ask for news. It can be called from any thread.
+fn waker(env: &mut Env) -> Result<impl Fn() -> bool + Send + Sync + use<>> {
+    let looper = Looper::get_main_looper(env)?;
+    let handler = Handler::new(env, &looper)?;
+    let handler = env.new_global_ref(&handler)?;
+    let notice = NetNotice::new(env, 0, 0)?;
+    let notice = env.new_global_ref(&notice)?;
+    Ok(move || with_env(|env| handler.post(env, &notice)) == Ok(true))
 }
 
 /// Looks up every class that the background thread uses, on the main thread and before

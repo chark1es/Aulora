@@ -12,6 +12,8 @@ pub mod keychain;
 #[cfg(target_os = "ios")]
 mod list;
 #[cfg(target_os = "ios")]
+mod network;
+#[cfg(target_os = "ios")]
 mod scene;
 #[cfg(target_os = "ios")]
 mod screen;

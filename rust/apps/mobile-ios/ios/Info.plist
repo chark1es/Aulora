@@ -47,6 +47,13 @@
 			</array>
 		</dict>
 	</dict>
+	<!-- simulator.sh copies them beside the program. -->
+	<key>UIAppFonts</key>
+	<array>
+		<string>dmsans-400.ttf</string>
+		<string>dmsans-600.ttf</string>
+		<string>spacegrotesk-600.ttf</string>
+	</array>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>

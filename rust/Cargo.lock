@@ -857,6 +857,7 @@ dependencies = [
  "aulora-tokens",
  "aulora-ui-uikit",
  "block2 0.6.2",
+ "dispatch2",
  "getrandom 0.3.4",
  "libc",
  "objc2 0.6.5",
@@ -932,6 +933,8 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-conversation",
+ "aulora-storage",
  "serde",
  "serde_json",
 ]

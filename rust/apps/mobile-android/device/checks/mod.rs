@@ -34,6 +34,10 @@ const SERVER: &[(&str, Check)] = &[
         "server: the lists come back with the network",
         server::reconnects,
     ),
+    (
+        "server: a message is sent, and a draft survives a restart",
+        server::writes,
+    ),
     ("server: signing out leaves nothing", server::signs_out),
     ("server: someone joins with an invite", server::joins),
 ];

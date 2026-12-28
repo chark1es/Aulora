@@ -54,6 +54,8 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
 - **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
   the server ends a session, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
   blocks the store, tells the server, and deletes the key and the data, in that order.
+- **What a store has to know** of a connection, such as that access to a stream is gone, it gets from
+  `aulora_conversation::Talks`. So an app has one of those for each account.
 - **A store that can't be opened** stays as it is, and one in memory takes its place. Signing out deletes both.
 
 The feature `fixtures` has made-up answers of a server for the tests of apps.

@@ -3,7 +3,7 @@ use std::cell::RefCell;
 
 use aulora_screens::view::{Row, Typed, View};
 use aulora_ui_uikit::speech;
-use aulora_ui_uikit::theme::{color, string, text};
+use aulora_ui_uikit::theme::{color, label, string, text};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -13,7 +13,7 @@ use objc2_ui_kit::{
     UIAccessibilityTraitHeader, UIAccessibilityTraitNone, UIFontTextStyleBody,
     UIFontTextStyleHeadline, UIFontTextStyleSubheadline, UIListContentConfiguration,
     UIScrollViewDelegate, UITableView, UITableViewCell, UITableViewCellSelectionStyle,
-    UITableViewController, UITableViewDataSource, UITableViewDelegate, UITableViewStyle,
+    UITableViewController, UITableViewDataSource, UITableViewDelegate, UITableViewStyle, UIView,
 };
 
 use crate::app;
@@ -118,8 +118,19 @@ fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
     if row.is_heading {
         text(&title, headline, 0, |p| p.text_muted);
     } else {
-        text(&title, body, 0, |p| p.text);
+        let style = if row.badge.is_some() { headline } else { body };
+        text(&title, style, 0, |p| p.text);
     }
+    let badge = row.badge.as_ref().map(|badge| {
+        // Only new messages are a dot, and what is for this person has a number.
+        let words = string(badge.count.as_deref().unwrap_or("•"));
+        let label = label(&words, headline, 1, |p| p.accent_text, mtm);
+        label.sizeToFit();
+        label
+    });
+    cell.setAccessoryView(badge.as_deref().map(|badge| badge as &UIView));
+    // The badge is only a number to look at.
+    cell.setAccessibilityLabel(Some(&string(&row.spoken())), mtm);
     text(&content.secondaryTextProperties(), small, 0, |p| {
         p.text_muted
     });
@@ -144,6 +155,8 @@ fn say(cell: &UITableViewCell, status: &str, mtm: MainThreadMarker) {
     // SAFETY: a constant on every iOS.
     let body = unsafe { UIFontTextStyleBody };
     text(&content.textProperties(), body, 0, |p| p.accent_text);
+    cell.setAccessoryView(None);
+    cell.setAccessibilityLabel(None, mtm);
     finish(cell, &content, false);
     // SAFETY: a constant on every iOS.
     cell.setAccessibilityTraits(unsafe { UIAccessibilityTraitNone }, mtm);

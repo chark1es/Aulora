@@ -465,6 +465,12 @@ impl Account {
         Some(self.send(ask, Asked::Need(self.number, need), tickets))
     }
 
+    pub(crate) fn ask_names(&mut self, people: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
+        let needs = self.lists.ask(people);
+        let asks = needs.into_iter().filter_map(|need| self.ask(need, tickets));
+        asks.collect()
+    }
+
     pub(crate) fn ask_sessions(&mut self, tickets: &mut Tickets) -> Do {
         self.problem = None;
         self.send(query(&Sessions {}), Asked::Sessions(self.number), tickets)
@@ -557,12 +563,6 @@ impl Account {
             out.push(self.wake_counts(counts::ASK_AGAIN));
         }
         out
-    }
-
-    /// See [`Lists::meets`].
-    pub(crate) fn meet(&mut self, people: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
-        let needs = self.lists.meets(people).into_iter();
-        needs.filter_map(|need| self.ask(need, tickets)).collect()
     }
 
     /// Asks what couldn't be answered before.

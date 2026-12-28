@@ -14,6 +14,7 @@ What is here draws that and carries it out, on the foundation of
 | [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
 | [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
 | [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |
+| [`network.rs`](src/network.rs) | Hears at once when the network comes, goes or changes |
 | [`vault.rs`](src/vault.rs) | The sign-ins, and why nobody is signed in who installs the app again |
 | [`keychain.rs`](src/keychain.rs) | The one keychain item that it uses. It stays on this phone |
 | [`trust.rs`](src/trust.rs) | iOS judges every server's certificate, also with an authority that somebody installed |
@@ -25,6 +26,9 @@ screen slides, nothing is put on its stack. The app looks again when the slide i
 A field belongs to whoever types. While a form is open, the app changes the words around the fields and the
 buttons, and never a field. Text goes to the client only with a tap, or when the app is put away, and the
 client keeps no password.
+
+Where someone is goes to a small file each time it changes, by addresses and IDs. The next start opens the same
+screens again.
 
 The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's test runner.
 [`prove.sh`](device/prove.sh) runs them on simulators, with the iOS versions that it is given.

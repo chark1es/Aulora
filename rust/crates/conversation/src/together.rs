@@ -419,9 +419,16 @@ fn an_answer_for_an_earlier_connection_goes_back() {
     assert!(app.left("chat.send").is_empty());
     app.slow = false;
     app.settle();
+    // Once, and only after the store was asked again. It keeps the epoch that the store bound
+    // it to before, because every copy of an operation has to be the same. The server takes
+    // that for two weeks.
     assert_eq!(app.left("chat.send"), ["o2"]);
     let sent = app.frames.iter().find(|frame| frame["name"] == "chat.send");
-    assert_eq!(sent.unwrap()["epoch"], START + 1);
+    let sent = sent.unwrap();
+    assert_eq!(
+        (&sent["type"], &sent["epoch"]),
+        (&json!("command"), &json!(START))
+    );
 }
 
 #[test]

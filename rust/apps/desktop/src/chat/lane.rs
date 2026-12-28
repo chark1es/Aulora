@@ -5,7 +5,7 @@ use crate::{
     body::{self, Shown},
     people::{Heard, People},
 };
-use aulora_api::{Id, access::Channel, chat::Message};
+use aulora_api::{Id, chat::Message};
 use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing};
 use aulora_conversation::{Change, Conversation, Key, Line, Place, Row, Say, Slot};
 use aulora_ui_gpui::{
@@ -123,7 +123,7 @@ fn row_key(key: &Key) -> RowKey {
 }
 
 /// How a day is called over its first message.
-fn day_name(day: Date, today: Date) -> String {
+pub(super) fn day_name(day: Date, today: Date) -> String {
     if day == today {
         "Today".into()
     } else if today.yesterday().is_ok_and(|before| before == day) {
@@ -135,7 +135,7 @@ fn day_name(day: Date, today: Date) -> String {
     }
 }
 
-fn why(unsendable: Unsendable) -> Option<SharedString> {
+pub(super) fn why(unsendable: Unsendable) -> Option<SharedString> {
     match unsendable {
         Unsendable::Empty => None,
         Unsendable::TooLong(1) => Some("This message is one character too long.".into()),
@@ -276,8 +276,19 @@ impl Lane {
 
     fn name(&self, user: &Id, cx: &App) -> SharedString {
         let account = self.people.read(cx).accounts().account(self.number);
-        let name = account.and_then(|account| account.lists.person(user));
-        name.unwrap_or("…").to_owned().into()
+        let name = account.map_or("…", |account| account.lists.called(user));
+        name.to_owned().into()
+    }
+
+    /// The name that someone writes after `@`, also one's own.
+    fn tag(&self, user: &Id, cx: &App) -> Option<String> {
+        let people = self.people.read(cx);
+        let account = people.accounts().account(self.number)?;
+        if account.kept.user == *user {
+            return people.me(self.number).map(|me| me.name.clone());
+        }
+        let name = account.lists.called(user);
+        (name != "…").then(|| name.to_owned())
     }
 
     // What changed in the conversation.
@@ -476,11 +487,12 @@ impl Lane {
             return;
         };
         let mut problem = None;
-        self.with(cx, |talk, now| {
-            talk.save_edit(&message, now).unwrap_or_else(|error| {
+        self.with(cx, |talk, now| match talk.save_edit(&message, now) {
+            Ok(out) => out,
+            Err(error) => {
                 problem = Some(error);
-                aulora_conversation::Out::default()
-            })
+                talk.tick(now)
+            }
         });
         self.problem = problem.and_then(|error| match error {
             Unsendable::Empty => Some("Delete the message if nothing should be left of it.".into()),
@@ -633,10 +645,10 @@ impl Lane {
         };
         let lists = &account.lists;
         let readers = self.talk(cx).and_then(Conversation::readers);
-        let people = readers.into_iter().flatten().filter_map(|user| {
-            let name = lists.person(user)?;
-            Some((user.clone(), name.to_owned()))
-        });
+        let people = readers
+            .into_iter()
+            .flatten()
+            .filter_map(|user| Some((user.clone(), self.tag(user, cx)?)));
         let channels = lists.groups().into_iter().flat_map(|group| group.channels);
         let all = self
             .rights(cx)
@@ -656,7 +668,7 @@ impl Lane {
         Some(Rights {
             channel: account.lists.channel(&self.channel)?,
             user: &account.kept.user,
-            timeout_until: account.lists.timeout_until(),
+            timeout_until: account.lists.me().and_then(|me| me.timeout_until),
             now: account.server_time(now.ticks).unwrap_or(now.unix),
         })
     }
@@ -829,10 +841,10 @@ impl Lane {
             return Names::default();
         };
         let mentions = &message.mentions;
-        let people = mentions.users.iter().filter_map(|user| {
-            let name = lists.person(user)?;
-            Some((user.clone(), name.to_owned()))
-        });
+        let people = mentions
+            .users
+            .iter()
+            .filter_map(|user| Some((user.clone(), self.tag(user, cx)?)));
         let channels = mentions.channels.iter().filter_map(|id| {
             let name = lists.channel(id)?.name.clone()?;
             Some((id.clone(), name))

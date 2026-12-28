@@ -5,14 +5,14 @@ use aulora_screens::view::{Action, Button, Kind, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
 use aulora_ui_uikit::speech;
-use aulora_ui_uikit::theme::{color, label, string};
+use aulora_ui_uikit::theme::{color, font, label, letter, string};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{NSArray, NSString, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonConfiguration,
-    UIContentSizeCategoryAdjusting, UIFont, UIFontTextStyleBody, UIFontTextStyleSubheadline,
+    UIContentSizeCategoryAdjusting, UIFontTextStyleBody, UIFontTextStyleSubheadline,
     UIKeyboardType, UILabel, UILayoutConstraintAxis, UIReturnKeyType, UIScrollView,
     UIScrollViewKeyboardDismissMode, UIStackView, UITextAutocapitalizationType,
     UITextAutocorrectionType, UITextBorderStyle, UITextContentType, UITextContentTypeName,
@@ -237,7 +237,7 @@ impl Form {
             let field = UITextField::new(mtm);
             prepare(&field, *kind);
             field.setBorderStyle(UITextBorderStyle::RoundedRect);
-            field.setFont(Some(&UIFont::preferredFontForTextStyle(body)));
+            field.setFont(Some(&font(body)));
             field.setAdjustsFontForContentSizeCategory(true);
             field.setTextColor(Some(&color(|p| p.text)));
             field.setBackgroundColor(Some(&color(|p| p.surface_1)));
@@ -375,6 +375,7 @@ impl Form {
             look.setBaseForegroundColor(Some(&color(|p| p.accent_text)));
             look
         };
+        letter(&look);
         let means = own.action.clone();
         let tap = weakly(self, move |form: &Self| form.act(&means));
         // It gives the button its title too.

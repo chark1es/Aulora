@@ -787,3 +787,52 @@ fn what_waits_is_on_the_channel_and_on_its_workspace() {
     let rows = view(&mut client).rows;
     assert_eq!(rows[0].spoken(), "Ridgeline, 2 for you, chat.example.org");
 }
+
+#[test]
+fn the_next_run_opens_what_was_open() {
+    let two = || {
+        let other = Kept {
+            origin: Origin::parse("https://team.example.com").unwrap(),
+            ..kept("mira")
+        };
+        vec![other, kept("mira")]
+    };
+    let run = |accounts: Vec<Kept>, place: Option<Place>| {
+        let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
+        client.resume(place.unwrap_or_default());
+        // Nothing may replace what the last run left before the accounts are here.
+        assert_eq!(client.place(), None);
+        let saved = Saved {
+            accounts,
+            visit: None,
+        };
+        let out = client.handle(Event::Recalled(Ok(saved)), NOW);
+        (client, out)
+    };
+    let (mut client, _) = run(two(), None);
+    assert_eq!(view(&mut client).shape.title, "Workspaces");
+    let second = client.accounts.all()[1].number;
+    tap(&mut client, Action::OpenAccount(second));
+    tap(&mut client, Action::EndSession(second, "s2".into()));
+    let place = client.place();
+    let text = serde_json::to_string(&place).unwrap();
+    let read: Option<Place> = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, place);
+
+    // The question isn't asked again, and the list is new.
+    let (mut client, out) = run(two(), read);
+    assert_eq!(
+        stack(&mut client),
+        ["chat.example.org", "Signed-in devices"]
+    );
+    assert!(
+        sent(&out)
+            .iter()
+            .any(|(_, path, _)| path.ends_with("identity.sessions"))
+    );
+    // An account that is gone takes its place along.
+    let (mut client, _) = run(two()[..1].to_vec(), place);
+    assert_eq!(stack(&mut client), ["team.example.com"]);
+}
+
+mod chat;
