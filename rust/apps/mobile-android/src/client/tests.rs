@@ -605,3 +605,76 @@ fn a_phone_that_was_put_away_early_doesnt_look_active() {
             .any(|one| matches!(one, Do::Frame { text, .. } if text == away))
     );
 }
+
+fn labels(client: &mut Client) -> Vec<String> {
+    let shape = view(client).shape;
+    shape.buttons.into_iter().map(|b| b.label).collect()
+}
+
+fn tap(client: &mut Client, action: Action) -> Vec<Do> {
+    client.act(&action, &Typed::default(), NOW)
+}
+
+#[test]
+fn a_workspace_is_found_again_as_it_was_left() {
+    let other = Kept {
+        origin: Origin::parse("https://team.example.com").unwrap(),
+        ..kept("mira")
+    };
+    let (mut client, _) = started(Ok(Saved {
+        accounts: vec![kept("mira"), other],
+        visit: None,
+    }));
+    let numbers: Vec<u64> = client.accounts.all().iter().map(|a| a.number).collect();
+    let [first, second] = numbers[..] else {
+        panic!("{numbers:?}")
+    };
+    // Neither is open yet.
+    assert_eq!(view(&mut client).shape.title, "Workspaces");
+    tap(&mut client, Action::OpenWorkspace(first));
+    assert_eq!(labels(&mut client), ["Account", "Switch"]);
+    tap(&mut client, Action::OpenAccount(first));
+
+    tap(&mut client, Action::Switch);
+    tap(&mut client, Action::OpenWorkspace(second));
+    assert_eq!(view(&mut client).shape.title, "team.example.com");
+    // The first still shows its devices, and asks for them again.
+    tap(&mut client, Action::Switch);
+    let out = tap(&mut client, Action::OpenWorkspace(first));
+    only(&out, "/v2/query/identity.sessions");
+    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    // Back closes one after the other, and then leaves the app.
+    assert!(client.back());
+    assert_eq!(view(&mut client).shape.title, "chat.example.org");
+    assert!(client.back());
+    assert_eq!(view(&mut client).shape.title, "Workspaces");
+    assert!(!client.back());
+
+    // With one workspace there is nowhere to switch to.
+    tap(&mut client, Action::OpenWorkspace(second));
+    tap(&mut client, Action::SignOut(second));
+    assert_eq!(view(&mut client).shape.title, "Workspaces");
+    tap(&mut client, Action::OpenWorkspace(first));
+    assert_eq!(labels(&mut client), ["Account"]);
+}
+
+#[test]
+fn a_list_keeps_its_place_as_long_as_its_account() {
+    let (mut client, _) = one_account();
+    let number = client.accounts.all()[0].number;
+    let shape = view(&mut client).shape;
+    let spot = shape.spot.expect("a list");
+    assert_eq!(spot, Spot::Channels(number));
+    assert_eq!(client.spot(spot), None);
+    client.leave_spot(spot, Some((4, 0.5)));
+    assert_eq!(client.spot(spot), Some((4, 0.5)));
+    // The devices begin at the top each time that someone opens them.
+    client.leave_spot(Spot::Devices(number), Some((9, 0.)));
+    tap(&mut client, Action::OpenAccount(number));
+    assert_eq!(client.spot(Spot::Devices(number)), None);
+
+    tap(&mut client, Action::SignOut(number));
+    // The list closes last, and must not bring it back.
+    client.leave_spot(spot, Some((4, 0.5)));
+    assert_eq!(client.spot(spot), None);
+}

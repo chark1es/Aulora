@@ -89,6 +89,16 @@ pub enum Spot {
     Devices(u64),
 }
 
+impl Spot {
+    /// Whose list it is. Nothing for the one of all workspaces.
+    pub fn account(self) -> Option<u64> {
+        match self {
+            Self::Workspaces => None,
+            Self::Channels(number) | Self::Devices(number) => Some(number),
+        }
+    }
+}
+
 /// What stays the same while a screen is open. Another shape is another screen, which
 /// is built anew and read out.
 #[derive(Clone, Debug, PartialEq, Eq)]

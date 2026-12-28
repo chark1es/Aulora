@@ -191,16 +191,16 @@ impl Client {
         self.panes.keep(there);
         let is_there = |number: u64| there.iter().any(|account| account.number == number);
         self.numbers.ids.retain(|(number, _), _| is_there(*number));
-        self.spots.retain(|spot, _| match spot {
-            Spot::Workspaces => true,
-            Spot::Channels(number) | Spot::Devices(number) => is_there(*number),
-        });
+        self.spots
+            .retain(|spot, _| spot.account().is_none_or(is_there));
     }
 
     /// Someone goes away from a list. `top` is its first row in view, and how much of that
     /// is above the list.
     pub fn leave_spot(&mut self, spot: Spot, top: Option<(i64, f32)>) {
-        match top {
+        // A list closes after its account has gone.
+        let gone = |number| self.accounts.account(number).is_none();
+        match top.filter(|_| !spot.account().is_some_and(gone)) {
             Some(top) => self.spots.insert(spot, top),
             None => self.spots.remove(&spot),
         };

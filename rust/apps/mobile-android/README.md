@@ -48,6 +48,9 @@ When the server ends a session, the account and everything that it showed disapp
 4. [`ui`](src/ui/mod.rs) draws what the client [describes](src/client/view.rs): a form or a list. A new
    form needs no Android code.
 
+Each workspace keeps what is open in it, and each list its place, while someone is in another workspace.
+With more than one, every list has a button to switch. That lasts as long as the app's process.
+
 The rules for connections, signing in and addresses are the same on every platform and come from
 [`aulora-api-client`](../../crates/api-client/README.md).
 
