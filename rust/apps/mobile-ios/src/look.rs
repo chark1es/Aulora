@@ -1,7 +1,7 @@
 //! One picture on a screen of its own, which someone can make larger.
 use std::cell::{Cell, OnceCell, RefCell};
 
-use aulora_api::Id;
+use aulora_screens::pictures::What;
 use aulora_screens::view::View;
 use aulora_tokens as tokens;
 use aulora_ui_uikit::speech;
@@ -35,7 +35,7 @@ pub struct LookIvars {
     view: RefCell<View>,
     place: Place,
     account: u64,
-    file: Id,
+    what: What,
     parts: OnceCell<Parts>,
     /// While the picture is on its way.
     load: Cell<Option<u64>>,
@@ -60,7 +60,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), viewDidLoad] };
             self.build();
             let ivars = self.ivars();
-            ivars.load.set(app::look_at(self, ivars.account, &ivars.file));
+            ivars.load.set(app::look_at(self, ivars.account, &ivars.what));
             self.say();
         }
 
@@ -130,14 +130,14 @@ impl Look {
         view: &View,
         place: Place,
         account: u64,
-        file: &Id,
+        what: &What,
         mtm: MainThreadMarker,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(LookIvars {
             view: RefCell::new(view.clone()),
             place,
             account,
-            file: file.clone(),
+            what: what.clone(),
             parts: OnceCell::new(),
             load: Cell::new(None),
             problem: RefCell::default(),

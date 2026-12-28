@@ -333,6 +333,53 @@ impl Host for Desk {
         })
     }
 
+    /// A channel's file goes to Drive only if somebody agrees who manages the workspace.
+    fn agrees<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        file: &'a str,
+        member: &'a str,
+    ) -> Step<'a, bool> {
+        Box::pin(async move {
+            let agrees = async {
+                let (now, user) = (self.state()?.now(), stored_id(member.to_owned())?);
+                rights::hold_policy(db).await?;
+                let place = rights::details(db, file, Hold::Yes).await?.map(|f| f.place);
+                let manages = match place {
+                    None => return Ok(false),
+                    Some(FilePlace::Private) => return Ok(true),
+                    Some(FilePlace::Channel(_)) => crate::access::Permission::ManageWorkspace,
+                };
+                let scope = crate::access::Scope::Workspace;
+                match crate::access::allowed(db, &user, manages, &scope, now).await {
+                    Ok(_) => Ok(true),
+                    Err(Error::Failure(_)) => Ok(false),
+                    Err(e) => Err(e),
+                }
+            };
+            agrees.await.map_err(to_log)
+        })
+    }
+
+    fn manages<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        file: &'a str,
+        member: &'a str,
+    ) -> Step<'a, bool> {
+        Box::pin(async move {
+            let manages = async {
+                let (now, user) = (self.state()?.now(), stored_id(member.to_owned())?);
+                match rights::reads(db, &user, file, Hold::No, now).await {
+                    Ok(right) => Ok(right.manage),
+                    Err(Error::Failure(_)) => Ok(false),
+                    Err(e) => Err(e),
+                }
+            };
+            manages.await.map_err(to_log)
+        })
+    }
+
     fn reserve<'a>(&'a self, db: &'a mut PgConnection, bytes: i64) -> Step<'a, ()> {
         Box::pin(async move {
             let refused = async {

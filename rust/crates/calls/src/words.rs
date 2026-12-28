@@ -20,6 +20,10 @@ pub const ELSEWHERE: &str = "You’re in a call on another device. Move it here?
 /// [`unheard`] below it. Only once all of it is drawn has the notice been shown.
 pub const TRANSCRIBED: &str = "This call is being transcribed.";
 
+/// The voice of this person stays out of a transcript in any case, because the device has nothing
+/// that could send it to the transcriber.
+pub const NEVER_WRITTEN: &str = "What you say on this device isn’t written down.";
+
 /// What the transcript means for this person's own voice.
 #[must_use]
 pub fn own_voice(view: &CallView) -> Option<&'static str> {
@@ -47,7 +51,7 @@ pub fn own_voice(view: &CallView) -> Option<&'static str> {
             StoppedBecause::Unreachable => {
                 "What you say isn’t written down, because the transcriber doesn’t answer."
             }
-            StoppedBecause::Unsupported => "What you say on this device isn’t written down.",
+            StoppedBecause::Unsupported => NEVER_WRITTEN,
         },
     })
 }

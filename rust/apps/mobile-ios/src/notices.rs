@@ -21,15 +21,16 @@ use objc2::{
     rc::Retained,
     runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject},
 };
-use objc2_foundation::{NSArray, NSError, NSString};
+use objc2_foundation::{NSArray, NSDate, NSError, NSString};
 use objc2_ui_kit::{UIApplication, UIApplicationOpenNotificationSettingsURLString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNNotificationSettings, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationSettings, UNNotificationTrigger, UNTimeIntervalNotificationTrigger,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-use crate::{app, shared};
+use crate::{app, gate, shared};
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and no Drop here.
@@ -74,13 +75,17 @@ define_class!(
             let push = shared::push(&along);
             on_main(move |mtm| {
                 app::start(mtm);
-                app::tell(|client, now| match (own, push) {
-                    (Some(id), _) => {
-                        let place = place.and_then(|text| serde_json::from_str(&text).ok());
-                        client.tapped(&id, place, now)
-                    }
-                    (None, Some((server, wake))) => client.tapped_push(&server, Id::new(wake), now),
-                    (None, None) => vec![],
+                gate::by_hand(|| {
+                    app::tell(|client, now| match (own, push) {
+                        (Some(id), _) => {
+                            let place = place.and_then(|text| serde_json::from_str(&text).ok());
+                            client.tapped(&id, place, now)
+                        }
+                        (None, Some((server, wake))) => {
+                            client.tapped_push(&server, Id::new(wake), now)
+                        }
+                        (None, None) => vec![],
+                    });
                 });
             });
             done.call(());
@@ -201,7 +206,21 @@ impl Notices {
         let center = UNUserNotificationCenter::currentNotificationCenter();
         match alert {
             Alert::Hide(id) => hide(&center, id),
-            Alert::Show(notice) => show(&center, &notice),
+            Alert::Show(notice) => show(&center, &notice, None),
+            Alert::Later(at, notice) => {
+                // It counts the time that passes, and takes nothing that is over.
+                let left = (at as f64 / 1000. - NSDate::date().timeIntervalSince1970()).max(1.);
+                let then =
+                    UNTimeIntervalNotificationTrigger::triggerWithTimeInterval_repeats(left, false);
+                show(&center, &notice, Some(&then));
+            }
+            Alert::TakeBack(id) => {
+                let own = NSString::from_str(&id);
+                center.removePendingNotificationRequestsWithIdentifiers(&NSArray::from_slice(&[
+                    &*own,
+                ]));
+                hide(&center, id);
+            }
             Alert::Badge(badge) => {
                 let count = usize::try_from(badge.count).unwrap_or_default();
                 center.setBadgeCount_withCompletionHandler(count.cast_signed(), None);
@@ -235,11 +254,12 @@ impl Notices {
     }
 }
 
-fn show(center: &UNUserNotificationCenter, notice: &Notice) {
+/// Now, or when this says so.
+fn show(center: &UNUserNotificationCenter, notice: &Notice, then: Option<&UNNotificationTrigger>) {
     let content = UNMutableNotificationContent::new();
     shared::fill(&content, notice, false);
     let id = NSString::from_str(&notice.id);
-    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, then);
     // If iOS refuses it, For you still has it.
     center.addNotificationRequest_withCompletionHandler(&request, None);
 }

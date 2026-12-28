@@ -8,6 +8,7 @@ use crate::{
     receipt::{claim, record},
     tx,
 };
+use sqlx::AssertSqlSafe;
 use std::time::Duration;
 
 /// How long to wait for an unanswered COMMIT's transaction to end.
@@ -295,10 +296,10 @@ impl<S: ObjectStore> Files<S> {
             ..
         } = publication;
         let mut db = tx::read_committed(&self.pool).await?;
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "SET LOCAL lock_timeout = {}",
             SETTLE_LOCK.as_millis()
-        ))
+        )))
         .execute(&mut *db)
         .await?;
         let found = claim(&mut db, command, payload, self.clock.now_ms()).await?;

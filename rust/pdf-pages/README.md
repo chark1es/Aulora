@@ -64,9 +64,11 @@ let text = pages.text(0)?;                             // letters, and where eac
 
 - **All systems:** using the processor for as long as an answer may take. A wrong picture or text of the file
   itself. A flaw in the kernel, which the process still talks to.
-- **Linux:** without seccomp or Landlock, as on an old kernel, less of this holds. `Guard::closed` is true only
-  with the seccomp filter, or with all of Landlock, which needs Linux 7.2: an older one leaves some connections open.
-  If it is false, the app must not open PDFs. Only x86-64 and ARM64 have the seccomp filter.
+- **Linux:** without seccomp filters nothing is opened: `Pages::open` says `Unguarded`, and the process never gets
+  the file. Landlock comes on top where the kernel has it. It isn't enough alone: before Linux 7.2 it leaves some
+  connections open, and before 6.7 all of them. So no PDF opens on a kernel built without `CONFIG_SECCOMP_FILTER`, on
+  Linux before 3.17 (3.19 on ARM64), in a container whose runtime doesn't let a program set a filter, and on
+  processors other than x86-64 and ARM64.
 - **macOS:** a file can pass the memory limit for a moment. `sandbox_init` has been called deprecated by Apple
   for years. Chromium and others depend on it, and there is no other way for a helper that isn't an app.
 - **Windows:** the process can read what every AppContainer can, such as Windows itself and Program Files. It

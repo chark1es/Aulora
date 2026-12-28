@@ -36,7 +36,8 @@ moderate another.
 The names and topics of channels are sealed with `State::keys`, as in 1.x.
 
 Identity calls `may_register`, `account_created`, `email_changed`, `claim_owner` and
-`account_deleted`. Bots call `save_bot` and `remove_bot`. Attachments call `set_logo` after
+`account_deleted`. It calls `refuse_banned` before an address or a provider's account becomes part of an
+account, and `keep_out` before one goes away. Bots call `save_bot` and `remove_bot`. Attachments call `set_logo` after
 checking the file. A command that calls `account_deleted`, `save_bot` or `remove_bot` takes access
 away, so it must set `REVOKES`.
 
@@ -67,6 +68,10 @@ passed on as stored, so send only IDs.
   - The receipt of a command keeps a digest that covers the code. Migration 0301 keys that one.
   - 1.x stored the plain SHA-256, so an import runs it through `CodeKey::mac`. Old copies of a 1.x
     database still confirm guesses. Revoke typed codes that were imported if that matters.
+- **A ban outlives the account.** The row in `bans` stays when the account goes, and `ban_marks` has a digest
+  of each way in that it had, under a key that comes from `invite_secret`. Lifting the ban removes them with the row.
+  `may_register` says nothing about it, because it is asked before the address is proven, and the answer
+  would tell strangers who is banned. If the secret can't be opened, nobody is let in by mistake.
 - **The mail of an invite** is `waiting`, `sent` or `failed`, with a reason in words for people. The job
   in [`mail`](../mail/mod.rs) reports each change through `invite_mailed`. `sent` means that the relay
   took it. A relay that sends it back later can't tell the server.

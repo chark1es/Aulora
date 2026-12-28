@@ -224,7 +224,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
         drop(db);
-        if link.grant_revoked {
+        if link.cut_off {
             return Ok(Outcome::Done);
         }
         let budget = Budget {

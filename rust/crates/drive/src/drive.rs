@@ -583,6 +583,16 @@ impl Drive {
         (act, self.finish(now))
     }
 
+    /// Asks how a link stands now, before somebody ends it.
+    pub fn look_at_link(&mut self, file: &Id, link: &Id, now: Now) -> Out {
+        if self.is_online() {
+            let order = aulora_api::files::GetLink { link: link.clone() };
+            let (file, link) = (file.clone(), link.clone());
+            self.hub.send(order, Asked::Link { file, link });
+        }
+        self.finish(now)
+    }
+
     /// Keeps a file on this device for reading without a connection, or no longer.
     pub fn keep(&mut self, file: &Id, keep: bool, now: Now) -> (Result<(), String>, Out) {
         let known = self.known(file).cloned();
@@ -591,7 +601,12 @@ impl Drive {
             None => Err(NOT_KNOWN.into()),
         };
         self.hub.say(Say::Kept);
-        self.soon(now);
+        if self.is_ready() {
+            // The app can end at any moment, and nobody makes this choice twice.
+            self.write_down();
+        } else {
+            self.soon(now);
+        }
         (result, self.finish(now))
     }
 
@@ -1053,6 +1068,14 @@ impl Drive {
         {
             self.ended(&file, why, now);
         }
+    }
+
+    /// The account isn't in the workspace any more. The streams say so only to whoever follows them,
+    /// and not after it happened while the app was closed. Call it once this [is
+    /// ready](Self::is_ready).
+    pub fn leave(&mut self, now: Now) -> Out {
+        self.all_gone();
+        self.finish(now)
     }
 
     /// This person isn't in the workspace any more. Nothing of it stays here.

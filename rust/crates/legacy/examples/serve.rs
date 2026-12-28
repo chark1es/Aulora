@@ -4,7 +4,11 @@
 mod support;
 
 use aulora_legacy::{Limits, router};
-use tokio::{net::TcpListener, sync::watch};
+use std::sync::Arc;
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+};
 
 #[tokio::main]
 async fn main() {
@@ -21,7 +25,8 @@ async fn main() {
             sender.send_replace(support::config(&name));
         }
     });
-    axum::serve(listener, router(&config, Limits::default()))
+    let door = Arc::new(Semaphore::new(1024));
+    axum::serve(listener, router(&config, door, Limits::default()))
         .await
         .unwrap();
 }

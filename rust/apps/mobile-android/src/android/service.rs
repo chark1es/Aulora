@@ -67,7 +67,7 @@ bind! { RingtoneManager => "android.media.RingtoneManager",
 bind! { TimeZone => "java.util.TimeZone",
     methods {
         static fn get_default() -> TimeZone,
-        fn get_offset(at: jlong) -> jint,
+        fn get_id { sig = () -> JString, name = "getID" },
     },
 }
 
@@ -85,6 +85,14 @@ bind! { NotificationManager => "android.app.NotificationManager",
             sig = (tag: JString, id: jint, notification: Notification),
             name = "notify",
         },
+    },
+}
+
+bind! { AlarmManager => "android.app.AlarmManager",
+    methods {
+        fn cancel(intent: PendingIntent),
+        fn set_exact_and_allow_while_idle(kind: jint, at: jlong, intent: PendingIntent),
+        fn set_window(kind: jint, start: jlong, length: jlong, intent: PendingIntent),
     },
 }
 

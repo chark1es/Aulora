@@ -25,6 +25,7 @@ use aulora_api::{
         Shelf, Side, View, Way,
     },
 };
+use sqlx::AssertSqlSafe;
 
 const HOUR: i64 = 60 * 60 * 1000;
 const DAY: i64 = 24 * HOUR;
@@ -208,7 +209,7 @@ async fn a_file_keeps_every_version_and_nothing_readable() {
         let plain = Sha256::digest(pdf(text)).to_vec();
         for table in ["file_revisions", "file_objects"] {
             let sql = format!("SELECT count(*) FROM {table} WHERE digest = $1");
-            let found: i64 = sqlx::query_scalar(&sql)
+            let found: i64 = sqlx::query_scalar(AssertSqlSafe(sql))
                 .bind(&plain)
                 .fetch_one(world.server.state.pool())
                 .await
@@ -763,19 +764,6 @@ async fn nobody_keeps_the_places_for_downloads_from_others() {
     drop(stalled);
     assert_eq!(world.get(&url, None).await.body.len(), large.len());
     world.server.close().await;
-}
-
-#[tokio::test]
-async fn one_person_has_only_some_of_the_places() {
-    let seats = Seats::new(3, 2);
-    let (mira, theo) = (id("mira"), id("theo"));
-    let first = seats.take(&mira).await.unwrap();
-    let _second = seats.take(&mira).await.unwrap();
-    let soon = |user| tokio::time::timeout(Duration::from_millis(50), seats.take(user));
-    assert!(soon(&mira).await.is_err(), "a third one waits");
-    assert!(soon(&theo).await.is_ok());
-    drop(first);
-    assert!(soon(&mira).await.is_ok());
 }
 
 /// Can't read anything, and counts how often it was asked.

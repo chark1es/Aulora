@@ -185,6 +185,7 @@ jni::bind_java_type! {
     type_map = {
         Bundle => "android.os.Bundle",
         Intent => "android.content.Intent",
+        MotionEvent => "android.view.MotionEvent",
         PrintWriter => "java.io.PrintWriter",
         Activity => "android.app.Activity",
     },
@@ -239,6 +240,11 @@ jni::bind_java_type! {
             sig = (session: jlong, owner: MainActivity, code: jint, permissions: JString[], results: jint[]),
             name = "nativeOnRequestPermissionsResult",
             fn = callbacks::main::on_request_permissions_result,
+        },
+        static extern fn dispatch_touch_event {
+            sig = (session: jlong, owner: MainActivity, touch: MotionEvent) -> jboolean,
+            name = "nativeDispatchTouchEvent",
+            fn = callbacks::main::dispatch_touch_event,
         },
         static extern fn dump {
             sig = (session: jlong, owner: MainActivity, writer: PrintWriter),

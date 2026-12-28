@@ -15,7 +15,9 @@ use objc2::{
     runtime::{AnyObject, Bool},
 };
 use objc2_core_foundation::CGVector;
-use objc2_foundation::{NSArray, NSError, NSInteger, NSRect, NSString, NSUInteger};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSError, NSInteger, NSRect, NSString, NSUInteger, ns_string,
+};
 
 /// How long something may take to appear, in seconds.
 pub const PATIENCE: f64 = 20.;
@@ -59,11 +61,25 @@ pub enum Held {
 impl App {
     /// Starts the app anew, also if it runs already.
     pub fn open(id: &str) -> Self {
-        // SAFETY: XCUIApplication's initializer and a method, with what they expect.
+        Self::open_with(id, &NSDictionary::new())
+    }
+
+    /// The same, but nothing comes from the disk before this file is gone.
+    pub fn open_held(id: &str, file: &str) -> Self {
+        let names = [ns_string!("AULORA_HOLD")];
+        Self::open_with(
+            id,
+            &NSDictionary::from_slices(&names, &[&*NSString::from_str(file)]),
+        )
+    }
+
+    fn open_with(id: &str, environment: &NSDictionary<NSString, NSString>) -> Self {
+        // SAFETY: XCUIApplication's initializer, a property and a method, with what they expect.
         unsafe {
             let new: Allocated<AnyObject> = msg_send![class!(XCUIApplication), alloc];
             let app: Retained<AnyObject> =
                 msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)];
+            let () = msg_send![&*app, setLaunchEnvironment: environment];
             let () = msg_send![&*app, launch];
             Self(app)
         }
@@ -140,23 +156,42 @@ impl App {
         self.first(Kind::Image, FORMAT, "Photo")
     }
 
+    /// The one in front, if what lies behind a sheet has the same name.
+    pub fn last(&self, kind: Kind, name: &str) -> Element {
+        let found = self.matching(kind, "label == %@", name);
+        // SAFETY: a query counts what it finds, and gives one of them by its place.
+        let object = unsafe {
+            let count: NSUInteger = msg_send![&*found, count];
+            msg_send![&*found, elementBoundByIndex: count.saturating_sub(1)]
+        };
+        Element {
+            object,
+            name: name.into(),
+        }
+    }
+
     fn first(&self, kind: Kind, format: &str, name: &str) -> Element {
+        let found = self.matching(kind, format, name);
+        // SAFETY: a property that every query has.
+        let object = unsafe { msg_send![&*found, firstMatch] };
+        Element {
+            object,
+            name: name.into(),
+        }
+    }
+
+    fn matching(&self, kind: Kind, format: &str, name: &str) -> Retained<AnyObject> {
         let all = self.all(kind);
         let format = NSString::from_str(format);
         let names = NSArray::from_retained_slice(&[NSString::from_str(name)]);
         // SAFETY: a predicate with the one value that its format wants, and a query for it.
-        let object = unsafe {
+        unsafe {
             let wanted: Retained<AnyObject> = msg_send![
                 class!(NSPredicate),
                 predicateWithFormat: &*format,
                 argumentArray: &*names
             ];
-            let found: Retained<AnyObject> = msg_send![&*all, matchingPredicate: &*wanted];
-            msg_send![&*found, firstMatch]
-        };
-        Element {
-            object,
-            name: name.into(),
+            msg_send![&*all, matchingPredicate: &*wanted]
         }
     }
 

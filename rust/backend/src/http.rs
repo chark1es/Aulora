@@ -1,14 +1,17 @@
-use crate::{Caller, Error, Result, State, command, socket, view};
+use crate::{
+    Address, Caller, Error, Result, State, command,
+    seats::{Broken, Seat, Sent, Who, collect},
+    socket, view,
+};
 use aulora_api::{
     COMMAND, CONFIG, Call, Config, DISCOVERY, Discovery, MAX_CLIENT_FRAME, MAX_LARGE_FRAME, QUERY,
     SYNC,
 };
 use axum::{
-    Json, Router,
-    body::to_bytes,
+    Json, RequestExt as _, Router, body,
     extract::{
         DefaultBodyLimit, FromRequest, FromRequestParts, Path, Request, State as Shared,
-        rejection::JsonRejection, ws::WebSocketUpgrade,
+        ws::WebSocketUpgrade,
     },
     http::{HeaderMap, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
@@ -28,6 +31,11 @@ const PATIENCE: Duration = Duration::from_millis(1_500);
 /// The browser's session. `__Host-` ties it to this origin over HTTPS.
 pub const COOKIE: &str = "__Host-aulora";
 const MAX_TOKEN: usize = 256;
+
+/// How many requests that aren't small are taken in at once, and how many of them one person
+/// has, or one address while nobody has said who they are. The largest has 8 MB.
+pub(crate) const BODIES: usize = 16;
+pub(crate) const BODIES_EACH: usize = 4;
 
 pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
@@ -54,22 +62,70 @@ fn token<'a>(headers: &'a HeaderMap, origin: &str) -> Option<&'a str> {
     (1..=MAX_TOKEN).contains(&token.len()).then_some(token)
 }
 
+/// Who sends a request, once [`Caller`] has proven it. Whatever comes after that can't ask again.
+#[derive(Clone)]
+struct Proven(String);
+
 /// The JSON of a request. Every route takes it like this and not as `Json`, whose
-/// refusal quotes what was sent.
+/// refusal quotes what was sent, and which waits for a sender forever.
 pub(crate) struct Body<T>(pub T);
 
 impl<T: DeserializeOwned> FromRequest<State> for Body<T> {
     type Rejection = Error;
 
     async fn from_request(request: Request, state: &State) -> Result<Self> {
-        match Json::from_request(request, state).await {
-            Ok(Json(body)) => Ok(Self(body)),
-            Err(JsonRejection::BytesRejection(_)) => {
-                Err(Error::invalid("The request is too large, or it broke off."))
-            }
-            Err(_) => Err(Error::malformed()),
-        }
+        let kept = Kept::from_request(request, state).await?;
+        Ok(Self(kept.value))
     }
+}
+
+/// The same for a route that takes large ones, and can wait with one in hand. Hold the place
+/// until it is done.
+pub(crate) struct Kept<T> {
+    pub value: T,
+    pub place: Option<Seat>,
+}
+
+impl<T: DeserializeOwned> FromRequest<State> for Kept<T> {
+    type Rejection = Error;
+
+    async fn from_request(request: Request, state: &State) -> Result<Self> {
+        // With the limit of the route.
+        let (mut parts, body) = request.with_limited_body().into_parts();
+        let Ok(address) = Address::from_request_parts(&mut parts, state).await;
+        let who = match parts.extensions.get::<Proven>() {
+            Some(Proven(name)) => Who::One(name),
+            None => Who::From(&address),
+        };
+        let sent = collect(body, usize::MAX, state.bodies(), who).await?;
+        let value = parse(&parts.headers, &sent.bytes)?;
+        let place = sent.place;
+        Ok(Self { value, place })
+    }
+}
+
+fn parse<T: DeserializeOwned>(headers: &HeaderMap, bytes: &[u8]) -> Result<T> {
+    let kind = headers.get(header::CONTENT_TYPE);
+    let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    let kind = kind.to_ascii_lowercase();
+    let of = kind.strip_prefix("application/").unwrap_or_default();
+    if of != "json" && !of.ends_with("+json") {
+        return Err(Error::malformed());
+    }
+    // Serde's message can quote the input.
+    serde_json::from_slice(bytes).map_err(|_| Error::malformed())
+}
+
+/// Takes in what another server sends, whose sender only its content proves.
+pub(crate) async fn taken(
+    state: &State,
+    address: &Address,
+    body: body::Body,
+    most: usize,
+) -> Result<Sent> {
+    let sent = collect(body, most, state.bodies(), Who::From(address)).await;
+    Ok(sent?)
 }
 
 impl FromRequestParts<State> for Caller {
@@ -78,23 +134,28 @@ impl FromRequestParts<State> for Caller {
     async fn from_request_parts(parts: &mut Parts, state: &State) -> Result<Self> {
         let token = token(&parts.headers, &state.settings().origin).ok_or_else(Error::sign_in)?;
         let mut db = state.pool().acquire().await?;
-        Caller::authenticate(&mut db, token, state.now()).await
+        let caller = Caller::authenticate(&mut db, token, state.now()).await?;
+        parts.extensions.insert(Proven(caller.places()));
+        Ok(caller)
     }
 }
 
 /// Reads the body, and parses it only if it isn't too large for its command.
 async fn run_command(Shared(state): Shared<State>, caller: Caller, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let body = match to_bytes(body, MAX_LARGE_FRAME).await {
-        Ok(body) if command::fits(&state, &body) => body,
+    let name = caller.places();
+    let sent = collect(body, MAX_LARGE_FRAME, state.bodies(), Who::One(&name)).await;
+    // It keeps its place until the command is done.
+    let sent = match sent {
+        Ok(sent) if command::fits(&state, &sent.bytes) => sent,
+        Err(Broken::Busy) => return Error::busy().into_response(),
         _ => {
             let failure = Json(Error::too_large().into_failure());
             return (StatusCode::PAYLOAD_TOO_LARGE, failure).into_response();
         }
     };
-    let request = Request::from_parts(parts, body.into());
-    match Body::<Call>::from_request(request, &state).await {
-        Ok(Body(call)) => command::execute(&state, &caller, &call)
+    match parse::<Call>(&parts.headers, &sent.bytes) {
+        Ok(call) => command::execute(&state, &caller, &call)
             .await
             .map(Json)
             .into_response(),

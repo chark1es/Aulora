@@ -176,7 +176,12 @@ pub(super) fn bans(
     let may = settings.rights(account, now);
     let may = may.is_ok_and(|rights| rights.may(Permission::Ban).is_ok());
     for one in seen.value.into_iter().flatten() {
-        let called = account.lists.called(&one.user);
+        // Nothing says any more who that was, and the ban still holds.
+        let called = if one.deleted {
+            "A deleted account"
+        } else {
+            account.lists.called(&one.user)
+        };
         let row = list.row(&format!("ban {}", one.user), called, banned(account, one));
         row.at = one.expires_at;
         row.face = Some(super::face(account, &desk.people, &one.user, called));

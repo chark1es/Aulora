@@ -91,7 +91,7 @@ fn whoever_can_not_call_is_told_why() {
 }
 
 /// Goes on until `find` has something. The engine has threads of its own.
-fn until<T>(phone: &mut Phone, what: &str, find: impl Fn(&mut Phone) -> Option<T>) -> T {
+pub(super) fn until<T>(phone: &mut Phone, what: &str, find: impl Fn(&mut Phone) -> Option<T>) -> T {
     let end = Instant::now() + Duration::from_secs(20);
     while Instant::now() < end {
         phone.call(Client::calls_work);
@@ -203,6 +203,33 @@ fn a_call_says_how_it_is_and_what_can_be_done() {
     };
     assert!(refused.is_on());
     assert_eq!(ended.buttons(), [(Act::Dismiss, "Close")]);
+}
+
+#[test]
+fn a_question_is_not_the_button_that_was_there_before() {
+    let call = call();
+    // They say something else after a tap, and are still where they were.
+    let unmuted = Call {
+        is_muted: false,
+        is_deafened: true,
+        ..call.clone()
+    };
+    assert!(unmuted.keeps_buttons(&call));
+    let asked = Call {
+        question: Some(Question {
+            text: "Move it here?".into(),
+            yes: (Act::TakeOver, "Move it here"),
+            no: "Leave it there",
+        }),
+        ..call.clone()
+    };
+    assert!(!asked.keeps_buttons(&call));
+    // Another button came between the others, and "Leave call" went down.
+    let floats = Call {
+        can_float: true,
+        ..call.clone()
+    };
+    assert!(!floats.keeps_buttons(&call));
 }
 
 #[test]

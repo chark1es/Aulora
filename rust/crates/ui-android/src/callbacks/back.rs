@@ -71,5 +71,5 @@ pub fn on_back_invoked<'local>(
     diagnostics::count(|counts| &counts.back_taken);
     // Ending an edit or a search keeps the screen.
     scale(env, shown.root(), 1.)?;
-    shown.back(env, &host)
+    host.act(|| shown.back(env, &host))
 }

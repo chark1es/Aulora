@@ -219,3 +219,100 @@ async fn a_copy_is_made_once_and_has_nothing_to_do_with_drive() {
     assert!(world.act("mira", &wanted).await.is_err());
     world.server.close().await;
 }
+
+/// A link of this file in Drive to a private one of Mira's.
+async fn link_of(world: &World, drive_file: &str, n: u32) -> Link {
+    let terms = world.question("mira", GetTerms {}).await.unwrap();
+    Link {
+        connection: id("connection"),
+        drive_file: drive_file.into(),
+        file: file(n),
+        place: FilePlace::Private,
+        people: vec![],
+        agreed: terms.id,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_never_takes_the_place_of_somebody_else_s_file() {
+    let google = Google::start().await;
+    put(&google, "plan", "Plan.pdf", &pdf("from Drive"));
+    let Some(world) = world_of(&google).await else {
+        return;
+    };
+    world.make("theo", 1, FilePlace::Private, vec![]).await;
+    picks(&world, &["plan"]).await;
+    let taken = link_of(&world, "plan", 1).await;
+    let refused = world.act("mira", &taken).await.unwrap_err();
+    assert_eq!(refused.code, Code::NotFound, "nor does it say whose it is");
+    assert_eq!(world.count("SELECT count(*) FROM drive_links").await, 0);
+    assert_eq!(code(world.open("mira", 1).await), Code::NotFound);
+    assert_eq!(world.read("theo", 1).await, pdf("one"));
+    // The pick is still good for a file of one's own.
+    let own = link_of(&world, "plan", 2).await;
+    world.act("mira", &own).await.unwrap();
+    assert_eq!(world.read("mira", 2).await, pdf("from Drive"));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_waits_for_room_before_it_fetches_the_file() {
+    let google = Google::start().await;
+    put(&google, "plan", "Plan.pdf", &pdf("from Drive"));
+    let Some(world) = world_of(&google).await else {
+        return;
+    };
+    picks(&world, &["plan"]).await;
+    let asked = link_of(&world, "plan", 1).await;
+    // Two of Mira's changes hold a whole file each. That is all that one person has.
+    let (files, mira) = (world.server.state.files(), id("mira"));
+    let one = files.room(&mira).await.unwrap();
+    let _two = files.room(&mira).await.unwrap();
+    // Dropped before the server closes, which takes the world apart.
+    let mut linking = Box::pin(world.act("mira", &asked));
+    let half = std::time::Duration::from_millis(500);
+    let early = tokio::time::timeout(half, &mut linking).await;
+    assert!(early.is_err(), "{early:?}");
+    assert!(google.seen("/files/plan").is_empty(), "no byte is here yet");
+    drop(one);
+    let linked = linking.as_mut().await;
+    drop(linking);
+    linked.unwrap();
+    assert_eq!(world.read("mira", 1).await, pdf("from Drive"));
+    world.server.close().await;
+}
+
+/// The file comes from Google for a while. Whoever manages the workspace no more by then links
+/// nothing into a channel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_that_ends_during_the_download_ends_the_link_too() {
+    let google = Google::start().await;
+    put(&google, "plan", "Plan.pdf", &pdf("from Drive"));
+    let Some(world) = world_of(&google).await else {
+        return;
+    };
+    picks(&world, &["plan"]).await;
+    let manages = async |is: bool| {
+        let sql = format!("UPDATE members SET owner = {is} WHERE user_id = 'mira'");
+        world.sql(&sql).await;
+    };
+    manages(true).await;
+    let mut asked = link_of(&world, "plan", 1).await;
+    asked.place = open_channel();
+    let (files, mira) = (world.server.state.files(), id("mira"));
+    let one = files.room(&mira).await.unwrap();
+    let _two = files.room(&mira).await.unwrap();
+    // Dropped before the server closes, which takes the world apart.
+    let mut linking = Box::pin(world.act("mira", &asked));
+    let half = std::time::Duration::from_millis(500);
+    let early = tokio::time::timeout(half, &mut linking).await;
+    assert!(early.is_err(), "it waits for room: {early:?}");
+    manages(false).await;
+    drop(one);
+    let linked = linking.as_mut().await;
+    drop(linking);
+    assert!(linked.is_err(), "{linked:?}");
+    assert_eq!(world.count("SELECT count(*) FROM drive_links").await, 0);
+    assert_eq!(code(world.open("mira", 1).await), Code::NotFound);
+    world.server.close().await;
+}

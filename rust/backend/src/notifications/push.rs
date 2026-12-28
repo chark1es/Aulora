@@ -18,9 +18,12 @@ use ring::{
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgConnection;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Push services answer in a fraction of a second. An address that takes longer has got the wake,
+/// and counts as one that didn't answer.
+const SLOW: Duration = Duration::from_secs(3);
 const MAX_REPLY: usize = 64 * 1024;
 const TOKEN_SECONDS: i64 = 12 * 60 * 60;
 /// How long a push service keeps a wake for a device that is off, as in 1.x.
@@ -50,6 +53,11 @@ impl Kind {
         [Self::Web, Self::Ios, Self::Android, Self::UnifiedPush]
             .into_iter()
             .find(|kind| kind.name() == name)
+    }
+    /// Whether the person names the server that the wake goes to. The phones of Apple and
+    /// Google always have the same one.
+    fn is_their_own(self) -> bool {
+        matches!(self, Self::Web | Self::UnifiedPush)
     }
     /// The relay's word for it.
     fn platform(self) -> &'static str {
@@ -207,14 +215,23 @@ impl Push {
         Some(request)
     }
 
-    pub async fn send(&self, state: &State, wake: &Wake) -> Outcome {
+    pub async fn send(&self, state: &State, wake: &Wake) -> Sent {
         let Some(request) = self.request(wake, state.now()) else {
-            return Outcome::GivenUp;
+            return Sent {
+                outcome: Outcome::GivenUp,
+                is_late: false,
+            };
         };
+        let started = Instant::now();
         let result = state.outbound().deliver(request).await;
-        match wake.kind {
+        let outcome = match wake.kind {
             Kind::Web => web_outcome(result),
             _ => relay_outcome(result),
+        };
+        let is_slow = wake.kind.is_their_own() && started.elapsed() > SLOW;
+        Sent {
+            outcome,
+            is_late: is_slow || outcome == Outcome::Unsure,
         }
     }
 
@@ -300,6 +317,12 @@ fn phone(relay: &PushRelay, about: &str, id: &Id, kind: Kind, address: &str) -> 
         body.to_string(),
     )
     .header("authorization", format!("Bearer {}", relay.token))
+}
+
+pub(super) struct Sent {
+    pub outcome: Outcome,
+    /// The address gave no answer, or took too long for it.
+    pub is_late: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

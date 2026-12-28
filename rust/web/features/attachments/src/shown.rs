@@ -13,6 +13,10 @@ use std::time::Duration;
 /// The ones of a whole screen are asked for together.
 const GATHER: Duration = Duration::from_millis(30);
 const AGAIN: Duration = Duration::from_secs(5);
+/// After the first try, which can come from an address that has ended. The server may only be
+/// busy with the other pictures of the same channel.
+const BUSY: Duration = Duration::from_secs(2);
+const TRIES: u8 = 3;
 /// An address ends after five minutes.
 const FRESH_MS: u64 = 4 * 60 * 1000;
 
@@ -218,12 +222,16 @@ fn one(
     let broken = RwSignal::new(false);
     let renew = move |then: Callback<()>| {
         tries.update_value(|tries| *tries += 1);
-        if tries.get_value() > 3 {
+        let tried = tries.get_value();
+        if tried > TRIES {
             broken.set(true);
             return;
         }
         let id = id.get_value();
         spawn_local(async move {
+            if tried > 1 {
+                pause(BUSY * u32::from(tried - 1)).await;
+            }
             known.ask(vec![id.clone()]).await;
             let now = known.found.with_untracked(|all| all.get(&id)?.file.clone());
             if source.is_disposed() {
@@ -352,21 +360,45 @@ fn Large(known: Known, opened: RwSignal<Option<Id>>) -> impl IntoView {
     let shown = RwSignal::new(None::<Attachment>);
     let whole = RwSignal::new(false);
     let problem = RwSignal::new(false);
+    let tries = StoredValue::new(0_u8);
+    let is_open = move |id: &Id| opened.try_get_untracked().flatten().as_ref() == Some(id);
     Effect::new(move |_| {
         let Some(id) = opened.get() else { return };
         shown.set(None);
         whole.set(false);
         problem.set(false);
+        tries.set_value(0);
         open.set(true);
         spawn_local(async move {
             let found = known.fresh(&id).await;
             // Another one can be open by now.
-            if opened.try_get_untracked().flatten().as_ref() == Some(&id) {
+            if is_open(&id) {
                 problem.set(found.is_none());
                 shown.set(found);
             }
         });
     });
+    // As for the small one in its message.
+    let renew = move |id: Id| {
+        tries.update_value(|tries| *tries += 1);
+        let tried = tries.get_value();
+        if tried > TRIES {
+            problem.set(true);
+            return;
+        }
+        spawn_local(async move {
+            pause(BUSY * u32::from(tried)).await;
+            if !is_open(&id) {
+                return;
+            }
+            known.ask(vec![id.clone()]).await;
+            if is_open(&id) {
+                let found = known.found.with_untracked(|all| all.get(&id)?.file.clone());
+                problem.set(found.is_none());
+                shown.set(found);
+            }
+        });
+    };
     Effect::new(move |_| {
         if !open.get() {
             opened.set(None);
@@ -381,7 +413,7 @@ fn Large(known: Known, opened: RwSignal<Option<Id>>) -> impl IntoView {
         let alt = name(&file);
         Some(view! {
             <div class="large" class:whole=move || whole.get() tabindex="0" role="group" aria-label="Picture">
-                <img src=file.url alt=alt on:error=move |_| problem.set(true) />
+                <img src=file.url alt=alt on:error=move |_| renew(id.get_value()) />
             </div>
             <div class="actions">
                 <button

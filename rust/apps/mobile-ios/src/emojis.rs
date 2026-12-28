@@ -1,8 +1,10 @@
 //! All emojis, to react with one: a field for a search, a button for each group, and rows that
 //! scroll. `aulora-screens` says what is in them.
 use std::cell::{Cell, OnceCell, RefCell};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ptr::NonNull;
 
+use aulora_screens::aim;
 use aulora_screens::reacting::{Cell as Emoji, Row, SEARCH, Section, Tone};
 use aulora_screens::view::{Row as Line, View};
 use aulora_tokens as tokens;
@@ -18,7 +20,7 @@ use objc2_ui_kit::{
     NSIndexPathUIKitAdditions, NSLayoutConstraint, NSObjectUIAccessibility, UIBarButtonItem,
     UIBarPositioningDelegate, UIButton, UIButtonType, UIContentSizeCategoryAdjusting,
     UIControlState, UIDeferredMenuElement, UIFontTextStyleBody, UIFontTextStyleTitle1,
-    UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollViewDelegate,
+    UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollView, UIScrollViewDelegate,
     UIScrollViewKeyboardDismissMode, UISearchBar, UISearchBarDelegate, UISearchBarStyle,
     UIStackView, UIStackViewDistribution, UITableView, UITableViewCell,
     UITableViewCellSelectionStyle, UITableViewCellSeparatorStyle, UITableViewCellStyle,
@@ -29,6 +31,7 @@ use objc2_ui_kit::{
 use crate::app;
 use crate::list;
 use crate::screen::{self, Place};
+use crate::touches::{self, Aimed, Instead, Touches};
 
 /// The least that a finger hits, in points. It grows with the text size.
 const TARGET: f64 = 44.;
@@ -128,8 +131,9 @@ impl EmojiLine {
     fn add_button(&self, at: usize) -> Retained<UIButton> {
         let mtm = self.mtm();
         let choose = weakly(self, move |line: &Self| {
-            if let Some(emoji) = line.emoji(at) {
-                app::pick_emoji(&emoji.text);
+            let now = line.emoji(at).map(|emoji| emoji.text);
+            if let Some(emoji) = touches::emoji(at, now) {
+                app::pick_emoji(&emoji);
             }
         });
         let tap = action("", None, choose, mtm);
@@ -208,6 +212,7 @@ pub struct Grid {
 
 struct Parts {
     table: Retained<UITableView>,
+    touches: Touches,
     groups: Retained<UIStackView>,
 }
 
@@ -255,7 +260,22 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for Emojis {}
-    unsafe impl UIScrollViewDelegate for Emojis {}
+    unsafe impl UIScrollViewDelegate for Emojis {
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn scrolls(&self, _: &UIScrollView) {
+            self.has_gone();
+        }
+
+        #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
+        fn let_go(&self, _: &UIScrollView, _: bool) {
+            self.has_gone();
+        }
+
+        #[unsafe(method(scrollViewDidEndDecelerating:))]
+        fn rests(&self, _: &UIScrollView) {
+            self.has_gone();
+        }
+    }
 
     unsafe impl UIBarPositioningDelegate for Emojis {}
 
@@ -308,6 +328,30 @@ fn heading(cell: &UITableViewCell, name: &str, mtm: MainThreadMarker) {
     list::fill(cell, &line, mtm);
 }
 
+impl Aimed for Emojis {
+    fn stands(&self) -> Vec<aim::Place> {
+        let Some(parts) = self.ivars().parts.get() else {
+            return vec![];
+        };
+        touches::places(&parts.table, 0, |at| self.name(at))
+    }
+
+    fn instead(&self, id: i64) -> Instead {
+        let rows = self.ivars().shown.borrow().rows.len();
+        let at = (0..rows).find(|at| self.name(*at) == Some(id));
+        let shown = self.ivars().shown.borrow();
+        let emojis = match at.and_then(|at| shown.rows.get(at)) {
+            Some(Row::Cells(cells)) => shown.emojis.get(cells.clone()),
+            _ => None,
+        };
+        let emojis = emojis.unwrap_or_default().iter();
+        Instead {
+            emojis: emojis.map(|emoji| emoji.text.clone()).collect(),
+            ..Instead::default()
+        }
+    }
+}
+
 impl Emojis {
     pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(EmojisIvars {
@@ -322,6 +366,21 @@ impl Emojis {
         this.setTitle(Some(&string(&view.shape.title)));
         screen::dress(&this.navigationItem(), &view.shape, place, mtm);
         this
+    }
+
+    /// A row has no name of its own, so it is another one if there is something else in it.
+    fn name(&self, at: usize) -> Option<i64> {
+        let shown = self.ivars().shown.borrow();
+        let mut hash = DefaultHasher::new();
+        match shown.rows.get(at)? {
+            Row::Heading(section) => section.name().hash(&mut hash),
+            Row::Cells(cells) => {
+                for emoji in shown.emojis.get(cells.clone())? {
+                    emoji.text.hash(&mut hash);
+                }
+            }
+        }
+        Some(hash.finish().cast_signed())
     }
 
     fn row(&self, path: &NSIndexPath) -> Option<Content> {
@@ -407,7 +466,12 @@ impl Emojis {
                 .constraintEqualToAnchor(&root.keyboardLayoutGuide().topAnchor()),
         ];
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
-        let is_first = self.ivars().parts.set(Parts { table, groups }).is_ok();
+        let parts = Parts {
+            touches: Touches::on(self, &table, mtm),
+            table,
+            groups,
+        };
+        let is_first = self.ivars().parts.set(parts).is_ok();
         assert!(is_first, "viewDidLoad runs once");
     }
 
@@ -415,11 +479,22 @@ impl Emojis {
         let (Some(parts), Some(new)) = (self.ivars().parts.get(), app::emojis()) else {
             return;
         };
-        let old = self.ivars().shown.replace(new.clone());
+        let old = self.ivars().shown.borrow().clone();
         if old == new {
             return;
         }
+        // Somebody has searched, chosen another skin tone or turned the phone.
+        let own = |grid: &Grid| (grid.query.clone(), grid.tone, grid.columns);
+        let is_own = own(&old) != own(&new);
+        if !is_own && parts.touches.holds() {
+            return;
+        }
+        parts.touches.before();
+        self.ivars().shown.replace(new.clone());
         parts.table.reloadData();
+        if is_own {
+            parts.touches.moved();
+        }
         if old.query != new.query && !new.rows.is_empty() {
             self.scroll_to(0);
         }
@@ -428,6 +503,13 @@ impl Emojis {
         }
         if old.rows.is_empty() || old.tone != new.tone {
             self.show_tone(new.tone);
+        }
+    }
+
+    /// Somebody has scrolled, or wanted to be elsewhere.
+    fn has_gone(&self) {
+        if let Some(parts) = self.ivars().parts.get() {
+            parts.touches.moved();
         }
     }
 
@@ -457,7 +539,10 @@ impl Emojis {
                 Section::Found => continue,
             };
             let row = *row;
-            let go = weakly(self, move |own: &Self| own.scroll_to(row));
+            let go = weakly(self, move |own: &Self| {
+                own.scroll_to(row);
+                own.has_gone();
+            });
             let tap = action(sample, None, go, mtm);
             let button =
                 UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);

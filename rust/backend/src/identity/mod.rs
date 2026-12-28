@@ -14,7 +14,7 @@ mod setup;
 mod sign_in;
 mod visit;
 
-pub(crate) use accounts::rename;
+pub(crate) use accounts::{rename, ways_in};
 pub(crate) use oidc::Cache;
 pub(crate) use sessions::{confirmed, end_for_bot, start_for_bot};
 pub(crate) use settings::{can_be_saved, for_legacy, group_role_map, offered};
@@ -73,6 +73,18 @@ async fn limited(state: &State, key: &str, burst: u32, per_minute: u32) -> Resul
     limit::take(&mut db, state.now(), key, burst, per_minute).await
 }
 
+/// The same for everybody at this address, and in the networks around it.
+async fn limited_from(
+    state: &State,
+    what: &str,
+    from: &Address,
+    burst: u32,
+    per_minute: u32,
+) -> Result<()> {
+    let mut db = state.pool().acquire().await?;
+    limit::take_from(&mut db, state.now(), what, from, burst, per_minute).await
+}
+
 /// Who gets a new session: a native client, which keeps the token itself, or a
 /// page of ours, which gets a cookie. Browsers send `Origin` with every POST,
 /// so a page of another site is refused before anything happens.
@@ -102,8 +114,7 @@ impl FromRequestParts<State> for Client {
             .and_then(|max| max.parse().ok())
             .filter(|max| *max > 0)
             .unwrap_or(120);
-        let key = format!("auth:{}", address.as_str());
-        limited(state, &key, per_minute, per_minute).await?;
+        limited_from(state, "auth", &address, per_minute, per_minute).await?;
         Ok(client)
     }
 }

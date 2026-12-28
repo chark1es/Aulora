@@ -1,4 +1,5 @@
 use super::*;
+use aulora_from_1x::Removal;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -505,4 +506,255 @@ fn choices_that_nobody_can_read_are_told_from_none() {
     let store = Store::of_android(&phone.0);
     fs::write(phone.0.join("RKStorage"), "no database".repeat(100)).unwrap();
     assert_eq!(choices(&phone, &store).as_deref(), Some(""));
+}
+
+/// Mira and Theo used 1.x on one phone, each in a workspace of their own. It keeps `Slate` only
+/// for Mira, and `Nails` only for Theo.
+fn two_people() -> Vec<(String, String)> {
+    let long = |word: &str| format!("{word} {}", "and more ".repeat(400));
+    let profile = |id: &str, name: &str| {
+        json!({"id": id, "name": long(name), "baseUrl": format!("https://{id}.example.com/"),
+            "siteUrl": format!("https://{id}.example.com/site"),
+            "convexUrl": format!("https://api.{id}.example.com")})
+    };
+    let queue = |word: &str, file: &str| {
+        json!([{"id": "q1", "text": long(word), "status": "pending",
+            "attachments": [{"fileId": file, "name": "plan.pdf"}]}])
+        .to_string()
+    };
+    let unread = json!({"serverIds": {"p1": "Slate", "p2": "Nails"}, "unread": {"p1": 3}});
+    [
+        (
+            PROFILES,
+            json!([profile("p1", "Slate"), profile("p2", "Nails")]).to_string(),
+        ),
+        (ACTIVE, "p1".into()),
+        ("aulora.workspaceNotifications.v1", unread.to_string()),
+        (
+            "aulora/outbox/https%3A%2F%2Fapi.p1.example.com/mira",
+            queue("Slate", "f1"),
+        ),
+        (
+            "aulora/outbox/https%3A%2F%2Fapi.p2.example.com/theo",
+            queue("Nails", "f2"),
+        ),
+        (
+            "aulora/draft/https%3A%2F%2Fapi.p1.example.com/mira/c1",
+            "Slate".into(),
+        ),
+        ("aulora/draft/%zz/mira/c1", "Whose is it?".into()),
+        (
+            "aulora.search.recent:https://p1.example.com:mira",
+            "[\"Slate\"]".into(),
+        ),
+        (
+            "aulora.search.recent:https://p2.example.com:theo",
+            "[\"Nails\"]".into(),
+        ),
+        ("aulora.auth.token:https://p1.example.com", "Slate".into()),
+        ("aulora.auth.token:https://p2.example.com", TOKEN.into()),
+        ("aulora.auth.cookie", "for everybody".into()),
+        (VOICE, "{\"joinMuted\":true}".into()),
+    ]
+    .map(|(key, value)| (key.to_owned(), value))
+    .into()
+}
+
+impl Phone {
+    fn open_files(&self, names: &[&str]) {
+        for folder in ["shared-attachments", "shared-thumbnails"] {
+            for name in names {
+                let folder = self.0.join("cache").join(folder).join(name);
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join("plan.pdf"), "a plan").unwrap();
+            }
+        }
+    }
+
+    fn is_open(&self, name: &str) -> bool {
+        self.0.join("cache/shared-attachments").join(name).exists()
+    }
+
+    fn forget(&self, store: &Store, user: &str, workspace: &str) -> Removal {
+        let address = format!("https://{workspace}.example.com");
+        let (theirs, cache) = (self.0.join("theirs"), self.0.join("cache"));
+        forget(store, &theirs, &self.ours(), &cache, user, &address).unwrap()
+    }
+
+    fn forget_again(&self, store: &Store) {
+        let (theirs, cache) = (self.0.join("theirs"), self.0.join("cache"));
+        forget_again(store, &theirs, &self.ours(), &cache).unwrap();
+    }
+}
+
+fn check_one_goes(phone: &Phone, store: &Store) {
+    let own = |user: &str, text: &str| json!({"server": null, "userId": user, "items": [{"id": "q1", "text": text}]});
+    let theirs = json!({"format": "aulora-recovery-snapshot", "version": 1,
+        "accounts": [own("mira", "Slate"), own("theo", "Nails")]});
+    phone.leave("recovery.json", &theirs.to_string());
+    phone.open_files(&["f1", "f2", "f3"]);
+    let everything = |key: &str| !key.is_empty();
+    let read = || store.read(everything).ok().flatten().unwrap();
+    let before = read();
+    assert!(phone.has("Slate"), "the test shows nothing without this");
+
+    assert_eq!(phone.forget(store, "mira", "p1"), Removal::Done);
+    for word in ["Slate", "p1.example"] {
+        assert!(!phone.has(word), "{word} is still on the phone");
+    }
+    assert!(!phone.is_open("f1") && phone.is_open("f2") && !phone.is_open("f3"));
+    let after = read();
+    // All that is Theo's or nobody's is as it was.
+    for (key, was) in &before {
+        if key.contains("theo") || key.contains("p2") || key.contains("%zz") || key == VOICE {
+            assert_eq!(value(&after, key), Some(&**was), "{key}");
+        }
+    }
+    assert_eq!(value(&after, "aulora.auth.cookie"), Some("for everybody"));
+    assert_eq!(value(&after, ACTIVE), None);
+    let list: Value = serde_json::from_str(value(&after, PROFILES).unwrap()).unwrap();
+    assert_eq!(
+        (list.as_array().unwrap().len(), &list[0]["id"]),
+        (1, &json!("p2"))
+    );
+    let unread: Value =
+        serde_json::from_str(value(&after, "aulora.workspaceNotifications.v1").unwrap()).unwrap();
+    assert_eq!(unread, json!({"serverIds": {"p2": "Nails"}, "unread": {}}));
+    assert!(!phone.ours().join("1x-gone.json").exists());
+
+    // The last one takes the sign-ins along, and nobody else's words.
+    assert_eq!(phone.forget(store, "theo", "p2"), Removal::Done);
+    assert!(!phone.has("Nails") && !phone.has(TOKEN) && !phone.has("for everybody"));
+    assert!(!phone.is_open("f2"));
+    assert!(phone.has("Whose is it?") && phone.has("joinMuted"));
+}
+
+#[test]
+fn a_deleted_account_goes_from_an_android_phone_and_the_others_stay() {
+    let phone = Phone::new("gone-android");
+    let (store, running) = phone.android(&borrowed(&two_people()));
+    // An older text of hers is in a page that nobody uses.
+    running
+        .execute(
+            "UPDATE catalystLocalStorage SET value = 'Tiles' WHERE key GLOB 'aulora/draft/*/mira/c1'
+             AND value = 'Slate'",
+            [],
+        )
+        .unwrap();
+    drop(running);
+    check_one_goes(&phone, &store);
+}
+
+#[test]
+fn a_deleted_account_goes_from_an_iphone_and_the_others_stay() {
+    let phone = Phone::new("gone-iphone");
+    let store = phone.iphone(&borrowed(&two_people()));
+    check_one_goes(&phone, &store);
+}
+
+#[test]
+fn what_cannot_be_removed_now_goes_at_the_next_start() {
+    let phone = Phone::new("gone-later");
+    let store = phone.iphone(&borrowed(&two_people()));
+    phone.open_files(&["f1", "f2"]);
+    let manifest = store.path().join("manifest.json");
+    let aside = phone.0.join("aside");
+    let lock = || {
+        fs::rename(&manifest, &aside).unwrap();
+        fs::create_dir_all(&manifest).unwrap();
+    };
+    let unlock = || {
+        fs::remove_dir(&manifest).unwrap();
+        fs::rename(&aside, &manifest).unwrap();
+    };
+    lock();
+    assert_eq!(phone.forget(&store, "mira", "p1"), Removal::Later);
+    assert!(phone.is_open("f1"), "nobody knows yet who needs it");
+    let list = fs::read_to_string(phone.ours().join("1x-gone.json")).unwrap();
+    assert!(
+        !list.contains("mira") && !list.contains("example"),
+        "{list}"
+    );
+    unlock();
+    phone.forget_again(&store);
+    assert!(!phone.has("Slate") && phone.has("Nails"));
+    assert!(!phone.ours().join("1x-gone.json").exists());
+
+    // Theo's account is still there after all.
+    lock();
+    assert_eq!(phone.forget(&store, "theo", "p2"), Removal::Later);
+    unlock();
+    returned(&phone.ours(), "theo").unwrap();
+    phone.forget_again(&store);
+    assert!(phone.has("Nails") && phone.is_open("f2"));
+}
+
+#[test]
+fn a_damaged_store_stays_and_a_missing_one_is_done() {
+    let phone = Phone::new("gone-damaged");
+    let store = Store::of_android(&phone.0);
+    assert_eq!(phone.forget(&store, "mira", "p1"), Removal::Done);
+    // It can have somebody else's messages, which nobody has seen.
+    fs::write(phone.0.join("RKStorage"), "no database".repeat(100)).unwrap();
+    assert_eq!(phone.forget(&store, "mira", "p1"), Removal::Later);
+    assert!(phone.0.join("RKStorage").exists());
+}
+
+#[test]
+fn a_workspace_on_the_same_host_stays_after_a_deletion() {
+    let profile = |id: &str, address: &str| {
+        json!({"id": id, "name": id, "baseUrl": address, "siteUrl": address,
+            "convexUrl": "https://api.example.com"})
+    };
+    let profiles = json!([
+        profile("p1", "https://a.example.com"),
+        profile("p2", "https://a.example.com/team"),
+        profile("p3", "not an address")
+    ]);
+    let entries = [
+        (PROFILES, profiles.to_string()),
+        (ACTIVE, "p2".to_owned()),
+        ("aulora.auth.token:https://a.example.com", TOKEN.to_owned()),
+        ("aulora.auth.cookie", "for everybody".to_owned()),
+    ];
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(key, value)| (*key, &**value))
+        .collect();
+    let android = Phone::new("gone-host-android");
+    let (of_android, running) = android.android(&entries);
+    drop(running);
+    let iphone = Phone::new("gone-host-iphone");
+    let of_iphone = iphone.iphone(&entries);
+    for (phone, store) in [(&android, of_android), (&iphone, of_iphone)] {
+        assert_eq!(phone.forget(&store, "mira", "a"), Removal::Done);
+        let after = store.read(|_| true).ok().flatten().unwrap();
+        let list: Value = serde_json::from_str(value(&after, PROFILES).unwrap()).unwrap();
+        let left = list.as_array().unwrap().iter();
+        let left: Vec<&str> = left.map(|one| one["id"].as_str().unwrap()).collect();
+        assert_eq!(left, ["p2", "p3"]);
+        assert_eq!(value(&after, ACTIVE), Some("p2"));
+        // The other one has the same session, and nobody else has to sign in again.
+        assert!(phone.has(TOKEN) && phone.has("for everybody"));
+    }
+}
+
+#[test]
+fn an_account_deleted_before_the_store_could_be_read_is_never_offered() {
+    let phone = Phone::new("gone-first");
+    let store = phone.iphone(&borrowed(&two_people()));
+    let manifest = store.path().join("manifest.json");
+    let aside = phone.0.join("aside");
+    fs::rename(&manifest, &aside).unwrap();
+    fs::create_dir_all(&manifest).unwrap();
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    assert!(find(&store, &theirs, &ours).is_err());
+    assert_eq!(phone.forget(&store, "mira", "p1"), Removal::Later);
+    fs::remove_dir(&manifest).unwrap();
+    fs::rename(&aside, &manifest).unwrap();
+    let past = find(&store, &theirs, &ours).unwrap().past;
+    let users: Vec<_> = past.work().filter_map(|work| work.user.as_ref()).collect();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].as_str(), "theo");
+    assert_eq!(past.workspaces().len(), 1);
 }

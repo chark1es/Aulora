@@ -17,10 +17,12 @@ use std::{
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
 use aulora_conversation::Part;
+use aulora_drive::{Finding, Take};
 pub use aulora_settings::Picture;
 
 use crate::{
-    copies::{Copies, Kept},
+    copies::{self, Copies, Kept},
+    drive::{self, Copied, Copying},
     files::{Chore, Lost, Read},
     stores::Desk,
 };
@@ -34,6 +36,7 @@ const TOO_LARGE: &str = "This picture is too large.";
 const NO_ROOM: &str = "This phone has no room for it.";
 const UNREADABLE: &str = "This picture can’t be read. Choose another one.";
 const CUT: &str = "It didn’t arrive in one piece. Try again.";
+const STAYED: &str = "The file didn’t leave Aulora.";
 
 /// What someone picked, for [`Helper::take`].
 pub enum Source {
@@ -53,6 +56,9 @@ pub enum Goal {
     Memory,
     /// A file that the app hands to [`Helper::forget`] once it is done with it.
     File,
+    /// The same for a file that leaves Aulora. A picture of Drive that says where it was taken
+    /// waits for an answer first, see [`Done::Holds`].
+    Hand,
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,8 +84,18 @@ pub enum Done {
         file: u64,
         copy: Result<Kept, Lost>,
     },
+    /// Hand it to [`Client::copied`](crate::Client::copied).
+    Copied { account: u64, what: Copied },
     /// Call [`Client::wrote`](crate::Client::wrote).
     Wrote { account: u64, load: u64 },
+    /// All of it is there, and it may not leave yet. Call
+    /// [`Client::ask_before_handing`](crate::Client::ask_before_handing). After the answer comes
+    /// [`Done::Loaded`], or this again if the place couldn't be taken out.
+    Holds {
+        account: u64,
+        load: u64,
+        can_clean: bool,
+    },
     /// All of it is there, or why it isn't. Nothing more comes for this number.
     Loaded {
         account: u64,
@@ -106,6 +122,8 @@ enum Order {
 pub struct Helper {
     orders: Sender<Order>,
     copies: Arc<Copies>,
+    /// Those of files that go to Drive.
+    originals: Arc<Copies>,
     desk: Arc<Desk<Done>>,
     events: Receiver<Done>,
 }
@@ -125,21 +143,29 @@ impl Helper {
     ) -> io::Result<Self> {
         let (orders, received) = channel();
         let (desk, events) = Desk::new(wake);
+        // Beside the others: each part deletes what it doesn't know.
+        let name = copies.file_name().unwrap_or_default().to_string_lossy();
+        let originals = copies.with_file_name(format!("{name}-drive"));
+        let originals = Arc::new(Copies::originals(originals));
         let copies = Arc::new(Copies::new(copies));
         let worker = Worker {
             copies: copies.clone(),
+            originals: originals.clone(),
             loads,
             writing: HashMap::new(),
+            held: HashMap::new(),
             desk: desk.clone(),
         };
         thread::Builder::new().name("files".into()).spawn(move || {
             let _ = fs::remove_dir_all(&worker.loads);
-            worker.copies.keep_owners(has_store);
+            worker.copies.keep_owners(&has_store);
+            worker.originals.keep_owners(&has_store);
             worker.serve(received);
         })?;
         Ok(Self {
             orders,
             copies,
+            originals,
             desk,
             events,
         })
@@ -166,8 +192,8 @@ impl Helper {
     /// the same, and whether it can be sent is decided afterwards. Each has a thread of its own,
     /// because another app can take its time.
     ///
-    /// **Only for messages.** The copy loses the place where a photo or a film was taken. A file
-    /// for Drive must not come through here: Drive keeps the original, and that would be lost.
+    /// The copy for a message loses the place where a photo or a film was taken. One for Drive,
+    /// with a number of [`Client::add_file`](crate::Client::add_file), stays as it is.
     pub fn take(
         &self,
         (account, file): (u64, u64),
@@ -176,7 +202,14 @@ impl Helper {
         most: Option<u64>,
         random: [u8; 16],
     ) {
-        let (copies, desk) = (self.copies.clone(), self.desk.clone());
+        let is_original = drive::is_file(file);
+        let copies = if is_original {
+            &self.originals
+        } else {
+            &self.copies
+        };
+        let (copies, desk) = (copies.clone(), self.desk.clone());
+        let clears = copies.clears(&owner);
         let started = thread::Builder::new().name("copy".into()).spawn(move || {
             let copy = match source {
                 Source::Stream(stream) => {
@@ -184,6 +217,10 @@ impl Helper {
                     copies.take(&owner, stream, most, random)
                 }
                 Source::File(path) => take_file(&copies, &owner, &path, most, random),
+                // Drive makes no use of a small one.
+                Source::Picture(path, _) if is_original => {
+                    take_file(&copies, &owner, &path, most, random)
+                }
                 Source::Picture(path, small) => take_file(&copies, &owner, &path, most, random)
                     .and_then(|kept| {
                         if let Err(error) = copies.add_small(&owner, &kept.source, &small) {
@@ -193,10 +230,18 @@ impl Helper {
                         Ok(kept)
                     }),
             };
+            let copy = copy.map_err(|error| lost(&error)).and_then(|kept| {
+                if copies.clears(&owner) == clears {
+                    return Ok(kept);
+                }
+                // Someone signed out while it was being copied.
+                copies.free(&owner, &kept.source);
+                Err(Lost::Unreadable)
+            });
             desk.tell(Done::Taken {
                 account,
                 file,
-                copy: copy.map_err(|error| lost(&error)),
+                copy,
             });
         });
         if started.is_err() {
@@ -287,6 +332,8 @@ fn lost(error: &io::Error) -> Lost {
 struct Writing {
     owner: String,
     size: u64,
+    /// Whether someone looks at it before it is handed over.
+    is_looked_at: bool,
     into: Into,
 }
 
@@ -299,7 +346,7 @@ impl Writing {
     fn new(loads: &Path, account: u64, load: u64, owner: String, goal: Goal) -> io::Result<Self> {
         let into = match goal {
             Goal::Memory => Into::Memory(vec![]),
-            Goal::File => {
+            Goal::File | Goal::Hand => {
                 let folder = loads.join(&owner);
                 fs::create_dir_all(&folder)?;
                 let path = folder.join(format!("{account}-{load}"));
@@ -309,6 +356,7 @@ impl Writing {
         Ok(Self {
             owner,
             size: 0,
+            is_looked_at: goal == Goal::Hand && drive::is_load(load),
             into,
         })
     }
@@ -345,9 +393,12 @@ impl Writing {
 
 struct Worker {
     copies: Arc<Copies>,
+    originals: Arc<Copies>,
     loads: PathBuf,
     /// By account and number.
     writing: HashMap<(u64, u64), Writing>,
+    /// Loaded files that wait for an answer, with the owner of each.
+    held: HashMap<(u64, u64), (String, PathBuf)>,
     desk: Arc<Desk<Done>>,
 }
 
@@ -371,6 +422,9 @@ impl Worker {
                     if let Some(writing) = self.writing.remove(&(account, load)) {
                         writing.give_up();
                     }
+                    if let Some((_, path)) = self.held.remove(&(account, load)) {
+                        let _ = fs::remove_file(path);
+                    }
                 }
                 // Only what is in this folder is ours to delete.
                 Order::Forget(path) if path.starts_with(&self.loads) => {
@@ -381,12 +435,55 @@ impl Worker {
         }
     }
 
-    fn fail(&self, account: u64, load: u64, why: String) {
+    fn loaded(&self, (account, load): (u64, u64), what: Result<Loaded, String>) {
         self.desk.tell(Done::Loaded {
             account,
             load,
-            what: Err(why),
+            what,
         });
+    }
+
+    fn fail(&self, account: u64, load: u64, why: String) {
+        self.loaded((account, load), Err(why));
+    }
+
+    /// Hands a file over, unless someone has to be asked first.
+    fn look(&mut self, key: (u64, u64), owner: String, path: PathBuf) {
+        let can_clean = match copies::look(&path) {
+            Finding::Tells(_, tells) if tells.place => true,
+            Finding::Unsure => false,
+            Finding::Nothing | Finding::Tells(..) => {
+                return self.loaded(key, Ok(Loaded::File(path)));
+            }
+        };
+        self.hold(key, (owner, path), can_clean);
+    }
+
+    fn hold(&mut self, key: (u64, u64), file: (String, PathBuf), can_clean: bool) {
+        self.held.insert(key, file);
+        self.desk.tell(Done::Holds {
+            account: key.0,
+            load: key.1,
+            can_clean,
+        });
+    }
+
+    /// Someone has answered.
+    fn hand(&mut self, key: (u64, u64), take: Take) {
+        // The account can be gone meanwhile.
+        let Some((owner, path)) = self.held.remove(&key) else {
+            return;
+        };
+        match take {
+            Take::AsItIs => self.loaded(key, Ok(Loaded::File(path))),
+            Take::Clean if copies::take_out(&path) => self.loaded(key, Ok(Loaded::File(path))),
+            // Nobody may believe that it worked.
+            Take::Clean => self.hold(key, (owner, path), false),
+            Take::Leave => {
+                let _ = fs::remove_file(path);
+                self.loaded(key, Err(STAYED.into()));
+            }
+        }
     }
 
     fn carry_out(&mut self, chore: Chore) {
@@ -410,13 +507,55 @@ impl Worker {
                 self.copies.free(&owner, &source);
             }
             Chore::KeepOnly { owner, sources } => self.copies.keep_only(&owner, &sources),
+            Chore::Copy { owner, what } => self.care_for(&owner, what),
+            Chore::Hand {
+                account,
+                load,
+                take,
+            } => self.hand((account, load), take),
             Chore::Clear { owner } => {
                 self.copies.clear(&owner);
+                self.originals.clear(&owner);
                 self.writing.retain(|_, writing| writing.owner != owner);
+                self.held.retain(|_, (own, _)| *own != owner);
                 // Whatever was loaded is in the clear, and was only meant for a moment.
                 let _ = fs::remove_dir_all(self.loads.join(owner));
             }
         }
+    }
+
+    /// Copies for Drive.
+    fn care_for(&self, owner: &str, what: Copying) {
+        let originals = &self.originals;
+        let (account, what) = match what {
+            Copying::Read { account, read } => {
+                let bytes = originals.read(owner, &read.source, false, read.bytes.clone());
+                let bytes = bytes.map(Bytes);
+                (account, Copied::Read { read, bytes })
+            }
+            Copying::Look {
+                account,
+                file,
+                source,
+            } => {
+                let finding = originals.look(owner, &source);
+                (account, Copied::Looked { file, finding })
+            }
+            Copying::Clean {
+                account,
+                file,
+                source,
+            } => {
+                let size = originals.clean(owner, &source);
+                (account, Copied::Cleaned { file, size })
+            }
+            Copying::Free(source) => {
+                originals.free(owner, &source);
+                return;
+            }
+            Copying::KeepOnly(sources) => return originals.keep_only(owner, &sources),
+        };
+        self.desk.tell(Done::Copied { account, what });
     }
 
     fn write(&mut self, account: u64, part: Part) {
@@ -430,11 +569,11 @@ impl Worker {
             writing.give_up();
             self.fail(account, load, why);
         } else if part.is_last {
-            self.desk.tell(Done::Loaded {
-                account,
-                load,
-                what: Ok(writing.done()),
-            });
+            let owner = writing.is_looked_at.then(|| writing.owner.clone());
+            match (writing.done(), owner) {
+                (Loaded::File(path), Some(owner)) => self.look((account, load), owner, path),
+                (what, _) => self.loaded((account, load), Ok(what)),
+            }
         } else {
             self.writing.insert((account, load), writing);
             self.desk.tell(Done::Wrote { account, load });
@@ -549,6 +688,196 @@ mod tests {
     }
 
     #[test]
+    fn signing_out_takes_the_copies_for_messages_and_those_for_drive() {
+        let phone = Phone::new("both");
+        let helper = phone.helper();
+        let kinds = [(2, &helper.copies), (1 << 62, &helper.originals)];
+        let source = "01".repeat(16);
+        for (file, copies) in kinds {
+            let text = Source::Stream(Box::new(&b"a letter"[..]));
+            helper.take((1, file), MIRA.into(), text, None, [1; 16]);
+            assert!(matches!(wait(&helper), Done::Taken { copy: Ok(_), .. }));
+            assert!(copies.read(MIRA, &source, false, 0..8).is_some());
+        }
+        helper.carry_out(Chore::Clear { owner: MIRA.into() });
+        // Answered in order, so it is done by then.
+        helper.collect((1, 5), MIRA.into(), Goal::Memory);
+        helper.carry_out(part(0, b"", true));
+        wait(&helper);
+        for (_, copies) in kinds {
+            assert_eq!(copies.read(MIRA, &source, false, 0..8), None);
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_done_after_signing_out_goes_too() {
+        /// Another app that takes its time.
+        struct Slow(Receiver<()>);
+        impl Stream for Slow {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(0)
+            }
+        }
+        let phone = Phone::new("late");
+        let helper = phone.helper();
+        // The number of a file for a message, and that of one for Drive.
+        for file in [2, 1 << 62] {
+            let (go_on, waits) = channel();
+            let slow = Source::Stream(Box::new(Slow(waits)));
+            helper.take((1, file), MIRA.into(), slow, None, [1; 16]);
+            helper.carry_out(Chore::Clear { owner: MIRA.into() });
+            // Answered in order, so the account is gone by then.
+            helper.collect((1, 5), MIRA.into(), Goal::Memory);
+            helper.carry_out(part(0, b"", true));
+            assert!(matches!(wait(&helper), Done::Loaded { .. }));
+            go_on.send(()).unwrap();
+            let copy = Err(Lost::Unreadable);
+            assert_eq!(
+                wait(&helper),
+                Done::Taken {
+                    account: 1,
+                    file,
+                    copy
+                }
+            );
+            for copies in [&helper.copies, &helper.originals] {
+                let source = "01".repeat(16);
+                assert_eq!(copies.read(MIRA, &source, false, 0..0), None);
+            }
+        }
+    }
+
+    /// A picture with one note. No phone has taken it.
+    fn picture(note: &[u8]) -> Vec<u8> {
+        let mut all = b"\x89PNG\r\n\x1a\n".to_vec();
+        let parts: [(&[u8], &[u8]); 4] = [
+            (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+            (b"tEXt", note),
+            (b"IDAT", b"pixels"),
+            (b"IEND", b""),
+        ];
+        for (name, body) in parts {
+            all.extend((body.len() as u32).to_be_bytes());
+            all.extend(name);
+            all.extend(body);
+            // Nobody looks at the checksums.
+            all.extend([0_u8; 4]);
+        }
+        all
+    }
+
+    const PLACE: &[u8] = b"Comment\0GPSLatitude 52.5163";
+    /// The numbers of loads for Drive begin there.
+    const LOAD: u64 = (1 << 62) + 5;
+
+    /// Loads this to hand it over.
+    fn hands(helper: &Helper, load: u64, bytes: &[u8]) -> Done {
+        helper.collect((1, load), MIRA.into(), Goal::Hand);
+        let part = Part {
+            load,
+            from: 0,
+            bytes: Ok(Bytes(bytes.to_vec())),
+            is_last: true,
+        };
+        helper.carry_out(Chore::Part { account: 1, part });
+        wait(helper)
+    }
+
+    fn says(helper: &Helper, take: Take) -> Done {
+        helper.carry_out(Chore::Hand {
+            account: 1,
+            load: LOAD,
+            take,
+        });
+        wait(helper)
+    }
+
+    fn holds(can_clean: bool) -> Done {
+        Done::Holds {
+            account: 1,
+            load: LOAD,
+            can_clean,
+        }
+    }
+
+    fn handed(done: Done) -> Vec<u8> {
+        let Done::Loaded {
+            what: Ok(Loaded::File(path)),
+            ..
+        } = done
+        else {
+            panic!("{done:?}")
+        };
+        fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn a_picture_leaves_with_its_place_only_after_someone_said_so() {
+        let phone = Phone::new("hand");
+        let helper = phone.helper();
+        let photo = picture(PLACE);
+        assert_eq!(hands(&helper, LOAD, &photo), holds(true));
+        let clean = handed(says(&helper, Take::Clean));
+        let has = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|own| own == word);
+        assert!(!has(&clean, b"GPS") && has(&clean, b"pixels"));
+
+        assert_eq!(hands(&helper, LOAD, &photo), holds(true));
+        assert_eq!(handed(says(&helper, Take::AsItIs)), photo);
+
+        assert_eq!(hands(&helper, LOAD, &photo), holds(true));
+        let stayed = Done::Loaded {
+            account: 1,
+            load: LOAD,
+            what: Err(STAYED.into()),
+        };
+        assert_eq!(says(&helper, Take::Leave), stayed);
+        let path = phone.0.join("loads").join(MIRA).join(format!("1-{LOAD}"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn nobody_is_asked_about_a_file_that_says_no_place() {
+        let phone = Phone::new("no-place");
+        let helper = phone.helper();
+        let camera = picture(b"Comment\0Camera 7");
+        for bytes in [&picture(b"Title\0A lake"), &camera, &b"a letter".to_vec()] {
+            assert_eq!(&handed(hands(&helper, LOAD, bytes)), bytes);
+        }
+        // Pictures of messages were cleaned before they were sent.
+        let photo = picture(PLACE);
+        assert_eq!(handed(hands(&helper, 7, &photo)), photo);
+    }
+
+    #[test]
+    fn a_picture_that_can_not_be_cleaned_goes_as_it_is_or_not_at_all() {
+        let phone = Phone::new("unsure");
+        let helper = phone.helper();
+        let photo = picture(PLACE);
+        let cut = &photo[..photo.len() - 20];
+        assert_eq!(hands(&helper, LOAD, cut), holds(false));
+        // Nobody may take it for a clean one, and it is still what it was.
+        assert_eq!(says(&helper, Take::Clean), holds(false));
+        assert_eq!(handed(says(&helper, Take::AsItIs)), cut);
+    }
+
+    #[test]
+    fn a_picture_that_waits_for_an_answer_goes_with_its_account() {
+        let phone = Phone::new("waits");
+        let helper = phone.helper();
+        assert_eq!(hands(&helper, LOAD, &picture(PLACE)), holds(true));
+        helper.carry_out(Chore::Clear { owner: MIRA.into() });
+        helper.carry_out(Chore::Hand {
+            account: 1,
+            load: LOAD,
+            take: Take::AsItIs,
+        });
+        // The next thing that happens is about something else.
+        let next = hands(&helper, 7, b"a letter");
+        assert!(matches!(next, Done::Loaded { load: 7, .. }));
+    }
+
+    #[test]
     fn a_picture_brings_its_small_one_along() {
         let phone = Phone::new("picture");
         let helper = phone.helper();
@@ -569,7 +898,7 @@ mod tests {
     fn what_is_loaded_comes_together_from_its_parts() {
         let phone = Phone::new("load");
         let helper = phone.helper();
-        for goal in [Goal::Memory, Goal::File] {
+        for goal in [Goal::Memory, Goal::File, Goal::Hand] {
             helper.collect((1, 5), MIRA.into(), goal);
             helper.carry_out(part(0, b"one ", false));
             assert_eq!(wait(&helper), WROTE);
@@ -578,7 +907,7 @@ mod tests {
                 (Goal::Memory, done) => {
                     assert_eq!(done, loaded(Ok(Loaded::Memory(b"one two".to_vec()))));
                 }
-                (Goal::File, done) => {
+                (Goal::File | Goal::Hand, done) => {
                     let Done::Loaded {
                         what: Ok(Loaded::File(path)),
                         ..

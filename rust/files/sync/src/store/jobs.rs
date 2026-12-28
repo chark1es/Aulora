@@ -2,7 +2,7 @@ use crate::{
     Error,
     rules::{WAITED_MS, budget::Phase},
 };
-use sqlx::{PgConnection, Row};
+use sqlx::{AssertSqlSafe, PgConnection, Row};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobKind {
@@ -337,9 +337,9 @@ pub(crate) async fn draw(
         Counter::Probe => ("probe_retries", Phase::Job.limit()),
     };
     // The column is one of three literals above.
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(AssertSqlSafe(format!(
         "UPDATE drive_jobs SET {column}={column}+1 WHERE id=$1 AND {column}<$2 RETURNING {column}"
-    ))
+    )))
     .bind(job)
     .bind(limit)
     .fetch_optional(db)

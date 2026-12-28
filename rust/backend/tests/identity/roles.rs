@@ -1,7 +1,7 @@
 //! The guard on second factors, as the server's own database role meets it.
 use crate::support::{KEY, NOW, ORIGIN};
 use aulora_backend::{Clock, Env, Settings, modules, start};
-use sqlx::{Executor, PgPool, postgres::PgConnectOptions};
+use sqlx::{AssertSqlSafe, Executor, PgPool, postgres::PgConnectOptions};
 use std::sync::{Arc, atomic::AtomicI64};
 
 struct Database {
@@ -15,6 +15,7 @@ struct Database {
 impl Database {
     async fn new() -> Option<Self> {
         let url = std::env::var("AULORA_TEST_DATABASE_URL").ok()?;
+        crate::support::watch();
         let admin = PgPool::connect(&url).await.unwrap();
         let name = format!("roles_{:032x}", rand::random::<u128>());
         // Only the generated hexadecimal name goes into the statements.
@@ -22,7 +23,7 @@ impl Database {
             format!("CREATE DATABASE {name}"),
             format!("CREATE ROLE {name} LOGIN PASSWORD 'fixture'"),
         ] {
-            admin.execute(sql.as_str()).await.unwrap();
+            admin.execute(AssertSqlSafe(sql)).await.unwrap();
         }
         let options: PgConnectOptions = url.parse().unwrap();
         let options = options.database(&name);
@@ -48,13 +49,14 @@ impl Database {
     }
 
     async fn drop(self) {
-        self.owner.close().await;
-        self.serving.close().await;
+        for pool in [&self.owner, &self.serving] {
+            assert!(crate::support::close(pool).await);
+        }
         for sql in [
             format!("DROP DATABASE {} WITH (FORCE)", self.name),
             format!("DROP ROLE {}", self.name),
         ] {
-            self.admin.execute(sql.as_str()).await.unwrap();
+            self.admin.execute(AssertSqlSafe(sql)).await.unwrap();
         }
     }
 }
@@ -134,7 +136,7 @@ async fn the_server_does_not_start_as_the_owner_of_its_tables() {
         .await
         .unwrap();
     let member = format!("GRANT \"{owner}\" TO {}", database.name);
-    database.admin.execute(member.as_str()).await.unwrap();
+    database.admin.execute(AssertSqlSafe(member)).await.unwrap();
     let settings = database.settings(true);
     assert!(
         start(database.serving.clone(), settings, modules())
