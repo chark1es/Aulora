@@ -83,7 +83,7 @@ struct Rang {
     call: Id,
     /// As the rules want it, with its sound if it has one.
     notice: Notice,
-    /// The system has it without the sound, because the app itself rings.
+    /// The system has it without the sound. See [`Client::silences_ring`].
     is_silent: bool,
 }
 
@@ -510,25 +510,25 @@ impl Client {
         out
     }
 
-    /// A call rings once: in the app if that can, and otherwise in its notice. Someone can leave
-    /// the app or come back while it rings, and then the notice is shown again, with its sound
-    /// or without.
+    /// A call rings once: in the app if that can, and otherwise in its notice. It never rings
+    /// into another call. Someone can leave the app, come back or end the other call while it
+    /// rings, and then the notice is shown again, with its sound or without.
     fn share_rings(&mut self) {
         let rings = self.alerts.iter().flat_map(|alerts| &alerts.rings);
-        let in_app: Vec<_> = rings.map(|rang| self.rings_in_app(&rang.call)).collect();
+        let silent: Vec<_> = rings.map(|rang| self.silences_ring(&rang.call)).collect();
         let is_iphone = self.is_iphone;
         let Some(alerts) = &mut self.alerts else {
             return;
         };
-        for (rang, in_app) in alerts.rings.iter_mut().zip(in_app) {
+        for (rang, silent) in alerts.rings.iter_mut().zip(silent) {
             // One that nobody knows any more is over in a moment, and must not begin again.
-            let Some(in_app) = in_app else { continue };
-            if rang.notice.cue.is_none() || rang.is_silent == in_app {
+            let Some(silent) = silent else { continue };
+            if rang.notice.cue.is_none() || rang.is_silent == silent {
                 continue;
             }
-            rang.is_silent = in_app;
+            rang.is_silent = silent;
             let mut notice = rang.notice.clone();
-            notice.cue = notice.cue.filter(|_| !in_app);
+            notice.cue = notice.cue.filter(|_| !silent);
             let waiting = alerts.out.iter_mut().find_map(|alert| match alert {
                 Alert::Show(waiting) if waiting.id == notice.id => Some(waiting),
                 _ => None,
@@ -538,7 +538,7 @@ impl Client {
                 **waiting = notice;
                 continue;
             }
-            if in_app && !is_iphone {
+            if silent && !is_iphone {
                 // Android repeats the ringtone, and may go on with it when only another notice
                 // takes its place. The ring itself isn't forgotten.
                 alerts.out.push(Alert::Hide(notice.id.clone()));

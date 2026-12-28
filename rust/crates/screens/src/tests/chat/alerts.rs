@@ -1,14 +1,25 @@
 //! Notices, from the question whether someone wants them to the message that one leads to.
 
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
+
 use aulora_api::notifications::PushTarget;
+use aulora_calls::{
+    MakeHosts,
+    fixtures::{Room as Seats, hosts},
+};
 use aulora_client_notices::{Cue, Notice, Outcome, Place};
 
 use super::*;
 use crate::{
     alerts::{Alert, Allowed},
     apart::{Apart, Ledgers},
+    calling::Act,
 };
-use std::{cell::RefCell, rc::Rc};
 
 fn target() -> PushTarget {
     PushTarget::Ios {
@@ -296,10 +307,10 @@ fn a_call_can_be_declined_while_the_app_is_closed() {
 }
 
 /// Mira has allowed notices, is at the list of channels, and Theo calls.
-fn called() -> Phone {
+fn called(hosts: Option<MakeHosts>) -> Phone {
     let mut phone = Phone::noticing(true, None);
     phone.allow();
-    phone.client.with_calls(id("phone-1"), None, || {});
+    phone.client.with_calls(id("phone-1"), hosts, || {});
     phone.call(Client::calls_work);
     phone.hear(snapshot("calls", json!({"available": true, "calls": []})));
     phone.client.alerts();
@@ -323,7 +334,7 @@ fn cues(phone: &mut Phone) -> Vec<Option<Cue>> {
 
 #[test]
 fn a_call_rings_in_the_app_or_in_its_notice() {
-    let mut phone = called();
+    let mut phone = called(None);
     assert!(phone.client.ringing().is_some());
     assert_eq!(cues(&mut phone), [None]);
     // Someone goes to another app while it rings, and comes back.
@@ -350,9 +361,41 @@ fn a_call_rings_in_the_app_or_in_its_notice() {
     assert!(cues(&mut phone).is_empty());
 }
 
+/// Goes on until Mira is in a call or isn't. The engine has threads of its own.
+fn in_call(phone: &mut Phone, wanted: bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while phone.client.call().is_some_and(|call| call.is_on()) != wanted {
+        assert!(Instant::now() < end, "the engine never got there");
+        thread::sleep(Duration::from_millis(5));
+        phone.call(Client::calls_work);
+    }
+}
+
+#[test]
+fn a_second_call_rings_only_after_the_first() {
+    for in_front in [true, false] {
+        let mut phone = called(Some(hosts(Seats::default())));
+        let number = phone.account;
+        phone.act(&Action::Call(number, Act::Join(id("hall"))));
+        in_call(&mut phone, true);
+        phone.client.alerts();
+        phone.call(|client, now| client.shown(in_front, now));
+        // There is no sound, neither on the card nor in the notice.
+        phone.pass(4_000);
+        assert!(!phone.client.ringing().unwrap().makes_sound);
+        assert!(cues(&mut phone).iter().all(Option::is_none));
+        // Whoever leaves the first one can hear the second, where they are.
+        phone.act(&Action::Call(number, Act::Leave));
+        in_call(&mut phone, false);
+        assert_eq!(phone.client.ringing().unwrap().makes_sound, in_front);
+        let heard = cues(&mut phone).contains(&Some(Cue::Ring));
+        assert_eq!(heard, !in_front);
+    }
+}
+
 #[test]
 fn whoever_wants_no_ringtone_has_none_in_the_app_either() {
-    let mut phone = called();
+    let mut phone = called(None);
     // By then the app doesn't wait any more for what the server says about that.
     phone.pass(4_000);
     assert!(phone.client.ringing().unwrap().makes_sound);
