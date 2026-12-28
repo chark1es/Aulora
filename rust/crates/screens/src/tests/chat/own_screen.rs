@@ -1,0 +1,302 @@
+//! Sharing one's own screen, in a call with a made-up room and a recorder that counts who has it
+//! running.
+
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use aulora_calls::fixtures;
+use aulora_client_calls::stage::Kind;
+use aulora_media::{
+    audio::AudioSink,
+    engine::Hosts,
+    share::{
+        Capture, Permission, ShareError, ShareEvent, ShareHost, ShareSink, ShareSource, SourceId,
+        SystemAudio, SystemSound,
+    },
+    video::ShareProfile,
+};
+
+use super::{
+    camera::{Opened, in_a_call},
+    *,
+};
+use crate::calling::{Act, Sound};
+
+/// Remembers what was recorded, and how many run now.
+#[derive(Clone, Default)]
+struct Recorder {
+    runs: Arc<AtomicUsize>,
+    all: Arc<Mutex<Vec<(SourceId, ShareSink)>>>,
+}
+
+impl ShareHost for Recorder {
+    fn permission(&self, _: bool) -> Permission {
+        Permission::AskedEachTime
+    }
+
+    fn open_settings(&self) -> Result<(), ShareError> {
+        Err(ShareError::Denied)
+    }
+
+    fn sources(&self) -> Result<Vec<ShareSource>, ShareError> {
+        Ok(vec![])
+    }
+
+    fn start(
+        &self,
+        source: SourceId,
+        _: ShareProfile,
+        sink: ShareSink,
+    ) -> Result<Capture, ShareError> {
+        self.all.lock().unwrap().push((source, sink));
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Opened(Arc::clone(&self.runs))))
+    }
+
+    fn system_audio(&self) -> SystemAudio {
+        SystemAudio::Unsupported
+    }
+
+    fn start_audio(&self, _: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
+        Err(ShareError::Denied)
+    }
+}
+
+impl Recorder {
+    fn is_running(&self) -> bool {
+        self.runs.load(Ordering::SeqCst) > 0
+    }
+
+    fn was_never(&self) -> bool {
+        self.all.lock().unwrap().is_empty()
+    }
+}
+
+impl Phone {
+    fn share(&mut self, on: bool) {
+        self.act(&Action::Call(self.account, Act::Share(on)));
+    }
+
+    fn answer_screen(&mut self, allowed: bool) -> bool {
+        let mut counts = false;
+        self.call(|client, now| {
+            let (todo, own) = client.screen(allowed, now);
+            counts = own;
+            todo
+        });
+        counts
+    }
+
+    fn shares(&self) -> Option<bool> {
+        self.client.call()?.screen
+    }
+
+    /// Whatever the engine still has to do, it has done it then.
+    fn settles(&mut self) {
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(5));
+            self.call(Client::calls_work);
+        }
+    }
+}
+
+/// Mira and Theo are in a call, and Mira's app can share.
+fn connected() -> (Phone, Recorder) {
+    let recorder = Recorder::default();
+    let own = recorder.clone();
+    let phone = in_a_call(
+        move |hosts| Hosts {
+            share: Arc::new(own.clone()),
+            ..hosts
+        },
+        |client| client.with_share(None),
+    );
+    (phone, recorder)
+}
+
+/// Mira and Theo, with these changes to what the server says.
+fn call_with(version: i64, change: impl FnOnce(&mut Value)) -> Value {
+    let mut call = fixtures::call(version, &[("theo", 1), ("mira", 4)]);
+    change(&mut call);
+    call
+}
+
+/// The same while Mira shares, and the server knows it.
+fn sharing() -> (Phone, Recorder) {
+    let (mut phone, recorder) = connected();
+    phone.share(true);
+    assert_eq!(phone.client.hints(), [Hint::Screen]);
+    assert!(!recorder.is_running(), "nobody has allowed it yet");
+    assert!(phone.answer_screen(true));
+    phone.until("the recording", |phone| {
+        recorder.is_running() && phone.shares() == Some(true)
+    });
+    phone.changed(call_with(3, |call| call["sharer"] = "mira".into()));
+    phone.settles();
+    (phone, recorder)
+}
+
+#[test]
+fn the_recording_ends_on_every_way_out() {
+    type Way = (&'static str, fn(&mut Phone, &Recorder));
+    let ways: [Way; 10] = [
+        ("they stop it", |phone, _| phone.share(false)),
+        ("they leave", |phone, _| {
+            phone.act(&Action::Call(phone.account, Act::Leave));
+        }),
+        ("the call ends", |phone, _| phone.changed(Value::Null)),
+        ("someone puts them out", |phone, _| {
+            phone.changed(fixtures::call(4, &[("theo", 1)]));
+        }),
+        ("they join with another device", |phone, _| {
+            phone.changed(fixtures::call(4, &[("theo", 1), ("mira", 5)]));
+        }),
+        ("they may not share any more", |phone, _| {
+            phone.changed(call_with(4, |call| {
+                call["participants"][1]["rights"]["share"] = false.into();
+            }));
+        }),
+        ("somebody else shares", |phone, _| {
+            phone.changed(call_with(4, |call| call["sharer"] = "theo".into()));
+        }),
+        ("the system ends it", |_, recorder| {
+            let mut all = recorder.all.lock().unwrap();
+            (all[0].1)(ShareEvent::Ended(ShareError::Gone));
+        }),
+        ("something else takes the sound", |phone, _| {
+            phone.call(|client, now| client.call_sound(Sound::Ended, now));
+        }),
+        ("they sign out", |phone, _| {
+            phone.act(&Action::SignOut(phone.account));
+        }),
+    ];
+    for (why, goes) in ways {
+        let (mut phone, recorder) = sharing();
+        goes(&mut phone, &recorder);
+        phone.until(why, |phone| {
+            !recorder.is_running() && phone.shares() != Some(true)
+        });
+        // It doesn't come back by itself.
+        phone.settles();
+        assert!(!recorder.is_running(), "{why}");
+        assert_eq!(recorder.all.lock().unwrap().len(), 1, "{why}");
+    }
+}
+
+/// Showing other apps is what it is for. Whoever comes back sees at once that it goes on.
+#[test]
+fn it_goes_on_behind_other_apps_and_every_screen_says_so() {
+    let (mut phone, recorder) = connected();
+    phone.share(true);
+    // They have gone to the app that they want to show when the answer comes.
+    phone.call(|client, now| client.shown(false, now));
+    assert!(phone.answer_screen(true));
+    phone.until("the recording", |_| recorder.is_running());
+    phone.settles();
+    assert!(recorder.is_running());
+    phone.call(|client, now| client.shown(true, now));
+    let call = phone.client.call().unwrap();
+    assert_eq!(call.screen, Some(true));
+    assert!(
+        call.line().contains("Others see your screen."),
+        "{}",
+        call.line()
+    );
+    let last = call.buttons();
+    let last: Vec<_> = last.iter().rev().take(2).map(|(_, words)| *words).collect();
+    assert_eq!(last, ["Leave call", "Stop sharing"]);
+    let source = recorder.all.lock().unwrap()[0].0;
+    assert_eq!(source, SourceId::SystemPicker);
+}
+
+/// The app then gives back what the system has allowed. Otherwise the phone would go on saying
+/// that it records the screen.
+#[test]
+fn an_answer_that_nobody_waits_for_records_nothing() {
+    type Meanwhile = (&'static str, fn(&mut Phone));
+    let cases: [Meanwhile; 6] = [
+        ("nobody asked", |phone| {
+            phone.share(true);
+            phone.share(false);
+        }),
+        ("they left", |phone| {
+            phone.share(true);
+            phone.act(&Action::Call(phone.account, Act::Leave));
+        }),
+        ("the call ended", |phone| {
+            phone.share(true);
+            phone.changed(Value::Null);
+        }),
+        ("they may not any more", |phone| {
+            phone.share(true);
+            phone.changed(call_with(3, |call| {
+                call["participants"][1]["rights"]["share"] = false.into();
+            }));
+            phone.until("the end of the button", |phone| phone.shares().is_none());
+        }),
+        ("somebody else began", |phone| {
+            phone.share(true);
+            phone.changed(call_with(3, |call| call["sharer"] = "theo".into()));
+            phone.until("Theo's screen", |phone| {
+                let call = phone.client.call().unwrap();
+                call.stage
+                    .iter()
+                    .any(|shown| shown.tile.kind == Kind::Share)
+            });
+        }),
+        ("it was answered before", |phone| {
+            phone.share(true);
+            assert!(!phone.answer_screen(false));
+        }),
+    ];
+    for (why, goes) in cases {
+        let (mut phone, recorder) = connected();
+        goes(&mut phone);
+        assert!(!phone.answer_screen(true), "{why}");
+        phone.settles();
+        assert!(recorder.was_never(), "{why}");
+    }
+}
+
+/// On a desktop it's the same: whoever shares takes the place of whoever did.
+#[test]
+fn someone_can_share_in_place_of_another() {
+    let (mut phone, recorder) = connected();
+    phone.changed(call_with(3, |call| call["sharer"] = "theo".into()));
+    phone.settles();
+    phone.share(true);
+    assert!(phone.answer_screen(true));
+    phone.until("the recording", |_| recorder.is_running());
+}
+
+#[test]
+fn a_no_says_nothing_and_a_phone_that_can_not_says_why() {
+    let (mut phone, recorder) = connected();
+    phone.share(true);
+    let before = view(&mut phone.client).status;
+    assert!(!phone.answer_screen(false));
+    assert_eq!(view(&mut phone.client).status, before);
+    assert!(recorder.was_never());
+
+    const WHY: &str = "Sharing your screen needs a newer phone.";
+    phone.client.with_share(Some(WHY));
+    phone.client.hints();
+    phone.share(true);
+    assert_eq!(status(&mut phone.client), WHY);
+    assert!(!phone.client.hints().contains(&Hint::Screen));
+    assert!(!phone.answer_screen(true));
+}
+
+#[test]
+fn nobody_sees_their_own_screen_in_itself() {
+    let (phone, _) = sharing();
+    let call = phone.client.call().unwrap();
+    let is_share = |kind: Kind| kind == Kind::Share;
+    assert!(call.stage.iter().all(|shown| !is_share(shown.tile.kind)));
+}

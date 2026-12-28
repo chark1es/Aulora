@@ -25,6 +25,7 @@ pub mod keeping;
 mod licences;
 mod log;
 pub mod naming;
+pub mod own_screen;
 pub mod panes;
 pub mod paper;
 pub mod people;
