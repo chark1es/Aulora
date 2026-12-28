@@ -2,8 +2,8 @@
 
 mod common;
 
-use aulora_drive_sync::{Error, LinkState, Pick};
-use aulora_files::revoke_grant;
+use aulora_drive_sync::{Error, LinkState, Pick, Role};
+use aulora_files::{Choice, revoke_grant};
 use common::*;
 
 const U: &str = "synthetic-U";
@@ -306,4 +306,131 @@ both!(a_reader_sets_no_link_going, |shared| {
     engine.resume(&world.mira, link).await.unwrap();
     world.run().await;
     assert_eq!(world.status().await.state, LinkState::Active);
+});
+
+const LINKS: &str = "SELECT count(*) FROM drive_links WHERE id=$1 OR copy_of=$1";
+
+/// Both sides changed, and Vera gets the file while a worker stands at `step` of making the
+/// copy. Nobody has agreed to Vera.
+async fn read_while_copying(shared: bool, step: &'static str) -> World {
+    let mut world = World::single(shared).await;
+    let file = &world.drive_file;
+    world.fake.allow(file, user("theo"), Role::Reader);
+    world.fake.edit(file, &pdf("synthetic-B"));
+    world.save(&pdf("synthetic-A")).await;
+    let (worker, held) = world.held(step, 0).await;
+    world.engine = worker;
+    let change = async {
+        held.reached().await;
+        read_by_vera(&world).await;
+        held.release();
+    };
+    tokio::join!(world.sync(), change);
+    stopped(&world, "audience").await;
+    assert_eq!(world.count(LINKS).await, 1, "the copy is no link");
+    world
+}
+
+/// What Mira, whose account it is, was told of a copy that nobody else knows of.
+fn told_of_a_copy(world: &World) -> usize {
+    let told = world.base.inboxes.of("mira", "access");
+    let copy = |lines: &&Vec<String>| lines[0].contains("a copy of this file in your Google Drive");
+    told.iter().filter(copy).count()
+}
+
+async fn agree(world: &World) {
+    let reviewed = world.status().await.audience.unwrap();
+    let done = world
+        .engine
+        .approve_audience(&world.mira, &world.link, &reviewed);
+    done.await.unwrap();
+    world.sync().await;
+}
+
+// The copy is in Drive already, and only its link was missing. It would have been a link that
+// looks approved, and got every later version.
+both!(a_copy_is_no_way_round_the_approval, |shared| {
+    let world = read_while_copying(shared, "answer send the copy").await;
+    let copy = world.fake.copy().expect("Drive has it");
+    assert_eq!(told_of_a_copy(&world), 1);
+    world.save(&pdf("synthetic-A2")).await;
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    assert_eq!(world.count(LINKS).await, 1);
+    assert_eq!(world.fake.head_bytes(&copy), pdf("synthetic-A"));
+    assert!(world.fake.seen_by(&copy).is_empty(), "its holder's alone");
+    world.check().await;
+
+    // Once somebody has agreed, the same copy goes on, with what they agreed to.
+    agree(&world).await;
+    assert_eq!(world.fake.copy(), Some(copy.clone()));
+    assert_eq!(world.count(LINKS).await, 2);
+    let audiences = "SELECT DISTINCT audience FROM drive_links WHERE id=$1 OR copy_of=$1";
+    assert_eq!(world.texts(audiences).await.len(), 1);
+    assert_eq!(world.fake.head_bytes(&copy), pdf("synthetic-A2"));
+    assert_eq!(world.fake.seen_by(&copy), ["theo@example.test Reader"]);
+    world.check().await;
+});
+
+both!(no_copy_is_begun_for_whom_nobody_agreed_to, |shared| {
+    // Before its ID is on record there is nothing to tell of.
+    let world = read_while_copying(shared, "answer generate an ID").await;
+    assert_eq!((world.fake.copy(), told_of_a_copy(&world)), (None, 0));
+    // From then on Aulora can't rule it out.
+    let world = read_while_copying(shared, "answer start create").await;
+    assert_eq!((world.fake.copy(), told_of_a_copy(&world)), (None, 1));
+    assert_eq!(world.fake.calls(Kind::Create), 0, "no byte was sent");
+});
+
+// The holder may delete what was left there. That is no word about the original.
+both!(a_copy_deleted_meanwhile_stops_nothing_else, |shared| {
+    let world = read_while_copying(shared, "answer send the copy").await;
+    world.fake.remove(&world.fake.copy().unwrap());
+    agree(&world).await;
+    let status = world.status().await;
+    assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+    assert_eq!(world.count(LINKS).await, 1);
+    world.resolve(Choice::Head).await;
+    world.sync().await;
+    assert_eq!(world.status().await.state, LinkState::Active);
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf("synthetic-A"));
+});
+
+// Whoever reads the file reads the copy, so nobody is asked twice, whichever link they look at.
+both!(one_yes_is_for_the_conflicted_copy_too, |shared| {
+    let (world, copy) = copied(shared, |_| {}).await;
+    let of_copy = world.copy().await;
+    let mut readers = ["vera", "sam"].into_iter();
+    for link in [&world.link, &of_copy.link] {
+        let reader = readers.next().unwrap();
+        sqlx::query("INSERT INTO members(name,workspace) VALUES ($1,'w') ON CONFLICT DO NOTHING")
+            .bind(reader)
+            .execute(&world.base.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO file_grants(file_id,member,editor) VALUES ($1,$2,false)")
+            .bind(&world.file)
+            .bind(reader)
+            .execute(&world.base.pool)
+            .await
+            .unwrap();
+        let before = world.fake.head_bytes(&copy);
+        let text = format!("synthetic-for-{reader}");
+        assert!(!reaches_copy(&world, &copy, &text).await);
+        assert_eq!(world.fake.head_bytes(&copy), before);
+        stopped(&of_copy, "audience").await;
+        let reviewed = world.status().await.audience.unwrap();
+        let done = world.engine.approve_audience(&world.mira, link, &reviewed);
+        done.await.unwrap();
+        world.sync().await;
+        assert_eq!(world.fake.head_bytes(&copy), pdf(&text));
+        for one in [&world, &of_copy] {
+            let reasons = one.status().await.reasons;
+            assert!(
+                !reasons.iter().any(|why| why.contains("audience")),
+                "{reasons:?}"
+            );
+        }
+    }
+    world.check().await;
 });

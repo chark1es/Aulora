@@ -66,10 +66,10 @@ zbus = "5"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSResponder", "NSRunningApplication", "NSSound", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSProcessInfo", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSLocale", "NSProcessInfo", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The window that a mark on the taskbar belongs to. GPUI has it already.
 raw-window-handle = "0.6"
 tray-icon = { version = "0.27", default-features = false }
@@ -78,6 +78,7 @@ tray-icon = { version = "0.27", default-features = false }
 aulora-client-edit = { path = "../../crates/client-edit" }
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 aulora-calls = { path = "../../crates/calls", features = ["fixtures"] }
+aulora-drive-gpui = { path = "../../crates/drive-gpui", features = ["fixtures"] }
 aulora-player = { path = "../../crates/player", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }

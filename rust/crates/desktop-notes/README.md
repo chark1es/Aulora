@@ -31,5 +31,6 @@ All library tabs of an account show the same search.
 | Up, Down, Page Up, Page Down, Home, End | Go through the notes, or scroll a text |
 | Enter | Opens the note. With Control or Command in a new tab, with Shift in the other pane |
 | Down or Enter in the search field | Goes to what it found |
+| Enter or Space on one of "Sort by" | Puts every list of this account in that order, also after a restart |
 | Control or Command with B, I, S | Bold, italic, and save now |
 | Escape | Closes the form, the panel at the side or the search |

@@ -667,6 +667,26 @@ fn someone_is_let_into_a_channel_again_with_the_keyboard(cx: &mut TestAppContext
     assert!(!page.contains("Let them in again"), "{page}");
 }
 
+#[gpui::test]
+fn whoever_makes_a_channel_private_reads_before_who_stays_in_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let mut general = fixtures::channel("general", "text", 0);
+    let manages = Permissions::of(&[Permission::ManageChannels, Permission::ViewChannel]);
+    general["permissions"] = serde_json::to_value(manages).unwrap();
+    let mut workspace = workspace(false, &[Permission::ManageChannels]);
+    workspace["access"]["channels"] = json!([general]);
+    stage.snapshot("workspace", 2, workspace, cx);
+    stage.go("administration/channel/general", cx);
+    let page = stage.page(cx);
+    assert!(!page.contains("If you make this channel private"), "{page}");
+    stage.answer("access.staying", &json!(["mira", "theo"]), cx);
+    let people = json!([fixtures::person("theo", "Theo", None)]);
+    stage.answer("people.by_id", &people, cx);
+    let page = stage.page(cx);
+    let words = "If you make this channel private: These people stay in it: You and Theo.";
+    assert!(page.contains(words), "{page}");
+}
+
 const ALL: &str = if cfg!(target_os = "macos") {
     "cmd-a"
 } else {

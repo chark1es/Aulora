@@ -6,7 +6,7 @@ use aulora_api::{
         AddChannelMember, ArchiveChannel, ArrangeCategories, Category, Channel, ChannelKind,
         ChannelMembers, CreateCategory, DeleteCategory, GetSettings, MoveChannel, Override,
         Permission, Permissions, RemoveChannelMember, SetAddon, SetPrivate, Settings as Switches,
-        Target, UpdateSettings, UpdateWorkspace,
+        Staying, Target, UpdateSettings, UpdateWorkspace,
     },
 };
 use aulora_settings::{
@@ -404,13 +404,19 @@ pub fn channel(view: &mut View, id: &Id, form: &mut Form) {
 
     form.section("Who can see it");
     let own = id.clone();
-    let note = "Only people who are let in can see it, and nobody else knows that it exists.";
-    form.switch(
+    let (note, unread) = if channel.private {
+        (words::OPENED, None)
+    } else {
+        let note = "Only people who are let in can see it, and nobody else knows that it exists.";
+        (note, stays(view, id, can, form))
+    };
+    let reason = can.err().map(|why| why.message()).or(unread);
+    form.switch_unless(
         "private",
         "Private",
-        note,
+        if can.is_ok() { note } else { "" },
         channel.private,
-        can,
+        reason,
         move |view, on, cx| {
             let command = SetPrivate {
                 channel: own.clone(),
@@ -437,6 +443,25 @@ pub fn channel(view: &mut View, id: &Id, form: &mut Form) {
         };
         change(view, command, cx);
     });
+}
+
+/// Says who stays in a channel that becomes private. Nobody closes one without having read
+/// that, so until it is here this returns what to wait for.
+fn stays(view: &View, channel: &Id, can: May, form: &mut Form) -> Option<String> {
+    // Only those who manage the channel may ask.
+    can.ok()?;
+    let question = Staying {
+        channel: channel.clone(),
+    };
+    let people = form.answer(view, &question);
+    let words = people.and_then(|people| {
+        about(view, form.cx, |account, _| words::staying(&people, account)).ok()
+    });
+    let Some(words) = words else {
+        return Some("First you can read here who stays in it.".to_owned());
+    };
+    form.muted(format!("If you make this channel private: {words}"));
+    None
 }
 
 fn members(view: &mut View, channel: &Id, can: May, form: &mut Form) {

@@ -52,4 +52,33 @@ one transaction.
 | 200 | 10 seconds | 500 ms |
 | 1,000 | 50 seconds | 500 ms |
 
-It hasn't been measured yet.
+[Run 52380619330](https://github.com/chark1es/Aulora/actions/runs/52380619330) on 28 December 2026 measured
+`a5dfdbbbe`:
+
+| | 50 | 200 | 1,000 |
+| --- | --- | --- | --- |
+| All streams are open after (ms) | 324 | 750 | 3,440 |
+| The channel on the screen is there, half (ms) | 230 | 505 | 1,313 |
+| 95% (ms) | 279 | 633 | 2,903 |
+| all (ms) | 282 | 684 | 3,398 |
+| Somebody else is answered meanwhile, half (ms) | 15 | 121 | 370 |
+| 95% (ms) | 34 | 175 | **521** |
+| all (ms) | 69 | 259 | 541 |
+| A change for everybody is checked, half (ms) | 202 | 204 | 265 |
+| all (ms) | 202 | 205 | 504 |
+| Transactions at rest, each second | 6 | 14 | 48 |
+
+**The time for opening is far below the goals, and one goal is missed:** with 1,000 devices, somebody else was answered
+within 521 ms (95%) and not within 500. That number is rough: the test asks one question after the other, and there was
+time for only about eight.
+
+**Why it is so much faster.** A device needed 181 transactions before, one for each stream. By the code it needs about
+three now, but this run didn't count them. Nothing is answered from a result that devices share: each has an account
+and a session of its own, and the server reads its rights and its counts from the database every time. All streams
+were allowed and sent their content, because the server sends "ready" only after it. This run counted only the
+"ready", and the test checks the content too since then.
+
+**What it doesn't cover:** the channels have no messages, the database is small enough to be in memory as a whole,
+everybody may do everything, and the devices ask for nothing else, so real counts, the messages of the open channel,
+other rights, the lists and questions with which an app starts, encryption on the way and slow networks all come on
+top, and nobody has measured how much they add.

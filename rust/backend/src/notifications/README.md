@@ -64,9 +64,15 @@ narrower circle must name only the people in it.
 5. A reply in a thread that names nobody is only for those who follow it: they wrote in it, began it, were
    named in it or chose to. And for those who set this channel to `all`, which isn't the same as `all` for
    the workspace. Someone who unfollowed it hears only of replies that name them, directly or
-   through a role. Being named makes them follow it again, which chat decides.
+   through a role. Being named makes them follow it again, which chat decides. Following is enough: nobody has to
+   join a channel for one of its threads.
 6. Someone who switched off reviews or lost connections hears nothing of those.
 7. Whoever may see it at that moment.
+
+**Everything of a channel is only for those who have joined it.** So whoever sets a channel to `all` joins it in the
+same transaction, and somebody in a timeout, who can't join, can't choose that either. Whoever makes a channel is in it
+from the start. When somebody leaves, or is removed, [`left`](preferences.rs) lets the channel follow the workspace
+again. The levels `mentions` and `nothing` stay, or leaving would make a quiet channel louder.
 
 ## For you
 

@@ -34,22 +34,25 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use self::{both::Both, frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
+use self::{both::Both, drawn::Drawn, frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
 use crate::{
     adding::{Adding, LEFT},
+    album::Album,
     browser::save_as,
     find::{Finding, Finds, Hit},
     managing::{Manages, Managing, readers},
     model::{Files, Heard, MOST_SHOWN, Picture},
     paper::{Held, Paper, Shows, Works},
-    route_to,
+    region, route_to,
     section::{age, moment},
 };
 
 mod both;
+mod drawn;
 mod frame;
 mod link;
 mod marks;
+mod undo;
 mod zoom;
 
 /// Longer texts are shown, and changed elsewhere.
@@ -74,6 +77,8 @@ const MOST_NAMED: usize = 10;
 const MOVED: &str =
     "Somebody has saved since you opened this. Look at the versions again before you decide.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
+/// What stands in place of a film or a sound until this app plays it.
+const UNPLAYED: &str = "Save this file to play it in another app.";
 
 /// What somebody has changed while this computer can't keep it. It is nowhere but here, and a line
 /// can show its old words again, so they can be copied.
@@ -150,6 +155,8 @@ pub struct FileView {
     frame: Option<Frame>,
     /// The picture's version, and its number in the model.
     picture: Option<(i64, u64)>,
+    /// The pictures of a presentation.
+    album: Option<(Entity<Album>, Subscription)>,
     zoom: Zoom,
     /// The pages of a PDF, and what is marked on them.
     pdf: Option<Sheets>,
@@ -167,12 +174,15 @@ pub struct FileView {
     options: bool,
     /// A new version was chosen here, so what is told next is about that.
     replacing: bool,
+    /// Somebody wants to take a change back, and others have written since.
+    asks_back: bool,
     /// Where the question is.
     asks: FocusHandle,
     /// What gets the keyboard once it is drawn.
     next: Option<FocusHandle>,
     said: Option<(SharedString, bool)>,
     acts: Vec<u64>,
+    drawn: Drawn,
     zone: TimeZone,
     focus: FocusHandle,
     _follows: [Subscription; 3],
@@ -221,6 +231,7 @@ impl FileView {
             framing: None,
             frame: None,
             picture: None,
+            album: None,
             zoom: Zoom::default(),
             pdf: None,
             asking: None,
@@ -230,10 +241,12 @@ impl FileView {
             managing: Managing::new(cx),
             options: false,
             replacing: false,
+            asks_back: false,
             asks: cx.focus_handle(),
             next: None,
             said: None,
             acts: vec![],
+            drawn: Drawn::default(),
             zone: TimeZone::system(),
             focus: cx.focus_handle().tab_stop(true),
             _follows: follows,
@@ -277,6 +290,7 @@ impl FileView {
             return;
         }
         match say {
+            _ if self.hear_drawn(say) => {}
             Say::Acted { act, result } if self.acts.contains(act) => {
                 self.acts.retain(|own| own != act);
                 if let Err(why) = result {
@@ -318,6 +332,7 @@ impl FileView {
             // Nobody is signed in there any more.
             self.paper.clear();
             self.writing = None;
+            self.album = None;
             self.forget_frame(cx);
             self.close_pdf(cx);
             self.close_both(cx);
@@ -333,6 +348,7 @@ impl FileView {
                 .collect();
             self.paper.clear();
             self.writing = None;
+            self.album = None;
             self.forget_frame(cx);
             self.close_both(cx);
             if !typed.is_empty() {
@@ -364,7 +380,7 @@ impl FileView {
         let may = sheet.shown().is_some_and(|shown| shown.edit);
         let picture = self.wanted_picture(sheet);
         if let Some((version, content)) = new {
-            let held = Held::new(version, content);
+            let held = Held::new(version, content, region(cx));
             let looks = self.looking.is_some();
             if let Content::Text(text) = &held.content {
                 let text = text.text.concat();
@@ -386,6 +402,7 @@ impl FileView {
             self.picture = Some((revision, view));
             self.zoom = Zoom::default();
         }
+        self.look_at_slide(cx);
         self.follow_frame(cx);
         self.follow_pdf(cx);
         self.follow_conflicts(cx);
@@ -395,6 +412,29 @@ impl FileView {
         if name != self.named {
             self.named = name.clone();
             self.host.set_title(name, cx);
+        }
+    }
+
+    /// Has the pictures loaded that the slide on screen shows. An older version has others.
+    fn look_at_slide(&mut self, cx: &mut Context<Self>) {
+        // Between two versions there is nothing for a moment, and the pictures stay for the next.
+        let Some(held) = &self.paper.held else { return };
+        let revision = held.version.parse().ok();
+        let (Some(images), Some(revision)) = (self.paper.images(), revision) else {
+            self.album = None;
+            return;
+        };
+        if self.album.is_none() {
+            if images.is_empty() {
+                return;
+            }
+            let (files, id) = (self.files.clone(), self.id.clone());
+            let album = files.update(cx, |files, cx| files.album(&id, revision, cx));
+            let hears = cx.observe(&album, |_, _, cx| cx.notify());
+            self.album = Some((album, hears));
+        }
+        if let Some((album, _)) = &self.album {
+            album.update(cx, |album, cx| album.look(revision, &images, cx));
         }
     }
 
@@ -589,11 +629,9 @@ impl FileView {
         }
         self.close_both(cx);
         self.looking = revision;
-        let shown = self.sheet(cx).and_then(Sheet::shown);
-        let is_picture =
-            shown.is_some_and(|it| matches!(it.viewer, Viewer::Picture | Viewer::Pages(_)));
-        // The bytes of a picture are loaded as soon as another version is wanted.
-        if let Some(revision) = revision.filter(|_| !is_picture) {
+        // Of a picture and the like the bytes are loaded, as soon as another version is wanted.
+        let can_read = self.sheet(cx).is_some_and(Sheet::can_read);
+        if let Some(revision) = revision.filter(|_| can_read) {
             let id = self.id.clone();
             self.call(cx, |drive, now| drive.read_version(&id, revision, now));
         }
@@ -605,8 +643,9 @@ impl FileView {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
-        if self.manage_key(event, w, cx) || self.find_key(event, w, cx) {
-            // It was for a form, or for the search.
+        if self.manage_key(event, w, cx) || self.find_key(event, w, cx) || self.undo_key(event, cx)
+        {
+            // It was for a form, for the search, or for the last change.
         } else if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
             self.answer(None, w, cx);
         } else if plain && stroke.key == "escape" && self.asks_to_end(w, cx) {
@@ -822,6 +861,7 @@ impl FileView {
                     .children(turns)
                     .children(comments)
                     .children(conflicts)
+                    .children(self.undo_buttons(cx))
                     .children(file.map(|_| {
                         self.button("options", "Options", true, cx, |this, cx| {
                             this.options = !this.options;
@@ -944,7 +984,10 @@ impl FileView {
         let rows: Vec<Div> = match self.beside? {
             Beside::History => self.history(sheet, account, cx),
             Beside::Conflicts => self.conflicts(sheet, cx),
-            Beside::Comments => self.comments(cx),
+            Beside::Comments => {
+                let copy = self.drawn_copy(cx).into_iter();
+                copy.chain(self.comments(cx)).collect()
+            }
         };
         let id = self.id("side");
         Some(
@@ -1150,6 +1193,7 @@ impl FileView {
                 None => self.drawn_picture(sheet, say, cx),
             },
             Viewer::Pages(Pdf::Server) => self.drawn_pdf(sheet, w, cx),
+            Viewer::Film | Viewer::Sound => say(UNPLAYED.into(), false),
             Viewer::Pages(_) | Viewer::Nothing => say(BROKEN.into(), false),
             Viewer::Text(_) | Viewer::Grid | Viewer::Word | Viewer::Workbook | Viewer::Deck => {
                 let Some(held) = &self.paper.held else {
@@ -1307,6 +1351,10 @@ impl Shows for FileView {
 
     fn caught_up(&mut self, cx: &mut Context<Self>) {
         self.follow(cx);
+    }
+
+    fn album(&self) -> Option<&Entity<Album>> {
+        self.album.as_ref().map(|(album, _)| album)
     }
 
     fn rest(&self) -> FocusHandle {
@@ -1497,6 +1545,7 @@ impl Render for FileView {
             .children(self.drawn_question(cx))
             .children(self.drawn_form(account, w, cx))
             .children(stop)
+            .children(self.undo_question(cx))
             .children(self.drawn_find(w, cx))
             .child(
                 div()

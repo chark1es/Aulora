@@ -99,7 +99,10 @@ pub(super) async fn page(
          WHERE d.kind IS NOT NULL AND d.session_id IS NOT NULL
          AND ($1::text IS NULL OR d.user_id > $1) AND d.user_id IS DISTINCT FROM $2
          AND ($3 OR d.user_id = ANY($4) OR EXISTS (SELECT 1 FROM channel_members m
-            WHERE m.user_id = d.user_id AND m.channel_id = ANY($5)))
+            WHERE m.user_id = d.user_id AND m.channel_id = ANY($5))
+            -- Whoever follows the thread doesn't have to be in its channel.
+            OR EXISTS (SELECT 1 FROM thread_participants t
+            WHERE t.user_id = d.user_id AND t.thread_id = $7 AND t.following))
          ORDER BY d.user_id LIMIT $6",
     )
     .bind(&notice.reached)
@@ -108,6 +111,7 @@ pub(super) async fn page(
     .bind(&concerned)
     .bind(&joined)
     .bind(limit)
+    .bind(to.thread.as_ref().map(Id::as_str))
     .fetch_all(&mut *db)
     .await?;
     let mut inside: HashMap<String, HashSet<String>> = HashMap::new();

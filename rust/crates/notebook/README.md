@@ -15,7 +15,7 @@ no thread, clock, network, file or view. The rules for a single note are in
 | [`History`](src/history.rs) | Earlier versions, compared with the one before or with the note now |
 | [`Search`](src/search.rs) | Hits from the server, and from titles and first lines until it answers |
 | [`Keeper`](src/keeper.rs) | What the device keeps, in the store's thread |
-| [`words`](src/words.rs) | What to say about all of this, as the web client does |
+| [`words`](src/words.rs) | What to say about all of this, as the web client does, and the names of the orders for `sort_by` |
 
 ## Use it
 
@@ -93,5 +93,18 @@ In a note of 500 paragraphs, over 200 letters, on 28 December 2026 (commit `a495
 
 One frame has 16.7 ms. After a pause, the text is kept and the whole note is read again. This was a machine of GitHub's
 with an AMD EPYC 9V74. Others gave the desktop with a screen reader from 8.2 to 12.6 ms in the 95th percentile. A phone is
-several times slower, and its own field and lists come on top: those aren't measured yet. The workflow `rust-typing.yml`
-measures again, by hand.
+several times slower, and its own field and lists come on top. The workflow `rust-typing.yml` measures again, by hand.
+
+**On Android 36, in GitHub's emulator** ([run 52352334029](https://github.com/chark1es/Aulora/actions/runs/52352334029)),
+as averages for one letter:
+
+| | A few words | 500 paragraphs |
+| --- | ---: | ---: |
+| What the app does | 1.7 ms | 3.3 ms |
+| Android's layout | 1.6 ms | 1.6 ms |
+| Recording what is to be drawn | 0.9 ms | 1.5 ms |
+| Drawing it, without a graphics chip | 229 ms | 200 ms |
+
+The first three come to 4.2 and 6.4 ms of the 16.7. The last one says only that this emulator has no graphics chip: how
+long the drawing takes, and so whether a letter keeps to one frame, can only be measured on a real phone. The app's own
+field on the iPhone isn't measured again yet.

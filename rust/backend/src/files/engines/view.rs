@@ -17,6 +17,8 @@ use std::collections::HashMap;
 const PART: usize = 1024 * 1024;
 /// All parts together. They stay in the server's memory for a while.
 const MOST: usize = 64 * 1024 * 1024;
+const TOO_MUCH: &str =
+    "it holds too much to be shown here. Save it to your computer and open it in another app";
 
 pub(super) fn limits() -> aulora_documents::Limits {
     aulora_documents::Limits {
@@ -97,6 +99,7 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
         .iter()
         .map(|found| ((found.sheet.as_str(), found.cell.as_str()), found))
         .collect();
+    let parted = document.parted()?;
     let mut all = Vec::new();
     for (index, sheet) in outline.iter().enumerate() {
         for cell in &sheet.cells {
@@ -107,19 +110,26 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
                 result: result(cell, missing.get(&place).copied())?,
                 format: cell.style,
             };
-            all.push((index, made));
+            let own = parted.get(index);
+            let is_parted = own.is_some_and(|own| own.contains(&cell.address));
+            all.push((index, made, is_parted));
         }
     }
     let mut sheets: Vec<wire::Sheet> = to_wire(&model.sheets)?;
     let mut formats: Vec<wire::CellFormat> = to_wire(&model.formats)?;
     let each = split(all)?.into_iter().map(|part| {
         let mut cells: Vec<Cells> = Vec::new();
-        for (sheet, cell) in part {
+        for (sheet, cell, is_parted) in part {
+            let parted = is_parted.then(|| cell.at.clone());
             match cells.last_mut().filter(|last| last.sheet == sheet) {
-                Some(last) => last.cells.push(cell),
+                Some(last) => {
+                    last.cells.push(cell);
+                    last.parted.extend(parted);
+                }
                 None => cells.push(Cells {
                     sheet,
                     cells: vec![cell],
+                    parted: parted.into_iter().collect(),
                 }),
             }
         }
@@ -149,6 +159,16 @@ fn deck(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
     Ok(each.collect())
 }
 
+/// A copy of a PDF with its highlights and drawings as a part of the pages.
+pub(super) fn drawn(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let document = aulora_pdf::Document::open(bytes, aulora_pdf::Limits::default())?;
+    let made = document.flatten(aulora_pdf::Flatten::default())?;
+    if made.drawn == 0 {
+        return Err(Refusal::No("no highlight and no drawing is in it".into()));
+    }
+    Ok(made.bytes)
+}
+
 fn pdf(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
     let document = aulora_pdf::Document::open(bytes, aulora_pdf::Limits::default())?;
     let pages = document.pages().iter().map(|page| {
@@ -162,6 +182,24 @@ fn pdf(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
     let pages = split(pages.collect::<Result<Vec<_>, Refusal>>()?)?;
     let each = pages.into_iter().map(|pages| Content::Pdf(Pdf { pages }));
     Ok(each.collect())
+}
+
+/// One picture of a presentation. It is decoded once here, where nothing can be reached, so that
+/// a damaged one doesn't get to anybody's app.
+pub(super) fn image(format: Format, part: &str, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    if format != Format::Pptx {
+        return Err(Refusal::No(
+            "files of this kind have no pictures here".into(),
+        ));
+    }
+    let found = Document::open(Office::Pptx, bytes, limits())?.image(part)?;
+    let limits = ImageLimits {
+        side: 12_000,
+        pixels: 40_000_000,
+        ..ImageLimits::default()
+    };
+    aulora_plain::Picture::open(&found, limits)?;
+    Ok(found)
 }
 
 fn picture(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
@@ -218,13 +256,16 @@ pub(super) fn view(format: Format, kind: TextKind, bytes: &[u8]) -> Result<Vec<V
         Format::Png | Format::Jpeg | Format::Webp => picture(bytes)?,
         Format::Text => text(kind, bytes)?,
         Format::Gif => return Err(Refusal::No("its frames would be lost".into())),
+        Format::Film | Format::Sound | Format::Other => {
+            return Err(Refusal::No("nothing here reads such a file".into()));
+        }
     };
     let (mut made, mut total) = (Vec::with_capacity(parts.len()), 0);
     for part in parts {
         let part = serde_json::to_vec(&part).map_err(|_| odd())?;
         total += part.len();
         if total > MOST {
-            return Err(Refusal::No("it holds too much to be shown here".into()));
+            return Err(Refusal::No(TOO_MUCH.into()));
         }
         made.push(part);
     }

@@ -307,6 +307,9 @@ fn sort(file: &File) -> &'static str {
             TextKind::Code => "Code",
             TextKind::Text | TextKind::Markdown => "Text",
         },
+        Format::Film => "Video",
+        Format::Sound => "Sound",
+        Format::Other => "File",
     }
 }
 
@@ -322,7 +325,7 @@ fn mime(format: Format) -> Option<String> {
         Format::Jpeg => "image/jpeg",
         Format::Gif => "image/gif",
         Format::Webp => "image/webp",
-        Format::Text => return None,
+        Format::Text | Format::Film | Format::Sound | Format::Other => return None,
     };
     Some(mime.to_owned())
 }
@@ -516,7 +519,7 @@ fn state(desk: &Desk, sheet: &Sheet) -> Option<String> {
     }
     let is_here = match shown.viewer {
         Viewer::Pages(_) => desk.paging.column(&file.id).is_some(),
-        Viewer::Picture | Viewer::Nothing => true,
+        Viewer::Picture | Viewer::Film | Viewer::Sound | Viewer::Nothing => true,
         _ => sheet.content().is_some(),
     };
     if !is_here && !drive.is_online() {

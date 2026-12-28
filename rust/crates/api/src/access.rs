@@ -851,6 +851,7 @@ requests! { Command:
         target: Target,
     }
 
+    /// Whoever makes a channel is in it.
     CreateChannel("access.create_channel") -> Id {
         kind: ChannelKind,
         name: String,
@@ -893,8 +894,9 @@ requests! { Command:
         #[serde(default)]
         before: Option<Id>,
     }
-    /// A private channel starts with the caller and `members`. A public one
-    /// has no member list.
+    /// Nobody falls out of a channel by this. One that becomes private keeps those whom
+    /// [`Staying`] names, and `members` come in as well. Show them before. One that becomes
+    /// public keeps everybody who is in it, and everyone whose roles allow it can read all of it.
     SetPrivate("access.set_private") -> () {
         channel: Id,
         private: bool,
@@ -1015,6 +1017,12 @@ requests! { Query:
     ChannelMembers("access.channel_members") -> Page<Id> {
         channel: Id,
         before: Option<Cursor>,
+    }
+    /// Who would be in a channel if the caller made it private at this moment: whoever has
+    /// joined it or sits in its call, as far as they see it now, and the caller. For those who
+    /// manage the channel.
+    Staying("access.staying") -> Vec<Id> {
+        channel: Id,
     }
     /// Everyone who can see a channel.
     Readers("access.readers") -> Vec<Id> {

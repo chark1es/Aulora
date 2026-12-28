@@ -1,8 +1,9 @@
 //! Preferences that every window shares, and the Settings screen. The app
 //! stores them: see [`Saved`]. Nothing here is private.
 use super::*;
-use aulora_workspace::commands::{Keymap, Shifted};
+use aulora_workspace::commands::{Chord, Keymap, Refused, Shifted};
 
+mod keys;
 mod view;
 pub(super) use view::SettingsFeature;
 
@@ -155,6 +156,26 @@ impl Settings {
     /// tray there would be no way back to it. macOS has the Dock.
     pub fn quits_on_close(&self) -> bool {
         !cfg!(target_os = "macos") && (self.quit_on_close || !self.system.tray)
+    }
+
+    /// Gives a command its only shortcut, or none.
+    fn rebind(id: &str, chord: Option<Chord>, cx: &mut App) -> Result<(), Refused> {
+        let mut keymap = Self::get(cx).keymap.clone();
+        keymap.rebind(id, chord)?;
+        Self::change(cx, |settings| settings.keymap = keymap);
+        Ok(())
+    }
+
+    /// The usual shortcut again.
+    fn reset(id: &str, cx: &mut App) -> Result<(), Refused> {
+        let mut keymap = Self::get(cx).keymap.clone();
+        keymap.reset(id)?;
+        Self::change(cx, |settings| settings.keymap = keymap);
+        Ok(())
+    }
+
+    fn reset_all(cx: &mut App) {
+        Self::change(cx, |settings| settings.keymap = settings.keymap.fresh());
     }
 
     pub(super) fn step_text(larger: Option<bool>, cx: &mut App) {

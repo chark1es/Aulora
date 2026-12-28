@@ -226,6 +226,65 @@ both!(rt5a_f5_the_last_slot_is_used_and_no_further, |shared| {
     world.check().await;
 });
 
+/// Two saves in Drive right after each other, long after the last one of Aulora's. Gives the
+/// first, which was replaced before anybody read it. The next save from Aulora comes upon it.
+async fn saved_twice(world: &World, nth: usize) -> String {
+    world.clock.advance(20 * MINUTE);
+    let first = format!("synthetic-first-{nth}");
+    let first = world.fake.edit(&world.drive_file, &pdf(&first));
+    world.clock.advance(5_000);
+    let second = format!("synthetic-second-{nth}");
+    world.fake.edit(&world.drive_file, &pdf(&second));
+    world.sync().await;
+    assert_eq!(
+        world.head_bytes().await,
+        pdf(&second),
+        "the last one comes here"
+    );
+    world.clock.advance(20 * MINUTE);
+    world.push(&format!("synthetic-ours-{nth}")).await;
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    first
+}
+
+both!(the_last_places_are_for_what_aulora_displaces, |shared| {
+    let (world, _) = with_history(shared, 119, 0).await;
+    world.push(U).await;
+    let kept = saved_twice(&world, 0).await;
+    assert!(world.fake.is_pinned(&world.drive_file, &kept));
+    let told = || {
+        let told = world.base.inboxes.of("mira", "access").concat();
+        let of = |line: &&String| line.contains("only in Google Drive's own history");
+        told.iter().filter(of).count()
+    };
+    assert_eq!(told(), 0);
+    for nth in 1..3 {
+        let left = saved_twice(&world, nth).await;
+        assert_eq!(world.gaps_of(&left).await, ["G5 pin-reserve"]);
+        assert_eq!(world.fake.pin_requests(&left), 0);
+        assert_eq!(told(), 1, "once for the file");
+    }
+    let lines = world.base.inboxes.of("mira", "push").concat();
+    assert!(
+        !lines.iter().any(|line| line.contains("pin-reserve")),
+        "{lines:?}"
+    );
+    let status = world.status().await;
+    assert_eq!(status.state, LinkState::Active, "{status:?}");
+    let left = status.gaps.iter().filter(|gap| gap.detail == "pin-reserve");
+    assert!(left.clone().count() == 2 && left.clone().all(|gap| gap.reviewed));
+    assert_eq!(world.fake.state().pins_of(&world.drive_file), 120);
+
+    // What a save of Aulora's goes over still gets its place.
+    let p = world.status().await.revision;
+    let b = displace(&world, "synthetic-U2", B).await;
+    world.run().await;
+    world.recovered(&b, p, &[OMISSION]).await;
+    assert_eq!(world.fake.state().pins_of(&world.drive_file), 121);
+    world.check().await;
+});
+
 both!(rt5b_a_pin_beside_aulora_may_pass_the_headroom, |shared| {
     let (world, old) = with_history(shared, 179, 1).await;
     let p = world.status().await.revision;

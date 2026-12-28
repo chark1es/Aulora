@@ -27,8 +27,8 @@ mod xml;
 pub use blank::blank;
 pub use check::Format;
 pub use deck::{
-    DeckModel, Geometry, LayoutModel, Line, Paint, ShapeKind, ShapeModel, SlideEdit, SlideModel,
-    SlideParagraph,
+    Background, DeckModel, Geometry, Image, LayoutModel, Line, Paint, ShapeKind, ShapeModel,
+    SlideEdit, SlideModel, SlideParagraph,
 };
 pub use loss::Loss;
 pub use session::{Done, Session};
@@ -42,10 +42,11 @@ pub use slides::{Shape, Slide};
 pub use text::{Locked, Paragraph, TextChange};
 pub use wordml::{
     Align, Block, CellModel, ListItem, ListKind, ParagraphModel, RowModel, Style, TableModel,
-    TextFormat, TextRun, WordEdit, WordModel,
+    TextFormat, TextLink, TextRun, WordEdit, WordModel,
 };
 
 use parts::Parts;
+use std::collections::HashSet;
 use write::{Change, Changes};
 
 /// Why something was not done. The message can be shown to a user: it is one
@@ -207,6 +208,16 @@ impl<'a> Document<'a> {
         deck::read(&self.parts, self.main)
     }
 
+    /// The bytes of a picture in a presentation, by [`Image::part`]: a PNG, a JPEG or a WebP.
+    /// Whether it can be decoded isn't looked at.
+    pub fn image(&self, part: &str) -> Result<Vec<u8>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Pptx {
+            return Err(Refusal("not a presentation"));
+        }
+        deck::image(&self.parts, part)
+    }
+
     /// A workbook's sheets, rows, columns and formats, for a client to show
     /// around the cells of the [`Outline`].
     pub fn workbook(&self) -> Result<BookModel, Refusal> {
@@ -215,6 +226,16 @@ impl<'a> Document<'a> {
             return Err(Refusal("not a workbook"));
         }
         sheet::read(&self.parts, self.main)
+    }
+
+    /// The addresses of a workbook's cells whose text looks one way in one part and another way in
+    /// the next, for each sheet in order. Setting such a cell gives all of it one look.
+    pub fn parted(&self) -> Result<Vec<HashSet<String>>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::parted(&self.parts, self.main)
     }
 
     /// What a workbook's formulas give, for a client to show before a save.

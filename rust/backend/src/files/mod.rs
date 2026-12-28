@@ -1,14 +1,16 @@
-//! Files with a history: Office files, PDFs, pictures and text, and the same files in
+//! Files with a history: every kind of file, and Office files and PDFs that are the same in
 //! Google Drive. The history and the sync are in `rust/files`. This module mounts them:
 //! their tables, their jobs, who may use a file, and who hears of a change. See the
 //! README.
 mod act;
 mod change;
+mod copying;
 mod drive;
 mod edit;
 mod engines;
 mod grants;
 mod host;
+mod images;
 mod keep;
 mod list;
 mod live;
@@ -63,6 +65,10 @@ const AT_ONCE_EACH: usize = 2;
 /// reader keeps its place, so changes don't wait here, and nobody takes all of them.
 const DOWNLOADS: usize = 16;
 const DOWNLOADS_EACH: usize = 4;
+/// And how many pictures out of presentations go out at once. Each is in memory as a whole, with up
+/// to 20 MiB.
+const IMAGES: usize = 8;
+const IMAGES_EACH: usize = 2;
 /// How much of what files hold is kept in memory, for the parts of a view that a client
 /// asks for next, and how long.
 const VIEWS: usize = 128 * 1024 * 1024;
@@ -101,6 +107,7 @@ pub fn module() -> Module {
             include_str!("../../migrations/1314_file_notice_entries.sql"),
         )
         .migration(1315, "ended links to drive", aulora_drive_sync::ENDS)
+        .migration(1316, "files of every kind", aulora_files::ANY_FILE)
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.
         .sealed("file_keys", "sealed", LOG_KEY, "version::text")
@@ -151,6 +158,7 @@ pub(crate) struct Cache {
     editors: OnceLock<Vec<Arc<dyn Editor>>>,
     changes: OnceLock<Seats>,
     downloads: OnceLock<Seats>,
+    images: OnceLock<Seats>,
     /// What is being done to a file right now, by name.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     views: Mutex<VecDeque<Seen>>,
@@ -197,6 +205,11 @@ impl Cache {
     async fn download(&self, user: &Id) -> Result<Seat> {
         let seats = || Seats::new(DOWNLOADS, DOWNLOADS_EACH);
         self.downloads.get_or_init(seats).take(user.as_str()).await
+    }
+
+    async fn image(&self, user: &Id) -> Result<Seat> {
+        let seats = || Seats::new(IMAGES, IMAGES_EACH);
+        self.images.get_or_init(seats).take(user.as_str()).await
     }
 
     /// Waits until nobody else in this process does the same.
@@ -477,5 +490,8 @@ fn to_format(format: api::Format) -> aulora_files::Format {
         api::Format::Gif => Log::Gif,
         api::Format::Webp => Log::Webp,
         api::Format::Text => Log::Text,
+        api::Format::Film => Log::Film,
+        api::Format::Sound => Log::Sound,
+        api::Format::Other => Log::Other,
     }
 }

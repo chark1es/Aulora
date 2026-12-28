@@ -1,5 +1,5 @@
 //! A whole folder on its way: one question about all of it, two files at once, and one line
-//! that says how far it is. Which files the server takes and what they are called is decided
+//! that says how far it is. Which files are left out and what they are called is decided
 //! in `aulora-client-files`.
 use crate::{
     Arrived, Care, Fresh, Picking, Tray,
@@ -53,8 +53,9 @@ pub struct Begun {
     pub number: u32,
 }
 
-/// The folder's name, and each of its files with the name that it gets. What the server takes
-/// no file of is left out, and so is what is hidden. Also whether there are more than [`MOST`].
+/// The folder's name, and each of its files with the name that it gets. What is hidden is left
+/// out, and so is what systems leave there for themselves. Also whether there are more than
+/// [`MOST`].
 fn gather(files: Vec<File>) -> (String, Vec<(File, String)>, bool) {
     let mut found = vec![];
     let mut whole = String::new();
@@ -62,7 +63,7 @@ fn gather(files: Vec<File>) -> (String, Vec<(File, String)>, bool) {
         let path = Reflect::get(&file, &"webkitRelativePath".into()).ok();
         let path = path.and_then(|path| path.as_string()).unwrap_or_default();
         let hidden = path.split('/').skip(1).any(|part| part.starts_with('.'));
-        if hidden || making::format(&file.name(), &file.type_()).is_none() {
+        if hidden || making::is_clutter(&file.name()) {
             continue;
         }
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);

@@ -1031,6 +1031,70 @@ async fn what_arrives_together_is_opened_together_and_the_screen_comes_first() {
     server.close().await;
 }
 
+/// In how many transactions [`Heavy`] was read, because each asks once who may follow it.
+static READ: AtomicUsize = AtomicUsize::new(0);
+
+/// Like [`Counts`], with events that say much.
+struct Heavy;
+impl Stream for Heavy {
+    const PREFIX: &'static str = "heavy";
+    const BESIDE: bool = true;
+    async fn authorize(_: &mut View, _: &str) -> Result<()> {
+        Ok(())
+    }
+    async fn allowed(_: &mut View, keys: &[String]) -> Result<Vec<bool>> {
+        READ.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![true; keys.len()])
+    }
+    async fn snapshot(_: &mut View, _: &str) -> Result<Value> {
+        panic!("nobody starts over")
+    }
+}
+
+/// All that one transaction read has to be written within two seconds, also to a phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn much_to_catch_up_on_beside_the_screen_takes_more_than_one_transaction() {
+    let Some(server) = server(vec![feature().stream::<Heavy>()]).await else {
+        return;
+    };
+    let streams = ["heavy:a", "heavy:b", "heavy:c"];
+    for stream in streams {
+        for sql in [
+            "INSERT INTO stream_events
+             SELECT $1::text, n, 'added', jsonb_build_object('text', repeat('x', 1000)), 1
+             FROM generate_series(1, 100) n",
+            "INSERT INTO stream_heads (stream, head) VALUES ($1, 100)",
+        ] {
+            let pool = server.state.pool();
+            sqlx::query(sql).bind(stream).execute(pool).await.unwrap();
+        }
+    }
+    let (_, token) = server.sign_in("mira").await;
+    let mut socket = server.connect(&token).await;
+    socket
+        .send_all(&streams.map(|stream| follow(stream, Some(0))))
+        .await;
+    for stream in streams {
+        for n in 1..=100 {
+            let Some(Server::Event {
+                stream: of, seq, ..
+            }) = socket.next().await
+            else {
+                panic!("{stream} lacks {n}");
+            };
+            assert_eq!((of.as_str(), seq), (stream, n));
+        }
+        let ready = Server::Ready {
+            stream: stream.into(),
+            cursor: 100,
+        };
+        assert_eq!(socket.next().await, Some(ready));
+    }
+    // Each has 100 KB, which is enough for one.
+    assert_eq!(READ.load(Ordering::SeqCst), streams.len());
+    server.close().await;
+}
+
 /// A question that takes its time.
 #[derive(Serialize, Deserialize)]
 struct Ponder {

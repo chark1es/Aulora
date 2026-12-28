@@ -29,9 +29,10 @@ The measurements above still decide whether it is enough.
 - **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
   pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
   because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a
-  letter takes a frame more. Not measured again yet. Android lays out only the paragraph that changed, but copies the
-  whole text several times for each letter, which isn't measured. If a pause is too slow on a phone, read the text again
-  only when someone leaves its fields (`Desk::read` in `screens`).
+  letter takes a frame more. Not measured again yet. On Android 36 the app itself takes 3.3 ms for a letter in 500
+  paragraphs and 1.7 ms in a few words, so the copies of the text that it makes for each letter can stay. How long the
+  drawing takes only [a real phone](crates/notebook/README.md#how-long-a-letter-takes) can say. If a pause is too slow on
+  a phone, read the text again only when someone leaves its fields (`Desk::read` in `screens`).
 - **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
   screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
   do now. If anybody says that typing is slow, look at this first: keep the description of the lines that didn't
@@ -51,10 +52,12 @@ The measurements above still decide whether it is enough.
 - **Menus from a right click** are drawn by the app, not by the system. GPUI 0.3
   has no API for native context menus, and showing one runs a nested event loop
   while GPUI's state is borrowed.
-- **Shortcuts** can be changed in the model and stay changed after a restart, but
-  Settings only lists them. Matching physical keys (I-15) needs scancodes that
-  GPUI 0.3 doesn't pass on. So on Linux, Shift with a digit reaches a server only
-  on the keyboard layouts listed in `Shifted::named`, and does nothing on others.
+- **Shortcuts** follow the key's name and not its place (I-15), because GPUI 0.3 doesn't
+  pass scancodes on. So on Linux, Shift with a digit works only on the keyboard layouts
+  listed in `Shifted::named`, and does nothing on others.
+- **Keys inside a field or a page can't be changed,** such as those for copying, for bold in a
+  note or for the zoom of a file. They aren't in the registry. Settings refuses the usual ones
+  for a command, by a list of its own.
 - **Unsent messages** in the sample live only in memory, so quitting asks before
   it loses them. That question goes away once `account` stores drafts.
 - **Logging out on Linux** asks through the desktop portal, which GNOME and KDE have.
@@ -62,10 +65,8 @@ The measurements above still decide whether it is enough.
   work is lost there. Nobody has tried it on a real desktop yet, so check it at
   Checkpoint B. On macOS Aulora cancels the logout and asks. Windows waits for the
   answer and shows the reason.
-- **Nobody can change the shortcuts in Settings.** 1.x couldn't either. What is changed is stored already
-  (`Saved::keys`), and only the page for it is missing.
-- **Back from the tray,** conversations and notes go on in the same field, but not in the one over the list
-  of conversations. Boards, Drive, GitHub and Calendar begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
+- **Back from the tray,** conversations and notes go on in the same field.
+  Boards, Drive, GitHub and Calendar begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
 - **A tab let go outside its window on Wayland** goes to the window that the
   pointer enters within 0.2 seconds, and otherwise gets a window of its own.
   Wayland says neither where windows are nor where a drag ended, and GPUI's raw
@@ -177,49 +178,83 @@ bundle (24,898 of 80,000, and 33,699 of 52,000), because more of it is now in th
 
 ## Files section of the native apps
 
-1.x has neither of these, and the feature audit asks for neither.
+1.x has none of these, and the feature audit asks for none.
 
 - **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
   (`GoogleChange::AddTab` and the two after it).
+- **A full workbook of 10,000 × 100 cells can't be opened.** A million numbers are 78 MiB as the server sends them, and
+  [a view holds at most 64](backend/src/files/engines/view.rs). It says so, and to save the file and open it in another
+  app. Sending the cells of a file in parts, as those of a Google Sheet come, would solve it.
+- **Fonts, styles and rules for colours** can't be chosen or made in Aulora. What a file has of them stays, and rules for
+  colours aren't drawn. The engine can set a font already.
+- **Links in presentations** are neither shown nor made. In Word files and Google Docs both work, but a link that was made
+  as a field in an old Word file reads as something that can't be edited.
+- **Widths and heights** change by a step with a button. Pulling the edge of a column would be quicker, and so would choosing
+  a whole column by its letter.
+- **Formulas are written in one way everywhere:** `=SUM(A1,1.5)`. Excel in Germany wants `=SUMME(A1;1,5)`.
+- **The region is that of the device.** Neither a person nor a workspace can choose another one, and the other pages of the
+  app write days in one way for everybody.
+- **A cell whose text is bold in only a part of it gets one look with any change**, also if somebody changes a few
+  letters, where Excel keeps the rest. The app says so before. Only the look is lost and never the text, and keeping it
+  needs formats for parts of a cell in the engine, the API and the app.
+- **Pictures in a Google presentation** are boxes with their names. Google gives only addresses to them that end soon, so
+  the server would have to fetch each one and pass it on.
+- **Drawings of Windows (EMF, WMF), GIFs and turned pictures** on a slide are boxes with their names too.
 - **Two versions side by side, beyond the desktop.** The desktop compares both and makes one of them. The browser and the
   phones keep one, or both as two files. What to compare and which steps that takes is in `aulora-client-edit`
   (`compare`), so they only need to draw it.
-- **What the comparison doesn't take over:** formats, pictures and widths, which stay as in the version that the new one
-  begins with, and paragraphs more or less in a table, lines more or less on a slide and whole sheets. For those somebody
-  has to begin with the version that has them, or keep one as a whole.
+- **What the comparison doesn't take over:** formats other than that of a number, pictures and widths, which stay as
+  in the version that the new one begins with, and paragraphs more or less in a table, lines more or less on a slide
+  and whole sheets. For those somebody has to begin with the version that has them, or keep one as a whole.
 - **Google documents beyond the desktop.** If somebody else was faster there, the desktop shows what was typed beside how
   it reads now, and takes single changes. The browser and the phones show it without marks. What to compare is in
   `aulora-client-edit` (`meanwhile`).
-- **What that doesn't take over:** formats, and whole paragraphs, rows, slides and tabs that were added, moved or deleted.
-  It says what was done, and somebody does it again.
+- **What that doesn't take over:** formats other than that of a number, and whole paragraphs, rows, slides and tabs
+  that were added, moved or deleted. It says what was done, and somebody does it again.
+
+## Larger files in Drive
+
+A file has at most 100 MB (`MAX_FILE` in `backend/src/files/mod.rs`), which is short for a phone's film. Uploads come in
+parts of 4 MiB and downloads go out in parts of 1 MiB, and stored files are sealed in segments of 1 MiB already. What
+holds the limit is everything between an upload and a version, which has the whole file in memory, up to three times:
+
+1. **Saving** (`attachments::take`, then `stage`, `seal` and `upload` in `files/src`). The parts of the upload would have to be
+   opened, digested and sealed one after another. The digest is an HMAC over all bytes and has to be known before the first
+   segment is sealed, because each is bound to it, so that means reading the upload twice.
+2. **Storing** (`Storage::put`). One request carries all of it. Larger ones need an upload in parts to the bucket, with
+   `If-None-Match` at its end, and somebody who takes away what was begun and never finished.
+3. **Checking it afterwards** (`load`). It is read back whole. Segment by segment does as well, and so does a restore.
+4. **The type check and the place question** (`Format::check`, `tells.rs`). Films, sounds and `other` need only a few bytes.
+   Office files, PDFs and pictures should keep today's limit, since the engines need all of it.
+5. **Copies**: restoring an older version, a copy without the place, and a file from Google Drive. The first two could share
+   the stored object or go through in parts. Google's comes in one answer of at most that size.
+6. **The time.** A save is one request, and sealing 2 GB twice takes longer than one may. It needs a job, or an answer
+   that the client asks for again.
+7. **Seats and quota.** Four changes at once hold 100 MB each. In parts, a place would cost a few MB.
+
+Then `MAX_FILE` can be 2 GB for what nothing opens, and an operator's lower upload limit counts as today.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 
-The [sync engine](files/sync/README.md) has run only against its fake, and the
-[Google adapter](files/sync/google/README.md) only against a fake of the HTTP API. What
-Google itself [still has to show](files/sync/google/README.md#owed-live) needs the
-owner's accounts.
+**Only a test with real accounts closes these.** The [sync engine](files/sync/README.md) has run only against its
+fake, and the [Google adapter](files/sync/google/README.md) only against a fake of the HTTP API. What Google itself
+[still has to show](files/sync/google/README.md#owed-live) needs the owner's accounts.
 
-- **Pins on busy files, for the owner.** A busy synthetic file costs
-  [6 permanent pins a day](files/sync/README.md#what-a-busy-file-costs-in-pins), 11 at the
-  p95, so its 180 slots last 16 to 30 such days. Only 2% of them went to a version
-  that Aulora had displaced. The rest were quick saves in Drive that the next one
-  there replaced. Choose between keeping every one of them, letting a
-  `modifiedTime` well outside each push excuse a pin (the council ruled times out as
-  proof on 21 December), and a lower cap for each day.
-- Two links to one Drive file count pins apart, so both can take the 180th.
-- A head that every read hides can be pinned and captured, then imported again.
-  Its bytes are then in the log twice, on a branch nobody needs.
-- The adapter does not combine redundant reads, and holds a chunk in memory twice.
-- Linking an existing Aulora file and approval of a workspace link by a manager are not
-  built.
-- An ended link never releases the versions that it held for a push, a conflict or an
-  inspection, so retention keeps them.
-- The simulations drive no supplied bytes and no disconnect. Those have only their
-  named cases.
-- Each proof reads a link's whole observation ledger. An observation also makes a
-  log commit that began before it start again, which has not been measured on a
-  busy file.
+**Pins on busy files.** By the measured 6 to 11 a day, a busy file uses up 120 of its places in 11 to 20 such days, and
+[keeps the last 60](files/sync/README.md#what-a-busy-file-costs-in-pins) for what Aulora itself displaces. The next long
+run of `ordinary.rs` has to say how long those last.
+
+**Left as they are.** None of these loses a version or shows one to somebody who may not read it:
+
+- A head that every read hides can be pinned and captured, then imported again. Its bytes are then in the log twice, on a
+  branch nobody needs.
+- The adapter does not combine redundant reads, and holds a chunk in memory twice. That costs requests and memory.
+- The simulations drive no supplied bytes and no disconnect. Those have only their named cases.
+- Each proof reads a link's whole observation ledger, which only grows. An observation also makes a log commit that began
+  before it start again. Neither has been measured on a file that is busy for months.
+
+**Later, not for 2.0:** putting a file that began in Aulora into Google Drive and keeping it linked. Today a link begins
+with a file that is picked there.
 
 ## Checkpoint B harness problems
 
@@ -339,9 +374,10 @@ these are called, and this is best done together with it.
 
 ## Many devices at once (M5 benchmark)
 
-A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most, and
-[all goals are met](evidence/m5/devices.md). Still to be measured: how long it takes until all devices have opened what
-they follow after an update of the server. Put the label `rust-devices` on a pull request, and record the numbers there.
+A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most, and after an update of the server they
+have opened everything again after 3.4 seconds. [One goal is missed by a little](evidence/m5/devices.md): meanwhile
+somebody else waits 521 ms (95%) and not 500. Still to be measured: the same with messages in the channels, different
+rights, and the questions that an app asks when it starts. The label `rust-devices` on a pull request measures it.
 
 ## Half-sent messages on many sockets
 

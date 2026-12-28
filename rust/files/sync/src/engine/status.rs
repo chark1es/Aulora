@@ -3,8 +3,8 @@
 use super::{Engine, access::AUDIENCE};
 use crate::{
     Drive, Error,
-    rules::{EARLY_PURGE, PIN_HEADROOM, PUSH_DEADLINE_MS},
-    store::{self, Ending, Link, LinkState},
+    rules::{EARLY_PURGE, PIN_HEADROOM, PUSH_DEADLINE_MS, capture::RESERVE},
+    store::{self, COPY_DONE, Ending, Link, LinkState},
 };
 use aulora_files::{Actor, Host, ObjectStore};
 use sqlx::PgConnection;
@@ -39,6 +39,8 @@ pub struct LinkStatus {
     /// What is still open if the link ends now, to be handed to `end_link`. Only for
     /// those who may end it.
     pub ending: Option<Ending>,
+    /// It is the link of a conflicted copy, which only sends.
+    pub is_copy: bool,
 }
 
 /// The one conflicted copy of a file.
@@ -52,6 +54,8 @@ pub struct CopyStatus {
     pub delivered: bool,
     /// Why it is not delivered, if that is known.
     pub withheld: Option<String>,
+    /// The conflict that it was made for is decided. Nothing goes to it until the next one.
+    pub over: bool,
 }
 
 /// One durable gap.
@@ -115,10 +119,12 @@ const NOTICES: &str = "SELECT j.why FROM drive_jobs j JOIN drive_links l ON l.id
 
 async fn gaps(db: &mut PgConnection, link: &str) -> Result<Vec<GapNote>, Error> {
     let rows = sqlx::query_as::<_, (i64, bool, String, String, Option<String>)>(
-        "SELECT id, EXISTS (SELECT FROM drive_reviews r WHERE r.gap_id=g.id), reason, detail,
-           revision_id FROM drive_gaps g WHERE link_id=$1 ORDER BY id",
+        "SELECT id, detail=$2 OR EXISTS (SELECT FROM drive_reviews r WHERE r.gap_id=g.id), reason,
+           detail, revision_id FROM drive_gaps g WHERE link_id=$1 ORDER BY id",
     )
     .bind(link)
+    // Nobody has to do anything about it: Drive has the version, as without Aulora.
+    .bind(RESERVE)
     .fetch_all(db)
     .await?;
     let gap = |(id, reviewed, reason, detail, revision)| GapNote {
@@ -193,17 +199,19 @@ async fn copy(
     db: &mut PgConnection,
     link: &str,
 ) -> Result<Option<CopyStatus>, Error> {
-    let row = sqlx::query_as::<_, (String, String, Option<String>, bool, Option<String>)>(
+    let row = sqlx::query_as::<_, (String, String, Option<String>, bool, Option<String>, bool)>(
         "SELECT c.drive_file, c.name, c.copy_link, c.copy_link IS NOT NULL AND NOT EXISTS
            (SELECT FROM drive_halts h WHERE h.link_id=c.copy_link AND h.closed_at IS NULL
-            AND h.reason=$2), c.withheld
+            AND h.reason=$2), c.withheld, EXISTS (SELECT FROM drive_halts h
+            WHERE h.link_id=c.copy_link AND h.closed_at IS NULL AND h.reason=$3)
          FROM drive_copies c WHERE c.link_id=$1",
     )
     .bind(link)
     .bind(store::COPY_ACCESS)
+    .bind(COPY_DONE)
     .fetch_optional(db)
     .await?;
-    let Some((drive_file, name, link, delivered, withheld)) = row else {
+    let Some((drive_file, name, link, delivered, withheld, over)) = row else {
         return Ok(None);
     };
     Ok(Some(CopyStatus {
@@ -212,7 +220,22 @@ async fn copy(
         link,
         delivered,
         withheld,
+        over,
     }))
+}
+
+/// The links of a file that people have to know of: the original's first, and that of a
+/// conflicted copy as long as its conflict is open. The caller has checked who asks.
+pub async fn links_of(db: &mut PgConnection, file: &str) -> Result<Vec<String>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT l.id FROM drive_links l WHERE l.file_id=$1 AND l.ended_at IS NULL
+         AND NOT EXISTS (SELECT FROM drive_halts h WHERE h.link_id=l.id
+           AND h.closed_at IS NULL AND h.reason=$2) ORDER BY l.copy_of IS NOT NULL, l.id",
+    )
+    .bind(file)
+    .bind(COPY_DONE)
+    .fetch_all(db)
+    .await?)
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
@@ -258,6 +281,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(LinkStatus {
             waiting_since,
             ending,
+            is_copy: found.copy_of.is_some(),
             audience,
             state: found.state,
             reasons: reasons.bind(link).fetch_all(&mut *db).await?,
@@ -305,20 +329,29 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<(), Error> {
         let mut db = self.pool.acquire().await?;
         let found = self.editable(&mut db, actor, link).await?;
+        // A conflicted copy is read by whoever reads the file, so one yes is for both links.
+        let own = found.copy_of.clone().unwrap_or_else(|| found.id.clone());
+        let copy = store::find_copy(self.files.host(), &mut db, &own).await?;
+        let copy = copy.and_then(|copy| copy.link);
         drop(db);
         let mut db = self.begin().await?;
         // Here and not before: somebody can move the file at the same moment. It stays
         // where it is until this is over.
         let host = self.files.host();
         let agrees = host.agrees(&mut db, &found.file, &actor.member).await?;
-        store::lock_ledger(&mut db, &found.id).await?;
+        store::lock_links(&mut db, &own, copy.as_deref()).await?;
+        let links: Vec<String> = [Some(own), copy].into_iter().flatten().collect();
+        let mut waited = false;
+        for link in &links {
+            waited |= store::lift(&mut db, link, AUDIENCE, self.now()).await?;
+        }
         // A grant that changes from here on differs from what is stored, and
         // stops the link again.
         let refused = if !agrees {
             Some("only somebody who manages the workspace can agree to this")
         } else if host.audience(&mut db, &found.file).await? != reviewed {
             Some("the audience changed: review it again")
-        } else if !store::lift(&mut db, &found.id, AUDIENCE, self.now()).await? {
+        } else if !waited {
             Some("no audience is waiting for review")
         } else {
             None
@@ -327,14 +360,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             db.rollback().await?;
             return Err(Error::Invalid(why));
         }
-        sqlx::query("UPDATE drive_links SET audience=$2 WHERE id=$1")
-            .bind(&found.id)
+        sqlx::query("UPDATE drive_links SET audience=$2 WHERE id=ANY($1)")
+            .bind(&links)
             .bind(reviewed)
             .execute(&mut *db)
             .await?;
         // What came meanwhile was found and not fetched.
-        self.queue_pull(&mut db, &found.id).await?;
-        store::look_now(&mut db, &found.id, self.now()).await?;
+        for link in &links {
+            self.queue_pull(&mut db, link).await?;
+            store::look_now(&mut db, link, self.now()).await?;
+        }
         self.commit(db, "approve the audience").await
     }
 

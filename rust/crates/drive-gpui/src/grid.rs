@@ -10,9 +10,9 @@ use std::{
     time::Duration,
 };
 
-use aulora_api::documents::Content;
+use aulora_api::documents::{Content, Horizontal};
 use aulora_client_edit::{
-    grid::{Area, Axis, Layout, MOST, next},
+    grid::{Area, Axis, LETTERS, Layout, MOST, next},
     look::{Table, letters, name_of},
 };
 use aulora_ui_gpui::kit;
@@ -22,7 +22,11 @@ use gpui::{
     Task, Window, canvas, div, prelude::*, px,
 };
 
-use crate::paper::{Held, Place, Shows, marked};
+use crate::{
+    canvas::{legible, shade},
+    cells::{Form, Forms as _},
+    paper::{Held, Place, Shows, marked},
+};
 
 /// So many empty rows and columns come after the last filled cell, for something new.
 const EMPTY: (usize, usize) = (20, 5);
@@ -37,7 +41,7 @@ const HANDLE: f64 = 24.;
 /// From this height on, a row shows more than one line of a text.
 const TALL: f64 = 44.;
 
-const WAITS: &str = "These cells aren’t here yet.";
+pub const WAITS: &str = "These cells aren’t here yet.";
 const ENDS: &str = "This row ends before that column, so there is no cell to change.";
 const LOCKED: &str = "This cell can’t be changed here.";
 
@@ -145,8 +149,13 @@ pub struct Grid {
     /// So many pixels are above the view, and to the left of it.
     at: (f64, f64),
     /// The row and the column that the keyboard is at.
-    chosen: (usize, usize),
-    layout: Layout,
+    pub chosen: (usize, usize),
+    /// The opposite corner, if somebody has chosen more than one cell.
+    far: Option<(usize, usize)>,
+    /// The cell where the pointer went down, until it is let go.
+    drags: Option<(usize, usize)>,
+    pub layout: Layout,
+    pub form: Form,
     /// Where the cells are in the window.
     area: Rc<Cell<Bounds<Pixels>>>,
     focus: OnceCell<FocusHandle>,
@@ -158,12 +167,15 @@ impl Grid {
     /// Another table is shown, from its beginning.
     pub fn begin(&mut self) {
         (self.at, self.chosen) = ((0., 0.), (0, 0));
+        (self.far, self.drags, self.form.joins) = (None, None, None);
         (self.pull, self.asks) = (None, None);
         self.layout = Layout::default();
     }
 
     /// The table is laid out like this now. `part` is what of it is said, if that isn't all.
     pub fn lay_out(&mut self, new: Layout, part: Option<&Area>) {
+        // The question was about what the cells held before.
+        self.form.joins = None;
         let new = match part {
             Some(part) => new.over(&self.layout, part),
             None => new,
@@ -175,6 +187,14 @@ impl Grid {
         self.layout = new;
         let now = self.axes(MOST, Size::default());
         self.at = (old.0.kept(self.at.0, &now.0), old.1.kept(self.at.1, &now.1));
+    }
+
+    /// All that is chosen.
+    pub fn area(&self) -> Area {
+        match self.far {
+            Some(far) => self.layout.between(self.chosen, far),
+            None => self.layout.around(self.chosen),
+        }
     }
 
     pub fn focus(&self, cx: &App) -> &FocusHandle {
@@ -237,6 +257,8 @@ pub struct Shape {
     wide: f64,
     high: f64,
     end: Option<(usize, usize)>,
+    /// It is one of those that are chosen.
+    chosen: bool,
 }
 
 /// A view that shows a table.
@@ -267,6 +289,15 @@ pub trait Grids: Shows {
         Some(paper.grid.axes(self.extent(held, cx), Size::default()))
     }
 
+    /// Where the last row and the last column meet that hold something. Nothing for a table of which
+    /// only a part is here, since nobody knows it then.
+    fn last_filled(&self) -> Option<(usize, usize)> {
+        let paper = self.paper();
+        let held = paper.held.as_ref().filter(|_| paper.part().is_none())?;
+        let table = held.tables.get(paper.table)?;
+        Some((table.rows.checked_sub(1)?, table.columns.checked_sub(1)?))
+    }
+
     /// Why this cell can't be changed.
     fn no_change(&self, held: &Held, (row, column): (usize, usize)) -> Option<&'static str> {
         let paper = self.paper();
@@ -290,13 +321,59 @@ pub trait Grids: Shows {
         let grid = &mut self.paper_mut().grid;
         // Of cells that are shown as one, the first holds what they show.
         let to = grid.layout.around(to).first();
-        grid.chosen = to;
+        (grid.chosen, grid.far, grid.form.joins) = (to, None, None);
         grid.at = (
             down.showing(grid.at.0, to.0),
             right.showing(grid.at.1, to.1),
         );
         self.rest_at(cx);
         cx.notify();
+    }
+
+    /// Chooses everything from the chosen cell to this one, and brings this one into view.
+    fn reach(&mut self, to: (usize, usize), cx: &mut Context<Self>) {
+        let Some((down, right)) = self.axes(cx) else {
+            return;
+        };
+        let grid = &mut self.paper_mut().grid;
+        (grid.far, grid.form.joins) = (Some(to), None);
+        grid.at = (
+            down.showing(grid.at.0, to.0),
+            right.showing(grid.at.1, to.1),
+        );
+        self.rest_at(cx);
+        cx.notify();
+    }
+
+    /// The cell there, or the nearest one.
+    fn under(&self, at: Point<Pixels>, cx: &App) -> Option<(usize, usize)> {
+        let (down, right) = self.axes(cx)?;
+        let grid = &self.paper().grid;
+        let from = at - grid.area.get().origin;
+        Some((
+            down.under(f64::from(from.y.as_f32()), down.within(grid.at.0)),
+            right.under(f64::from(from.x.as_f32()), right.within(grid.at.1)),
+        ))
+    }
+
+    /// The pointer has gone on with its button down.
+    fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(from), Some(to)) = (self.paper().grid.drags, self.under(at, cx)) else {
+            return;
+        };
+        let far = self.paper().grid.far;
+        // A hand that shakes a little inside of one cell means that cell.
+        if far == Some(to) || far.is_none() && from == to {
+            return;
+        }
+        let grid = &mut self.paper_mut().grid;
+        grid.chosen = grid.layout.around(from).first();
+        self.reach(to, cx);
+    }
+
+    /// Whether all of these cells are here.
+    fn is_here(&self, area: &Area) -> bool {
+        self.paper().part().is_none_or(|part| part.holds(area))
     }
 
     fn scroll_to(&mut self, to: (f64, f64), cx: &mut Context<Self>) {
@@ -361,18 +438,24 @@ pub trait Grids: Shows {
             cx.notify();
             return;
         }
+        self.paper_mut().grid.far = None;
         self.enter_cell(row, column, w, cx);
     }
 
     fn grid_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let mods = stroke.modifiers;
-        if mods.shift || mods.function {
+        if mods.function {
             return;
         }
         let far = mods.control || mods.platform;
         let key = stroke.key.as_str();
-        if matches!(key, "enter" | "f2") && !far && !mods.alt {
+        if key == "escape" && self.paper().grid.far.is_some() {
+            let chosen = self.paper().grid.chosen;
+            self.choose_cell(chosen, cx);
+            return cx.stop_propagation();
+        }
+        if matches!(key, "enter" | "f2") && !far && !mods.alt && !mods.shift {
             if !event.is_held {
                 self.change_chosen(w, cx);
             }
@@ -386,9 +469,19 @@ pub trait Grids: Shows {
             return;
         };
         let grid = &self.paper().grid;
-        let here = grid.layout.around(grid.chosen);
-        if let Some(to) = next(key, &here, (&down, &right), far, mods.alt) {
-            self.choose_cell(to, cx);
+        // With Shift the first cell stays, and the other corner moves.
+        let from = grid.far.filter(|_| mods.shift).unwrap_or(grid.chosen);
+        let here = grid.layout.around(from);
+        // Behind the last cell that holds something there are only empty ones for something new.
+        let last = self.last_filled().filter(|_| far && key == "end");
+        let last = last.map(|(row, column)| (down.up_to(row), right.up_to(column)));
+        let to = last.or_else(|| next(key, &here, (&down, &right), far, mods.alt));
+        if let Some(to) = to {
+            if mods.shift {
+                self.reach(to, cx);
+            } else {
+                self.choose_cell(to, cx);
+            }
             cx.stop_propagation();
         }
     }
@@ -472,13 +565,16 @@ pub trait Grids: Shows {
     /// The cell that the keyboard is at, and a way to change it for whoever uses a pointer.
     fn drawn_chosen(&self, held: &Held, table: &Table, cx: &Context<Self>) -> Div {
         let place = self.paper().grid.chosen;
-        let cell = table.get(place.0, place.1);
-        let cell = cell.as_deref();
-        let one = self.paper().grid.layout.around(place);
-        let holds = cell.map(|cell| cell.typed.as_str()).unwrap_or_default();
+        let grid = &self.paper().grid;
+        let (one, all) = (grid.layout.around(place), grid.area());
+        let holds = table.typed(place.0, place.1);
         let why = self.no_change(held, place);
         let name = named(place, Some(one.last()));
         let words = match why {
+            _ if all != one => {
+                let name = named(all.first(), Some(all.last()));
+                format!("{name}: {} cells are chosen.", all.count())
+            }
             Some(WAITS) => format!("{name}: {WAITS}"),
             _ => format!("{name}: {holds}"),
         };
@@ -494,6 +590,7 @@ pub trait Grids: Shows {
                 Self::change_chosen,
             ))
         })
+        .children(self.form_button(held, cx))
     }
 
     fn drawn_grid(
@@ -514,7 +611,7 @@ pub trait Grids: Shows {
         let (side, top, bar) = (kit::space(4 + 2 * digits), kit::space(7), kit::space(3));
         let long = |own: f64| px(own as f32);
         let strong = |x: Div| x.font_weight(gpui::FontWeight::BOLD);
-        let chosen = grid.chosen;
+        let area = grid.area();
         let head = || {
             div()
                 .absolute()
@@ -542,7 +639,7 @@ pub trait Grids: Shows {
                         .w(long(right.size(column)))
                         .px_2()
                         .truncate()
-                        .when(column == chosen.1, strong)
+                        .when(area.columns.contains(&column), strong)
                         .child(letters(column))
                 });
             let row = head().top_0().h(top).left(side + long(from));
@@ -572,7 +669,7 @@ pub trait Grids: Shows {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .when(row == chosen.0, strong)
+                    .when(area.rows.contains(&row), strong)
                     .child((row + 1).to_string())
             });
             let column = head().left_0().w(side).top(top + long(from));
@@ -583,7 +680,7 @@ pub trait Grids: Shows {
             column.children(own)
         });
         let cells = all.iter().map(|pane| {
-            let own = self.drawn_pane(table, pane, (&down, &right), at, cx);
+            let own = self.drawn_pane(table, pane, (&down, &right), at, &area, cx);
             let from = |scrolls: bool, axis: &Axis| if scrolls { axis.fixed() } else { 0. };
             let own = own
                 .top(long(from(pane.scrolls.0, &down)))
@@ -630,6 +727,7 @@ pub trait Grids: Shows {
                     .right(bar)
                     .bottom(bar)
                     .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press_cells))
                     .child(self.measured(cx))
                     .children(cells),
             )
@@ -646,6 +744,7 @@ pub trait Grids: Shows {
         pane: &Pane,
         (down, right): (&Axis, &Axis),
         at: (f64, f64),
+        area: &Area,
         cx: &Context<Self>,
     ) -> Div {
         // From the upper left corner of the pane.
@@ -677,6 +776,7 @@ pub trait Grids: Shows {
                     wide,
                     high,
                     end: None,
+                    chosen: area.has((row, column)),
                 };
                 let cell = self.drawn_cell(table, (row, column), &shape, cx);
                 cell.into_any_element()
@@ -689,12 +789,13 @@ pub trait Grids: Shows {
                 .flex()
                 .children(cells)
         });
-        let ones = merged.iter().map(|area| {
-            let (first, end) = (area.first(), (area.rows.end, area.columns.end));
+        let ones = merged.iter().map(|one| {
+            let (first, end) = (one.first(), (one.rows.end, one.columns.end));
             let shape = Shape {
                 wide: left(end.1) - left(first.1),
                 high: top(end.0) - top(first.0),
-                end: Some(area.last()),
+                end: Some(one.last()),
+                chosen: area.has(first),
             };
             // It can reach over into another pane. Only one of them says what it is.
             let owns = pane.scrolls == (first.0 >= down.frozen, first.1 >= right.frozen);
@@ -712,20 +813,56 @@ pub trait Grids: Shows {
                 }
             }
         });
+        // Around all that are chosen, as far as it is in view.
+        let around = (*area != layout.around(area.first())).then(|| {
+            let seen = &pane.seen;
+            let rows = area.rows.start.max(seen.rows.start.saturating_sub(1))
+                ..area.rows.end.min(seen.rows.end + 1);
+            let columns = area.columns.start.max(seen.columns.start.saturating_sub(1))
+                ..area.columns.end.min(seen.columns.end + 1);
+            let focus = kit::color(self.at().colors(cx).focus);
+            div()
+                .absolute()
+                .top(long(top(rows.start)))
+                .left(long(left(columns.start)))
+                .h(long((top(rows.end) - top(rows.start)).max(0.)))
+                .w(long((left(columns.end) - left(columns.start)).max(0.)))
+                .border_1()
+                .border_color(focus)
+                .bg(focus.alpha(0.12))
+        });
         div()
             .absolute()
             .overflow_hidden()
             .children(lines)
             .children(ones)
+            .children(around)
     }
 
-    /// Says where the cells are, and follows a pointer that holds a bar wherever it goes.
+    /// Somebody may want to go on from here to choose more.
+    fn press_cells(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // A line that somebody types would be about another cell.
+        if event.modifiers.shift || self.paper().typed(cx).is_some() {
+            return;
+        }
+        let at = self.under(event.position, cx);
+        self.paper_mut().grid.drags = at;
+        cx.notify();
+    }
+
+    /// Says where the cells are, and follows a pointer that holds a bar or chooses cells wherever
+    /// it goes.
     fn measured(&self, cx: &Context<Self>) -> AnyElement {
         let grid = &self.paper().grid;
-        let (area, pulls) = (grid.area.clone(), grid.pull.is_some());
+        let (area, pulls) = (
+            grid.area.clone(),
+            grid.pull.is_some() || grid.drags.is_some(),
+        );
         let (first, second) = (cx.weak_entity(), cx.weak_entity());
         canvas(
             move |bounds, _, cx| {
+                #[cfg(feature = "fixtures")]
+                crate::fixtures::drawn(bounds);
                 if area.replace(bounds) == bounds {
                     return;
                 }
@@ -747,15 +884,16 @@ pub trait Grids: Shows {
                         let _ = moves.update(cx, |this, cx| {
                             if event.pressed_button == Some(MouseButton::Left) {
                                 this.pull_bar(event.position, cx);
+                                this.drag_to(event.position, cx);
                             } else {
-                                this.let_bar_go(cx);
+                                this.let_go_of_it(cx);
                             }
                         });
                     }
                 });
                 w.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                     if phase.bubble() {
-                        let _ = second.update(cx, |this, cx| this.let_bar_go(cx));
+                        let _ = second.update(cx, |this, cx| this.let_go_of_it(cx));
                     }
                 });
             },
@@ -764,8 +902,9 @@ pub trait Grids: Shows {
         .into_any_element()
     }
 
-    fn let_bar_go(&mut self, cx: &mut Context<Self>) {
-        self.paper_mut().grid.pull = None;
+    fn let_go_of_it(&mut self, cx: &mut Context<Self>) {
+        let grid = &mut self.paper_mut().grid;
+        (grid.pull, grid.drags) = (None, None);
         cx.notify();
     }
 
@@ -841,6 +980,16 @@ pub trait Grids: Shows {
         let chosen = paper.grid.chosen == (row, column);
         let id = self.part(&format!("cell.{name}"));
         let marks = cell.map(|cell| cell.marks).unwrap_or_default();
+        let format = cell.and_then(|cell| cell.format.as_deref());
+        let fill = format.and_then(|format| shade(format.fill.as_deref()?));
+        let ink = format.and_then(|format| shade(format.color.as_deref()?));
+        // Letters can be read on whatever is behind them, also in the dark.
+        let ink = (fill.is_some() || ink.is_some()).then(|| {
+            let page = kit::color(colors.chat).into();
+            legible(ink, Some(fill.unwrap_or(page)))
+        });
+        let size = format.and_then(|format| format.size).unwrap_or(LETTERS);
+        let size = (size / LETTERS).clamp(0.5, 8.);
         let edge = if chosen { colors.focus } else { colors.border };
         let place = Place::Cell {
             table: paper.table,
@@ -849,7 +998,7 @@ pub trait Grids: Shows {
         };
         let found = paper.is_found(place);
         let scale = f64::from(kit::space(100).as_f32()) / 400.;
-        let tall = shape.high >= TALL * scale;
+        let tall = shape.high >= TALL * scale * size.max(1.);
         div()
             .id(id.clone())
             .accessibility_id(id)
@@ -857,7 +1006,7 @@ pub trait Grids: Shows {
             .aria_label(spoken)
             .aria_row_index(row + 1)
             .aria_column_index(column + 1)
-            .aria_selected(chosen)
+            .aria_selected(shape.chosen)
             .when(chosen, |x| x.aria_active_descendant().border_2())
             .when(!chosen, |x| x.border_1())
             .border_color(kit::color(edge))
@@ -868,6 +1017,9 @@ pub trait Grids: Shows {
             .h_full()
             .px_2()
             .overflow_hidden()
+            .when_some(fill, |x, fill| x.bg(fill))
+            .when_some(ink, |x, ink| x.text_color(ink))
+            .when(size != 1., |x| x.text_size(kit::usual() * size as f32))
             .when_some(found, |x, now| {
                 let behind = if now {
                     colors.selection
@@ -877,11 +1029,23 @@ pub trait Grids: Shows {
                 x.bg(kit::color(behind)).text_color(kit::color(colors.ink))
             })
             .when(!here, |x| x.text_color(kit::color(colors.text_muted)))
-            .child(marked(div().when(!tall, |x| x.truncate()), marks).child(shown.to_owned()))
+            .child(
+                marked(div().flex_1().min_w_0(), marks)
+                    .when(!tall, |x| x.truncate())
+                    .map(|x| match cell.and_then(|cell| cell.side) {
+                        Some(Horizontal::Right) => x.text_right(),
+                        Some(Horizontal::Center) => x.text_center(),
+                        _ => x,
+                    })
+                    .child(shown.to_owned()),
+            )
             .when(note.is_some(), |x| x.child("*"))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if this.is_busy(cx) {
                     return;
+                }
+                if event.modifiers().shift {
+                    return this.reach((row, column), cx);
                 }
                 this.choose_cell((row, column), cx);
                 if event.click_count() == 2 {

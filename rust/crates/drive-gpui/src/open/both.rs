@@ -110,7 +110,9 @@ impl FileView {
                     cx.new(|cx| PdfView::new(host, access, of, own, name, cx))
                 }))
             }
-            Some(Viewer::Nothing | Viewer::Pages(_)) | None => Sides::Apart,
+            Some(Viewer::Nothing | Viewer::Pages(_) | Viewer::Film | Viewer::Sound) | None => {
+                Sides::Apart
+            }
             Some(_) => Sides::Loading,
         };
         let is_loading = matches!(sides, Sides::Loading);
@@ -191,7 +193,7 @@ impl FileView {
         if base.is_none() && !base_is_gone {
             return;
         }
-        let words = Comparison::new(current, other, base).map(Rc::new);
+        let words = Comparison::in_region(current, other, base, region(cx)).map(Rc::new);
         let Some(both) = &mut self.both else { return };
         let Some(words) = words else {
             both.sides = Sides::Apart;

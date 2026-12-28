@@ -568,6 +568,30 @@ async fn connections_queries_and_message_sizes_are_bounded() {
 }
 
 #[tokio::test]
+async fn a_live_socket_also_leaves_its_place_after_a_while() {
+    let limits = Limits {
+        ping: Duration::from_millis(100),
+        whole: Duration::from_millis(1000),
+        ..Limits::default()
+    };
+    let server = Server::behind(Arc::new(Semaphore::new(1)), "Harbor", limits).await;
+    let mut first = server.socket().await;
+    first.connect().await;
+    let mut second = Box::pin(server.socket());
+    let soon = Duration::from_millis(200);
+    assert!(timeout(soon, &mut second).await.is_err(), "it waits");
+    // It answers every ping, because it reads.
+    let reason = loop {
+        match first.next().await {
+            Ok(message) => assert_eq!(message, json!({"type": "Ping"})),
+            Err(reason) => break reason,
+        }
+    };
+    assert_eq!(reason, "Connect again");
+    timeout(WAIT, second).await.unwrap().connect().await;
+}
+
+#[tokio::test]
 async fn silent_sockets_close_and_live_ones_are_pinged() {
     let limits = Limits {
         handshake: Duration::from_millis(300),

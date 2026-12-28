@@ -223,6 +223,7 @@ pub(crate) async fn serve(
 ) {
     let mut session = Session::default();
     let opened = Instant::now();
+    let end = opened + limits.whole;
     let mut heard = opened;
     let mut ping = interval_at(opened + limits.ping, limits.ping);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -269,6 +270,7 @@ pub(crate) async fn serve(
                 Some(json!({"type": "Ping"}))
             }
             () = sleep_until(deadline) => break (close_code::AWAY, "Idle"),
+            () = sleep_until(end) => break (close_code::AWAY, "Connect again"),
         };
         if let Some(reply) = reply
             && !send(

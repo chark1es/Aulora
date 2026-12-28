@@ -4,8 +4,14 @@ use crate::{chat::tests::Stage, desktop::tests::type_in, settings_tests::refuse}
 use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
     Code, Server,
-    documents::{Block, CellContent, Content, Paragraph, Text, TextKind, Word},
+    documents::{
+        Block, CellContent, CellFormat, Content, Paragraph, SheetEdit, Text, TextFormat, TextKind,
+        Word, WordEdit,
+    },
+    files::File,
 };
+use aulora_storage::DraftSave;
+use aulora_ui_gpui::kit;
 use gpui::{
     Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
@@ -21,13 +27,43 @@ const FIND: &str = if cfg!(target_os = "macos") {
     "ctrl-f"
 };
 
-/// Goes on with Tab until something has the keyboard whose name begins like this.
+/// What the slides, the shapes and the buttons for a shape are called. Each of these is one stop for
+/// Tab, and the arrow keys go through it.
+const WALKS: [&str; 8] = [
+    "Slide ",
+    "Shape: ",
+    "Text: ",
+    "Picture: ",
+    "Left",
+    "Narrower",
+    "Fill: ",
+    "Line: ",
+];
+
+/// Goes on with Tab until something has the keyboard whose name begins like this, and with the arrow
+/// keys through what is one stop.
 fn tab_until(stage: &Stage, beginning: &str, cx: &mut TestAppContext) {
     let mut passed = vec![];
     for _ in 0..100 {
-        let here = stage.focused(cx);
+        let mut here = stage.focused(cx);
         if here.starts_with(beginning) {
             return;
+        }
+        // The canvas is called after its slide, and moves a shape by the same keys.
+        let walks = WALKS.iter().any(|own| here.starts_with(own)) && !here.contains(" with ");
+        if walks {
+            stage.press("home", cx);
+            loop {
+                let next = stage.focused(cx);
+                if next.starts_with(beginning) {
+                    return;
+                }
+                stage.press("down", cx);
+                here = stage.focused(cx);
+                if here == next {
+                    break;
+                }
+            }
         }
         passed.push(here);
         stage.press("tab", cx);
@@ -342,6 +378,7 @@ fn lines_of(lines: &[&str]) -> Content {
             text: (*text).into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: None,
             align: None,
             list: None,
@@ -447,11 +484,8 @@ fn a_large_sheet_is_changed_at_its_far_end(cx: &mut TestAppContext) {
     assert!(has(&cells(&stage, cx), "A900020: "));
 
     tab_until(&stage, "Table Costs", cx);
+    // The last cell that holds something, and not the empty rows behind it.
     stage.press("ctrl-end", cx);
-    for _ in 0..20 {
-        stage.press("up", cx);
-    }
-    stage.press("left left left left", cx);
     assert!(has(&cells(&stage, cx), "XEZ900000: last"));
     stage.press("enter", cx);
     assert_eq!(stage.focused(cx), "Content of XEZ900000");
@@ -499,6 +533,7 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     sheet["merged"] = json!(["B2:C3"]);
     sheet["columns"] = json!([{"first": 4, "last": 4, "width": null, "hidden": true}]);
     sheet["rows"] = json!([{"row": 5, "height": 45.0, "hidden": false}]);
+    content["holds"]["cells"][0]["parted"] = json!(["B2"]);
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
     stage.answer("files.open", &opened, cx);
@@ -518,18 +553,17 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     stage.press("down right right", cx);
     stage.press("enter", cx);
     assert_eq!(stage.focused(cx), "Content of E2");
+    let warning = "all of it gets one look";
+    assert!(!stage.page(cx).contains(warning));
     stage.press("escape", cx);
     assert_eq!(stage.focused(cx), "Table Costs");
     stage.press("left enter", cx);
     assert_eq!(stage.focused(cx), "Content of B2");
+    assert!(stage.page(cx).contains(warning));
     stage.press("escape", cx);
 
-    // The first row stays in sight at the other end, and no cell is there twice. The grid ends 20
-    // empty rows below the last one that holds something, which can be more than fit.
+    // The first row stays in sight at the other end, and no cell is there twice.
     stage.press("ctrl-end", cx);
-    for _ in 0..20 {
-        stage.press("up", cx);
-    }
     let mut all = cells(&stage, cx);
     assert!(has(&all, "A1: month") && has(&all, "A500: end"), "{all:?}");
     assert!(!has(&all, "A2: "));
@@ -537,6 +571,168 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     all.sort();
     all.dedup();
     assert_eq!(all.len(), count);
+}
+
+#[gpui::test]
+fn cells_get_a_format_and_become_one_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut file = file(1);
+    (file["name"], file["format"]) = (json!("costs.xlsx"), json!("xlsx"));
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    let has = |revision: i64| {
+        let content = costs(&[("A1", "month"), ("B2", "May"), ("C2", "June")]);
+        json!({"revision": revision, "parts": 1, "content": content})
+    };
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files/view", &has(1), cx);
+    says(&mut stage, "A1: month", cx);
+
+    // Shift chooses more, and Escape goes back to the first of them.
+    tab_until(&stage, "Table Costs", cx);
+    stage.press("down right shift-right shift-down", cx);
+    says(&mut stage, "B2 to C3: 4 cells are chosen.", cx);
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("cells are chosen"));
+    stage.press("shift-right", cx);
+    says(&mut stage, "B2 to C2: 2 cells are chosen.", cx);
+    press_on(&stage, "Format", cx);
+    press_on(&stage, "Number format", cx);
+    press_on(&stage, "12%", cx);
+    let steps = |edits: &Value| -> Vec<SheetEdit> {
+        assert_eq!(edits["kind"], "workbook");
+        serde_json::from_value(edits["steps"].clone()).unwrap()
+    };
+    let number = SheetEdit::FormatCells {
+        sheet: "Costs".into(),
+        range: "B2:C2".into(),
+        format: CellFormat {
+            number: Some("0%".into()),
+            ..CellFormat::default()
+        },
+    };
+    assert_eq!(steps(&saves(&mut stage, &has(2), cx)), [number]);
+
+    // They are still chosen. What would go is said before it goes.
+    says(&mut stage, "B2 to C2: 2 cells are chosen.", cx);
+    press_on(&stage, "Show them as one cell", cx);
+    says(
+        &mut stage,
+        "One other cell holds something, and that goes.",
+        cx,
+    );
+    press_on(&stage, "Leave them", cx);
+    settles(cx);
+    assert!(!stage.page(cx).contains("One other cell"));
+    assert!(stage.question("files/edit").is_none());
+    press_on(&stage, "Show them as one cell", cx);
+    press_on(&stage, "Empty them and show all as one", cx);
+    let mut now = has(3);
+    now["content"]["holds"]["sheets"][0]["merged"] = json!(["B2:C2"]);
+    now["content"]["holds"]["cells"][0]["cells"][2]["holds"] = json!(CellContent::Empty);
+    let wanted = [
+        SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: "C2".into(),
+            seen: CellContent::Text("June".into()),
+            content: CellContent::Empty,
+        },
+        SheetEdit::MergeCells {
+            sheet: "Costs".into(),
+            range: "B2:C2".into(),
+        },
+    ];
+    assert_eq!(steps(&saves(&mut stage, &now, cx)), wanted);
+    says(&mut stage, "B2 to C2: May", cx);
+    press_on(&stage, "Split the cells", cx);
+    let apart = SheetEdit::UnmergeCells {
+        sheet: "Costs".into(),
+        range: "B2:C2".into(),
+    };
+    assert_eq!(steps(&saves(&mut stage, &has(4), cx)), [apart]);
+}
+
+#[gpui::test]
+fn a_percentage_that_is_typed_is_a_number_unless_somebody_wants_a_text(cx: &mut TestAppContext) {
+    let first = costs(&[("A1", "share")]);
+    let mut stage = open_as("costs.xlsx", "xlsx", &first, cx);
+    says(&mut stage, "A1: share", cx);
+    tab_until(&stage, "Table Costs", cx);
+    stage.press("down enter", cx);
+    assert_eq!(stage.focused(cx), "Content of A2");
+    type_in(stage.window, "25%", cx);
+    stage.press("enter", cx);
+    says(
+        &mut stage,
+        "A2: “25%” was read as 25%, which is the number 0.25.",
+        cx,
+    );
+    let set = |seen, content| SheetEdit::Set {
+        sheet: "Costs".into(),
+        cell: "A2".into(),
+        seen,
+        content,
+    };
+    let format = |number: &str| SheetEdit::FormatCells {
+        sheet: "Costs".into(),
+        range: "A2".into(),
+        format: CellFormat {
+            number: Some(number.into()),
+            ..CellFormat::default()
+        },
+    };
+    let quarter = CellContent::Number(0.25);
+    let both = costs(&[("A1", "share"), ("A2", "25%")]);
+    let mut now = json!({"revision": 2, "parts": 1, "content": both});
+    now["content"]["holds"]["formats"] = json!([{}, {"number": "0%"}]);
+    now["content"]["holds"]["cells"][0]["cells"][1] =
+        json!({"at": "A2", "holds": quarter, "result": null, "format": 1});
+    let edits = saves(&mut stage, &now, cx);
+    let steps = [set(CellContent::Empty, quarter.clone()), format("0%")];
+    assert_eq!(edits["steps"], json!(steps));
+
+    // It still says so once that is saved.
+    press_on(&stage, "Keep it as text", cx);
+    let text = CellContent::Text("25%".into());
+    now["revision"] = json!(3);
+    now["content"]["holds"]["cells"][0]["cells"][1] =
+        json!({"at": "A2", "holds": text, "result": null, "format": 0});
+    let edits = saves(&mut stage, &now, cx);
+    assert_eq!(
+        edits["steps"],
+        json!([set(quarter, text), format("General")])
+    );
+    assert!(!stage.page(cx).contains("was read as"));
+}
+
+#[gpui::test]
+fn cells_are_chosen_with_the_pointer(cx: &mut TestAppContext) {
+    let mut stage = open_costs([30, 9], &[], cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    // Rows have two digits here. A frame of two pixels is around everything.
+    let grid = view.debug_bounds("grid").unwrap();
+    let there = |row: u16, column: u16| {
+        let (x, y) = (
+            kit::space(8 + 30 * column + 15),
+            kit::space(7 + 8 * row + 4),
+        );
+        grid.origin + point(x + px(2.), y + px(2.))
+    };
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_down(there(2, 2), left, plain);
+    view.simulate_mouse_move(there(1, 1), left, plain);
+    view.simulate_mouse_move(there(0, 1), left, plain);
+    view.simulate_mouse_up(there(0, 1), left, plain);
+    says(&mut stage, "B1 to C3: 6 cells are chosen.", cx);
+    // It has let go, so nothing more is chosen on the way.
+    view.simulate_mouse_move(there(4, 0), None::<MouseButton>, plain);
+    says(&mut stage, "B1 to C3: 6 cells are chosen.", cx);
+    view.simulate_click(there(0, 0), plain);
+    says(&mut stage, "A1: first", cx);
+    assert!(!stage.page(cx).contains("cells are chosen"));
+    view.simulate_click(there(3, 1), Modifiers::shift());
+    says(&mut stage, "A1 to B4: 8 cells are chosen.", cx);
 }
 
 #[gpui::test]
@@ -913,7 +1109,7 @@ fn a_picture_that_is_here_goes_to_others_only_after_an_answer(cx: &mut TestAppCo
     assert_eq!(stage.focused(cx), "Move to");
     stage.tab_to("general", cx);
     stage.press("enter", cx);
-    says(&mut stage, "Looking at the picture first", cx);
+    says(&mut stage, "Looking at the file first", cx);
     let told = json!({"revision": 1, "current": {}, "older": {"place": true}});
     stage.answer("files/tells", &told, cx);
     says(
@@ -1046,6 +1242,41 @@ fn a_text_from_windows_is_typed_into_and_keeps_its_line_ends(cx: &mut TestAppCon
     assert_eq!(text, "one\r\nxy\r\ntwo\r\n", "{edits}");
 }
 
+#[gpui::test]
+fn two_versions_are_decided_between_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let opened = json!({"file": file(3), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened, cx);
+    let waits = json!([{"id": 7, "base": 1, "tip": 2, "fromDrive": false}]);
+    stage.answer("files.conflicts", &waits, cx);
+    let part = |revision: i64, words: &str| {
+        let content = json!({"kind": "text", "holds": {"kind": "text", "text": [words]}});
+        json!({"revision": revision, "parts": 1, "content": content})
+    };
+    stage.answer("files/view", &part(3, "blue tiles"), cx);
+    says(&mut stage, "Decide between versions (1)", cx);
+    press_on(&stage, "Decide between versions (1)", cx);
+    says(&mut stage, "Version 2 waits beside version 3", cx);
+    // Somebody can read the other one first.
+    press_on(&stage, "Look at it", cx);
+    stage.answer("files/view", &part(2, "green tiles"), cx);
+    says(&mut stage, "green tiles", cx);
+    press_on(&stage, "Keep the other one", cx);
+    stage.wait("the decision", cx, |this, _| {
+        this.question("files/resolve").is_some()
+    });
+    let decided = stage.question("files/resolve").unwrap();
+    // It counts for these two versions, and for no later ones.
+    let seen = (&decided["conflict"], &decided["head"], &decided["tip"]);
+    assert_eq!(seen, (&json!(7), &json!(3), &json!(2)));
+    assert_eq!(
+        decided["decision"],
+        json!({"kind": "keep", "side": "other"})
+    );
+}
+
 /// How wide and how high the slides of these tests are.
 const SLIDE: (i64, i64) = (9_144_000, 6_858_000);
 
@@ -1095,19 +1326,79 @@ fn settles(cx: &TestAppContext) {
     }
 }
 
-/// The only step that is saved now. The server takes it, and has this then.
+/// The only step that is saved now, of a presentation. The server takes it, and has this then.
 fn takes(stage: &mut Stage, now: &Value, cx: &mut TestAppContext) -> Value {
+    let edits = saves(stage, now, cx);
+    assert_eq!(edits["kind"], "deck");
+    assert_eq!(edits["steps"].as_array().unwrap().len(), 1, "{edits}");
+    edits["steps"][0].clone()
+}
+
+/// What is saved now. The server takes it, and has this then.
+fn saves(stage: &mut Stage, now: &Value, cx: &mut TestAppContext) -> Value {
     settles(cx);
     let revision = now["revision"].clone();
     let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
         "saved": {"revision": revision, "head": revision, "conflict": null, "fork": null}});
     stage.wait("an edit", cx, |this, _| this.is_asked("files/edit", &saved));
     let edits = stage.question("files/edit").unwrap()["edits"].clone();
-    assert_eq!(edits["kind"], "deck");
-    assert_eq!(edits["steps"].as_array().unwrap().len(), 1, "{edits}");
     stage.answer("files/edit", &saved, cx);
     stage.answer("files/view", now, cx);
-    edits["steps"][0].clone()
+    edits
+}
+
+/// Nobody has to pass every shape and every colour to get further.
+#[gpui::test]
+fn slides_shapes_and_buttons_are_one_stop_each(cx: &mut TestAppContext) {
+    let boat = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
+    let mut deck = boats(1, &boat, &Value::Null);
+    let slides = &mut deck["content"]["holds"]["slides"];
+    let one = slides[0].clone();
+    *slides = json!([one, one, one]);
+    let mut stage = open_as("boats.pptx", "pptx", &deck["content"], cx);
+    says(&mut stage, "Slide 1 with 2 shapes", cx);
+    let goes = |stage: &Stage, keys, name: &str, cx: &mut TestAppContext| {
+        stage.press(keys, cx);
+        let here = stage.focused(cx);
+        assert!(
+            here.starts_with(name),
+            "{keys} goes to {here}, not to {name}"
+        );
+    };
+    press_on(&stage, "Slide 2", cx);
+    says(&mut stage, "Slide 2 with 2 shapes", cx);
+    goes(&stage, "end", "Slide 3", cx);
+    // There is nothing behind the last one.
+    goes(&stage, "down", "Slide 3", cx);
+    goes(&stage, "home", "Slide 1", cx);
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let focus = page["gpui_focus"].as_str().unwrap();
+    let said = page["nodes"][focus]["aria"].to_string();
+    assert!(
+        said.contains("\"position_in_set\":1") && said.contains("\"size_of_set\":3"),
+        "{said}"
+    );
+
+    goes(&stage, "tab", "Slide 2 with 2 shapes", cx);
+    // In both directions the shown slide is next, wherever somebody was in the list.
+    goes(&stage, "shift-tab", "Slide 2", cx);
+    goes(&stage, "tab", "Slide 2 with 2 shapes", cx);
+    goes(&stage, "tab", "Options for Slide 2", cx);
+    goes(&stage, "tab", "Shape: Lake", cx);
+    goes(&stage, "down", "Shape: Boat", cx);
+    stage.press("enter", cx);
+    // Now there are two lines of buttons for it, and the list is entered where it is.
+    assert_eq!(stage.focused(cx), "Slide 2 with 2 shapes");
+    goes(&stage, "tab", "Left", cx);
+    goes(&stage, "right", "Right", cx);
+    goes(&stage, "tab", "Fill: none", cx);
+    goes(&stage, "end", "Line: ", cx);
+    goes(&stage, "tab", "Options for Slide 2", cx);
+    goes(&stage, "tab", "Shape: Boat", cx);
+    goes(&stage, "shift-tab", "Options for Slide 2", cx);
+    goes(&stage, "shift-tab", "Line: ", cx);
+    goes(&stage, "shift-tab", "Right", cx);
+    goes(&stage, "shift-tab", "Slide 2 with 2 shapes", cx);
 }
 
 #[gpui::test]
@@ -1160,6 +1451,63 @@ fn a_shape_is_moved_resized_and_painted_with_the_keyboard_alone(cx: &mut TestApp
         (&json!("style_shape"), &json!(3))
     );
     assert_eq!((&step["fill"], &step["line"]), (&blue, &Value::Null));
+}
+
+#[gpui::test]
+fn a_change_is_taken_back_and_nothing_of_others_with_it(cx: &mut TestAppContext) {
+    let first = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
+    let second = placed(2_090_000, 2_000_000, 3_000_000, 1_500_000);
+    let mac = cfg!(target_os = "macos");
+    let undo = if mac { "cmd-z" } else { "ctrl-z" };
+    let mut stage = open_boats(&first, cx);
+    press_on(&stage, "Shape: Boat", cx);
+    stage.press("right", cx);
+    takes(&mut stage, &boats(2, &second, &Value::Null), cx);
+    says(&mut stage, "5.8 cm from the left", cx);
+
+    // The keys work from the slide, and the version from before becomes a new one.
+    tab_until(&stage, "Slide 1 with 2 shapes", cx);
+    stage.press(undo, cx);
+    let brought = |stage: &mut Stage, cx: &mut TestAppContext| {
+        stage.wait("a version", cx, |this, _| {
+            this.question("files/restore").is_some()
+        });
+        let own = stage.question("files/restore").unwrap();
+        (own["revision"].clone(), own["base"].clone())
+    };
+    assert_eq!(brought(&mut stage, cx), (json!(1), json!(2)));
+    let saved = json!({"revision": 3, "head": 3, "conflict": null, "fork": null});
+    stage.answer("files/restore", &saved, cx);
+    let opened = |revision: i64| {
+        let mut file = file(revision);
+        (file["name"], file["format"]) = (json!("boats.pptx"), json!("pptx"));
+        json!({"file": file, "way": "edit_original", "reason": null,
+            "url": "/v2/files/content/a", "links": []})
+    };
+    stage.answer("files.open", &opened(3), cx);
+    stage.answer("files/view", &boats(3, &first, &Value::Null), cx);
+    says(&mut stage, "5.6 cm from the left", cx);
+
+    // Another change, and then somebody else saves too.
+    press_on(&stage, "Shape: Boat", cx);
+    stage.press("right", cx);
+    takes(&mut stage, &boats(4, &second, &Value::Null), cx);
+    stage.wait("the file's stream", cx, |this, _| {
+        let own = |frame: &Value| frame["stream"] == "file:lake";
+        this.frames.iter().any(own)
+    });
+    let now = json!({"file": opened(5)["file"], "conflicts": []});
+    stage.snapshot("file:lake", 5, now, cx);
+    std::thread::sleep(Duration::from_millis(1_100));
+    cx.executor().advance_clock(Duration::from_millis(1_100));
+    stage.answer("files.open", &opened(5), cx);
+    stage.answer("files/view", &boats(5, &second, &Value::Null), cx);
+    press_on(&stage, "Undo", cx);
+    says(&mut stage, "Going back would take away what they did", cx);
+    assert!(stage.question("files/restore").is_none());
+    press_on(&stage, "Put it beside the current one", cx);
+    // Over the version that was one's own, so it can't become the current one.
+    assert_eq!(brought(&mut stage, cx), (json!(1), json!(4)));
 }
 
 #[gpui::test]
@@ -1633,6 +1981,85 @@ fn a_line_far_down_in_a_word_file_comes_into_view(cx: &mut TestAppContext) {
     assert_eq!(stage.focused(cx), "Find in this file");
 }
 
+#[gpui::test]
+fn a_part_of_a_line_is_changed_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let has = |revision: i64, runs: &Value| {
+        let mut content = serde_json::to_value(lines_of(&["The boat house", "The lake"])).unwrap();
+        content["holds"]["blocks"][0]["runs"] = runs.clone();
+        json!({"revision": revision, "parts": 1, "content": content})
+    };
+    let first = has(1, &json!([]));
+    let mut stage = open_as("walk.docx", "docx", &first["content"], cx);
+    press_on(&stage, "Change: The boat house", cx);
+    says(&mut stage, "These are for the whole line.", cx);
+    // The word at its end.
+    stage.press("shift-left shift-left shift-left shift-left shift-left", cx);
+    says(&mut stage, "These are for the selected letters.", cx);
+    let mac = cfg!(target_os = "macos");
+    stage.press(if mac { "cmd-b" } else { "ctrl-b" }, cx);
+    let step = |edits: &Value, format: TextFormat| {
+        let steps: Vec<WordEdit> = serde_json::from_value(edits["steps"].clone()).unwrap();
+        let wanted = WordEdit::FormatText {
+            paragraph: 0,
+            seen: "The boat house".into(),
+            start: 9,
+            end: 14,
+            format,
+            clear: false,
+        };
+        assert_eq!(steps, [wanted]);
+    };
+    let bold = json!([{"start": 0, "end": 9, "format": {}},
+        {"start": 9, "end": 14, "format": {"bold": true}}]);
+    let edits = saves(&mut stage, &has(2, &bold), cx);
+    let format = TextFormat {
+        bold: Some(true),
+        ..TextFormat::default()
+    };
+    step(&edits, format);
+
+    // The same letters are still selected, for whatever comes next.
+    says(&mut stage, "These are for the selected letters.", cx);
+    press_on(&stage, "Colours", cx);
+    press_on(&stage, "Text: red", cx);
+    let edits = saves(&mut stage, &has(3, &bold), cx);
+    let format = TextFormat {
+        color: Some("d93025".into()),
+        ..TextFormat::default()
+    };
+    step(&edits, format);
+
+    // An address without a kind is that of a page, and one that isn't an address says so.
+    press_on(&stage, "Link", cx);
+    assert_eq!(stage.focused(cx), "Where it leads to");
+    type_in(stage.window, "the boat house", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "A link leads to a page, such as", cx);
+    assert_eq!(stage.focused(cx), "Where it leads to");
+    stage.press(if mac { "cmd-a" } else { "ctrl-a" }, cx);
+    type_in(stage.window, "example.org", cx);
+    stage.press("enter", cx);
+    let mut now = has(4, &bold);
+    now["content"]["holds"]["blocks"][0]["links"] =
+        json!([{"start": 9, "end": 14, "target": "https://example.org"}]);
+    let link = |target: &str| {
+        let wanted = WordEdit::Link {
+            paragraph: 0,
+            seen: "The boat house".into(),
+            start: 9,
+            end: 14,
+            target: target.into(),
+        };
+        json!([wanted])
+    };
+    let edits = saves(&mut stage, &now, cx);
+    assert_eq!(edits["steps"], link("https://example.org"));
+    says(&mut stage, "It leads to https://example.org", cx);
+    press_on(&stage, "Take the link away", cx);
+    let edits = saves(&mut stage, &has(5, &bold), cx);
+    assert_eq!(edits["steps"], link(""));
+}
+
 /// The slide that is shown, as the list of slides names it.
 fn slide_shown(stage: &Stage, cx: &mut TestAppContext) -> String {
     let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
@@ -1718,21 +2145,27 @@ fn a_sheet_that_is_here_as_a_whole_says_nothing_of_the_kind(cx: &mut TestAppCont
     assert!(!stage.page(cx).contains(SOME));
 }
 
+fn walk(revision: i64) -> Value {
+    let mut file = file(revision);
+    (file["name"], file["format"]) = (json!("walk.pdf"), json!("pdf"));
+    json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []})
+}
+
+/// It has one page, which lies on its side in the file.
+fn walk_holds(revision: i64, annotations: &Value) -> Value {
+    json!({"revision": revision, "parts": 1, "content": {"kind": "pdf", "holds": {"pages": [{
+        "crop": {"left": 0.0, "bottom": 0.0, "right": 100.0, "top": 200.0},
+        "rotate": 90, "userUnit": 1.0, "annotations": annotations}]}}})
+}
+
+fn walk_pages() -> Value {
+    json!({"sizes": [[200.0, 100.0]], "url": "/v2/files/pages/t1"})
+}
+
 #[gpui::test]
 fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
-    let opened = |revision: i64| {
-        let mut file = file(revision);
-        (file["name"], file["format"]) = (json!("walk.pdf"), json!("pdf"));
-        json!({"file": file, "way": "edit_original", "reason": null,
-            "url": "/v2/files/content/a", "links": []})
-    };
-    // One page that lies on its side in the file.
-    let about = |revision: i64, annotations: Value| {
-        json!({"revision": revision, "parts": 1, "content": {"kind": "pdf", "holds": {"pages": [{
-            "crop": {"left": 0.0, "bottom": 0.0, "right": 100.0, "top": 200.0},
-            "rotate": 90, "userUnit": 1.0, "annotations": annotations}]}}})
-    };
-    let pages = json!({"sizes": [[200.0, 100.0]], "url": "/v2/files/pages/t1"});
+    let pages = walk_pages();
     let words = "The lake";
     let boxes: Vec<[f32; 4]> = (0..words.chars().count())
         .map(|at| [10. + at as f32 * 5., 20., 15. + at as f32 * 5., 30.])
@@ -1741,9 +2174,9 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
 
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
-    stage.answer("files.open", &opened(1), cx);
+    stage.answer("files.open", &walk(1), cx);
     stage.answer("files/pages", &pages, cx);
-    stage.answer("files/view", &about(1, json!([])), cx);
+    stage.answer("files/view", &walk_holds(1, &json!([])), cx);
     stage.page(cx);
     stage.answer("files/page-text", &text, cx);
     says(&mut stage, "Page 1 of 1. The lake", cx);
@@ -1793,7 +2226,7 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/pages", &pages, cx);
     let note = json!([{"kind": "Text", "rect": null, "author": "Mira", "text": "Is it deep?",
         "name": "n1", "hidden": false}]);
-    stage.answer("files/view", &about(2, note), cx);
+    stage.answer("files/view", &walk_holds(2, &note), cx);
     says(&mut stage, "Mira, page 1", cx);
     assert!(!stage.page(cx).contains("saved yet"));
 
@@ -1817,8 +2250,37 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
         "saved": {"revision": 3, "head": 3, "conflict": null, "fork": null}});
     stage.answer("files/edit", &saved, cx);
     stage.answer("files/pages", &pages, cx);
-    stage.answer("files/view", &about(3, json!([])), cx);
+    stage.answer("files/view", &walk_holds(3, &json!([])), cx);
     says(&mut stage, "Nobody has marked anything on these pages.", cx);
+    assert!(!stage.page(cx).contains("Make a copy with the marks"));
+}
+
+/// Somebody else has highlighted something, and a copy has that drawn into its pages.
+#[gpui::test]
+fn a_copy_of_a_pdf_has_its_marks_drawn_in(cx: &mut TestAppContext) {
+    let pages = walk_pages();
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &walk(4), cx);
+    stage.answer("files/pages", &pages, cx);
+    let light = json!([{"kind": "Highlight", "rect": null, "author": "Theo", "text": null,
+        "name": "h1", "hidden": false}]);
+    stage.answer("files/view", &walk_holds(4, &light), cx);
+    press_on(&stage, "Marks and comments", cx);
+    press_on(&stage, "Make a copy with the marks drawn in", cx);
+    stage.wait("the copy", cx, |this, _| {
+        this.question("files/copy-drawn").is_some()
+    });
+    let asked = stage.question("files/copy-drawn").unwrap();
+    assert_eq!(
+        (&asked["file"], &asked["revision"]),
+        (&json!("lake"), &json!(4))
+    );
+    assert_eq!(asked["name"], "walk (with marks).pdf");
+    let saved = json!({"revision": 1, "head": 1, "conflict": null, "fork": null});
+    stage.answer("files/copy-drawn", &saved, cx);
+    says(&mut stage, "The copy is in My files.", cx);
+    assert!(stage.page(cx).contains("Open the copy"));
 }
 
 /// An earlier start left it, and nobody has opened Drive since.
@@ -1833,7 +2295,8 @@ fn files_of_whoever_was_removed_go_without_anybody_opening_drive(cx: &mut TestAp
         let tell = tell.clone();
         let look = move |store: &mut aulora_storage::Store| {
             if writes {
-                store.save_draft(LIST.0, LIST.1, 0, "{}").unwrap();
+                let saved = store.save_draft(LIST.0, LIST.1, 0, "{}").unwrap();
+                assert!(matches!(saved, DraftSave::Saved(_)), "{saved:?}");
             }
             let kept = store.draft(LIST.0, LIST.1);
             tell.send(kept.is_ok_and(|kept| !kept.text.is_empty()))
@@ -1892,6 +2355,8 @@ fn times(what: &str, count: usize, mut act: impl FnMut(usize)) {
 fn open_as(name: &str, format: &str, content: &Value, cx: &mut TestAppContext) -> Stage {
     let mut file = file(1);
     (file["name"], file["format"]) = (json!(name), json!(format));
+    // The app would take no notice of an answer that it can't read, and ask for nothing more.
+    let file: File = serde_json::from_value(file).unwrap();
     let opened = json!({"file": file, "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []});
     let mut stage = Stage::new(cx);
@@ -1903,25 +2368,110 @@ fn open_as(name: &str, format: &str, content: &Value, cx: &mut TestAppContext) -
 }
 
 /// Goes down and to the right through a table, and back.
-fn scrolls(what: &str, stage: &Stage, cx: &mut TestAppContext) {
+fn scrolls(what: &str, stage: &mut Stage, cx: &mut TestAppContext) {
     const FRAMES: usize = 600;
+    stage.wait("the cells", cx, |this, cx| !cells(this, cx).is_empty());
     let mut view = VisualTestContext::from_window(stage.window.into(), cx);
-    let position = view.debug_bounds("grid").unwrap().center();
-    let first = cells(stage, cx);
-    let step = |back: bool| {
+    // GPUI's own `debug_bounds` knows no places in a release build, and with its debug assertions
+    // it would take longer than in the app.
+    let position = aulora_drive_gpui::fixtures::room().unwrap().center();
+    let mut step = |back: bool| {
         let way = if back { 1. } else { -1. };
-        ScrollDelta::Pixels(point(px(35. * way), px(900. * way)))
-    };
-    times(what, FRAMES, |at| {
         view.simulate_event(ScrollEvent {
             position,
-            delta: step(at > FRAMES / 2),
+            delta: ScrollDelta::Pixels(point(px(35. * way), px(900. * way))),
             ..ScrollEvent::default()
         });
-    });
-    // Or all of that was the same picture.
-    let last = cells(stage, cx);
-    assert!(!last.is_empty() && first != last);
+    };
+    // Or all of it would be the same picture.
+    let first = cells(stage, cx);
+    step(false);
+    let next = cells(stage, cx);
+    assert!(!next.is_empty() && first != next, "nothing moves");
+    times(what, FRAMES, |at| step(at > FRAMES / 2));
+}
+
+/// Where the pointer takes hold of a shape, which is chosen then, from the middle of the slide.
+fn on_a_shape(stage: &Stage, cx: &mut TestAppContext) -> Point<Pixels> {
+    // The place and the size of every shape.
+    let said = |cx: &mut TestAppContext| -> Vec<(String, String)> {
+        let page = stage.page(cx);
+        let all = page.lines();
+        let all = all.filter_map(|line| line.split_once(" from the top, "));
+        all.map(|(place, size)| (place.into(), size.into()))
+            .collect()
+    };
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let middle = aulora_drive_gpui::fixtures::room().unwrap().center();
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    let beside = [0., 50., 100., 150., 200., -50., -100.];
+    let places = (0..18).flat_map(|up| beside.map(|across| (across, up as f32 * -11.)));
+    for (across, up) in places {
+        let from = middle + point(px(across), px(up));
+        // The slide can get another size once a shape is chosen.
+        view.simulate_click(from, plain);
+        view.simulate_mouse_down(from, left, plain);
+        let before = said(cx);
+        view.simulate_mouse_move(from + point(px(20.), px(10.)), left, plain);
+        let after = said(cx);
+        stage.press("escape", cx);
+        view.simulate_mouse_up(from, left, plain);
+        // At a corner it would grow.
+        let pairs = before.iter().zip(&after);
+        let mut moved = pairs.filter(|(was, now)| was.0 != now.0).peekable();
+        if moved.peek().is_some() && moved.all(|(was, now)| was.1 == now.1) {
+            return from;
+        }
+    }
+    panic!("the pointer took hold of no shape");
+}
+
+#[gpui::test]
+fn a_slide_shows_its_pictures_and_says_which_it_cannot(cx: &mut TestAppContext) {
+    let boat = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
+    let mut deck = boats(1, &boat, &Value::Null);
+    let slide = &mut deck["content"]["holds"]["slides"][0];
+    let image = |name: &str, sum: u32| json!({"part": name, "sum": sum});
+    slide["background"] = json!({"image": image("ppt/media/sky.png", 1)});
+    slide["shapes"][1]["kind"] = json!("picture");
+    slide["shapes"][1]["image"] = image("ppt/media/boat.png", 2);
+    let mut stage = open_as("boats.pptx", "pptx", &deck["content"], cx);
+    let boxed = "can’t be shown here. Open the presentation in another app";
+    says(&mut stage, "Slide 1 with 2 shapes", cx);
+    let url = json!({"url": "/v2/files/content/t/image"});
+    stage.answer("files/images", &url, cx);
+    stage.wait("both pictures", cx, |this, _| this.fetches.len() == 2);
+    // One that is on its way isn't called missing.
+    assert!(!stage.page(cx).contains(boxed));
+    let comes = |stage: &mut Stage, bytes: Vec<u8>, cx: &mut TestAppContext| {
+        let ticket = stage.fetches.remove(0);
+        let fetched = Event::Fetched {
+            ticket,
+            status: 206,
+            bytes: Some(Bytes(bytes)),
+        };
+        stage.happens(fetched, cx);
+    };
+    comes(&mut stage, plain_picture(), cx);
+    comes(&mut stage, plain_picture(), cx);
+    assert!(!stage.page(cx).contains(boxed));
+
+    // The next version has the same sky. Only the boat is another one, and it is damaged.
+    press_on(&stage, "Picture: Boat", cx);
+    stage.press("right", cx);
+    let moved = placed(2_090_000, 2_000_000, 3_000_000, 1_500_000);
+    let mut next = boats(2, &moved, &Value::Null);
+    let holds = deck["content"]["holds"]["slides"][0].clone();
+    next["content"]["holds"]["slides"][0] = holds;
+    let own = &mut next["content"]["holds"]["slides"][0]["shapes"][1];
+    own["geometry"] = moved;
+    own["image"] = image("ppt/media/boat.png", 3);
+    takes(&mut stage, &next, cx);
+    stage.answer("files/images", &url, cx);
+    stage.wait("the other boat", cx, |this, _| !this.fetches.is_empty());
+    assert_eq!(stage.fetches.len(), 1);
+    comes(&mut stage, b"no picture".to_vec(), cx);
+    says(&mut stage, boxed, cx);
 }
 
 /// How large the table is that the plan names.
@@ -1959,11 +2509,11 @@ fn how_long_a_frame_takes_in_a_workbook() {
     holds["formats"] = json!([{"bold": true}, {}]);
     holds["cells"][0]["cells"] = filled.map(cell).collect();
     let mut cx = with_letters();
-    let stage = open_as("tides.xlsx", "xlsx", &book, &mut cx);
+    let mut stage = open_as("tides.xlsx", "xlsx", &book, &mut cx);
     drop(book);
     scrolls(
         "Workbook, 10,000 × 100 cells, frozen lines",
-        &stage,
+        &mut stage,
         &mut cx,
     );
 }
@@ -1975,8 +2525,9 @@ fn how_long_a_frame_takes_in_a_csv_file() {
     let rows: Vec<Vec<String>> = (0..ROWS).map(row).collect();
     let grid = json!({"kind": "grid", "holds": {"rows": rows}});
     let mut cx = with_letters();
-    let stage = open_as("tides.csv", "csv", &grid, &mut cx);
-    scrolls("CSV, 10,000 × 100 cells", &stage, &mut cx);
+    // To the server that is a text, and the name says which.
+    let mut stage = open_as("tides.csv", "text", &grid, &mut cx);
+    scrolls("CSV, 10,000 × 100 cells", &mut stage, &mut cx);
 }
 
 /// 20 slides with 100 shapes each.
@@ -2011,7 +2562,7 @@ fn how_long_a_frame_takes_in_a_presentation() {
     let mut stage = open_as("tides.pptx", "pptx", &deck, &mut cx);
     says(&mut stage, "Slide 1 with 100 shapes", &mut cx);
     let mut view = VisualTestContext::from_window(stage.window.into(), &cx);
-    let middle = view.debug_bounds("slide-canvas").unwrap().center();
+    let middle = on_a_shape(&stage, &mut cx);
     let (left, plain) = (MouseButton::Left, Modifiers::default());
     view.simulate_mouse_down(middle, left, plain);
     let what = "Presentation, a shape is moved among 100";
@@ -2025,12 +2576,15 @@ fn how_long_a_frame_takes_in_a_presentation() {
         prefer_character_input: false,
     });
     view.simulate_mouse_up(middle, left, plain);
-    tab_until(&stage, "Slide 1: ", &mut cx);
+    // The list of slides is right in front of the canvas, which has the keyboard.
+    stage.press("shift-tab", &mut cx);
+    let here = stage.focused(&mut cx);
+    assert!(here.starts_with("Slide 1: "), "{here}");
     // Both the key and letting go of it, which is more than one frame.
     let what = "Presentation, another of 20 slides";
     let mut taken = vec![];
     for _ in 1..20 {
-        stage.press("tab", &mut cx);
+        stage.press("down", &mut cx);
         let start = std::time::Instant::now();
         stage.press("enter", &mut cx);
         taken.push(start.elapsed().as_micros().to_string());

@@ -1,7 +1,7 @@
-//! The Settings screen: appearance, the window and a list of shortcuts.
-use super::*;
+//! The Settings screen: appearance, the window and the shortcuts, which are in `keys`.
+use super::{keys::Keys, *};
 use crate::features::{Feature, Host, Manifest, Place, Screen};
-use aulora_workspace::{Route, commands::COMMANDS};
+use aulora_workspace::Route;
 use std::rc::Rc;
 
 pub struct SettingsFeature;
@@ -24,6 +24,7 @@ impl Feature for SettingsFeature {
                 host,
                 focus: cx.focus_handle().tab_stop(true),
                 scroll: ScrollHandle::new(),
+                keys: Keys::new(cx),
             }
         })))
     }
@@ -42,10 +43,11 @@ impl Screen for SettingsScreen {
     }
 }
 
-struct SettingsView {
-    host: Host,
+pub(super) struct SettingsView {
+    pub(super) host: Host,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    pub(super) keys: Keys,
 }
 
 fn section(host: &Host, name: &'static str) -> Control {
@@ -190,37 +192,6 @@ impl SettingsView {
                 .child(button),
         )
     }
-
-    fn shortcuts(&self, colors: Colors, settings: &Settings) -> Control {
-        let rows = COMMANDS.iter().enumerate().filter_map(|(i, command)| {
-            let keys = settings.keymap.label(command.id);
-            if keys.is_empty() {
-                return None;
-            }
-            Some(
-                row()
-                    .id(("shortcut", i))
-                    .stable(
-                        self.host
-                            .control_id(&format!("settings.key.{}", command.id)),
-                    )
-                    .role(Role::ListItem)
-                    .aria_label(format!("{}, {keys}", command.label))
-                    .min_h(s(8))
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(c(colors.border))
-                    .child(div().flex_1().min_w_0().child(command.label))
-                    .child(tiny(keys).text_color(c(colors.text_muted))),
-            )
-        });
-        col()
-            .id("shortcuts")
-            .stable(self.host.control_id("settings.shortcuts"))
-            .role(Role::List)
-            .aria_label("Keyboard shortcuts")
-            .children(rows)
-    }
 }
 
 impl Render for SettingsView {
@@ -257,7 +228,7 @@ impl Render for SettingsView {
                     }))
                     .children(self.licences(colors, cx))
                     .child(section(&self.host, "Keyboard shortcuts"))
-                    .child(self.shortcuts(colors, settings)),
+                    .child(self.shortcuts(colors, settings, cx)),
             )
     }
 }

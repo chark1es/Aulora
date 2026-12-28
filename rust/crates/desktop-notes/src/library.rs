@@ -9,7 +9,7 @@ use aulora_api::{
         RenameFolder, Tag,
     },
 };
-use aulora_client_notes::{Retag, Which};
+use aulora_client_notes::{Order, Retag, Which};
 use aulora_notebook::{Act, Age, Doing, Notebook, Page, Say, State, words};
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
@@ -19,7 +19,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, PromptButton,
-    PromptLevel, SharedString, Stateful, Subscription, Window, div, prelude::*,
+    PromptLevel, Role, SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 
 use crate::{
@@ -59,6 +59,8 @@ pub(crate) struct Library {
     /// A note that was made here. It opens with the next frame.
     made: Option<Id>,
     goes: bool,
+    /// What someone has just chosen under "Sort by", for a screen reader.
+    sorted: &'static str,
     /// The next frame gives the keyboard to the form, or back to the list.
     enters: Option<bool>,
     _follows: [Subscription; 3],
@@ -89,6 +91,7 @@ impl Library {
             problem: None,
             made: None,
             goes: false,
+            sorted: "",
             enters: None,
             _follows: follows,
         };
@@ -167,6 +170,15 @@ impl Library {
         self.list.begin_again();
         self.find.set_value("", cx);
         self.fill(cx);
+        cx.notify();
+    }
+
+    fn sort(&mut self, order: Order, cx: &mut Context<Self>) {
+        self.sorted = words::sorted(order);
+        self.list.begin_again();
+        self.model.update(cx, |model, cx| {
+            model.with(cx, |book, now| book.sort_by(order, now));
+        });
         cx.notify();
     }
 
@@ -759,6 +771,39 @@ impl Library {
             .into_any_element()
     }
 
+    /// What comes first in every list on this computer. What a search finds has an order of its
+    /// own.
+    fn sorting(&self, book: &Notebook, cx: &Context<Self>) -> Option<Div> {
+        const NAME: &str = "Sort by";
+        if !book.search().text().is_empty() || !self.list.has_order() {
+            return None;
+        }
+        let colors = self.host.colors(cx);
+        let choices = words::ORDERS.map(|(order, words)| {
+            let on = book.order() == order;
+            let key = format!("sort.{order:?}").to_lowercase();
+            let mark = if on { "✓ " } else { "" };
+            self.button(&key, format!("{mark}{words}"), Kind::Other, cx)
+                .role(Role::RadioButton)
+                .aria_label(words)
+                .aria_toggled(on.into())
+                .when(on, |x| x.border_color(kit::color(colors.control)))
+                .on_click(cx.listener(move |this, _, _, cx| this.sort(order, cx)))
+        });
+        let group = self.id("sort");
+        let choices = div()
+            .id(group.clone())
+            .accessibility_id(group)
+            .role(Role::RadioGroup)
+            .aria_label(NAME)
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(choices);
+        let line = div().flex().flex_wrap().items_center().gap_2();
+        Some(line.child(kit::muted(colors, NAME)).child(choices))
+    }
+
     /// How old it is, what is missing and what isn't saved.
     fn notices(&self, book: &Notebook, cx: &App) -> Vec<Stateful<Div>> {
         let colors = self.host.colors(cx);
@@ -875,6 +920,8 @@ impl Library {
                     .children(new),
             )
             .child(self.find.show_bare(colors, w, cx))
+            .children(self.sorting(book, cx))
+            .child(kit::spoken(self.id("sorted"), self.sorted))
             .children(self.notices(book, cx))
             .children(self.left_over(book, cx))
             .children(more);

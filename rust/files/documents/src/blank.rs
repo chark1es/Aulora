@@ -73,7 +73,7 @@ fn word() -> Vec<Part> {
         format!(
             "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/>\
              <w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr>\
-             <w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\"/>{}</w:pPr><w:rPr><w:b/>\
+             <w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\"/>{}</w:pPr><w:rPr><w:b/><w:bCs/>\
              <w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr></w:style>",
             outline.unwrap_or_default()
         )

@@ -33,7 +33,8 @@ pub const COOKIE: &str = "__Host-aulora";
 const MAX_TOKEN: usize = 256;
 
 /// How many requests that aren't small are taken in at once, and how many of them one person
-/// has, or one address while nobody has said who they are. The largest has 8 MB.
+/// has, or one address while nobody has said who they are. Those have as many places of their
+/// own, so a stranger never keeps out people who have signed in. The largest has 8 MB.
 pub(crate) const BODIES: usize = 16;
 pub(crate) const BODIES_EACH: usize = 4;
 

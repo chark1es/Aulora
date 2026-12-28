@@ -4,9 +4,14 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Where a table or a slide was drawn, for tests that run in a release build.
+fixtures = []
+
 [dependencies]
 aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
 aulora-client-edit = { path = "../client-edit" }
 aulora-client-files = { path = "../client-files" }
 aulora-conversation = { path = "../conversation" }
@@ -20,8 +25,8 @@ aulora-workspace = { path = "../workspace" }
 gpui.workspace = true
 # Days and times where the reader is.
 jiff = "0.2.46"
+serde_json = "1"
 
 [dev-dependencies]
 aulora-feature = { path = "../feature", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
-serde_json = "1"
