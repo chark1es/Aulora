@@ -125,6 +125,9 @@ After that, `hear` tells every change.
 
 What `run` causes is told after the current update and never inside it, so `drive` isn't called while it runs.
 
+**`host.account(cx)` also works in `Feature::open`,** where the shell can't be read: it lends what is needed. A tab can
+still be there before its account is, such as after a restart. So look again when the page is drawn.
+
 ## What to hold to
 
 1. **Share the model.** Selection, scroll position and carets belong to the view.

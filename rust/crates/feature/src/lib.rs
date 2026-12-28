@@ -320,6 +320,7 @@ fn stream_of(news: &News) -> Option<&str> {
 /// Gives a [`Host`] its account.
 pub trait HostAccount {
     /// The account that the tab belongs to. Nothing once it is gone, and for a sample.
+    /// It can be asked for anywhere, also in `Feature::open`.
     fn account(&self, cx: &App) -> Option<Access>;
 }
 

@@ -52,6 +52,10 @@ register(Board { /* … */ });
 - **Calls.** The app that runs a call says so with `Shell::show_call`, every second and in any window: all of
   them show it, and the tray and the menus follow. Mute, Deafen and Leave come back as a `CallRequest` event
   of the shell where they were chosen, also from the tray without a window. The shell changes nothing by itself.
+- **While the shell calls you,** it is being changed: in `Feature::open` and `Feature::search`, and in
+  `Screen::show`, `find` and `restore_draft`. `Host::server`, `colors` and `link` work there, and so does the
+  account of `aulora-feature`. Titles, requests and announcements follow right after. Only `Host::is_shown` can't be
+  answered: a debug build panics and names the feature, and a release says false. Ask that while drawing.
 - **Restart.** `Feature::restore` says whether a tab reopens on the same object,
   on the feature's home (the default), or not at all. The file with the open tabs
   isn't sealed, so `Restore::Reopen` is only for routes whose ID tells nothing by

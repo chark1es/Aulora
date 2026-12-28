@@ -169,6 +169,11 @@ impl Profile {
         let id = self.slots.get(slot)?;
         self.servers.iter().find(|server| server.id == *id)
     }
+    /// The server of each slot.
+    pub(super) fn ids(&self) -> Vec<Option<SharedString>> {
+        let slots = 0..self.slots.len();
+        slots.map(|slot| Some(self.at(slot)?.id.clone())).collect()
+    }
     /// The slots of the servers in the order that they are shown in.
     pub(super) fn shown(&self) -> impl Iterator<Item = (usize, &Server)> {
         let servers = self.servers.iter();

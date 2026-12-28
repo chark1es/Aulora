@@ -55,8 +55,8 @@ pub trait Feature: 'static {
     fn search(&self, _server: &str, _phrase: &str, _cx: &mut App) {}
 
     /// Opens a view of its own for one tab. Two tabs on one route call this
-    /// twice and should share a model. The shell is being updated, so use
-    /// `host` only from events and rendering.
+    /// twice and should share a model. The shell is being changed meanwhile, and
+    /// [`Host`] says what that means.
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen>;
 }
 
@@ -121,7 +121,56 @@ pub enum Place {
     OtherPane,
 }
 
+/// What a feature can still ask while the shell calls it. The shell is being changed then, and
+/// reading it would panic.
+struct Lent {
+    shell: EntityId,
+    /// Which feature is called, and with what. For whoever asks for something else.
+    feature: SharedString,
+    call: &'static str,
+    /// The server of each slot.
+    servers: Vec<Option<SharedString>>,
+    colors: &'static t::Palette,
+}
+
+thread_local! {
+    /// One call can lead to another one, also of another window.
+    static LENT: RefCell<Vec<Lent>> = const { RefCell::new(vec![]) };
+}
+
+/// The call lasts as long as this.
+pub(super) struct Lending(());
+
+impl Drop for Lending {
+    fn drop(&mut self) {
+        LENT.with_borrow_mut(|all| all.pop());
+    }
+}
+
+impl Shell {
+    /// Hold the result while calling a feature or a screen from an update of the shell.
+    #[must_use]
+    pub(super) fn lend(&self, route: Tab, call: &'static str, cx: &Context<Self>) -> Lending {
+        let feature =
+            route_of(route).map_or("a sample".into(), |it| it.feature().to_owned().into());
+        let profile = self.profile.read(cx);
+        let lent = Lent {
+            shell: cx.entity_id(),
+            feature,
+            call,
+            servers: profile.ids(),
+            colors: self.colors(),
+        };
+        LENT.with_borrow_mut(|all| all.push(lent));
+        Lending(())
+    }
+}
+
 /// A screen's way back to the shell and the tab it is in.
+///
+/// The shell is being changed while it calls [`Feature::open`], [`Screen::show`],
+/// [`Screen::find`] and [`Screen::restore_draft`]. Everything here works then too, except for
+/// [`Self::is_shown`]: a debug build panics and names the feature, and any other says false.
 #[derive(Clone)]
 pub struct Host {
     shell: WeakEntity<Shell>,
@@ -136,13 +185,19 @@ pub struct Host {
 impl Host {
     /// The ID of the server this tab belongs to. It never changes.
     pub fn server(&self, cx: &App) -> Option<SharedString> {
-        self.read(cx, |shell| {
+        if let Some(server) = self.lent(|lent| lent.servers.get(self.server).cloned()) {
+            return server.flatten();
+        }
+        self.read(cx, "the server", |shell| {
             Some(shell.profile.read(cx).at(self.server)?.id.clone())
         })?
     }
 
     /// The palette of the tab's window.
     pub fn colors(&self, cx: &App) -> &'static t::Palette {
+        if let Some(colors) = self.lent(|lent| lent.colors) {
+            return colors;
+        }
         self.shell
             .read_with(cx, |shell, _| shell.colors())
             .unwrap_or(Scheme::Dark.palette())
@@ -154,9 +209,53 @@ impl Host {
         format!("{name}.view.{}", self.tab.0).into()
     }
 
-    /// Reads the shell, for the screens that belong to it.
-    pub(super) fn read<R>(&self, cx: &App, f: impl FnOnce(&Shell) -> R) -> Option<R> {
+    /// What the shell has lent, if it is calling a feature right now.
+    fn lent<R>(&self, f: impl FnOnce(&Lent) -> R) -> Option<R> {
+        LENT.with_borrow(|all| {
+            let own = self.shell.entity_id();
+            all.iter().rfind(|lent| lent.shell == own).map(f)
+        })
+    }
+
+    /// Reads the shell, for the screens that belong to it. `what` is for whoever does it while
+    /// the shell calls them.
+    pub(super) fn read<R>(
+        &self,
+        cx: &App,
+        what: &'static str,
+        f: impl FnOnce(&Shell) -> R,
+    ) -> Option<R> {
+        let caller = self.lent(|lent| format!("{} in {}", lent.feature, lent.call));
+        if let Some(caller) = caller {
+            if cfg!(debug_assertions) {
+                panic!(
+                    "{caller} asks its host for {what}, and the window is being changed. Ask \
+                     while drawing, or in `cx.defer`."
+                );
+            }
+            return None;
+        }
         self.shell.read_with(cx, |shell, _| f(shell)).ok()
+    }
+
+    /// Changes the shell, or does so right after it has called this feature.
+    fn change(
+        &self,
+        cx: &mut App,
+        f: impl FnOnce(&Self, &mut Shell, &mut Context<Shell>) + 'static,
+    ) {
+        let host = self.clone();
+        let change = move |cx: &mut App| {
+            let _ = host
+                .shell
+                .clone()
+                .update(cx, |shell, cx| f(&host, shell, cx));
+        };
+        if self.lent(|_| ()).is_some() {
+            cx.defer(change);
+        } else {
+            change(cx);
+        }
     }
 
     /// Opens a web or mail link in the browser. Anything else could start a
@@ -170,7 +269,7 @@ impl Host {
     /// Whether someone who looks at the window sees this screen: its tab is in front, on
     /// the server that is shown, with nothing over the window.
     pub fn is_shown(&self, cx: &App) -> bool {
-        let shown = self.read(cx, |shell| {
+        let shown = self.read(cx, "whether it is shown", |shell| {
             let leaves = shell.workspace.root().leaves();
             shell.server == self.server
                 && !shell.has_cover()
@@ -200,10 +299,10 @@ impl Host {
     /// Names the tab, also for readers. Another tab on the same object, here or
     /// on another server, has its own name.
     pub fn set_title(&self, title: impl Into<SharedString>, cx: &mut App) {
-        let (tab, title) = (self.tab, title.into());
-        let _ = self.shell.update(cx, |shell, cx| {
-            if self.has_tab(shell) {
-                shell.views.titles.insert(tab, title);
+        let title = title.into();
+        self.change(cx, |host, shell, cx| {
+            if host.has_tab(shell) {
+                shell.views.titles.insert(host.tab, title);
                 cx.notify();
             }
         });
@@ -241,8 +340,8 @@ impl Host {
     /// Asks the app for what only it can do with accounts, such as signing out of
     /// [`Self::server`].
     pub fn request(&self, request: AccountRequest, cx: &mut App) {
-        let _ = self.shell.update(cx, |shell, cx| {
-            if shell.server == self.server && self.has_tab(shell) {
+        self.change(cx, move |host, shell, cx| {
+            if shell.server == host.server && host.has_tab(shell) {
                 cx.emit(request);
             }
         });
@@ -265,9 +364,7 @@ impl Host {
     /// Says `message` once through the status region, with a toast. Also after
     /// the screen has gone, for the end of something that it had begun.
     pub fn announce(&self, message: &'static str, cx: &mut App) {
-        let _ = self
-            .shell
-            .update(cx, |shell, cx| shell.announce(message, cx));
+        self.change(cx, move |_, shell, cx| shell.announce(message, cx));
     }
 
     /// The link that opens this route, for Copy link.
@@ -509,6 +606,7 @@ impl Shell {
         self.views.mounted += 1;
         let mount = self.views.mounted;
         self.views.mounts.insert(tab, mount);
+        let _lent = self.lend(route, "Feature::open", cx);
         if let Some(screen) = open(route, tab, self.server, mount, cx) {
             return Some(screen);
         }
@@ -636,6 +734,7 @@ impl Shell {
 
     pub(super) fn show_place(&mut self, tab: Tab, at: &str, cx: &mut Context<Self>) {
         if let Some(screen) = self.views.screens.get(&tab).cloned() {
+            let _lent = self.lend(self.views.routes[&tab], "Screen::show", cx);
             screen.show(at, cx);
         } else if let Some(timeline) = self.views.timelines.get(&tab)
             && let Ok(id) = at.parse::<usize>()
