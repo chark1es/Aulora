@@ -74,7 +74,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
     assert_eq!(report.of_kind("changed").count(), 0, "{report}");
-    assert_eq!(report.compared.len(), 2);
+    assert_eq!(report.compared.len(), 4);
 
     // Nobody is signed in, and nothing waits to be sent.
     for table in [
@@ -308,6 +308,27 @@ async fn verification_notices_every_kind_of_change() {
     }
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_ran_in_the_old_server_is_named() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let mut export = workspace();
+    let sealed = Root::key(KEY).seal("2", "bot.file", "b1", "print(1)");
+    export.row(
+        "botFiles",
+        "f1",
+        json!({"botId": "b1", "path": "main.py", "contentCiphertext": sealed}),
+    );
+    let digest = export.write(&world.directory);
+    world.import(&rehearsal(&digest)).await.unwrap();
+    let report = world.verify(0).await.unwrap();
+    // It is news and no fault.
+    assert!(report.verified, "{report}");
+    has(&report, "noted", "all", "b1", "stands still");
     world.close().await;
 }
 
