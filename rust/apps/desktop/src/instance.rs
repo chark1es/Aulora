@@ -23,8 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Longer than a token and any valid link.
-const MAX_MESSAGE: usize = MAX_LINK + 64;
+/// Longer than a token, an activation token and any valid link.
+const MAX_MESSAGE: usize = MAX_LINK + 64 + MAX_ACTIVATION;
+/// Compositors use a number or a UUID, and launchers a line with the time.
+const MAX_ACTIVATION: usize = 256;
 /// How long one message may take, however slowly it comes in.
 const PATIENCE: Duration = Duration::from_millis(500);
 /// How long the app has to take a message. It can be busy, for instance with
@@ -39,6 +41,8 @@ const GIVE_UP: Duration = Duration::from_secs(3);
 /// otherwise does it itself, so exactly one of the two does.
 pub struct Handed {
     event: Event,
+    /// What lets a Wayland window come to the front for it.
+    pub activation: Option<String>,
     /// Set by whichever side decides first.
     decided: Arc<AtomicBool>,
     taken: mpsc::SyncSender<()>,
@@ -50,11 +54,12 @@ struct Waiting {
     taken: mpsc::Receiver<()>,
 }
 
-fn handed(event: Event) -> (Handed, Waiting) {
+fn handed(event: Event, activation: Option<String>) -> (Handed, Waiting) {
     let (taken, answer) = mpsc::sync_channel(1);
     let decided = Arc::new(AtomicBool::new(false));
     let handed = Handed {
         event,
+        activation,
         decided: decided.clone(),
         taken,
     };
@@ -131,7 +136,7 @@ pub fn start(dir: &Path, link: Option<&str>, events: Sender<Handed>) -> io::Resu
     // The first app can still be starting, or just be ending.
     let started = Instant::now();
     loop {
-        let error = match hand_over(&address, link) {
+        let error = match hand_over(&address, link, given_activation().as_deref()) {
             Ok(()) => return Ok(Start::HandedOver),
             Err(error) => error,
         };
@@ -143,6 +148,17 @@ pub fn start(dir: &Path, link: Option<&str>, events: Sender<Handed>) -> io::Resu
             return Ok(first(Lock(lock), &address, events));
         }
     }
+}
+
+/// The token that a launcher or a browser gives to the program it starts. If
+/// this turns out to be the first app, GPUI uses it instead.
+fn given_activation() -> Option<String> {
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    token.filter(|it| cfg!(target_os = "linux") && is_activation(it))
+}
+
+fn is_activation(token: &str) -> bool {
+    (1..=MAX_ACTIVATION).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// The lock is what counts. Without a listener, a later start can't hand
@@ -218,7 +234,7 @@ fn read_line(mut stream: &TcpStream) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-/// Reads `token link\n` or `token\n`, passes the event on and answers `ok` once
+/// Reads `token activation link\n`, where the last two can be `-`, passes the event on and answers `ok` once
 /// the app has taken it. The sender ends with that answer, so an app that is
 /// closing must not say `ok` to a link that it won't open.
 fn receive(mut stream: TcpStream, token: &str, events: &Sender<Handed>) -> io::Result<()> {
@@ -226,16 +242,18 @@ fn receive(mut stream: TcpStream, token: &str, events: &Sender<Handed>) -> io::R
     let Some(line) = read_line(&stream)? else {
         return Ok(());
     };
-    let (sent, link) = line.split_once(' ').unwrap_or((&line, ""));
+    let (sent, rest) = line.split_once(' ').unwrap_or((&line, ""));
     if !same(sent, token) {
         return Ok(());
     }
-    let event = if link.is_empty() {
+    let (activation, link) = rest.split_once(' ').unwrap_or(("-", "-"));
+    let activation = Some(activation).filter(|it| *it != "-" && is_activation(it));
+    let event = if link == "-" {
         Event::Show
     } else {
         Event::Open(link.to_owned())
     };
-    let (handed, waiting) = handed(event);
+    let (handed, waiting) = handed(event, activation.map(Into::into));
     events
         .send_blocking(handed)
         .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
@@ -257,7 +275,7 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
 }
 
-fn hand_over(address: &Path, link: Option<&str>) -> io::Result<()> {
+fn hand_over(address: &Path, link: Option<&str>, activation: Option<&str>) -> io::Result<()> {
     let saved = fs::read_to_string(address)?;
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
     let (port, token) = saved.trim_end().split_once(' ').ok_or_else(bad)?;
@@ -268,10 +286,8 @@ fn hand_over(address: &Path, link: Option<&str>) -> io::Result<()> {
     stream.set_write_timeout(Some(PATIENCE))?;
     // The app would refuse any other link anyway, so just show it.
     let link = link.filter(|link| link.len() <= MAX_LINK && !link.contains(['\n', '\r']));
-    let message = match link {
-        Some(link) => format!("{token} {link}\n"),
-        None => format!("{token}\n"),
-    };
+    let (link, activation) = (link.unwrap_or("-"), activation.unwrap_or("-"));
+    let message = format!("{token} {activation} {link}\n");
     stream.write_all(message.as_bytes())?;
     let mut answer = [0; 3];
     stream.read_exact(&mut answer)?;
@@ -380,7 +396,7 @@ mod tests {
             }
         });
         let link = "aulora://open/RS/drive";
-        assert!(hand_over(&scratch.0.join("instance"), Some(link)).is_ok());
+        assert!(hand_over(&scratch.0.join("instance"), Some(link), None).is_ok());
         assert_eq!(received.recv_blocking().unwrap(), Event::Open(link.into()));
         sending.join().unwrap();
         assert!(received.try_recv().is_err());
@@ -422,7 +438,7 @@ mod tests {
         let link = Some("aulora://open/RS/drive");
         // It still listens, but nothing reads its events any more.
         drop(handed);
-        assert!(hand_over(&scratch.0.join("instance"), link).is_err());
+        assert!(hand_over(&scratch.0.join("instance"), link, None).is_err());
         // So whoever brings the link becomes the first app and opens it.
         drop(lock);
         let (events, _received) = unbounded();
@@ -444,7 +460,7 @@ mod tests {
         });
         let link = Some("aulora://open/RS/drive");
         let asked = Instant::now();
-        assert!(hand_over(&scratch.0.join("instance"), link).is_err());
+        assert!(hand_over(&scratch.0.join("instance"), link, None).is_err());
         assert!(asked.elapsed() < BUSY, "the answer came at once");
         ending.join().unwrap();
     }
@@ -465,21 +481,56 @@ mod tests {
             link.take()
         });
         let link = "aulora://open/RS/drive";
-        assert!(hand_over(&scratch.0.join("instance"), Some(link)).is_ok());
+        assert!(hand_over(&scratch.0.join("instance"), Some(link), None).is_ok());
         assert!(taken.load(Ordering::SeqCst));
         assert_eq!(busy.join().unwrap(), Some(Event::Open(link.into())));
     }
 
     #[test]
+    fn a_link_brings_what_lets_its_window_come_forward() {
+        let scratch = Scratch::new("activation");
+        let (handing, handed) = unbounded::<Handed>();
+        let _lock = scratch.claim(handing);
+        let first = thread::spawn(move || {
+            let mut next = || {
+                let handed = handed.recv_blocking().unwrap();
+                (handed.activation.clone(), handed.take().unwrap())
+            };
+            [next(), next(), next()]
+        });
+        let link = "aulora://open/RS/drive";
+        let long = "x".repeat(MAX_ACTIVATION + 1);
+        for (link, token) in [
+            (Some(link), "a-token"),
+            (None, "a-token"),
+            (Some(link), long.as_str()),
+        ] {
+            hand_over(&scratch.0.join("instance"), link, Some(token)).unwrap();
+        }
+        let (open, token) = (Event::Open(link.into()), Some("a-token".to_owned()));
+        assert_eq!(
+            first.join().unwrap(),
+            [
+                (token.clone(), open.clone()),
+                (token, Event::Show),
+                (None, open)
+            ]
+        );
+        for bad in ["", "two words", "a\nline", "é"] {
+            assert!(!is_activation(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn a_link_is_opened_by_one_of_the_two() {
-        let (taken, waiting) = handed(Event::Show);
+        let (taken, waiting) = handed(Event::Show, None);
         assert_eq!(taken.take(), Some(Event::Show));
         assert!(waiting.is_taken(Duration::ZERO));
         // Whoever gave up opens it, so the app must not, however late.
-        let (late, waiting) = handed(Event::Show);
+        let (late, waiting) = handed(Event::Show, None);
         assert!(!waiting.is_taken(Duration::ZERO));
         assert_eq!(late.take(), None);
-        let (dropped, waiting) = handed(Event::Show);
+        let (dropped, waiting) = handed(Event::Show, None);
         drop(dropped);
         assert!(!waiting.is_taken(BUSY));
     }

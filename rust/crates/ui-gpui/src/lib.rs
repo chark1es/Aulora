@@ -1,10 +1,14 @@
 //! M0a desktop shell. Optional synthetic M0b stream.
+#[cfg(target_os = "linux")]
+mod activation;
 mod assets;
 mod board;
 mod chat;
 mod commands;
 pub mod diagnostics;
 mod dialog;
+#[cfg(target_os = "linux")]
+pub use activation::activate_with;
 pub use dialog::use_own_dialogs;
 mod document;
 mod drafts;

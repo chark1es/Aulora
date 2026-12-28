@@ -31,10 +31,11 @@ The measurements above still decide whether it is enough.
   session manager's own protocol, which GPUI 0.3 doesn't speak. macOS and Windows
   wait for the answer.
 - **Focus** inside a pane isn't restored when a window returns from the tray.
-- **A link on Wayland** may open in Aulora without bringing its window to the
-  front. The second process has the activation token that the compositor asks
-  for, but GPUI 0.3 takes one only from its own environment at the start and for
-  programs it launches, not for a window that is already open.
+- **A tab let go outside its window on Wayland** goes to the window that the
+  pointer enters within 0.2 seconds, and otherwise gets a window of its own.
+  Wayland says neither where windows are nor where a drag ended, and GPUI's raw
+  surface doesn't either. The tab is never lost. "Move tab to next
+  window", in the tab's menu, is the certain way.
 - **The tray icon** is a simple drawing of the mark. Release packaging should
   supply the real one.
 

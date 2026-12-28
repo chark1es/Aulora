@@ -27,6 +27,8 @@ pub struct Desktop {
     parked: RefCell<Option<Entity<Shell>>>,
     /// Shells without a window whose work the next one couldn't take over.
     stranded: RefCell<Vec<Entity<Shell>>>,
+    /// Lets the next window that comes forward do so on Wayland.
+    activation: RefCell<Option<String>>,
     /// Links that wait for a window.
     links: RefCell<Vec<Link>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -187,6 +189,7 @@ impl Desktop {
             diagnostic,
             parked: RefCell::default(),
             stranded: RefCell::default(),
+            activation: RefCell::default(),
             links: RefCell::default(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             tray: RefCell::default(),
@@ -497,11 +500,26 @@ impl Desktop {
         true
     }
 
+    /// Brings a window to the front, with the permission that came for that.
+    fn bring(&self, window: &Window) {
+        let activation = self.activation.take();
+        #[cfg(target_os = "linux")]
+        if activation.is_some_and(|token| aulora_ui_gpui::activate_with(&token, window)) {
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        drop(activation);
+        window.activate_window();
+    }
+
     /// Brings Aulora to the front, in a new window if it has none.
     pub fn show(self: &Rc<Self>, cx: &mut App) {
         cx.activate(true);
         if let Some(window) = self.front(cx) {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
+            // The one that a link opens in comes forward instead.
+            if self.links.borrow().is_empty() {
+                let _ = window.update(cx, |_, window, _| self.bring(window));
+            }
         } else if self.windows.count() == 0 {
             let saved = self.windows.saved().into_iter().next();
             open(self.clone(), saved, &[], crate::DEFAULT_SIZE, None, cx);
@@ -549,10 +567,12 @@ impl Desktop {
 
     /// Does what another start asked for, unless this app is about to end. The
     /// other one then does it.
-    pub fn take(self: &Rc<Self>, handed: Handed, cx: &mut App) {
+    pub fn take(self: &Rc<Self>, mut handed: Handed, cx: &mut App) {
+        let activation = handed.activation.take();
         if !session::has_agreed()
             && let Some(event) = handed.take()
         {
+            self.activation.replace(activation);
             self.handle(event, cx);
         }
     }
@@ -567,6 +587,11 @@ impl Desktop {
                 .update(cx, |_, window, cx| self.say_unsaved(window, cx));
         }
         self.deliver(cx);
+        if self.activation.borrow().is_some()
+            && let Some(window) = self.front(cx)
+        {
+            let _ = window.update(cx, |_, window, _| self.bring(window));
+        }
         if self.quitting.take() {
             self.request_quit(cx);
         }
@@ -592,7 +617,7 @@ impl Desktop {
                 if let Err(error) = shell.follow_link(&link, window, cx) {
                     record(Level::Warning, "links", format!("{error:?}"));
                 }
-                window.activate_window();
+                self.bring(window);
             });
         }
     }
