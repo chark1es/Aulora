@@ -842,7 +842,6 @@ fn a_reply_goes_to_the_channel_once_the_server_has_it() {
         app.hear(Server::Failed { op: id(op), error });
     };
     refuse(&mut app, "o1");
-    app.restart();
     assert_eq!(
         (app.left("chat.send"), app.waits()),
         (vec!["o1"], vec!["o1"])

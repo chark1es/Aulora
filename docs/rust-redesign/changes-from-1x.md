@@ -255,6 +255,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 ### The same as 1.x
 
 - A message can have 4,000 characters, counted in UTF-16 units, and ten attachments.
+- A reply that goes to the channel too gets there once the server has it, and not if it is refused. New: its files
+  go with it. 1.x left them out.
 - There is no slow mode, no forwarding and no retention for messages. Drafts stay on the device.
 - An edit notifies nobody. A moderator's edit or deletion of someone else's message is logged.
 - Threads are one level deep. `@everyone` doesn't work in threads and conversations.
