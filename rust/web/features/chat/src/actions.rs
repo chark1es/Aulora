@@ -114,9 +114,13 @@ pub fn ActionDialogs(
     let problem = RwSignal::new(None::<String>);
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let Some(message) = actions.id() else { return };
+        let Some(id) = actions.id() else { return };
         let body = edited.with_untracked(|text| text::trimmed(text).to_owned());
+        let has_files = message
+            .with_untracked(|own| own.as_ref().is_some_and(|own| !own.attachments.is_empty()));
         match text::check(&body) {
+            // Files need no words.
+            Err(text::Unsendable::Empty) if has_files => problem.set(None),
             Err(text::Unsendable::Empty) => {
                 problem.set(Some("Write something, or delete the message.".into()));
                 return;
@@ -128,7 +132,7 @@ pub fn ActionDialogs(
             Ok(()) => problem.set(None),
         }
         spawn_local(async move {
-            if act(shell, &Edit { message, body }).await.is_some() {
+            if act(shell, &Edit { message: id, body }).await.is_some() {
                 editing.try_set(false);
             }
         });
