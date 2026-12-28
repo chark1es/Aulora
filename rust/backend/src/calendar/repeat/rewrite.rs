@@ -40,8 +40,11 @@ impl Shift {
     }
 
     pub fn of(self, local: DateTime) -> Option<DateTime> {
-        let span = Span::new().try_days(self.days).ok()?;
-        local.checked_add(span.try_seconds(self.seconds).ok()?).ok()
+        // One after the other: a span has one sign for all its units, so a day later and an
+        // hour earlier would be a day and an hour earlier.
+        let there = local.checked_add(Span::new().try_days(self.days).ok()?);
+        let seconds = Span::new().try_seconds(self.seconds).ok()?;
+        there.ok()?.checked_add(seconds).ok()
     }
 }
 
@@ -483,6 +486,35 @@ mod tests {
         assert_eq!(before.len(), after.len());
         let apart = before.iter().zip(&after).map(|(old, new)| new - old);
         assert!(apart.into_iter().all(|apart| apart == 51 * HOUR / 2));
+    }
+
+    /// The day and the clock can move in opposite directions.
+    #[test]
+    fn a_later_day_and_an_earlier_hour_are_both_kept() {
+        let local = |text: &str| text.parse::<DateTime>().unwrap();
+        let old = local("2027-03-02T10:00");
+        for new in [
+            "2027-03-03T08:15",
+            "2027-03-03T11:15",
+            "2027-03-01T08:15",
+            "2027-03-01T11:15",
+            "2027-03-02T08:15",
+        ] {
+            let shift = Shift::between(old, local(new)).unwrap();
+            assert_eq!(shift.of(old), Some(local(new)), "{new}");
+        }
+
+        let start = at("2027-03-02T09:00:00Z");
+        let before = (time(start), time(start + HOUR));
+        let series = Series::new(&before.0, &before.1, "Europe/Berlin").unwrap();
+        let begin = at("2027-03-03T07:15:00Z");
+        let after = (time(begin), time(begin + HOUR));
+        let to = Series::new(&after.0, &after.1, "Europe/Berlin").unwrap();
+        let shift = Shift::between(series.first(), to.first()).unwrap();
+        let own = lines(&["RRULE:FREQ=DAILY;COUNT=5", "EXDATE:20270304T090000Z"]);
+        let there = moved(&series, &own, shift, &to).unwrap();
+        let expected = ["RRULE:FREQ=DAILY;COUNT=5", "EXDATE:20270305T071500Z"];
+        assert_eq!(there, expected);
     }
 
     #[test]
