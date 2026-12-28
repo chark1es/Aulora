@@ -1,7 +1,7 @@
 //! The two kinds of list row.
 
 use aulora_tokens::Size;
-use jni::{Env, errors::Result, objects::JString, refs::Reference as _, sys::jint};
+use jni::{Env, errors::Result, objects::JString, sys::jint};
 
 use crate::{
     android::*,

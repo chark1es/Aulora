@@ -67,10 +67,6 @@ pub const LIBRARIES: &[Library] = &[
                 "notifyItemRangeInserted",
                 &[pass(INT, "start"), pass(INT, "count")],
             ),
-            event(
-                "notifyItemRangeChanged",
-                &[pass(INT, "start"), pass(INT, "count")],
-            ),
         ],
         ..NAMED
     },

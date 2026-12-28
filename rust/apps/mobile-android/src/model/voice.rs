@@ -90,7 +90,7 @@ pub fn output_name(kind: i32) -> &'static str {
     match kind {
         1 => "Phone",
         2 | 24 => "Speaker",
-        3 | 4 | 5 => "Wired headset",
+        3..=5 => "Wired headset",
         7 | 8 | 26 | 27 => "Bluetooth",
         11 | 12 | 22 => "USB headset",
         23 | 33 => "Hearing aid",

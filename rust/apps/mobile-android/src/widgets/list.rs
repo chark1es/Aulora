@@ -14,7 +14,7 @@ use jni::{
 };
 
 use super::*;
-use crate::{diagnostics, session::Session};
+use crate::session::Session;
 
 const FOCUS_BEFORE_DESCENDANTS: jint = 0x2_0000;
 const FOCUS_AFTER_DESCENDANTS: jint = 0x4_0000;

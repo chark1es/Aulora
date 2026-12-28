@@ -16,7 +16,9 @@ use crate::{
     phone::{Outcome, Phone},
 };
 
-const CHECKS: &[(&str, fn(&Phone) -> Outcome)] = &[
+type Check = fn(&Phone) -> Outcome;
+
+const CHECKS: &[(&str, Check)] = &[
     (
         "timeline: rows are recycled and differ in height",
         timeline::recycles,
