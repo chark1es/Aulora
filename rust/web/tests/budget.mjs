@@ -30,7 +30,8 @@ const limits = [
   ["Later: administration", /^part-admin\./, 73_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
-  ["Later: calls", /^part-calls\./, 40_000],
+  // With moderating a call, and about 5 % above what it measures.
+  ["Later: calls", /^part-calls\./, 44_000],
   // With the way of a voice to transcripts, and about 5 % above what it measures.
   ["With the first call: its engine", /^part-call\./, 45_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],

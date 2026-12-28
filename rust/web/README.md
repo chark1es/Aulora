@@ -205,7 +205,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
-| Later: calls | 40 kB (now 36 kB) |
+| Later: calls | 44 kB (now 41 kB, with moderating) |
 | With the first call: its engine | 45 kB (now 43 kB, with the same) |
 | With the first call: its stage | 18 kB (now 15 kB) |
 | Later: meetings | 45 kB (not measured yet) |
