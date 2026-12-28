@@ -5,10 +5,12 @@
 //! someone is, and describes the screens: `enter` those of adding a workspace, `view` what a
 //! screen is made of, and `panes` what is open.
 
+pub mod account;
 pub mod alerts;
 pub mod apart;
 pub mod asking;
 pub mod calling;
+pub mod channels;
 pub mod chat;
 pub mod chores;
 pub mod copies;
@@ -17,10 +19,13 @@ pub mod files;
 mod finding;
 mod foryou;
 pub mod input;
+pub mod keeping;
 mod licences;
+mod log;
 pub mod naming;
 pub mod panes;
 pub mod paper;
+pub mod people;
 pub mod pictures;
 #[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
@@ -30,6 +35,7 @@ mod rooms;
 #[allow(dead_code, reason = "the first section uses it")]
 mod rows;
 mod sections;
+pub mod setting;
 mod sharing;
 pub mod stores;
 pub mod text;
@@ -40,15 +46,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use aulora_account::{
     Account, Accounts, Chance, Do, Event, Now, Refusal, Standing, Status, Told, explain,
 };
-use aulora_api::{
-    Id,
-    chat::Unread,
-    identity::{self, Device},
-};
+use aulora_api::{Id, chat::Unread, identity::Device};
 use aulora_client_chat::unread::{describe, label};
 use aulora_conversation::Slot;
 use aulora_notices::Notices;
+use aulora_settings::Page;
 use serde::{Deserialize, Serialize};
+
+/// The generated pictures, for whoever draws a [`Face`].
+pub use aulora_client_avatars as avatars;
 
 pub use self::rooms::Errand;
 use self::{
@@ -58,13 +64,14 @@ use self::{
     chat::{Hint, Room},
     files::Coming,
     finding::{Ahead, Finding},
+    log::Log,
     panes::Panes,
     reacting::Emojis,
     rooms::Rooms,
     sections::{Outcome, Sections},
     sharing::Sharing,
     stores::{Backs, Stored},
-    view::{Action, Badge, Button, Kind, Open, Row, Shape, Spot, Typed, View},
+    view::{Action, Badge, Button, Face, Kind, Open, Row, Shape, Spot, Typed, View},
 };
 
 const RESET: &str = "This phone can’t open its saved sign-ins any more. Sign in again.";
@@ -83,10 +90,10 @@ const UNCLEARED: &str = "You’re signed out, but some of the data may still be 
 /// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Pane {
-    /// The devices that are signed in to the account.
+    /// The first screen of the account.
     Account,
-    /// Whether to end the session of another device, by its number.
-    End(String),
+    /// Something of it, on top of that.
+    Own(account::Pane),
     /// A conversation, or a thread in it.
     Room(Room),
     /// What to do with a message.
@@ -97,6 +104,9 @@ enum Pane {
     Emoji(Room, Id),
     /// A file of a message, by its account.
     File(u64, Id),
+    /// Something about people, or about channels beside what is said in them.
+    People(people::Pane),
+    Channels(channels::Pane),
     /// Words that couldn't be sent any more.
     Rescued,
     /// The search for messages.
@@ -123,8 +133,10 @@ impl Pane {
     fn lasts(&self) -> bool {
         match self {
             Self::Account | Self::Room(_) => true,
-            Self::End(_)
-            | Self::Message(..)
+            Self::Own(pane) => pane.lasts(),
+            Self::People(pane) => pane.lasts(),
+            Self::Channels(pane) => pane.lasts(),
+            Self::Message(..)
             | Self::Delete(..)
             | Self::Emoji(..)
             | Self::Call(_)
@@ -136,6 +148,17 @@ impl Pane {
             | Self::Licence(_)
             | Self::Ask(_)
             | Self::Pick(_) => false,
+        }
+    }
+
+    /// The pages of settings that have to be open for it. `me` is whose account it is.
+    fn settings_pages(&self, me: &Id) -> Vec<Page> {
+        match self {
+            Self::Account => vec![Page::Security],
+            Self::Own(pane) => pane.page(me).into_iter().collect(),
+            Self::People(pane) => pane.settings_page().into_iter().collect(),
+            Self::Channels(pane) => pane.settings_page().into_iter().collect(),
+            _ => vec![],
         }
     }
 
@@ -204,6 +227,7 @@ pub struct Client {
     numbers: Numbers,
     rooms: Rooms,
     sections: Sections,
+    log: Log,
     /// The rooms whose conversations are open.
     shown: Vec<Room>,
     /// The one that someone looks at.
@@ -247,6 +271,7 @@ impl Client {
     /// `authority` is said about a certificate whose issuer the phone doesn't know, and says
     /// where its settings take one from an organization.
     pub fn new(device: Device, chance: Chance, authority: &'static str) -> (Self, Vec<Do>) {
+        let log = Log::new(&device.platform);
         let is_iphone = device.platform == "ios";
         let (accounts, first) = Accounts::new(device, chance);
         let this = Self {
@@ -267,6 +292,7 @@ impl Client {
             numbers: Numbers::default(),
             rooms: Rooms::default(),
             sections: Sections::default(),
+            log,
             shown: vec![],
             seen: None,
             is_shown: false,
@@ -290,6 +316,11 @@ impl Client {
             now: Now { ticks: 0, unix: 0 },
         };
         (this, first)
+    }
+
+    /// Which version of the app this is, for a copy of the error log.
+    pub fn version(&mut self, version: &str) {
+        self.log.version(version);
     }
 
     /// Lets the accounts decide, and then goes where that leads.
@@ -324,6 +355,7 @@ impl Client {
                 continue;
             }
             for told in told {
+                let told = self.sections.setting.ended(told);
                 out.extend(self.rooms.told(&mut self.accounts, &told, now));
                 out.extend(self.notices_told(&told, now));
                 let outcome = self.sections.told(&mut self.accounts, &told, now);
@@ -337,6 +369,7 @@ impl Client {
         self.check_rest();
         self.check_call();
         out.append(&mut self.owed);
+        self.log.sent(out);
     }
 
     /// Passes on what a section wants, and returns what is for the network.
@@ -414,14 +447,31 @@ impl Client {
         let mut out = match stored {
             Stored::Back { account, backs } => match backs {
                 Backs::Chat(backs) => self.rooms.back(&mut self.accounts, account, backs, now),
+                Backs::Settings(Some(back)) => {
+                    let desks = &mut self.sections.setting;
+                    let outcome = desks.back(&mut self.accounts, account, *back, now);
+                    self.take(outcome)
+                }
+                Backs::Settings(None) | Backs::Words(None) => vec![],
+                Backs::Words(Some(back)) => {
+                    // There is only one part yet that keeps words like this.
+                    debug_assert_eq!(back.slot, people::SLOT);
+                    let desks = &mut self.sections.people;
+                    let outcome = desks.back(&mut self.accounts, account, back.what, now);
+                    self.take(outcome)
+                }
             },
             Stored::Remembered(back) => self.remembered(back, now),
             Stored::Unopened(account) => {
                 self.rooms.unopened.insert(account);
+                let what = "The messages on this phone can’t be opened";
+                self.log.add(what, String::new(), None, now);
                 self.tell(UNOPENED);
                 vec![]
             }
             Stored::Uncleared => {
+                let what = "Some data is still here after signing out";
+                self.log.add(what, String::new(), None, now);
                 self.tell(UNCLEARED);
                 vec![]
             }
@@ -461,7 +511,9 @@ impl Client {
             } => {
                 // It has nothing to write down any more.
                 self.rested(number);
-                self.notice = by_server.then(|| format!("You were signed out of {name}."));
+                let farewell = self.sections.setting.farewell(number);
+                let ended = || by_server.then(|| format!("You were signed out of {name}."));
+                self.notice = farewell.or_else(ended);
                 self.forget();
                 if self.accounts.all().is_empty() && self.accounts.enter().is_none() {
                     self.begin();
@@ -471,7 +523,7 @@ impl Client {
                 }
             }
             Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
-            // Nothing here opens such a page yet.
+            // Whoever waits for it has heard it.
             Told::Returned { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
@@ -497,10 +549,6 @@ impl Client {
             && is_nowhere
         {
             self.panes.go(Some(only.number));
-        }
-        let here = self.panes.here().copied();
-        if let Some(here) = here.filter(|_| self.panes.top() == Some(&Pane::Account)) {
-            self.owed.extend(self.accounts.ask_sessions(here));
         }
     }
 
@@ -564,6 +612,7 @@ impl Client {
     }
 
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
+        self.log.heard(&event, now);
         self.run(now, |accounts| accounts.handle(event, now))
     }
 
@@ -574,6 +623,7 @@ impl Client {
     }
 
     pub fn no_browser(&mut self) -> Vec<Do> {
+        self.sections.setting.no_browser();
         self.accounts.no_browser()
     }
 
@@ -641,10 +691,7 @@ impl Client {
                 self.notice = None;
                 self.panes.go(Some(*number));
                 // What someone left open there may be old by now.
-                if self.panes.top() == Some(&Pane::Account) {
-                    return self.run(now, |accounts| accounts.ask_sessions(*number));
-                }
-                return vec![];
+                return self.refresh_own(*number, now);
             }
             Action::Switch => {
                 self.notice = None;
@@ -654,8 +701,8 @@ impl Client {
             Action::OpenAccount(number) => {
                 self.notice = None;
                 self.panes.push(*number, Pane::Account);
-                self.spots.remove(&Spot::Devices(*number));
-                return self.run(now, |accounts| accounts.ask_sessions(*number));
+                self.spots.remove(&Spot::Account(*number));
+                return vec![];
             }
             Action::SignOut(number) => {
                 return self.run(now, |accounts| accounts.sign_out(*number, now));
@@ -680,10 +727,10 @@ impl Client {
                 self.panes.back();
                 return self.decide(&choice.then, typed, now);
             }
-            Action::EndSession(number, session) => {
-                self.panes.push(*number, Pane::End(session.clone()));
-                return vec![];
-            }
+            Action::Own(number, act) => return self.own_act(*number, act, now),
+            Action::Setting(number, act) => return self.setting_act(*number, act, now),
+            Action::People(number, act) => return self.people_act(*number, act, now),
+            Action::Channels(number, act) => return self.channels_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
                 let room = Room {
@@ -770,13 +817,7 @@ impl Client {
             return vec![];
         };
         match (action, self.panes.top().cloned()) {
-            (Action::Continue, Some(Pane::End(session))) => {
-                self.panes.back();
-                let Some(session) = Id::new(session) else {
-                    return vec![];
-                };
-                self.run(now, |accounts| accounts.end_session(number, session, now))
-            }
+            (Action::Continue, Some(Pane::Own(pane))) => self.own_go_on(number, &pane, typed, now),
             (Action::Continue, Some(Pane::Ask(ask))) => {
                 self.panes.back();
                 self.decide(&ask.then, typed, now)
@@ -839,26 +880,35 @@ impl Client {
             return Some(enter::view(enter, self.has_others, self.authority));
         }
         let here = self.panes.here().copied();
-        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let Some(account) = here.and_then(|here| self.accounts.account(here)) else {
             return Some(self.workspaces(self.notice.clone()));
         };
-        let several = self.accounts.all().len() > 1;
+        let number = account.number;
         let notice = self.notice.clone();
         if let Some(pane) = self.panes.top().cloned() {
-            let number = account.number;
             return self.opened(number, &pane, notice);
         }
-        let calls = self.in_calls(account.number);
-        Some(first(
+        self.first(number, notice)
+    }
+
+    /// The first screen of a workspace.
+    fn first(&mut self, number: u64, notice: Option<String>) -> Option<View> {
+        let several = self.accounts.all().len() > 1;
+        let calls = self.in_calls(number);
+        let above = self.above_channels(number);
+        let account = self.accounts.account(number)?;
+        let numbers = &mut self.numbers;
+        let mut view = first(
             account,
             &calls,
-            &mut self.numbers,
+            numbers,
             several,
             notice,
             above,
             self.authority,
-        ))
+        );
+        self.dress(number, &mut view);
+        Some(view)
     }
 
     /// Every screen that is open, for a phone that keeps those below the top one, such as to
@@ -879,7 +929,6 @@ impl Client {
         let enter = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
         let cover = sharing.or(enter);
         let here = self.panes.here().copied();
-        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let account = here.and_then(|here| self.accounts.account(here));
         // Said once, so only where someone looks.
         let notice = self.notice.clone().filter(|_| cover.is_none());
@@ -890,19 +939,10 @@ impl Client {
                 stack: None,
             });
         };
-        let several = self.accounts.all().len() > 1;
         let number = account.number;
         let panes = self.panes.open(&number).to_vec();
-        let calls = self.in_calls(number);
-        let mut screens = vec![first(
-            account,
-            &calls,
-            &mut self.numbers,
-            several,
-            notice.clone().filter(|_| panes.is_empty()),
-            above,
-            self.authority,
-        )];
+        let own = notice.clone().filter(|_| panes.is_empty());
+        let mut screens: Vec<View> = self.first(number, own).into_iter().collect();
         for (at, pane) in panes.iter().enumerate() {
             let notice = notice.clone().filter(|_| at + 1 == panes.len());
             screens.extend(self.opened(number, pane, notice));
@@ -916,11 +956,23 @@ impl Client {
 
     /// What is open on top of the first screen of a workspace.
     fn opened(&mut self, account: u64, pane: &Pane, notice: Option<String>) -> Option<View> {
-        let several = self.accounts.all().len() > 1;
+        let own = match pane {
+            Pane::Account => Some(None),
+            Pane::Own(pane) => Some(Some(pane)),
+            _ => None,
+        };
+        if let Some(own) = own {
+            return self.own_view(account, own, notice);
+        }
+        match pane {
+            Pane::People(pane) => return self.people_view(account, pane, notice),
+            Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            _ => {}
+        }
         let account = self.accounts.account(account)?;
         Some(match pane {
-            Pane::Account => devices(account, &mut self.numbers, several),
-            Pane::End(session) => ending(account, session),
+            // Their screens are above.
+            Pane::Account | Pane::Own(_) | Pane::People(_) | Pane::Channels(_) => return None,
             Pane::Room(room) => {
                 let status = account.status();
                 let status = status.map(|status| state(status, self.authority).to_owned());
@@ -975,6 +1027,7 @@ impl Client {
             is_heading: false,
             badge: waiting(account),
             tap: Some((Action::OpenWorkspace(account.number), "Open")),
+            face: workspace_face(account),
             ..Row::default()
         });
         View {
@@ -1001,6 +1054,17 @@ impl Client {
             ("waiting", self.accounts.waiting() as u64),
         ]
     }
+}
+
+/// Its logo, or the picture that stands for it. Nothing until the workspace has said who it is.
+fn workspace_face(account: &Account) -> Option<Face> {
+    let about = account.lists.workspace()?;
+    Some(Face {
+        seed: about.icon_seed.clone(),
+        picture: about.logo.clone().map(|logo| (account.number, logo)),
+        is_square: true,
+        ..Face::new(&about.id, &about.name)
+    })
 }
 
 /// The button of a list, and beside it the way to the other workspaces if there are any.
@@ -1210,125 +1274,16 @@ fn stuck() -> View {
     }
 }
 
-/// The devices that are signed in, this one first.
-fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
-    let mut sessions: Vec<&identity::Session> = account.sessions.iter().flatten().collect();
-    sessions.sort_by_key(|session| !session.current);
-    let rows = sessions.into_iter().map(|session| Row {
-        id: numbers.of(account, format!("session {}", session.id)),
-        title: device_name(session),
-        detail: if session.current {
-            "This phone".into()
-        } else if account.is_ending(&session.id) {
-            "Signing out…".into()
-        } else {
-            platform(&session.device.platform).into()
-        },
-        at: None,
-        is_heading: false,
-        badge: None,
-        tap: (!session.current).then(|| {
-            let id = session.id.as_str().to_owned();
-            (Action::EndSession(account.number, id), "Sign out")
-        }),
-        ..Row::default()
-    });
-    let mut rows: Vec<Row> = rows.collect();
-    rows.push(Row {
-        id: numbers.of(account, "about".into()),
-        title: "About".into(),
-        detail: String::new(),
-        at: None,
-        is_heading: true,
-        badge: None,
-        tap: None,
-        ..Row::default()
-    });
-    rows.push(Row {
-        id: numbers.of(account, "licences".into()),
-        title: "Licences".into(),
-        detail: "What others made that is in this app".into(),
-        at: None,
-        is_heading: false,
-        badge: None,
-        tap: Some((Action::OpenLicences(account.number), "Open")),
-        ..Row::default()
-    });
-    let loading = account.sessions.is_none().then(|| "Loading…".to_owned());
-    View {
-        shape: Shape {
-            title: "Signed-in devices".into(),
-            text: None,
-            fields: vec![],
-            buttons: with_switch(several, signing_out(account), "Sign out"),
-            goes_back: true,
-            is_list: true,
-            spot: Some(Spot::Devices(account.number)),
-            ..Shape::default()
-        },
-        status: account.problem.clone().or(loading),
-        busy: false,
-        rows,
-    }
-}
-
 /// Asks first, because what isn't sent goes with the account.
-fn signing_out(account: &Account) -> Action {
+fn signing_out(account: &Account, loss: account::Loss) -> Action {
     let ask = Ask {
         title: format!("Sign out of {}?", account.name()),
-        text: "Messages and drafts that aren’t sent yet go from this phone. You can sign in \
-               again at any time."
-            .into(),
+        text: loss.before("You can sign in again at any time."),
         word: "Sign out".into(),
         is_danger: true,
         then: Action::SignOut(account.number),
     };
     Action::Ask(account.number, Box::new(ask))
-}
-
-fn ending(account: &Account, session: &str) -> View {
-    let mut sessions = account.sessions.iter().flatten();
-    let found = sessions.find(|other| other.id.as_str() == session);
-    let name = found.map_or_else(|| "this device".into(), device_name);
-    View {
-        shape: Shape {
-            title: format!("Sign out {name}?"),
-            text: Some("It has to sign in again to see anything.".into()),
-            fields: vec![],
-            buttons: vec![
-                Button::danger(Action::Continue, "Sign out"),
-                Button::other(Action::Back, "Cancel"),
-            ],
-            goes_back: true,
-            is_list: false,
-            spot: None,
-            ..Shape::default()
-        },
-        status: None,
-        busy: false,
-        rows: vec![],
-    }
-}
-
-fn device_name(session: &identity::Session) -> String {
-    let name = session.device.name.trim();
-    if name.is_empty() {
-        "Unnamed device".into()
-    } else {
-        name.into()
-    }
-}
-
-fn platform(name: &str) -> &str {
-    match name {
-        "android" => "Android",
-        "ios" => "iPhone or iPad",
-        "macos" => "Mac",
-        "windows" => "Windows",
-        "linux" => "Linux",
-        "web" => "Browser",
-        other => other,
-    }
 }
 
 #[cfg(test)]
