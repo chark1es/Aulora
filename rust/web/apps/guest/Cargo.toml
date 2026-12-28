@@ -45,6 +45,7 @@ features = [
     "MediaStreamAudioSourceNode",
     "MediaStreamConstraints",
     "MediaStreamTrack",
+    "MouseEvent",
     "Navigator",
     "Performance",
     "PointerEvent",

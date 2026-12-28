@@ -9,7 +9,7 @@ use crate::{
 use aulora_api::{Id, calls::Participant};
 use aulora_client_calls::{
     devices::Switch,
-    stage::{Kind, Stage, Tile},
+    stage::{Kind, Pointer, Stage, Tile},
 };
 use aulora_web_ui::{For, Show, fresh_id};
 use leptos::{ev::PointerEvent, html, prelude::*};
@@ -22,6 +22,22 @@ fn change(stage: RwSignal<Stage>, act: impl FnOnce(&mut Stage)) {
     act(&mut new);
     if new != old {
         stage.set(new);
+    }
+}
+
+/// The pointer does something, over the stage or beside it.
+fn point(
+    stage: RwSignal<Stage>,
+    pointer: StoredValue<Pointer>,
+    event: &PointerEvent,
+    act: impl FnOnce(&mut Pointer) -> Option<bool>,
+) {
+    // A finger is over nothing.
+    if event.pointer_type() != "mouse" {
+        return;
+    }
+    if let Some(held) = pointer.try_update_value(act).flatten() {
+        change(stage, |stage| stage.hold(held));
     }
 }
 
@@ -49,12 +65,12 @@ pub fn stage() -> AnyView {
             change(stage, |stage| stage.look(&call, &me));
         }
     });
-    // A finger is over nothing.
-    let hold = move |event: &PointerEvent, held| {
-        if event.pointer_type() == "mouse" {
-            change(stage, |stage| stage.hold(held));
-        }
-    };
+    let pointer = StoredValue::new(Pointer::default());
+    let moves = window_event_listener(leptos::ev::pointermove, move |event| {
+        let at = (event.client_x(), event.client_y());
+        point(stage, pointer, &event, |pointer| pointer.moves(at));
+    });
+    on_cleanup(move || moves.remove());
     let tiles = move || {
         stage.with(|stage| {
             let places = stage.places().iter();
@@ -88,8 +104,8 @@ pub fn stage() -> AnyView {
                 class="seats"
                 class:has-front=move || stage.with(|stage| stage.front().is_some())
                 aria-label="In the call"
-                on:pointerenter=move |event| hold(&event, true)
-                on:pointerleave=move |event| hold(&event, false)
+                on:pointerenter=move |event| point(stage, pointer, &event, Pointer::enters)
+                on:pointerleave=move |event| point(stage, pointer, &event, Pointer::leaves)
             >
                 <For each=tiles key=|tile| tile.clone() let(tile)>
                     {place(desk, stage, tile, opened)}

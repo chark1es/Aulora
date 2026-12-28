@@ -17,7 +17,7 @@ use aulora_api::{
 use aulora_client_calls::{
     Effect, Link, Session, guest,
     scribe::{Refusal, Scribing},
-    stage::{Kind, Stage, Tile},
+    stage::{Kind, Pointer, Stage, Tile},
 };
 use aulora_web_call::{
     Call, Clerk, Mine, Over, Page, Sound, Source, State, Status, Track, Trouble, Voice, Writer,
@@ -34,13 +34,15 @@ use std::{
 };
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{HtmlElement, HtmlMediaElement, MediaStream, PointerEvent};
+use web_sys::{EventTarget, HtmlElement, HtmlMediaElement, MediaStream, PointerEvent};
 
 const SECOND: i32 = 1_000;
 const CAMERA: (u32, u32, u32) = (1280, 720, 30);
 /// A question for a grant is repeated after these pauses.
 const AGAIN: [i32; 3] = [1_000, 2_000, 4_000];
 
+/// A place in the window.
+type At = (i32, i32);
 /// The identity of its owner, and whether it is a screen. One's own has none.
 type Picture = (String, bool);
 
@@ -86,6 +88,7 @@ pub struct Room {
     opted_out: Cell<bool>,
     choice: Cell<u32>,
     stage: RefCell<Stage>,
+    pointer: Cell<Pointer>,
     views: RefCell<BTreeMap<Tile, View>>,
     /// The tiles as they stand in the page.
     order: RefCell<Vec<Tile>>,
@@ -168,17 +171,21 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
         let tiles = node("ul", "seats");
         attribute(&tiles, "role", "list");
         attribute(&tiles, "aria-label", "In the call");
-        for (kind, held) in [("pointerenter", true), ("pointerleave", false)] {
+        let points = |target: &EventTarget, kind, act: fn(&mut Pointer, At) -> Option<bool>| {
             let me = me.clone();
-            on(&tiles, kind, move |event| {
+            on(target, kind, move |event| {
+                let event: &PointerEvent = event.unchecked_ref();
                 // A finger is over nothing.
-                let mouse = event.unchecked_ref::<PointerEvent>().pointer_type() == "mouse";
-                if let Some(room) = me.upgrade().filter(|_| mouse) {
-                    room.stage.borrow_mut().hold(held);
-                    room.draw();
+                let is_mouse = event.pointer_type() == "mouse";
+                if let Some(room) = me.upgrade().filter(|_| is_mouse) {
+                    let at = (event.client_x(), event.client_y());
+                    room.point(|pointer| act(pointer, at));
                 }
             });
-        }
+        };
+        points(&tiles, "pointerenter", |pointer, _| pointer.enters());
+        points(&tiles, "pointerleave", |pointer, _| pointer.leaves());
+        points(&window(), "pointermove", Pointer::moves);
         put(&stage, &[&line, &tiles]);
         let (lost, sound, picture) = (alert(), alert(), alert());
         put(
@@ -199,6 +206,7 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
             opted_out: Cell::new(false),
             choice: Cell::new(0),
             stage: RefCell::default(),
+            pointer: Cell::default(),
             views: RefCell::default(),
             order: RefCell::default(),
             pictures: RefCell::default(),
@@ -529,6 +537,17 @@ impl Room {
     }
 
     // What is shown.
+
+    /// The pointer does something, over the stage or beside it.
+    fn point(&self, act: impl FnOnce(&mut Pointer) -> Option<bool>) {
+        let mut pointer = self.pointer.get();
+        let held = act(&mut pointer);
+        self.pointer.set(pointer);
+        if let Some(held) = held {
+            self.stage.borrow_mut().hold(held);
+            self.draw();
+        }
+    }
 
     fn draw(&self) {
         let session = self.session.borrow();
