@@ -8,9 +8,11 @@ mod hub;
 mod items;
 mod list;
 mod make;
+mod pick;
 mod thread;
 pub use cards::cards;
 pub use home::list;
+pub use pick::pick;
 
 use aulora_api::{
     access::Addon,

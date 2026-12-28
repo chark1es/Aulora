@@ -231,7 +231,12 @@ part!(board, draw_board, BOARD, |shell, place| {
 part!(board_tools, draw_board_tools, BOARD_TOOLS, |_, _| {
     aulora_web_board::tools()
 });
-part!(card, draw_card, CARD, |_, _| aulora_web_board::card());
+part!(card, draw_card, CARD, |_, _| aulora_web_board::card(
+    GITHUB_PICK
+));
+part!(github, draw_github_pick, GITHUB_PICK, |shell, _| {
+    aulora_web_github::pick(shell)
+});
 part!(
     board_settings,
     draw_board_settings,

@@ -18,6 +18,11 @@ thread_local! {
     static ROOT: RefCell<Option<(Shell, Owner)>> = const { RefCell::new(None) };
 }
 
+/// What becomes of something at GitHub that somebody chooses, by its address. Whoever loads the
+/// part for choosing provides this.
+#[derive(Clone, Copy)]
+pub struct Picks(pub Callback<String>);
+
 /// Once, before anything is drawn, and after the workspace's `begin`. The rest begins
 /// with the first part that needs it.
 pub fn begin(shell: Shell) {

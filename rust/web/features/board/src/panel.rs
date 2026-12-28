@@ -10,7 +10,7 @@ use crate::{
     words::Description,
 };
 use aulora_api::Id;
-use aulora_web_shell::Route;
+use aulora_web_shell::{Part, Route};
 use aulora_web_ui::{Show, fresh_id};
 use leptos::{html, prelude::*};
 
@@ -23,8 +23,14 @@ pub struct Opened {
     pub moving: RwSignal<Option<Id>>,
 }
 
-/// Draws the open card. The board has said which one that is.
-pub fn card() -> AnyView {
+/// The part for choosing something from GitHub.
+#[derive(Clone, Copy)]
+pub(crate) struct Picker(pub Part);
+
+/// Draws the open card. The board has said which one that is. `picker` is the part for
+/// choosing something from GitHub.
+pub fn card(picker: Part) -> AnyView {
+    provide_context(Picker(picker));
     let Some(opened) = use_context::<Opened>() else {
         return ().into_any();
     };

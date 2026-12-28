@@ -365,6 +365,63 @@ withHall("a card is made after someone read what others will see", async ({ page
   await expect(page).toHaveURL(/\/board\/b1\/card\/k1$/);
 });
 
+withHall("a card gets a link that somebody chooses from GitHub", async ({ page, hall }) => {
+  await hall.opens();
+  const issue = item({ number: 12, kind: "issue", title: "Slow tiles", url: ISSUE });
+  hall.github.items = ({ kind }) => page1([kind === "issue" ? issue : item()]);
+  const summary = {
+    id: "k1",
+    column: "todo",
+    title: "Tiles",
+    priority: "none",
+    labels: [],
+    assignees: [],
+    startAt: null,
+    dueAt: null,
+    estimateMinutes: null,
+    hasNotes: false,
+    checklistDone: 0,
+    checklistTotal: 0,
+    links: 0,
+    files: 0,
+    timer: { trackedMs: 0, running: null },
+    archived: false,
+    creator: "eli",
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 1,
+    damaged: false,
+  };
+  const board = {
+    id: "b1",
+    name: "Launch",
+    description: "",
+    columns: [{ id: "todo", name: "To do" }],
+    labels: [],
+    private: false,
+    members: [],
+    creator: "eli",
+    archived: false,
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 1,
+    damaged: false,
+  };
+  const card = { board: "b1", summary, notes: "", checklist: [], githubLinks: [], links: [], files: [] };
+  await hall.stream("board:b1", { board, cards: [summary] });
+  const comments = { comments: [], next: null };
+  await hall.stream("card:k1", { card, comments, activity: [] });
+  await hall.answer("board.update_card", 2);
+  await start(page, "/board/b1/card/k1");
+  await button(page, "Choose from GitHub").click();
+  const form = dialog(page, "Choose from GitHub");
+  await form.getByLabel("Repository").selectOption("ridgeline/maps");
+  await expect(form.getByRole("list", { name: "Open pull requests" })).toContainText("Faster maps");
+  await form.getByRole("list", { name: "Open issues" }).getByRole("button").click();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "ridgeline/maps #12" })).toBeVisible();
+});
+
 const talk = (...messages) => ({ window: { messages, older: false, newer: false }, read: 9 });
 
 withHall("a reader without an account sees only what the author shared", async ({ page, hall }) => {

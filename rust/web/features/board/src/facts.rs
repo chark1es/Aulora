@@ -1,16 +1,19 @@
 //! Who has a card, how it stands, and what it points to.
 use crate::{
     card::Whole,
+    panel::Picker,
     tile::{date, priority_name},
     tools::{Tool, dialog},
 };
 use aulora_api::{
     Id,
+    access::Addon,
     attachments::Place,
     board::{
         AttachFile, Card, DetachFile, GithubTarget, Label, Link, LinkKind, MAX_FILES, Priority,
         StartTimer, StopTimer, github_link,
     },
+    connections::Service,
 };
 use aulora_client_board::{
     Change,
@@ -18,8 +21,9 @@ use aulora_client_board::{
     links, tracked_ms,
 };
 use aulora_web_attachments::{Arrived, Pick, Tray, attached};
+use aulora_web_connections::{Picks, links as links_of};
 use aulora_web_identity::run;
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Route, Shell, piece};
 use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -557,6 +561,24 @@ pub fn Links(whole: Whole) -> impl IntoView {
         whole.apply(Change::GithubLink(url, true));
         address.set(String::new());
     };
+    let choosing = RwSignal::new(false);
+    let picker = use_context::<Picker>();
+    let picks = move || {
+        let about = workspace().about();
+        let on = about.with(|about| {
+            let about = about.as_ref();
+            about.is_some_and(|about| about.addons.contains(&Addon::Github))
+        });
+        on && picker.is_some() && links_of().grant(Service::Github).is_some()
+    };
+    let picked = Callback::new(move |url: String| {
+        choosing.set(false);
+        whole.apply(Change::GithubLink(url, true));
+    });
+    let choose = move || {
+        provide_context(Picks(picked));
+        picker.map(|Picker(part)| piece(whole.open.shell, part, "stack"))
+    };
     let remove = move |name: Signal<String>, change: Change| {
         let change = StoredValue::new(change);
         view! {
@@ -637,6 +659,18 @@ pub fn Links(whole: Whole) -> impl IntoView {
                             "Link it"
                         </button>
                     </form>
+                    <Show when=picks>
+                        <button
+                            class="button"
+                            type="button"
+                            on:click=move |_| choosing.set(true)
+                        >
+                            "Choose from GitHub"
+                        </button>
+                        <Dialog open=choosing title="Choose from GitHub">
+                            {choose()}
+                        </Dialog>
+                    </Show>
                     <p class="problem" role="alert">
                         {move || problem.get()}
                     </p>

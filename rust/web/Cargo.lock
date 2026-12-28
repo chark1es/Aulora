@@ -408,6 +408,7 @@ dependencies = [
  "aulora-client-chat",
  "aulora-web-attachments",
  "aulora-web-client",
+ "aulora-web-connections",
  "aulora-web-identity",
  "aulora-web-shell",
  "aulora-web-ui",
