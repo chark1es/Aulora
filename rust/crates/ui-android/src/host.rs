@@ -20,7 +20,7 @@ use jni::{
 use crate::{
     Screen,
     android::Activity,
-    diagnostics,
+    diagnostics, older,
     registry::{Numbered, Registry},
     widgets::Style,
 };
@@ -35,6 +35,10 @@ pub struct Host {
     pub activity: Global<Activity<'static>>,
     pub style: Style,
     number: Cell<jint>,
+    /// Whether a keyboard covers part of the window.
+    keyboard: Cell<bool>,
+    /// Whether the screen has something to go back to.
+    goes_back: Cell<bool>,
     shown: RefCell<Option<Rc<dyn Screen>>>,
 }
 
@@ -50,12 +54,14 @@ impl Host {
         diagnostics::count(|counts| &counts.sessions);
         // Before Android 15 the window would make room for the bars by itself.
         let window = activity.get_window(env)?;
-        window.set_decor_fits_system_windows(env, false)?;
+        older::use_whole_window(env, &window)?;
         let host = Rc::new(Self {
             id,
             style: Style::load(env, activity)?,
             activity: env.new_global_ref(activity)?,
             number: Cell::new(0),
+            keyboard: Cell::new(false),
+            goes_back: Cell::new(false),
             shown: RefCell::default(),
         });
         HOSTS.with_borrow_mut(|hosts| hosts.insert(id, host.clone()));
@@ -87,6 +93,47 @@ impl Host {
         self.shown.replace(Some(screen.clone()));
         screen.fill(env, self)?;
         self.activity.set_content_view(env, screen.root())
+    }
+
+    pub(crate) fn set_goes_back(&self, wanted: bool) {
+        self.goes_back.set(wanted);
+    }
+
+    /// Back, as Android asks an activity for it before Android 13. Without anything to go
+    /// back to, the app leaves the screen and stays as it is, as in newer versions.
+    pub fn go_back(&self, env: &mut Env) -> Result<()> {
+        match self.shown() {
+            Some(shown) if self.goes_back.get() => {
+                diagnostics::count(|counts| &counts.back_taken);
+                shown.back(env, self)
+            }
+            _ => self.activity.move_task_to_back(env, true).map(drop),
+        }
+    }
+
+    pub(crate) fn set_keyboard(&self, open: bool) {
+        self.keyboard.set(open);
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.keyboard.get()
+    }
+
+    /// Whether Android opens the keyboard by itself once the window has the focus, for
+    /// an activity that takes over from one where it was open. Asking for it before then
+    /// does nothing.
+    pub fn open_keyboard_at_start(&self, env: &mut Env, open: bool) -> Result<()> {
+        // Values of `WindowManager.LayoutParams`.
+        const ADJUST_RESIZE: jint = 0x10;
+        const STATE_UNCHANGED: jint = 1;
+        const STATE_ALWAYS_VISIBLE: jint = 5;
+        let state = if open {
+            STATE_ALWAYS_VISIBLE
+        } else {
+            STATE_UNCHANGED
+        };
+        let window = self.activity.get_window(env)?;
+        window.set_soft_input_mode(env, ADJUST_RESIZE | state)
     }
 
     /// Lets go of the views. What they call back meanwhile finds no screen.
@@ -148,6 +195,9 @@ impl Host {
 /// Who a callback is for, unless its screen is closed or replaced.
 pub(crate) fn current(id: jlong, screen: jint) -> Option<(Rc<Host>, Rc<dyn Screen>)> {
     let host = HOSTS.with_borrow(|hosts| hosts.current(id, screen))?;
-    let shown = host.shown()?;
-    Some((host, shown))
+    let shown = host.shown();
+    if shown.is_none() {
+        diagnostics::count(|counts| &counts.closing);
+    }
+    Some((host, shown?))
 }

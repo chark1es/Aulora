@@ -4,6 +4,7 @@ jni::bind_java_type! {
     pub SpikeActivity => "dev.spwnd.aulora.rustspike.SpikeActivity",
     type_map = {
         Bundle => "android.os.Bundle",
+        Intent => "android.content.Intent",
         PrintWriter => "java.io.PrintWriter",
         Activity => "android.app.Activity",
     },
@@ -13,6 +14,16 @@ jni::bind_java_type! {
             sig = (session: jlong, owner: SpikeActivity, state: Bundle),
             name = "nativeOnCreate",
             fn = callbacks::activity::on_create,
+        },
+        static extern fn on_new_intent {
+            sig = (session: jlong, owner: SpikeActivity, intent: Intent),
+            name = "nativeOnNewIntent",
+            fn = callbacks::activity::on_new_intent,
+        },
+        static extern fn on_back_pressed {
+            sig = (session: jlong, owner: SpikeActivity),
+            name = "nativeOnBackPressed",
+            fn = callbacks::activity::on_back_pressed,
         },
         static extern fn on_pause {
             sig = (session: jlong, owner: SpikeActivity),
@@ -106,6 +117,22 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub OutputListener => "dev.spwnd.aulora.rustspike.OutputListener",
+    type_map = {
+        OnCommunicationDeviceChangedListener => "android.media.AudioManager$OnCommunicationDeviceChangedListener",
+    },
+    is_instance_of = { OnCommunicationDeviceChangedListener },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn on_communication_device_changed {
+            sig = (session: jlong, screen: jint),
+            name = "nativeOnCommunicationDeviceChanged",
+            fn = callbacks::service::on_communication_device_changed,
+        },
+    },
+}
+
+jni::bind_java_type! {
     pub MainActivity => "dev.spwnd.aulora.rustspike.MainActivity",
     type_map = {
         Bundle => "android.os.Bundle",
@@ -124,6 +151,11 @@ jni::bind_java_type! {
             sig = (session: jlong, owner: MainActivity, intent: Intent),
             name = "nativeOnNewIntent",
             fn = callbacks::main::on_new_intent,
+        },
+        static extern fn on_back_pressed {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnBackPressed",
+            fn = callbacks::main::on_back_pressed,
         },
         static extern fn on_start {
             sig = (session: jlong, owner: MainActivity),

@@ -6,38 +6,90 @@ use super::{
     accessibility::{BUTTON, audit},
     ensure,
 };
-use crate::phone::{APP, Outcome, Phone};
+use crate::{
+    android::since,
+    phone::{ACTION_CLICK, APP, Outcome, Phone},
+};
 
 /// What the `audio` counter says. See `voice::report`.
 const OFF: u64 = 0;
-const LIVE: u64 = 1;
+pub const LIVE: u64 = 1;
 const PAUSED: u64 = 2;
 const STOPPED: u64 = 3;
+const STOPPING: u64 = 4;
 
 // How another app can ask for the audio.
 const AUDIOFOCUS_GAIN: i32 = 1;
 const AUDIOFOCUS_GAIN_TRANSIENT: i32 = 2;
 
+/// What the button that switches the output is called.
+const SWITCH: &str = "Audio output";
+
 /// Answers one of Android's permission questions.
 fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
     let button = match (question, allow) {
-        ("microphone", true) => "permission_allow_foreground_only_button",
+        // Android 11 was the first to offer it for one time only.
+        ("microphone", true) if since(30) => "permission_allow_foreground_only_button",
         (_, true) => "permission_allow_button",
         (_, false) => "permission_deny_button",
     };
-    phone.press_system(&format!("{button} for the {question}"), |node| {
-        node.id.ends_with(button)
+    // Android puts one question after the other into the same window, and a press while they
+    // change is lost. So this waits for the words, and until they are gone.
+    let words = match question {
+        "microphone" => "record audio",
+        _ => "send you notifications",
+    };
+    let mut asked = false;
+    phone.until(&format!("answer about the {question}"), 30, || {
+        let nodes = phone.nodes(None)?;
+        if !nodes.iter().any(|node| node.label().contains(words)) {
+            return Ok(asked.then_some(()));
+        }
+        asked = true;
+        phone.act(None, |node| node.id.ends_with(button), ACTION_CLICK, None)?;
+        sleep(Duration::from_millis(700));
+        Ok(None)
     })
 }
 
 fn start(phone: &Phone, microphone: bool, notifications: bool) -> Outcome {
     phone.fresh("")?;
+    // Before Android 13 nobody is asked, and people turn them off in the settings.
+    let asks = since(33);
+    if !asks && !notifications {
+        turn_off_notifications(phone)?;
+    }
     phone.press("Audio")?;
     phone.press("Start")?;
     answer(phone, "microphone", microphone)?;
-    // The second question can reuse the first one's window.
-    sleep(Duration::from_millis(1500));
+    if !asks {
+        return Ok(());
+    }
     answer(phone, "notifications", notifications)
+}
+
+/// As a person does it. `Phone::fresh` turns them on again, with all the app's data.
+fn turn_off_notifications(phone: &Phone) -> Outcome {
+    phone.shell(&format!(
+        "am start -W -a android.settings.APP_NOTIFICATION_SETTINGS \
+         --es android.provider.extra.APP_PACKAGE {APP}"
+    ))?;
+    phone.press_system("the switch for all notifications", |node| {
+        node.package == "com.android.settings" && node.id.ends_with("/switch_bar")
+    })?;
+    phone.launch()
+}
+
+/// The button that switches the output, and the output that it names. Before Android 11
+/// a button has no state of its own, so its name has both.
+fn switch(phone: &Phone) -> Outcome<(String, String)> {
+    let node = phone.find_start(SWITCH)?;
+    let label = node.label().to_owned();
+    let output = match label.strip_prefix(SWITCH) {
+        Some("") | None => node.state,
+        Some(rest) => rest.trim_start_matches(", ").to_owned(),
+    };
+    Ok((label, output))
 }
 
 fn in_foreground(phone: &Phone) -> Outcome<bool> {
@@ -51,6 +103,20 @@ fn moves(phone: &Phone) -> Outcome {
     phone.until_counter("played", |now| now > before["played"] + 24_000)?;
     phone.until_counter("recorded", |now| now > before["recorded"] + 24_000)?;
     Ok(())
+}
+
+/// Waits until audio is off. No look on the way may find it off with a stream that is
+/// still there, because then the microphone was on after the app said that it wasn't.
+pub fn off(phone: &Phone) -> Outcome {
+    phone.until("the end of the audio", 20, || {
+        let counters = phone.counters()?;
+        let (audio, engines) = (counters["audio"], counters["engines"]);
+        ensure!(
+            engines == 0 || matches!(audio, LIVE | PAUSED | STOPPING),
+            "audio is {audio}, and {engines} threads still have a stream"
+        );
+        Ok((audio == OFF).then_some(()))
+    })
 }
 
 pub fn denied(phone: &Phone) -> Outcome {
@@ -67,9 +133,18 @@ pub fn hidden(phone: &Phone) -> Outcome {
     phone.until_counter("audio", |now| now == LIVE)?;
     phone.find_start("Notifications are off")?;
     moves(phone)?;
+    // Again and again, as fast as a finger can. Two never run at once.
+    for turn in 0..5 {
+        phone.press("Stop")?;
+        off(phone).map_err(|error| format!("turn {turn}: {error}"))?;
+        phone.press("Start")?;
+        phone.until_counter("audio", |now| now == LIVE)?;
+        let engines = phone.counter("engines")?;
+        ensure!(engines == 1, "turn {turn}: {engines} threads have a stream");
+    }
+    moves(phone)?;
     phone.press("Stop")?;
-    phone.until_counter("audio", |now| now == OFF)?;
-    phone.until_counter("engines", |now| now == 0)?;
+    off(phone)?;
     ensure!(!in_foreground(phone)?, "the service is still there");
     Ok(())
 }
@@ -81,7 +156,11 @@ pub fn runs(phone: &Phone) -> Outcome {
     moves(phone)?;
     ensure!(in_foreground(phone)?, "the service isn’t in the foreground");
 
-    let controls = [("Back", BUTTON), ("Stop", BUTTON), ("Audio output", BUTTON)];
+    let outputs = phone.until_counter("outputs", |now| now >= 1)?;
+    let mut controls = vec![("Back", BUTTON), ("Stop", BUTTON)];
+    if outputs > 1 {
+        controls.push((SWITCH, BUTTON));
+    }
     audit(phone, "running audio", &controls)?;
 
     // Another app takes the audio for a moment, and gives it back.
@@ -101,17 +180,7 @@ pub fn runs(phone: &Phone) -> Outcome {
     phone.until_counter("audio", |now| now == LIVE)?;
     moves(phone)?;
 
-    // The output has a name, and switching keeps the sound going.
-    let output = phone.find("Audio output")?;
-    ensure!(!output.state.is_empty(), "the output has no state");
-    ensure!(phone.counter("outputs")? >= 1, "there is no output");
-    phone.press("Audio output")?;
-    phone.until("output after switching", 10, || {
-        let nodes = phone.app()?;
-        let output = nodes.iter().find(|node| node.label() == "Audio output");
-        Ok(output.filter(|node| !node.state.is_empty()).map(|_| ()))
-    })?;
-    moves(phone)?;
+    switches(phone, outputs)?;
 
     let counters = phone.counters()?;
     phone.note(&format!(
@@ -131,13 +200,44 @@ pub fn runs(phone: &Phone) -> Outcome {
     phone.press_system("Stop on the notification", |node| {
         node.package == "com.android.systemui" && node.label().eq_ignore_ascii_case("stop")
     })?;
-    phone.until_counter("audio", |now| now == OFF)?;
-    phone.until_counter("engines", |now| now == 0)?;
+    off(phone)?;
     phone.shell("cmd statusbar collapse")?;
     ensure!(!in_foreground(phone)?, "the service is still there");
     phone.launch()?;
     phone.find("Audio is off")?;
     Ok(())
+}
+
+/// Goes to every output and back to the first. The counter is the number of the device
+/// that Android says it uses, not of the one that the app asked for.
+fn switches(phone: &Phone, outputs: u64) -> Outcome {
+    if outputs == 1 {
+        // There is nothing to switch, so nothing may offer it.
+        phone.find_start("Output: ")?;
+        let nodes = phone.app()?;
+        ensure!(
+            !nodes.iter().any(|node| node.label().starts_with(SWITCH)),
+            "it offers to switch between one output"
+        );
+        return phone.note("this device has one audio output, so switching wasn’t checked");
+    }
+    let first = phone.counter("output")?;
+    let mut seen = vec![first];
+    for turn in 1..=outputs {
+        let last = phone.counter("output")?;
+        let (button, _) = switch(phone)?;
+        phone.press(&button)?;
+        let now = phone.until_counter("output", |now| now != last && now != 0)?;
+        let (_, name) = switch(phone)?;
+        ensure!(!name.is_empty(), "turn {turn}: the output has no name");
+        seen.push(now);
+        moves(phone)?;
+    }
+    ensure!(
+        seen.last() == Some(&first),
+        "{outputs} turns went to {seen:?}"
+    );
+    phone.note(&format!("switched through the outputs {seen:?}"))
 }
 
 pub fn taken_over(phone: &Phone) -> Outcome {
@@ -153,6 +253,5 @@ pub fn taken_over(phone: &Phone) -> Outcome {
     phone.until_counter("audio", |now| now == LIVE)?;
     moves(phone)?;
     phone.press("Stop")?;
-    phone.until_counter("audio", |now| now == OFF)?;
-    Ok(())
+    off(phone)
 }

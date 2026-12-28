@@ -2,7 +2,6 @@
 //! connections, pauses, and the sealed file with the sign-ins. It carries out what
 //! `client` decides, and hands what happened to the main thread.
 
-mod server;
 mod trust;
 mod vault;
 
@@ -21,11 +20,12 @@ use std::{
     time::Duration,
 };
 
+use aulora_account::net::{End, Server};
 use aulora_api_client::{Gate, Origin, check};
 use jni::{
     Env, JavaVM,
     errors::{Error, Result},
-    refs::{Global, Reference as _},
+    refs::{Global, LoaderContext, Reference},
 };
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -33,11 +33,14 @@ use tokio::{
     time::sleep,
 };
 
-use self::{server::Server, vault::Vault};
+pub use self::trust::report;
+use self::{trust::AndroidTrust, vault::Vault};
 use crate::{
     android::*,
     client::{Do, Event, Timer, VERSION},
 };
+
+const THREAD: &str = "network";
 
 /// The main thread's end.
 pub struct Net {
@@ -50,6 +53,7 @@ impl Net {
     /// `folder` is private to the app and left out of backups. Without one, nothing is
     /// kept.
     pub fn start(env: &mut Env, folder: Option<&Path>) -> Result<Self> {
+        load_bindings(env)?;
         let looper = Looper::get_main_looper(env)?;
         let handler = Handler::new(env, &looper)?;
         let notice = NetNotice::new(env, 0, 0)?;
@@ -64,7 +68,7 @@ impl Net {
         };
         let file = folder.map(|folder| folder.join("accounts"));
         thread::Builder::new()
-            .name("network".into())
+            .name(THREAD.into())
             .spawn(move || {
                 // Without this thread nothing ever happens again, so a crash that Android
                 // reports is better than an app that hangs.
@@ -92,6 +96,42 @@ impl Net {
         self.posted.store(false, SeqCst);
         self.events.try_iter().collect()
     }
+}
+
+/// Looks up every class that the background thread uses, on the main thread and before
+/// it starts. A thread that Rust made only finds Android's own classes, and a name that is
+/// wrong shows at once and not in the middle of a connection.
+fn load_bindings(env: &mut Env) -> Result<()> {
+    macro_rules! load {
+        ($($class:ident),* $(,)?) => {
+            $(<$class as Reference>::lookup_class(env, &LoaderContext::default())?;)*
+        };
+    }
+    load!(
+        AlgorithmParameterSpec,
+        ByteArrayInputStream,
+        Certificate,
+        CertificateFactory,
+        Cipher,
+        GcmParameterSpec,
+        Handler,
+        InputStream,
+        Key,
+        KeyGenParameterSpec,
+        KeyGenParameterSpecBuilder,
+        KeyGenerator,
+        KeyStore,
+        LoadStoreParameter,
+        NetNotice,
+        Runnable,
+        SecretKey,
+        TrustManager,
+        TrustManagerFactory,
+        X509Certificate,
+        X509TrustManager,
+        X509TrustManagerExtensions,
+    );
+    Ok(())
 }
 
 /// The background thread's end.
@@ -188,7 +228,8 @@ impl Worker {
         if let Some(server) = self.servers.get(origin.as_str()) {
             return Some(server.clone());
         }
-        let server = Rc::new(Server::new(origin.clone())?);
+        let agent = format!("Aulora/{VERSION} (Android)");
+        let server = Rc::new(Server::new(origin.clone(), &agent, AndroidTrust::new)?);
         self.servers
             .insert(origin.as_str().to_owned(), server.clone());
         Some(server)
@@ -258,14 +299,14 @@ impl Worker {
                             let received = |frame| desk.tell(Event::Received { socket, frame });
                             server.live(&token, waiting, received).await
                         }
-                        None => server::End::Closed(None),
+                        None => End::Closed(None),
                     };
                     match end {
-                        server::End::Asked => {}
-                        server::End::Closed(refused) => {
+                        End::Asked => {}
+                        End::Closed(refused) => {
                             desk.tell(Event::Closed { socket, refused });
                         }
-                        server::End::Unauthorized => desk.tell(Event::Unauthorized { socket }),
+                        End::Unauthorized => desk.tell(Event::Unauthorized { socket }),
                     }
                 });
             }

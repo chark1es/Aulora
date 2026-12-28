@@ -3,7 +3,7 @@
 //! come and go, and rotation needs nothing kept, because all of it is here.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
@@ -11,15 +11,20 @@ use std::{
 
 use aulora_api::identity::Device;
 use aulora_ui_android::Host;
-use jni::{Env, errors::Result, refs::Global, sys::jlong};
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jint, jlong},
+};
 
 use crate::{
     android::*,
     client::{
         Chance, Client, Do, Now,
-        view::{Action, Kind, Shape, Typed, View as Described},
+        view::{Action, Kind, Shape, Spot, Typed, View as Described},
     },
-    net::Net,
+    net::{self, Net},
     ui,
 };
 
@@ -40,9 +45,14 @@ pub struct App {
     windows: RefCell<Vec<Rc<Window>>>,
     /// What the client described last.
     view: RefCell<Option<Described>>,
+    /// Where someone was typing, for an activity that takes over.
+    cursor: Cell<Option<Cursor>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Global<NetworkListener<'static>>>,
 }
+
+/// The field, the selection in it, and whether the keyboard was open.
+type Cursor = (Kind, (jint, jint), bool);
 
 struct Window {
     host: Rc<Host>,
@@ -97,6 +107,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         net,
         windows: RefCell::default(),
         view: RefCell::new(None),
+        cursor: Cell::new(None),
         _network: listen(env, context),
     });
     APP.set(Some(app.clone()));
@@ -195,6 +206,15 @@ impl App {
         self.view.borrow().clone()
     }
 
+    pub fn leave_spot(&self, spot: Spot, top: Option<(jlong, f32)>) {
+        self.client.borrow_mut().leave_spot(spot, top);
+    }
+
+    /// Where someone was in a list that they come back to.
+    pub fn spot(&self, spot: Spot) -> Option<(jlong, f32)> {
+        self.client.borrow().spot(spot)
+    }
+
     /// What was typed before, for a field that may show it again.
     pub fn typed(&self, kind: Kind) -> String {
         self.client.borrow().typed(kind).to_owned()
@@ -202,6 +222,14 @@ impl App {
 
     pub fn remember(&self, typed: &Typed) {
         self.client.borrow_mut().remember(typed);
+    }
+
+    pub fn leave_cursor(&self, kind: Kind, cursor: (jint, jint), keyboard: bool) {
+        self.cursor.set(Some((kind, cursor, keyboard)));
+    }
+
+    pub fn take_cursor(&self) -> Option<Cursor> {
+        self.cursor.take()
     }
 
     pub fn act(self: &Rc<Self>, env: &mut Env, action: &Action, typed: &Typed) -> Result<()> {
@@ -261,8 +289,9 @@ impl App {
     }
 
     /// Numbers for `adb shell dumpsys activity`.
-    pub fn report(&self) -> [(&'static str, u64); 2] {
-        self.client.borrow().report()
+    pub fn report(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        let own = self.client.borrow().report();
+        own.into_iter().chain(net::report())
     }
 }
 

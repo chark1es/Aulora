@@ -1,15 +1,12 @@
 //! Carries out what [`Connection`] decides, in a page.
-use crate::{Connection, Effect, Fetch, Link, News, Reply};
-use aulora_api::{
-    Call, Client, Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server,
-    identity::GetMe,
-};
+use crate::{Connection, Effect, Fetch, Link, News, Reply, decode};
+use aulora_api::{Call, Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
 use aulora_api_client::{
     Reader,
     sign_in::{Method, Request},
 };
 use futures_channel::oneshot;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -133,8 +130,8 @@ impl Fetch for Http {
 
 fn answered<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failure> {
     match reply {
-        Some(reply) if reply.status == 200 => read(&reply.body),
-        Some(reply) => Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unreadable())),
+        Some(reply) if reply.status == 200 => decode(reply.body.as_bytes()).ok_or_else(unreadable),
+        Some(reply) => Err(decode(reply.body.as_bytes()).unwrap_or_else(unreadable)),
         None => Err(failure(
             Code::Unavailable,
             "The server can't be reached. Try again.",
@@ -152,10 +149,6 @@ fn failure(code: Code, message: &str) -> Failure {
 
 fn unreadable() -> Failure {
     failure(Code::Unavailable, "The answer couldn't be read. Try again.")
-}
-
-fn read<T: DeserializeOwned>(text: &str) -> Result<T, Failure> {
-    serde_json::from_str(text).map_err(|_| unreadable())
 }
 
 /// A new operation ID.
@@ -183,6 +176,9 @@ pub enum StreamUpdate {
         kind: String,
         data: Value,
     },
+    /// The server can't serve the stream now, and is asked again. What is held
+    /// may be behind until `Ready`.
+    Delayed,
     /// Access ended. Purge what was held, here and in storage.
     Closed(Failure),
 }
@@ -256,8 +252,24 @@ pub struct Subscription {
     reader: Option<Reader>,
 }
 
+/// Milliseconds that never go back, and go on while the device sleeps. No clock
+/// of a page does both: the time of day can be set, and the other one stops
+/// during sleep in some browsers. So the one that moved further counts.
 fn now() -> u64 {
-    js_sys::Date::now() as u64
+    thread_local! {
+        /// The two clocks at the last look, and the sum so far.
+        static LAST: Cell<(f64, f64, f64)> = const { Cell::new((0., 0., 0.)) };
+    }
+    let steady = window().performance().map_or(0., |clock| clock.now());
+    let day = js_sys::Date::now();
+    let (steady_before, day_before, sum) = LAST.get();
+    let passed = if day_before == 0. {
+        0.
+    } else {
+        (steady - steady_before).max(day - day_before).max(0.)
+    };
+    LAST.set((steady, day, sum + passed));
+    (sum + passed) as u64
 }
 
 impl Default for Live {
@@ -310,6 +322,13 @@ impl Live {
         self.act(|c, now| c.signed_in(now));
     }
 
+    /// Ends the connection here and now, without the server. Nothing that waits
+    /// is sent any more, and nothing connects again until
+    /// [`Live::signed_in`].
+    pub fn sign_out(&self) {
+        self.act(|c, _| c.sign_out());
+    }
+
     /// Doesn't wait for the next try, and checks a quiet connection.
     pub fn retry(&self) {
         self.act(|c, now| c.nudge(now));
@@ -329,11 +348,16 @@ impl Live {
         self.0.epoch.get().filter(|_| self.link() == Link::Online)
     }
 
+    /// Milliseconds that never go back, for pauses.
+    pub fn clock(&self) -> u64 {
+        now()
+    }
+
     /// The server's time in Unix milliseconds, for what the server dates.
     pub fn server_time(&self) -> i64 {
         let now = now();
         let time = self.0.connection.borrow().server_time(now);
-        time.unwrap_or(now as i64)
+        time.unwrap_or_else(|| js_sys::Date::now() as i64)
     }
 
     /// Whether someone is at this page. Only a change is sent.
@@ -396,21 +420,11 @@ impl Live {
     pub async fn run<C: Command>(&self, command: &C) -> Result<C::Output, Failure> {
         let args = serde_json::to_value(command).map_err(|_| unreadable())?;
         let output = self.send(new_id(), C::NAME, args).await?;
-        serde_json::from_value(output).map_err(|_| unreadable())
+        C::Output::deserialize(&output).map_err(|_| unreadable())
     }
 
     /// For the outbox, which has its own IDs.
     pub async fn send(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
-        let frame = Client::Command(Call {
-            op: op.clone(),
-            epoch: i64::MAX,
-            name: name.into(),
-            args: args.clone(),
-        });
-        let fits = serde_json::to_string(&frame).is_ok_and(|f| f.len() <= MAX_CLIENT_FRAME);
-        if !fits {
-            return Err(failure(Code::Invalid, "This is too large to send."));
-        }
         let (answer, answered) = oneshot::channel();
         self.0.answers.borrow_mut().insert(op.clone(), answer);
         self.act(|c, now| c.command(op, name, args, now));
@@ -418,19 +432,21 @@ impl Live {
     }
 
     /// Sends a stored operation once and as it is, or asks what became of it.
-    /// The answer comes to [`Live::watch`]. Returns whether it left.
+    /// The answer comes to [`Live::watch`]. Returns whether it left. It doesn't
+    /// while offline, or while too many others have no answer. Later ones must
+    /// wait then too, or they would come first.
     pub fn transmit(&self, call: Call, check: bool) -> bool {
-        if self.link() != Link::Online {
-            return false;
-        }
+        let mut left = false;
         self.act(|c, now| {
-            if check {
+            let effects = if check {
                 c.check(call, now)
             } else {
                 c.transmit(call, now)
-            }
+            };
+            left = !effects.is_empty();
+            effects
         });
-        true
+        left
     }
 
     /// Lets the connection decide, then does what it says. What a listener
@@ -461,7 +477,7 @@ impl Live {
                     let _ = socket.socket.send_with_str(&text);
                 }
             }
-            Effect::Probe => {
+            Effect::Probe(number) => {
                 let live = self.clone();
                 spawn_local(async move {
                     let signed_in = match Http::session().ask(&GetMe {}).await {
@@ -470,7 +486,7 @@ impl Live {
                         // A proxy without its server isn't an answer.
                         Err(_) => None,
                     };
-                    live.act(|c, now| c.probed(signed_in, now));
+                    live.act(|c, now| c.probed(number, signed_in, now));
                 });
             }
             Effect::Wake(milliseconds) => {
@@ -554,8 +570,9 @@ impl Live {
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
+            News::Delayed { stream, .. } => self.update(stream, &StreamUpdate::Delayed),
             News::Welcome { epoch, .. } => self.0.epoch.set(Some(*epoch)),
-            News::Link(_) => {}
+            News::Link(_) | News::OtherAccount { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();
         for watcher in watchers {

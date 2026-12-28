@@ -1,145 +1,140 @@
 #!/usr/bin/env bash
-# Builds the release APK of the Android spike with the SDK's own tools, no Gradle:
-# optimized Rust, Java shrunk by R8 with the generated keep rules, and a test key.
-# Usage: apps/mobile-android/build.sh [arm64-v8a|x86_64] [--device-tests]
-# The last line printed is the path of the APK, or of the device tests' APK.
+# Builds the app as it is released: optimized Rust, a few generated Java classes, and
+# Gradle to package both with the libraries, shrink them and sign them.
+#
+# Usage: apps/mobile-android/build.sh [--device-tests] [<abi>...]
+#   Without an ABI it builds for all of arm64-v8a, armeabi-v7a and x86_64.
+#   --device-tests also builds the tests' APK, and lets the app load synthetic messages.
+#
+# From outside, as in the release workflow:
+#   BUILD_NUMBER, RELEASE_VERSION   the version code and name
+#   ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
+#   ANDROID_KEY_PASSWORD            the owner's key. Without it, a test key signs
+#   AULORA_RELEASE_BUILD=true       refuses to build without all of them
+#
+# The results are in target/android-spike/release, or in device-tests: aulora-spike.apk
+# for a phone, aulora-spike.aab for the store, and device-tests.apk.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
 app=$PWD
 cd ../..
 rust=$PWD
+fail() { echo "build.sh: $*" >&2; exit 1; }
 
-abi=${1:-arm64-v8a}
+tests=
+abis=()
+for argument in "$@"; do
+    case $argument in
+    --device-tests) tests=yes ;;
+    arm64-v8a | armeabi-v7a | x86_64) abis+=("$argument") ;;
+    *) fail "unknown argument $argument" ;;
+    esac
+done
+[[ ${#abis[@]} -gt 0 ]] || abis=(arm64-v8a armeabi-v7a x86_64)
+
 # shellcheck source-path=SCRIPTDIR
 source "$app/ndk.sh"
-
-case $abi in
-arm64-v8a) triple=aarch64-linux-android ;;
-x86_64) triple=x86_64-linux-android ;;
-*) echo "usage: $0 [arm64-v8a|x86_64] [--device-tests]" >&2; exit 2 ;;
-esac
-
-target_api=36
-
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
-platform=$sdk/platforms/android-37.0/android.jar
-tools=$sdk/build-tools/37.0.0
-[[ -d $tools ]] || tools=$sdk/build-tools/36.0.0
-for needed in "$platform" "$tools"; do
-    [[ -e $needed ]] || { echo "missing from the Android SDK: $needed" >&2; exit 1; }
+export ANDROID_HOME=$sdk
+for needed in "$sdk/platforms/android-37.0/android.jar" "$sdk/build-tools/37.0.0"; do
+    [[ -e $needed ]] || fail "missing from the Android SDK: $needed"
 done
 
 target=${CARGO_TARGET_DIR:-$rust/target}
 [[ $target = /* ]] || target=$rust/$target
 export CARGO_TARGET_DIR=$target
 root=$target/android-spike
+out=$root/release
+[[ -z $tests ]] || out=$root/device-tests
+# What Gradle packages. Made anew, so that nothing of an earlier build gets in.
+made=$out/made
+rm -rf "$out"
+mkdir -p "$made/assets/fonts"
 
+owner=(ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD)
+missing=()
+for name in "${owner[@]}"; do [[ -n ${!name:-} ]] || missing+=("$name"); done
+if [[ ${AULORA_RELEASE_BUILD:-} = true ]]; then
+    for name in BUILD_NUMBER RELEASE_VERSION; do [[ -n ${!name:-} ]] || missing+=("$name"); done
+    [[ ${#missing[@]} -eq 0 ]] || fail "a release needs ${missing[*]}"
+    [[ -z $tests ]] || fail "a release has no hook for the device tests"
+elif [[ ${#missing[@]} -eq ${#owner[@]} ]]; then
+    # A throwaway key, made here and reused so that reinstalling keeps working.
+    export ANDROID_KEYSTORE_PATH=$root/test.keystore ANDROID_KEYSTORE_PASSWORD=android
+    export ANDROID_KEY_ALIAS=test ANDROID_KEY_PASSWORD=android
+    [[ -f $ANDROID_KEYSTORE_PATH ]] || keytool -genkeypair -keystore "$ANDROID_KEYSTORE_PATH" \
+        -storepass android -alias test -keyalg RSA -keysize 2048 -validity 10000 \
+        -dname "CN=Aulora spike test key" >/dev/null
+elif [[ ${#missing[@]} -gt 0 ]]; then
+    fail "a part of the owner's key is missing: ${missing[*]}"
+fi
+export BUILD_NUMBER=${BUILD_NUMBER:-1} RELEASE_VERSION=${RELEASE_VERSION:-preview}
+[[ $BUILD_NUMBER =~ ^[1-9][0-9]*$ ]] || fail "BUILD_NUMBER has to be a whole number"
+
+# compile <module> <file that Cargo makes> <Cargo's arguments>...
 compile() {
-    # Devices with 16 KB memory pages need the library's segments aligned to them.
-    cargo rustc --release --locked -p aulora-mobile-android --target "$triple" "$@" -- \
-        -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
-}
-
-# AndroidX is a set of plain archives, each pinned by its checksum. CI restores this
-# folder from a cache that drops files as it likes. So only the archives that the lock
-# names are used, each is checked, and they are unpacked again for every build.
-androidx=$root/androidx
-unpacked=$root/androidx-unpacked
-rm -rf "$unpacked" "$unpacked.part"
-mkdir -p "$androidx" "$unpacked.part"
-matches() { [[ -f $2 ]] && sha256sum --check --status <<<"$1  $2"; }
-libraries=()
-archives=()
-while read -r sum url; do
-    name=${url##*/}
-    file=$androidx/$name
-    if ! matches "$sum" "$file"; then
-        curl -fsSL --retry 3 -o "$file.part" "$url"
-        matches "$sum" "$file.part" || { echo "wrong checksum: $url" >&2; exit 1; }
-        mv "$file.part" "$file"
-    fi
-    if [[ $name != *.aar ]]; then
-        libraries+=("$file")
-        continue
-    fi
-    folder=$unpacked.part/${name%.aar}
-    mkdir "$folder"
-    (cd "$folder" && jar --extract --file "$file")
-    for needed in AndroidManifest.xml classes.jar; do
-        [[ -s $folder/$needed ]] || { echo "$name has no $needed" >&2; exit 1; }
+    local module=$1 library=$2 abi triple
+    shift 2
+    for abi in "${abis[@]}"; do
+        case $abi in
+        arm64-v8a) triple=aarch64-linux-android ;;
+        armeabi-v7a) triple=armv7-linux-androideabi ;;
+        x86_64) triple=x86_64-linux-android ;;
+        esac
+        # Devices with 16 KB memory pages need the library's segments aligned to them.
+        cargo rustc --release --locked -p aulora-mobile-android --target "$triple" "$@" -- \
+            -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
+        mkdir -p "$made/$module/native/$abi"
+        cp "$target/$triple/release/$library" "$made/$module/native/$abi/"
     done
-    archives+=("$unpacked/${name%.aar}")
-done <"$app/androidx.lock"
-mv "$unpacked.part" "$unpacked"
-
-# A throwaway key, made here and reused so that reinstalling keeps working.
-key=$root/test.keystore
-[[ -f $key ]] || keytool -genkeypair -keystore "$key" -storepass android -alias test \
-    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Aulora spike test key" >/dev/null
-
-# package <name> <native library> <manifest> <resources> <assets> <target API> [with-androidx]
-package() {
-    local out=$root/$abi/$1 library=$2 manifest=$3 resources=$4 assets=$5 api=$6
-    local jars=() overlays=() packages=() sources=() archive joined classpath
-    rm -rf "$out"
-    mkdir -p "$out"/{classes,dex,generated,r,"stage/lib/$abi"}
-    cp "$root/$abi/lib$library.so" "$out/stage/lib/$abi/"
-    cargo run --quiet --locked -p aulora-bridge-generator -- "$library" "$out/generated"
-
-    if [[ ${7:-} = with-androidx ]]; then
-        jars=("${libraries[@]}")
-        for archive in "${archives[@]}"; do
-            jars+=("$archive/classes.jar")
-            packages+=("$(sed -n 's/.*package="\([^"]*\)".*/\1/p' "$archive/AndroidManifest.xml")")
-            [[ -d $archive/res ]] || continue
-            "$tools/aapt2" compile --dir "$archive/res" -o "$out/${archive##*/}.zip"
-            overlays+=(-R "$out/${archive##*/}.zip")
-        done
-        joined=$(IFS=:; echo "${packages[*]}")
-        packages=(--extra-packages "$joined" --auto-add-overlay)
-    fi
-
-    "$tools/aapt2" compile --dir "$resources" -o "$out/resources.zip"
-    "$tools/aapt2" link -I "$platform" --manifest "$manifest" --java "$out/r" \
-        --min-sdk-version "$min_api" --target-sdk-version "$api" \
-        --version-code 1 --version-name spike -A "$assets" -o "$out/unsigned.apk" \
-        "${packages[@]}" "${overlays[@]}" "$out/resources.zip"
-
-    mapfile -d '' -t sources < <(find "$out/generated" "$out/r" -name '*.java' -print0)
-    classpath=$(IFS=:; echo "${platform}${jars[*]:+:${jars[*]}}")
-    # AndroidX refers to annotations that aren't here, which is not ours to fix.
-    javac --release 17 -Xlint:all,-classfile,-this-escape -classpath "$classpath" \
-        -d "$out/classes" "${sources[@]}"
-    jar --create --file "$out/classes.jar" -C "$out/classes" .
-    java -cp "$tools/lib/d8.jar" com.android.tools.r8.R8 --release --min-api "$min_api" \
-        --lib "$platform" --pg-conf "$out/generated/keep.pro" --pg-map-output "$out/mapping.txt" \
-        --output "$out/dex" "$out/classes.jar" "${jars[@]}"
-    cp "$out"/dex/classes*.dex "$out/stage/"
-
-    # Android maps the library straight from the APK, so it has to stay uncompressed.
-    jar --update --file "$out/unsigned.apk" --no-compress --no-manifest -C "$out/stage" .
-    "$tools/zipalign" -P 16 4 "$out/unsigned.apk" "$out/aligned.apk"
-    "$tools/apksigner" sign --ks "$key" --ks-pass pass:android \
-        --out "$root/$abi/$1.apk" "$out/aligned.apk"
-    echo "$root/$abi/$1.apk"
 }
 
-mkdir -p "$root/$abi" "$root/assets/fonts" "$root/no-assets"
+# The one difference to the app that ships: a hook that fills a conversation.
+compile app libaulora_mobile_android.so --lib ${tests:+--features archive}
+cargo run --quiet --locked -p aulora-bridge-generator -- aulora_mobile_android "$made/app"
 fonts=$rust/crates/ui-gpui/assets/fonts
 cp "$fonts"/{dmsans-400.ttf,dmsans-600.ttf,spacegrotesk-600.ttf} \
-    "$fonts"/{dmsans-OFL.txt,spacegrotesk-OFL.txt} "$root/assets/fonts/"
+    "$fonts"/{dmsans-OFL.txt,spacegrotesk-OFL.txt} "$made/assets/fonts/"
 
-compile --lib
-cp "$target/$triple/release/libaulora_mobile_android.so" "$root/$abi/"
-package aulora-spike aulora_mobile_android "$app/AndroidManifest.xml" "$app/res" \
-    "$root/assets" "$target_api" with-androidx
-
-if [[ ${2:-} = --device-tests ]]; then
-    compile --example device_tests
-    cp "$target/$triple/release/examples/libdevice_tests.so" "$root/$abi/"
-    # Newer targets may only take the audio while they are in the foreground, and
-    # these tests take it from the app while the app is there.
-    package device-tests device_tests "$app/device/AndroidManifest.xml" "$app/device/res" \
-        "$root/no-assets" 34
+tasks=(:app:assembleRelease :app:bundleRelease)
+options=(-Paulora.made="$made" -Paulora.minApi="$min_api"
+    -Paulora.abis="$(IFS=,; echo "${abis[*]}")")
+if [[ $tests ]]; then
+    compile device-tests examples/libdevice_tests.so --example device_tests
+    cargo run --quiet --locked -p aulora-bridge-generator -- device_tests "$made/device-tests"
+    tasks=(:app:assembleRelease :device-tests:assembleRelease)
+    options+=(-Paulora.deviceTests=yes)
 fi
+
+# Gradle itself, pinned by its checksum. CI restores this folder from a cache that drops
+# files as it likes, so it is checked and unpacked again for every build.
+read -r sum url <"$app/packaging/gradle.lock"
+zip=$root/${url##*/}
+matches() { [[ -f $1 ]] && sha256sum --check --status <<<"$sum  $1"; }
+if ! matches "$zip"; then
+    curl -fsSL --retry 3 -o "$zip.part" "$url"
+    matches "$zip.part" || fail "wrong checksum: $url"
+    mv "$zip.part" "$zip"
+fi
+rm -rf "$root/gradle"
+mkdir "$root/gradle"
+(cd "$root/gradle" && jar --extract --file "$zip")
+
+# With this file, Gradle refuses every plugin and library whose checksum isn't in it. To
+# change a version, delete the file, build, and review what the build then writes.
+if [[ ! -f $app/packaging/gradle/verification-metadata.xml ]]; then
+    echo "build.sh: writing down the checksums of what Gradle downloads, for review"
+    options+=(--write-verification-metadata sha256)
+fi
+bash "$root"/gradle/*/bin/gradle --project-dir "$app/packaging" --no-daemon --console plain \
+    --project-cache-dir "$made/gradle/cache" "${options[@]}" "${tasks[@]}"
+
+cp "$made/gradle/app/outputs/apk/release/app-release.apk" "$out/aulora-spike.apk"
+if [[ $tests ]]; then
+    cp "$made/gradle/device-tests/outputs/apk/release/device-tests-release.apk" \
+        "$out/device-tests.apk"
+else
+    cp "$made/gradle/app/outputs/bundle/release/app-release.aab" "$out/aulora-spike.aab"
+fi
+ls -l "$out"/*.a[pa][kb]

@@ -40,36 +40,69 @@ sql(`CREATE DATABASE ${database} OWNER web_owner;`);
 const url = (role) =>
   `postgres://${role}:fixture@127.0.0.1:${process.env.PG_PORT ?? 55432}/${database}`;
 
-const server = spawn(binary, [], {
-  stdio: ["ignore", "inherit", "inherit"],
-  env: {
-    PATH: process.env.PATH,
-    HOME: process.env.HOME,
-    DATABASE_URL: url("web_server"),
-    AULORA_MIGRATION_DATABASE_URL: url("web_owner"),
-    AULORA_SITE_URL: SITE,
-    AULORA_LISTEN: `${SERVER.host}:${SERVER.port}`,
-    AULORA_TRUSTED_PROXIES: "127.0.0.1",
-    // Public test material: 32 zero bytes.
-    AULORA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
-    SETUP_TOKEN: "fixture-setup-token",
-    AUTH_RATE_LIMIT_MAX: "100000",
-    SEND_RATE_LIMIT: "100000",
-    OIDC_DISPLAY_NAME: "Trail SSO",
-    OIDC_ISSUER: PROVIDER,
-    OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
-    OIDC_CLIENT_ID: "aulora",
-    OIDC_CLIENT_SECRET: "fixture-secret",
-  },
-});
-server.on("exit", (code) => {
-  console.error(`the server ended with ${code}`);
-  process.exit(1);
-});
+let server;
+/** The tests send more than a person does, so the limit is only there for one
+ * that is about it. */
+let limited = false;
+function launch() {
+  const own = spawn(binary, [], {
+    stdio: ["ignore", "inherit", "inherit"],
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      DATABASE_URL: url("web_server"),
+      AULORA_MIGRATION_DATABASE_URL: url("web_owner"),
+      AULORA_SITE_URL: SITE,
+      AULORA_LISTEN: `${SERVER.host}:${SERVER.port}`,
+      AULORA_TRUSTED_PROXIES: "127.0.0.1",
+      // Public test material: 32 zero bytes.
+      AULORA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
+      SETUP_TOKEN: "fixture-setup-token",
+      AUTH_RATE_LIMIT_MAX: "100000",
+      OIDC_DISPLAY_NAME: "Trail SSO",
+      OIDC_ISSUER: PROVIDER,
+      OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
+      OIDC_CLIENT_ID: "aulora",
+      OIDC_CLIENT_SECRET: "fixture-secret",
+      ...(limited ? {} : { SEND_RATE_LIMIT: "100000" }),
+    },
+  });
+  own.on("exit", (code) => {
+    if (own !== server) return;
+    console.error(`the server ended with ${code}`);
+    process.exit(1);
+  });
+  server = own;
+}
+launch();
+/** Starts it again with or without its own limit for messages. */
+async function limit(real) {
+  if (limited === real) return;
+  limited = real;
+  const old = server;
+  const ended = new Promise((done) => old.once("exit", done));
+  server = null;
+  old.kill("SIGKILL");
+  await ended;
+  launch();
+  await ready();
+}
+async function ready() {
+  for (let tries = 0; ; tries++) {
+    const answer = await fetch(`http://${SERVER.host}:${SERVER.port}/health/ready`).then(
+      ({ ok }) => ok,
+      () => false,
+    );
+    if (answer) return;
+    if (tries > 240) throw new Error("the server didn't start");
+    await new Promise((done) => setTimeout(done, 250));
+  }
+}
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
-    server.removeAllListeners("exit");
-    server.kill();
+    const own = server;
+    server = null;
+    own?.kill();
     process.exit(0);
   });
 }
@@ -213,7 +246,15 @@ const served = (path) =>
 /** The server believes this only because the stage is a trusted proxy. Each
  * request seems to come from elsewhere, so that no test uses up a limit. */
 const somewhere = () => `10.${[...randomBytes(3)].join(".")}`;
+/** Nothing gets through: `"all"`, or `"sync"` for the sockets only. */
 let outage = false;
+/** What pages say on their sockets is lost. They still hear the server. */
+let mute = false;
+/** Requests of pages to this path wait until it is null again. */
+let held = null;
+let waiting = [];
+/** What pages asked for since a test looked last, also in an outage. */
+let asked = [];
 const sockets = new Set();
 
 function file(path, response) {
@@ -232,7 +273,12 @@ function file(path, response) {
 }
 
 function pass(request, response) {
-  if (outage) {
+  // The tests' own requests don't say what kind they are, and never wait.
+  if (request.url === held && request.headers["sec-fetch-mode"]) {
+    return waiting.push(() => pass(request, response));
+  }
+  asked.push(request.url);
+  if (outage === "all") {
     response.writeHead(502);
     return response.end();
   }
@@ -275,8 +321,21 @@ async function control(name, request, response) {
     return json(response, own.map((letter) => letter.body));
   }
   if (name === "person") person = args;
+  if (name === "mute") mute = args.on;
+  if (name === "hold") {
+    held = args.path ?? null;
+    const now = waiting;
+    waiting = [];
+    for (const go of now) go();
+  }
+  if (name === "limit") await limit(args.on);
+  if (name === "asked") {
+    const list = asked;
+    asked = [];
+    return json(response, list);
+  }
   if (name === "outage") {
-    outage = args.on;
+    outage = args.on && (args.only ?? "all");
     if (outage) for (const socket of sockets) socket.destroy();
   }
   // Says something to every page as if the server had. Only while it is quiet:
@@ -294,6 +353,7 @@ const front = https.createServer(
   },
 );
 front.on("upgrade", (request, socket, head) => {
+  asked.push(request.url);
   if (outage) return socket.destroy();
   const onward = net.connect(SERVER.port, SERVER.host, () => {
     const lines = [`GET ${request.url} HTTP/1.1`, `x-forwarded-for: ${somewhere()}`];
@@ -302,7 +362,10 @@ front.on("upgrade", (request, socket, head) => {
     }
     onward.write(`${lines.join("\r\n")}\r\n\r\n`);
     onward.write(head);
-    socket.pipe(onward).pipe(socket);
+    socket.on("data", (data) => {
+      if (!mute) onward.write(data);
+    });
+    onward.pipe(socket);
     sockets.add(socket);
   });
   const end = () => {
@@ -315,15 +378,7 @@ front.on("upgrade", (request, socket, head) => {
 });
 
 // Only once the server answers, so that the tests start with everything there.
-for (let tries = 0; ; tries++) {
-  const ready = await fetch(`http://${SERVER.host}:${SERVER.port}/health/ready`).then(
-    (answer) => answer.ok,
-    () => false,
-  );
-  if (ready) break;
-  if (tries > 240) throw new Error("the server didn't start");
-  await new Promise((done) => setTimeout(done, 250));
-}
+await ready();
 if (onlyCheck) {
   console.log("the server is ready");
   process.kill(process.pid, "SIGTERM");

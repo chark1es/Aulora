@@ -1,0 +1,22 @@
+[package]
+name = "aulora-account"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Synthetic answers of a server, for the tests of apps.
+fixtures = []
+
+[dependencies]
+aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
+aulora-storage = { path = "../storage" }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# Neither of these brings certificates of its own. The app says whom to trust.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { workspace = true }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["__rustls-tls", "connect", "handshake"] }

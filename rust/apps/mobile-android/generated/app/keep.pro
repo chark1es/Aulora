@@ -27,8 +27,10 @@
 }
 -keep class androidx.recyclerview.widget.RecyclerView$Adapter {
     void setHasStableIds(boolean);
-    void notifyDataSetChanged();
+    void notifyItemRangeChanged(int, int);
     void notifyItemRangeInserted(int, int);
+    void notifyItemRangeRemoved(int, int);
+    void notifyDataSetChanged();
 }
 -keep class androidx.recyclerview.widget.RecyclerView$ViewHolder {
     long getItemId();
@@ -37,9 +39,11 @@
 -keep class androidx.recyclerview.widget.LinearLayoutManager {
     <init>(android.content.Context);
     void setStackFromEnd(boolean);
+    void scrollToPosition(int);
     void scrollToPositionWithOffset(int, int);
     int findFirstVisibleItemPosition();
     int findLastVisibleItemPosition();
+    android.view.View findViewByPosition(int);
 }
 -keep class androidx.recyclerview.widget.DividerItemDecoration {
     <init>(android.content.Context, int);
@@ -57,6 +61,7 @@
 -keep class dev.spwnd.aulora.rustspike.VoiceService { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.AudioFocusListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.AudioRouteListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.rustspike.OutputListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.MainActivity { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.NetNotice { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.NetworkListener { <init>(...); native <methods>; }

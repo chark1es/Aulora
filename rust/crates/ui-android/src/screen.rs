@@ -12,7 +12,7 @@ use crate::{
     Host,
     android::{OnApplyWindowInsetsListener, View, ViewGroup},
     diagnostics::Alive,
-    widgets::{Back, Frame, empty_row},
+    widgets::{Back, Frame, Style, empty_row},
 };
 
 /// Android's callbacks, for the screen whose views they come from. The defaults suit
@@ -20,6 +20,12 @@ use crate::{
 pub trait Screen {
     /// The whole screen, which moves with a back gesture.
     fn root(&self) -> &View<'static>;
+
+    /// What has to stay above a keyboard, in pixels: a text field with its padding. If it
+    /// changes, call `request_apply_insets` on the root.
+    fn room(&self, style: &Style) -> jint {
+        style.bar()
+    }
 
     /// Runs once this is the current screen, and before it is visible.
     fn fill(&self, _: &mut Env, _: &Host) -> Result<()> {

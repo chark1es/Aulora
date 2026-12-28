@@ -115,12 +115,23 @@ impl Screen for Form {
     }
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
+        if let Some((kind, cursor, keyboard)) = self.app.take_cursor()
+            && let Some((_, field)) = self.fields.iter().find(|(own, _)| *own == kind)
+        {
+            restore_cursor(env, field, cursor)?;
+            host.open_keyboard_at_start(env, keyboard)?;
+        }
         self.refresh(env, host)
     }
 
-    fn collect(&self, env: &mut Env, _: &Host) -> Result<()> {
+    fn collect(&self, env: &mut Env, host: &Host) -> Result<()> {
         let typed = self.typed(env)?;
         self.app.remember(&typed);
+        for (kind, field) in &self.fields {
+            if let Some(cursor) = cursor(env, field)? {
+                self.app.leave_cursor(*kind, cursor, host.has_keyboard());
+            }
+        }
         Ok(())
     }
 

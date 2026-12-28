@@ -4,12 +4,20 @@
 //! shrinker has to keep the same names.
 //!
 //! An app that needs more classes binds them itself, with a macro like this one.
+//!
+//! What came to Android after the oldest version that the app runs on is marked with
+//! `#[jni(requires = since(..))]`. Using it on an older one is an error, so whoever does
+//! asks [`since`] first and has another way. `check-api.py` compares every mark and every
+//! signature with the SDK's own table.
+
+use std::sync::OnceLock;
 
 use crate::callbacks;
 
 macro_rules! bind {
-    ($rust:ident => $java:literal, $($rest:tt)*) => {
+    ($(#[$mark:meta])* $rust:ident => $java:literal, $($rest:tt)*) => {
         jni::bind_java_type! {
+            $(#[$mark])*
             pub $rust => $java,
             type_map = {
                 AccessibilityDelegate => "android.view.View$AccessibilityDelegate",
@@ -21,6 +29,7 @@ macro_rules! bind {
                 Context => "android.content.Context",
                 DisplayMetrics => "android.util.DisplayMetrics",
                 Drawable => "android.graphics.drawable.Drawable",
+                Executor => "java.util.concurrent.Executor",
                 File => "java.io.File",
                 Handler => "android.os.Handler",
                 Insets => "android.graphics.Insets",
@@ -54,6 +63,40 @@ macro_rules! bind {
             $($rest)*
         }
     };
+}
+
+/// Whether this Android is at least that new, by its API level.
+pub fn since(api: u32) -> bool {
+    static LEVEL: OnceLock<u32> = OnceLock::new();
+    *LEVEL.get_or_init(level) >= api
+}
+
+/// Asked without JNI, because bindings ask while they are being set up.
+#[cfg(target_os = "android")]
+fn level() -> u32 {
+    use std::ffi::{CStr, c_char, c_int};
+
+    /// `PROP_VALUE_MAX`, which includes the zero at the end.
+    const LONGEST: usize = 92;
+    unsafe extern "C" {
+        fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
+    }
+    let mut value = [0; LONGEST];
+    // SAFETY: the name ends with a zero, and the buffer is as long as Android's libc
+    // says that a value can be.
+    unsafe { __system_property_get(c"ro.build.version.sdk".as_ptr(), value.as_mut_ptr()) };
+    // Its characters have a sign on x86, and none on ARM.
+    let bytes = value.map(|unit| u8::from_ne_bytes(unit.to_ne_bytes()));
+    let text = CStr::from_bytes_until_nul(&bytes).ok();
+    let level = text.and_then(|text| text.to_str().ok()?.parse().ok());
+    // Every Android says it. Without an answer, only the oldest ways are safe.
+    level.unwrap_or(0)
+}
+
+/// Host tests never call Android.
+#[cfg(not(target_os = "android"))]
+fn level() -> u32 {
+    0
 }
 
 mod app;

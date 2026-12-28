@@ -37,8 +37,10 @@ jni::bind_java_type! {
     },
     methods {
         fn set_has_stable_ids { sig = (stable: jboolean), name = "setHasStableIds" },
-        fn notify_data_set_changed { sig = (), name = "notifyDataSetChanged" },
+        fn notify_item_range_changed { sig = (start: jint, count: jint), name = "notifyItemRangeChanged" },
         fn notify_item_range_inserted { sig = (start: jint, count: jint), name = "notifyItemRangeInserted" },
+        fn notify_item_range_removed { sig = (start: jint, count: jint), name = "notifyItemRangeRemoved" },
+        fn notify_data_set_changed { sig = (), name = "notifyDataSetChanged" },
     },
 }
 
@@ -58,6 +60,7 @@ jni::bind_java_type! {
 jni::bind_java_type! {
     pub LinearLayoutManager => "androidx.recyclerview.widget.LinearLayoutManager",
     type_map = {
+        View => "android.view.View",
         Context => "android.content.Context",
         LayoutManager => "androidx.recyclerview.widget.RecyclerView$LayoutManager",
     },
@@ -67,9 +70,11 @@ jni::bind_java_type! {
     },
     methods {
         fn set_stack_from_end { sig = (stack: jboolean), name = "setStackFromEnd" },
+        fn scroll_to_position { sig = (position: jint), name = "scrollToPosition" },
         fn scroll_to_position_with_offset { sig = (position: jint, offset: jint), name = "scrollToPositionWithOffset" },
         fn find_first_visible_item_position { sig = () -> jint, name = "findFirstVisibleItemPosition" },
         fn find_last_visible_item_position { sig = () -> jint, name = "findLastVisibleItemPosition" },
+        fn find_view_by_position { sig = (position: jint) -> View, name = "findViewByPosition" },
     },
 }
 

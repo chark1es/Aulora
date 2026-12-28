@@ -1,0 +1,471 @@
+use aulora_api::{Config, Server, identity::Removed};
+use aulora_api_client::{Gate, News, Origin};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{Problem, Status, explain, fixtures::id, read};
+
+const NOW: Now = Now {
+    ticks: 0,
+    unix: 1_800_000_000_000,
+};
+
+fn chance() -> Chance {
+    Chance {
+        unit: || 1.,
+        bytes: || Some(std::array::from_fn(|at| at as u8)),
+    }
+}
+
+fn kept(server: &str, user: &str) -> Kept {
+    Kept {
+        origin: Origin::parse(server).unwrap(),
+        user: id(user),
+        session: id("s1"),
+        token: Secret::new("t0ken"),
+    }
+}
+
+fn started(accounts: Vec<Kept>) -> (Accounts, Vec<Do>) {
+    let (mut all, first) = Accounts::new(Device::default(), chance());
+    assert!(matches!(first[..], [Do::Recall]));
+    all.shown(true, NOW);
+    let saved = Saved {
+        accounts,
+        visit: None,
+    };
+    let out = all.handle(Event::Recalled(Ok(saved)), NOW);
+    assert_eq!(told(&mut all), [Told::Ready { lost: false }]);
+    (all, out)
+}
+
+/// What was told, without what the connections said.
+fn told(all: &mut Accounts) -> Vec<Told> {
+    let mut told = all.told();
+    told.retain(|one| !matches!(one, Told::News { .. }));
+    told
+}
+
+/// Only what the connections said, without how they are.
+fn news(all: &mut Accounts) -> Vec<News> {
+    all.told()
+        .into_iter()
+        .filter_map(|one| match one {
+            Told::News {
+                news: News::Link(_) | News::Welcome { .. },
+                ..
+            } => None,
+            Told::News { news, .. } => Some(news),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hear(all: &mut Accounts, socket: u64, frame: Server) -> Vec<Do> {
+    all.handle(Event::Received { socket, frame }, NOW)
+}
+
+/// The frames that leave, as the server reads them.
+fn frames(out: &[Do]) -> Vec<Value> {
+    out.iter()
+        .filter_map(|one| match one {
+            Do::Frame { text, .. } => Some(serde_json::from_str(text).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Mira, whose connection is open, and its socket.
+fn online() -> (Accounts, u64, u64) {
+    let (mut all, out) = started(vec![kept("https://chat.example.org", "mira")]);
+    let socket = sockets(&out)[0];
+    let welcome = Server::Welcome {
+        epoch: NOW.unix,
+        user: id("mira"),
+        session: id("s1"),
+    };
+    hear(&mut all, socket, welcome);
+    all.told();
+    let number = all.all()[0].number;
+    (all, number, socket)
+}
+
+fn sockets(out: &[Do]) -> Vec<u64> {
+    out.iter()
+        .filter_map(|one| match one {
+            Do::Open { socket, .. } => Some(*socket),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The accounts that are to be written, if any are.
+fn saved(out: &[Do]) -> Option<&[Kept]> {
+    out.iter().find_map(|one| match one {
+        Do::Keep { saved, .. } => Some(&saved.accounts[..]),
+        _ => None,
+    })
+}
+
+/// The ticket of the request that goes to `path`.
+fn sent(out: &[Do], to: &str) -> u64 {
+    let found = out.iter().find_map(|one| match one {
+        Do::Send { ticket, ask, .. } if ask.path == to => Some(*ticket),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("nothing went to {to}: {out:?}"))
+}
+
+fn reply(ticket: u64, body: Value) -> Event {
+    Event::Replied {
+        ticket,
+        reply: Some(Reply {
+            status: 200,
+            body: body.to_string(),
+        }),
+        refused: None,
+    }
+}
+
+/// Goes to the ways to sign in to a server that has a password and one provider.
+fn choose_server(all: &mut Accounts) {
+    all.begin();
+    let out = all.act(Act::Address("chat.example.org"), NOW);
+    let [Do::Check { ticket, .. }] = out[..] else {
+        panic!("the version wasn't asked for: {out:?}")
+    };
+    assert!(all.enter().unwrap().is_busy());
+    let config = Config {
+        api_version: 2,
+        version: "2.0.0".into(),
+        min_client_version: "2.0.0".into(),
+        recommended_client_version: None,
+        capabilities: vec![],
+    };
+    let open = Event::Checked {
+        ticket,
+        gate: Gate::Open(Box::new(config)),
+        refused: None,
+    };
+    let out = all.handle(open, NOW);
+    let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
+        "providers": [{"id": "google", "name": "Google"}]});
+    all.handle(reply(sent(&out, path::METHODS), methods), NOW);
+}
+
+fn sign_in(all: &mut Accounts, session: Value) -> Vec<Do> {
+    choose_server(all);
+    let act = Act::Password {
+        email: "mira@example.org",
+        password: "secret",
+    };
+    let out = all.act(act, NOW);
+    all.handle(reply(sent(&out, path::SIGN_IN), session), NOW)
+}
+
+#[test]
+fn a_sign_in_is_kept_first_and_told_once() {
+    let (mut all, out) = started(vec![]);
+    assert!(out.is_empty() && all.enter().is_none());
+    let removed = json!({"password": true, "providers": [], "sessions": 0});
+    let session = json!({"type": "session", "user": "mira", "session": "s1", "token": "t0ken",
+        "removed": removed});
+    let out = sign_in(&mut all, session);
+    assert!(matches!(out[0], Do::Keep { .. }));
+    let mira = kept("https://chat.example.org", "mira");
+    assert_eq!(saved(&out), Some(&[mira][..]));
+    assert_eq!(sockets(&out).len(), 1);
+    assert!(all.enter().is_none());
+    let removed = Removed {
+        password: true,
+        providers: vec![],
+        sessions: 0,
+    };
+    assert!(explain(&removed).unwrap().contains("the old password"));
+    let number = all.all()[0].number;
+    let expected = Told::SignedIn {
+        number,
+        removed: Some(removed),
+    };
+    assert_eq!(told(&mut all), [expected]);
+    assert!(told(&mut all).is_empty());
+}
+
+#[test]
+fn a_second_sign_in_to_the_same_account_replaces_the_first() {
+    let mira = kept("https://chat.example.org", "mira");
+    let theo = kept("https://chat.example.org", "theo");
+    let (mut all, _) = started(vec![mira, theo]);
+    let before: Vec<u64> = all.all().iter().map(|account| account.number).collect();
+    let session = json!({"type": "session", "user": "mira", "session": "s2", "token": "newer"});
+    let out = sign_in(&mut all, session);
+    let kept = saved(&out).unwrap();
+    let sessions: Vec<_> = kept
+        .iter()
+        .map(|k| (k.user.as_str(), k.session.as_str()))
+        .collect();
+    assert_eq!(sessions, [("theo", "s1"), ("mira", "s2")]);
+    // The older session would only lie around on the server.
+    sent(&out, path::SIGN_OUT);
+    assert!(all.account(before[0]).is_none() && all.account(before[1]).is_some());
+}
+
+#[test]
+fn one_account_that_ends_leaves_the_others_alone() {
+    let mira = kept("https://chat.example.org", "mira");
+    let other = kept("https://team.example.com", "mira");
+    let (mut all, out) = started(vec![mira, other.clone()]);
+    let [first, second] = sockets(&out)[..] else {
+        panic!("{out:?}")
+    };
+    let gone = all.all()[0].number;
+    let out = all.handle(Event::Unauthorized { socket: first }, NOW);
+    assert_eq!(saved(&out), Some(&[other][..]));
+    let expected = Told::Left {
+        number: gone,
+        name: "chat.example.org".into(),
+        by_server: true,
+    };
+    assert_eq!(told(&mut all), [expected]);
+    // What that socket still says finds nobody.
+    let late = Event::Received {
+        socket: first,
+        frame: Server::SignInRequired,
+    };
+    assert!(all.handle(late, NOW).is_empty());
+    let welcome = Server::Welcome {
+        epoch: NOW.unix,
+        user: id("mira"),
+        session: id("s1"),
+    };
+    let event = Event::Received {
+        socket: second,
+        frame: welcome,
+    };
+    all.handle(event, NOW);
+    assert_eq!(all.all()[0].status(), Some(Status::Loading));
+    assert!(told(&mut all).is_empty());
+}
+
+#[test]
+fn signing_out_doesnt_wait_for_the_server() {
+    let (mut all, out) = started(vec![kept("https://chat.example.org", "mira")]);
+    let open = sockets(&out)[0];
+    let number = all.all()[0].number;
+    let out = all.sign_out(number, NOW);
+    assert!(matches!(out[0], Do::Close { socket } if socket == open));
+    assert!(saved(&out).is_some_and(<[_]>::is_empty));
+    assert!(all.all().is_empty());
+    assert!(matches!(
+        told(&mut all)[..],
+        [Told::Left {
+            by_server: false,
+            ..
+        }]
+    ));
+    let silence = Event::Replied {
+        ticket: sent(&out, path::SIGN_OUT),
+        reply: None,
+        refused: None,
+    };
+    all.handle(silence, NOW);
+    assert_eq!(told(&mut all), [Told::Untold]);
+}
+
+#[test]
+fn sign_ins_that_cant_be_opened_now_stay_until_someone_starts_over() {
+    let (mut all, _) = Accounts::new(Device::default(), chance());
+    let busy = || Event::Recalled(Err(Unopened::Busy));
+    assert!(all.handle(busy(), NOW).is_empty());
+    assert!(all.is_stuck() && !all.is_ready());
+    assert!(matches!(all.recall_again()[..], [Do::Recall]));
+    assert!(all.handle(busy(), NOW).is_empty());
+    assert!(told(&mut all).is_empty());
+    // Nothing is written before the next sign-in.
+    assert!(all.start_over(NOW).is_empty());
+    assert!(all.is_ready() && !all.is_stuck());
+    assert_eq!(told(&mut all), [Told::Ready { lost: true }]);
+}
+
+#[test]
+fn a_step_that_doesnt_fit_does_nothing() {
+    let (mut all, _) = started(vec![]);
+    // Nobody is adding a workspace.
+    assert!(all.act(Act::Address("chat.example.org"), NOW).is_empty());
+    choose_server(&mut all);
+    for act in [
+        Act::Address("other.example.org"),
+        Act::Code("123456"),
+        Act::Resend,
+        Act::Retry,
+        // The server doesn't offer either.
+        Act::ShowRegister,
+        Act::Provider("github"),
+    ] {
+        assert!(all.act(act, NOW).is_empty());
+        let enter = all.enter().unwrap();
+        assert_eq!(enter.problem(), None);
+        let origin = enter.rules().unwrap().origin();
+        assert_eq!(origin.as_str(), "https://chat.example.org");
+    }
+}
+
+#[test]
+fn without_chance_nobody_goes_to_a_provider() {
+    let (mut all, _) = started(vec![]);
+    choose_server(&mut all);
+    all.chance.bytes = || None;
+    assert!(all.act(Act::Provider("google"), NOW).is_empty());
+    let said = Problem::Said("This device couldn’t start a secure sign-in.".into());
+    assert_eq!(all.enter().unwrap().problem(), Some(said));
+}
+
+#[test]
+fn a_followed_stream_tells_the_app_until_it_lets_go() {
+    let (mut all, number, socket) = online();
+    assert!(all.follow(99, "chat:c1", None, NOW).is_none());
+    let (reader, out) = all.follow(number, "chat:c1", Some(7), NOW).unwrap();
+    assert_eq!(
+        frames(&out),
+        [json!({"type": "subscribe", "stream": "chat:c1", "cursor": 7})]
+    );
+    // A second view of the same conversation shares it.
+    let (second, out) = all.follow(number, "chat:c1", None, NOW).unwrap();
+    all.told();
+    let snapshot = || Server::Snapshot {
+        stream: "chat:c1".into(),
+        head: 8,
+        data: json!({"any": "thing"}),
+    };
+    hear(&mut all, socket, snapshot());
+    let heard = news(&mut all);
+    assert!(
+        matches!(&heard[..], [News::Snapshot { stream, head: 8, .. }] if stream == "chat:c1"),
+        "{heard:?}, after {out:?}"
+    );
+    all.unfollow(number, reader, NOW);
+    // The other view still follows it, so typing in it goes out.
+    let typing = json!({"typing": true});
+    let out = all.signal(number, "chat:c1", "typing", typing, NOW);
+    assert_eq!(frames(&out).len(), 1);
+    let closed = Server::Closed {
+        stream: "chat:c1".into(),
+        error: Failure {
+            code: Code::Denied,
+            message: "No.".into(),
+            retry_after_ms: None,
+        },
+    };
+    hear(&mut all, socket, closed);
+    assert!(matches!(&news(&mut all)[..], [News::Closed { .. }]));
+    all.unfollow(number, second, NOW);
+}
+
+#[test]
+fn a_question_gets_its_answer_or_says_that_nobody_did() {
+    let (mut all, number, _) = online();
+    let question = aulora_api::access::Channels { after: None };
+    assert!(all.ask(99, &question).is_none());
+    let (ticket, out) = all.ask(number, &question).unwrap();
+    assert_eq!(sent(&out, "/v2/query/access.channels"), ticket);
+    let page = crate::fixtures::access(&[], false);
+    all.handle(reply(ticket, page), NOW);
+    let [
+        Told::Answer {
+            ticket: answered,
+            answer: Ok(text),
+            ..
+        },
+    ] = &told(&mut all)[..]
+    else {
+        panic!("no answer")
+    };
+    assert_eq!(*answered, ticket);
+    let page = read::<aulora_api::access::Channels>(text).unwrap();
+    assert!(page.channels.is_empty() && page.me.is_some());
+
+    let (ticket, _) = all.ask(number, &question).unwrap();
+    let silence = Event::Replied {
+        ticket,
+        reply: None,
+        refused: None,
+    };
+    all.handle(silence, NOW);
+    let told = told(&mut all);
+    assert!(
+        matches!(&told[..], [Told::Answer { answer: Err(why), .. }] if why.code == Code::Unavailable),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_change_is_answered_under_its_own_id() {
+    let (mut all, number, socket) = online();
+    let command = Join {};
+    assert!(all.change(99, &command, NOW).is_none());
+    let (op, out) = all.change(number, &command, NOW).unwrap();
+    let call = &frames(&out)[0];
+    assert_eq!(
+        (&call["op"], &call["name"]),
+        (&json!(op.as_str()), &json!(Join::NAME))
+    );
+    let done = Server::Done {
+        op: op.clone(),
+        output: json!(true),
+    };
+    hear(&mut all, socket, done);
+    let output = json!(true);
+    assert_eq!(news(&mut all), [News::Done { op, output }]);
+
+    // The account's own work isn't the app's.
+    let out = all.end_session(number, id("s9"), NOW);
+    let op = id(frames(&out)[0]["op"].as_str().unwrap());
+    let output = Value::Null;
+    hear(&mut all, socket, Server::Done { op, output });
+    assert!(news(&mut all).is_empty());
+}
+
+#[test]
+fn an_operation_from_an_outbox_leaves_only_while_online() {
+    let call = || Call::new(id("op1"), NOW.unix, &Join {}).unwrap();
+    let (mut all, number, socket) = online();
+    let out = all.transmit(number, call(), NOW);
+    assert_eq!(frames(&out)[0]["type"], "command");
+    let closed = Event::Closed {
+        socket,
+        refused: None,
+    };
+    all.handle(closed, NOW);
+    assert!(all.transmit(number, call(), NOW).is_empty());
+    assert!(all.check(number, call(), NOW).is_empty());
+}
+
+/// The lists know three streams. Whatever another one says isn't about them, even if it
+/// looks the same.
+#[test]
+fn another_stream_never_changes_the_lists() {
+    let (mut all, number, socket) = online();
+    let user = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: crate::fixtures::user(true, &[], false),
+    };
+    hear(&mut all, socket, user);
+    let (_reader, _) = all.follow(number, "chat:c1", None, NOW).unwrap();
+    let outside = crate::fixtures::user(false, &[], false);
+    let chat = Server::Snapshot {
+        stream: "chat:c1".into(),
+        head: 1,
+        data: outside,
+    };
+    hear(&mut all, socket, chat);
+    let event = Server::Event {
+        stream: "chat:c1".into(),
+        seq: 2,
+        kind: "access".into(),
+        data: Some(json!({"me": null, "channels": [], "more": false})),
+    };
+    hear(&mut all, socket, event);
+    let account = all.account(number).unwrap();
+    assert_eq!(account.lists.standing(), crate::Standing::Member);
+}

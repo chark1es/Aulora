@@ -7,6 +7,7 @@
 
 mod engine;
 mod notification;
+mod output;
 
 use std::cell::{Cell, RefCell};
 
@@ -22,17 +23,21 @@ use jni::{
 use self::engine::Engine;
 use crate::{
     android::*,
-    model::voice::{Order, Phase, Reason, Voice, next, preferred},
+    model::voice::{Choice, Order, Output, Phase, Reason, Voice, next},
 };
 
 const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
 const NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
+/// The action of the notification itself, which leads back to the audio screen.
+const OPEN: &str = "audio";
 /// The action on the notification's button.
 const END: &str = "end";
 
 // Values of public constants in the Android SDK.
 const AUDIO_SERVICE: &str = "audio";
 const FOREGROUND_SERVICE_TYPE_MICROPHONE: jint = 128;
+/// Whatever the manifest says.
+const FOREGROUND_SERVICE_TYPE_MANIFEST: jint = -1;
 const STOP_FOREGROUND_REMOVE: jint = 1;
 const AUDIOFOCUS_GAIN_TRANSIENT: jint = 2;
 const AUDIOFOCUS_REQUEST_GRANTED: jint = 1;
@@ -49,6 +54,7 @@ thread_local! {
         hidden: false,
     }) };
     static CALL: RefCell<Option<Call>> = const { RefCell::new(None) };
+    static LATE: Cell<u64> = const { Cell::new(0) };
 }
 
 /// What Android holds while audio is on.
@@ -58,10 +64,21 @@ struct Call {
     service: Global<Service<'static>>,
     manager: Global<AudioManager<'static>>,
     request: Global<AudioFocusRequest<'static>>,
-    routes: Global<AudioRouteListener<'static>>,
-    /// The output that the person chose, until it is gone.
-    picked: Option<jint>,
+    routes: Option<Global<AudioRouteListener<'static>>>,
+    changes: Option<Global<OutputListener<'static>>>,
+    choice: Choice,
     engine: Option<Engine>,
+    /// It is ending, and this is what to say then.
+    ending: Option<Phase>,
+}
+
+/// Takes one step of cleaning up, whatever happened before it and whatever comes of it.
+/// The steps after it are as important.
+fn tidy<T>(env: &mut Env, step: impl FnOnce(&mut Env) -> Result<T>) {
+    env.exception_clear();
+    if step(env).is_err() {
+        env.exception_clear();
+    }
 }
 
 pub fn state() -> Voice {
@@ -81,8 +98,13 @@ fn change(env: &mut Env, change: impl FnOnce(&mut Voice)) -> Result<()> {
 /// Asks for the microphone, and for a notification while it is on. Android
 /// answers at once if the person decided before.
 pub fn ask(env: &mut Env, activity: &Activity) -> Result<()> {
-    let array = JObjectArray::<JString>::new(env, 2, JString::null())?;
-    for (index, name) in [MICROPHONE, NOTIFICATIONS].into_iter().enumerate() {
+    let mut permissions = vec![MICROPHONE];
+    if since(33) {
+        // Before that, notifications are allowed until someone turns them off.
+        permissions.push(NOTIFICATIONS);
+    }
+    let array = JObjectArray::<JString>::new(env, permissions.len(), JString::null())?;
+    for (index, name) in permissions.into_iter().enumerate() {
         let name = env.new_string(name)?;
         array.set_element(env, index, &name)?;
     }
@@ -95,8 +117,13 @@ pub fn answered(env: &mut Env, activity: &Activity, answers: &[(String, bool)]) 
     match microphone {
         Some((_, true)) => {
             let context: &Context = activity.as_ref();
-            let intent = notification::service_intent(env, context, None)?;
-            context.start_foreground_service(env, &intent)?;
+            let started = notification::service_intent(env, context, None)
+                .and_then(|intent| context.start_foreground_service(env, &intent).map(drop));
+            if started.is_err() {
+                // Android has rules for when a service may start, and they change.
+                env.exception_clear();
+                return change(env, |state| state.phase = Phase::Stopped(Reason::Refused));
+            }
             Ok(())
         }
         Some((_, false)) => change(env, |state| {
@@ -108,24 +135,37 @@ pub fn answered(env: &mut Env, activity: &Activity, answers: &[(String, bool)]) 
 
 /// Whether a service was started by the notification's button.
 pub fn is_end(env: &mut Env, intent: &Intent) -> Result<bool> {
+    has_action(env, intent, END)
+}
+
+/// Whether an activity was opened by the notification.
+pub fn is_open(env: &mut Env, intent: &Intent) -> Result<bool> {
+    has_action(env, intent, OPEN)
+}
+
+fn has_action(env: &mut Env, intent: &Intent, wanted: &str) -> Result<bool> {
     let action = intent.get_action(env)?;
-    Ok(!action.is_null() && action.try_to_string(env)? == END)
+    Ok(!action.is_null() && action.try_to_string(env)? == wanted)
 }
 
 pub fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
     let context: &Context = service.as_ref();
     let hidden = !notification::allowed(env, context)?;
     let started = notification::build(env, context, Phase::Live).and_then(|notification| {
+        // Android 11 brought the type for the microphone.
+        let kind = if since(30) {
+            FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            FOREGROUND_SERVICE_TYPE_MANIFEST
+        };
         // Android ends an app that doesn't do this soon after every start.
-        service.start_foreground(
-            env,
-            notification::ID,
-            &notification,
-            FOREGROUND_SERVICE_TYPE_MICROPHONE,
-        )
+        service.start_foreground(env, notification::ID, &notification, kind)
     });
     if CALL.with_borrow(Option::is_some) {
-        return started;
+        if started.is_err() {
+            env.exception_clear();
+        }
+        return Ok(());
     }
     let refused = match started.and_then(|()| Call::start(env, id, service)) {
         Ok(true) => {
@@ -141,50 +181,88 @@ pub fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
             Reason::Failed
         }
     };
-    finish(env, Phase::Stopped(refused))?;
-    service.stop_foreground(env, STOP_FOREGROUND_REMOVE)?;
-    service.stop_self(env)
+    if CALL.with_borrow(Option::is_none) {
+        leave_foreground(env, service);
+    }
+    end(env, Phase::Stopped(refused))
+}
+
+fn leave_foreground(env: &mut Env, service: &Service) {
+    tidy(env, |env| {
+        service.stop_foreground(env, STOP_FOREGROUND_REMOVE)
+    });
+    tidy(env, |env| service.stop_self(env));
 }
 
 pub fn stop(env: &mut Env) -> Result<()> {
-    finish(env, Phase::Off)
+    end(env, Phase::Off)
 }
 
-/// The service is gone, whoever ended it.
+/// The service is gone. Usually because the audio had ended, and else whoever ended it.
 pub fn ended(env: &mut Env, id: jlong) -> Result<()> {
-    if is_current(id) {
-        finish(env, Phase::Off)
-    } else {
-        Ok(())
-    }
+    let is_on = CALL.with_borrow(|call| call.as_ref().is_some_and(|call| call.id == id));
+    if is_on { end(env, Phase::Off) } else { Ok(()) }
 }
 
-pub fn failed(env: &mut Env, id: jlong) -> Result<()> {
-    if is_current(id) {
-        finish(env, Phase::Stopped(Reason::Failed))
-    } else {
-        Ok(())
+/// The audio thread has released the microphone and the speaker, and is done.
+pub fn engine_ended(env: &mut Env, id: jlong) -> Result<()> {
+    if !is_current(id) {
+        return Ok(());
     }
+    let engine = CALL.with_borrow_mut(|call| call.as_mut().and_then(|call| call.engine.take()));
+    let failed = engine.is_some_and(|engine| engine.failed());
+    release(
+        env,
+        if failed {
+            Phase::Stopped(Reason::Failed)
+        } else {
+            Phase::Off
+        },
+    )
 }
 
+/// Whether a callback is about the audio that is on now. Otherwise it came too late,
+/// which is counted.
 fn is_current(id: jlong) -> bool {
-    CALL.with_borrow(|call| call.as_ref().is_some_and(|call| call.id == id))
+    let current = CALL.with_borrow(|call| call.as_ref().is_some_and(|call| call.id == id));
+    if !current {
+        LATE.set(LATE.get() + 1);
+    }
+    current
+}
+
+/// Ends the sound, and says `phase` once that is true. Until the audio thread is done,
+/// the microphone may be on, and the notification has to stay.
+fn end(env: &mut Env, phase: Phase) -> Result<()> {
+    let waits = CALL.with_borrow_mut(|call| {
+        let Some(call) = call else { return false };
+        // The first reason is the one that explains it.
+        call.ending.get_or_insert(phase);
+        if let Some(engine) = &call.engine {
+            engine.order(Order::Stop);
+        }
+        call.engine.is_some()
+    });
+    if waits {
+        change(env, |state| state.phase = Phase::Stopping)
+    } else {
+        release(env, phase)
+    }
 }
 
 /// Gives everything back to Android, and says how it ended.
-fn finish(env: &mut Env, phase: Phase) -> Result<()> {
+fn release(env: &mut Env, phase: Phase) -> Result<()> {
     let call = CALL.take();
-    let released = match call {
-        Some(call) => call.release(env),
-        None => Ok(()),
-    };
+    let phase = call.as_ref().and_then(|call| call.ending).unwrap_or(phase);
+    if let Some(call) = call {
+        call.release(env);
+    }
     change(env, |state| {
         *state = Voice {
             phase,
             ..Voice::default()
         };
-    })?;
-    released
+    })
 }
 
 pub fn focus_changed(env: &mut Env, id: jlong, gain: jint) -> Result<()> {
@@ -196,7 +274,7 @@ pub fn focus_changed(env: &mut Env, id: jlong, gain: jint) -> Result<()> {
         return Ok(());
     };
     if order == Order::Stop {
-        return finish(env, state.phase);
+        return end(env, state.phase);
     }
     CALL.with_borrow(|call| {
         if let Some(engine) = call.as_ref().and_then(|call| call.engine.as_ref()) {
@@ -214,73 +292,75 @@ pub fn focus_changed(env: &mut Env, id: jlong, gain: jint) -> Result<()> {
     }
 }
 
-/// Something was plugged in or removed. What the person chose stays, if it is
-/// still there.
+/// Something was plugged in or removed.
 pub fn outputs_changed(env: &mut Env, id: jlong) -> Result<()> {
     if !is_current(id) {
         return Ok(());
     }
-    let picked = CALL.with_borrow(|call| call.as_ref().and_then(|call| call.picked));
-    route(env, |outputs| {
-        let kept = outputs.iter().position(|&(id, _)| Some(id) == picked);
-        let kinds: Vec<_> = outputs.iter().map(|&(_, kind)| kind).collect();
-        kept.or_else(|| preferred(&kinds))
-    })?;
-    Ok(())
+    let current = STATE.get().output;
+    route(env, |outputs, choice| choice.among(outputs, current))
 }
 
 /// Goes to the next output.
 pub fn switch_output(env: &mut Env) -> Result<()> {
-    let picked = route(env, |outputs| {
-        let current = STATE.get().output;
-        let at = outputs.iter().find(|&&(_, kind)| Some(kind) == current);
-        let ids: Vec<_> = outputs.iter().map(|&(id, _)| id).collect();
-        next(&ids, at.map(|&(id, _)| id))
-    })?;
-    CALL.with_borrow_mut(|call| {
-        if let Some(call) = call {
-            call.picked = picked;
-        }
-    });
-    Ok(())
+    let current = STATE.get().output.map(|output| output.id);
+    route(env, |outputs, choice| {
+        let ids: Vec<_> = outputs.iter().map(|output| output.id).collect();
+        let next = next(&ids, current)?;
+        choice.picked = Some(ids[next]);
+        Some(next)
+    })
 }
 
-/// Sends the sound to one of the outputs, each an id and a type. Returns its id.
-fn route(
-    env: &mut Env,
-    choose: impl FnOnce(&[(jint, jint)]) -> Option<usize>,
-) -> Result<Option<jint>> {
-    let manager = CALL.with_borrow(|call| match call {
+/// Android changed the output, now or some time after it was asked to.
+pub fn output_confirmed(env: &mut Env, id: jlong) -> Result<()> {
+    if !is_current(id) {
+        return Ok(());
+    }
+    match manager(env)? {
+        Some(manager) => show_output(env, &manager, STATE.get().outputs),
+        None => Ok(()),
+    }
+}
+
+fn manager<'local>(env: &mut Env<'local>) -> Result<Option<AudioManager<'local>>> {
+    CALL.with_borrow(|call| match call {
         Some(call) => env.new_local_ref(&call.manager).map(Some),
         None => Ok(None),
-    })?;
-    let Some(manager) = manager else {
-        return Ok(None);
+    })
+}
+
+/// Asks for one of the outputs, and shows the one that Android then uses.
+fn route(
+    env: &mut Env,
+    choose: impl FnOnce(&[Output], &mut Choice) -> Option<usize>,
+) -> Result<()> {
+    let Some(manager) = manager(env)? else {
+        return Ok(());
     };
-    let list = manager.get_available_communication_devices(env)?;
-    let mut devices = Vec::new();
-    let mut outputs = Vec::new();
-    for index in 0..list.size(env)? {
-        let device = list.get(env, index)?;
-        let device = env.cast_local::<AudioDeviceInfo>(device)?;
-        outputs.push((device.get_id(env)?, device.get_type(env)?));
-        devices.push(device);
+    let devices = output::available(env, &manager)?;
+    let outputs: Vec<Output> = devices.iter().map(|(output, _)| *output).collect();
+    let chosen = CALL.with_borrow_mut(|call| {
+        let call = call.as_mut()?;
+        choose(&outputs, &mut call.choice)
+    });
+    if let Some(index) = chosen {
+        output::choose(env, &manager, &devices[index])?;
     }
-    let mut used = None;
-    if let Some(index) = choose(&outputs)
-        && manager.set_communication_device(env, &devices[index])?
-    {
-        used = Some(outputs[index]);
-    }
+    show_output(env, &manager, outputs.len())
+}
+
+fn show_output(env: &mut Env, manager: &AudioManager, outputs: usize) -> Result<()> {
+    let output = output::current(env, manager)?;
     change(env, |state| {
-        state.output = used.map(|(_, kind)| kind);
-        state.outputs = outputs.len();
-    })?;
-    Ok(used.map(|(id, _)| id))
+        state.output = output;
+        state.outputs = outputs;
+    })
 }
 
 impl Call {
-    /// False if another app keeps the audio, such as during a phone call.
+    /// False if another app keeps the audio, such as during a phone call. After an
+    /// error, whatever was taken by then is in [`CALL`], and [`end`] gives it back.
     fn start(env: &mut Env, id: jlong, service: &Service) -> Result<bool> {
         let context: &Context = service.as_ref();
         let name = env.new_string(AUDIO_SERVICE)?;
@@ -293,47 +373,59 @@ impl Call {
             .set_on_audio_focus_change_listener(env, &listener)?
             .set_will_pause_when_ducked(env, true)?
             .build(env)?;
-        if manager.request_audio_focus(env, &request)? != AUDIOFOCUS_REQUEST_GRANTED {
-            return Ok(false);
-        }
-        let routes = AudioRouteListener::new(env, id, 0)?;
         let call = Self {
             id,
             service: env.new_global_ref(service)?,
             manager: env.new_global_ref(&manager)?,
             request: env.new_global_ref(&request)?,
-            routes: env.new_global_ref(&routes)?,
-            picked: None,
+            routes: None,
+            changes: None,
+            choice: Choice::default(),
             engine: None,
+            ending: None,
         };
-        // From here on, `finish` gives back whatever was taken.
+        if manager.request_audio_focus(env, &request)? != AUDIOFOCUS_REQUEST_GRANTED {
+            return Ok(false);
+        }
         CALL.set(Some(call));
         manager.set_mode(env, MODE_IN_COMMUNICATION)?;
         let looper = Looper::get_main_looper(env)?;
         let handler = Handler::new(env, &looper)?;
+        let routes = AudioRouteListener::new(env, id, 0)?;
+        let kept = env.new_global_ref(&routes)?;
+        Self::update(|call| call.routes = Some(kept));
         manager.register_audio_device_callback(env, &routes, &handler)?;
+        let changes = output::listen(env, context, &manager, id)?;
+        Self::update(|call| call.changes = changes);
         outputs_changed(env, id)?;
         let notice = EngineNotice::new(env, id, 0)?;
         let engine = Engine::start(env, &handler, &notice)?;
-        CALL.with_borrow_mut(|call| {
-            if let Some(call) = call {
-                call.engine = Some(engine);
-            }
-        });
+        Self::update(|call| call.engine = Some(engine));
         Ok(true)
     }
 
-    fn release(self, env: &mut Env) -> Result<()> {
-        // Stops the thread, which then lets go of the streams.
-        drop(self.engine);
-        self.manager
-            .unregister_audio_device_callback(env, &self.routes)?;
-        self.manager.clear_communication_device(env)?;
-        self.manager.set_mode(env, MODE_NORMAL)?;
-        self.manager
-            .abandon_audio_focus_request(env, &self.request)?;
-        self.service.stop_foreground(env, STOP_FOREGROUND_REMOVE)?;
-        self.service.stop_self(env)
+    fn update(change: impl FnOnce(&mut Self)) {
+        CALL.with_borrow_mut(|call| {
+            if let Some(call) = call {
+                change(call);
+            }
+        });
+    }
+
+    /// Every step on its own, because one that fails must not keep the microphone's
+    /// notification, the audio focus or the call mode.
+    fn release(self, env: &mut Env) {
+        if let Some(routes) = &self.routes {
+            tidy(env, |env| {
+                self.manager.unregister_audio_device_callback(env, routes)
+            });
+        }
+        output::release(env, &self.manager, self.changes.as_ref());
+        tidy(env, |env| self.manager.set_mode(env, MODE_NORMAL));
+        tidy(env, |env| {
+            self.manager.abandon_audio_focus_request(env, &self.request)
+        });
+        leave_foreground(env, &self.service);
     }
 }
 
@@ -353,11 +445,13 @@ pub fn report() -> impl Iterator<Item = (&'static str, u64)> {
         Phase::Live => 1,
         Phase::Interrupted => 2,
         Phase::Stopped(_) => 3,
+        Phase::Stopping => 4,
     };
     [
         ("audio", phase),
+        ("audio_late", LATE.get()),
         ("outputs", state.outputs as u64),
-        ("output", state.output.unwrap_or(0) as u64),
+        ("output", state.output.map_or(0, |output| output.id as u64)),
     ]
     .into_iter()
     .chain(engine::report())

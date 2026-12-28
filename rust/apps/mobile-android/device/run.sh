@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the device tests on the emulator that adb sees, against the release APK.
-# Usage: apps/mobile-android/device/run.sh <app apk> <device tests apk> <output directory>
+# Usage: apps/mobile-android/device/run.sh <app apk> <device tests apk> <output directory> [trial|server]
+# `server` needs the real server, which server/start.sh puts on its stage first.
 set -euo pipefail
 
 problems=()
@@ -8,21 +9,14 @@ problems=()
 trap 'echo "run.sh: line $LINENO stopped: $BASH_COMMAND" >&2' ERR
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-app=$1 tests=$2 out=$3
+app=$1 tests=$2 out=$3 suite=${4:-trial}
 package=dev.spwnd.aulora.rustspike
 for apk in "$app" "$tests"; do
     [[ -s $apk ]] || { echo "run.sh: there is no APK at $apk" >&2; exit 1; }
 done
 mkdir -p "$out"
 
-adb wait-for-device
-# Ten minutes at most.
-for _ in {1..300}; do
-    booted=$(adb shell getprop sys.boot_completed | tr -d '\r') || booted=
-    [[ $booted = 1 ]] && break
-    sleep 2
-done
-[[ $booted = 1 ]] || { echo "run.sh: Android didn't start within ten minutes" >&2; exit 1; }
+"$here/ready.sh"
 adb shell getprop ro.build.fingerprint | tee "$out/device.txt"
 adb shell wm size | tee -a "$out/device.txt"
 
@@ -36,6 +30,15 @@ adb shell settings put global enable_back_animation 1
 adb shell settings put secure show_ime_with_hard_keyboard 1
 adb shell settings put system accelerometer_rotation 0
 adb shell svc power stayon true
+# An offer to save a password would cover the app.
+adb shell settings put secure autofill_service null
+if [[ $suite = server ]]; then
+    # The app has to work on a phone without Google's services too.
+    adb shell pm disable-user --user 0 com.google.android.gms 2>&1 | tee -a "$out/device.txt" || true
+    disabled=$(adb shell pm list packages -d) || disabled=
+    [[ $disabled = *com.google.android.gms* ]] ||
+        problems+=("Google's services are still on, so this doesn't show that the app works without")
+fi
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell 'rm -f /data/local/tmp/aulora-*.png'
@@ -48,7 +51,7 @@ adb logcat -c
     echo "root: $(adb shell su 0 id 2>&1 | head -n 1 || true)"
 } | tee -a "$out/device.txt"
 
-timeout 2400 adb shell am instrument -w "$package.device/.DeviceTests" | tee "$out/report.txt" ||
+timeout 2400 adb shell am instrument -w -e suite "$suite" "$package.device/.DeviceTests" | tee "$out/report.txt" ||
     problems+=("the tests ended with status $? (124 is the 40-minute limit)")
 
 adb logcat -d >"$out/logcat.txt" || true

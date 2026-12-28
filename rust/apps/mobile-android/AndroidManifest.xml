@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The package differs from the released app, dev.spwnd.aulora, so both can be
      installed. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.spwnd.aulora.rustspike">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -15,11 +14,15 @@
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
-        android:extractNativeLibs="false"
         android:label="Aulora Rust preview"
         android:networkSecurityConfig="@xml/network"
         android:supportsRtl="true"
         android:theme="@style/EmberLoam">
+        <!-- Google hears of this device only once someone wants notices from a server that
+             has a Firebase project. -->
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
         <!-- One at a time, so that the way back from the browser finds the one that
              waits for it. -->
         <activity

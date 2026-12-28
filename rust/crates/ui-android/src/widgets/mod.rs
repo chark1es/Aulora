@@ -9,7 +9,7 @@ mod style;
 pub use back::Back;
 pub(crate) use frame::fit;
 pub use frame::{BACK_BUTTON, Frame, Heading};
-pub use list::List;
+pub use list::{List, Place};
 pub use rows::{describe, empty_row, full_width, hide, put};
 pub use style::{Style, TARGET};
 
@@ -49,6 +49,12 @@ pub fn show_if(env: &mut Env, view: &View, visible: bool) -> Result<()> {
 pub fn say(env: &mut Env, view: &View, text: &str) -> Result<()> {
     let text = env.new_string(text)?;
     view.announce_for_accessibility(env, &text)
+}
+
+/// Only since Android 11. See [`crate::older::name_with_state`].
+pub(crate) fn set_state(env: &mut Env, view: &View, state: &str) -> Result<()> {
+    let state = env.new_string(state)?;
+    view.set_state_description(env, &state)
 }
 
 /// Has a screen reader read `view` whenever its text changes.
@@ -113,6 +119,27 @@ pub fn show_keyboard(env: &mut Env, context: &Context, field: &View) -> Result<(
     env.cast_local::<InputMethodManager>(service)?
         .show_soft_input(env, field, 0)?;
     Ok(())
+}
+
+/// Where the cursor is in a field that has the focus, or what is selected there. It is
+/// counted as Android counts, and the two are the same without a selection.
+pub fn cursor(env: &mut Env, field: &EditText) -> Result<Option<(jint, jint)>> {
+    let view: &View = field.as_ref();
+    if !view.is_focused(env)? {
+        return Ok(None);
+    }
+    let text: &TextView = field.as_ref();
+    let (start, end) = (text.get_selection_start(env)?, text.get_selection_end(env)?);
+    // Android says -1 without a cursor.
+    Ok((start >= 0 && end >= 0).then_some((start, end)))
+}
+
+/// Puts the focus and the cursor back. The text may have changed since.
+pub fn restore_cursor(env: &mut Env, field: &EditText, (start, end): (jint, jint)) -> Result<()> {
+    let view: &View = field.as_ref();
+    view.request_focus(env)?;
+    let length = units(&text_of(env, field.as_ref())?);
+    field.select(env, start.clamp(0, length), end.clamp(0, length))
 }
 
 /// The length of `text` as Android counts it.

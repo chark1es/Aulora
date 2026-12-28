@@ -4,10 +4,7 @@ use aulora_tokens::{Color, Size};
 use jni::{Env, errors::Result, sys::jint};
 
 use super::*;
-use crate::{
-    host::Host,
-    insets::{self, Edges},
-};
+use crate::{host::Host, insets, older};
 
 /// The Back button in the header. Screens number their own controls from 100.
 pub const BACK_BUTTON: jint = 1;
@@ -63,36 +60,23 @@ impl<'local> Frame<'local> {
 }
 
 /// Keeps `root` clear of the system bars, the display cutout and the keyboard.
-pub fn fit(env: &mut Env, host: &Host, root: &View, insets: &WindowInsets) -> Result<()> {
-    // Values of `WindowInsets.Type`: status, navigation and caption bars, the
-    // keyboard, and the cutout.
-    const BARS: jint = 0x1 | 0x2 | 0x4 | 0x80;
-    const KEYBOARD: jint = 0x8;
-    /// What a screen always keeps, in dp: a text field, and a bar above it.
-    const ROOM: f32 = 120.;
-    /// The same with the title.
-    const ROOM_WITH_TITLE: f32 = 160.;
-    let bars = insets.get_insets(env, BARS)?;
-    let bars = Edges {
-        left: bars.left(env)?,
-        top: bars.top(env)?,
-        right: bars.right(env)?,
-        bottom: bars.bottom(env)?,
-    };
-    let keyboard = insets.get_insets(env, KEYBOARD)?.bottom(env)?;
-    let height = host
-        .activity
-        .get_window_manager(env)?
-        .get_current_window_metrics(env)?
-        .get_bounds(env)?
-        .height(env)?;
-    let edges = insets::padding(bars, keyboard, height, host.style.px(ROOM));
+pub fn fit(
+    env: &mut Env,
+    host: &Host,
+    root: &View,
+    room: jint,
+    insets: &WindowInsets,
+) -> Result<()> {
+    let (bars, keyboard) = older::edges(env, insets)?;
+    host.set_keyboard(keyboard > bars.bottom);
+    let height = older::window_height(env, &host.activity)?;
+    let edges = insets::padding(bars, keyboard, height, room);
     root.set_padding(env, edges.left, edges.top, edges.right, edges.bottom)?;
     let header = env
         .new_cast_local_ref::<ViewGroup>(root)?
         .get_child_at(env, 0)?;
-    let needed = host.style.px(ROOM_WITH_TITLE);
-    let fits = insets::title_fits(edges, bars, height, needed);
+    // The title is a bar of the same height.
+    let fits = insets::title_fits(edges, bars, height, room + host.style.bar());
     show_if(env, &header, fits)
 }
 
@@ -109,7 +93,9 @@ fn header<'local>(
     header.set_gravity(env, GRAVITY_CENTER_VERTICAL)?;
     style.pad(env, header.as_ref(), 2, 1)?;
     if content.goes_back {
-        let back = style.button(env, context, BACK_BUTTON, "←", None, click)?;
+        // Back is where the line begins.
+        let arrow = if style.right_to_left { "→" } else { "←" };
+        let back = style.button(env, context, BACK_BUTTON, arrow, None, click)?;
         name(env, back.as_ref(), "Back")?;
         add(env, &header, &back, style.px(TARGET), WRAP_CONTENT, 0.)?;
     }

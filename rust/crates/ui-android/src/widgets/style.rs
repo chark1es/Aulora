@@ -15,6 +15,7 @@ use super::{add, add_state, argb, ripple, set_text, units};
 use crate::android::*;
 
 const TRANSPARENT: jint = 0;
+const LAYOUT_DIRECTION_RTL: jint = 1;
 const UI_MODE_NIGHT_MASK: jint = 0x30;
 const UI_MODE_NIGHT_YES: jint = 0x20;
 /// Drawable states. Negated, a state must be absent.
@@ -23,6 +24,14 @@ const STATE_PRESSED: jint = 0x0101_00a7;
 
 /// Android's minimum touch target.
 pub const TARGET: f32 = tokens::space(12);
+
+fn px(density: f32, dp: f32) -> jint {
+    (dp * density).round() as jint
+}
+
+fn bar(density: f32) -> jint {
+    px(density, TARGET) + 2 * px(density, tokens::space(1))
+}
 
 /// Android recreates the activity when this changes, so it is read once.
 fn scheme(ui_mode: jint) -> Scheme {
@@ -36,6 +45,8 @@ fn scheme(ui_mode: jint) -> Scheme {
 pub struct Style {
     pub palette: &'static Palette,
     density: f32,
+    /// Whether the system's language is written from right to left.
+    pub right_to_left: bool,
     pub body: Global<Typeface<'static>>,
     pub strong: Global<Typeface<'static>>,
     pub display: Global<Typeface<'static>>,
@@ -48,6 +59,7 @@ impl Style {
         let density = resources.get_display_metrics(env)?.density(env)?;
         let configuration = resources.get_configuration(env)?;
         let ui_mode = configuration.ui_mode(env)?;
+        let right_to_left = configuration.get_layout_direction(env)? == LAYOUT_DIRECTION_RTL;
         let assets = context.get_assets(env)?;
         let mut font = |path: &str| -> Result<Global<Typeface<'static>>> {
             let path = env.new_string(path)?;
@@ -57,6 +69,7 @@ impl Style {
         Ok(Self {
             palette: scheme(ui_mode).palette(),
             density,
+            right_to_left,
             body: font("fonts/dmsans-400.ttf")?,
             strong: font("fonts/dmsans-600.ttf")?,
             display: font("fonts/spacegrotesk-600.ttf")?,
@@ -64,7 +77,13 @@ impl Style {
     }
 
     pub fn px(&self, dp: f32) -> jint {
-        (dp * self.density).round() as jint
+        px(self.density, dp)
+    }
+
+    /// The height of a control with the padding of its bar, in pixels. Each part is rounded
+    /// by itself, as it is on screen, or a pixel would be missing on some of them.
+    pub fn bar(&self) -> jint {
+        bar(self.density)
     }
 
     /// Padding in Ember Loam's 4-unit steps.
@@ -256,6 +275,14 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At 420 dpi, a control that kept 56 dp for its bar got 125 pixels of its 126.
+    #[test]
+    fn a_bar_has_room_for_its_whole_control() {
+        assert_eq!((px(2.625, TARGET), px(2.625, 56.)), (126, 147));
+        assert_eq!(bar(2.625), 148);
+        assert_eq!(bar(2.), 112);
+    }
 
     #[test]
     fn only_night_mode_is_dark() {

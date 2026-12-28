@@ -1,15 +1,16 @@
 # shellcheck shell=bash
-# Source this to compile for Android. It names the NDK's linker and C compiler for both
-# kinds of phone and for the emulator. The cryptography in `ring` has C and assembly parts.
+# Source this to compile for Android. It names the NDK's linker and C compiler for every
+# kind of processor. The cryptography in `ring` has C and assembly parts.
 #
-# It sets `min_api` too: Android 13, the first version with OnBackInvokedDispatcher.
-min_api=33
+# It sets `min_api` too, the oldest Android that the app runs on, and nothing else says
+# that: Android 10. The README lists what an older one would need.
+min_api=29
 ndk=${ANDROID_HOME:-$HOME/Android/Sdk}/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin
 [[ -d $ndk ]] || { echo "missing from the Android SDK: $ndk" >&2; exit 1; }
-for triple in aarch64-linux-android x86_64-linux-android; do
+for triple in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
     name=${triple//-/_}
-    export "CARGO_TARGET_${name^^}_LINKER=$ndk/$triple$min_api-clang"
-    export "CC_$name=$ndk/$triple$min_api-clang"
-    export "AR_$name=$ndk/llvm-ar"
+    # The NDK has a name of its own for 32-bit ARM.
+    clang=$ndk/${triple/#armv7-/armv7a-}$min_api-clang
+    export "CARGO_TARGET_${name^^}_LINKER=$clang" "CC_$name=$clang" "AR_$name=$ndk/llvm-ar"
 done
-unset triple name
+unset triple name clang

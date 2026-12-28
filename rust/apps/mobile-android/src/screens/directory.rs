@@ -12,7 +12,7 @@ use jni::{
 };
 
 use super::{OFFLINE, rows, show};
-use crate::{android::*, state::State};
+use crate::{android::*, model::chat::Typing, state::State};
 
 const CLEAR_BUTTON: jint = 100;
 const AUDIO_BUTTON: jint = 101;
@@ -133,7 +133,21 @@ impl Screen for Directory {
         &self.base.root
     }
 
-    fn fill(&self, env: &mut Env, _: &Host) -> Result<()> {
+    fn collect(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let typing = cursor(env, &self.field)?.map(|cursor| Typing {
+            cursor,
+            keyboard: host.has_keyboard(),
+        });
+        self.state.model.borrow_mut().chat.typing = typing;
+        Ok(())
+    }
+
+    fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let typing = self.state.model.borrow_mut().chat.typing.take();
+        if let Some(typing) = typing {
+            restore_cursor(env, &self.field, typing.cursor)?;
+            host.open_keyboard_at_start(env, typing.keyboard)?;
+        }
         self.show_empty(env, self.rows())?;
         self.list.fill(env)
     }

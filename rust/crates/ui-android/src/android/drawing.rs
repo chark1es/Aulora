@@ -11,13 +11,14 @@ bind! { Resources => "android.content.res.Resources",
     },
 }
 bind! { Configuration => "android.content.res.Configuration",
+    methods { fn get_layout_direction() -> jint },
     fields { ui_mode: jint },
 }
 bind! { ColorStateList => "android.content.res.ColorStateList",
     methods { static fn value_of(color: jint) -> ColorStateList },
 }
 bind! { DisplayMetrics => "android.util.DisplayMetrics",
-    fields { density: jfloat },
+    fields { density: jfloat, height_pixels: jint },
 }
 bind! { Typeface => "android.graphics.Typeface",
     methods { static fn create_from_asset(assets: AssetManager, path: JString) -> Typeface },

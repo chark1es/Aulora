@@ -6,8 +6,9 @@ use crate::callbacks;
 pub use aulora_ui_android::android::*;
 
 macro_rules! bind {
-    ($rust:ident => $java:literal, $($rest:tt)*) => {
+    ($(#[$mark:meta])* $rust:ident => $java:literal, $($rest:tt)*) => {
         jni::bind_java_type! {
+            $(#[$mark])*
             pub $rust => $java,
             type_map = {
                 AlgorithmParameterSpec => "java.security.spec.AlgorithmParameterSpec",
@@ -25,6 +26,7 @@ macro_rules! bind {
                 CertificateFactory => "java.security.cert.CertificateFactory",
                 Cipher => "javax.crypto.Cipher",
                 Context => "android.content.Context",
+                Executor => "java.util.concurrent.Executor",
                 Handler => "android.os.Handler",
                 InputStream => "java.io.InputStream",
                 Intent => "android.content.Intent",
@@ -41,6 +43,7 @@ macro_rules! bind {
                 NotificationChannel => "android.app.NotificationChannel",
                 Icon => "android.graphics.drawable.Icon",
                 OnAudioFocusChangeListener => "android.media.AudioManager$OnAudioFocusChangeListener",
+                OnCommunicationDeviceChangedListener => "android.media.AudioManager$OnCommunicationDeviceChangedListener",
                 PendingIntent => "android.app.PendingIntent",
                 SecretKey => "javax.crypto.SecretKey",
                 TrustManager => "javax.net.ssl.TrustManager",

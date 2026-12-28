@@ -29,6 +29,7 @@ bind! { NotificationBuilder => "android.app.Notification$Builder",
         fn set_content_intent(intent: PendingIntent) -> NotificationBuilder,
         fn set_content_text(text: JCharSequence) -> NotificationBuilder,
         fn set_content_title(title: JCharSequence) -> NotificationBuilder,
+        #[jni(requires = since(31))]
         fn set_foreground_service_behavior(behavior: jint) -> NotificationBuilder,
         fn set_ongoing(ongoing: jboolean) -> NotificationBuilder,
         fn set_small_icon(icon: jint) -> NotificationBuilder,

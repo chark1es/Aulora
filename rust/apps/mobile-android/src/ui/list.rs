@@ -15,7 +15,7 @@ use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
 use crate::{
     android::*,
     app::App,
-    client::view::{self, Action, Row, Typed},
+    client::view::{self, Action, Row, Spot, Typed},
 };
 
 /// Every row that can be tapped.
@@ -28,6 +28,7 @@ pub struct Rows {
     list: List,
     status: Global<TextView<'static>>,
     buttons: Vec<Action>,
+    spot: Option<Spot>,
     /// What the list shows now. It asks for one row at a time.
     rows: RefCell<Vec<Row>>,
 }
@@ -58,10 +59,21 @@ impl Rows {
             list,
             status: env.new_global_ref(&status)?,
             buttons: shape.buttons.iter().map(|b| b.action.clone()).collect(),
+            spot: shape.spot,
             rows: RefCell::new(view.rows.clone()),
             base: Base::new(env, frame)?,
         })
     }
+}
+
+impl Rows {
+    fn place(&self, id: jlong) -> Option<usize> {
+        self.rows.borrow().iter().position(|row| row.id == id)
+    }
+}
+
+fn numbered(rows: &[Row]) -> Vec<(jlong, Row)> {
+    rows.iter().map(|row| (row.id, row.clone())).collect()
 }
 
 impl Screen for Rows {
@@ -71,10 +83,23 @@ impl Screen for Rows {
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
         self.list.fill(env)?;
-        self.refresh(env, host)
+        self.refresh(env, host)?;
+        match self.spot.and_then(|spot| self.app.spot(spot)) {
+            Some(top) => {
+                let place = self.place(top.0);
+                self.list.hold_inside(env, &host.style, top, place)
+            }
+            None => Ok(()),
+        }
     }
 
     fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
+        if let Some(spot) = self.spot {
+            // Also before a rotation, which builds the same list anew.
+            let top = self.list.place(env)?;
+            let top = top.map(|top| (self.row_id(top.row), top.above));
+            self.app.leave_spot(spot, top);
+        }
         self.base.close(env, host)?;
         self.list.close(env)
     }
@@ -182,7 +207,8 @@ impl Screen for Rows {
 
     fn laid_out(&self, env: &mut Env, host: &Host) -> Result<()> {
         let rows = self.rows();
-        self.list.laid_out(env, &host.style, rows, |_| None)
+        self.list
+            .laid_out(env, &host.style, rows, |id| self.place(id))
     }
 
     fn refresh(&self, env: &mut Env, _: &Host) -> Result<()> {
@@ -191,11 +217,8 @@ impl Screen for Rows {
         };
         say_status(env, &self.status, view.status.as_deref())?;
         // Not while it is borrowed, because the list asks for its rows again.
-        let changed = *self.rows.borrow() != view.rows;
-        if changed {
-            self.rows.replace(view.rows);
-            self.list.changed(env)?;
-        }
-        Ok(())
+        let new = numbered(&view.rows);
+        let old = numbered(&self.rows.replace(view.rows));
+        self.list.update(env, &old, &new)
     }
 }

@@ -323,6 +323,12 @@ impl Shell {
                         self.close();
                         self.phase.set(Phase::SignedOut);
                     }
+                    Link::Suspended => {
+                        // Someone signed in to another account in another tab.
+                        // Nothing of this one stays open under it.
+                        self.close();
+                        self.live().signed_in();
+                    }
                     Link::Offline | Link::Connecting => {}
                 }
             }

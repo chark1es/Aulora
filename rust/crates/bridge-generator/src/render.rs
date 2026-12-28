@@ -36,7 +36,7 @@ impl Apk {
 
 impl Bridge {
     /// One file for every class. The ones that Android starts load `library`.
-    fn java(&self, library: &str) -> Vec<Source> {
+    pub(crate) fn java(&self, library: &str) -> Vec<Source> {
         // Each class that Android starts counts its own sessions, from another place.
         let mut systems = 0..;
         self.stubs
@@ -157,7 +157,7 @@ impl Bridge {
 
     /// Only the manifest and JNI refer to the generated classes, and a shrinker
     /// sees neither. The same goes for the library members that Rust calls.
-    fn keep_rules(&self) -> String {
+    pub(crate) fn keep_rules(&self) -> String {
         let mut out = String::new();
         for stub in self.stubs {
             let _ = writeln!(
