@@ -30,6 +30,17 @@ evidence=${AULORA_EVIDENCE:-$work/evidence}
 mkdir -p "$evidence"
 runs=0
 said=()
+# How long each start of the runner took.
+starts=()
+# Xcode takes up to a minute after a failure to collect diagnostics of the whole system. Most
+# failures here are on purpose, and a check keeps the screen of its own.
+diagnostics=()
+usage=$(xcodebuild -help 2>&1 || true)
+if [[ "$usage" == *-collect-test-diagnostics* ]]; then
+  diagnostics=(-collect-test-diagnostics never)
+else
+  echo "This xcodebuild always collects diagnostics after a failure, which takes long."
+fi
 
 # The keys of an Info.plist: <file> <type> <identifier> <executable>
 plist() {
@@ -123,19 +134,25 @@ PLIST
   plutil -lint -s "$1/checks.xctestrun"
 }
 
-# <folder> <simulator> <app> <text to look for> [<class>[/<check>]]. Leaves how many passed and
-# failed.
+# <folder> <simulator> <app> <text to look for> [<class>[/<check>]]... Leaves how many passed and
+# failed, how long it took, and the log. One start of the runner, whatever number of checks.
 run_checks() {
-  local only=("-only-testing:Checks/${5:-AuloraChecks}")
-  local result=$1/result.xcresult summary=$1/summary.json
+  local result=$1/result.xcresult summary=$1/summary.json begun=$SECONDS only=() names one
+  if [[ $# -lt 5 ]]; then
+    only=(-only-testing:Checks/AuloraChecks)
+  else
+    for one in "${@:5}"; do only+=("-only-testing:Checks/$one"); done
+  fi
+  names=${only[*]#-only-testing:Checks/}
   runs=$((runs + 1))
-  local log=$evidence/$version-run-$runs.log
+  log=$evidence/$version-run-$runs.log
   rm -rf "$result" "$summary"
   passed=0 failed=0
   describe_run "$1" "$3" "$4"
   xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
     -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
-    "${only[@]}" > "$log" 2>&1 || echo "xcodebuild ended with $?"
+    ${diagnostics[@]+"${diagnostics[@]}"} "${only[@]}" > "$log" 2>&1 ||
+    echo "xcodebuild ended with $?"
   # Without the frames of a crash of xcodebuild itself, which hide the reason for it.
   grep -vE '^[[:space:]]*[0-9]+[[:space:]]+' "$log" | tail -n 150 || true
   if xcrun xcresulttool get test-results summary --path "$result" > "$summary"; then
@@ -143,19 +160,28 @@ run_checks() {
     passed=$(plutil -extract passedTests raw -o - "$summary" || echo 0)
     failed=$(plutil -extract failedTests raw -o - "$summary" || echo 0)
   fi
+  took=$((SECONDS - begun))
+  starts+=("iOS $version, start $runs: $took s for $names")
+}
+
+# <check>, with its class. What became of it in the last start, and after how many seconds.
+# Nothing if it never ended, such as after a crash.
+became() {
+  sed -nE "s/.*Test Case '-\[${1/\// }\]' (passed|failed) \(([0-9.]+) seconds\).*/\1 \2/p" "$log" |
+    tail -n 1
 }
 
 # What the simulator's system and the Mac know about a failed step.
 explain() {
-  local log=$evidence/$version-system-$runs.log
-  xcrun simctl spawn "$phone" log show --last 4m --style compact --predicate \
+  local log=$evidence/$version-system-$runs.log minutes=$((took / 60 + 3))
+  xcrun simctl spawn "$phone" log show --last "${minutes}m" --style compact --predicate \
     'process == "aulora-mobile-ios" OR process == "Probe" OR process == "XCTRunner" OR eventMessage CONTAINS "dev.spwnd.aulora"' \
     > "$log" 2>&1 || true
   echo "--- the last lines of the simulator's log"
   tail -n 60 "$log" | cut -c 1-300
   echo "--- crash reports"
   find ~/Library/Logs/DiagnosticReports \( -name 'aulora-mobile-ios*' -o -name 'Probe*' \
-    -o -name 'XCTRunner*' -o -name 'xcodebuild*' \) -mmin -6 -print -exec cp {} "$evidence" \; || true
+    -o -name 'XCTRunner*' -o -name 'xcodebuild*' \) -mmin "-$((minutes + 2))" -print -exec cp {} "$evidence" \; || true
 }
 
 # <name> <command>...
@@ -192,51 +218,96 @@ with_server() {
   [[ "$passed/$failed" == "$5" ]]
 }
 
-# <folder> <simulator> <app> <check>. One that says a number, which goes into the summary.
-measures() {
-  local works=0 number
-  with_server "$@" 1/0 || works=1
-  # Also if it is too slow.
-  number=$(grep -ohm 1 'measured: .*' "$evidence/$version-run-$runs.log") || return 1
-  said+=("iOS $version: $number")
-  return "$works"
+# <folder> <simulator> <app> <name>, and for each check with the server: <check>
+# <passed|failed> <what that shows>. They share one start of the runner, which takes longer than
+# most checks. Each has a line of its own, and one that fails doesn't keep the others from
+# running. XCTest runs them by the alphabet, so none may count on what another one has left.
+together() {
+  local at=("$1" "$2" "$3") name=$4 each only=() i came broken=
+  shift 4
+  each=("$@")
+  for ((i = 0; i < ${#each[@]}; i += 3)); do only+=("AuloraServerChecks/${each[i]}"); done
+  echo "::group::iOS $version: $name"
+  run_checks "${at[@]}" "" "${only[@]}"
+  for ((i = 0; i < ${#each[@]}; i += 3)); do
+    came=$(became "AuloraServerChecks/${each[i]}")
+    if [[ "${came% *}" == "${each[i + 1]}" ]]; then
+      said+=("iOS $version: ${each[i + 2]}: works")
+      if [[ "${each[i + 1]}" == passed ]]; then proven+="${each[i]} "; fi
+      continue
+    fi
+    said+=("iOS $version: ${each[i + 2]}: DOESN'T WORK, ${each[i]} ${came:-never ended}")
+    broken=yes
+    # Its own part, which can be far from the end of the log.
+    echo "--- ${each[i]}"
+    sed -nE "/ ${each[i]}\]' started/,/ ${each[i]}\]' (passed|failed)/p" "$log" | tail -n 60
+  done
+  if [[ -n "$broken" ]]; then
+    worked=1
+    explain
+  fi
+  echo "::endgroup::"
+  [[ -z "$broken" ]]
+}
+
+# A check that nobody has to pass would go unnoticed.
+all_proven() {
+  local all one missing=
+  all=$(sed -n '/AuloraServerChecks"/,/^    }/p' "$here/check.rs" |
+    sed -nE 's/^ *(test[A-Za-z]+): .*/\1/p')
+  [[ -n "$all" ]] || return 1
+  for one in $all; do
+    [[ "$proven" == *" $one "* ]] || missing+=" $one"
+  done
+  if [[ -n "$missing" ]]; then
+    echo "These haven't passed:$missing"
+    return 1
+  fi
 }
 
 # <folder> <simulator> <app>. Each check also runs once where it has to fail, so that it can't
-# pass by itself.
+# pass by itself. Those that have to pass go into one start. One with a step left out has a
+# start of its own, because that step is left out for the whole start.
 check_server() {
-  local run=(with_server "$1" "$2" "$3")
-  step "nobody signs in where the authority isn't known" "${run[@]}" testServerSignIn 0/1 || true
-  step "a certificate that isn't good is refused and explained" \
-    "${run[@]}" testServerRefused 1/0 || true
+  local run=(with_server "$1" "$2" "$3") all=(together "$1" "$2" "$3")
+  proven=" "
+  "${all[@]}" "before the simulator knows the server's authority" \
+    testServerRefused passed "a certificate that isn't good is refused and explained" \
+    testServerSignIn failed "nobody signs in where the authority isn't known" || true
   xcrun simctl keychain "$2" add-root-cert "$AULORA_AUTHORITY"
-  step "no reason to refuse it is made up" "${run[@]}" testServerRefused 0/1 || true
-  step "nobody is signed in before they do it" "${run[@]}" testServerStays 0/1 || true
-  step "there is nowhere to write before that" "${run[@]}" testServerMessage 0/1 || true
+  "${all[@]}" "before anyone is signed in" \
+    testServerMessage failed "there is nowhere to write before that" \
+    testServerRefused failed "no reason to refuse a certificate is made up" \
+    testServerStays failed "nobody is signed in before they do it" || true
   # The others need it.
-  step "someone signs in and sees the lists" "${run[@]}" testServerSignIn 1/0 || return 0
-  step "they are still signed in after a restart" "${run[@]}" testServerStays 1/0 || true
-  step "nobody comes back to a conversation that they never opened" \
-    "${run[@]}" testServerReturns 0/1 || true
-  step "they read and answer a message" "${run[@]}" testServerMessage 1/0 || true
-  step "the app opens there again, and the lists are behind it" \
-    "${run[@]}" testServerReturns 1/0 || true
+  "${all[@]}" "signing in" \
+    testServerSignIn passed "someone signs in and sees the lists" || return 0
+
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
-  step "what somebody else writes comes in" "${run[@]}" testServerNews 1/0 || true
+  step "nobody comes back to a conversation that they never opened" \
+    "${run[@]}" testServerReturns 0/1 conversation || true
   step "a note doesn't have what nobody typed" "${run[@]}" testNoteWrite 0/1 type || true
-  step "a note is written, marked and read" "${run[@]}" testNoteWrite 1/0 || true
   step "no change of somebody else is made up" \
     "${run[@]}" testNoteTwoWrite 0/1 notes.update || true
-  step "two write in a note, and the cursor stays" "${run[@]}" testNoteTwoWrite 1/0 || true
   step "no draft is made up" "${run[@]}" testNoteStays 0/1 type || true
-  step "a draft is there after the app was ended" "${run[@]}" testNoteStays 1/0 || true
   step "a text doesn't grow by itself" "${run[@]}" testNoteGrows 0/1 type || true
-  step "a text grows while someone types, and the cursor stays" \
-    "${run[@]}" testNoteGrows 1/0 || true
   step "notes that nobody takes away stay" \
     "${run[@]}" testNoteLost 0/1 access.unassign_role || true
-  step "lost notes go, and the words for them stay" "${run[@]}" testNoteLost 1/0 || true
-  step "typing in a long note is measured" measures "${run[@]:1}" testNoteTyping || true
+
+  "${all[@]}" "signed in" \
+    testServerMessage passed "they read and answer a message" \
+    testServerNews passed "what somebody else writes comes in" \
+    testServerReturns passed "the app opens there again, and the lists are behind it" \
+    testServerStays passed "they are still signed in after a restart" \
+    testNoteWrite passed "a note is written, marked and read" \
+    testNoteTwoWrite passed "two write in a note, and the cursor stays" \
+    testNoteStays passed "a draft is there after the app was ended" \
+    testNoteGrows passed "a text grows while someone types, and the cursor stays" \
+    testNoteLost passed "lost notes go, and the words for them stay" \
+    testNoteTyping passed "a letter is as fast in a long note" || true
+  # Also if it was too slow.
+  said+=("iOS $version: $(grep -ohm 1 'measured: .*' "$log" || echo 'measured: nothing')")
+  step "every check has a step that it has to pass" all_proven || true
 }
 
 # <simulator> <app>. Without the test runner, to tell the app's faults from the runner's.
@@ -299,7 +370,7 @@ cargo rustc --locked -p aulora-mobile-ios --target "$triple" --example probe -- 
 package_probe "$work"
 package_checks "$work/checks" "$built/libchecks.dylib"
 
-worked=0
+worked=0 took=0
 for version in "$@"; do
   runtime=com.apple.CoreSimulator.SimRuntime.iOS-${version//./-}
   phone=$(xcrun simctl create "Proof $version" "iPhone 16" "$runtime")
@@ -326,6 +397,8 @@ for version in "$@"; do
   fi
   xcrun simctl shutdown "$phone"
 done
-printf '%s\n' "${said[@]}"
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf -- '- %s\n' "${said[@]}" >> "$GITHUB_STEP_SUMMARY"; fi
+printf '%s\n' "${said[@]}" ${starts[@]+"${starts[@]}"}
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  printf -- '- %s\n' "${said[@]}" ${starts[@]+"${starts[@]}"} >> "$GITHUB_STEP_SUMMARY"
+fi
 exit "$worked"

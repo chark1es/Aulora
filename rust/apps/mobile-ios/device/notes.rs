@@ -4,13 +4,13 @@
 
 use std::{
     thread::sleep,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use crate::{
     check::open,
     phone::{App, Element, Kind},
-    server::{does, leaves_out, lists},
+    server::{does, leaves_out, lists, once},
 };
 
 /// The field with the text of a note.
@@ -19,13 +19,6 @@ const TEXT: &str = "Text, with Markdown";
 const RIGHTS: u64 = 0b1111 << 34;
 /// From `sections.mjs`: 500 paragraphs.
 const LONG: &str = "The whole tour";
-
-/// Another name each time, because the same server is there for the next run too.
-fn once(name: &str) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.expect("it is after 1970").as_secs();
-    format!("{name} {}", now % 100_000)
-}
 
 /// Theo may do everything with notes, also if an earlier check has taken that away.
 fn allow() {
