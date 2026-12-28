@@ -419,6 +419,24 @@ impl Phone {
         }
     }
 
+    /// Waits until no notification of the system lies over this, for a picture that shows it.
+    pub fn uncovered(&self, label: &str) -> Outcome {
+        self.until(&format!("“{label}” that nothing covers"), 30, || {
+            let nodes = self.nodes(None)?;
+            let own = nodes
+                .iter()
+                .find(|node| node.package == APP && node.label() == label);
+            let is_clear = own.is_some_and(|own| {
+                !nodes.iter().any(|other| {
+                    other.package == "com.android.systemui"
+                        && other.clickable
+                        && other.bounds.overlaps(own.bounds)
+                })
+            });
+            Ok(is_clear.then_some(()))
+        })
+    }
+
     /// Presses a control of Android's own, such as in a permission dialog.
     pub fn press_system(&self, what: &str, wanted: impl Fn(&Node) -> bool) -> Outcome {
         self.until(what, 20, || {
@@ -494,13 +512,21 @@ impl Phone {
         })
     }
 
-    /// The same, for a screen that may have no list.
+    /// The same, for a screen that may have no list, or one with nothing in it. Rows can still be
+    /// on their way, so that has to last.
     pub fn settled_or_empty(&self) -> Outcome<Vec<Node>> {
-        if self.app()?.iter().any(Node::is_list) {
-            self.settled()
-        } else {
-            Ok(Vec::new())
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            let nodes = self.app()?;
+            if nodes.iter().any(|node| node.row.is_some()) {
+                return self.settled();
+            }
+            if !nodes.iter().any(Node::is_list) {
+                break;
+            }
+            sleep(Duration::from_millis(80));
         }
+        Ok(Vec::new())
     }
 
     /// Replaces a field's text, as a screen reader's dictation does.

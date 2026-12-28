@@ -58,6 +58,7 @@ features = [
     "std",
     "CFArray",
     "CFBase",
+    "CFCGTypes",
     "CFData",
     "CFDictionary",
     "CFError",
@@ -65,6 +66,59 @@ features = [
     "CFString",
     "CFURL",
 ]
+
+# For the pictures of others in a call.
+[target.'cfg(target_os = "ios")'.dependencies.objc2-av-foundation]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "block2",
+    "dispatch2",
+    "AVAnimation",
+    "AVCaptureDevice",
+    "AVCaptureInput",
+    "AVCaptureOutputBase",
+    "AVCaptureSession",
+    "AVCaptureSessionPreset",
+    "AVCaptureVideoDataOutput",
+    "AVMediaFormat",
+    "AVQueuedSampleBufferRendering",
+    "AVSampleBufferDisplayLayer",
+    "AVSampleBufferVideoRenderer",
+    "objc2-core-media",
+    "objc2-quartz-core",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-media]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMSync",
+    "CMTime",
+    "objc2-core-video",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-video]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferPool",
+    "CVReturn",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-quartz-core]
+version = "0.3.2"
+default-features = false
+features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-core-graphics]
 version = "0.3.2"
@@ -104,6 +158,7 @@ features = [
     "NSDate",
     "NSDateFormatter",
     "NSDictionary",
+    "NSData",
     "NSError",
     "NSFileManager",
     "NSFormatter",
@@ -151,6 +206,7 @@ features = [
     "block2",
     "objc2-core-foundation",
     "objc2-core-graphics",
+    "objc2-quartz-core",
     "objc2-uniform-type-identifiers",
     "NSAttributedString",
     "NSIndexPath_UIKitAdditions",
@@ -181,6 +237,7 @@ features = [
     "UIDeferredMenuElement",
     "UIDevice",
     "UIDocumentPickerViewController",
+    "UIFeedbackGenerator",
     "UIFont",
     "UIFontDescriptor",
     "UIGeometry",
@@ -205,6 +262,7 @@ features = [
     "UINavigationBarAppearance",
     "UINavigationController",
     "UINavigationItem",
+    "UIOrientation",
     "UIPasteboard",
     "UIPopoverPresentationController",
     "UIPopoverSupport",
@@ -217,6 +275,7 @@ features = [
     "UISearchBar",
     "UISearchController",
     "UISearchTextField",
+    "UISelectionFeedbackGenerator",
     "UIStackView",
     "UISwitch",
     "UITableView",

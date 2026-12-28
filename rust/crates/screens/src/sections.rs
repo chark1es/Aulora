@@ -17,7 +17,9 @@ use crate::{
     input::Held,
     paper::{At, Page, Paper, Typing},
     people,
+    searches::Searches,
     setting::Desks,
+    threads::Threads,
     view::{Action, Row},
 };
 
@@ -120,15 +122,22 @@ pub(crate) trait Part {
 pub(crate) struct Sections {
     pub setting: Desks,
     pub people: people::Desks,
+    pub threads: Threads,
+    pub searches: Searches,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 2] {
-        [&self.setting, &self.people]
+    fn all(&self) -> [&dyn Part; 4] {
+        [&self.setting, &self.people, &self.threads, &self.searches]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 2] {
-        [&mut self.setting, &mut self.people]
+    fn all_mut(&mut self) -> [&mut dyn Part; 4] {
+        [
+            &mut self.setting,
+            &mut self.people,
+            &mut self.threads,
+            &mut self.searches,
+        ]
     }
 
     /// The section that this text belongs to.

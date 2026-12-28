@@ -6,7 +6,7 @@ use aulora_api::{
 use aulora_client_board::{Live, Rights, Slot, Step};
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_identity::act;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Part, Shell};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
@@ -15,6 +15,8 @@ use serde::Deserialize;
 #[derive(Clone, Copy)]
 pub struct Open {
     pub shell: Shell,
+    /// See `tools.rs`.
+    pub tools: Part,
     live: RwSignal<Option<Live>>,
     /// Deleted, or not for this person any more.
     pub gone: RwSignal<bool>,
@@ -24,9 +26,10 @@ pub struct Open {
 }
 
 impl Open {
-    pub fn new(shell: Shell, id: &Id) -> Self {
+    pub fn new(shell: Shell, id: &Id, tools: Part) -> Self {
         let open = Self {
             shell,
+            tools,
             live: RwSignal::new(None),
             gone: RwSignal::new(false),
             behind: RwSignal::new(false),
