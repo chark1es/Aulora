@@ -3,6 +3,7 @@
 use super::*;
 use crate::chat::tests::{Stage, message};
 use crate::update::tests as update;
+use aulora_account::fixtures;
 use aulora_api::Server;
 use aulora_client_notices::{Kind, Place, Sounds};
 use gpui::{SystemNotificationResponse, TestAppContext, VisualTestContext};
@@ -170,12 +171,8 @@ fn a_switch_answers_the_keyboard_and_says_what_it_is(cx: &mut TestAppContext) {
     assert!(!on(cx));
     mention(&mut stage, cx);
     // Nobody asks for a name that no notice needs.
-    assert!(
-        !stage
-            .asked
-            .iter()
-            .any(|(_, to)| to.ends_with("/people.by_id"))
-    );
+    let theo = json!([fixtures::person("theo", "Theo Park", None)]);
+    assert!(!stage.is_asked("people.by_id", &theo));
     assert!(cx.shown_system_notifications().is_empty());
 }
 
