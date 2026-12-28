@@ -529,9 +529,19 @@ impl Accounts {
         )
     }
 
-    fn new_id(&self) -> Option<Id> {
+    /// For something new. Nothing if the system has no chance to give.
+    pub fn new_id(&self) -> Option<Id> {
         let bytes = (self.chance.bytes)()?;
         Id::new(hex(&bytes[..16]))
+    }
+
+    /// Finds out what these people are called, if nobody has asked yet. Afterwards
+    /// [`Lists::called`](crate::Lists::called) knows.
+    pub fn ask_names(&mut self, number: u64, people: Vec<Id>) -> Vec<Do> {
+        self.with(
+            |account| account.number == number,
+            |account, tickets| account.ask_names(people, tickets),
+        )
     }
 
     /// Follows a stream of an account's connection. What it says comes in [`Told::News`].

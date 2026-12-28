@@ -50,6 +50,11 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
     /// after two quick taps.
     pub fn push(&mut self, workspace: W, pane: P) -> bool {
         self.here = Some(workspace.clone());
+        self.add(workspace, pane)
+    }
+
+    /// The same without going there.
+    pub fn add(&mut self, workspace: W, pane: P) -> bool {
         let at = match self.open.iter().position(|(own, _)| *own == workspace) {
             Some(at) => at,
             None => {
@@ -63,6 +68,11 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         }
         panes.push(pane);
         true
+    }
+
+    /// Everything that is open anywhere.
+    pub fn all(&self) -> impl Iterator<Item = &P> {
+        self.open.iter().flat_map(|(_, panes)| panes)
     }
 
     /// What is on top in the workspace that is shown.

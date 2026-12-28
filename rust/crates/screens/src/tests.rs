@@ -746,3 +746,5 @@ fn a_notice_is_only_where_someone_looks() {
     client.tell("Look.");
     assert_eq!(status(&mut client), "Look.");
 }
+
+mod chat;

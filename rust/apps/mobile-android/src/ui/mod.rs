@@ -1,7 +1,9 @@
-//! The two kinds of screen that draw what `aulora-screens` describes: a form and a list.
+//! The kinds of screen that draw what `aulora-screens` describes: a form, a list, and the
+//! messages of a conversation.
 
 mod form;
 mod list;
+mod talk;
 
 use std::rc::Rc;
 
@@ -15,17 +17,32 @@ use crate::{android::*, app::App};
 /// The first of a screen's buttons. The others follow in their order.
 const FIRST_BUTTON: jint = 100;
 
+const CLIPBOARD_SERVICE: &str = "clipboard";
+
 /// Replaces what the activity shows.
 pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Result<()> {
     let app = app.clone();
     host.show(env, |env, number| {
-        let screen: Rc<dyn Screen> = if view.shape.is_list {
+        let screen: Rc<dyn Screen> = if let Some(room) = &view.shape.room {
+            Rc::new(talk::Talk::new(env, host, app, view, room, number)?)
+        } else if view.shape.is_list {
             Rc::new(list::Rows::new(env, host, app, view, number)?)
         } else {
             Rc::new(form::Form::new(env, host, app, view, number)?)
         };
         Ok(screen)
     })
+}
+
+/// Android can refuse, such as while the app isn't in front.
+pub fn set_clipboard(env: &mut Env, context: &Context, text: &str) -> Result<()> {
+    let name = env.new_string(CLIPBOARD_SERVICE)?;
+    let service = context.get_system_service(env, &name)?;
+    let clipboard = env.cast_local::<ClipboardManager>(service)?;
+    let label = env.new_string("Message")?;
+    let text = env.new_string(text)?;
+    let clip = ClipData::new_plain_text(env, &label, &text)?;
+    clipboard.set_primary_clip(env, &clip)
 }
 
 /// The buttons of a screen, in `bar`. Each has the next number.

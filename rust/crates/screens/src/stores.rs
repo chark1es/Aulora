@@ -1,0 +1,316 @@
+//! The stores of every account, each in a thread of its own. Saving, reading and searching
+//! wait for the disk and sometimes for the key store, so none of that happens on the main
+//! thread: [`Stores::carry_out`] only passes work on, and [`Stores::events`] takes what is
+//! done.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc::{Receiver, Sender, channel},
+    },
+};
+
+use aulora_account::shelf::{Place, Shelf};
+use aulora_conversation::{Back, Drawer};
+use aulora_storage::{Account as Owner, KeyProvider};
+
+use crate::Errand;
+
+/// Something came from a store. Hand it to [`Client::stored`](crate::Client::stored).
+#[derive(Debug, PartialEq)]
+pub enum Stored {
+    Back {
+        account: u64,
+        backs: Vec<Back>,
+    },
+    /// The earlier store of this account can't be opened. It stays as it is, and one in
+    /// memory takes its place.
+    Unopened(u64),
+    /// Someone signed out, and some of the data may still be here.
+    Uncleared,
+}
+
+struct Desk {
+    events: Sender<Stored>,
+    /// Whether the main thread already knows that there is something.
+    posted: AtomicBool,
+    wake: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Desk {
+    fn tell(&self, event: Stored) {
+        if self.events.send(event).is_err() || self.posted.swap(true, SeqCst) {
+            return;
+        }
+        if !(self.wake)() {
+            self.posted.store(false, SeqCst);
+        }
+    }
+}
+
+pub struct Stores<K> {
+    /// Without one, nothing is kept.
+    place: Option<Arc<Place<K>>>,
+    /// By who it belongs to, since a new sign-in to the same account has another number.
+    shelves: HashMap<Owner, Shelf>,
+    /// What an account's conversations know about their store. It lives in the store's
+    /// thread, and begins anew with a new sign-in.
+    owners: BTreeMap<u64, (Owner, Arc<Mutex<Drawer>>)>,
+    desk: Arc<Desk>,
+    events: Receiver<Stored>,
+}
+
+impl<K: KeyProvider + 'static> Stores<K> {
+    /// `wake` is called in the stores' threads. It asks the main thread to call
+    /// [`Stores::events`] soon, and returns false if it couldn't. It has to return at once.
+    pub fn new(place: Option<Place<K>>, wake: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let (sender, events) = channel();
+        let desk = Desk {
+            events: sender,
+            posted: AtomicBool::new(false),
+            wake: Box::new(wake),
+        };
+        Self {
+            place: place.map(Arc::new),
+            shelves: HashMap::new(),
+            owners: BTreeMap::new(),
+            desk: Arc::new(desk),
+            events,
+        }
+    }
+
+    /// What happened since the last call, in order.
+    pub fn events(&self) -> Vec<Stored> {
+        // First, so that whatever comes from now on wakes the main thread again.
+        self.desk.posted.store(false, SeqCst);
+        self.events.try_iter().collect()
+    }
+
+    /// Never waits for a store.
+    pub fn carry_out(&mut self, errand: Errand) {
+        match errand {
+            Errand::Open { account, owner } => self.open(account, owner),
+            Errand::Run { account, job } => {
+                let Some((owner, drawer)) = self.owners.get(&account) else {
+                    return;
+                };
+                let Some(shelf) = self.shelves.get(owner) else {
+                    return;
+                };
+                let (drawer, desk) = (drawer.clone(), self.desk.clone());
+                shelf.run(
+                    move |store| {
+                        let mut drawer = drawer.lock().unwrap_or_else(PoisonError::into_inner);
+                        drawer.run(store, job)
+                    },
+                    move |backs| {
+                        if !backs.is_empty() {
+                            desk.tell(Stored::Back { account, backs });
+                        }
+                    },
+                );
+            }
+            Errand::Close(account) => drop(self.take(account)),
+            Errand::Clear(account) => {
+                if let Some(shelf) = self.take(account) {
+                    let desk = self.desk.clone();
+                    // The server hears of it from the network thread. Waiting for that would
+                    // only keep the data here for longer.
+                    shelf.sign_out(
+                        || true,
+                        move |cleared| {
+                            if !cleared {
+                                desk.tell(Stored::Uncleared);
+                            }
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn open(&mut self, account: u64, owner: Owner) {
+        let own = (owner.clone(), Arc::default());
+        self.owners.insert(account, own);
+        if self.shelves.contains_key(&owner) {
+            return;
+        }
+        let desk = self.desk.clone();
+        let opened = move |how: Result<_, _>| {
+            if how.is_err() {
+                desk.tell(Stored::Unopened(account));
+            }
+        };
+        // Without a thread for it the account shows its lists, and no messages.
+        if let Ok(shelf) = Shelf::open(self.place.clone(), owner.clone(), opened) {
+            self.shelves.insert(owner, shelf);
+        }
+    }
+
+    /// The store of an account that is gone, unless another sign-in goes on with it.
+    fn take(&mut self, account: u64) -> Option<Shelf> {
+        let (owner, _) = self.owners.remove(&account)?;
+        if self.owners.values().any(|(other, _)| *other == owner) {
+            return None;
+        }
+        self.shelves.remove(&owner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::PathBuf,
+        sync::{Condvar, mpsc},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use aulora_account::{Accounts, Chance, Event, Kept, Now, Saved, Told};
+    use aulora_api::{Id, identity::Device};
+    use aulora_api_client::{News, Origin, Secret};
+    use aulora_client_chat::Names;
+    use aulora_conversation::Slot;
+    use aulora_storage::{Account, DataKey, KeyError};
+
+    use super::*;
+    use crate::rooms::Rooms;
+
+    const SOON: Duration = Duration::from_secs(20);
+    const NOW: Now = Now {
+        ticks: 0,
+        unix: 1_800_000_000_000,
+    };
+
+    /// A key store that waits, as for a person who has to unlock it.
+    struct Slow;
+    static OPEN: Mutex<bool> = Mutex::new(false);
+    static OPENED: Condvar = Condvar::new();
+    static USED_BY: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+    fn wait() {
+        let name = thread::current().name().unwrap_or_default().to_owned();
+        USED_BY.lock().unwrap().push(name);
+        let open = OPEN.lock().unwrap();
+        drop(OPENED.wait_while(open, |open| !*open).unwrap());
+    }
+
+    impl KeyProvider for Slow {
+        fn wrap(&self, _: &Account, key: &DataKey) -> Result<Vec<u8>, KeyError> {
+            wait();
+            Ok(key.bytes().to_vec())
+        }
+        fn unwrap(&self, _: &Account, _: &[u8]) -> Result<DataKey, KeyError> {
+            wait();
+            Err(KeyError::Missing)
+        }
+        fn destroy(&self, _: &Account) -> Result<(), KeyError> {
+            Ok(())
+        }
+    }
+
+    fn folder() -> PathBuf {
+        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        target.join(format!("stores-{}", std::process::id()))
+    }
+
+    fn id(text: &str) -> Id {
+        Id::new(text).unwrap()
+    }
+
+    fn mira() -> Accounts {
+        let chance = Chance {
+            unit: || 1.,
+            bytes: || Some([7; 64]),
+        };
+        let (mut accounts, _) = Accounts::new(Device::default(), chance);
+        let kept = Kept {
+            origin: Origin::parse("https://chat.example.org").unwrap(),
+            user: id("mira"),
+            session: id("s1"),
+            token: Secret::new("t0ken"),
+        };
+        let saved = Saved {
+            accounts: vec![kept],
+            visit: None,
+        };
+        accounts.handle(Event::Recalled(Ok(saved)), NOW);
+        accounts
+    }
+
+    /// M15: the main thread never waits while something is saved or searched. Here the store
+    /// can't do anything at all, and everything goes on.
+    #[test]
+    fn saving_and_searching_never_hold_up_the_main_thread() {
+        let mut accounts = mira();
+        let number = accounts.all()[0].number;
+        let mut rooms = Rooms::default();
+        let (woken, wakes) = mpsc::channel();
+        let place = Place::new(folder(), || Slow);
+        let mut stores = Stores::new(Some(place), move || woken.send(()).is_ok());
+
+        let begun = Instant::now();
+        for told in accounts.told() {
+            rooms.told(&mut accounts, &told, NOW);
+        }
+        // A new store takes nothing before the server has taken the account.
+        let news = News::Welcome {
+            epoch: NOW.unix,
+            user: id("mira"),
+        };
+        rooms.told(&mut accounts, &Told::News { number, news }, NOW);
+        let channel = id("c");
+        rooms.act(number, NOW, |talks| {
+            talks.open(&mut accounts, &channel, NOW)
+        });
+        let at = (number, &channel);
+        rooms.with(&mut accounts, at, NOW, |talk, now| {
+            talk.typed(Slot::Channel, "hello".into(), now)
+        });
+        rooms.with(&mut accounts, at, NOW, |talk, now| {
+            let names = Names::default();
+            talk.send(&Slot::Channel, id("o1"), None, &names, now)
+                .unwrap()
+        });
+        rooms.act(number, NOW, |talks| {
+            talks.look_for("hello", vec![channel.clone()], NOW)
+        });
+        for errand in std::mem::take(&mut rooms.errands) {
+            stores.carry_out(errand);
+        }
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        // Nothing has happened, because the store waits.
+        assert!(stores.events().is_empty());
+        assert!(rooms.talks(number).unwrap().search().is_busy);
+        assert!(rooms.talks(number).unwrap().unsent().is_empty());
+
+        *OPEN.lock().unwrap() = true;
+        OPENED.notify_all();
+        let done = |rooms: &Rooms| {
+            let talks = rooms.talks(number).unwrap();
+            talks.search().is_done && talks.unsent().len() == 1
+        };
+        while !done(&rooms) {
+            wakes.recv_timeout(SOON).expect("the store does its work");
+            for event in stores.events() {
+                let Stored::Back { account, backs } = event else {
+                    panic!("{event:?}")
+                };
+                rooms.back(&mut accounts, account, backs, NOW);
+            }
+            for errand in std::mem::take(&mut rooms.errands) {
+                stores.carry_out(errand);
+            }
+        }
+        // Whoever touched the key store, it wasn't this thread.
+        let used_by = USED_BY.lock().unwrap();
+        assert!(!used_by.is_empty() && used_by.iter().all(|name| name == "store"));
+        drop(used_by);
+
+        stores.carry_out(Errand::Clear(number));
+        drop(stores);
+        let _ = std::fs::remove_dir_all(folder());
+    }
+}
