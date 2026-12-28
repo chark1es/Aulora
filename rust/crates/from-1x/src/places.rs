@@ -4,14 +4,15 @@ use std::path::PathBuf;
 /// The name of 1.x's own folders.
 pub(crate) const ID: &str = "dev.spwnd.aulora";
 
-/// A part of what 1.x's web view kept.
+/// A part of what 1.x's web view kept. Only this very name is removed, and never the folder.
 #[derive(Clone, Debug)]
 pub struct Store {
-    /// 1.x's own folder, in which it is, or which it is.
+    /// 1.x's own folder, in which it is.
     pub(crate) folder: PathBuf,
     pub(crate) path: PathBuf,
-    /// Whether it is certain that this belongs to the web view of 1.x.
-    pub(crate) sure: bool,
+    /// What else may be in that folder. Any other name can be a part of the store that nobody
+    /// has seen, and then nothing is removed. Nothing here if the folder isn't 1.x's alone.
+    pub(crate) beside: Option<&'static [&'static str]>,
 }
 
 /// Each can be missing.
@@ -35,9 +36,8 @@ impl Places {
     /// sessions. It is one store for all accounts of all workspaces. On a phone 1.x had no web
     /// view, and `web` is a folder that the app needs.
     pub(crate) fn stores(&self) -> Vec<Store> {
-        /// The web view shares this folder with the files of 1.x, and with 2.0. So only its own
-        /// names count. These were there after 1.9.1 had run, or after the system's web view had
-        /// stored something in the same way.
+        /// These were there after 1.9.1 had run, or after the system's web view had stored
+        /// something in the same way. It has more names, which nobody has seen there.
         const LINUX: [&str; 7] = [
             "CacheStorage",
             "WebKitCache",
@@ -47,39 +47,31 @@ impl Places {
             "mediakeys",
             "storage",
         ];
-        /// WebKitGTK has these names too, and nobody has seen them there. They only say that
-        /// there is a store, and then nothing of it is removed.
-        const UNSEEN: [&str; 7] = [
-            "AlternativeServices",
-            "MediaCache",
-            "cookies",
-            "deviceidhashsalts",
-            "itp",
-            "resourcemonitorthrottler",
-            "serviceworkers",
-        ];
+        /// The files of 1.x are in the same folder. The last ones of these and those of 2.0 are
+        /// too if somebody has the system's folders for data and settings in one place.
+        const BESIDE_LINUX: &[&str] = &["migration", "2", "pip-window.json", "update-client-id"];
+        // The Finder leaves this wherever somebody looks.
+        const BESIDE_MAC: &[&str] = &[".DS_Store"];
         let Some(web) = &self.web else { return vec![] };
-        let store = |path: PathBuf, sure| Store {
+        let store = |name, beside| Store {
             folder: web.clone(),
-            path,
-            sure,
+            path: web.join(name),
+            beside: Some(beside),
         };
         if cfg!(any(target_os = "android", target_os = "ios")) {
             vec![]
         } else if cfg!(target_os = "macos") {
-            // The system can keep something of 2.0 in the cache's folder, too.
             let cache = self.cache.iter().map(|cache| Store {
                 folder: cache.clone(),
                 path: cache.join("WebKit"),
-                sure: true,
+                // The system can keep something of 2.0 there, under any name.
+                beside: None,
             });
-            cache.chain([store(web.clone(), true)]).collect()
+            cache.chain([store("WebsiteData", BESIDE_MAC)]).collect()
         } else if cfg!(target_os = "windows") {
-            vec![store(web.join("EBWebView"), true)]
+            vec![store("EBWebView", &[])]
         } else {
-            let seen = LINUX.iter().map(|name| store(web.join(name), true));
-            let unseen = UNSEEN.iter().map(|name| store(web.join(name), false));
-            seen.chain(unseen).collect()
+            LINUX.map(|name| store(name, BESIDE_LINUX)).into()
         }
     }
 

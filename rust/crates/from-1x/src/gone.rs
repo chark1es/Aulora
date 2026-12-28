@@ -1,6 +1,7 @@
 //! What 1.x has left of an account that somebody deleted in 2.0. Only this changes anything in
 //! 1.x's folders, and never while 1.x runs.
 use std::{
+    ffi::OsStr,
     fs::{self, OpenOptions},
     io::{self, Write as _},
     path::{Path, PathBuf},
@@ -60,7 +61,8 @@ pub enum Removal {
     /// 1.x runs, a file can't be read, or the system refuses. The next start tries again.
     Later,
     /// 1.x has a single store for everybody who used it here, and it isn't certain that nobody
-    /// else did, or that the store is the one of 1.x. So that one stays, and the files of 1.x have nothing of the account.
+    /// else did, or that the store is the one of 1.x and all of it is known. So that one stays,
+    /// and the files of 1.x have nothing of the account.
     Shared,
 }
 
@@ -112,12 +114,14 @@ pub fn remove(gone: &[Gone], theirs: Option<&Path>, stores: &[Store]) -> Removal
     let (Ok(work), Ok(workspaces)) = (work, workspaces) else {
         return Removal::Later;
     };
+    // Before anything else: a part that nobody knows can be all that is left.
+    let unknown = stores.iter().any(|store| store.has_strangers(stores));
     let stores = stores.iter().filter(|store| store.exists());
     let stores: Vec<_> = stores.collect();
-    if stores.is_empty() {
+    if stores.is_empty() && !unknown {
         return Removal::Done;
     }
-    if !stores.iter().all(|store| store.is_theirs()) {
+    if unknown || !stores.iter().all(|store| store.is_theirs()) {
         return Removal::Shared;
     }
     // 1.x lists everybody who has something unsent, and every workspace. Without a list nobody
@@ -149,11 +153,27 @@ impl Store {
     /// Whether this is what 1.x made, and nothing that somebody has put or linked there.
     fn is_theirs(&self) -> bool {
         let named = self.folder.file_name().is_some_and(|name| name == ID);
-        // The folder itself can have been moved aside already.
-        let whole = self.path == self.folder;
-        let folder = is_folder(&self.folder) || whole && is_folder(&aside(&self.path));
         let link = fs::symlink_metadata(&self.path).is_ok_and(|about| about.is_symlink());
-        self.sure && named && folder && !link
+        named && is_folder(&self.folder) && !link
+    }
+
+    /// Whether 1.x's folder has something that is neither one of the `stores` nor known to be
+    /// beside them. Also if nobody can say.
+    fn has_strangers(&self, stores: &[Self]) -> bool {
+        let Some(beside) = self.beside else {
+            return false;
+        };
+        let known = |name: &OsStr| {
+            let own = |store: &Self| {
+                let is = |path: &Path| path.file_name() == Some(name);
+                store.folder == self.folder && (is(&store.path) || is(&aside(&store.path)))
+            };
+            beside.iter().any(|known| name == *known) || stores.iter().any(own)
+        };
+        match fs::read_dir(&self.folder) {
+            Ok(mut all) => all.any(|one| !one.is_ok_and(|one| known(&one.file_name()))),
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        }
     }
 }
 

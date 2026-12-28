@@ -297,15 +297,10 @@ fn what_somebody_chose_is_offered_once() {
     assert_eq!(room.open().voice(), None, "it is asked once");
 }
 
-fn stores(room: &Room, sure: bool) -> Vec<PathBuf> {
-    let stores = room.places().stores().into_iter();
-    let stores = stores.filter(|one| one.sure == sure);
-    stores.map(|one| one.path).collect()
-}
-
 /// Where 1.x's web view keeps everything, with something in it.
 fn fill_stores(room: &Room) -> Vec<PathBuf> {
-    let stores = stores(room, true);
+    let stores = room.places().stores().into_iter();
+    let stores: Vec<_> = stores.map(|one| one.path).collect();
     for store in &stores {
         fs::create_dir_all(store).unwrap();
         fs::write(store.join("messages"), "Slate").unwrap();
@@ -408,9 +403,11 @@ fn the_store_of_the_earlier_app_goes_with_its_last_account() {
     room.leave("profiles.json", list.to_string());
     room.leave("recovery.json", snapshot(mira));
     let stores = fill_stores(&room);
-    // On Linux the files of 2.0 are in the same folder.
-    let own = room.0.join(places::ID).join("2");
-    fs::create_dir_all(&own).unwrap();
+    // On Linux other files of 1.x are in the same folder, and those of 2.0 can be.
+    let own = ["migration", "2"].map(|name| room.0.join(places::ID).join(name));
+    if cfg!(target_os = "linux") {
+        own.iter().for_each(|own| fs::create_dir_all(own).unwrap());
+    }
     let mut past = room.open();
     let how = past.forget(&id("mira"), "https://a.example.com", true);
     assert_eq!(how.unwrap(), Removal::Later, "it runs");
@@ -424,34 +421,88 @@ fn the_store_of_the_earlier_app_goes_with_its_last_account() {
     fs::create_dir_all(left.join("part")).unwrap();
     room.open().forget_again(false).unwrap();
     assert!(stores.iter().all(|store| !store.exists()) && !left.exists());
-    assert!(own.exists() || cfg!(target_os = "macos"));
+    assert!(room.0.join(places::ID).is_dir(), "only what is in it goes");
+    assert!(
+        own.iter()
+            .all(|own| own.exists() == cfg!(target_os = "linux"))
+    );
     assert!(
         room.open().kept.gone.is_empty(),
         "there is nothing left to do"
     );
 }
 
-/// The names come from the system's web view, and another version can have more of them.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_store_with_a_name_that_nobody_has_seen_stays() {
-    let room = Room::new("gone-unseen");
+/// 1.x's lists name nobody any more, so nothing else keeps the stores.
+fn nobody_left(room: &Room) {
     let nobody = json!({"format": "aulora-profile-handoff", "version": 1, "activeAddress": null,
         "profiles": []});
     room.leave("profiles.json", nobody.to_string());
     room.leave("recovery.json", snapshot(json!([])));
-    let seen = fill_stores(&room);
-    for unseen in stores(&room, false) {
-        fs::create_dir_all(&unseen).unwrap();
-        let how = room
-            .open()
-            .forget(&id("mira"), "https://a.example.com", false);
-        assert_eq!(how.unwrap(), Removal::Shared, "{unseen:?}");
-        assert!(unseen.exists() && seen.iter().all(|store| store.exists()));
-        fs::remove_dir_all(&unseen).unwrap();
+}
+
+/// The names come from the system's web view, and a used app can have more of them.
+#[test]
+fn a_name_that_nobody_knows_keeps_everything_in_its_place() {
+    let room = Room::new("gone-unseen");
+    nobody_left(&room);
+    let stores = fill_stores(&room);
+    let forget = || {
+        let mut past = room.open();
+        past.forget(&id("mira"), "https://a.example.com", false)
+            .unwrap()
+    };
+    let web = room.0.join(places::ID);
+    for name in ["serviceworkers", "cookies", "Storage 2"] {
+        let unknown = web.join(name);
+        fs::write(&unknown, "Slate").unwrap();
+        assert_eq!(forget(), Removal::Shared, "{name}");
+        assert!(unknown.exists() && stores.iter().all(|store| store.join("messages").exists()));
+        fs::remove_file(&unknown).unwrap();
     }
-    room.open().forget_again(false).unwrap();
-    assert!(seen.iter().all(|store| !store.exists()));
+    assert_eq!(forget(), Removal::Done);
+    assert!(stores.iter().all(|store| !store.exists()) && web.is_dir());
+    // It can be all that is there.
+    fs::write(web.join("cookies"), "Slate").unwrap();
+    assert_eq!(forget(), Removal::Shared);
+    assert!(web.join("cookies").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_a_store_or_inside_one_leads_nowhere() {
+    use std::os::unix::fs::symlink;
+    let room = Room::new("gone-links");
+    nobody_left(&room);
+    let elsewhere = room.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("photo"), "Nails").unwrap();
+    let stores = fill_stores(&room);
+    let forget = || {
+        let mut past = room.open();
+        past.forget(&id("mira"), "https://a.example.com", false)
+            .unwrap()
+    };
+    for store in &stores {
+        fs::remove_dir_all(store).unwrap();
+        symlink(&elsewhere, store).unwrap();
+        assert_eq!(forget(), Removal::Shared, "{store:?}");
+        assert!(store.is_symlink() && elsewhere.join("photo").exists());
+        let mut others = stores.iter().filter(|other| *other != store);
+        assert!(others.all(|other| other.join("messages").exists()));
+        fs::remove_file(store).unwrap();
+        fs::create_dir(store).unwrap();
+        fs::write(store.join("messages"), "Slate").unwrap();
+    }
+    // The web view is free to have one of its own. It goes, and not what it leads to.
+    for store in &stores {
+        symlink(&elsewhere, store.join("more")).unwrap();
+    }
+    assert_eq!(forget(), Removal::Done);
+    assert!(stores.iter().all(|store| !store.exists()));
+    assert_eq!(
+        fs::read_to_string(elsewhere.join("photo")).unwrap(),
+        "Nails"
+    );
 }
 
 #[test]
@@ -484,17 +535,14 @@ fn a_link_is_neither_followed_nor_removed() {
     let web = room.0.join(places::ID);
     std::os::unix::fs::symlink(&elsewhere, &web).unwrap();
     let gone = [Gone::new("mira", "https://a.example.com")];
-    room.leave("recovery.json", snapshot(json!([])));
-    let nobody = json!({"format": "aulora-profile-handoff", "version": 1, "activeAddress": null,
-        "profiles": []});
-    room.leave("profiles.json", nobody.to_string());
+    nobody_left(&room);
     let files = room.0.join("theirs/migration/v1");
     for path in [web.clone(), web.join("store")] {
         let folder = web.clone();
         let store = Store {
             folder,
             path,
-            sure: true,
+            beside: None,
         };
         assert_eq!(remove(&gone, Some(&files), &[store]), Removal::Shared);
         assert!(web.is_symlink() && elsewhere.join("store").is_dir());
@@ -503,7 +551,7 @@ fn a_link_is_neither_followed_nor_removed() {
     let store = Store {
         folder: elsewhere.clone(),
         path: elsewhere.join("store"),
-        sure: true,
+        beside: None,
     };
     assert_eq!(remove(&gone, Some(&files), &[store]), Removal::Shared);
     assert!(elsewhere.join("store").is_dir());
