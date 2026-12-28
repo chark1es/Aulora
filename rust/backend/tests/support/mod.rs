@@ -213,6 +213,15 @@ impl Socket {
         self.send_text(serde_json::to_string(frame).unwrap()).await;
     }
 
+    /// All at once, so that they arrive together.
+    pub async fn send_all(&mut self, frames: &[Client]) {
+        for frame in frames {
+            let text = serde_json::to_string(frame).unwrap();
+            self.ws.feed(Message::Text(text.into())).await.unwrap();
+        }
+        self.ws.flush().await.unwrap();
+    }
+
     /// Something that no client would send.
     pub async fn send_text(&mut self, text: String) {
         self.ws.send(Message::Text(text.into())).await.unwrap();

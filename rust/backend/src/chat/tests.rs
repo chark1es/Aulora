@@ -370,5 +370,19 @@ async fn asking_for_all_channels_agrees_with_asking_for_each() {
         }
     }
     assert_eq!(kinds.len(), 4, "the fixture shows too little");
+
+    // The same with the counts, also in an order that isn't the database's.
+    let (mira, _) = server.sign_in("mira").await;
+    let sent = message("random", "hello");
+    run(&server, "theo", &sent).await.unwrap();
+    let (entry, _) = server.state.registry().stream("activity").unwrap();
+    let mut view = View::open(&server.state, &mira).await.unwrap();
+    let keys = ["random", "hers", "general"].map(str::to_owned);
+    let all = (entry.snapshots)(&mut view, &keys).await.unwrap();
+    for (key, at_once) in keys.iter().zip(all) {
+        let alone = (entry.snapshot)(&mut view, key).await.unwrap();
+        assert_eq!(at_once["channel"], key.as_str());
+        assert_eq!(at_once, alone);
+    }
     server.close().await;
 }

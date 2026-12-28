@@ -54,6 +54,10 @@ pub struct Event {
 /// A live feed, named `prefix` or `prefix:key`.
 pub trait Stream: Send + Sync + 'static {
     const PREFIX: &'static str;
+    /// For a stream that a device follows for many keys and that nobody looks at by itself,
+    /// such as the counts in a list of channels. They are opened after everything else, and
+    /// many of them are read together: with `allowed` and `snapshots`.
+    const BESIDE: bool = false;
 
     /// Asked again before every batch. Refuse with `not_found` if this account
     /// shouldn't learn that the stream exists.
@@ -62,7 +66,8 @@ pub trait Stream: Send + Sync + 'static {
     /// Which of these keys this account may still follow, in their order. A socket asks for
     /// all its streams at once when access has changed, and every 30 seconds. A stream that a
     /// device follows for many keys should answer without asking for each. It must agree with
-    /// `authorize`, which still has the last word before anything is sent.
+    /// `authorize`, which has the last word before anything is sent. Only for a stream that is
+    /// [`BESIDE`](Self::BESIDE) the others this is the last word.
     fn allowed(view: &mut View, keys: &[String]) -> impl Future<Output = Result<Vec<bool>>> + Send {
         async move {
             let mut allowed = Vec::with_capacity(keys.len());
@@ -79,6 +84,20 @@ pub trait Stream: Send + Sync + 'static {
 
     /// Everything a client needs before it follows events. Keep it bounded.
     fn snapshot(view: &mut View, key: &str) -> impl Future<Output = Result<Value>> + Send;
+
+    /// The same for many keys, in their order. All of them are allowed.
+    fn snapshots(
+        view: &mut View,
+        keys: &[String],
+    ) -> impl Future<Output = Result<Vec<Value>>> + Send {
+        async move {
+            let mut all = Vec::with_capacity(keys.len());
+            for key in keys {
+                all.push(Self::snapshot(view, key).await?);
+            }
+            Ok(all)
+        }
+    }
 
     /// Fills in the events for this account, in order, one answer for each.
     /// `None` hides an event. By default they go out as stored.
@@ -223,6 +242,7 @@ type CommandFn = for<'a> fn(&'a mut Ctx, Value) -> Boxed<'a, Value>;
 type QueryFn = for<'a> fn(&'a mut View, Value) -> Boxed<'a, Value>;
 type OnStream<T> = for<'a> fn(&'a mut View, &'a str) -> Boxed<'a, T>;
 type AllowedFn = for<'a> fn(&'a mut View, &'a [String]) -> Boxed<'a, Vec<bool>>;
+type SnapshotsFn = for<'a> fn(&'a mut View, &'a [String]) -> Boxed<'a, Vec<Value>>;
 type HydrateFn = for<'a> fn(&'a mut View, &'a str, &'a [Event]) -> Boxed<'a, Vec<Option<Value>>>;
 type SignalFn = for<'a> fn(&'a mut View, &'a str, &'a str, Value) -> Boxed<'a, Value>;
 type JobFn = for<'a> fn(&'a Run, Value) -> Boxed<'a, ()>;
@@ -254,6 +274,15 @@ fn allowed<'a, S: Stream>(view: &'a mut View, keys: &'a [String]) -> Boxed<'a, V
 }
 fn snapshot<'a, S: Stream>(view: &'a mut View, key: &'a str) -> Boxed<'a, Value> {
     Box::pin(S::snapshot(view, key))
+}
+fn snapshots<'a, S: Stream>(view: &'a mut View, keys: &'a [String]) -> Boxed<'a, Vec<Value>> {
+    Box::pin(async move {
+        let all = S::snapshots(view, keys).await?;
+        if all.len() != keys.len() {
+            return Err(anyhow::anyhow!("{} answered for the wrong keys", S::PREFIX).into());
+        }
+        Ok(all)
+    })
 }
 fn hydrate<'a, S: Stream>(
     view: &'a mut View,
@@ -311,6 +340,8 @@ pub(crate) struct StreamEntry {
     pub authorize: OnStream<()>,
     pub allowed: AllowedFn,
     pub snapshot: OnStream<Value>,
+    pub snapshots: SnapshotsFn,
+    pub beside: bool,
     pub hydrate: HydrateFn,
     pub signal: SignalFn,
 }
@@ -491,6 +522,8 @@ impl Module {
             authorize: authorize::<S>,
             allowed: allowed::<S>,
             snapshot: snapshot::<S>,
+            snapshots: snapshots::<S>,
+            beside: S::BESIDE,
             hydrate: hydrate::<S>,
             signal: signal::<S>,
         };
