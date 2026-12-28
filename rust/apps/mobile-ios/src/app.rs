@@ -9,9 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
-use aulora_api::{
-    Id, attachments::Variant, board::MAX_FILES, chat::MAX_ATTACHMENTS, identity::Device,
-};
+use aulora_api::{Id, board::MAX_FILES, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
@@ -20,13 +18,15 @@ use aulora_screens::{
     board::{Source, Wall, Walled},
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
+    drive::{self, Goes},
     files::File as Shown,
     input::Change,
     paper::{At, Format, Page, Paper, Typing},
-    pictures::Key,
+    pictures::{Key, What},
     reacting::{self, Cell as Emoji, Support, Tone},
+    reopening::Note,
     stores::Stores,
-    view::{Action, Face, Kind, Open, Row, Typed},
+    view::{Action, Face, Kind, Open, Row, Typed, Wide},
 };
 use aulora_storage::VaultKeys;
 use aulora_ui_uikit::{saved::File, speech, theme, turn};
@@ -36,7 +36,7 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_foundation::{
     NSArray, NSBundle, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
-    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
+    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL, NSURLCache,
     NSURLIsExcludedFromBackupKey, ns_string,
 };
 use objc2_ui_kit::{
@@ -51,7 +51,8 @@ use crate::{
     camera,
     emojis::Grid,
     face,
-    files::{Done, Files, Purpose},
+    files::{Done, Files, LARGE, Purpose},
+    gate,
     keychain::{Keychain, StoreSecrets},
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
@@ -110,6 +111,8 @@ pub struct App {
     /// Where someone is, for the next run, and what the file has of it.
     file: File,
     written: RefCell<Option<Place>>,
+    /// Lies on the disk while a page of the last run may still end the app.
+    note: RefCell<Note>,
     /// What someone chose for calls.
     tuning: File,
     notices: Notices,
@@ -222,7 +225,8 @@ fn past(folder: &Path) -> Disk {
     let documents = folder_of(NSSearchPathDirectory::DocumentDirectory);
     // It has a copy of unsent messages for a while.
     without_backup(&folder.join("from-1x"));
-    Disk::start(store, documents, folder, || {
+    let cache = folder_of(NSSearchPathDirectory::CachesDirectory);
+    Disk::start(store, documents, folder, cache, || {
         turn::wake(news);
         true
     })
@@ -285,10 +289,9 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     let notices = Notices::new(folder.join("notices"));
     without_backup(notices.folder());
     client.use_notices(notices.kept().as_deref(), shared::zone());
+    client.use_zone(shared::zone_name(), shared::offset);
     let file = File::new(folder.join("open"));
-    if let Some(place) = file.read() {
-        client.resume(place);
-    }
+    let note = Note::begin(folder.join("reopening"), file.read(), &mut client);
     let tuning = File::new(folder.join("calls"));
     // One that can't be read isn't the same as none.
     let kept = tuning.path().exists().then(|| tuning.read::<String>());
@@ -322,6 +325,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
+        note: RefCell::new(note),
         tuning,
         notices,
         _network: Network::watch(network),
@@ -340,12 +344,40 @@ fn more_news(_: u64) {
     news();
 }
 
+/// Whether a check holds what comes from the disk, to look at the app before that. It does for as
+/// long as the file is there that `AULORA_HOLD` names. Only a build for checks knows of this.
+#[cfg(debug_assertions)]
+fn is_disk_held() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOOKS: AtomicBool = AtomicBool::new(false);
+    fn again(_: u64) {
+        LOOKS.store(false, Ordering::Relaxed);
+        news();
+    }
+    let file = std::env::var_os("AULORA_HOLD");
+    let is_held = file.is_some_and(|file| Path::new(&file).exists());
+    if is_held && !LOOKS.swap(true, Ordering::Relaxed) {
+        turn::pause(200, 0, again);
+    }
+    is_held
+}
+
+#[cfg(not(debug_assertions))]
+fn is_disk_held() -> bool {
+    false
+}
+
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let stored = app.stores.borrow().events();
+    let stored = if is_disk_held() {
+        vec![]
+    } else {
+        app.stores.borrow().events()
+    };
     let files = app.files.events(&app.client.borrow(), random);
     let left = app.past.found();
+    let left_behind = app.past.left_behind();
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
     let mut has_more = false;
@@ -365,6 +397,12 @@ fn news() {
                 app.past.took_choices();
             }
         }
+        if let Some(words) = left_behind {
+            client.say_left_behind(words);
+        }
+        if let Some(users) = client.signed_in() {
+            app.past.signed_in(users);
+        }
         for done in files {
             todo.extend(match done {
                 Done::Picked(account, file, picked) => client.picked(account, file, picked, now),
@@ -375,6 +413,10 @@ fn news() {
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Holds(account, load, can_clean) => {
+                    client.ask_before_handing(account, load, can_clean, now)
+                }
+                Done::Copied(account, what) => client.copied(account, what, now),
                 Done::Portrait(account, picture) => client.portrait(account, picture, now),
                 Done::Unsaved(why) => {
                     client.inform(&why);
@@ -409,7 +451,7 @@ fn news() {
 /// iOS opened the app with this address.
 pub fn opened(address: String) {
     if let Some(app) = running() {
-        app.run(|client, now| client.returned(address, now));
+        gate::by_hand(|| app.run(|client, now| client.returned(address, now)));
     }
 }
 
@@ -443,7 +485,7 @@ pub fn draw() {
 /// UIKit went back by itself.
 pub fn settled(workspace: u64, screens: usize) {
     if let Some(app) = running() {
-        app.run(|client, now| client.settle(workspace, screens, now));
+        gate::by_hand(|| app.run(|client, now| client.settle(workspace, screens, now)));
     }
 }
 
@@ -452,7 +494,7 @@ pub fn act(action: &Action, typed: &Typed) {
     if let Some(app) = running() {
         // Whoever can tap doesn't look at the sheet any more.
         app.end_visit();
-        app.run(|client, now| client.act(action, typed, now));
+        gate::by_hand(|| app.run(|client, now| client.act(action, typed, now)));
     }
 }
 
@@ -799,7 +841,7 @@ pub fn find_emoji(words: &str) {
 
 pub fn pick_emoji(emoji: &str) {
     if let Some(app) = running() {
-        app.run(|client, now| client.pick_emoji(emoji, now));
+        gate::by_hand(|| app.run(|client, now| client.pick_emoji(emoji, now)));
     }
 }
 
@@ -994,20 +1036,20 @@ pub fn take_offer(at: At<'_>, name: &str) {
 
 // Files in messages.
 
+/// So many photos can be added to Drive at once.
+const MOST_AT_ONCE: usize = 50;
+
 /// Someone wants to add files to what they write here. `has` is how many it has already.
 pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let Some(app) = running() else { return };
-    if from == pick::Origin::Camera && pick::is_camera_off() {
-        app.inform("Aulora may not use the camera. You can allow it in Settings.");
-        return;
-    }
     app.run(|client, now| client.choosing(goal.account(), now));
     let window = app.window.borrow().clone();
     let Some(window) = window else { return };
     let most = match goal {
         Goal::Message(_) => MAX_ATTACHMENTS,
         Goal::Card(..) => MAX_FILES,
-        Goal::Portrait(_) => 1,
+        Goal::Drive(_, Goes::New(_)) => MOST_AT_ONCE,
+        Goal::Drive(_, Goes::Version(..)) | Goal::Portrait(_) => 1,
     };
     app.pick(&window, from, goal.clone(), most.saturating_sub(has));
 }
@@ -1116,8 +1158,7 @@ pub fn preview(account: u64, file: &Shown) -> Preview {
     };
     let key = Key {
         account,
-        file: file.id.clone(),
-        variant,
+        what: What::Message(file.id.clone(), variant),
         side: SMALL,
     };
     picture(&app, &key)
@@ -1137,6 +1178,14 @@ pub fn face(face: &Face, side: f64) -> (Retained<UIImage>, bool) {
         _ => None,
     };
     (face::draw(face, own, side), is_coming)
+}
+
+/// A picture that is as wide as this many points.
+pub fn wide(wide: &Wide, width: f64) -> Preview {
+    match running() {
+        Some(app) => picture(&app, &wide.key((width * SHARP) as i32)),
+        None => Preview::Nothing,
+    }
 }
 
 /// Asks for one that isn't there yet.
@@ -1166,7 +1215,7 @@ fn fetch() {
         let mut todo = Vec::new();
         for key in wanted {
             let purpose = Purpose::Small(key.side.unsigned_abs());
-            let (load, out) = app.load(client, key.account, &key.file, key.variant, purpose, now);
+            let (load, out) = app.load(client, key.account, &key.what, purpose, now);
             app.files.small().borrow_mut().begun(&key, load);
             todo.extend(out);
         }
@@ -1176,19 +1225,12 @@ fn fetch() {
 
 /// Loads the picture that this screen is for, and gives it the number of that. Nothing is
 /// drawn, because that is going on.
-pub fn look_at(look: &Look, account: u64, file: &Id) -> Option<u64> {
+pub fn look_at(look: &Look, account: u64, what: &What) -> Option<u64> {
     let app = running()?;
     let purpose = Purpose::Large(Weak::new(look));
     let (load, todo) = {
         let mut client = app.client.borrow_mut();
-        app.load(
-            &mut client,
-            account,
-            file,
-            Variant::Original,
-            purpose,
-            now(),
-        )
+        app.load(&mut client, account, what, purpose, now())
     };
     app.carry_out(todo);
     load
@@ -1198,7 +1240,8 @@ pub fn look_at(look: &Look, account: u64, file: &Id) -> Option<u64> {
 pub fn look_away(account: u64, load: u64) {
     if let Some(app) = running() {
         app.files.drop_load((account, load));
-        app.client.borrow_mut().stop(account, load);
+        let todo = app.client.borrow_mut().stop(account, load, now());
+        app.carry_out(todo);
     }
 }
 
@@ -1225,6 +1268,7 @@ impl App {
         self.carry_out(todo);
         self.draw();
         self.write_place();
+        self.note.borrow_mut().follow(&self.client.borrow());
     }
 
     /// iOS can end the app at any time and doesn't say so.
@@ -1256,6 +1300,10 @@ impl App {
                     let number = client.attach_to_card(*account, card, name.to_owned());
                     (number, vec![])
                 }
+                Goal::Drive(account, goes) => {
+                    let number = client.add_file(*account, goes, name.to_owned());
+                    (number, vec![])
+                }
                 // The picture of a profile never stands above a field.
                 Goal::Portrait(_) => (None, vec![]),
             };
@@ -1266,6 +1314,14 @@ impl App {
     }
 
     fn pick(&self, window: &Window, from: pick::Origin, goal: pick::Goal, most: usize) {
+        if from == pick::Origin::Camera {
+            if pick::is_camera_off() {
+                return self.inform("Aulora may not use the camera. You can allow it in Settings.");
+            }
+            if !pick::has_camera(window.window().mtm()) {
+                return self.inform("This phone has no camera.");
+            }
+        }
         match Sheet::new(from, goal, most, window.window().mtm()) {
             Some(sheet) => {
                 window.present(&sheet.sheet);
@@ -1287,8 +1343,7 @@ impl App {
         &self,
         client: &mut Client,
         account: u64,
-        file: &Id,
-        variant: Variant,
+        what: &What,
         purpose: Purpose,
         now: Now,
     ) -> (Option<u64>, Vec<Do>) {
@@ -1296,19 +1351,24 @@ impl App {
         let Some(owner) = owner else {
             return (None, vec![]);
         };
-        let (load, todo) = client.load(account, file, variant, now);
+        let side = match purpose {
+            Purpose::Small(side) => side,
+            Purpose::Large(_) => LARGE,
+            Purpose::Save(_) => 0,
+        };
+        let (load, todo) = client.load(account, what, side, now);
         if let Some(load) = load {
             self.files.collect((account, load), owner, purpose);
         }
         (load, todo)
     }
 
-    /// Someone wants to have a file of a message. The sheet for that comes once it is here.
-    fn save(&self, account: u64, file: &Id, name: String) {
+    /// Someone wants to have a file. The sheet for that comes once it is here.
+    fn save(&self, account: u64, what: &What, name: String) {
         self.run(|client, now| {
             client.inform("Loading the file…");
             let purpose = Purpose::Save(name);
-            let (_, todo) = self.load(client, account, file, Variant::Original, purpose, now);
+            let (_, todo) = self.load(client, account, what, purpose, now);
             todo
         });
     }
@@ -1429,6 +1489,7 @@ impl App {
                 | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
+                | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Choose(..)
                 | Hint::Save { .. } => {
@@ -1448,6 +1509,11 @@ impl App {
                     after.push(hint);
                 }
                 Hint::Leave1x { messages } => self.past.leave(messages),
+                Hint::Forget1x { user, address } => {
+                    self.past.forget(user.as_str(), &address);
+                    // What the system kept of 1.x's requests. This app makes none that way.
+                    NSURLCache::sharedURLCache().removeAllCachedResponses();
+                }
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -1483,6 +1549,15 @@ impl App {
                 Hint::Picture(account) => {
                     let goal = pick::Goal::Portrait(account);
                     self.pick(&window, pick::Origin::Photos, goal, 1);
+                    continue;
+                }
+                Hint::Files(account, goes, from) => {
+                    let from = match from {
+                        drive::Way::Photos => pick::Origin::Photos,
+                        drive::Way::Camera => pick::Origin::Camera,
+                        drive::Way::Any | drive::Way::Documents => pick::Origin::Documents,
+                    };
+                    choose(&Goal::Drive(account, goes), from, 0);
                     continue;
                 }
                 Hint::Open(address) => {
@@ -1568,6 +1643,7 @@ impl App {
             // All of these can be others since someone last looked.
             self.notices.comes();
             self.run(|client, now| {
+                client.use_zone(shared::zone_name(), shared::offset);
                 let mut todo = client.zone(shared::zone(), now);
                 todo.extend(self.notices.take_over(client, now));
                 todo

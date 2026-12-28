@@ -384,8 +384,10 @@ impl Engine {
     }
 
     fn connect(&mut self, resume: bool) {
-        // A track that the server may or may not know of can't be sorted out.
+        // A track that the server may or may not know of can't be sorted out, and what the
+        // browser has closed can't go on.
         let resume = resume
+            && !self.has_closed()
             && !self
                 .sending
                 .iter()
@@ -566,8 +568,18 @@ impl Engine {
         nothing()
     }
 
+    fn has_closed(&self) -> bool {
+        let mut peers = self.sender.iter().chain(&self.receiver);
+        peers.any(Peer::is_closed)
+    }
+
     async fn resumed(&mut self, relays: &[Relay]) -> Vec<Do> {
         self.fresh = false;
+        if self.has_closed() {
+            // Just now. The next try begins with new ones.
+            self.hangup();
+            return self.plan.closed(js::now());
+        }
         let configuration = configuration(&self.relays, relays, self.relay_only);
         for peer in self.sender.iter().chain(&self.receiver) {
             peer.configure(&configuration);

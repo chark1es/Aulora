@@ -48,6 +48,8 @@ pub struct Style {
     /// That of the scheme.
     pub palette: &'static Palette,
     density: f32,
+    /// How wide the window is, in pixels.
+    pub width: jint,
     /// Whether the system's language is written from right to left.
     pub right_to_left: bool,
     /// The window is wider than it is high, so height is what is short.
@@ -61,7 +63,8 @@ impl Style {
     pub fn load(env: &mut Env, activity: &Activity) -> Result<Self> {
         let context: &Context = activity.as_ref();
         let resources = context.get_resources(env)?;
-        let density = resources.get_display_metrics(env)?.density(env)?;
+        let metrics = resources.get_display_metrics(env)?;
+        let (density, width) = (metrics.density(env)?, metrics.width_pixels(env)?);
         let configuration = resources.get_configuration(env)?;
         let ui_mode = configuration.ui_mode(env)?;
         let is_wide = configuration.orientation(env)? == ORIENTATION_LANDSCAPE;
@@ -77,6 +80,7 @@ impl Style {
             scheme,
             palette: scheme.palette(),
             density,
+            width,
             right_to_left,
             is_wide,
             body: font("fonts/dmsans-400.ttf")?,

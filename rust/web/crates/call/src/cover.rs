@@ -4,7 +4,7 @@
 use crate::{
     filter::rest,
     js,
-    sending::{Covering, Filmed, Shaper},
+    sending::{Covering, Filmed, Shaper, copied},
     voice::named,
 };
 use aulora_client_calls::devices::{BACKGROUNDS, Background, OWN, Uncovered};
@@ -14,14 +14,19 @@ use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
 use web_sys::{
-    Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, HtmlVideoElement,
-    ImageBitmap, MediaStream, MediaStreamTrack, MessageEvent, Window, Worker,
+    Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement,
+    HtmlVideoElement, ImageBitmap, ImageData, MediaStream, MediaStreamTrack, MessageEvent, Url,
+    Window, Worker,
 };
 
 /// How long it may take until it is ready, in milliseconds.
 const PATIENCE: i32 = 20_000;
 /// How often a picture is taken where the browser has no stream of them.
 const EVERY: i32 = 33;
+/// How many pictures in a row may get lost on the way there and back, which takes 3 seconds.
+const LOST: u32 = 90;
+/// How long the thread has to let go of the camera, in milliseconds.
+const GOODBYE: i32 = 1_000;
 
 /// What stands behind the person.
 #[derive(Clone)]
@@ -85,8 +90,34 @@ pub fn picture(address: &str) -> Option<Blob> {
     Blob::new_with_u8_array_sequence_and_options(&parts, &about).ok()
 }
 
-/// Both ends of a stream of pictures, where a browser has that, and the track that comes
-/// out. It goes on at full speed while the page is hidden.
+/// The same as its pixels, which arrive in a thread in every browser.
+async fn pixels(address: &str) -> Result<ImageData, JsValue> {
+    let blob = picture(address).ok_or(JsValue::UNDEFINED)?;
+    let url = Url::create_object_url_with_blob(&blob)?;
+    let image = HtmlImageElement::new()?;
+    image.set_src(&url);
+    let decoded = JsFuture::from(image.decode()).await;
+    let _ = Url::revoke_object_url(&url);
+    decoded?;
+    let (canvas, pen) = canvas()?;
+    let (width, height) = (image.natural_width(), image.natural_height());
+    canvas.set_width(width);
+    canvas.set_height(height);
+    pen.draw_image_with_html_image_element(&image, 0.0, 0.0)?;
+    pen.get_image_data(0, 0, width.cast_signed(), height.cast_signed())
+}
+
+fn canvas() -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
+    let document = web_sys::window().and_then(|window| window.document());
+    let document = document.ok_or(JsValue::UNDEFINED)?;
+    let canvas: HtmlCanvasElement = document.create_element("canvas")?.unchecked_into();
+    let pen = canvas.get_context("2d")?.ok_or(JsValue::UNDEFINED)?;
+    Ok((canvas, pen.unchecked_into()))
+}
+
+/// Both ends of a stream of pictures, where a page has that, and the track that comes out. It
+/// goes on at full speed while the page is hidden. Safari has it only in a thread: see `apart`
+/// in `cover.js`.
 struct Stream {
     ends: JsValue,
     moved: Array,
@@ -126,6 +157,8 @@ struct Pump {
     busy: Cell<bool>,
     /// The time of the last one, to know a new one.
     last: Cell<f64>,
+    /// How many in a row came to nothing.
+    lost: Cell<u32>,
 }
 
 impl Pump {
@@ -136,16 +169,16 @@ impl Pump {
         video.set_muted(true);
         video.set_attribute("playsinline", "")?;
         video.set_src_object(Some(&MediaStream::new_with_tracks(&Array::of1(raw))?));
-        let canvas: HtmlCanvasElement = document.create_element("canvas")?.unchecked_into();
-        let pen = canvas.get_context("2d")?.ok_or(JsValue::UNDEFINED)?;
+        let (canvas, pen) = canvas()?;
         Ok(Rc::new(Self {
             window,
             worker: worker.clone(),
             video,
             canvas,
-            pen: pen.unchecked_into(),
+            pen,
             busy: Cell::new(false),
             last: Cell::new(-1.0),
+            lost: Cell::new(0),
         }))
     }
 
@@ -177,7 +210,16 @@ impl Pump {
         });
     }
 
+    /// This one is gone. Safari can lose it between a page and a thread, and gives nothing
+    /// instead. True if there have been too many.
+    fn misses(&self) -> bool {
+        self.busy.set(false);
+        self.lost.set(self.lost.get() + 1);
+        self.lost.get() == LOST
+    }
+
     fn put(&self, done: &ImageBitmap) {
+        self.lost.set(0);
         let (width, height) = (done.width(), done.height());
         if self.canvas.width() != width || self.canvas.height() != height {
             self.canvas.set_width(width);
@@ -200,6 +242,8 @@ struct Covered {
     pump: RefCell<Option<Rc<Pump>>>,
     timer: RefCell<Option<Timer>>,
     message: RefCell<Option<Listener>>,
+    /// The thread has a handle to the camera.
+    is_shared: Cell<bool>,
 }
 
 impl Shaper for Covered {
@@ -212,7 +256,7 @@ impl Drop for Covered {
     fn drop(&mut self) {
         self.worker.set_onmessage(None);
         self.worker.set_onerror(None);
-        self.worker.terminate();
+        self.dismiss();
         if let Some(pump) = self.pump.take() {
             if let Some((timer, _)) = self.timer.take() {
                 pump.window.clear_interval_with_handle(timer);
@@ -223,6 +267,22 @@ impl Drop for Covered {
             made.stop();
         }
         self.raw.stop();
+    }
+}
+
+impl Covered {
+    /// Ends the thread. One that has the camera too lets go of it first, or the camera could
+    /// stay on for a while.
+    fn dismiss(&self) {
+        let worker = self.worker.clone();
+        let end = js::object(&[("end", true.into())]);
+        let window = web_sys::window().filter(|_| self.is_shared.get());
+        let Some(window) = window.filter(|_| worker.post_message(&end).is_ok()) else {
+            return worker.terminate();
+        };
+        let ends = Closure::once_into_js(move || worker.terminate());
+        let _ = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(ends.unchecked_ref(), GOODBYE);
     }
 }
 
@@ -238,6 +298,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
         pump: RefCell::default(),
         timer: RefCell::default(),
         message: RefCell::default(),
+        is_shared: Cell::default(),
     };
     let program = named("cover-program").ok_or(JsValue::UNDEFINED)?;
     let stream = stream(&covered.raw);
@@ -248,16 +309,25 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
     };
 
     let is_ready = Rc::new(Cell::new(false));
+    // What the thread has made of the camera, where it has a stream of its own.
+    let theirs = Rc::new(RefCell::new(None::<MediaStreamTrack>));
     let ready = Promise::new(&mut |yes, no| {
         let (is_ready, told, pump) = (Rc::clone(&is_ready), Rc::clone(&told), pump.clone());
+        let theirs = Rc::clone(&theirs);
         let hear = Listener::new(move |event: MessageEvent| {
             let data = event.data();
             if is(&data, "done") {
-                if let Some(pump) = &pump {
-                    pump.put(js::get(&data, "done").unchecked_ref());
+                let Some(pump) = &pump else { return };
+                let done = js::get(&data, "done");
+                if !done.is_null() {
+                    pump.put(done.unchecked_ref());
+                } else if pump.misses() {
+                    told(Uncovered::Failed);
                 }
             } else if is(&data, "ready") {
                 is_ready.set(true);
+                let track = js::get(&data, "track");
+                theirs.replace(track.is_truthy().then(|| track.unchecked_into()));
                 let _ = yes.call0(&JsValue::NULL);
             } else if !is_ready.get() {
                 let _ = no.call0(&JsValue::NULL);
@@ -286,13 +356,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
             let colors: Array = colors.into_iter().map(JsValue::from_str).collect();
             js::object(&[("colors", colors.into())])
         }
-        Behind::Picture(address) => {
-            let window = web_sys::window().ok_or(JsValue::UNDEFINED)?;
-            let picture = picture(&address).ok_or(JsValue::UNDEFINED)?;
-            let picture = JsFuture::from(window.create_image_bitmap_with_blob(&picture)?).await?;
-            moved.push(&picture);
-            js::object(&[("picture", picture)])
-        }
+        Behind::Picture(address) => js::object(&[("picture", pixels(&address).await?.into())]),
     };
     let message = js::object(&[("program", program.into()), ("behind", what.into())]);
     let made = if let Some(stream) = stream {
@@ -305,16 +369,32 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
         None
     };
     covered.made.replace(made);
-    covered
-        .worker
-        .post_message_with_transfer(&message, &moved)?;
+    // The thread gets a handle of its own if the page has no stream. Not every browser lets a
+    // track go there.
+    let handle = pump.is_some().then(|| copied(&covered.raw));
+    if let Some(handle) = &handle {
+        js::set(&message, "track", handle);
+        moved.push(handle);
+    }
+    if let Err(error) = covered.worker.post_message_with_transfer(&message, &moved) {
+        let Some(handle) = &handle else {
+            return Err(error);
+        };
+        handle.stop();
+        js::set(&message, "track", &JsValue::NULL);
+        covered.worker.post_message(&message)?;
+    } else {
+        covered.is_shared.set(handle.is_some());
+    }
     let late = future_to_promise(async {
         rest(PATIENCE).await;
         Err(JsValue::UNDEFINED)
     });
     JsFuture::from(Promise::race(&Array::of2(&ready, &late))).await?;
 
-    if let Some(pump) = pump {
+    if let Some(track) = theirs.take() {
+        covered.made.replace(Some(track));
+    } else if let Some(pump) = pump {
         JsFuture::from(pump.video.play()?).await?;
         let made = pump.canvas.capture_stream()?.get_video_tracks().get(0);
         covered.made.replace(Some(made.dyn_into()?));

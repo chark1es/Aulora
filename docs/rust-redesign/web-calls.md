@@ -189,8 +189,10 @@ turned on.
 - **If it can't run, or can't keep up, the camera goes off,** and its owner reads why. They can turn it on again and
   show their room, which is their choice from then on. 1.x sent the plain camera when it couldn't start.
 - **It isn't on the page's own thread.** Chromium gives it a stream of pictures, which goes on while the page is
-  hidden. In Safari and Firefox the page takes a picture 30 times a second, and a browser may slow that down while
-  nobody sees the page.
+  hidden. Safari has one since version 18, but only in the thread, so the camera's track goes there and the finished
+  one comes back. In Firefox, and in an older Safari, the page takes a picture 30 times a second, and a browser may
+  slow that down while nobody sees the page. A picture can get lost on that way: after 3 seconds without any, the
+  camera goes off and its owner reads why.
 - **The choices and the own picture** of 1.x aren't taken over. Whoever hid their room there chooses it again.
 - **Guests choose one before they ask to join,** beside their own picture: a blur or one of the four. Theirs isn't kept,
   like everything else of a guest, and there is no own picture for the same reason. A camera whose room can't be

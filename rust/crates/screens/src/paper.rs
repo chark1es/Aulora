@@ -33,6 +33,10 @@ pub enum Paper {
     Setting(aulora_settings::Page, Vec<aulora_settings::Field>),
     /// Something about people, or a channel that someone makes.
     People(crate::people::Text),
+    /// Something that is planned, or that goes to another service.
+    Services(crate::services::Text),
+    /// Something about a file.
+    Drive(crate::drive::Text),
 }
 
 /// The buttons for Markdown, with their names.
