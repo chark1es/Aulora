@@ -8,6 +8,7 @@ use aulora_backend::{Module, Outbound, Proxies, modules, run_next, start};
 use ring::hmac;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 use std::{
     net::SocketAddr,
     sync::{
@@ -326,13 +327,13 @@ impl World {
     }
 
     pub async fn count(&self, table: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()
     }
     pub async fn sql(&self, sql: &str) -> Result<u64, String> {
-        sqlx::query(sql)
+        sqlx::query(AssertSqlSafe(sql))
             .execute(self.server.state.pool())
             .await
             .map(|done| done.rows_affected())

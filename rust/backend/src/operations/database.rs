@@ -1,8 +1,12 @@
 //! Database roles, and running Postgres's own tools.
 use super::replaced::{BEFORE, FAILED, set_aside};
-use crate::{Env, modules, prepare_database};
+use crate::{
+    Env,
+    installation::{Schema, schema},
+    migrations_of, modules, prepare_database,
+};
 use anyhow::{Context, bail, ensure};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::time::Duration;
 use url::Url;
 
@@ -132,11 +136,11 @@ pub(super) async fn quoted_in(
         .bind(values)
         .fetch_one(&mut *db)
         .await?;
-    sqlx::raw_sql(&sql).execute(db).await?;
+    sqlx::raw_sql(AssertSqlSafe(sql)).execute(db).await?;
     Ok(())
 }
 
-async fn exists(pool: &PgPool, sql: &str, name: &str) -> anyhow::Result<bool> {
+async fn exists(pool: &PgPool, sql: &'static str, name: &str) -> anyhow::Result<bool> {
     Ok(sqlx::query_scalar(sql).bind(name).fetch_one(pool).await?)
 }
 
@@ -219,7 +223,8 @@ impl Accounts {
             .bind(&account.password)
             .fetch_one(&mut *db)
             .await?;
-            sqlx::raw_sql(&sql).execute(&mut *db).await?;
+            // Postgres quoted the name and the password.
+            sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut *db).await?;
         }
         // Whatever someone granted by hand, the server is a member of nothing.
         let groups: Vec<String> = sqlx::query_scalar(
@@ -231,7 +236,8 @@ impl Accounts {
         .fetch_all(&mut *db)
         .await?;
         for sql in groups {
-            sqlx::raw_sql(&sql).execute(&mut *db).await?;
+            // Here too.
+            sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut *db).await?;
         }
         drop(db);
         if let Some(backup) = &self.backup {
@@ -265,9 +271,19 @@ impl Accounts {
     pub async fn prepare(&self, name: &str) -> anyhow::Result<()> {
         let owner = self.owner.with_database(name).pool().await?;
         let server = self.server.with_database(name).pool().await?;
+        // On Coolify nothing else says it: there somebody goes back by typing the old version.
+        if let Schema::Ahead(version) = schema(&owner, &migrations_of(modules())?).await? {
+            bail!(
+                "the database was changed by a newer version (migration {version}). Install that \
+                 one again, or restore a backup from before the update with this one"
+            );
+        }
         prepare_database(&owner, &server, modules()).await?;
         if let Some(backup) = &self.backup {
             let sql = "GRANT SELECT, INSERT, UPDATE ON backup_runs TO %I";
+            quoted(&owner, sql, &[&backup.user]).await?;
+            // Only a backup reads every file, so only it sees that one is there again.
+            let sql = "GRANT SELECT, DELETE ON objects_given_up TO %I";
             quoted(&owner, sql, &[&backup.user]).await?;
         }
         server.close().await;

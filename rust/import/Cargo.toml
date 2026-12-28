@@ -9,7 +9,7 @@ aulora-server = { path = "../server" }
 anyhow = "1"
 serde_json = "1"
 tokio.workspace = true
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "migrate"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate"] }
 ring = "0.17"
 sha2 = "0.10"
 hex = "0.4"

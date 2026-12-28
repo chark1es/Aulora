@@ -334,7 +334,7 @@ pub(crate) async fn lock(db: &mut PgConnection) -> sqlx::Result<()> {
 }
 
 impl PgRegistry {
-    async fn changed(&self, sql: &str, values: &[&str]) -> Result<bool, StoreError> {
+    async fn changed(&self, sql: &'static str, values: &[&str]) -> Result<bool, StoreError> {
         let mut statement = sqlx::query(sql);
         for value in values {
             statement = statement.bind(*value);

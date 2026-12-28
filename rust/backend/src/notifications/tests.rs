@@ -18,6 +18,7 @@ use ring::{
     },
 };
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -195,7 +196,7 @@ async fn world() -> Option<World> {
     }
     // ViewChannel and ReadHistory.
     let everyone = 1 | (1 << 21);
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "UPDATE workspace SET id = 'w', claimed_at = 1;
          INSERT INTO roles (id, name, position, permissions) VALUES
             ('everyone', 'everyone', 0, {everyone});
@@ -208,7 +209,7 @@ async fn world() -> Option<World> {
          INSERT INTO channel_members VALUES ('general', 'owner', 1), ('general', 'mira', 1),
             ('general', 'theo', 1), ('general', 'zoe', 1), ('vault', 'mira', 1),
             ('vault', 'theo', 1), ('side', 'ada', 1);"
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();
@@ -356,14 +357,14 @@ impl World {
     }
 
     async fn sql(&self, text: &str) {
-        sqlx::raw_sql(text)
+        sqlx::raw_sql(AssertSqlSafe(text))
             .execute(self.server.state.pool())
             .await
             .unwrap();
     }
 
     async fn count(&self, text: &str) -> i64 {
-        sqlx::query_scalar(text)
+        sqlx::query_scalar(AssertSqlSafe(text))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()

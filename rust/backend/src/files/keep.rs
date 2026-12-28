@@ -3,6 +3,7 @@ use super::{change::KEPT_MS, from_log, log};
 use crate::{Cleanup, Ctx, Job, Result, Run, attachments::NoBackup};
 use aulora_api::Id;
 use serde::{Deserialize, Serialize};
+use sqlx::AssertSqlSafe;
 use std::time::Duration;
 
 const BATCH: i64 = 100;
@@ -91,10 +92,13 @@ async fn purge(run: &Run) -> Result<()> {
                 .execute(ctx.db())
                 .await?;
             for table in ["file_edits", "google_copies"] {
-                sqlx::query(&format!("DELETE FROM {table} WHERE file_id = $1"))
-                    .bind(file)
-                    .execute(ctx.db())
-                    .await?;
+                // One of these two names.
+                sqlx::query(AssertSqlSafe(format!(
+                    "DELETE FROM {table} WHERE file_id = $1"
+                )))
+                .bind(file)
+                .execute(ctx.db())
+                .await?;
             }
             ctx.commit().await?;
         }

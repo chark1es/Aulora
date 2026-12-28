@@ -6,7 +6,7 @@ use crate::{
     restore::why_gone,
     tx,
 };
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ const REVISION: &str = "SELECT v.id, v.author, v.digest, v.length, v.created_at,
 const PAGE: i64 = 100;
 
 async fn one(db: &mut PgConnection, file: &str, id: i64) -> Result<Revision, Error> {
-    sqlx::query_as::<_, RevisionRow>(&format!("{REVISION} AND v.id=$2"))
+    sqlx::query_as::<_, RevisionRow>(AssertSqlSafe(format!("{REVISION} AND v.id=$2")))
         .bind(file)
         .bind(id)
         .fetch_optional(db)
@@ -135,7 +135,7 @@ impl<S: ObjectStore> Files<S> {
     ) -> Result<Vec<Revision>, Error> {
         self.reader(db, actor, file, false).await?;
         let query = format!("{REVISION} AND v.id>$2 ORDER BY v.id LIMIT $3");
-        let rows = sqlx::query_as::<_, RevisionRow>(&query)
+        let rows = sqlx::query_as::<_, RevisionRow>(AssertSqlSafe(query))
             .bind(file)
             .bind(after)
             .bind(PAGE)

@@ -19,7 +19,7 @@ use aulora_api::{
     calls::{CallKind, CallStatus, EndedBecause, Media, RING_MS, Rights, VideoCodec},
 };
 use serde_json::json;
-use sqlx::{PgConnection, Row as _, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
 
 /// With each change of rights LiveKit revokes the tokens that are older than a
 /// minute. Told once more after this time, it refuses all from before a change.
@@ -164,7 +164,7 @@ impl Row {
 
 /// Reads a call without locking it, to learn where it is.
 pub(super) async fn find(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> {
-    sqlx::query(&format!("{ROW} WHERE id = $1"))
+    sqlx::query(AssertSqlSafe(format!("{ROW} WHERE id = $1")))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?
@@ -209,13 +209,13 @@ pub(super) async fn reach_as(
 
 pub(super) async fn live(db: &mut PgConnection) -> Result<Vec<Row>> {
     let sql = format!("{ROW} WHERE status <> 'ended' ORDER BY started_at, id");
-    let rows = sqlx::query(&sql).fetch_all(db).await?;
+    let rows = sqlx::query(AssertSqlSafe(sql)).fetch_all(db).await?;
     rows.into_iter().map(row).collect()
 }
 
 pub(super) async fn named(db: &mut PgConnection, ids: &[Id]) -> Result<Vec<Row>> {
     let ids: Vec<&str> = ids.iter().map(Id::as_str).collect();
-    let rows = sqlx::query(&format!("{ROW} WHERE id = ANY($1)"))
+    let rows = sqlx::query(AssertSqlSafe(format!("{ROW} WHERE id = ANY($1)")))
         .bind(ids)
         .fetch_all(db)
         .await?;
@@ -223,7 +223,7 @@ pub(super) async fn named(db: &mut PgConnection, ids: &[Id]) -> Result<Vec<Row>>
 }
 
 pub(super) async fn lock(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> {
-    sqlx::query(&format!("{ROW} WHERE id = $1 FOR UPDATE"))
+    sqlx::query(AssertSqlSafe(format!("{ROW} WHERE id = $1 FOR UPDATE")))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?
@@ -363,7 +363,7 @@ pub(super) fn common<'a>(
 }
 
 pub(super) async fn seat_of(db: &mut PgConnection, user: &Id) -> Result<Option<Seat>> {
-    sqlx::query(&format!("{SEAT} WHERE user_id = $1"))
+    sqlx::query(AssertSqlSafe(format!("{SEAT} WHERE user_id = $1")))
         .bind(user.as_str())
         .fetch_optional(db)
         .await?
@@ -375,7 +375,10 @@ pub(super) async fn seat_of(db: &mut PgConnection, user: &Id) -> Result<Option<S
 pub(super) async fn seats(db: &mut PgConnection, calls: &[&Id]) -> Result<Vec<Seat>> {
     let ids: Vec<&str> = calls.iter().map(|id| id.as_str()).collect();
     let sql = format!("{SEAT} WHERE call_id = ANY($1) ORDER BY joined_at, generation");
-    let rows = sqlx::query(&sql).bind(ids).fetch_all(db).await?;
+    let rows = sqlx::query(AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(db)
+        .await?;
     rows.into_iter().map(seat).collect()
 }
 

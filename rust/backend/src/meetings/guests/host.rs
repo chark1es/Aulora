@@ -19,7 +19,7 @@ use aulora_api::{
     meetings::MeetingStatus,
 };
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 const MAX_BLOCKED: i64 = 50;
 
@@ -82,11 +82,11 @@ pub(in crate::meetings) async fn lobby(
     if !in_charge(db, user, call, now).await? {
         return Ok(None);
     }
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         "{} WHERE g.call_id = $1 AND g.status IN ('pending', 'admitted') AND g.expires_at > $2
          ORDER BY g.requested_at, g.id LIMIT 300",
         super::GUEST
-    ))
+    )))
     .bind(call.as_str())
     .bind(now)
     .fetch_all(db)

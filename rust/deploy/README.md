@@ -2,7 +2,7 @@
 
 `auloractl` installs, updates and looks after a server on one machine with Docker. It writes
 `compose.yaml` and a private `.env`, and everything runs from those two files. There is no cloud
-account, no Redis and no Convex.
+account, no Redis and no Convex. **For the first time, follow [Installing 2.0](../../docs/installing-2.md).**
 
 ```sh
 sh install.sh                       # Linux and macOS. On Windows: pwsh ./install.ps1
@@ -10,7 +10,8 @@ auloractl install --yes --answers my.env   # without questions
 auloractl install --dry-run         # what it would do
 ```
 
-It asks for the public address, the first owner's address and a mail relay. Whoever types a password
+It looks at Docker, the ports, the space and the memory first. A port that is taken, or data of an earlier
+installation, stops it before the download. Then it asks for the public address, the first owner's address and a mail relay. Whoever types a password
 there gets the owner's account at once. Without one, the installer prints a token, and the account is made
 in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
 can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the
@@ -42,7 +43,8 @@ Images are pinned by digest. A signed release names those of our own.
 
 **Database roles.** `aulora_owner` owns the tables and only `setup` and one-off commands use it.
 `aulora_server` serves and can't change tables, triggers or the grants that protect second factors.
-`aulora_backup` reads everything and writes only the history of backups. The server refuses to start
+`aulora_backup` reads everything and writes only the history of backups and
+which lost files are there again. The server refuses to start
 if it owns its tables, or if the database has other migrations than its own.
 
 ## TLS and addresses
@@ -229,7 +231,8 @@ auloractl go-live
   file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
   and restoring the newest backup puts it back. **A file that no backup has** makes every later backup
   incomplete, and owners read that in the overview, until somebody gives it up: `auloractl restore
-  <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again.
+  <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again. If the file
+  turns up later, the next backup notices it, and it counts like any other.
 - **The backup service lists every stored file in memory.** Its 512 MB are enough for about 480,000 files.
   With more, a backup says how much it needs before it begins, and `BACKUP_MEMORY_LIMIT` gives it that.
 - By default all copies are on the disk that also holds the data, and `check` and `doctor` say so. Set
@@ -315,6 +318,61 @@ With `AULORA_COOLIFY_URL`, `AULORA_COOLIFY_API_TOKEN` and `AULORA_COOLIFY_APPLIC
 update from the app: it makes a backup, then sets the commit and image digests of the signed release and
 deploys. Coolify doesn't stop the server before the backup. It has no trial either: a new version
 starts its work and lets people in at once, and nothing brings the old one back by itself.
+
+**`auloractl` can't look after a server on Coolify.** Its commands run on the machine that has the containers, as
+`root`, in the folder where Coolify keeps the application. This finds it:
+
+```sh
+docker ps -a --filter label=com.docker.compose.service=server \
+  --format '{{.Label "com.docker.compose.project"}}  {{.Image}}'
+```
+
+Take the first word of the line with `aulora-server`, and put it in here:
+
+```sh
+export COMPOSE_PROJECT_NAME=<that word>
+find / -path "*/$COMPOSE_PROJECT_NAME/docker-compose.yaml" -not -path "/proc/*" 2>/dev/null
+cd <the folder that it prints, without the name of the file>
+docker compose run --rm operator backup list
+```
+
+**The last command has to list your backups.** If it doesn't, or if nothing was found, this is the wrong folder: stop here
+and change nothing. Don't use the label for the folder that the containers have, because with Coolify it leads into a
+container that is gone. In 4.7.13 the folder is `/data/coolify/applications/<that word>`.
+
+```sh
+docker compose exec server /aulora doctor              # what is wrong, and help lists the rest
+docker compose exec server /aulora setup-token         # for the first owner, if SETUP_TOKEN isn't set
+docker compose run --rm operator restore <name>        # a trial, as above
+```
+
+Coolify's own terminal doesn't open in `server`, because that image has no shell.
+
+**To restore a backup for real,** stop the server first, so that nobody writes meanwhile:
+
+```sh
+docker compose stop server backup
+docker compose run --rm operator restore <name> --replace
+docker compose start server backup
+docker compose exec server /aulora go-live             # once you have looked at it
+docker compose restart server
+```
+
+**To go back after an update** that changed the database, restore with the older version, **and deploy only then:**
+
+1. `docker compose stop server backup`
+2. Restore the backup from before the update. The image is the `tools` one that the older release names:
+
+   ```sh
+   AULORA_TOOLS_IMAGE=<older image> docker compose run --rm operator restore <name> --replace
+   ```
+3. In Coolify, set the older `AULORA_VERSION`, its three images and its commit, and deploy.
+4. `go-live` and `restart` as above.
+
+Everything that people wrote since that backup is lost. If you deploy the older version first, `setup` says that the
+database is newer and nothing starts. That does no harm: go on with step 1. If the update didn't change the database, step 3
+alone is enough. If the app made the update, retention never removes the backup from before it. Before an update by
+hand, make one, and remember its name.
 
 ## Changing the root key
 

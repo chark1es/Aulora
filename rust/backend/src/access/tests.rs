@@ -12,6 +12,7 @@ use aulora_api::access::{
 use aulora_api::{Code, Command, Server};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rand::{Rng, SeedableRng, rngs::StdRng};
+use sqlx::AssertSqlSafe;
 use std::time::Duration;
 
 fn id(name: &str) -> Id {
@@ -696,7 +697,7 @@ async fn without_view_channel_people_keep_what_they_are_in() {
     }
     use Permission::{ManageChannels, ReadHistory, SendMessages, ViewChannel};
     let sql = async |text: &str| {
-        sqlx::query(text)
+        sqlx::query(AssertSqlSafe(text))
             .execute(server.state.pool())
             .await
             .unwrap();
@@ -971,10 +972,10 @@ async fn bulk_answers_agree_with_require() {
                         let allow = mask(&mut rng);
                         let deny = mask(&mut rng) & !allow;
                         // Both names come from the lists above.
-                        sqlx::query(&format!(
+                        sqlx::query(AssertSqlSafe(format!(
                             "INSERT INTO overrides ({column}, {target}, allow, deny)
                              VALUES ($1, $2, $3, $4)"
-                        ))
+                        )))
                         .bind(&scope)
                         .bind(name)
                         .bind(allow)
@@ -1131,14 +1132,14 @@ async fn several_people_at_once_get_the_same_answers_as_one_by_one() {
     save_bot(&mut ctx, &id("bot"), grants, None).await.unwrap();
     ctx.commit().await.unwrap();
     let now = server.now();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "INSERT INTO roles (id, name, position, permissions) VALUES ('admin', 'admin', 1, {});
          INSERT INTO member_roles VALUES ('mira', 'admin');
          UPDATE members SET timeout_until = {} WHERE user_id = 'theo';
          INSERT INTO bans (user_id, at) VALUES ('banned', 1);",
         1_i64 << 22,
         now + 1
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();

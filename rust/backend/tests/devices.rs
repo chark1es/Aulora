@@ -9,6 +9,7 @@ use aulora_api::{
 };
 use aulora_backend::{Caller, execute, modules, query};
 use serde_json::json;
+use sqlx::AssertSqlSafe;
 use std::time::{Duration, Instant};
 use support::{Fixture, Socket, call, server_with};
 use tokio::task::JoinSet;
@@ -79,7 +80,7 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
         tokens.push(server.sign_in(name).await.1);
     }
     let (owner, _) = server.sign_in("owner").await;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "UPDATE workspace SET id = 'w', claimed_at = 1;
          INSERT INTO roles (id, name, position, permissions)
             VALUES ('everyone', 'everyone', 0, {all});
@@ -89,7 +90,7 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
             SELECT 'c' || n, 'text', n, 1 FROM generate_series(1, {STREAMS}) n;
          INSERT INTO channel_members SELECT c.id, u.id, 1 FROM channels c CROSS JOIN users u;",
         all = aulora_api::access::Permissions::ALL.bits(),
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();

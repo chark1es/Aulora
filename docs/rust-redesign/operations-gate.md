@@ -1,0 +1,101 @@
+# M5: what installing, updating, backups and restores have to prove
+
+Written 28 December 2026 from [the architecture](architecture.md#m5-work-breakdown), the
+[audit](feature-audit.md#installation-operations-and-releases) (I01 to I14) and the
+[release matrix](feature-audit.md#platform-release-matrix). It covers the server and its operator. The apps, bots,
+licences and the administration in the clients have other owners.
+
+**How to read it.** "Proved" names the test that fails without it. "By code" means that somebody read it and no test
+would notice a mistake. "Nothing" means that. "Stack" tests are the scripts in [`rust/deploy/test`](../../rust/deploy/test/lib.sh),
+with the real images on a Linux machine of GitHub. "Crate" tests run without containers, those of the server against a
+real Postgres.
+
+**State.** Tests marked ◦ were written with the [fixes after the reviews](https://github.com/chark1es/Aulora/pull/365), the
+first installation or this page. **They haven't passed yet**, so "Proved ◦" means "will be, once they are green".
+
+## Installing (I01, I02, I04)
+
+| What | State |
+| --- | --- |
+| A clean installation on Linux with Compose, with and without mail | Proved: stack `install`, "with mail it is" |
+| Setup isn't finished before a relay has accepted a letter (D7) | Proved: stack `install`, "without mail the setup is not complete" |
+| Questions answered by hand | Proved: stack `owner` |
+| Nothing is asked in vain: ports, data left behind, wrong mail settings | Proved ◦: stack `install`, "what is wrong is said before anything is downloaded"; crate `install.rs` |
+| Too little memory, space or processors | Proved ◦ for the words: crate `check.rs`. **Nothing** on a machine that is really small |
+| `--dry-run` changes nothing, and other commands refuse it | Proved: stack `install`; crate `main.rs` ◦ |
+| A second run keeps every setting | Proved: stack `install` and `owner` |
+| `install.sh` takes only the released bytes, and says so if a download fails | Proved ◦: `release/test_release.py`, `Script` |
+| `install.ps1` the same on Windows | Proved ◦: job `host`, "Let it fetch the program, whole and altered" |
+| The program on macOS and Windows | Its crate tests and its start: job `host`. **Nothing** installs a server there, because GitHub's machines have no Docker for Linux containers |
+| arm64 | The release workflow builds the images for it and starts each `auloractl`. **Nothing** runs a whole server on it |
+| A small server's memory | Measured by hand: [the table](../../rust/deploy/README.md#memory-and-processor) |
+| Images that somebody brought to the machine, without a registry | Proved ◦: stack `install`; crate `install.rs` |
+| No Redis, no cloud account, no Convex | Proved: the stack tests have none |
+
+## Coming in from outside (I05)
+
+| What | State |
+| --- | --- |
+| TLS, HTTP/2, strict transport, a renewed and a broken certificate | Proved: stack `tls`, with an authority of the job |
+| WebSockets, uploads, unknown addresses, no secret of a webhook in a log | Proved: stack `install`, the last one ◦ |
+| Every address of the server is known to the proxy | Proved: crate `settings.rs`, `the_proxy_knows_every_address_of_the_server` |
+| Calls and the relay, also over TLS only | Proved: stack `tls` |
+| **A real name, a real certificate, Caddy in front** | **Nothing.** A person: [part A](first-server-checks.md) |
+
+## Updating and going back (I10, I11, I12)
+
+| What | State |
+| --- | --- |
+| A changed release is refused, a broken download is repeated | Proved: stack `update` |
+| A version that doesn't start, or fails on trial, is undone with its migration. Nobody got in, and nothing was sent | Proved: stack `update` |
+| A power cut at any step of an update or a rollback, and a second one while resuming | Proved ◦: crate `update.rs`, `a_power_cut_at_any_step_loses_nothing`; stack `update` kills both once |
+| Going back later says what it costs, and its backup is still there | Proved ◦: stack `update`, also with one backup to keep |
+| Between two versions that were written at different times | Proved: stack `upgrade`, from the newest `main` before the change. **Nothing** from a published version, because there is none yet |
+| An owner updates from the app | Proved: stack `update`, "an owner updates from the app" |
+| The service on Linux: starts, comes back after a crash, goes away | Proved: stack `service` |
+| The service on macOS (launchd), and after a real restart of a machine | **Nothing.** A person: [part C](first-server-checks.md) |
+| An interrupted update is resumed by the service | Proved ◦ for the program: crate `watch.rs`. **Nothing** with a machine that really loses its power |
+
+## Backups and restores (I07, I08, I09)
+
+| What | State |
+| --- | --- |
+| An owner asks and the runner answers, by the ID of the request | Proved: stack `backup` |
+| The nightly one, and one that was missed | Proved: crate `archive.rs`, `a_missed_night_is_still_due`, and `operations/tests.rs`. **Nothing** waits for a real night |
+| Postgres before the bucket, and every file by its digest | Proved: stack `backup`, "damage is found" |
+| A trial restore touches nothing, and names what is wrong | Proved: stack `backup` |
+| A real restore, the way back from it, and that it sends nothing | Proved: stack `backup` |
+| Two databases change places together or not at all | Proved ◦: crate, `two_databases_change_places_together_or_not_at_all` |
+| Retention keeps the last whole backup, the one for the way back, and other servers' | Proved ◦: crate `archive.rs`; stack `update` and `backup` |
+| Files that the storage lost come from an earlier backup, and owners hear of it | Proved ◦: stack `backup`; crate `administration/backups.rs` for the words |
+| A second copy elsewhere, damage in it, and a machine that is lost | Proved ◦: stack `backup`, against MinIO. **Nothing** against a real provider such as AWS or Backblaze |
+| A disk that is full | Proved ◦: stack `backup` |
+| Many files | Proved ◦: 300,000 in the crate, for the memory. **Nothing** for the time |
+| Another root key, an older one, and Vault | Proved: stack `vault` |
+| Deleted files stay while somebody can still go back | Proved: stack `backup` |
+
+## Coolify (I06)
+
+| What | State |
+| --- | --- |
+| The Compose file with the real images: start, first owner, mail, backup, new version | Proved ◦: stack `coolify`. **Until now nothing had ever started that file** |
+| Going back by hand, as the guide has it | Proved ◦: stack `coolify`, also that the older version does no harm if it is deployed too early |
+| An owner's update: backup, commit, images, one deployment, also after an interruption | Proved ◦: crate, `an_update_through_coolify_ends_with_the_new_server_and_one_deployment`, with a pretended Coolify written after the source of 4.7.13 |
+| **Coolify itself:** what it makes of the file, its passwords, its proxy, its API | **Nothing.** A person: [part B](first-server-checks.md) |
+
+## Moving from 1.x (M2, repeated in M5)
+
+| What | State |
+| --- | --- |
+| Import, interruption, comparison, rehearsal | Proved: stack `import`; the crate's `tests/import` |
+| Millions of messages | Measured: `rust-import-scale.yml` |
+| A published 1.9.2 and a published 2.0 | **Nothing.** [The first real move](first-move.md) says who does what |
+
+## What is left, and for whom
+
+1. **The owner, or somebody with a rented server:** [parts A to C](first-server-checks.md). Part A comes first. Most of A
+   and B works [before anything is published](first-server-checks.md#before-anything-is-published), with the files of a
+   dry run.
+2. **#365 and this branch have to be green.** Until then half of this page is a promise.
+3. **After the first preview:** `upgrade.sh` should start from that published version instead of an older `main`.
+4. **Not planned:** a whole server on arm64, macOS and Windows in GitHub's machines. The guide calls the last two a trial.

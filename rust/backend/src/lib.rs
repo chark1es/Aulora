@@ -84,7 +84,7 @@ use axum::{Router, extract::DefaultBodyLimit};
 use hub::Hub;
 use module::Registry;
 use sqlx::{
-    PgPool,
+    PgPool, SqlStr,
     migrate::{Migration, MigrationType, Migrator},
 };
 use std::{
@@ -352,7 +352,7 @@ fn migrations(modules: &[Module]) -> anyhow::Result<Vec<Migration>> {
                 version,
                 name.into(),
                 MigrationType::Simple,
-                sql.into(),
+                SqlStr::from_static(sql),
                 false,
             )
         })

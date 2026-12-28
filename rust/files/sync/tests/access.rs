@@ -38,7 +38,7 @@ both!(a_disconnected_grant_stops_the_link, |shared| {
 });
 
 /// Somebody else saves, and by then the holder may no longer edit the file.
-async fn without_the_holder(shared: bool, change: &[&str]) {
+async fn without_the_holder(shared: bool, change: &[&'static str]) {
     let world = World::new(shared).await;
     let theo = world.base.actor("theo").await;
     let head = world.base.files.head(&theo, &world.file).await.unwrap();
@@ -50,7 +50,7 @@ async fn without_the_holder(shared: bool, change: &[&str]) {
     };
     world.base.files.save(&theo, save, &pdf(U)).await.unwrap();
     for sql in change {
-        sqlx::query(sql).execute(&world.base.pool).await.unwrap();
+        sqlx::query(*sql).execute(&world.base.pool).await.unwrap();
     }
     world.run().await;
     let reason: String = world

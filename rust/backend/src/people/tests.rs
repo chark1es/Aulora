@@ -12,6 +12,7 @@ use aulora_api::{
     access::{Kick, SetNickname, TimeOut},
     people::*,
 };
+use sqlx::AssertSqlSafe;
 use std::time::Duration;
 
 const MINUTE: i64 = 60_000;
@@ -21,7 +22,7 @@ fn id(name: &str) -> Id {
 }
 
 async fn sql(server: &Fixture, text: &str) {
-    sqlx::raw_sql(text)
+    sqlx::raw_sql(AssertSqlSafe(text))
         .execute(server.state.pool())
         .await
         .unwrap();
@@ -85,7 +86,7 @@ async fn status(server: &Fixture, asks: &str, about: &str) -> Status {
 async fn until(server: &Fixture, condition: &str) {
     // Longer than two writes of the same account are apart.
     for _ in 0..600 {
-        let done: bool = sqlx::query_scalar(condition)
+        let done: bool = sqlx::query_scalar(AssertSqlSafe(condition))
             .fetch_one(server.state.pool())
             .await
             .unwrap();

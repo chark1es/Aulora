@@ -9,7 +9,7 @@ use aulora_backend::{
     Unreachable, new_id, start, token_hash,
 };
 use futures_util::{SinkExt, StreamExt};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::{
     net::SocketAddr,
     sync::{
@@ -65,7 +65,7 @@ pub async fn server_with(
     let admin = PgPool::connect(&url).await.unwrap();
     let database = format!("test_{:032x}", rand::random::<u128>());
     // Only the generated hexadecimal name goes into the statement.
-    sqlx::query(&format!("CREATE DATABASE {database}"))
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .execute(&admin)
         .await
         .unwrap();
@@ -176,7 +176,7 @@ impl Fixture {
                  WHERE strpos(lower(c.value), lower(w)) > 0
                     OR strpos(c.value, encode(convert_to(w, 'UTF8'), 'hex')) > 0"
             );
-            let hits: Vec<String> = sqlx::query_scalar(&sql)
+            let hits: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
                 .bind(words)
                 .fetch_all(self.state.pool())
                 .await
@@ -192,10 +192,13 @@ impl Fixture {
         let unnamed = aulora_backend::unnamed_seals(&self.state).await;
         assert_eq!(unnamed.unwrap(), Vec::<String>::new(), "name these places");
         self.state.pool().close().await;
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
-            .execute(&self.admin)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.database
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
     }
 }
 

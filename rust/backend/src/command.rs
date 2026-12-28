@@ -14,6 +14,8 @@ const TRIES: u32 = 6;
 
 /// The open transaction of a command or a job, and what it will announce.
 pub struct Ctx {
+    /// Don't call `begin` on it. In sqlx 0.9.1, one that is broken off inside of another
+    /// transaction rolls back both, and what follows is in none. Use `SAVEPOINT` as SQL.
     pub tx: Transaction<'static, Postgres>,
     pub state: State,
     /// One clock reading for the whole transaction, in milliseconds.

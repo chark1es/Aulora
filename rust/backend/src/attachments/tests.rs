@@ -27,6 +27,7 @@ use axum::{
 use bucket::{Bucket, Fault};
 use futures_util::future::join_all;
 use serde_json::json;
+use sqlx::AssertSqlSafe;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -103,14 +104,14 @@ pub(crate) struct Got {
 
 impl World {
     pub(crate) async fn sql(&self, text: &str) {
-        sqlx::raw_sql(text)
+        sqlx::raw_sql(AssertSqlSafe(text))
             .execute(self.server.state.pool())
             .await
             .unwrap();
     }
 
     pub(crate) async fn count(&self, text: &str) -> i64 {
-        sqlx::query_scalar(text)
+        sqlx::query_scalar(AssertSqlSafe(text))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()

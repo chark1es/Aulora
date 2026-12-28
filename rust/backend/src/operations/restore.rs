@@ -16,7 +16,7 @@ use anyhow::{Context, anyhow, bail, ensure};
 use aulora_crypto::{FileHead, KeyState, Keyring};
 use aulora_files::Loss;
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -59,7 +59,7 @@ impl Report {
 
 /// Compares what the database names with what the backup holds.
 fn compare(wanted: &BTreeMap<String, Reference>, manifest: &Manifest, report: &mut Report) {
-    for (key, reference) in wanted {
+    for (key, reference) in wanted.iter().filter(|(_, reference)| !reference.given_up) {
         match manifest.objects.get(key) {
             None => report
                 .problems
@@ -98,6 +98,7 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
     .await?;
     let mut versions = BTreeSet::new();
     for (table, column, json) in columns {
+        // Postgres quoted both names.
         let sql = if json {
             format!(
                 r#"SELECT DISTINCT m[1] FROM {table},
@@ -109,7 +110,9 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
                  WHERE {column} LIKE 'aulora-sse-v1.%'"
             )
         };
-        let found: Vec<String> = sqlx::query_scalar(&sql).fetch_all(pool).await?;
+        let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+            .fetch_all(pool)
+            .await?;
         versions.extend(found);
     }
     Ok(versions)
@@ -592,7 +595,7 @@ impl<'a> Restore<'a> {
         let wanted = references(&mut db).await?;
         drop(db);
         let mut gone_for_good = Vec::new();
-        for (key, reference) in &wanted {
+        for (key, reference) in wanted.iter().filter(|(_, reference)| !reference.given_up) {
             let bytes = there.get(key.as_str()).copied();
             // The files with a history are read whole, below.
             let whole = bytes.is_some_and(|b| reference.bytes.is_none_or(|want| want == b));
@@ -804,11 +807,20 @@ mod tests {
         let reference = |sha: &str| Reference {
             sha256: Some(sha.into()),
             bytes: Some(3),
+            given_up: false,
         };
+        let given_up = |sha: &str| Reference {
+            given_up: true,
+            ..reference(sha)
+        };
+        // Nothing is wrong with these, but the second one counts again if it is right.
+        assert!(!given_up("aa").wrong(None) && !given_up("aa").wrong(Some(("bb", 3))));
+        assert!(reference("aa").wrong(None) && !reference("aa").wrong(Some(("aa", 3))));
         let wanted = [
             ("good".to_owned(), reference("aa")),
             ("altered".to_owned(), reference("bb")),
             ("lost".to_owned(), reference("cc")),
+            ("given up".to_owned(), given_up("dd")),
         ]
         .into();
         let mut report = Report::default();

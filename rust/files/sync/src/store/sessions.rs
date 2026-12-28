@@ -5,7 +5,7 @@ use crate::{
         watch::Watched,
     },
 };
-use sqlx::{PgConnection, Row, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row, postgres::PgRow};
 use std::ops::Range;
 
 #[derive(Clone, Debug)]
@@ -233,6 +233,10 @@ pub(crate) async fn mark_session(db: &mut PgConnection, id: &str, mark: Mark) ->
     };
     // `set` is one of the literals above.
     let query = format!("UPDATE drive_sessions SET {set} WHERE id=$1 AND $2::bigint IS NOT NULL");
-    sqlx::query(&query).bind(id).bind(value).execute(db).await?;
+    sqlx::query(AssertSqlSafe(query))
+        .bind(id)
+        .bind(value)
+        .execute(db)
+        .await?;
     Ok(())
 }
