@@ -1,10 +1,11 @@
 //! Opens the app 100 times in one process, and counts what is left. The README says
 //! why it counts the way it does.
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::{collections::BTreeMap, fmt::Write, thread::sleep, time::Duration};
 
 use super::{audio, ensure};
 use crate::{
+    android::since,
     heap,
     phone::{APP, Outcome, Phone},
 };
@@ -26,6 +27,15 @@ fn held(phone: &Phone, process: &str) -> Outcome<Held> {
     let pid = phone.pid(process)?;
     let pid = pid.ok_or_else(|| format!("{process} isn’t running"))?;
     let answer = phone.shell(&format!("am dumpheap -g {pid} {DUMP}"))?;
+    // Not every version waits until all of it is written.
+    let mut size = 0;
+    phone.until("whole heap dump", 60, || {
+        let now = phone.shell(&format!("stat -c %s {DUMP}"))?;
+        let now = now.trim().parse().unwrap_or(0);
+        let last = std::mem::replace(&mut size, now);
+        sleep(Duration::from_millis(300));
+        Ok((now > 0 && now == last).then_some(()))
+    })?;
     let dump = phone.shell_bytes(&format!("cat {DUMP}"))?;
     phone.shell(&format!("rm -f {DUMP}"))?;
     let held = heap::global_references(&dump).ok_or_else(|| {
@@ -127,8 +137,11 @@ fn activities(phone: &Phone) -> Outcome<u64> {
 pub fn hundred(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.fresh("")?;
-    for permission in ["RECORD_AUDIO", "POST_NOTIFICATIONS"] {
-        phone.shell(&format!("pm grant {APP} android.permission.{permission}"))?;
+    phone.shell(&format!("pm grant {APP} android.permission.RECORD_AUDIO"))?;
+    if since(33) {
+        phone.shell(&format!(
+            "pm grant {APP} android.permission.POST_NOTIFICATIONS"
+        ))?;
     }
     let pid = phone.pid(APP)?.ok_or("the app isn’t running")?;
     let sessions = phone.counter("sessions")?;

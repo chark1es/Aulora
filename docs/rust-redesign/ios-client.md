@@ -1,0 +1,110 @@
+# iPhone app: plan
+
+Written 28 December 2026, for milestone M6. The app replaces 1.x in the App Store under the same bundle ID.
+Where this disagrees with [the architecture](architecture.md), the architecture wins. The desktop has a plan
+of its own, `desktop-client.md`, and its rules for accounts, lost access and signing out hold here too.
+
+## Who decides what
+
+| Part | What it holds | Knows about |
+| --- | --- | --- |
+| [`aulora-account`](../../rust/crates/account/README.md) | Everyone who is signed in: connections, sign-ins, lists. Also the network's own thread | No UIKit |
+| [`aulora-screens`](../../rust/crates/screens/README.md) | What every open screen shows and what a tap means, for both phones | No UIKit |
+| `aulora-conversation`, `aulora-client-chat` | An open conversation, as data in and data out | No UIKit |
+| [`aulora-storage`](../../rust/crates/storage/README.md) | One account's data on this phone, sealed | The disk |
+| [`aulora-ui-uikit`](../../rust/crates/ui-uikit/README.md) | Stacks of screens, callbacks, text, speech, and who owns what between Rust and UIKit | UIKit, and no account |
+| [`apps/mobile-ios`](../../rust/apps/mobile-ios/README.md) | The screens, the keychain, the certificate check, notices, sound | Everything |
+
+What a screen shows and what a tap means is decided without UIKit and tested on Linux. UIKit draws it, and
+reports what a person did. Everything that is the same on both phones is written once.
+
+## Rules that every slice keeps
+
+- **UIKit's own parts.** Navigation bars, back swipe, sheets, menus, text fields and text selection are the
+  system's. Tokens give colors, fonts and spacing.
+- **Every workspace keeps its stack.** Going to another workspace, or getting there by a notice, leaves the
+  first as it was: what is open, how far it was scrolled, what was half written.
+- **The app can end at any moment.** Drafts, unfinished edits and unsent messages go to the account's sealed
+  store while someone types. Where someone was goes to a small file with IDs and no text. The next start
+  brings back both.
+- **Text that is being composed stays in its field.** Nothing redraws, resizes or replaces a field while it
+  has marked text, and nothing is sent without it.
+- **Focus, cursor and keyboard stay** through a rotation, another text size and another theme.
+- **Lost access removes** what it showed at once, on every stack. Only `News::Closed` means that.
+- **Signing out** ends the connection first and asks before unsent work would go.
+- **What waits, says so.** Offline, sending and refused are words on the screen, and VoiceOver hears each
+  change once.
+- **A check has to be able to fail.** Each check in the simulator is also run once against a planted fault.
+
+## Slices
+
+Each is one or more PRs. Host tests cover refusal, retry, a restart and lost access. The simulator job covers
+what only UIKit shows.
+
+| | What someone sees at the end | Needs |
+| --- | --- | --- |
+| **0. Foundation** | Nothing new. The rules of memory, stacks, text, saved state, keychain, certificate check and the network's thread | `aulora-account` (#223) |
+| **1. The simulator job** | Nothing new. CI opens the app from outside and checks it, on an older iOS and the newest | 0 |
+| **2. Signing in** | Adding a workspace by its address. Password, second factor, a provider in the system's sign-in sheet, registering, a new password. Still signed in after a restart | 0 |
+| **3. Workspaces and lists** | Several workspaces with a switcher, channels and conversations with their counts, joining with an invite, signed-in devices, signing out | 2 |
+| **4. Reading** | Messages, older ones on the way up, threads, typing, where the unread begin. Cached content at once and offline | 3, `aulora-conversation` |
+| **5. Writing** | Send, answer, edit, delete, react, mention. Drafts and unsent messages survive everything | 4 |
+| **6. Finding** | Search over people, conversations and messages, links to a message | 4 |
+| **7. Files** | Camera, photos, documents and the clipboard, previews, saving and sharing | 5 |
+| **8. Notices** | Push, badges over all workspaces, do not disturb, and the way from a notice to its message | 3, the relay, the owner's key |
+| **9. Voice** | Joining a call, mute, speaker, headset and Bluetooth, interruptions, taking over a seat. Only while the app is in front | 3, `crates/media` |
+| **10. Board, Notes, GitHub, Calendar** | Each as a section of its own | 3, one after the other |
+| **11. Drive, meetings, moderation, bots' messages** | As in the [release matrix](feature-audit.md#platform-release-matrix) | 3 |
+| **12. The store** | In place over 1.x: profiles taken over, recovery file kept for Files, review mode, signed builds | all |
+
+4 to 11 can run beside each other once 3 is done, except where a row names another. The offline demo stays
+until slice 4 shows the same, because its checks for typing and composition are worth keeping.
+
+## The simulator job
+
+One job on one Mac, on `macos-15`. That image has iOS 18.5 and 26.2, so nothing has to be downloaded. Goal:
+under 20 minutes with a warm cache.
+
+1. **Before the Mac:** Linux lints `ui-uikit` and runs every host test. The Mac starts only if that passed.
+2. **Build once:** the app, the checks and the server for this Mac, with one cache. Building the server cold
+   takes longest, so the cache is saved on `main`.
+3. **The checks are Rust too.** They drive the app with Apple's XCUIAutomation through `objc2`, from a process of
+   their own, as Android's device tests do. `xcodebuild test-without-building` runs them. No Xcode project and
+   no Swift.
+4. **Both systems, one after the other,** on the same build.
+
+| Check | How it can fail |
+| --- | --- |
+| Name, role and size of every control, at the standard and the largest text size, in portrait and landscape | Apple's own accessibility audit, and 44 points |
+| Typing with composition, on the system's Japanese keyboard | Text that is lost, doubled or sent half |
+| Rotation, another theme and text size while typing | Focus, cursor or text are gone |
+| The app killed and opened again | Another screen, a lost draft |
+| Right to left, with the pseudo-language that iOS has for it | A control on the wrong side |
+| Signing in against the real server, and a session that ends there | Whatever breaks between the two |
+| 100 reopens and 100 times in and out of a conversation | Apple's `leaks`, and the number of our objects by class in `heap` |
+
+What it can't show: real keyboards, VoiceOver by ear, sound, push, smoothness. Those stay with the phones.
+
+**Two things to prove first,** because the documentation doesn't settle them: that a test bundle which Rust
+built runs in Apple's test runner, and that the keychain works in an app that is only signed ad hoc. If the
+first fails, the smallest wrapper in Objective-C is generated. If the second fails, the checks use a
+signature with made-up entitlements.
+
+## What only the owner can provide
+
+| What | For | When |
+| --- | --- | --- |
+| Apple team, distribution certificate and profile for `dev.spwnd.aulora` | Signed builds | Slice 12. A build for phones before that needs a development profile |
+| Push key (APNs) for the bundle ID, in the relay | Notices | Slice 8 |
+| TestFlight group, App Store texts, privacy answers, export compliance | Testers and review | From slice 5 on |
+| An iPhone 15, and the oldest iPhone that should work | What the simulator can't show | From slice 2 on |
+| Associated domain on the servers, or the decision to keep `aulora://` only | Links that open the app | Slice 3 |
+
+## Open
+
+- **The oldest iOS** is 18 for now, and the owner has the last word. The number is in one place,
+  `MinimumOSVersion` in [Info.plist](../../rust/apps/mobile-ios/ios/Info.plist). 1.x runs on 16.4 and later, so
+  this leaves out the iPhone 8, 8 Plus and X, and everyone who doesn't update. iOS 17 runs on the same phones as
+  18, so it is no way in between. 16.4 would mean downloading that system for a check before each release.
+- **iPad.** 1.x runs there, stretched. The proposal is the same for 2.0, and a layout with two columns later.
+- **Fonts.** DM Sans and Space Grotesk come with slice 2, scaled by the person's text size.

@@ -20,6 +20,11 @@ jni::bind_java_type! {
             name = "nativeOnNewIntent",
             fn = callbacks::activity::on_new_intent,
         },
+        static extern fn on_back_pressed {
+            sig = (session: jlong, owner: SpikeActivity),
+            name = "nativeOnBackPressed",
+            fn = callbacks::activity::on_back_pressed,
+        },
         static extern fn on_pause {
             sig = (session: jlong, owner: SpikeActivity),
             name = "nativeOnPause",
@@ -146,6 +151,11 @@ jni::bind_java_type! {
             sig = (session: jlong, owner: MainActivity, intent: Intent),
             name = "nativeOnNewIntent",
             fn = callbacks::main::on_new_intent,
+        },
+        static extern fn on_back_pressed {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnBackPressed",
+            fn = callbacks::main::on_back_pressed,
         },
         static extern fn on_start {
             sig = (session: jlong, owner: MainActivity),

@@ -20,7 +20,7 @@ use jni::{
 use crate::{
     Screen,
     android::Activity,
-    diagnostics,
+    diagnostics, older,
     registry::{Numbered, Registry},
     widgets::Style,
 };
@@ -37,6 +37,8 @@ pub struct Host {
     number: Cell<jint>,
     /// Whether a keyboard covers part of the window.
     keyboard: Cell<bool>,
+    /// Whether the screen has something to go back to.
+    goes_back: Cell<bool>,
     shown: RefCell<Option<Rc<dyn Screen>>>,
 }
 
@@ -52,13 +54,14 @@ impl Host {
         diagnostics::count(|counts| &counts.sessions);
         // Before Android 15 the window would make room for the bars by itself.
         let window = activity.get_window(env)?;
-        window.set_decor_fits_system_windows(env, false)?;
+        older::use_whole_window(env, &window)?;
         let host = Rc::new(Self {
             id,
             style: Style::load(env, activity)?,
             activity: env.new_global_ref(activity)?,
             number: Cell::new(0),
             keyboard: Cell::new(false),
+            goes_back: Cell::new(false),
             shown: RefCell::default(),
         });
         HOSTS.with_borrow_mut(|hosts| hosts.insert(id, host.clone()));
@@ -90,6 +93,22 @@ impl Host {
         self.shown.replace(Some(screen.clone()));
         screen.fill(env, self)?;
         self.activity.set_content_view(env, screen.root())
+    }
+
+    pub(crate) fn set_goes_back(&self, wanted: bool) {
+        self.goes_back.set(wanted);
+    }
+
+    /// Back, as Android asks an activity for it before Android 13. Without anything to go
+    /// back to, the app leaves the screen and stays as it is, as in newer versions.
+    pub fn go_back(&self, env: &mut Env) -> Result<()> {
+        match self.shown() {
+            Some(shown) if self.goes_back.get() => {
+                diagnostics::count(|counts| &counts.back_taken);
+                shown.back(env, self)
+            }
+            _ => self.activity.move_task_to_back(env, true).map(drop),
+        }
     }
 
     pub(crate) fn set_keyboard(&self, open: bool) {

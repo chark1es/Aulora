@@ -66,7 +66,7 @@ bind! { AudioFocusRequestBuilder => "android.media.AudioFocusRequest$Builder",
         fn set_will_pause_when_ducked(pause: jboolean) -> AudioFocusRequestBuilder,
     },
 }
-bind! { OnCommunicationDeviceChangedListener => "android.media.AudioManager$OnCommunicationDeviceChangedListener", }
+bind! { #[jni(requires = since(31))] OnCommunicationDeviceChangedListener => "android.media.AudioManager$OnCommunicationDeviceChangedListener", }
 bind! { AudioDeviceCallback => "android.media.AudioDeviceCallback", }
 bind! { AudioDeviceInfo => "android.media.AudioDeviceInfo",
     methods {
@@ -77,20 +77,33 @@ bind! { AudioDeviceInfo => "android.media.AudioDeviceInfo",
 bind! { AudioManager => "android.media.AudioManager",
     methods {
         fn abandon_audio_focus_request(request: AudioFocusRequest) -> jint,
+        #[jni(requires = since(31))]
         fn add_on_communication_device_changed_listener(
             executor: Executor,
             listener: OnCommunicationDeviceChangedListener
         ),
+        #[jni(requires = since(31))]
         fn clear_communication_device(),
+        #[jni(requires = since(31))]
         fn get_available_communication_devices() -> JList,
+        #[jni(requires = since(31))]
         fn get_communication_device() -> AudioDeviceInfo,
+        fn get_devices(kinds: jint) -> AudioDeviceInfo[],
+        fn is_bluetooth_sco_on() -> jboolean,
+        fn is_speakerphone_on() -> jboolean,
         fn register_audio_device_callback(callback: AudioDeviceCallback, handler: Handler),
+        #[jni(requires = since(31))]
         fn remove_on_communication_device_changed_listener(
             listener: OnCommunicationDeviceChangedListener
         ),
         fn request_audio_focus(request: AudioFocusRequest) -> jint,
+        #[jni(requires = since(31))]
         fn set_communication_device(device: AudioDeviceInfo) -> jboolean,
+        fn set_bluetooth_sco_on(on: jboolean),
         fn set_mode(mode: jint),
+        fn set_speakerphone_on(on: jboolean),
+        fn start_bluetooth_sco(),
+        fn stop_bluetooth_sco(),
         fn unregister_audio_device_callback(callback: AudioDeviceCallback),
     },
 }

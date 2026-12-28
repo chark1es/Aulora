@@ -2,16 +2,13 @@
 
 use std::rc::Rc;
 
+use aulora_screens::view::{self, Action, Kind, Typed};
 use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
-use crate::{
-    android::*,
-    app::App,
-    client::view::{self, Action, Kind, Typed},
-};
+use crate::{android::*, app::App};
 
 pub struct Form {
     app: Rc<App>,

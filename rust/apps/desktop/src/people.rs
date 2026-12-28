@@ -2,7 +2,7 @@
 //! and does the work. This turns it into what the shell shows.
 use crate::trust::SystemTrust;
 use aulora_account::{
-    Account, Accounts, Act, Desk, Do, Event, Happened, Now, Setup, Status, Step, Told, explain,
+    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
     read,
 };
 use aulora_api::{
@@ -54,6 +54,9 @@ impl SecretVault for KeyStore {
         Self::there()?.delete(name)
     }
 }
+
+const UNOPENED: &str = "What Aulora has kept of one of your servers on this computer can’t be \
+    opened. It stays there, and until it can be opened again nothing new is kept.";
 
 pub struct People {
     desk: Desk<VaultKeys<KeyStore>>,
@@ -197,22 +200,7 @@ impl People {
     }
 
     fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
-        match happened {
-            Happened::Event(event) => self.hear(event, cx),
-            Happened::Opened { how: Ok(_), .. } => {}
-            Happened::Opened {
-                how: Err(error), ..
-            } => {
-                // It names no account and no file.
-                record(Level::Error, "storage", format!("open: {error}"));
-            }
-            Happened::Cleared(true) => {}
-            Happened::Cleared(false) => self.say(CLEAR_FAILED, cx),
-        }
-    }
-
-    fn hear(&mut self, event: Event, cx: &mut Context<Self>) {
-        let step = self.desk.handle(event);
+        let step = self.desk.handle(happened);
         self.follow(step, cx);
     }
 
@@ -233,6 +221,16 @@ impl People {
     fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
         for told in step.told {
             self.take(told, cx);
+        }
+        for trouble in step.trouble {
+            match trouble {
+                // It names no account and no file.
+                Trouble::Unopened { error, .. } => {
+                    record(Level::Error, "storage", format!("open: {error}"));
+                    self.say(UNOPENED, cx);
+                }
+                Trouble::Uncleared => self.say(CLEAR_FAILED, cx),
+            }
         }
         if let Some(page) = step.browse {
             cx.open_url(&page);

@@ -1,5 +1,18 @@
 # Aulora for iOS
 
+The app for 2.0 is planned in [ios-client.md](../../../docs/rust-redesign/ios-client.md). What it stands on is
+here and in [`aulora-ui-uikit`](../../crates/ui-uikit/README.md):
+
+| File | Job |
+| --- | --- |
+| [`vault.rs`](src/vault.rs) | The sign-ins, and why nobody is signed in who installs the app again |
+| [`keychain.rs`](src/keychain.rs) | The one keychain item that it uses. It stays on this phone |
+| [`trust.rs`](src/trust.rs) | iOS judges every server's certificate, also with an authority that somebody installed |
+
+Nothing uses them yet. What opens today is the demo that the rest of this page is about.
+
+# The demo
+
 The first piece of the Rust iOS app: a conversation list and a chat, in native
 UIKit through [objc2](https://docs.rs/objc2). It runs offline on the sample
 conversations in [`aulora-chat`](../../crates/chat/src/lib.rs). There is no account or network,
@@ -35,7 +48,7 @@ Colors follow the system's light or dark setting, including while the app is ope
 
 ## Run it in the simulator
 
-You need an Apple silicon Mac, Xcode with an iOS 16 or later simulator, and
+You need an Apple silicon Mac, Xcode with an iOS 18 or later simulator, and
 rustup.
 
 ```sh
@@ -48,11 +61,12 @@ The app is signed ad hoc, so it needs no Apple account, certificate or profile. 
 bundle ID is `dev.spwnd.aulora.rust-preview`, so it installs beside the released
 app and never replaces it. Device builds and store signing aren't set up.
 
-To type-check without a Mac, run this from `rust/`:
+To type-check what the screens stand on without a Mac, run this from `rust/`. The app itself needs one,
+because its libraries for TLS have C code:
 
 ```sh
 rustup target add aarch64-apple-ios-sim
-cargo clippy --locked -p aulora-mobile-ios --target aarch64-apple-ios-sim -- -D warnings
+cargo clippy --locked -p aulora-ui-uikit --target aarch64-apple-ios-sim -- -D warnings
 ```
 
 On other systems the binary only prints a pointer to this file, which keeps
@@ -69,7 +83,7 @@ On other systems the binary only prints a pointer to this file, which keeps
 | `src/copy.rs` | A message's long-press menu and VoiceOver actions, and copying |
 | `src/edit.rs` | The sheet that edits a message you sent |
 | `src/header.rs` | Each screen's title and its "Offline" cue |
-| `src/theme.rs` | Light and dark Ember Loam colors, and Dynamic Type text |
+| [`ui-uikit/src/theme.rs`](../../crates/ui-uikit/src/theme.rs) | Light and dark Ember Loam colors, and Dynamic Type text |
 
 - **Drafts** are saved on every committed edit and again before going back.
   Text an input method is still composing stays in the editor until it's

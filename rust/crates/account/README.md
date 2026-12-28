@@ -11,8 +11,9 @@ first. Add only what both need. What one app alone uses stays in that app.
 | --- | --- | --- |
 | `account`, `lists`, `enter`, `client` | Decide what to do, from what happened. No thread, clock, file or network, so all of it runs in tests | Moved from `apps/mobile-android/src/client` |
 | `net` | Requests and the live connection. Whom to trust is a parameter | Moved from `apps/mobile-android/src/net/server.rs` |
-| `desk` | `Desk`: all of it together for an app on a computer. It uses the three below | Desktop |
-| `hands` | One thread for the network, and one for the key store | Desktop |
+| `thread` | The network's own thread: it carries out every `Do` but `Browse`, and wakes the main thread when something happened. The app passes in its `Vault` and its `Trust` | iOS, after Android's `net/mod.rs` |
+| `desk` | `Desk`: all of it together for an app on a computer. It uses the three below and `thread` | Desktop |
+| `hands` | `thread` for a computer, whose key store has a thread of its own: it can wait for a person | Desktop |
 | `vault` | The sign-ins in a computer's key store | Desktop |
 | `shelf` | One account's `aulora-storage` in a thread of its own | Desktop |
 
@@ -44,7 +45,7 @@ an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do
 
 `Desk` is told where files go, which key store there is and whom to trust. It answers each call with a
 `Step`: what was told, and a page to open. What other threads bring comes through its callback as `Happened`,
-from any thread. Hand it to the thread that has the `Desk`, and an `Event` in it to `Desk::handle`.
+from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::handle`.
 
 - **Sign-ins** have an entry each in the key store, because Windows takes 2,560 bytes for one. One more entry
   lists them, and names an entry before it is written. A file without content, `signed-in`, says that there is

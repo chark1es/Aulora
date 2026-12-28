@@ -5,12 +5,18 @@ use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
+    time::Duration,
 };
 
 use aulora_storage::{
     Account as Owner, DataKey, Error, KeyError, KeyProvider, MemoryBackend, Options, Persistence,
     SqliteBackend, Store,
 };
+
+/// How long to wait for an earlier store of the same account to go: a little longer than
+/// signing out can take.
+const WAIT: Duration = Duration::from_millis(200);
+const WAITS: u32 = 175;
 
 /// Where the stores of all accounts are.
 pub struct Place<K> {
@@ -25,8 +31,16 @@ impl<K: KeyProvider + 'static> Place<K> {
     }
 
     fn open(&self, owner: &Owner) -> Result<Store, Error> {
-        let disk = SqliteBackend::open(&self.root, owner)?;
-        Store::open(disk, (self.keys)(), owner.clone(), Options::default())
+        let mut disk = SqliteBackend::open(&self.root, owner);
+        // Someone can sign out and in again before the server has answered the first.
+        for _ in 0..WAITS {
+            if !matches!(disk, Err(Error::InUse)) {
+                break;
+            }
+            thread::sleep(WAIT);
+            disk = SqliteBackend::open(&self.root, owner);
+        }
+        Store::open(disk?, (self.keys)(), owner.clone(), Options::default())
     }
 
     /// Also if it can't be opened.
@@ -163,7 +177,7 @@ fn serve(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, sync::mpsc::channel, time::Duration};
+    use std::{fs, sync::mpsc::channel};
 
     use aulora_storage::{SecretVault, VaultKeys};
     use zeroize::Zeroizing;
@@ -256,6 +270,24 @@ mod tests {
         );
         assert!(!file(&owner(user).storage_name()).exists());
         let (shelf, _) = open(user);
+        assert_eq!(ask(&shelf, |store| store.cursor("s").unwrap()), None);
+        close(shelf, user);
+    }
+
+    #[test]
+    fn signing_in_again_waits_for_the_old_store_to_go() {
+        let user = "liv";
+        let (shelf, _) = open(user);
+        ask(&shelf, |store| store.snapshot("s", 3, &[]).unwrap());
+        shelf.sign_out(
+            || {
+                thread::sleep(Duration::from_millis(500));
+                true
+            },
+            |_| {},
+        );
+        let (shelf, how) = open(user);
+        assert_eq!(how, Ok(Persistence::Durable));
         assert_eq!(ask(&shelf, |store| store.cursor("s").unwrap()), None);
         close(shelf, user);
     }

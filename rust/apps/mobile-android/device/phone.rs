@@ -28,6 +28,8 @@ use crate::{
 
 pub const APP: &str = "dev.spwnd.aulora.rustspike";
 pub const ACTIVITY: &str = "dev.spwnd.aulora.rustspike/.SpikeActivity";
+/// The app itself. The other one is the trial of M7.
+pub const MAIN: &str = "dev.spwnd.aulora.rustspike/.MainActivity";
 const KEYBOARD_ID: &str = "dev.spwnd.aulora.rustspike.device/.ScriptedKeyboard";
 
 // Values of public constants in the Android SDK.
@@ -40,6 +42,8 @@ pub const ACTION_SET_TEXT: jint = 0x20_0000;
 const ACTION_SCROLL_TO_POSITION: jint = 0x0102_0037;
 const ARGUMENT_ROW: &str = "android.view.accessibility.action.ARGUMENT_ROW_INT";
 const ARGUMENT_TEXT: &str = "ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE";
+/// Android 14, the first where a test can drop its copies of the screen.
+const CLEARS: u32 = 34;
 const WINDOW_INPUT_METHOD: jint = 2;
 const FLAG_REPORT_VIEW_IDS: jint = 0x10;
 const FLAG_RETRIEVE_INTERACTIVE_WINDOWS: jint = 0x40;
@@ -169,7 +173,13 @@ fn read(env: &mut Env, node: &AccessibilityNodeInfo) -> Result<Node> {
         let shown = node.get_text(env)?;
         let description = node.get_content_description(env)?;
         let hint = node.get_hint_text(env)?;
-        let state = node.get_state_description(env)?;
+        // Before Android 11, a state is part of the name.
+        let state = if since(30) {
+            let state = node.get_state_description(env)?;
+            text(env, &state)?
+        } else {
+            String::new()
+        };
         // An empty field reports its hint as its text.
         let shown = if node.is_showing_hint_text(env)? {
             String::new()
@@ -187,7 +197,7 @@ fn read(env: &mut Env, node: &AccessibilityNodeInfo) -> Result<Node> {
             text: shown,
             description: text(env, &description)?,
             hint: text(env, &hint)?,
-            state: text(env, &state)?,
+            state,
             bounds: bounds(env, &rect)?,
             visible: node.is_visible_to_user(env)?,
             enabled: node.is_enabled(env)?,
@@ -225,6 +235,11 @@ type Visit<'a> = dyn FnMut(&mut Env, &AccessibilityNodeInfo, Node) -> Result<boo
 
 /// Visits a node and everything in it, until `visit` returns true.
 fn walk(env: &mut Env, node: &AccessibilityNodeInfo, visit: &mut Visit) -> Result<bool> {
+    // See `Phone::forget`. Without that, each copy has to be renewed by itself. One that
+    // can't be is of a view that is gone.
+    if !since(CLEARS) && !node.refresh(env)? {
+        return Ok(false);
+    }
     let seen = read(env, node)?;
     if visit(env, node, seen)? {
         return Ok(true);
@@ -247,6 +262,8 @@ fn walk(env: &mut Env, node: &AccessibilityNodeInfo, visit: &mut Visit) -> Resul
 
 impl Phone {
     pub fn new(env: &mut Env, instrumentation: &Instrumentation) -> Result<Self> {
+        let level = BuildVersion::level(env)?;
+        let _ = LEVEL.set(level.unsigned_abs());
         let automation = instrumentation.get_ui_automation(env)?;
         let info = automation.get_service_info(env)?;
         let flags = info.flags(env)? | FLAG_REPORT_VIEW_IDS | FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
@@ -263,7 +280,10 @@ impl Phone {
     /// node, which it renews only when it hears of a change. So right after an action,
     /// such as moving the focus, the copy can still show how things were before.
     fn forget(&self, env: &mut Env) {
-        // Android 14 brought this. Before that, a copy only expires by itself.
+        // Older versions: see `walk`.
+        if !since(CLEARS) {
+            return;
+        }
         let cleared = env.call_method(
             self.automation.as_obj(),
             jni_str!("clearCache"),
@@ -317,7 +337,7 @@ impl Phone {
     }
 
     /// Does something to the first visible node that `wanted` accepts.
-    fn act(
+    pub fn act(
         &self,
         package: Option<&str>,
         wanted: impl Fn(&Node) -> bool,
@@ -570,11 +590,12 @@ impl Phone {
         self.until("app", 20, || Ok((!self.app()?.is_empty()).then_some(())))
     }
 
-    /// Which Android this is.
-    pub fn api(&self) -> Outcome<u32> {
-        let answer = self.shell("getprop ro.build.version.sdk")?;
-        let api = answer.trim().parse();
-        api.map_err(|_| format!("unexpected version: {answer}"))
+    /// Switches the system to dark or light, `yes` or `no`.
+    pub fn night(&self, on: &str) -> Outcome {
+        // Android 10 lets only root do it.
+        let root = if since(30) { "" } else { "su 0 " };
+        self.shell(&format!("{root}cmd uimode night {on}"))?;
+        Ok(())
     }
 
     pub fn pid(&self, process: &str) -> Outcome<Option<u32>> {
@@ -582,9 +603,21 @@ impl Phone {
         Ok(pid.trim().parse().ok())
     }
 
-    /// The app's own counters. See `diagnostics.rs`.
     pub fn counters(&self) -> Outcome<HashMap<String, u64>> {
-        let dump = self.shell(&format!("dumpsys activity {ACTIVITY}"))?;
+        self.counters_of(ACTIVITY)
+    }
+
+    /// The app's own counters. See `diagnostics.rs`.
+    pub fn counters_of(&self, activity: &str) -> Outcome<HashMap<String, u64>> {
+        // Android 10 keeps a lock while it waits for the app to answer. If the app needs
+        // that lock meanwhile, both wait until Android gives up, and then the app goes on.
+        let mut dump = String::new();
+        for _ in 0..3 {
+            dump = self.shell(&format!("dumpsys activity {activity}"))?;
+            if !dump.contains("Failure while dumping the activity") {
+                break;
+            }
+        }
         let line = dump
             .lines()
             .map(str::trim)

@@ -232,13 +232,18 @@ jobs:
             fi
           }
           check_dependencies aulora-mobile-ios aarch64-apple-ios-sim
-          cargo clippy --locked -p aulora-mobile-ios --target aarch64-apple-ios-sim -- -D warnings
+          # The app itself has C code of its libraries, which needs Apple's compiler. The Mac
+          # lints that below.
+          cargo clippy --locked -p aulora-ui-uikit --target aarch64-apple-ios-sim -- -D warnings
           # rust-android.yml lints this one for both of its targets. It has the NDK,
           # which the C parts of its cryptography need.
           check_dependencies aulora-mobile-android aarch64-linux-android
       - name: Package the iPhone simulator preview
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
-        run: apps/mobile-ios/simulator.sh --package
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          cargo clippy --locked -p aulora-mobile-ios --target aarch64-apple-ios-sim -- -D warnings
+          apps/mobile-ios/simulator.sh --package
       - run: cargo build --workspace --all-targets --locked
       - name: Compile generated Android callbacks against the SDK
         if: runner.os == 'Linux'

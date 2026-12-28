@@ -5,18 +5,21 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
     path::PathBuf,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, mpsc},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use aulora_api::identity::{Device, path};
-use aulora_api_client::News;
+use aulora_api::{
+    Code, Failure,
+    identity::{Device, path},
+};
+use aulora_api_client::{News, Reply};
 use aulora_storage::{Account as Owner, Error, KeyProvider, Persistence, SecretVault, Store};
 use rustls::crypto::CryptoProvider;
 
 use crate::{
     Accounts, Chance, Do, Event, Now, Told,
-    hands::{Hands, Revoke},
+    hands::{Hands, Source},
     lists::WORKSPACE,
     net::Trust,
     shelf::{Place, Shelf},
@@ -39,17 +42,31 @@ pub struct Setup<K, V, T> {
     pub vault: V,
 }
 
-/// Something came from another thread. Pass it to [`Desk::handle`].
-pub enum Happened {
-    Event(Event),
-    /// The store of this account is open. An error means that an earlier one can't be opened
-    /// and stays as it is, and that one in memory takes its place.
+/// Longer than a request takes at most. After that the store goes without the server.
+const REVOKE: Duration = Duration::from_secs(30);
+
+/// Something came from another thread. Pass it to [`Desk::handle`], in order.
+pub struct Happened(What);
+
+enum What {
+    Told(Source),
     Opened {
         number: u64,
         how: Result<Persistence, Error>,
     },
-    /// Someone signed out. False if some of the data may still be on this computer.
     Cleared(bool),
+    /// The store is blocked, so now the server can be told, with the request of this ticket.
+    Revoke(u64),
+}
+
+/// What went wrong with the data on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The earlier store of this account can't be opened. It stays as it is, and one in memory
+    /// takes its place.
+    Unopened { number: u64, error: Error },
+    /// Someone signed out, and some of the data may still be here.
+    Uncleared,
 }
 
 /// What the app has to do after a call.
@@ -59,6 +76,22 @@ pub struct Step {
     pub told: Vec<Told>,
     /// Open this page. If no browser does, call [`Accounts::no_browser`].
     pub browse: Option<String>,
+    pub trouble: Vec<Trouble>,
+}
+
+impl Step {
+    fn trouble(trouble: Trouble) -> Self {
+        Self {
+            trouble: vec![trouble],
+            ..Self::default()
+        }
+    }
+
+    fn join(&mut self, next: Self) {
+        self.told.extend(next.told);
+        self.browse = next.browse.or(self.browse.take());
+        self.trouble.extend(next.trouble);
+    }
 }
 
 pub struct Desk<K> {
@@ -69,6 +102,9 @@ pub struct Desk<K> {
     /// By who it belongs to, since a new sign-in to the same account has another number.
     shelves: HashMap<Owner, Shelf>,
     owners: BTreeMap<u64, Owner>,
+    /// Sessions that someone is signing out of, by the ticket of the request: that request,
+    /// until it is sent, and the store that waits for the answer.
+    revoking: BTreeMap<u64, (Option<Do>, mpsc::Sender<bool>)>,
 }
 
 impl<K: KeyProvider + 'static> Desk<K> {
@@ -79,13 +115,13 @@ impl<K: KeyProvider + 'static> Desk<K> {
     ) -> io::Result<Self> {
         let tell: Arc<dyn Fn(Happened) + Send + Sync> = Arc::new(tell);
         let mark = setup.folder.as_ref().map(|folder| folder.join("signed-in"));
-        let events = tell.clone();
+        let from = tell.clone();
         let hands = Hands::start(
-            setup.agent,
             setup.version,
+            setup.agent,
             setup.trust,
             Vault::new(setup.vault, mark),
-            Arc::new(move |event| events(Happened::Event(event))),
+            Arc::new(move |it| from(Happened(What::Told(it)))),
         )?;
         let (accounts, first) = Accounts::new(setup.device, chance());
         let keys = setup.keys;
@@ -97,6 +133,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             tell,
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
+            revoking: BTreeMap::new(),
         };
         for one in first {
             this.hands.carry_out(one);
@@ -108,8 +145,40 @@ impl<K: KeyProvider + 'static> Desk<K> {
         &self.accounts
     }
 
-    pub fn handle(&mut self, happened: Event) -> Step {
-        self.act(|accounts, now| accounts.handle(happened, now))
+    pub fn handle(&mut self, happened: Happened) -> Step {
+        match happened.0 {
+            What::Told(Source::KeyStore(event)) => self.hear_of(event),
+            What::Told(Source::Network) => {
+                let mut step = Step::default();
+                for event in self.hands.events() {
+                    step.join(self.hear_of(event));
+                }
+                step
+            }
+            What::Opened { number, how } => match how {
+                Ok(_) => Step::default(),
+                Err(error) => Step::trouble(Trouble::Unopened { number, error }),
+            },
+            What::Cleared(true) => Step::default(),
+            What::Cleared(false) => Step::trouble(Trouble::Uncleared),
+            What::Revoke(ticket) => {
+                let waiting = self.revoking.get_mut(&ticket);
+                if let Some(request) = waiting.and_then(|(request, _)| request.take()) {
+                    self.hands.carry_out(request);
+                }
+                Step::default()
+            }
+        }
+    }
+
+    fn hear_of(&mut self, event: Event) -> Step {
+        if let Event::Replied { ticket, reply, .. } = &event
+            && let Some((_, store)) = self.revoking.remove(ticket)
+        {
+            // It may have waited long enough already.
+            let _ = store.send(reply.as_ref().is_some_and(is_over));
+        }
+        self.act(|accounts, now| accounts.handle(event, now))
     }
 
     /// Lets the accounts decide something, and does it.
@@ -122,7 +191,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
         let (result, out) = decide(&mut self.accounts, now());
         let mut step = Step {
             told: self.accounts.told(),
-            browse: None,
+            ..Step::default()
         };
         // First, so that a store is there before its connection says anything.
         for told in &step.told {
@@ -159,36 +228,34 @@ impl<K: KeyProvider + 'static> Desk<K> {
     pub fn sign_out(&mut self, number: u64) -> Step {
         let owner = self.owners.remove(&number);
         let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
+        let ends = |one: &Do| matches!(one, Do::Send { ask, .. } if ask.path == path::SIGN_OUT);
         let mut revoke = None;
-        let mut step = self.act(|accounts, now| {
+        let step = self.act(|accounts, now| {
             let mut out = accounts.sign_out(number, now);
-            let ends = |one: &Do| matches!(one, Do::Send { ask, .. } if ask.path == path::SIGN_OUT);
-            if shelf.is_some()
-                && let Some(at) = out.iter().position(ends)
-                && let Do::Send {
-                    ticket,
-                    origin,
-                    token,
-                    ask,
-                } = out.remove(at)
-            {
-                revoke = Some(Revoke {
-                    ticket,
-                    origin,
-                    token,
-                    ask,
-                });
+            let at = out.iter().position(ends);
+            if let Some(at) = at.filter(|_| shelf.is_some()) {
+                revoke = Some(out.remove(at));
             }
             out
         });
-        step.browse = None;
-        if let Some(shelf) = shelf {
-            let (hands, tell) = (self.hands.clone(), self.tell.clone());
-            shelf.sign_out(
-                move || revoke.is_none_or(|revoke| hands.revoke(revoke)),
-                move |cleared| tell(Happened::Cleared(cleared)),
-            );
-        }
+        let Some(shelf) = shelf else { return step };
+        let ticket = match &revoke {
+            Some(Do::Send { ticket, .. }) => Some(*ticket),
+            _ => None,
+        };
+        let (answers, answer) = mpsc::channel();
+        self.revoking
+            .extend(ticket.map(|ticket| (ticket, (revoke, answers))));
+        let (ask, tell) = (self.tell.clone(), self.tell.clone());
+        shelf.sign_out(
+            move || {
+                let Some(ticket) = ticket else { return true };
+                // The network is the other thread's, and so is the request.
+                ask(Happened(What::Revoke(ticket)));
+                answer.recv_timeout(REVOKE).unwrap_or(false)
+            },
+            move |cleared| tell(Happened(What::Cleared(cleared))),
+        );
         step
     }
 
@@ -228,7 +295,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             return;
         }
         let tell = self.tell.clone();
-        let opened = move |how| tell(Happened::Opened { number, how });
+        let opened = move |how| tell(Happened(What::Opened { number, how }));
         // Without a thread for it the account works, and keeps nothing.
         if let Ok(shelf) = Shelf::open(self.place.clone(), owner.clone(), opened) {
             self.shelves.insert(owner, shelf);
@@ -264,7 +331,13 @@ impl<K: KeyProvider + 'static> Desk<K> {
     }
 }
 
-/// From the system's own source, which TLS uses too.
+/// Whether this answer to signing out means that the session is gone, also if it was before.
+fn is_over(reply: &Reply) -> bool {
+    let unknown = |failure: Failure| failure.code == Code::SignInRequired;
+    reply.status == 200 || serde_json::from_str(&reply.body).is_ok_and(unknown)
+}
+
+/// Source the system's own source, which TLS uses too.
 fn chance() -> Chance {
     fn fill(bytes: &mut [u8]) -> bool {
         let provider = rustls::crypto::ring::default_provider();
@@ -313,4 +386,38 @@ fn ticks() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     let since = START.get_or_init(Instant::now).elapsed();
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_that_the_server_no_longer_knows_is_over() {
+        let reply = |status, body: &str| Reply {
+            status,
+            body: body.to_owned(),
+        };
+        assert!(is_over(&reply(200, "null")));
+        let failure = Failure {
+            code: Code::SignInRequired,
+            message: String::new(),
+            retry_after_ms: None,
+        };
+        let failure = serde_json::to_string(&failure).unwrap();
+        assert!(is_over(&reply(401, &failure)));
+        assert!(!is_over(&reply(502, "<html>")));
+    }
+
+    #[test]
+    fn both_clocks_go_on() {
+        let first = now();
+        std::thread::sleep(Duration::from_millis(20));
+        let second = now();
+        assert!(second.ticks >= first.ticks + 15);
+        assert!(first.unix > 1_700_000_000_000);
+        let chance = chance();
+        assert_ne!((chance.bytes)().unwrap(), (chance.bytes)().unwrap());
+        assert!((0. ..=1.).contains(&(chance.unit)()));
+    }
 }

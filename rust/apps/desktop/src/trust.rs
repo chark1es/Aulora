@@ -51,6 +51,9 @@ fn reason(error: &Error) -> Refusal {
         NotValidForName | NotValidForNameContext { .. } => Refusal::WrongName,
         Revoked => Refusal::Revoked,
         BadEncoding => Refusal::Unreadable,
+        InvalidPurpose | InvalidPurposeContext { .. } | ApplicationVerificationFailure => {
+            Refusal::NotAllowed
+        }
         _ => Refusal::UnknownAuthority,
     }
 }
@@ -124,6 +127,10 @@ mod tests {
             (CertificateError::NotValidYet, Refusal::NotYetValid),
             (CertificateError::NotValidForName, Refusal::WrongName),
             (CertificateError::Revoked, Refusal::Revoked),
+            (
+                CertificateError::ApplicationVerificationFailure,
+                Refusal::NotAllowed,
+            ),
             (CertificateError::UnknownIssuer, Refusal::UnknownAuthority),
         ] {
             assert_eq!(reason(&Error::InvalidCertificate(why)), refusal);

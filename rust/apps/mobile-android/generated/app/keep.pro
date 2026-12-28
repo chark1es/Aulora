@@ -39,6 +39,7 @@
 -keep class androidx.recyclerview.widget.LinearLayoutManager {
     <init>(android.content.Context);
     void setStackFromEnd(boolean);
+    void scrollToPosition(int);
     void scrollToPositionWithOffset(int, int);
     int findFirstVisibleItemPosition();
     int findLastVisibleItemPosition();

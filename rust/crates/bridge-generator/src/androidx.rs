@@ -93,6 +93,7 @@ pub const LIBRARIES: &[Library] = &[
         constructors: &[&[pass(CONTEXT, "context")]],
         methods: &[
             event("setStackFromEnd", &[pass(BOOLEAN, "stack")]),
+            event("scrollToPosition", &[pass(INT, "position")]),
             event(
                 "scrollToPositionWithOffset",
                 &[pass(INT, "position"), pass(INT, "offset")],

@@ -38,20 +38,20 @@ pub fn meaning<'a>(enter: &Enter, action: &'a Action, typed: &'a Typed) -> Optio
     })
 }
 
-fn said(problem: &Problem) -> String {
+fn said(problem: &Problem, authority: &'static str) -> String {
     match problem {
-        Problem::Refused(why) => refusal(*why).to_owned(),
+        Problem::Refused(why) => refusal(*why, authority).to_owned(),
         Problem::Said(text) => text.clone(),
     }
 }
 
 /// `goes_back` says whether there is anything behind the first step.
-pub fn view(enter: &Enter, goes_back: bool) -> View {
+pub fn view(enter: &Enter, goes_back: bool, authority: &'static str) -> View {
     let busy = enter.is_busy();
     let status = if busy {
         Some("One moment…".into())
     } else {
-        enter.problem().map(|problem| said(&problem))
+        enter.problem().map(|problem| said(&problem, authority))
     };
     let Some(rules) = enter.rules() else {
         return View {
@@ -62,6 +62,7 @@ pub fn view(enter: &Enter, goes_back: bool) -> View {
                 buttons: vec![Button::main(Action::Continue, "Continue")],
                 goes_back,
                 is_list: false,
+                spot: None,
             },
             status,
             busy,
@@ -153,6 +154,7 @@ pub fn view(enter: &Enter, goes_back: bool) -> View {
             buttons,
             goes_back: true,
             is_list: false,
+            spot: None,
         },
         status,
         busy,

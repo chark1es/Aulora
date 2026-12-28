@@ -7,6 +7,7 @@
 
 mod engine;
 mod notification;
+mod output;
 
 use std::cell::{Cell, RefCell};
 
@@ -35,6 +36,8 @@ const END: &str = "end";
 // Values of public constants in the Android SDK.
 const AUDIO_SERVICE: &str = "audio";
 const FOREGROUND_SERVICE_TYPE_MICROPHONE: jint = 128;
+/// Whatever the manifest says.
+const FOREGROUND_SERVICE_TYPE_MANIFEST: jint = -1;
 const STOP_FOREGROUND_REMOVE: jint = 1;
 const AUDIOFOCUS_GAIN_TRANSIENT: jint = 2;
 const AUDIOFOCUS_REQUEST_GRANTED: jint = 1;
@@ -95,8 +98,13 @@ fn change(env: &mut Env, change: impl FnOnce(&mut Voice)) -> Result<()> {
 /// Asks for the microphone, and for a notification while it is on. Android
 /// answers at once if the person decided before.
 pub fn ask(env: &mut Env, activity: &Activity) -> Result<()> {
-    let array = JObjectArray::<JString>::new(env, 2, JString::null())?;
-    for (index, name) in [MICROPHONE, NOTIFICATIONS].into_iter().enumerate() {
+    let mut permissions = vec![MICROPHONE];
+    if since(33) {
+        // Before that, notifications are allowed until someone turns them off.
+        permissions.push(NOTIFICATIONS);
+    }
+    let array = JObjectArray::<JString>::new(env, permissions.len(), JString::null())?;
+    for (index, name) in permissions.into_iter().enumerate() {
         let name = env.new_string(name)?;
         array.set_element(env, index, &name)?;
     }
@@ -144,13 +152,14 @@ pub fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
     let context: &Context = service.as_ref();
     let hidden = !notification::allowed(env, context)?;
     let started = notification::build(env, context, Phase::Live).and_then(|notification| {
+        // Android 11 brought the type for the microphone.
+        let kind = if since(30) {
+            FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            FOREGROUND_SERVICE_TYPE_MANIFEST
+        };
         // Android ends an app that doesn't do this soon after every start.
-        service.start_foreground(
-            env,
-            notification::ID,
-            &notification,
-            FOREGROUND_SERVICE_TYPE_MICROPHONE,
-        )
+        service.start_foreground(env, notification::ID, &notification, kind)
     });
     if CALL.with_borrow(Option::is_some) {
         if started.is_err() {
@@ -321,13 +330,6 @@ fn manager<'local>(env: &mut Env<'local>) -> Result<Option<AudioManager<'local>>
     })
 }
 
-fn read_output(env: &mut Env, device: &AudioDeviceInfo) -> Result<Output> {
-    Ok(Output {
-        id: device.get_id(env)?,
-        kind: device.get_type(env)?,
-    })
-}
-
 /// Asks for one of the outputs, and shows the one that Android then uses.
 fn route(
     env: &mut Env,
@@ -336,33 +338,20 @@ fn route(
     let Some(manager) = manager(env)? else {
         return Ok(());
     };
-    let list = manager.get_available_communication_devices(env)?;
-    let mut devices = Vec::new();
-    let mut outputs = Vec::new();
-    for index in 0..list.size(env)? {
-        let device = list.get(env, index)?;
-        let device = env.cast_local::<AudioDeviceInfo>(device)?;
-        outputs.push(read_output(env, &device)?);
-        devices.push(device);
-    }
+    let devices = output::available(env, &manager)?;
+    let outputs: Vec<Output> = devices.iter().map(|(output, _)| *output).collect();
     let chosen = CALL.with_borrow_mut(|call| {
         let call = call.as_mut()?;
         choose(&outputs, &mut call.choice)
     });
     if let Some(index) = chosen {
-        // It says no if the device has just gone. Another change follows then.
-        manager.set_communication_device(env, &devices[index])?;
+        output::choose(env, &manager, &devices[index])?;
     }
     show_output(env, &manager, outputs.len())
 }
 
 fn show_output(env: &mut Env, manager: &AudioManager, outputs: usize) -> Result<()> {
-    let device = manager.get_communication_device(env)?;
-    let output = if device.is_null() {
-        None
-    } else {
-        Some(read_output(env, &device)?)
-    };
+    let output = output::current(env, manager)?;
     change(env, |state| {
         state.output = output;
         state.outputs = outputs;
@@ -406,11 +395,8 @@ impl Call {
         let kept = env.new_global_ref(&routes)?;
         Self::update(|call| call.routes = Some(kept));
         manager.register_audio_device_callback(env, &routes, &handler)?;
-        let changes = OutputListener::new(env, id, 0)?;
-        let kept = env.new_global_ref(&changes)?;
-        Self::update(|call| call.changes = Some(kept));
-        let executor = context.get_main_executor(env)?;
-        manager.add_on_communication_device_changed_listener(env, &executor, &changes)?;
+        let changes = output::listen(env, context, &manager, id)?;
+        Self::update(|call| call.changes = changes);
         outputs_changed(env, id)?;
         let notice = EngineNotice::new(env, id, 0)?;
         let engine = Engine::start(env, &handler, &notice)?;
@@ -434,13 +420,7 @@ impl Call {
                 self.manager.unregister_audio_device_callback(env, routes)
             });
         }
-        if let Some(changes) = &self.changes {
-            tidy(env, |env| {
-                self.manager
-                    .remove_on_communication_device_changed_listener(env, changes)
-            });
-        }
-        tidy(env, |env| self.manager.clear_communication_device(env));
+        output::release(env, &self.manager, self.changes.as_ref());
         tidy(env, |env| self.manager.set_mode(env, MODE_NORMAL));
         tidy(env, |env| {
             self.manager.abandon_audio_focus_request(env, &self.request)

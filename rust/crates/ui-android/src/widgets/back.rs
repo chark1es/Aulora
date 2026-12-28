@@ -1,5 +1,8 @@
 //! Android asks for Back only while something is registered. Without that, it can
 //! show where Back leads, such as the home screen, before the finger lifts.
+//!
+//! Before Android 13 there is nothing to register. The activity is asked every time, and
+//! [`Host::go_back`] answers.
 
 use std::cell::Cell;
 
@@ -14,22 +17,30 @@ use crate::{android::*, host::Host};
 
 const PRIORITY_DEFAULT: jint = 0;
 /// Android 14, the first to report the gesture itself.
-const GESTURES: jint = 34;
+const GESTURES: u32 = 34;
+/// Android 13, the first where a callback can be registered.
+const REGISTERS: u32 = 33;
 
 pub struct Back {
-    listener: Global<OnBackInvokedCallback<'static>>,
+    listener: Option<Global<OnBackInvokedCallback<'static>>>,
     registered: Cell<bool>,
 }
 
 impl Back {
     pub fn new(env: &mut Env, session: jlong, screen: jint) -> Result<Self> {
-        let listener: OnBackInvokedCallback = if BuildVersion::sdk(env)? >= GESTURES {
+        if !since(REGISTERS) {
+            return Ok(Self {
+                listener: None,
+                registered: Cell::new(false),
+            });
+        }
+        let listener: OnBackInvokedCallback = if since(GESTURES) {
             BackGestureListener::new(env, session, screen)?.into()
         } else {
             BackListener::new(env, session, screen)?.into()
         };
         Ok(Self {
-            listener: env.new_global_ref(&listener)?,
+            listener: Some(env.new_global_ref(&listener)?),
             registered: Cell::new(false),
         })
     }
@@ -39,11 +50,15 @@ impl Back {
         if self.registered.replace(wanted) == wanted {
             return Ok(());
         }
+        host.set_goes_back(wanted);
+        let Some(listener) = &self.listener else {
+            return Ok(());
+        };
         let dispatcher = host.activity.get_on_back_invoked_dispatcher(env)?;
         if wanted {
-            dispatcher.register_on_back_invoked_callback(env, PRIORITY_DEFAULT, &self.listener)
+            dispatcher.register_on_back_invoked_callback(env, PRIORITY_DEFAULT, listener)
         } else {
-            dispatcher.unregister_on_back_invoked_callback(env, &self.listener)
+            dispatcher.unregister_on_back_invoked_callback(env, listener)
         }
     }
 }

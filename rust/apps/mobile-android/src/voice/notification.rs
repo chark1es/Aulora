@@ -76,15 +76,18 @@ pub fn build<'local>(
         Phase::Interrupted => "Paused while another app uses the audio",
         _ => "The microphone is in use",
     })?;
-    NotificationBuilder::new(env, context, &channel_id)?
+    let mut builder = NotificationBuilder::new(env, context, &channel_id)?
         .set_small_icon(env, icon)?
         .set_content_title(env, &title)?
         .set_content_text(env, &text)?
         .set_content_intent(env, &open)?
-        .set_foreground_service_behavior(env, FOREGROUND_SERVICE_IMMEDIATE)?
         .set_ongoing(env, true)?
-        .add_action(env, &stop)?
-        .build(env)
+        .add_action(env, &stop)?;
+    if since(31) {
+        // Older versions never wait.
+        builder = builder.set_foreground_service_behavior(env, FOREGROUND_SERVICE_IMMEDIATE)?;
+    }
+    builder.build(env)
 }
 
 pub fn update(env: &mut Env, context: &Context, phase: Phase) -> Result<()> {
