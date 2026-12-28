@@ -49,7 +49,8 @@ function Write-InstallError([string]$Message) { Write-Error "[install] $Message"
 function Get-Slug([string]$Value) {
   return ($Value.ToLower() -replace "[^a-z0-9]+", "-").Trim("-")
 }
-$StableTagPattern = '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$'
+# Never 2.0, which is another server with an installer of its own.
+$StableTagPattern = '^v1\.(0|[1-9]\d*)\.(0|[1-9]\d*)$'
 function Get-HeadStableTag {
   $tags = @(& git -C $Root tag --points-at HEAD 2>$null | Where-Object { $_ -match $StableTagPattern })
   if ($tags.Count -eq 0) { return $null }

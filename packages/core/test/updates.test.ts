@@ -155,6 +155,7 @@ describe("release feed", () => {
     }) as typeof fetch;
 
     const found = await loadPublishedRelease({
+      sourceVersion: "0.1.0",
       manifestUrl: "https://example.com/latest.json",
       githubRepo: "chark1es/Aulora",
       channel: "stable",
@@ -165,6 +166,7 @@ describe("release feed", () => {
     expect(calls).toEqual(["https://example.com/latest.json"]);
 
     const fallback = await loadPublishedRelease({
+      sourceVersion: "0.1.0",
       manifestUrl: "https://example.com/latest.json",
       githubRepo: "chark1es/Aulora",
       channel: "stable",
@@ -183,5 +185,69 @@ describe("release feed", () => {
       }) as typeof fetch,
     });
     expect(fallback.githubRelease).toMatchObject({ tag_name: "v0.3.0" });
+  });
+});
+
+describe("a newer major version", () => {
+  const two = { version: "2.0.0", platforms: {} };
+  const release = (tag: string) => ({ tag_name: tag, prerelease: tag.includes("-") });
+
+  /** What a server of 1.9.2 is offered while GitHub and the manifest say this. */
+  async function offered(options: {
+    readonly manifest: unknown;
+    readonly latest: string;
+    readonly list: readonly string[];
+    readonly channel?: "stable" | "beta";
+  }) {
+    const channel = options.channel ?? "stable";
+    const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    const loaded = await loadPublishedRelease({
+      sourceVersion: "1.9.2",
+      manifestUrl: "https://example.com/latest.json",
+      githubRepo: "chark1es/Aulora",
+      channel,
+      fetchImpl: (async (url: string) => {
+        if (url.endsWith("latest.json")) {
+          if (options.manifest === null) throw new Error("timeout");
+          return answer(options.manifest);
+        }
+        if (url.endsWith("/latest")) return answer(release(options.latest));
+        return answer(options.list.map(release));
+      }) as typeof fetch,
+    });
+    if (loaded.manifest === undefined && loaded.githubRelease === undefined) return loaded.error;
+    return planWorkspaceUpdate({
+      sourceVersion: "1.9.2",
+      channel,
+      manifest: loaded.manifest,
+      githubRelease: loaded.githubRelease,
+    }).gitTag;
+  }
+
+  it("is never offered, and the newest release of the own one still is", async () => {
+    const list = ["v2.0.0", "v2.0.0-rc.1", "aulora-2.1.0", "v1.10.0-rc.1", "v1.9.3", "v1.9.2"];
+    list.unshift("apps-stable", "server-stable");
+    for (const manifest of [null, two]) {
+      expect(await offered({ manifest, latest: "v2.0.0", list })).toBe("v1.9.3");
+      expect(await offered({ manifest, latest: "aulora-2.1.0", list })).toBe("v1.9.3");
+      expect(await offered({ manifest, latest: "v2.0.0", list, channel: "beta" })).toBe(
+        "v1.10.0-rc.1",
+      );
+    }
+    const none = { manifest: two, latest: "v2.0.0", list: ["v2.0.0"] };
+    expect(await offered(none)).toBe("No published release found.");
+  });
+
+  it("may share a manifest that names both", async () => {
+    const manifest = { ...two, workspace: { version: "1.9.3", gitTag: "v1.9.3" } };
+    expect(await offered({ manifest, latest: "v2.0.0", list: [] })).toBe("v1.9.3");
+  });
+
+  it("is refused by the plan itself, too", () => {
+    for (const input of [{ manifest: two }, { githubRelease: release("v2.0.0") }]) {
+      expect(
+        planWorkspaceUpdate({ sourceVersion: "1.9.2", channel: "stable", ...input }),
+      ).toMatchObject({ updateAvailable: false, apply: "none", gitTag: null, error: null });
+    }
   });
 });
