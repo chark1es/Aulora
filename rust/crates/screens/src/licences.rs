@@ -16,6 +16,7 @@ pub(crate) fn list(account: u64, notices: &Notices) -> View {
         } else {
             format!("{} · {}", part.version, part.license)
         },
+        at: None,
         is_heading: false,
         badge: None,
         tap: Some((Action::OpenLicence(account, at), "Open")),
@@ -35,6 +36,7 @@ pub(crate) fn page(notices: &Notices, at: usize) -> View {
             id: rows.len() as i64,
             title: title.to_owned(),
             detail,
+            at: None,
             is_heading,
             badge: None,
             tap: None,

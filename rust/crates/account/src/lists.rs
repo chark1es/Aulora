@@ -420,13 +420,16 @@ impl Lists {
         }
     }
 
+    /// Those whose messages this person can read, also from before they came.
+    pub(crate) fn readable(&self) -> impl Iterator<Item = &Channel> {
+        let needed = [Permission::ViewChannel, Permission::ReadHistory];
+        let all = self.channels.values();
+        all.filter(move |channel| needed.iter().all(|one| channel.permissions.has(*one)))
+    }
+
     /// The channels whose messages count as unread for this person.
     pub(crate) fn counted(&self) -> BTreeSet<Id> {
-        let needed = [Permission::ViewChannel, Permission::ReadHistory];
-        let counts = |channel: &&Channel| {
-            !channel.archived && needed.iter().all(|one| channel.permissions.has(*one))
-        };
-        let counted = self.channels.values().filter(counts);
+        let counted = self.readable().filter(|channel| !channel.archived);
         counted.map(|channel| channel.id.clone()).collect()
     }
 

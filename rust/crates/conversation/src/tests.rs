@@ -699,6 +699,29 @@ fn a_deletion_isnt_undone_by_an_answer_that_is_older() {
 }
 
 #[test]
+fn a_message_is_looked_for_once_the_channel_is_here() {
+    let mut screen = Screen::new();
+    screen.run(|talk| talk.opened(None, at(0)));
+    screen.wants.clear();
+    screen.run(|talk| talk.go_to(id("m12"), at(0)));
+    screen.hear(&snapshot(100, window(50..=60, true, false), 60), 0);
+    // It would come before the snapshot, which replaces everything.
+    let asks = |want: &Want| matches!(want, Want::Ask { .. });
+    assert!(!screen.wants.iter().any(asks));
+    screen.hear(&ready(), 0);
+    let (ask, question) = screen.asked();
+    assert!(matches!(question, Question::Locate(found) if found.message == id("m12")));
+    let found = json!({"message": message(12, "theo"), "root": null,
+        "window": window(10..=15, true, true)});
+    screen.answer(ask, &found);
+    assert_eq!(screen.seqs(), [10_i64, 11, 12, 13, 14, 15]);
+    // Only once.
+    screen.wants.clear();
+    screen.hear(&ready(), 0);
+    assert!(!screen.wants.iter().any(asks));
+}
+
+#[test]
 fn a_link_to_a_reply_opens_its_thread_there() {
     let mut screen = Screen::with(window(50..=60, true, false), 60);
     let root = message(55, "theo");

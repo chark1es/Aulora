@@ -483,7 +483,8 @@ impl Client {
                 let people = found.map(|row| named(row.message).cloned().collect());
                 return self.accounts.ask_names(account, people.unwrap_or_default());
             }
-            Say::Rows { .. } | Say::Unsent | Say::Found => {}
+            Say::Found => return self.found(account, self.now),
+            Say::Rows { .. } | Say::Unsent => {}
             Say::Show {
                 channel,
                 place,
@@ -869,6 +870,7 @@ impl Client {
                 id: rows.len() as i64,
                 title,
                 detail: String::new(),
+                at: None,
                 is_heading: false,
                 badge: None,
                 tap: Some((Action::Message(room.clone(), message.clone(), does), spoken)),

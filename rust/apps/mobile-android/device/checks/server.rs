@@ -19,6 +19,7 @@ const EMAIL: &str = "Email";
 const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
 const MESSAGE: &str = "Message";
+const SEARCH: &str = "Search messages";
 const CHANNEL: &str = "north-ridge";
 
 fn open(phone: &Phone) -> Outcome {
@@ -159,7 +160,18 @@ pub fn writes(phone: &Phone) -> Outcome {
     }
     phone.until("the draft", 20, || {
         Ok((field(phone, MESSAGE)? == "And the maps").then_some(()))
-    })
+    })?;
+
+    // The search looks on the phone, and leads back to the message.
+    phone.press("Back")?;
+    press_button(phone, "Search")?;
+    field(phone, SEARCH)?;
+    phone.set_text(SEARCH, "october")?;
+    let found = phone.find_start(&format!("Mira Solen · {CHANNEL}, {FIRST}, "))?;
+    phone.picture("search")?;
+    phone.press(found.label())?;
+    said(phone, "Mira Solen", FIRST)?;
+    field(phone, MESSAGE).map(drop)
 }
 
 /// Everything that Theo sees, in the order of the list.

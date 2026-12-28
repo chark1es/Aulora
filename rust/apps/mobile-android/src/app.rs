@@ -433,6 +433,15 @@ impl App {
         self.cursor.take()
     }
 
+    /// What is in the field of the search.
+    pub fn searched(&self) -> String {
+        self.client.borrow().searched().to_owned()
+    }
+
+    pub fn search(self: &Rc<Self>, env: &mut Env, words: &str) -> Result<()> {
+        self.run(env, |client, now| client.search(words, now))
+    }
+
     pub fn act(self: &Rc<Self>, env: &mut Env, action: &Action, typed: &Typed) -> Result<()> {
         self.run(env, |client, now| client.act(action, typed, now))
     }

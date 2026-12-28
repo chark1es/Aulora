@@ -8,7 +8,10 @@ use aulora_conversation::Drawer;
 use aulora_storage::{Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Store};
 
 use super::*;
-use crate::chat::{Board, Does, Room, Said, State, Text};
+use crate::{
+    chat::{Board, Does, Room, Said, State, Text},
+    finding::PAUSE,
+};
 
 struct NoKeys;
 
@@ -330,6 +333,41 @@ fn a_message_can_be_answered_changed_and_deleted() {
     phone.act(&Action::Continue);
     assert_eq!(phone.left("chat.delete").len(), 1);
     assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+}
+
+#[test]
+fn a_word_is_found_and_its_message_opened() {
+    let mut phone = Phone::with(vec![message(1, "theo"), message(2, "mira")]);
+    let account = phone.account;
+    phone.act(&Action::Back);
+    phone.act(&Action::OpenSearch(account));
+    assert!(status(&mut phone.client).starts_with("Type a word"));
+    phone.call(|client, now| client.search("text", now));
+    assert!(status(&mut phone.client).starts_with("Searching"));
+    phone.pass(PAUSE);
+    let requests = sent(&phone.out);
+    let asked = requests
+        .iter()
+        .find(|(_, path, _)| path.ends_with("chat.messages"));
+    let (ticket, _, body) = asked.expect("the server is asked about each hit");
+    assert_eq!(body["messages"], json!(["m2", "m1"]));
+    let (ticket, found) = (*ticket, json!([message(1, "theo"), message(2, "mira")]));
+    phone.call(|client, now| client.handle(reply(ticket, 200, found), now));
+    let rows = view(&mut phone.client).rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "You · general");
+    assert_eq!((&*rows[1].detail, rows[1].at), ("text 1", Some(600_000)));
+
+    // The channel was closed a moment ago, so its stream is still there.
+    phone.client.hints();
+    phone.act(&rows[1].tap.clone().unwrap().0);
+    let room = phone.room();
+    assert_eq!(view(&mut phone.client).shape.room, Some(room.clone()));
+    assert_eq!(phone.client.hints(), [Hint::Show(room, 1)]);
+    phone.act(&Action::Back);
+    assert_eq!(view(&mut phone.client).rows.len(), 2);
+    phone.act(&Action::Back);
+    assert!(phone.client.finding.is_empty() && phone.client.ahead.is_empty());
 }
 
 #[test]

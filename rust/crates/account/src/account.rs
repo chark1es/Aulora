@@ -133,6 +133,16 @@ impl Account {
         self.lists.name().unwrap_or(self.host())
     }
 
+    /// Every channel that can be searched, with the time of its last message. The busiest
+    /// come first.
+    pub fn readable(&self) -> Vec<(Id, Option<i64>)> {
+        let last = |id: &Id| self.unread(id).and_then(|one| one.last_at);
+        let all = self.lists.readable();
+        let mut all: Vec<_> = all.map(|one| (one.id.clone(), last(&one.id))).collect();
+        all.sort_by_key(|(_, last)| std::cmp::Reverse(*last));
+        all
+    }
+
     /// How much this person hasn't read in a channel. Nothing until it is known, and where
     /// they may not read.
     pub fn unread(&self, channel: &Id) -> Option<&Unread> {

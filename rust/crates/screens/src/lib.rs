@@ -7,6 +7,7 @@
 
 pub mod chat;
 mod enter;
+mod finding;
 mod licences;
 pub mod naming;
 pub mod panes;
@@ -33,6 +34,7 @@ use serde::{Deserialize, Serialize};
 pub use self::rooms::Errand;
 use self::{
     chat::{Hint, Room},
+    finding::Finding,
     panes::Panes,
     rooms::Rooms,
     stores::Stored,
@@ -67,6 +69,8 @@ enum Pane {
     Delete(Room, Id),
     /// Words that couldn't be sent any more.
     Rescued,
+    /// The search for messages.
+    Search,
     /// What others made that is in the app.
     Licences,
     /// One of those.
@@ -123,6 +127,10 @@ pub struct Client {
     authority: &'static str,
     /// The row at the top of each list that someone left, and how much of it was above.
     spots: BTreeMap<Spot, (i64, f32)>,
+    /// The search of each workspace where it is open.
+    finding: BTreeMap<u64, Finding>,
+    /// The accounts that fill their index now.
+    ahead: BTreeSet<u64>,
     /// Only while someone reads them.
     licences: Option<Notices>,
     /// Said once, above the lists.
@@ -168,6 +176,8 @@ impl Client {
             before: Place::default(),
             authority,
             spots: BTreeMap::new(),
+            finding: BTreeMap::new(),
+            ahead: BTreeSet::new(),
             licences: None,
             notice: None,
             owed: vec![],
@@ -205,7 +215,12 @@ impl Client {
             out.extend(self.sync(now));
             let told = self.accounts.told();
             if told.is_empty() {
-                break;
+                let ahead = self.look_ahead(now);
+                if ahead.is_empty() && self.rooms.says.is_empty() {
+                    break;
+                }
+                out.extend(ahead);
+                continue;
             }
             for told in told {
                 out.extend(self.rooms.told(&mut self.accounts, &told, now));
@@ -228,11 +243,13 @@ impl Client {
     /// Call [`Client::tick`] when the clock that goes on is there. It is another one after
     /// every call.
     pub fn wake(&self) -> Option<u64> {
-        self.rooms.wake()
+        let wakes = [self.rooms.wake(), self.finding_wake()];
+        wakes.into_iter().flatten().min()
     }
 
     pub fn tick(&mut self, now: Now) -> Vec<Do> {
         let mut out = self.rooms.tick(&mut self.accounts, now);
+        out.extend(self.find_due(now));
         self.settled(&mut out, now);
         out
     }
@@ -491,6 +508,22 @@ impl Client {
                 self.panes.push(*account, Pane::Room(room));
                 return vec![];
             }
+            Action::OpenSearch(number) => {
+                self.notice = None;
+                self.spots.remove(&Spot::Search(*number));
+                self.panes.push(*number, Pane::Search);
+                return vec![];
+            }
+            Action::MoreResults(number) => return self.more_results(*number, now),
+            Action::OpenMessage(account, channel, message) => {
+                self.notice = None;
+                let room = Room {
+                    account: *account,
+                    channel: channel.clone(),
+                    thread: None,
+                };
+                return self.open_message(room, message.clone(), now);
+            }
             Action::OpenLicences(number) => {
                 self.notice = None;
                 self.spots.remove(&Spot::Licences(*number));
@@ -661,6 +694,11 @@ impl Client {
                 self.room(room, notice, status)
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
+            Pane::Search => {
+                let number = account.number;
+                let (talks, finding) = (self.rooms.talks(number), self.finding.get(&number));
+                finding::view(account, &mut self.numbers, talks, finding)
+            }
             Pane::Licences => {
                 let notices = self.licences.get_or_insert_with(Notices::of_this_app);
                 licences::list(account.number, notices)
@@ -691,6 +729,7 @@ impl Client {
                 }
                 None => account.host().to_owned(),
             },
+            at: None,
             is_heading: false,
             badge: waiting(account),
             tap: Some((Action::OpenWorkspace(account.number), "Open")),
@@ -796,6 +835,7 @@ fn channels(
             id: numbers.of(account, format!("group {:?}", group.kind)),
             title: group.title,
             detail: String::new(),
+            at: None,
             is_heading: true,
             badge: None,
             tap: None,
@@ -806,6 +846,7 @@ fn channels(
                 badge: account.unread(&entry.id).and_then(unread),
                 title: entry.title,
                 detail: entry.detail,
+                at: None,
                 is_heading: false,
                 tap: Some((Action::OpenChannel(account.number, entry.id), "Open")),
             });
@@ -813,12 +854,15 @@ fn channels(
     }
     let empty = rows.is_empty() && account.lists.name().is_some();
     let empty = empty.then(|| "No channels yet.".to_owned());
+    let mut buttons = vec![Button::other(Action::OpenSearch(account.number), "Search")];
+    let account_button = Action::OpenAccount(account.number);
+    buttons.extend(with_switch(several, account_button, "Account"));
     View {
         shape: Shape {
             title: account.name().to_owned(),
             text: None,
             fields: vec![],
-            buttons: with_switch(several, Action::OpenAccount(account.number), "Account"),
+            buttons,
             goes_back: true,
             is_list: true,
             spot: Some(Spot::Channels(account.number)),
@@ -926,6 +970,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         } else {
             platform(&session.device.platform).into()
         },
+        at: None,
         is_heading: false,
         badge: None,
         tap: (!session.current).then(|| {
@@ -938,6 +983,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         id: numbers.of(account, "about".into()),
         title: "About".into(),
         detail: String::new(),
+        at: None,
         is_heading: true,
         badge: None,
         tap: None,
@@ -946,6 +992,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         id: numbers.of(account, "licences".into()),
         title: "Licences".into(),
         detail: "What others made that is in this app".into(),
+        at: None,
         is_heading: false,
         badge: None,
         tap: Some((Action::OpenLicences(account.number), "Open")),

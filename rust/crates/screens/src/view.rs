@@ -16,6 +16,8 @@ pub enum Kind {
     Name,
     Code,
     Invite,
+    /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
+    Search,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
             Self::Name => "Your name",
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
+            Self::Search => "Search messages",
         }
     }
 
@@ -58,6 +61,10 @@ pub enum Action {
     /// Asks first.
     EndSession(u64, String),
     OpenChannel(u64, Id),
+    OpenSearch(u64),
+    MoreResults(u64),
+    /// A message with those around it: the channel, and then the message.
+    OpenMessage(u64, Id, Id),
     Message(Room, Id, Does),
     /// What others made that is in the app.
     OpenLicences(u64),
@@ -99,6 +106,7 @@ pub enum Spot {
     Channels(u64),
     Devices(u64),
     Licences(u64),
+    Search(u64),
 }
 
 impl Spot {
@@ -106,7 +114,10 @@ impl Spot {
     pub fn account(self) -> Option<u64> {
         match self {
             Self::Workspaces => None,
-            Self::Channels(number) | Self::Devices(number) | Self::Licences(number) => Some(number),
+            Self::Channels(number)
+            | Self::Devices(number)
+            | Self::Licences(number)
+            | Self::Search(number) => Some(number),
         }
     }
 }
@@ -157,6 +168,8 @@ pub struct Row {
     /// Empty for a paragraph of a longer text, which is in `detail`.
     pub title: String,
     pub detail: String,
+    /// When it was, in Unix milliseconds. The app writes it as the phone does.
+    pub at: Option<i64>,
     pub is_heading: bool,
     /// Something in it waits for this person.
     pub badge: Option<Badge>,

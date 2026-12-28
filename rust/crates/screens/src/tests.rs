@@ -649,7 +649,7 @@ fn a_workspace_is_found_again_as_it_was_left() {
     // Neither is open yet.
     assert_eq!(view(&mut client).shape.title, "Workspaces");
     tap(&mut client, Action::OpenWorkspace(first));
-    assert_eq!(labels(&mut client), ["Account", "Switch"]);
+    assert_eq!(labels(&mut client), ["Search", "Account", "Switch"]);
     tap(&mut client, Action::OpenAccount(first));
 
     tap(&mut client, Action::Switch);
@@ -672,7 +672,7 @@ fn a_workspace_is_found_again_as_it_was_left() {
     tap(&mut client, Action::SignOut(second));
     assert_eq!(view(&mut client).shape.title, "Workspaces");
     tap(&mut client, Action::OpenWorkspace(first));
-    assert_eq!(labels(&mut client), ["Account"]);
+    assert_eq!(labels(&mut client), ["Search", "Account"]);
 }
 
 #[test]

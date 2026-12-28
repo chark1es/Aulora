@@ -20,6 +20,7 @@ use jni::{
     sys::{jint, jlong},
 };
 
+use super::written;
 use crate::{android::*, app::App};
 
 const ROW: jint = 99;
@@ -325,19 +326,14 @@ impl Talk {
         Ok(())
     }
 
-    fn time(&self, env: &mut Env, host: &Host, at: i64, flags: jint) -> Result<String> {
-        let context: &Context = host.activity.as_ref();
-        DateUtils::format_date_time(env, context, at, flags)?.try_to_string(env)
-    }
-
     /// The day of a message, if the one before is from another.
     fn new_day(&self, env: &mut Env, host: &Host, said: &Said) -> Result<Option<String>> {
         // Values of `DateUtils.FORMAT_SHOW_*`: the weekday, the date and the year.
         const DAY: jint = 0x2 | 0x10 | 0x4;
         let Some(at) = said.at else { return Ok(None) };
-        let day = self.time(env, host, at, DAY)?;
+        let day = written(env, host, at, DAY)?;
         let same = match said.before {
-            Some(before) => self.time(env, host, before, DAY)? == day,
+            Some(before) => written(env, host, before, DAY)? == day,
             None => false,
         };
         Ok((!same).then_some(day))
@@ -545,7 +541,7 @@ impl Screen for Talk {
         let parts = env.new_cast_local_ref::<ViewGroup>(row)?;
         let day = self.new_day(env, host, &said)?;
         let time = match said.at {
-            Some(at) => Some(self.time(env, host, at, TIME)?),
+            Some(at) => Some(written(env, host, at, TIME)?),
             None => None,
         };
         part(env, &parts, DAY, day.as_deref())?;

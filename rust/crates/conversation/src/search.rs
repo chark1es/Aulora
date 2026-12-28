@@ -415,6 +415,8 @@ pub struct Search {
     pub problem: Option<String>,
     /// Results are here, even if there are none.
     pub is_done: bool,
+    /// More than the first page was asked for.
+    pub is_further: bool,
 }
 
 impl Search {
@@ -435,6 +437,10 @@ impl Search {
         Some(self.look(true))
     }
 
+    pub fn has_more(&self) -> bool {
+        self.end.is_some()
+    }
+
     /// The next page of the results, once someone is near their end.
     pub fn more(&mut self) -> Option<Find> {
         (self.end.is_some() && !self.is_busy).then(|| self.look(false))
@@ -443,6 +449,7 @@ impl Search {
     fn look(&mut self, anew: bool) -> Find {
         self.last += 1;
         self.anew = anew;
+        self.is_further = !anew;
         self.is_busy = true;
         self.problem = None;
         Find::Look {
