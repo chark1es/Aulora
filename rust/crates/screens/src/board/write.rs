@@ -284,11 +284,7 @@ impl Seen<'_> {
         let mut names = nameable(self.lists, None, false);
         names.roles.clear();
         let offers = offers(&names, &token).into_iter();
-        let offers = offers.map(|one| Offer {
-            name: format!("@{}", one.name),
-            kind: one.kind,
-        });
-        offers.collect()
+        offers.map(|one| Offer::named(token.mark, one)).collect()
     }
 }
 

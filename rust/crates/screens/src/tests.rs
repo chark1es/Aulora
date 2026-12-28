@@ -27,8 +27,18 @@ fn later(ticks: u64) -> Now {
 fn chance() -> Chance {
     Chance {
         unit: || 1.,
-        bytes: || Some(std::array::from_fn(|at| at as u8)),
+        bytes: some_bytes,
     }
+}
+
+/// Others with each call, so that no two IDs are the same, and the same in each run.
+fn some_bytes() -> Option<[u8; 64]> {
+    thread_local! {
+        static CALLS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    }
+    let call = CALLS.get();
+    CALLS.set(call.wrapping_add(1));
+    Some(std::array::from_fn(|at| (at as u8).wrapping_add(call)))
 }
 
 fn started(saved: Result<Saved, Unopened>) -> (Client, Vec<Do>) {

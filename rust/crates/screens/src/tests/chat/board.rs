@@ -235,7 +235,7 @@ impl Phone {
         self.act(&action);
     }
 
-    fn types(&mut self, text: &Text, typed: &str, is_composing: bool) {
+    fn writes_in(&mut self, text: &Text, typed: &str, is_composing: bool) {
         let (account, paper) = (self.account, Paper::Board(text.clone()));
         let end = typed.encode_utf16().count();
         let typing = Typing {
@@ -364,7 +364,7 @@ fn a_filter_narrows_the_columns_until_someone_clears_it() {
     phone.opens(Pane::Filter(id("b")));
     let text = Text::Filter(id("b"));
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "c2", false);
+    phone.writes_in(&text, "c2", false);
     phone.does_board(Act::Save(text));
     assert_eq!(view(&mut phone.client).shape.title, "Filter");
     phone.client.back();
@@ -427,8 +427,8 @@ fn two_people_write_the_same_title() {
     let before = view(&mut phone.client).shape;
     let fill = phone.field_of(&text).fill.unwrap();
     assert_eq!(fill.text, "Card c1");
-    phone.types(&text, "Card c1", false);
-    phone.types(&text, "Card c1 ん", true);
+    phone.writes_in(&text, "Card c1", false);
+    phone.writes_in(&text, "Card c1 ん", true);
     // The field is left alone, and so is the screen around it.
     assert_eq!(phone.field_of(&text).fill, None);
     assert_eq!(view(&mut phone.client).shape, before);
@@ -459,7 +459,7 @@ fn only_a_long_text_keeps_the_breaks_in_what_someone_pastes() {
     let title = Text::Card(id("c1"), Spot::Title);
     phone.opens(Pane::Write(title.clone()));
     assert_eq!(phone.page(&title).starts_in, Some(0));
-    phone.types(&title, "The\nladder", false);
+    phone.writes_in(&title, "The\nladder", false);
     assert_eq!(phone.field_of(&title).fill.unwrap().text, "The ladder");
     phone.does_board(Act::Save(title));
     let sent = &phone.left("board.update_card")[0]["args"];
@@ -467,7 +467,7 @@ fn only_a_long_text_keeps_the_breaks_in_what_someone_pastes() {
 
     let notes = Text::Card(id("c1"), Spot::Notes);
     phone.opens(Pane::Write(notes.clone()));
-    phone.types(&notes, "Bring:\n- maps", false);
+    phone.writes_in(&notes, "Bring:\n- maps", false);
     assert_eq!(phone.field_of(&notes).fill, None);
     // Whoever may only look gets no keyboard.
     phone.may("available", &[Permission::ViewKanban]);
@@ -479,7 +479,7 @@ fn a_text_that_isnt_saved_says_so_and_can_be_thrown_away() {
     let mut phone = Phone::at_card();
     let text = Text::Card(id("c1"), Spot::Title);
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "Ladders", false);
+    phone.writes_in(&text, "Ladders", false);
     phone.client.back();
     let row = phone.row("Ladders");
     assert_eq!(row.detail, "Not saved yet");
@@ -504,7 +504,7 @@ fn a_comment_calls_whom_it_names() {
     phone.call(|client, now| client.handle(reply(ticket, 200, theo), now));
     let text = Text::Card(id("c1"), Spot::Comment);
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "ask @the", false);
+    phone.writes_in(&text, "ask @the", false);
     let offers = phone.field_of(&text).offers;
     assert_eq!(offers[0].name, "@Theo Park");
     let (account, paper) = (phone.account, Paper::Board(text.clone()));
@@ -525,7 +525,7 @@ fn a_comment_stands_there_until_the_server_has_it_or_someone_gives_it_up() {
     let mut phone = Phone::at_card();
     let text = Text::Card(id("c1"), Spot::Comment);
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "Which nails?", false);
+    phone.writes_in(&text, "Which nails?", false);
     phone.does_board(Act::Save(text));
     // The field is free for the next one at once.
     phone.row("Write a comment");
@@ -560,7 +560,7 @@ fn a_new_card_stands_there_at_once_and_is_kept_if_the_server_refuses() {
     let mut phone = Phone::at_board();
     let text = Text::Board(id("b"), BoardSpot::NewCard("todo".into()));
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "Paint", false);
+    phone.writes_in(&text, "Paint", false);
     phone.does_board(Act::Save(text.clone()));
     // The field is empty for the next one.
     assert_eq!(phone.field_of(&text).fill.unwrap().text, "");
@@ -591,7 +591,7 @@ fn a_board_that_someone_makes_opens_in_place_of_the_form() {
     assert!(matches!(phone.client.hints()[..], [Hint::Say(_)]));
     phone.tap("Only chosen people");
     assert_eq!(phone.row("Only chosen people").check, Some(true));
-    phone.types(&Text::NewBoard, "Trail", false);
+    phone.writes_in(&Text::NewBoard, "Trail", false);
     phone.does_board(Act::Save(Text::NewBoard));
     let made = phone.left("board.create").remove(0);
     assert_eq!(
@@ -658,11 +658,11 @@ fn lost_access_takes_the_board_and_leaves_the_own_words() {
     let mut phone = Phone::at_card();
     let text = Text::Card(id("c1"), Spot::Comment);
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "Which nails?", false);
+    phone.writes_in(&text, "Which nails?", false);
     // On its way, and nobody will take it any more.
     phone.does_board(Act::Save(text.clone()));
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "The long one", false);
+    phone.writes_in(&text, "The long one", false);
     phone.hear(Server::Closed {
         stream: "board:b".into(),
         error: Failure {
@@ -711,11 +711,11 @@ fn what_someone_wrote_is_there_after_a_restart() {
     // On its way, and the server hasn't answered.
     let text = Text::Card(id("c1"), Spot::Comment);
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "Which nails?", false);
+    phone.writes_in(&text, "Which nails?", false);
     phone.does_board(Act::Save(text));
     let text = Text::Card(id("c1"), Spot::Notes);
     phone.opens(Pane::Write(text.clone()));
-    phone.types(&text, "Bring screws", false);
+    phone.writes_in(&text, "Bring screws", false);
     phone.client.hints();
     // The system stops the app, which waits for the store.
     phone.call(Client::pause);

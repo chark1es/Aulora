@@ -78,7 +78,9 @@ pub(super) fn does(who: &str, command: &str, args: &str) -> Outcome<String> {
         line.read_to_string(&mut answer).map(|_| answer)
     };
     let answer = ask().map_err(|error| format!("act.mjs doesn’t answer: {error}"))?;
-    let (head, said) = answer.split_once("\r\n\r\n").unwrap_or((answer.as_str(), ""));
+    let (head, said) = answer
+        .split_once("\r\n\r\n")
+        .unwrap_or((answer.as_str(), ""));
     ensure!(
         head.split(' ').nth(1) == Some("200"),
         "{who} can’t do {command}: {said}"

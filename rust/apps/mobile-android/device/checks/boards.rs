@@ -59,7 +59,11 @@ pub fn makes_and_moves(phone: &Phone) -> Outcome {
     // Its row says more until the server has it.
     phone.find(&title)?;
     let menu = format!("Actions for {title}");
-    audit(phone, "a board", &[("Add a card", BUTTON), (&menu, BUTTON)])?;
+    audit(
+        phone,
+        "a board",
+        &[("Add a card", BUTTON), (menu.as_str(), BUTTON)],
+    )?;
     phone.picture("board")?;
     phone.press(&menu)?;
     phone.press("To do")?;
