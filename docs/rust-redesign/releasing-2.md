@@ -38,7 +38,8 @@ previews hear of it.
 8. **Publish:** `gh workflow run rust-release.yml --ref aulora-2.0.0-rc.1 -f publish=aulora-2.0.0-rc.1`. Look at the files of
    the run, and then agree.
 9. **The first time it stops after the push of the images,** because GitHub makes new packages private. Make
-   `aulora-server`, `aulora-tools` and `aulora-proxy` public, run the failed job again, and agree again.
+   all five public: `aulora-server`, `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`. Then run the failed
+   job again, and agree again.
 10. **Install it like a stranger,** on a fresh machine, with `install.sh` from the page `server-beta` and
     `--set AULORA_UPDATE_CHANNEL=beta`. Without that setting it looks for a finished version, and there is none yet. Then
     go through [the checks for a first server](first-server-checks.md).
@@ -62,7 +63,7 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | --- | --- |
 | `plan` | Decides whether this may go out, and says everything that stands against it |
 | `web` | The web client, once for both processors |
-| `images` | `server`, `tools` and `proxy` for amd64 and arm64, on machines of that kind, with an SBOM each |
+| `images` | `server`, `tools`, `proxy`, `push` and `speech` for amd64 and arm64, on machines of that kind, with an SBOM each |
 | `programs` | `auloractl` for Linux, macOS and Windows |
 | `inventory` | Compares the licence inventory, then writes the licence texts and an SBOM of our programs |
 | `desktop`, `android`, `ios` | [Their places](#the-other-platforms) |
@@ -200,15 +201,15 @@ owners read before they update.
       private half goes into that environment as the secret `AULORA_RELEASE_PRIVATE_KEY`, and a copy somewhere offline. The public half goes into the repository
       variable `AULORA_RELEASE_KEYS`. **Whoever loses the private half can't update any server again** except by
       hand, so put a second public key there from the start, with its private half offline
-- [ ] After the first push: make the packages `aulora-server`, `aulora-tools` and `aulora-proxy` public.
-      GitHub makes them private, and `publish` stops until they aren't
+- [ ] After the first push: make the five packages `aulora-…` public. GitHub makes them private, and `publish` stops
+      until they aren't
 - [ ] A rule that nobody but you may create or move tags `aulora-*`
 - [ ] A rule that **nobody at all** may create tags `v2*` to `v9*`
 - [ ] The environment `release-signing` allows only `main`. The platforms need it for tags `aulora-*` too
 
 **Names and accounts**
 
-- [ ] That these three names on ghcr.io and the releases `server-stable`, `server-beta` and `apps-stable` are the right ones.
+- [ ] That these five names on ghcr.io and the releases `server-stable`, `server-beta` and `apps-stable` are the right ones.
       1.x has other names on ghcr.io, so its images aren't touched
 - [ ] Channels for 2.x in the stores: a second group in TestFlight with an invitation, a second closed test on
       Google Play with a group of testers, and [their variables](#the-channels-in-the-stores)
@@ -219,8 +220,7 @@ owners read before they update.
 
 **Decisions**
 
-- [ ] The programs for transcripts and for bots, which are still open. The transcriber and the push relay of a 2.0 server
-      are the images of 1.9.1, and no release of 2.x builds them
+- [ ] The program for bots, which is still open
 - [ ] The licences of what our images contain beside our own programs: BusyBox in `proxy` and Debian's
       packages in `tools` are under the GPL, which asks for an offer of their source. 1.x ships such images
       too, and nobody has reviewed it

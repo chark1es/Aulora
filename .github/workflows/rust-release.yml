@@ -124,10 +124,10 @@ jobs:
           SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
           mkdir -p "$RUNNER_TEMP/images"
-          for target in server tools proxy; do
+          for target in proxy push server speech tools; do
             docker buildx build -f rust/deploy/Dockerfile --target "$target" \
               --platform "linux/$ARCH" --provenance=false --sbom=false \
-              --build-context web="$RUNNER_TEMP/client" \
+              --build-context web="$RUNNER_TEMP/client" --build-context infra=infra \
               --build-arg AULORA_VERSION="$VERSION" --build-arg AULORA_RELEASE_KEYS="$KEYS" \
               --label org.opencontainers.image.title="aulora-$target" \
               --label org.opencontainers.image.source="$SOURCE" \
@@ -147,7 +147,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p "$RUNNER_TEMP/inventory"
-          for target in server tools proxy; do
+          for target in proxy push server speech tools; do
             "$SYFT" scan "oci-archive:$RUNNER_TEMP/images/$target-$ARCH.tar" \
               -o "spdx-json=$RUNNER_TEMP/inventory/aulora-$target-$ARCH.spdx.json"
           done
@@ -475,7 +475,7 @@ jobs:
         run: |
           skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
           owner=$(tr '[:upper:]' '[:lower:]' <<< "$GITHUB_REPOSITORY_OWNER")
-          for image in server tools proxy; do
+          for image in proxy push server speech tools; do
             to=ghcr.io/$owner/aulora-$image
             want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
             if there=$(skopeo inspect --raw "docker://$to:$VERSION" 2>/dev/null | sha256sum) &&
@@ -490,7 +490,7 @@ jobs:
           skopeo logout ghcr.io
           echo "owner=$owner" >> "$GITHUB_OUTPUT"
           # A new package on ghcr.io is private, and then nobody could install this.
-          for image in server tools proxy; do
+          for image in proxy push server speech tools; do
             want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
             skopeo inspect --no-creds --raw "docker://ghcr.io/$owner/aulora-$image@$want" > /dev/null || {
               echo "::error::aulora-$image can't be read without an account. Make the package public on GitHub, then run this job again"
@@ -517,6 +517,20 @@ jobs:
         with:
           subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-proxy
           subject-digest: ${{ steps.push.outputs.proxy }}
+          push-to-registry: false
+      - name: Say where the images come from (push)
+        if: steps.before.outputs.out != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-push
+          subject-digest: ${{ steps.push.outputs.push }}
+          push-to-registry: false
+      - name: Say where the images come from (speech)
+        if: steps.before.outputs.out != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-speech
+          subject-digest: ${{ steps.push.outputs.speech }}
           push-to-registry: false
       - name: Say where the files come from
         if: steps.before.outputs.out != 'true'

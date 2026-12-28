@@ -46,6 +46,8 @@ jobs:
           AULORA_SERVER_IMAGE: server
           AULORA_TOOLS_IMAGE: tools
           AULORA_PROXY_IMAGE: proxy
+          AULORA_PUSH_IMAGE: push
+          AULORA_SPEECH_IMAGE: speech
           POSTGRES_PASSWORD: fixture
           AULORA_DB_OWNER_PASSWORD: fixture
           AULORA_DB_SERVER_PASSWORD: fixture
@@ -311,6 +313,15 @@ jobs:
           build previous "$PREVIOUS" '' "$SOURCE" "$RUNNER_TEMP/client/previous"
           build first "$FROM" '' . "$RUNNER_TEMP/client/first"
           build next "$TO" rehearsal . "$RUNNER_TEMP/client/next"
+          # The two optional programs, once for all versions.
+          for target in push speech; do
+            echo "$target"
+            docker build --progress=plain -f rust/deploy/Dockerfile --target "$target" \
+              --build-context infra=infra -t "$REGISTRY/aulora-$target:both" rust > "$RUNNER_TEMP/build.log" 2>&1 || {
+              tail -n 80 "$RUNNER_TEMP/build.log"
+              exit 1
+            }
+          done
           # A version whose server never answers.
           printf 'FROM %s\nENTRYPOINT ["/aulora", "health"]\n' "$REGISTRY/aulora-server:next" |
             docker build -q -t "$REGISTRY/aulora-server:broken" -

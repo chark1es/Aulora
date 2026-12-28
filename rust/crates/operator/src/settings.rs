@@ -1157,17 +1157,17 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         UPDATES,
-        "AULORA_TRANSCRIBER_IMAGE",
-        "the one of 1.x",
+        "AULORA_SPEECH_IMAGE",
+        "set by the installer",
         HOST,
-        "Another image for the transcriber, by digest. It has to speak the same protocol.",
+        "The transcriber's image, by digest. Another one has to speak the same protocol, and stays when you update. On Coolify each update sets ours again.",
     ),
     set(
         UPDATES,
-        "AULORA_PUSH_RELAY_IMAGE",
-        "the one of 1.x",
+        "AULORA_PUSH_IMAGE",
+        "set by the installer",
         HOST,
-        "Another image for the push relay, by digest.",
+        "The push relay's image, by digest. Another one stays when you update. On Coolify each update sets ours again.",
     ),
     set(
         UPDATES,
@@ -1682,8 +1682,7 @@ mod tests {
         assert_eq!(bundled.0, ["profiles: [push-relay]"]);
         assert_eq!(coolify.0, ["deploy:", "replicas: 0${AULORA_PUSH_RELAY:+1}"]);
         let text = bundled.1.join("\n");
-        // The server asks those by itself. The relay of 1.9.1 would ask any address that a
-        // member's app names.
+        // The server asks those by itself.
         assert!(!text.contains("UNIFIEDPUSH"), "{text}");
         assert!(text.contains("mem_limit:") && !text.contains("ports:"));
     }

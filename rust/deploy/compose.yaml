@@ -504,12 +504,12 @@ services:
     networks: [relay]
 
   # Turns the voices of a call into text, for transcripts. `auloractl transcriber on` starts it.
-  # The program and its image are those of 1.x, which still say "Convex" for
-  # the server. Only this service knows them, so another program is exchanged
-  # here. It downloads its model when an owner asks, so it needs the Internet.
+  # The program still says "Convex" for the server. Only this service knows it, so
+  # another one is exchanged here. It downloads its model when an owner asks, so it
+  # needs the Internet.
   transcriber:
     <<: *sealed
-    image: ${AULORA_TRANSCRIBER_IMAGE:-ghcr.io/chark1es/aulora-transcriber:1.9.1@sha256:48cc9aa8d6353baffe60c53b645e430774c997e227a6ccce38b3bc42e81d0998}
+    image: ${AULORA_SPEECH_IMAGE:?run auloractl install}
     profiles: [transcriber]
     environment:
       TRANSCRIBER_TOKEN: ${TRANSCRIBER_TOKEN:-}
@@ -532,12 +532,11 @@ services:
 
   # Wakes phones through Apple and Google. `auloractl push-relay on` starts it.
   # Its keys belong to whoever published the apps, so most servers use a relay elsewhere.
-  # The program is that of 1.9.1. It would send a wake for UnifiedPush to any address, also
-  # into this network, so it never gets UNIFIEDPUSH_ENABLED. The server wakes those phones
-  # itself, and checks each address.
+  # It never gets UNIFIEDPUSH_ENABLED. The server wakes those phones itself, and checks each
+  # address.
   push-relay:
     <<: *sealed
-    image: ${AULORA_PUSH_RELAY_IMAGE:-ghcr.io/chark1es/aulora-push-relay:1.9.1@sha256:b65e7bde70a05dfaeb66a8066165746bc0ec2fd351b2107aa3fd74ba5e276c66}
+    image: ${AULORA_PUSH_IMAGE:?run auloractl install}
     profiles: [push-relay]
     environment:
       PUSH_RELAY_TOKEN: ${PUSH_RELAY_TOKEN:-}

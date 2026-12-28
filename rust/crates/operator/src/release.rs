@@ -6,6 +6,8 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt};
 
+use crate::{check::has_profile, env_file::EnvFile};
+
 /// Where servers look for the newest version. Not under `releases/latest`: that is
 /// always a release of 1.x, because its servers and apps look there.
 pub const MANIFEST_URL: &str =
@@ -14,8 +16,10 @@ pub const MANIFEST_URL: &str =
 /// numbers of releases only go up.
 pub const BETA_URL: &str =
     "https://github.com/chark1es/Aulora/releases/download/server-beta/aulora-server.json";
-/// The images that every deployment needs.
-pub const IMAGES: [&str; 3] = ["proxy", "server", "tools"];
+/// The images of a release. Each name becomes a setting, so it has only lowercase letters.
+pub const IMAGES: [&str; 5] = ["proxy", "push", "server", "speech", "tools"];
+/// Those that only some deployments need, each with its profile in the Compose file.
+const OPTIONAL: [(&str, &str); 2] = [("push", "push-relay"), ("speech", "transcriber")];
 const FORMAT: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +67,17 @@ pub fn address<'a>(own: Option<&'a str>, channel: Option<&str>) -> &'a str {
     } else {
         MANIFEST_URL
     })
+}
+
+/// The setting that names this image.
+pub fn variable(image: &str) -> String {
+    format!("AULORA_{}_IMAGE", image.to_uppercase())
+}
+
+/// Whether a server with these settings runs something of this image.
+pub fn is_needed(image: &str, env: &EnvFile) -> bool {
+    let profile = OPTIONAL.iter().find(|(name, _)| *name == image);
+    profile.is_none_or(|(_, profile)| has_profile(env, profile))
 }
 
 /// The keys that were built in, or the operator's own instead of them.
@@ -140,14 +155,24 @@ impl Release {
         }
     }
 
+    /// Writes this release into the settings. Whoever runs another image in place of one that
+    /// is optional keeps it.
+    pub fn select(&self, env: &mut EnvFile) {
+        let repository = |image: &str| image.split_once('@').map(|(name, _)| name.to_owned());
+        for (name, value) in self.variables() {
+            let optional = OPTIONAL.iter().any(|(image, _)| variable(image) == name);
+            // One without a digest was built here for a trial, and isn't meant to stay.
+            let own = env.get(&name).and_then(repository);
+            if !(optional && own.is_some() && own != repository(&value)) {
+                env.set(&name, &value);
+            }
+        }
+    }
+
     /// The settings that select this release.
     pub fn variables(&self) -> Vec<(String, String)> {
-        let images = self.images.iter().map(|(name, image)| {
-            (
-                format!("AULORA_{}_IMAGE", name.to_uppercase()),
-                image.clone(),
-            )
-        });
+        let images = self.images.iter();
+        let images = images.map(|(name, image)| (variable(name), image.clone()));
         std::iter::once(("AULORA_VERSION".to_owned(), self.version.clone()))
             .chain(images)
             .collect()
@@ -288,9 +313,43 @@ mod tests {
             [
                 "AULORA_VERSION",
                 "AULORA_PROXY_IMAGE",
+                "AULORA_PUSH_IMAGE",
                 "AULORA_SERVER_IMAGE",
+                "AULORA_SPEECH_IMAGE",
                 "AULORA_TOOLS_IMAGE"
             ]
         );
+    }
+
+    #[test]
+    fn an_image_of_ones_own_stays_only_where_it_may() {
+        let release = example("2.1.0");
+        let own = format!("speech.example/another@sha256:{}", "cd".repeat(32));
+        let mut env = EnvFile::default();
+        for name in ["AULORA_SPEECH_IMAGE", "AULORA_SERVER_IMAGE"] {
+            env.set(name, &own);
+        }
+        env.set("AULORA_PUSH_IMAGE", "aulora-push:trial");
+        release.select(&mut env);
+        assert_eq!(env.get("AULORA_SPEECH_IMAGE"), Some(own.as_str()));
+        for image in ["push", "server"] {
+            let value = env.get(&variable(image)).unwrap();
+            assert_eq!(value, release.images[image], "{image}");
+        }
+        // The next release replaces what is of this one.
+        let mut next = example("2.2.0");
+        for image in next.images.values_mut() {
+            *image = image.replace("ab", "ef");
+        }
+        next.select(&mut env);
+        assert_eq!(env.get("AULORA_PUSH_IMAGE").unwrap(), next.images["push"]);
+    }
+
+    #[test]
+    fn an_optional_image_is_needed_once_it_is_turned_on() {
+        let mut env = EnvFile::default();
+        assert!(is_needed("server", &env) && !is_needed("push", &env));
+        env.set("COMPOSE_PROFILES", "calls,push-relay");
+        assert!(is_needed("push", &env) && !is_needed("speech", &env));
     }
 }

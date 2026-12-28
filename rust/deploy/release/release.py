@@ -27,7 +27,7 @@ import tarfile
 HERE = pathlib.Path(__file__).resolve().parent
 RUST = HERE.parent.parent
 ROOT = RUST.parent
-IMAGES = ("proxy", "server", "tools")
+IMAGES = ("proxy", "push", "server", "speech", "tools")
 ARCHES = ("amd64", "arm64")
 PROGRAMS = (
     "auloractl-linux-aarch64",

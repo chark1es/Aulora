@@ -13,7 +13,7 @@
 #   A server that comes from 1.x keeps its old one, or its INSTANCE_SECRET
 #   VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY for browser notifications, from
 #   `auloractl push-keys`. A server that comes from 1.x keeps its old pair
-#   AULORA_VERSION and the three AULORA_*_IMAGE lines of the release, which
+#   AULORA_VERSION and the five AULORA_*_IMAGE lines of the release, which
 #   `auloractl release show` prints after it has checked the signature
 # For transcripts of calls, set TRANSCRIBER_TOKEN too, from `openssl rand -hex 32`.
 # It takes up to 2 GB of memory.
@@ -498,12 +498,12 @@ services:
 
   # Turns the voices of a call into text, for transcripts. It runs once
   # TRANSCRIBER_TOKEN is set, and not before.
-  # The program and its image are those of 1.x, which still say "Convex" for
-  # the server. Only this service knows them, so another program is exchanged
-  # here. It downloads its model when an owner asks, so it needs the Internet.
+  # The program still says "Convex" for the server. Only this service knows it, so
+  # another one is exchanged here. It downloads its model when an owner asks, so it
+  # needs the Internet.
   transcriber:
     <<: *sealed
-    image: ${AULORA_TRANSCRIBER_IMAGE:-ghcr.io/chark1es/aulora-transcriber:1.9.1@sha256:48cc9aa8d6353baffe60c53b645e430774c997e227a6ccce38b3bc42e81d0998}
+    image: ${AULORA_SPEECH_IMAGE:?take it from the release}
     # 0 or 01, because Coolify starts no profiles.
     deploy:
       replicas: 0${TRANSCRIBER_TOKEN:+1}
@@ -528,12 +528,11 @@ services:
 
   # Wakes phones through Apple and Google. AULORA_PUSH_RELAY=1 starts it.
   # Its keys belong to whoever published the apps, so most servers use a relay elsewhere.
-  # The program is that of 1.9.1. It would send a wake for UnifiedPush to any address, also
-  # into this network, so it never gets UNIFIEDPUSH_ENABLED. The server wakes those phones
-  # itself, and checks each address.
+  # It never gets UNIFIEDPUSH_ENABLED. The server wakes those phones itself, and checks each
+  # address.
   push-relay:
     <<: *sealed
-    image: ${AULORA_PUSH_RELAY_IMAGE:-ghcr.io/chark1es/aulora-push-relay:1.9.1@sha256:b65e7bde70a05dfaeb66a8066165746bc0ec2fd351b2107aa3fd74ba5e276c66}
+    image: ${AULORA_PUSH_IMAGE:?take it from the release}
     # 0 or 01, because Coolify starts no profiles.
     deploy:
       replicas: 0${AULORA_PUSH_RELAY:+1}

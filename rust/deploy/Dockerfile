@@ -1,5 +1,6 @@
-# The three images of a 2.0 server. Build with `rust/` as the context:
+# The images of a 2.0 server. Build with `rust/` as the context:
 #   docker build -f rust/deploy/Dockerfile --target server -t aulora-server rust
+# `push` and `speech` also need the programs in `infra/`: --build-context infra=infra
 FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS rust
 FROM rust AS build
 # The image has exactly this toolchain, so nothing is downloaded for it.
@@ -129,3 +130,31 @@ USER 101:101
 EXPOSE 8080 8443
 ENTRYPOINT ["/start.sh"]
 CMD []
+
+# Wakes phones through Apple and Google. It has no package but Node, and writes nothing.
+FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS push
+WORKDIR /app
+COPY --from=infra push-relay/package.json ./
+COPY --from=infra push-relay/src ./src
+ENV NODE_ENV=production PUSH_RELAY_PORT=8790
+USER node
+EXPOSE 8790
+CMD ["node", "src/server.mjs"]
+
+# Turns voices into text. The model isn't in it: an owner downloads that into a volume.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS speech
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
+  MODELS_DIR=/models HF_HOME=/models/hf-cache XDG_CACHE_HOME=/models/hf-cache
+RUN groupadd --system --gid 10002 transcriber \
+  && useradd --system --uid 10002 --gid transcriber --home-dir /home/transcriber --create-home transcriber \
+  && mkdir -p /app /models/hf-cache && chown -R transcriber:transcriber /app /models /home/transcriber
+WORKDIR /app
+COPY --from=infra transcriber/requirements.txt ./
+# The build fails here, and not the first download of a model, if these can't be loaded.
+RUN pip install --no-cache-dir -r requirements.txt && python -c "import onnx_asr, huggingface_hub, numpy"
+COPY --from=infra --chown=transcriber:transcriber transcriber/app ./app
+USER transcriber
+EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=3)"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8787"]
