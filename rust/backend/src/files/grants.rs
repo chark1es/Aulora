@@ -109,6 +109,7 @@ pub(super) struct Picked {
 
 impl Job for Picked {
     const KIND: &'static str = "files.drive.picked";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         if !on(&run.state).await? {

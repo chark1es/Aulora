@@ -2211,3 +2211,27 @@ async fn a_relay_that_knows_no_silent_push_is_left_alone_for_a_day() {
     assert_eq!(off, 0);
     world.server.close().await;
 }
+
+/// Each such wake takes a worker's time from everybody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_never_answers_is_left_alone_for_a_while() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["zoe"]).await;
+    world.services.set("zoe", Answer::Broken);
+    for subject in ["m1", "m2", "m3"] {
+        assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);
+    }
+    assert!(world.wakes(message("m4", members())).await.is_empty());
+    // It gets another chance, and once it answers it counts as well again.
+    world.server.advance(15 * MINUTE);
+    world.services.set("zoe", Answer::Status(201));
+    assert_eq!(world.wakes(message("m5", members())).await, ["zoe"]);
+    world.services.set("zoe", Answer::Broken);
+    for subject in ["m6", "m7", "m8"] {
+        assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);
+    }
+    assert!(world.wakes(message("m9", members())).await.is_empty());
+    world.server.close().await;
+}

@@ -224,6 +224,9 @@ pub struct Comment {
     pub at: i64,
     /// Later than `at` once it was edited.
     pub updated_at: i64,
+    /// Goes up with every edit. What a device kept from before there was one has none.
+    #[serde(default)]
+    pub revision: i64,
 }
 
 /// `comment` is `None` once it is deleted.
@@ -470,9 +473,12 @@ requests! { Command:
         #[serde(default)]
         mentions: Vec<Id>,
     }
-    /// The caller's own, or with `ManageKanban` anyone's.
-    EditComment("board.edit_comment") -> () {
+    /// The caller's own, or with `ManageKanban` anyone's. Returns the new revision. If
+    /// someone else changed it since `revision`, nothing is saved and the answer is a
+    /// conflict.
+    EditComment("board.edit_comment") -> i64 {
         comment: Id,
+        revision: i64,
         body: String,
     }
     /// The caller's own, or with `ManageKanban` anyone's.

@@ -49,6 +49,11 @@ pub fn module() -> Module {
             "calls and files in for you",
             include_str!("../../migrations/0614_for_you_calls_and_files.sql"),
         )
+        .migration(
+            620,
+            "silent addresses",
+            include_str!("../../migrations/0620_silent_addresses.sql"),
+        )
         .sealed("devices", "address", devices::ADDRESS, "id")
         .job::<spread::Deliver>()
         .job::<spread::Sweep>()

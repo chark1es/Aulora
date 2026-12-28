@@ -1,8 +1,14 @@
 //! Runs the notices of all accounts, once for the whole app.
 
-use std::{collections::BTreeMap, mem, rc::Rc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    rc::Rc,
+    time::Duration,
+};
 
 use aulora_account::{Accounts, Now, Told};
+use aulora_api::{Id, notifications::Mute};
 use aulora_client_chat::unread::Total;
 use aulora_client_notices::{
     Choices, Chosen, Cue, Edit, Inbox, Kind, Notice, Notices, Place, Scope, Settings, Step, View,
@@ -349,6 +355,25 @@ impl Model {
         self.drive(cx, |notices, accounts, now| {
             notices.choose(accounts, account, edit, now)
         });
+    }
+
+    /// The channels and conversations of this account that are muted now. None before the server
+    /// has said so.
+    pub fn muted(&self, account: u64, cx: &App) -> BTreeSet<Id> {
+        let known = self.choices(account).zip(numbered(account, cx));
+        let muted = known.map(|(choices, access)| choices.muted(access.server_time(cx)));
+        muted.unwrap_or_default()
+    }
+
+    /// Whether the server has said what somebody chose in this account.
+    pub fn knows(&self, account: u64) -> bool {
+        self.choices(account).is_some_and(Choices::is_known)
+    }
+
+    /// Mutes a place until somebody changes that, or no longer.
+    pub fn mute(&mut self, account: u64, scope: Scope, on: bool, cx: &mut Context<Self>) {
+        let mute = on.then_some(Mute::Forever);
+        self.choose(account, &Edit::Mute(scope, mute), cx);
     }
 
     /// A tab begins to show the list of an account, or ends.

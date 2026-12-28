@@ -356,7 +356,25 @@ impl Handle for DeleteCategory {
 
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let scope = Scope::Category(self.category.clone());
-        manage(ctx, Permission::ManageChannels, &scope).await?;
+        let actor = manage(ctx, Permission::ManageChannels, &scope).await?;
+        let holds_channels: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM channels WHERE category_id = $1)")
+                .bind(self.category.as_str())
+                .fetch_one(ctx.db())
+                .await?;
+        if holds_channels {
+            // They leave it, and lose what it denied. So this asks what moving them asks.
+            let (user, now) = (actor.user().clone(), ctx.now);
+            let everywhere = Scope::Workspace;
+            store::allowed(
+                ctx.db(),
+                &user,
+                Permission::ManageChannels,
+                &everywhere,
+                now,
+            )
+            .await?;
+        }
         // The channels follow the others without a category, in their order.
         sqlx::query(
             "UPDATE channels c SET category_id = NULL, position = o.place FROM (

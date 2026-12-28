@@ -9,6 +9,7 @@ use aulora_api::{
     chat::Unread,
 };
 use aulora_api_client::Reader;
+use aulora_client_chat::ById;
 use aulora_client_notices::{Host, Known, Roster};
 use aulora_web_client::{Link, new_id};
 use aulora_web_shell::Shell;
@@ -48,7 +49,7 @@ pub(crate) struct Page {
     met: bool,
     online: bool,
     tickets: u64,
-    unread: BTreeMap<Id, Unread>,
+    unread: ById<Unread>,
     lists: Lists,
     stale: bool,
 }
@@ -58,7 +59,7 @@ pub(crate) struct Lists {
     name: Option<String>,
     standing: Standing,
     me: Option<Me>,
-    channels: BTreeMap<Id, Channel>,
+    channels: ById<Channel>,
     hidden: BTreeSet<Id>,
     names: BTreeMap<Id, String>,
     renamed: u64,
@@ -76,13 +77,13 @@ impl Page {
             met: false,
             online: false,
             tickets: 0,
-            unread: BTreeMap::new(),
+            unread: ById::new(),
             lists: Lists {
                 workspace: workspace(),
                 name: None,
                 standing: Standing::Unknown,
                 me: None,
-                channels: BTreeMap::new(),
+                channels: ById::new(),
                 hidden: BTreeSet::new(),
                 names: BTreeMap::new(),
                 renamed: 0,

@@ -212,6 +212,21 @@ pub(crate) async fn has_halt(
     .await?)
 }
 
+/// Since when this reason keeps a link from going on, if it does.
+pub(crate) async fn halted_since(
+    db: &mut PgConnection,
+    link: &str,
+    reason: &str,
+) -> Result<Option<i64>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT at FROM drive_halts WHERE link_id=$1 AND reason=$2 AND closed_at IS NULL",
+    )
+    .bind(link)
+    .bind(reason)
+    .fetch_optional(db)
+    .await?)
+}
+
 /// Whether a revision was seen that nothing accounts for, and no pull has run
 /// since.
 pub(crate) async fn unsettled(db: &mut PgConnection, link: &str) -> Result<bool, Error> {

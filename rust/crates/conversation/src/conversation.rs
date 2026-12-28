@@ -584,10 +584,8 @@ impl Conversation {
             .filter(|(_, text)| !text.trim().is_empty())
             .map(|(slot, text)| Rescued { slot, text })
             .collect();
-        rescued.extend(self.unsent.drain(..).map(|unsent| Rescued {
-            slot: unsent.message.thread.map_or(Slot::Channel, Slot::Thread),
-            text: unsent.message.body,
-        }));
+        let unsent = self.unsent.drain(..);
+        rescued.extend(unsent.map(|unsent| Rescued::from(&unsent.message)));
         self.closed = true;
         self.replace(&Place::Channel, nothing(), out);
         for (root, mut thread) in std::mem::take(&mut self.threads) {
@@ -1319,7 +1317,7 @@ impl Conversation {
 
     /// Sends what is written in a slot, and empties it. Files that are attached there go with
     /// it, and blanks at the end don't: completing a name leaves one. `id` is a new one, and
-    /// `copy` another if a reply goes to the channel too. `names` are those that can be named
+    /// `copy` another if a reply goes to the channel too, once the server has it. `names` are those that can be named
     /// here.
     ///
     /// # Errors
@@ -1360,25 +1358,16 @@ impl Conversation {
             attachments: vec![],
             thread,
         };
-        let copy = copy.filter(|_| message.thread.is_some()).map(|id| {
-            let message = Box::new(SendMessage {
-                thread: None,
-                reply_to: None,
-                ..message.clone()
-            });
-            let slot = None;
-            Want::Send { id, message, slot }
-        });
         let place = message.thread.clone().map_or(Place::Channel, Place::Thread);
         self.saving
             .insert(id.clone(), (slot.clone(), draft, quoted));
         self.drafts.insert(slot.clone(), String::new());
         out.wants.push(Want::Send {
             id,
+            copy: copy.filter(|_| message.thread.is_some()),
             message: Box::new(message),
             slot: Some(slot.clone()),
         });
-        out.wants.extend(copy);
         // Only now, so that a crash can't leave the draft without what it replies to.
         if quotes {
             self.keep_unfinished(&mut out);
@@ -1412,6 +1401,11 @@ impl Conversation {
             }
         }
         self.finish(out, now)
+    }
+
+    /// Whether this still has the words of a message, to put them back.
+    pub(crate) fn is_saving(&self, id: &Id) -> bool {
+        self.saving.contains_key(id)
     }
 
     /// Everything of this account that waits to be sent, from [`Post::unsent`].

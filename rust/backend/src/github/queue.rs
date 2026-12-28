@@ -129,6 +129,7 @@ async fn search(
 
 impl Job for Pull {
     const KIND: &'static str = "github.queue";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;

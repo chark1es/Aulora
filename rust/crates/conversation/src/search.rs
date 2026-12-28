@@ -8,10 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{
     Failure, Id, Query,
-    chat::{Archive, ArchivePage, ChannelSnapshot, MAX_MESSAGES, Message, MessagesById},
+    chat::{
+        Archive, ArchivePage, ChannelSnapshot, Head, Heads, MAX_MESSAGES, Message, MessagesById,
+    },
 };
 use aulora_api_client::{Link, News};
-use aulora_storage::{ArchivePage as Page, BackfillTask, Hit, Store};
+use aulora_client_chat::track::searchable;
+use aulora_storage::{ArchivePage as Page, BackfillTask, Hit, Store, UnicodeTables, matches};
 use serde::Deserialize;
 
 use crate::{
@@ -28,6 +31,9 @@ const PAUSE: u64 = 550;
 const SLOW: u64 = 3_000;
 /// How long a channel may take to catch up before the next one has its turn.
 const PATIENCE: u64 = 5_000;
+/// How long an answer about what is new holds while someone searches, and while nobody does.
+const FRESH: u64 = 60_000;
+const FRESH_ENOUGH: u64 = 600_000;
 /// Hits on one page of results. The server is asked about all of them at once.
 const HITS: usize = 50;
 const _: () = assert!(HITS <= MAX_MESSAGES);
@@ -35,6 +41,8 @@ const _: () = assert!(HITS <= MAX_MESSAGES);
 /// What an app has to do for [`Index`], in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fill {
+    /// Ask the server for [`Heads`], and give the answer to [`Index::headed`].
+    Heads,
     /// Follow the stream of this channel from what [`Shelf::cursor`] says, and pass on what
     /// the connection says to [`Index::hear`].
     Follow(Id),
@@ -66,7 +74,7 @@ enum State {
     #[default]
     Idle,
     /// Taking in what a channel had since the last time.
-    Visiting { channel: Id, since: u64 },
+    Visiting { channel: Id, since: u64, mark: Mark },
     /// Until then.
     Resting(u64),
     /// The store looks for the next page.
@@ -74,6 +82,10 @@ enum State {
     /// The server has been asked for it.
     Asking,
 }
+
+/// Whether something is new in a channel: how far it is, and its last message. A reply and an
+/// edit only move the first. A server that doesn't know the question only gives the second.
+type Mark = (Option<i64>, Option<i64>);
 
 /// Fills the index of one account in the background. Start it once the app has settled.
 #[derive(Default)]
@@ -84,8 +96,13 @@ pub struct Index {
     channels: Vec<(Id, Option<i64>)>,
     /// Those that a view follows, and keeps current by itself.
     open: BTreeSet<Id>,
-    /// The last message that each channel had when it was brought up to date.
-    visited: BTreeMap<Id, Option<i64>>,
+    /// How far each channel is, and when the server said so.
+    heads: BTreeMap<Id, i64>,
+    counted: Option<u64>,
+    /// It is being asked, since then.
+    counting: Option<u64>,
+    /// What each channel had when it was brought up to date.
+    visited: BTreeMap<Id, Mark>,
     /// Those that have had their turn in this round.
     tried: BTreeSet<Id>,
     progress: (usize, usize),
@@ -140,8 +157,43 @@ impl Index {
         self.channels = channels;
         self.open = open;
         self.online = true;
-        if self.state == State::Idle {
+        let holds = if self.slow { FRESH_ENOUGH } else { 0 };
+        if self.counted.is_none_or(|at| at + holds <= now.ticks) {
+            self.count(&mut out, now);
+        }
+        // Otherwise it would look twice at what is new.
+        if self.state == State::Idle && self.counting.is_none() {
             self.step(&mut out, now);
+        }
+        self.finish(out, now)
+    }
+
+    fn count(&mut self, out: &mut Vec<Fill>, now: Now) {
+        if self.counting.is_none() {
+            self.counting = Some(now.ticks);
+            out.push(Fill::Heads);
+        }
+    }
+
+    /// The answer to [`Fill::Heads`].
+    pub fn headed(
+        &mut self,
+        answer: Result<String, Failure>,
+        now: Now,
+    ) -> (Vec<Fill>, Option<u64>) {
+        let mut out = vec![];
+        // After `stop`, it is asked again anyway, and nobody waits for a late one.
+        if self.counting.take().is_some() {
+            self.counted = Some(now.ticks);
+            if let Some(heads) = answer.ok().and_then(|text| parse::<Heads>(&text)) {
+                let heads = heads.into_iter();
+                self.heads = heads
+                    .map(|Head { channel, head }| (channel, head))
+                    .collect();
+            }
+            if self.state == State::Idle {
+                self.step(&mut out, now);
+            }
         }
         self.finish(out, now)
     }
@@ -149,6 +201,7 @@ impl Index {
     /// The app has no connection, or goes into the background.
     pub fn stop(&mut self) -> Vec<Fill> {
         self.online = false;
+        self.counting = None;
         match std::mem::take(&mut self.state) {
             State::Visiting { channel, .. } => vec![Fill::Unfollow(channel)],
             State::Asking => vec![Fill::Save(None)],
@@ -167,10 +220,10 @@ impl Index {
             return (self.stop(), None);
         }
         let mut out = vec![];
-        let State::Visiting { channel, .. } = &self.state else {
+        let State::Visiting { channel, mark, .. } = &self.state else {
             return self.finish(out, now);
         };
-        let (channel, own) = (channel.clone(), stream(channel));
+        let (channel, own, mark) = (channel.clone(), stream(channel), *mark);
         match news {
             News::Snapshot { stream, head, data } if *stream == own => {
                 if let Ok(snapshot) = ChannelSnapshot::deserialize(data) {
@@ -190,9 +243,7 @@ impl Index {
                 out.push(Fill::Keep(channel, Keep::Event { seq: *seq, message }));
             }
             News::Ready { stream } if *stream == own => {
-                let last = self.channels.iter().find(|(id, _)| *id == channel);
-                let last = last.and_then(|(_, last)| *last);
-                self.visited.insert(channel.clone(), last);
+                self.visited.insert(channel.clone(), mark);
                 out.push(Fill::Unfollow(channel));
                 self.state = State::Resting(now.ticks + self.pause(BETWEEN));
             }
@@ -211,11 +262,21 @@ impl Index {
     pub fn tick(&mut self, now: Now) -> (Vec<Fill>, Option<u64>) {
         let mut out = vec![];
         match &self.state {
-            State::Visiting { channel, since } if since + PATIENCE <= now.ticks => {
+            State::Visiting { channel, since, .. } if since + PATIENCE <= now.ticks => {
                 out.push(Fill::Unfollow(channel.clone()));
                 self.state = State::Resting(now.ticks + self.pause(BETWEEN));
             }
             State::Resting(until) if *until <= now.ticks => self.step(&mut out, now),
+            State::Idle if self.gives_up().is_some_and(|at| at <= now.ticks) => {
+                // The last message of each channel still says most of it.
+                self.counting = None;
+                self.counted = Some(now.ticks);
+                self.step(&mut out, now);
+            }
+            State::Idle if self.recount().is_some_and(|at| at <= now.ticks) => {
+                self.tried.clear();
+                self.count(&mut out, now);
+            }
             _ => {}
         }
         self.finish(out, now)
@@ -264,18 +325,38 @@ impl Index {
         self.finish(out, now)
     }
 
+    /// When to go on without an answer about what is new.
+    fn gives_up(&self) -> Option<u64> {
+        self.counting.map(|since| since + PATIENCE)
+    }
+
+    /// When to look for something new once everything is here, for whoever goes on searching.
+    fn recount(&self) -> Option<u64> {
+        let waits =
+            self.online && !self.slow && self.counting.is_none() && !self.channels.is_empty();
+        self.counted.filter(|_| waits).map(|at| at + FRESH)
+    }
+
     fn step(&mut self, out: &mut Vec<Fill>, now: Now) {
-        let next = self.channels.iter().find(|(id, last)| {
-            !self.open.contains(id)
-                && !self.tried.contains(id)
-                && self.visited.get(id) != Some(last)
+        let mut marked = self.channels.iter().map(|(id, last)| {
+            let mark: Mark = (self.heads.get(id).copied(), *last);
+            (id, mark)
         });
-        if let Some((channel, _)) = next {
+        let next = marked.find(|(id, mark)| {
+            !self.open.contains(*id)
+                && !self.tried.contains(*id)
+                && self.visited.get(*id) != Some(mark)
+        });
+        if let Some((channel, mark)) = next {
             let channel = channel.clone();
             self.tried.insert(channel.clone());
             out.push(Fill::Follow(channel.clone()));
             let since = now.ticks;
-            self.state = State::Visiting { channel, since };
+            self.state = State::Visiting {
+                channel,
+                since,
+                mark,
+            };
         } else if self.channels.is_empty() {
             self.state = State::Idle;
         } else {
@@ -289,7 +370,8 @@ impl Index {
         let until = match &self.state {
             State::Visiting { since, .. } => Some(since + PATIENCE),
             State::Resting(until) => Some(*until),
-            State::Idle | State::Looking | State::Asking => None,
+            State::Idle => self.gives_up().or_else(|| self.recount()),
+            State::Looking | State::Asking => None,
         };
         (out, until.map(|until| until.saturating_sub(now.ticks)))
     }
@@ -524,7 +606,10 @@ impl Search {
     }
 
     fn take(&mut self, mut found: Vec<Message>) {
-        found.retain(|message| message.deleted_at.is_none());
+        // Someone can have changed one since the index took it in.
+        found.retain(|message| {
+            searchable(message).is_some_and(|text| matches(&UnicodeTables, text, &self.words))
+        });
         // In the order of the index, whatever the server's is.
         found.sort_by_key(|message| self.hits.iter().position(|id| *id == message.id));
         if self.anew {

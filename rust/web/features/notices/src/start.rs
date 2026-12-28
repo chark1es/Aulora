@@ -1,14 +1,14 @@
 //! What the first screen has of it: hardly more than the wish to load the rest.
 use crate::rules::Rules;
 use aulora_api::{Id, chat::Unread};
-use aulora_client_chat::unread::Total;
+use aulora_client_chat::{ById, unread::Total};
 use aulora_web_client::Link;
 use aulora_web_shell::{
     Badge, Draw, Feature, Part, Place, Route, Shared, Shell, View, later, pause, piece,
 };
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
-use std::{cell::Cell, collections::BTreeMap, time::Duration};
+use std::{cell::Cell, time::Duration};
 use wasm_bindgen::JsValue;
 
 /// Leaves the network to the first screen.
@@ -29,7 +29,7 @@ pub(crate) struct Start {
     pub parts: Parts,
     /// Once the part is here, for its settings.
     pub rules: Shared<Option<&'static dyn Rules>>,
-    unread: StoredValue<Option<Signal<BTreeMap<Id, Unread>>>>,
+    unread: StoredValue<Option<Signal<ById<Unread>>>>,
     loading: StoredValue<bool>,
     /// Of the page. What the part makes lives as long as this.
     owner: StoredValue<Option<Owner>>,
@@ -54,7 +54,7 @@ pub(crate) fn begun() -> Start {
 }
 
 impl Start {
-    pub fn unread(&self) -> Option<Signal<BTreeMap<Id, Unread>>> {
+    pub fn unread(&self) -> Option<Signal<ById<Unread>>> {
         self.unread.get_value()
     }
 
@@ -120,7 +120,7 @@ pub fn begin(shell: Shell, parts: Parts) {
 }
 
 /// The chat counts what is unread. It says so here, because it uses this crate.
-pub fn feed(unread: Signal<BTreeMap<Id, Unread>>) {
+pub fn feed(unread: Signal<ById<Unread>>) {
     begun().unread.set_value(Some(unread));
 }
 

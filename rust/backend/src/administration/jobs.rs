@@ -7,8 +7,6 @@ use crate::{
 use aulora_api::administration::{Check, DeadJobs, GetDeadJobs, Level, RetryJobs};
 use serde_json::json;
 
-const LATE_MS: i64 = 10 * 60 * 1000;
-
 /// How background work is doing, and on a line of its own what a newer version
 /// left behind.
 pub(super) fn judge(queue: &Queue, now: i64) -> Vec<Check> {
@@ -17,29 +15,27 @@ pub(super) fn judge(queue: &Queue, now: i64) -> Vec<Check> {
         level,
         detail,
     };
-    let late = queue.oldest.map_or(0, |at| now - at);
-    let mut checks = vec![if late >= LATE_MS {
-        let minutes = late / 60_000;
-        check(
-            Level::Broken,
-            format!(
-                "Background work is behind: the oldest job has waited for {minutes} minutes. \
-                 Restart the server if this doesn't pass."
-            ),
-        )
-    } else {
-        match queue.dead {
-            0 => check(Level::Ok, format!("{} waiting.", queue.queued)),
-            1 => check(
-                Level::Warning,
-                "1 job gave up. See why, then retry it.".into(),
-            ),
-            dead => check(
-                Level::Warning,
-                format!("{dead} jobs gave up. See why, then retry them."),
-            ),
-        }
-    }];
+    let mut checks: Vec<Check> = queue
+        .about_late(now)
+        .into_iter()
+        .map(|(is_broken, text)| match is_broken {
+            true => check(Level::Broken, text),
+            false => check(Level::Warning, text),
+        })
+        .collect();
+    match queue.dead {
+        // Those that are late say enough.
+        0 if !checks.is_empty() => {}
+        0 => checks.push(check(Level::Ok, format!("{} waiting.", queue.queued))),
+        1 => checks.push(check(
+            Level::Warning,
+            "1 job gave up. See why, then retry it.".into(),
+        )),
+        dead => checks.push(check(
+            Level::Warning,
+            format!("{dead} jobs gave up. See why, then retry them."),
+        )),
+    }
     let unknown = queue.about_unknown();
     checks.extend(unknown.map(|detail| check(Level::Warning, detail)));
     checks
@@ -89,22 +85,37 @@ impl Handle for RetryJobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Lane;
 
     #[test]
-    fn late_work_is_worse_than_dead_work() {
-        let queue = |dead, oldest| Queue {
-            queued: 3,
-            running: 0,
-            dead,
-            oldest,
-            unknown: vec![],
+    fn each_lane_that_is_behind_is_named() {
+        const MINUTE: i64 = 60 * 1000;
+        let judged = |dead, late: &[(Lane, i64)]| {
+            let queue = Queue {
+                queued: 3,
+                running: 0,
+                dead,
+                late: late.to_vec(),
+                unknown: vec![],
+            };
+            let checks = judge(&queue, 60 * MINUTE).into_iter();
+            checks
+                .map(|check| (check.level, check.detail))
+                .collect::<Vec<_>>()
         };
-        let level = |dead, oldest| judge(&queue(dead, oldest), LATE_MS)[0].level;
-        assert_eq!(level(0, None), Level::Ok);
-        // Planned for later.
-        assert_eq!(level(0, Some(2 * LATE_MS)), Level::Ok);
-        assert_eq!(level(0, Some(1)), Level::Ok);
-        assert_eq!(level(1, Some(1)), Level::Warning);
-        assert_eq!(level(1, Some(0)), Level::Broken);
+        assert_eq!(judged(0, &[]), [(Level::Ok, "3 waiting.".to_owned())]);
+        assert_eq!(judged(1, &[])[0].0, Level::Warning);
+        let some = [(Lane::Letters, 40 * MINUTE), (Lane::Models, 20 * MINUTE)];
+        let both = judged(0, &some);
+        assert_eq!(both.len(), 2);
+        assert_eq!((both[0].0, both[1].0), (Level::Broken, Level::Warning));
+        assert!(both[0].1.starts_with("Mail: behind") && both[0].1.contains("20 minutes"));
+        assert!(both[1].1.contains("models") && both[1].1.contains("40 minutes"));
+        // Seven minutes are a sign, and not a failure yet.
+        assert_eq!(
+            judged(0, &[(Lane::Calls, 53 * MINUTE)])[0].0,
+            Level::Warning
+        );
+        assert_eq!(judged(1, &some).len(), 3);
     }
 }

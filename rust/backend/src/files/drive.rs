@@ -238,6 +238,7 @@ pub(super) struct Now {}
 
 impl Job for Turn {
     const KIND: &'static str = "files.drive";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(60));
 
     fn periodic() -> Option<Self> {
@@ -251,6 +252,7 @@ impl Job for Turn {
 
 impl Job for Now {
     const KIND: &'static str = "files.drive.now";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         turn(&run.state, false).await
@@ -357,6 +359,29 @@ async fn agreed_by_manager(state: &State, caller: &Caller, place: &FilePlace) ->
     })
 }
 
+/// Whose Google account a link uses.
+async fn holder_of(db: &mut PgConnection, link: &Id) -> Result<Option<String>> {
+    let holder = sqlx::query_scalar(
+        "SELECT g.member FROM drive_links l JOIN drive_grants g ON g.id = l.grant_id
+         WHERE l.id = $1",
+    );
+    Ok(holder.bind(link.as_str()).fetch_optional(db).await?)
+}
+
+/// Whoever may use the file writes to Drive in the name of one person. So only they can agree to
+/// others, and not somebody who has moved the file.
+async fn agreed_by_holder(state: &State, caller: &Caller, link: &Id) -> Result<()> {
+    let mut db = state.pool().acquire().await?;
+    let holder = holder_of(&mut db, link).await?;
+    if holder.as_deref() == Some(caller.user.as_str()) {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::Denied,
+        "Only the person whose Google account is used can agree to this.",
+    ))
+}
+
 impl Act for api::Link {
     async fn act(self, state: &State, caller: &Caller) -> Result<Id> {
         throttle(state, caller).await?;
@@ -373,7 +398,7 @@ impl Act for api::Link {
         let person = actor(caller, 0);
         let grant = sync.connect(&person, self.connection.as_str()).await;
         let grant = grant.map_err(from_sync)?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let pick = Pick {
             grant,
             drive_file: self.drive_file,
@@ -411,13 +436,14 @@ impl Act for api::Decide {
             LinkStep::Retry => sync.retry(&actor, link).await,
             LinkStep::Resume => sync.resume(&actor, link).await,
             LinkStep::Approve { audience } => {
+                agreed_by_holder(state, caller, &self.link).await?;
                 agreed_by_manager(state, caller, &place).await?;
                 sync.approve_audience(&actor, link, &audience).await
             }
             LinkStep::Review { gap } => sync.review(&actor, link, gap).await,
             LinkStep::Acknowledge { gap } => sync.acknowledge(&actor, link, gap).await,
             LinkStep::Supply { gap, upload } => {
-                let _room = state.files().room().await?;
+                let _room = state.files().room(&caller.user).await?;
                 let bytes = take(state, &caller.user, &upload, MAX_FILE as u64).await?;
                 sync.supply(&actor, link, gap, &bytes).await.map(drop)
             }
@@ -434,6 +460,12 @@ impl Act for api::GetLink {
             .status(&actor(caller, 0), self.link.as_str())
             .await
             .map_err(from_sync)?;
+        // Only they can approve it, so nobody else gets what that takes.
+        let holder = {
+            let mut db = state.pool().acquire().await?;
+            holder_of(&mut db, &self.link).await?
+        };
+        let is_holder = holder.as_deref() == Some(caller.user.as_str());
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let copy = status.copy.map(|copy| {
             Ok::<_, Error>(api::ConflictCopy {
@@ -452,7 +484,7 @@ impl Act for api::GetLink {
             },
             reasons: status.reasons,
             notices: status.notices,
-            audience: status.audience,
+            audience: status.audience.filter(|_| is_holder),
             revision: status.revision,
             gaps: status
                 .gaps

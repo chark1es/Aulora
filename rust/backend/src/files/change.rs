@@ -36,7 +36,10 @@ async fn manage(ctx: &mut Ctx, file: &Id, deleted: bool) -> Result<Details> {
     found.ok_or_else(Error::not_found)
 }
 
-/// Tells whoever has the file open, and every list that it is in now or was before.
+/// Tells whoever has the file open, and every list that it is in now or was before. The event of
+/// the file's own stream has each socket that follows it prove its access once more, which ends
+/// it for whoever has lost that. Nobody else's rights are another now, so no other stream is
+/// looked at.
 async fn announce(
     ctx: &mut Ctx,
     file: &Id,
@@ -106,7 +109,6 @@ impl Handle for Move {
             .execute(ctx.db())
             .await?;
         bump(ctx, &self.file).await?;
-        ctx.access_changed(None);
         announce(ctx, &self.file, "access", before, &self.place).await
     }
 }
@@ -120,7 +122,6 @@ impl Handle for Share {
         let file = self.file.as_str();
         rights::set_people(ctx.db(), file, &found.owner, &self.people).await?;
         bump(ctx, &self.file).await?;
-        ctx.access_changed(None);
         announce(ctx, &self.file, "access", before, &found.place).await
     }
 }
@@ -137,7 +138,6 @@ impl Handle for Delete {
             .execute(ctx.db())
             .await?;
         bump(ctx, &self.file).await?;
-        ctx.access_changed(None);
         announce(ctx, &self.file, "access", Vec::new(), &found.place).await?;
         access::audit(ctx, "file.delete", Some(&self.file), json!({})).await
     }
@@ -155,7 +155,6 @@ impl Handle for Undelete {
             .execute(ctx.db())
             .await?;
         bump(ctx, &self.file).await?;
-        ctx.access_changed(None);
         announce(ctx, &self.file, "access", Vec::new(), &found.place).await?;
         access::audit(ctx, "file.undelete", Some(&self.file), json!({})).await
     }
