@@ -628,6 +628,13 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+]
+
+[[package]]
 name = "aulora-client-chat"
 version = "0.1.0"
 dependencies = [
