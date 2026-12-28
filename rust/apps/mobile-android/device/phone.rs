@@ -7,6 +7,7 @@ use std::{
     fs::File,
     io::Read,
     os::fd::FromRawFd,
+    sync::atomic::Ordering::Relaxed,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -20,7 +21,10 @@ use jni::{
     sys::jint,
 };
 
-use crate::{android::*, callbacks::keyboard::KEYBOARD};
+use crate::{
+    android::*,
+    callbacks::keyboard::{ABSURD, KEYBOARD},
+};
 
 pub const APP: &str = "dev.spwnd.aulora.rustspike";
 pub const ACTIVITY: &str = "dev.spwnd.aulora.rustspike/.SpikeActivity";
@@ -513,14 +517,22 @@ impl Phone {
         self.reopen(extras)
     }
 
-    /// Ends the activity, if there is one, and starts another in its place.
+    /// Ends the activity, if there is one, and starts another in its place. That
+    /// opens whatever conversation was open, so this goes back to the directory.
     pub fn reopen(&self, extras: &str) -> Outcome {
         let new_task_clear_task = "0x10008000";
         self.shell(&format!(
             "am start -W -f {new_task_clear_task} -n {ACTIVITY} {extras}"
         ))?;
-        self.find_start("#general: ")?;
-        Ok(())
+        self.until("directory", 30, || {
+            let nodes = self.app()?;
+            if nodes.iter().any(|node| node.hint == "Search") {
+                return Ok(Some(()));
+            }
+            // It can be gone by the time that this reaches it.
+            self.act(Some(APP), |node| node.label() == "Back", ACTION_CLICK, None)?;
+            Ok(None)
+        })
     }
 
     /// As from the home screen, which goes back to an activity that is there.
@@ -598,8 +610,25 @@ impl Phone {
             .ok_or_else(|| format!("unexpected density: {answer}"))
     }
 
+    /// Where the keyboard is, once it has stopped sliding in.
+    pub fn open_keyboard(&self) -> Outcome<Bounds> {
+        let mut last = None;
+        self.until("open keyboard", 15, || {
+            let now = self.keyboard()?;
+            let still = now == last;
+            last = now;
+            Ok(now.filter(|_| still))
+        })
+    }
+
+    /// Keeps a screenshot with the report.
+    pub fn picture(&self, name: &str) -> Outcome {
+        self.shell(&format!("screencap -p /data/local/tmp/aulora-{name}.png"))?;
+        Ok(())
+    }
+
     /// Where the keyboard is, if it is shown.
-    pub fn keyboard(&self) -> Outcome<Option<Bounds>> {
+    fn keyboard(&self) -> Outcome<Option<Bounds>> {
         android(|env| {
             let windows = self.automation.get_windows(env)?;
             for index in 0..windows.size(env)? {
@@ -616,6 +645,22 @@ impl Phone {
     }
 
     pub fn use_scripted_keyboard(&self) -> Outcome {
+        self.use_keyboard(false)
+    }
+
+    /// One that claims the whole screen.
+    pub fn use_absurd_keyboard(&self) -> Outcome {
+        self.use_keyboard(true)
+    }
+
+    fn use_keyboard(&self, absurd: bool) -> Outcome {
+        if ABSURD.swap(absurd, Relaxed) != absurd {
+            // Ends the one there is, which keeps the size that it started with.
+            self.shell(&format!("ime disable {KEYBOARD_ID}"))?;
+            self.until("end of the last keyboard", 15, || {
+                Ok(KEYBOARD.lock().unwrap().is_none().then_some(()))
+            })?;
+        }
         self.shell(&format!("ime enable {KEYBOARD_ID}"))?;
         let answer = self.shell(&format!("ime set {KEYBOARD_ID}"))?;
         if answer.contains("selected") {
@@ -630,7 +675,7 @@ impl Phone {
         self.until("connection from the keyboard to the app", 15, || {
             android(|env| {
                 let keyboard = KEYBOARD.lock().unwrap();
-                let Some(service) = keyboard.as_ref() else {
+                let Some(service) = keyboard.as_ref().map(|keyboard| &keyboard.service) else {
                     return Ok(None);
                 };
                 let editor = service.get_current_input_editor_info(env)?;

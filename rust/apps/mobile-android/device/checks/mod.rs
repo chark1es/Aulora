@@ -48,6 +48,10 @@ const CHECKS: &[(&str, Check)] = &[
         typing::insets,
     ),
     (
+        "typing: a keyboard that claims the whole screen leaves room",
+        typing::absurd_inset,
+    ),
+    (
         "accessibility: every control, normal text",
         accessibility::normal,
     ),

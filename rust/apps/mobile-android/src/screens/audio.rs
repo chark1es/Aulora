@@ -79,7 +79,7 @@ impl Screen for Audio {
     }
 
     fn close(&self, env: &mut Env, session: &Session) -> Result<()> {
-        self.base.back.take(env, session, false)
+        self.base.close(env, session)
     }
 
     /// Audio goes on, and its notification leads back.

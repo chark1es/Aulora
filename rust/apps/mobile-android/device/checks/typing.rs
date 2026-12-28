@@ -1,7 +1,7 @@
 //! Text from a keyboard that composes, through Android's input connection.
 
 use super::ensure;
-use crate::phone::{Node, Outcome, Phone, Typist};
+use crate::phone::{Bounds, Node, Outcome, Phone, Typist};
 
 const ME: &str = "Eli Rowan";
 
@@ -105,12 +105,15 @@ pub fn insets(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.fresh("")?;
     phone.open_conversation("#general")?;
-    for turns in [0, 1, 0] {
+    for (turns, name) in [(0, "portrait"), (1, "landscape"), (0, "portrait-again")] {
         phone.rotate(turns)?;
         phone.touch("Message")?;
-        let keyboard = phone.until("keyboard", 15, || {
-            Ok(phone.keyboard()?.filter(|bounds| bounds.height() > 100))
-        })?;
+        let keyboard = phone.open_keyboard()?;
+        let window = window(phone)?;
+        ensure!(
+            keyboard.height() * 5 < window.height() * 4 && keyboard.bottom <= window.bottom,
+            "{name}: the test’s own keyboard is at {keyboard:?} in {window:?}"
+        );
         let mut last = None;
         let above = phone.until("message field above the keyboard", 10, || {
             let (send, field) = (phone.find("Send")?.bounds, field(phone)?.bounds);
@@ -118,13 +121,16 @@ pub fn insets(phone: &Phone) -> Outcome {
             let clear = send.bottom <= keyboard.top && field.bottom <= keyboard.top;
             Ok(clear.then_some(send))
         });
-        let above = above.map_err(|_| format!("{last:?} under the keyboard at {keyboard:?}"))?;
+        phone.picture(&format!("keyboard-{name}"))?;
+        let above = above.map_err(|error| {
+            format!("{name}: {last:?} under the keyboard at {keyboard:?}: {error}")
+        })?;
         // The newest message moved up with it.
         let rows = phone.settled()?;
         let newest = rows.last().ok_or("no rows")?;
         ensure!(
             newest.label().starts_with("Mira Solen: ") && newest.bounds.bottom <= above.top,
-            "the newest message isn’t in view: “{}”",
+            "{name}: the newest message isn’t in view: “{}”",
             newest.label()
         );
         // Closes the keyboard, and nothing else.
@@ -133,5 +139,53 @@ pub fn insets(phone: &Phone) -> Outcome {
             Ok((phone.find("Send")?.bounds.bottom > above.bottom).then_some(()))
         })?;
     }
+    Ok(())
+}
+
+/// The app's whole window, which starts at its first node.
+fn window(phone: &Phone) -> Outcome<Bounds> {
+    let nodes = phone.app()?;
+    let root = nodes.first().ok_or("the app shows nothing")?;
+    Ok(root.bounds)
+}
+
+/// A keyboard that claims the whole screen must not leave the app without any.
+pub fn absurd_inset(phone: &Phone) -> Outcome {
+    phone.use_absurd_keyboard()?;
+    phone.fresh("")?;
+    phone.open_conversation("#general")?;
+    let window = window(phone)?;
+    // Starts a reply, which takes the most room.
+    let message = phone.find_start("Mira Solen: ")?;
+    phone.press(message.label())?;
+    let keyboard = phone.connect()?;
+    let least = (48. * phone.density()?).floor() as i32;
+    let mut last = Vec::new();
+    // The field moves to the top half only if the app was told of the whole claim.
+    let moved = phone.until("message field in what is left", 10, || {
+        let nodes = phone.app()?;
+        last = ["Cancel reply", "Message", "Send"]
+            .iter()
+            .filter_map(|label| nodes.iter().find(|node| node.label() == *label))
+            .map(|node| node.bounds)
+            .collect();
+        let fits = |bounds: &Bounds| {
+            bounds.height() >= least
+                && window.contains(*bounds)
+                && bounds.bottom * 2 < window.bottom
+        };
+        Ok((last.len() == 3 && last.iter().all(fits)).then_some(()))
+    });
+    phone.picture("keyboard-absurd")?;
+    moved.map_err(|error| {
+        format!("Cancel reply, Message and Send are at {last:?} in {window:?}: {error}")
+    })?;
+    // And it still works.
+    phone.press("Cancel reply")?;
+    keyboard.commit("まだ書ける")?;
+    sends(phone, "まだ書ける")?;
+    // The title made room, and comes back when the keyboard goes.
+    phone.shell("input keyevent KEYCODE_BACK")?;
+    phone.find("Back")?;
     Ok(())
 }

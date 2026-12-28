@@ -6,7 +6,7 @@ mod list;
 mod style;
 
 pub use back::Back;
-pub use frame::{BACK_BUTTON, Frame};
+pub use frame::{BACK_BUTTON, Frame, fit};
 pub use list::List;
 pub use style::{Style, TARGET};
 

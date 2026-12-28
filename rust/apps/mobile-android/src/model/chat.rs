@@ -261,9 +261,10 @@ impl ChatModel {
     /// the newest one.
     pub fn start_at(&self) -> Option<RowId> {
         let edited = self.edit.as_ref().map(|edit| edit.message as RowId);
-        edited
+        // Someone who scrolled away from an edit or a match stays where they went.
+        self.reading
+            .or(edited)
             .or(self.search.found().map(|index| index as RowId))
-            .or(self.reading)
     }
 }
 
@@ -368,6 +369,17 @@ mod tests {
             );
             model.chat.cancel_reply();
         }
+    }
+
+    #[test]
+    fn a_reader_who_scrolled_away_from_a_match_stays_there() {
+        let mut model = ChatModel::default();
+        model.filter("maps".into());
+        assert!(model.open(0));
+        let found = model.start_at();
+        assert!(found.is_some() && found != Some(3));
+        model.reading = Some(3);
+        assert_eq!(model.start_at(), Some(3));
     }
 
     #[test]

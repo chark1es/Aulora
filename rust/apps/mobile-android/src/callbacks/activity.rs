@@ -63,6 +63,9 @@ pub fn on_create<'local>(
             (store, Model { chat, audio })
         }
     };
+    // Before Android 15 the window would make room for the bars by itself.
+    let window = activity.get_window(env)?;
+    window.set_decor_fits_system_windows(env, false)?;
     let style = Style::load(env, &activity)?;
     let activity = env.new_global_ref(&activity)?;
     let session = Rc::new(Session::new(id, activity, style, model, store));

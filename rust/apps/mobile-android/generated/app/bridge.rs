@@ -375,6 +375,23 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub InsetsListener => "dev.spwnd.aulora.rustspike.InsetsListener",
+    type_map = {
+        WindowInsets => "android.view.WindowInsets",
+        OnApplyWindowInsetsListener => "android.view.View$OnApplyWindowInsetsListener",
+    },
+    is_instance_of = { OnApplyWindowInsetsListener },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn on_apply_window_insets {
+            sig = (session: jlong, screen: jint, insets: WindowInsets) -> WindowInsets,
+            name = "nativeOnApplyWindowInsets",
+            fn = callbacks::controls::on_apply_window_insets,
+        },
+    },
+}
+
+jni::bind_java_type! {
     pub Later => "dev.spwnd.aulora.rustspike.Later",
     type_map = {
         Runnable => "java.lang.Runnable",

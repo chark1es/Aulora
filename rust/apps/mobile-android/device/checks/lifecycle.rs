@@ -38,24 +38,24 @@ pub fn rotation(phone: &Phone) -> Outcome {
             .iter()
             .any(|node| node.label().starts_with("Replying to ") && node.label().contains(number)))
     };
-    ensure!(shows_reply()?, "the reply isn’t to {number}");
-    let first = phone
-        .settled()?
-        .first()
-        .ok_or("no rows")?
-        .label()
-        .to_owned();
+    let until_reply = || {
+        let found = phone.until("reply", 10, || Ok(shows_reply()?.then_some(())));
+        found.map_err(|error| format!("the reply isn’t to {number}: {error}"))
+    };
+    until_reply()?;
     let sessions = phone.counter("sessions")?;
     for (count, turns) in [1, 0, 3, 0].into_iter().enumerate() {
         phone.rotate(turns)?;
         until_draft(phone, "Message", "  مرحبا 👩🏽‍💻")?;
-        ensure!(shows_reply()?, "turn {turns} lost the reply");
-        let rows = phone.settled()?;
-        ensure!(
-            rows.iter().any(|row| row.label() == first),
-            "turn {turns} lost the place. In view: “{}”",
-            rows[0].label()
-        );
+        until_reply().map_err(|error| format!("turn {turns}: {error}"))?;
+        // The message that the reply is to stays in view, however short the list.
+        let mut shown = Vec::new();
+        let found = phone.until("message being replied to", 10, || {
+            let rows = phone.settled()?;
+            shown = rows.iter().map(|row| row.label().to_owned()).collect();
+            Ok(shown.contains(&message).then_some(()))
+        });
+        found.map_err(|_| format!("turn {turns} lost the place. In view: {shown:?}"))?;
         // Android really did build another activity, and only one is left.
         let counters = phone.counters()?;
         ensure!(
@@ -104,7 +104,7 @@ pub fn process(phone: &Phone) -> Outcome {
         counters["sessions"] == 1 && counters["live"] == 1,
         "it wasn’t a new process: {counters:?}"
     );
-    // Without saved state, the file has the message but no open conversation.
+    // Without saved state, the message comes from the file.
     phone.shell(&format!("am force-stop {APP}"))?;
     phone.reopen("")?;
     phone.open_conversation("#general")?;

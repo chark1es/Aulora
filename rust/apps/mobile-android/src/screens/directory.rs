@@ -120,7 +120,7 @@ impl Screen for Directory {
     }
 
     fn close(&self, env: &mut Env, session: &Session) -> Result<()> {
-        self.base.back.take(env, session, false)?;
+        self.base.close(env, session)?;
         self.list.close(env)
     }
 

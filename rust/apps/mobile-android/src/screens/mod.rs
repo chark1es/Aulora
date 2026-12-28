@@ -12,11 +12,12 @@ use std::rc::Rc;
 use jni::{
     Env,
     errors::Result,
+    refs::Reference as _,
     sys::{jint, jlong},
 };
 
 use crate::{
-    android::{RowHolder, View, ViewGroup},
+    android::{OnApplyWindowInsetsListener, RowHolder, View, ViewGroup},
     diagnostics::Alive,
     model::Route,
     session::Session,
@@ -119,6 +120,15 @@ impl Base {
             back: frame.back,
             _alive: Alive::new(),
         })
+    }
+}
+
+impl Base {
+    /// Nothing may call back once the screen is closed.
+    fn close(&self, env: &mut Env, session: &Session) -> Result<()> {
+        self.back.take(env, session, false)?;
+        self.root
+            .set_on_apply_window_insets_listener(env, OnApplyWindowInsetsListener::null())
     }
 }
 

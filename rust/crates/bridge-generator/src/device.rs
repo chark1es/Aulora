@@ -10,6 +10,11 @@ pub const DEVICE: Bridge = Bridge {
     libraries: &[],
 };
 
+const INSETS: Type = Type(
+    "android.inputmethodservice.InputMethodService$Insets",
+    "KeyboardInsets",
+);
+
 const STUBS: &[Stub] = &[
     Stub {
         class: "DeviceTests",
@@ -41,6 +46,10 @@ const STUBS: &[Stub] = &[
         system: true,
         methods: &[
             question(VIEW, "onCreateInputView", &[]),
+            Method {
+                inherits: true,
+                ..event("onComputeInsets", &[pass(INSETS, "insets")])
+            },
             Method {
                 inherits: true,
                 ..event("onDestroy", &[])

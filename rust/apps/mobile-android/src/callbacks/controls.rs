@@ -8,9 +8,9 @@ use jni::{
 };
 
 use crate::{
-    android::View,
+    android::{View, WindowInsets},
     session,
-    widgets::{BACK_BUTTON, to_string},
+    widgets::{BACK_BUTTON, fit, to_string},
 };
 
 pub fn on_click<'local>(
@@ -67,6 +67,23 @@ pub fn on_global_layout<'local>(
     match session::current(id, screen) {
         Some((session, shown)) => shown.laid_out(env, &session),
         None => Ok(()),
+    }
+}
+
+/// The system bars or the keyboard moved.
+pub fn on_apply_window_insets<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    insets: WindowInsets<'local>,
+) -> Result<WindowInsets<'local>> {
+    match session::current(id, screen) {
+        Some((session, shown)) => {
+            fit(env, &session, shown.root(), &insets)?;
+            WindowInsets::consumed(env)
+        }
+        None => Ok(insets),
     }
 }
 

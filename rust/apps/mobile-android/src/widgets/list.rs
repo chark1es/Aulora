@@ -174,9 +174,18 @@ impl List {
         let Some(position) = position else {
             return Ok(());
         };
-        let top = style.px(tokens::space(6));
+        // In a list as short as a landscape keyboard leaves, the row comes first.
+        let top = style.px(tokens::space(6)).min(self.height.get() / 4);
         self.layout
             .scroll_to_position_with_offset(env, position as jint, top)
+    }
+
+    /// The row that the list keeps in view, if it isn't the reader's choice.
+    pub fn held(&self) -> Option<jlong> {
+        match self.follow.get() {
+            Follow::Row(id) => Some(id),
+            Follow::End | Follow::Reader => None,
+        }
     }
 
     /// The oldest row in view, unless the list is at its end.

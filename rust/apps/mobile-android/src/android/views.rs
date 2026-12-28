@@ -22,13 +22,13 @@ bind! { View => "android.view.View",
         fn set_background(background: Drawable),
         fn set_background_color(color: jint),
         fn set_content_description(description: JCharSequence),
-        fn set_fits_system_windows(fits: jboolean),
         fn set_foreground(foreground: Drawable),
         fn set_id(id: jint),
         fn set_important_for_accessibility(mode: jint),
         fn set_layout_params(layout: LayoutParams),
         fn set_minimum_height(height: jint),
         fn set_minimum_width(width: jint),
+        fn set_on_apply_window_insets_listener(listener: OnApplyWindowInsetsListener),
         fn set_on_click_listener(listener: OnClickListener),
         fn set_on_long_click_listener(listener: OnLongClickListener),
         fn set_padding(left: jint, top: jint, right: jint, bottom: jint),
@@ -118,6 +118,14 @@ bind! { InputMethodManager => "android.view.inputmethod.InputMethodManager",
 }
 
 bind! { AccessibilityDelegate => "android.view.View$AccessibilityDelegate", }
+bind! { OnApplyWindowInsetsListener => "android.view.View$OnApplyWindowInsetsListener", }
+bind! { WindowInsets => "android.view.WindowInsets",
+    methods { fn get_insets(kinds: jint) -> Insets },
+    fields { static consumed { sig = WindowInsets, name = "CONSUMED", get = consumed } },
+}
+bind! { Insets => "android.graphics.Insets",
+    fields { left: jint, top: jint, right: jint, bottom: jint },
+}
 bind! { OnClickListener => "android.view.View$OnClickListener", }
 bind! { OnLongClickListener => "android.view.View$OnLongClickListener", }
 bind! { OnGlobalLayoutListener => "android.view.ViewTreeObserver$OnGlobalLayoutListener", }

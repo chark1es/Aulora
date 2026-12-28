@@ -11,6 +11,7 @@
 -keep class dev.spwnd.aulora.rustspike.CopyListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.SearchListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.LayoutListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.rustspike.InsetsListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.Later { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.BackListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.BackGestureListener { <init>(...); native <methods>; }

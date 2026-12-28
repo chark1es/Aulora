@@ -25,6 +25,7 @@ jni::bind_java_type! {
     pub ScriptedKeyboard => "dev.spwnd.aulora.rustspike.device.ScriptedKeyboard",
     type_map = {
         View => "android.view.View",
+        KeyboardInsets => "android.inputmethodservice.InputMethodService$Insets",
         InputMethodService => "android.inputmethodservice.InputMethodService",
     },
     is_instance_of = { InputMethodService },
@@ -33,6 +34,11 @@ jni::bind_java_type! {
             sig = (session: jlong, owner: ScriptedKeyboard) -> View,
             name = "nativeOnCreateInputView",
             fn = callbacks::keyboard::on_create_input_view,
+        },
+        static extern fn on_compute_insets {
+            sig = (session: jlong, owner: ScriptedKeyboard, insets: KeyboardInsets),
+            name = "nativeOnComputeInsets",
+            fn = callbacks::keyboard::on_compute_insets,
         },
         static extern fn on_destroy {
             sig = (session: jlong, owner: ScriptedKeyboard),

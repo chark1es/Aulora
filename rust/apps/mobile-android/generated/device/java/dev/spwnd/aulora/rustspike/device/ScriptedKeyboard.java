@@ -12,6 +12,12 @@ public final class ScriptedKeyboard extends android.inputmethodservice.InputMeth
     }
     private static native android.view.View nativeOnCreateInputView(long session, ScriptedKeyboard self);
 
+    @Override public void onComputeInsets(android.inputmethodservice.InputMethodService.Insets insets) {
+        super.onComputeInsets(insets);
+        nativeOnComputeInsets(session, this, insets);
+    }
+    private static native void nativeOnComputeInsets(long session, ScriptedKeyboard self, android.inputmethodservice.InputMethodService.Insets insets);
+
     @Override public void onDestroy() {
         super.onDestroy();
         nativeOnDestroy(session, this);

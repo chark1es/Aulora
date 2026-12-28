@@ -38,7 +38,7 @@ adb shell settings put system accelerometer_rotation 0
 adb shell svc power stayon true
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
-adb shell 'rm -f /data/local/tmp/aulora-failure-*.png'
+adb shell 'rm -f /data/local/tmp/aulora-*.png'
 adb logcat -G 16M
 adb logcat -c
 # What the checks rely on, for reading a failure. 2 is gesture navigation, and uid 0
@@ -53,8 +53,10 @@ timeout 2400 adb shell am instrument -w "$package.device/.DeviceTests" | tee "$o
 
 adb logcat -d >"$out/logcat.txt" || true
 adb shell dumpsys gfxinfo "$package" >"$out/gfxinfo.txt" || true
-for number in 1 2 3 4 5 6 7 8 9; do
-    adb pull "/data/local/tmp/aulora-failure-$number.png" "$out/" 2>/dev/null || break
+# Every failure, and the keyboard over the app.
+mapfile -t pictures < <(adb shell 'ls /data/local/tmp/aulora-*.png 2>/dev/null' | tr -d '\r')
+for picture in "${pictures[@]}"; do
+    adb pull "$picture" "$out/" || echo "run.sh: couldn't copy $picture" >&2
 done
 grep -a AuloraEvidence "$out/logcat.txt" || true
 

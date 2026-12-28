@@ -107,6 +107,12 @@ pub fn runs(phone: &Phone) -> Outcome {
     })?;
     moves(phone)?;
 
+    let counters = phone.counters()?;
+    phone.note(&format!(
+        "played {} and recorded {} samples, the tone was {} thousandths of the best block",
+        counters["played"], counters["recorded"], counters["tone"]
+    ))?;
+
     // Rotation and the home screen leave it running.
     phone.rotate(1)?;
     phone.find("Stop")?;

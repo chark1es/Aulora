@@ -127,6 +127,9 @@ write the function that the build then asks for.
 - Rows have ids that stay theirs. Older messages go in above without moving the page. If a
   row with keyboard focus scrolls away, the list holds the focus and gives it back when the
   row returns.
+- The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
+  claim any height, so 120 dp always stay for the message field and the reply above it.
+  When the keyboard leaves less than 160 dp, the title makes room until it closes.
 - Back is only registered while the app has somewhere to go back to, so that Android can
   preview the home screen otherwise. On Android 14 and newer the screen shrinks with the
   gesture.

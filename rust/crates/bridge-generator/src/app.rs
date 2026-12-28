@@ -9,6 +9,7 @@ const BACK: Type = Type(
 );
 const BACK_EVENT: Type = Type("android.window.BackEvent", "BackEvent");
 const ROW: Type = Type("dev.spwnd.aulora.rustspike.RowHolder", "RowHolder");
+const INSETS: Type = Type("android.view.WindowInsets", "WindowInsets");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
 
 pub const APP: Bridge = Bridge {
@@ -201,6 +202,21 @@ const STUBS: &[Stub] = &[
             "OnGlobalLayoutListener",
         ),
         methods: &[event("onGlobalLayout", &[])],
+        module: "controls",
+        ..LISTENER
+    },
+    // Keeps the screen clear of the system bars and the keyboard.
+    Stub {
+        class: "InsetsListener",
+        parent: Type(
+            "android.view.View$OnApplyWindowInsetsListener",
+            "OnApplyWindowInsetsListener",
+        ),
+        methods: &[question(
+            INSETS,
+            "onApplyWindowInsets",
+            &[skip(VIEW, "view"), pass(INSETS, "insets")],
+        )],
         module: "controls",
         ..LISTENER
     },

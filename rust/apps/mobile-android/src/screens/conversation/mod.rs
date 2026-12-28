@@ -313,13 +313,15 @@ impl Screen for Conversation {
         let reading = self.list.reading(env, self.rows(session))?;
         let mut model = session.model.borrow_mut();
         model.chat.typed(draft, edited);
-        let id = reading.map(|position| model.chat.id(position));
-        model.chat.reading = id;
+        // A held row stays the one to go back to. The first row in view is the one
+        // above it, and would move the page back a little every time.
+        let first = reading.map(|position| model.chat.id(position));
+        model.chat.reading = self.list.held().or(first);
         Ok(())
     }
 
     fn close(&self, env: &mut Env, session: &Session) -> Result<()> {
-        self.base.back.take(env, session, false)?;
+        self.base.close(env, session)?;
         self.list.close(env)
     }
 

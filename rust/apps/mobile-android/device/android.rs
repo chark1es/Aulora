@@ -18,12 +18,17 @@ macro_rules! bind {
                 CollectionInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionInfo",
                 CollectionItemInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionItemInfo",
                 Context => "android.content.Context",
+                DisplayMetrics => "android.util.DisplayMetrics",
                 EditorInfo => "android.view.inputmethod.EditorInfo",
                 InputConnection => "android.view.inputmethod.InputConnection",
+                LayoutParams => "android.view.ViewGroup$LayoutParams",
                 ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
                 Rect => "android.graphics.Rect",
+                Region => "android.graphics.Region",
+                Resources => "android.content.res.Resources",
                 UiAutomation => "android.app.UiAutomation",
                 View => "android.view.View",
+                ViewGroup => "android.view.ViewGroup",
             },
             $($rest)*
         }
@@ -31,7 +36,16 @@ macro_rules! bind {
 }
 
 bind! { Context => "android.content.Context",
-    methods { fn get_system_service(name: JString) -> JObject },
+    methods {
+        fn get_resources() -> Resources,
+        fn get_system_service(name: JString) -> JObject,
+    },
+}
+bind! { Resources => "android.content.res.Resources",
+    methods { fn get_display_metrics() -> DisplayMetrics },
+}
+bind! { DisplayMetrics => "android.util.DisplayMetrics",
+    fields { density: jfloat, width_pixels: jint, height_pixels: jint },
 }
 bind! { Bundle => "android.os.Bundle",
     constructors { fn new() },
@@ -121,8 +135,44 @@ bind! { ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
 }
 
 bind! { View => "android.view.View",
+    methods {
+        fn set_background_color(color: jint),
+        fn set_minimum_height(height: jint),
+    },
+}
+bind! { ViewGroup => "android.view.ViewGroup",
+    is_instance_of = { View },
+    methods { fn add_view(child: View, layout: LayoutParams) },
+}
+bind! { LayoutParams => "android.view.ViewGroup$LayoutParams", }
+bind! { LinearLayoutParams => "android.widget.LinearLayout$LayoutParams",
+    is_instance_of = { LayoutParams },
+    constructors { fn new(width: jint, height: jint) },
+}
+bind! { LinearLayout => "android.widget.LinearLayout",
+    is_instance_of = { ViewGroup, View },
     constructors { fn new(context: Context) },
-    methods { fn set_minimum_height(height: jint) },
+    methods { fn set_gravity(gravity: jint) },
+}
+bind! { TextView => "android.widget.TextView",
+    is_instance_of = { View },
+    constructors { fn new(context: Context) },
+    methods {
+        fn set_gravity(gravity: jint),
+        fn set_text(text: JCharSequence),
+        fn set_text_color(color: jint),
+    },
+}
+bind! { Region => "android.graphics.Region",
+    methods { fn set(left: jint, top: jint, right: jint, bottom: jint) -> jboolean },
+}
+bind! { KeyboardInsets => "android.inputmethodservice.InputMethodService$Insets",
+    fields {
+        content_top_insets: jint,
+        touchable_insets: jint,
+        touchable_region: Region,
+        visible_top_insets: jint,
+    },
 }
 bind! { EditorInfo => "android.view.inputmethod.EditorInfo",
     fields { package_name: JString },

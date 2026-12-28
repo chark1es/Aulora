@@ -4,7 +4,10 @@ use aulora_tokens::{Color, Size};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use super::*;
-use crate::session::Session;
+use crate::{
+    model::insets::{self, Edges},
+    session::Session,
+};
 
 /// The Back button in the header. Screens number their own controls from 100.
 pub const BACK_BUTTON: jint = 1;
@@ -36,8 +39,9 @@ impl<'local> Frame<'local> {
         let root = LinearLayout::new(env, context)?;
         root.set_orientation(env, VERTICAL)?;
         let view: &View = root.as_ref();
-        // Pads for the system bars, display cutout and keyboard.
-        view.set_fits_system_windows(env, true)?;
+        // Android calls it before the first frame, and whenever the keyboard moves.
+        let insets = InsetsListener::new(env, session.id, screen)?;
+        view.set_on_apply_window_insets_listener(env, &insets)?;
         view.set_background_color(env, argb(background))?;
         let pane = env.new_string(title)?;
         view.set_accessibility_pane_title(env, &pane)?;
@@ -57,6 +61,40 @@ impl<'local> Frame<'local> {
         let root: &View = self.root.as_ref();
         env.new_global_ref(root)
     }
+}
+
+/// Keeps `root` clear of the system bars, the display cutout and the keyboard.
+pub fn fit(env: &mut Env, session: &Session, root: &View, insets: &WindowInsets) -> Result<()> {
+    // Values of `WindowInsets.Type`: status, navigation and caption bars, the
+    // keyboard, and the cutout.
+    const BARS: jint = 0x1 | 0x2 | 0x4 | 0x80;
+    const KEYBOARD: jint = 0x8;
+    /// What a screen always keeps, in dp: a message field, and the reply above it.
+    const ROOM: f32 = 120.;
+    /// The same with the title.
+    const ROOM_WITH_TITLE: f32 = 160.;
+    let bars = insets.get_insets(env, BARS)?;
+    let bars = Edges {
+        left: bars.left(env)?,
+        top: bars.top(env)?,
+        right: bars.right(env)?,
+        bottom: bars.bottom(env)?,
+    };
+    let keyboard = insets.get_insets(env, KEYBOARD)?.bottom(env)?;
+    let height = session
+        .activity
+        .get_window_manager(env)?
+        .get_current_window_metrics(env)?
+        .get_bounds(env)?
+        .height(env)?;
+    let edges = insets::padding(bars, keyboard, height, session.style.px(ROOM));
+    root.set_padding(env, edges.left, edges.top, edges.right, edges.bottom)?;
+    let header = env
+        .new_cast_local_ref::<ViewGroup>(root)?
+        .get_child_at(env, 0)?;
+    let needed = session.style.px(ROOM_WITH_TITLE);
+    let fits = insets::title_fits(edges, bars, height, needed);
+    show_if(env, &header, fits)
 }
 
 /// The title with the offline cue under it. That fits in the height of the

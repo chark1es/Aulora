@@ -36,10 +36,24 @@ bind! { Activity => "android.app.Activity",
     methods {
         fn get_intent() -> Intent,
         fn get_on_back_invoked_dispatcher() -> OnBackInvokedDispatcher,
+        fn get_window() -> Window,
+        fn get_window_manager() -> WindowManager,
         fn is_changing_configurations() -> jboolean,
         fn request_permissions(permissions: JString[], code: jint),
         fn set_content_view(view: View),
     },
+}
+bind! { Window => "android.view.Window",
+    methods { fn set_decor_fits_system_windows(fits: jboolean) },
+}
+bind! { WindowManager => "android.view.WindowManager",
+    methods { fn get_current_window_metrics() -> WindowMetrics },
+}
+bind! { WindowMetrics => "android.view.WindowMetrics",
+    methods { fn get_bounds() -> Rect },
+}
+bind! { Rect => "android.graphics.Rect",
+    methods { fn height() -> jint },
 }
 bind! { Service => "android.app.Service",
     is_instance_of = { Context },
