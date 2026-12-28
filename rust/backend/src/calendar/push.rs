@@ -201,7 +201,8 @@ impl Job for Stop {
         if let Some(resource) = resource {
             let url = format!("{GOOGLE_API}/calendar/v3/channels/stop");
             let body = channel(self.channel.as_str(), &resource).to_string();
-            let asked = sync::google(state, &stored_id(connection)?, Access::Read, || {
+            let connection = stored_id(connection)?;
+            let asked = sync::google(state, &connection, Access::Read, || {
                 Request::post(&url, "application/json", body.clone())
             });
             if let Err(trouble) = asked.await {

@@ -6,8 +6,6 @@ mod google;
 mod net;
 #[path = "../../tests/connections/octo.rs"]
 mod octo;
-#[path = "../../tests/support/mod.rs"]
-mod support;
 #[path = "../../tests/connections/world.rs"]
 mod world;
 
@@ -16,6 +14,7 @@ use crate::{
     Error,
     calendar::{Meeting, drop_meeting, put_meeting},
     github::{link, shared, waiting},
+    support,
 };
 use aulora_api::{
     Code,
