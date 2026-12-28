@@ -27,6 +27,7 @@ features = [
     "Headers",
     "Location",
     "MessageEvent",
+    "Performance",
     "RequestCache",
     "RequestCredentials",
     "RequestInit",

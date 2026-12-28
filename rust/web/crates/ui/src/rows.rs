@@ -59,6 +59,9 @@ struct Inner {
     first: i64,
     /// Follow the newest row.
     pinned: bool,
+    /// Whether the last row is the newest there is. Otherwise the end is only
+    /// where loading stopped, and nothing follows it.
+    live: bool,
     /// How much lower the rows are drawn than `heights` says.
     slack: f64,
     /// The last known scroll position. Only someone scrolling up gets above it.
@@ -98,6 +101,8 @@ pub struct Rows {
     /// The one row that Tab reaches. It stays drawn wherever the list scrolls.
     active: RwSignal<Option<i64>>,
     early: RwSignal<bool>,
+    late: RwSignal<bool>,
+    seen: RwSignal<Option<i64>>,
     frame: NodeRef<Div>,
     list: NodeRef<Ol>,
 }
@@ -110,6 +115,7 @@ impl Rows {
                 estimate,
                 first: 0,
                 pinned: true,
+                live: true,
                 slack: 0.,
                 last: 0.,
                 focused: None,
@@ -123,6 +129,8 @@ impl Rows {
             moved: RwSignal::new(0),
             active: RwSignal::new(None),
             early: RwSignal::new(false),
+            late: RwSignal::new(false),
+            seen: RwSignal::new(None),
             frame: NodeRef::new(),
             list: NodeRef::new(),
         }
@@ -149,7 +157,7 @@ impl Rows {
             i.first = i.end();
             i.heights = Heights::new(count, i.estimate);
             i.slack = 0.;
-            i.pinned = true;
+            i.pinned = i.live;
         });
         self.settle();
         self.inner.with_value(|i| i.first)
@@ -160,9 +168,28 @@ impl Rows {
         self.early.into()
     }
 
+    /// The last row is close. Load what comes after it, if anything does.
+    pub fn near_end(&self) -> Signal<bool> {
+        self.late.into()
+    }
+
+    /// The last row that is wholly on screen, or that fills it.
+    pub fn seen(&self) -> Signal<Option<i64>> {
+        self.seen.into()
+    }
+
+    /// Whether the last row is the newest there is. Call it before the change
+    /// that makes it so.
+    pub fn set_live(&self, live: bool) {
+        self.inner.update_value(|i| {
+            i.live = live;
+            i.pinned &= live;
+        });
+    }
+
     /// Goes to the newest row and follows it.
     pub fn follow(&self) {
-        self.inner.update_value(|i| i.pinned = true);
+        self.inner.update_value(|i| i.pinned = i.live);
         self.settle();
     }
 
@@ -277,6 +304,23 @@ impl Rows {
         let early = top < 2. * f64::from(frame.client_height());
         if self.early.get_untracked() != early {
             self.early.set(early);
+        }
+        let (late, seen) = self.inner.with_value(|inner| {
+            if inner.heights.is_empty() || frame.client_height() == 0 {
+                return (false, None);
+            }
+            let left = inner.heights.total() - bottom;
+            let row = inner.heights.at(bottom);
+            let whole = inner.heights.top(row + 1) <= bottom + 1. || inner.heights.top(row) <= top;
+            let seen = if whole { Some(row) } else { row.checked_sub(1) };
+            let seen = seen.map(|row| inner.first + row as i64);
+            (left < 2. * f64::from(frame.client_height()), seen)
+        });
+        if self.late.get_untracked() != late {
+            self.late.set(late);
+        }
+        if self.seen.get_untracked() != seen {
+            self.seen.set(seen);
         }
         if self.shown.with_untracked(|shown| *shown != rows) {
             self.shown.set(rows);
@@ -403,7 +447,7 @@ impl Rows {
             // Rows that turn out taller move the end away without anyone
             // scrolling, so only a move up stops following it.
             if position >= end - NEAR_END {
-                i.pinned = true;
+                i.pinned = i.live;
             } else if position < i.last - 1. {
                 i.pinned = false;
             }
@@ -542,7 +586,8 @@ impl Rows {
     pub fn focus(&self, row: i64) {
         self.active.set(Some(row));
         // Following the newest row would pull the view away from this one.
-        self.inner.update_value(|i| i.pinned = row == i.end() - 1);
+        self.inner
+            .update_value(|i| i.pinned = i.live && row == i.end() - 1);
         self.settle();
         let rows = *self;
         // The row exists in the page once the pending effects have run.
@@ -567,7 +612,7 @@ impl Rows {
             let (last, end) = (rows.position(), rows.end());
             rows.inner.update_value(|i| {
                 i.last = last;
-                i.pinned = last >= end - NEAR_END;
+                i.pinned = i.live && last >= end - NEAR_END;
             });
         });
     }
