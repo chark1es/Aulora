@@ -47,7 +47,7 @@ use crate::{
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
-    small, sounds,
+    screen, small, sounds,
     ui::{self, Drawn},
 };
 
@@ -65,10 +65,13 @@ const AUTHORITY: &str = "This phone doesn’t know who issued the server’s cer
 // Values of public constants in the Android SDK.
 const CONNECTIVITY_SERVICE: &str = "connectivity";
 const POWER_SERVICE: &str = "power";
+const NOT_RECORDED: &str = "Your screen isn’t shared, because Android didn’t let that start.";
 /// Marks the answer of the app where someone picks files.
 pub const PICK: jint = 1;
 /// The same for the picture of a profile.
 pub const PICK_PORTRAIT: jint = 2;
+/// The same where someone says what others may see of the phone's screen.
+pub const SCREEN: jint = 3;
 const ACTION_OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
 const CATEGORY_OPENABLE: &str = "android.intent.category.OPENABLE";
 const EXTRA_ALLOW_MULTIPLE: &str = "android.intent.extra.ALLOW_MULTIPLE";
@@ -266,6 +269,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         });
         if cfg!(feature = "calls") {
             client.with_camera();
+            client.with_share(None);
         }
     }
     let own = notices::Files::new(folder.as_deref());
@@ -326,7 +330,10 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
         phone::{Devices, hosts_with},
     };
 
-    use crate::camera::{self, Cameras};
+    use crate::{
+        camera::{self, Cameras},
+        screen::Screens,
+    };
 
     let started = context.get_application_context(env).and_then(|app| {
         let vm = env.get_java_vm()?.get_raw();
@@ -342,9 +349,9 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
     }
     let has_display = context
         .get_application_context(env)
-        .and_then(|app| camera::begin(env, &app));
+        .and_then(|app| camera::begin(env, &app).and_then(|()| screen::begin(env, &app)));
     if has_display.is_err() {
-        // Then a picture stands as if the phone were upright.
+        // Then a picture stands as if the phone were upright, and nobody can share the screen.
         env.exception_clear();
     }
     // LiveKit's SDK finds no certificate authorities on Android.
@@ -354,7 +361,7 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
     let hosts: MakeHosts = Box::new(|control| {
         let devices = Devices {
             camera: Some(Arc::new(Cameras)),
-            share: None,
+            share: Some(Arc::new(Screens)),
         };
         hosts_with(control, devices)
     });
@@ -613,7 +620,8 @@ impl App {
                 | Hint::Shared(_)
                 | Hint::Tick
                 | Hint::Microphone
-                | Hint::Camera => {
+                | Hint::Camera
+                | Hint::Screen => {
                     after.push(hint);
                 }
                 Hint::Cue(cue, volume) => sounds::cue(cue, volume),
@@ -649,6 +657,7 @@ impl App {
         let wish = self.call().filter(|_| view.shape.call);
         let wish = wish.as_ref().and_then(small::wish);
         window.told.follow(env, activity, wish);
+        screen::follow(env, self.call().and_then(|call| call.screen));
         // There is a notice of it, and the card would cover all of a small window.
         let ringing = self.client.borrow().ringing().filter(|_| !is_small);
         let spoken = ringing.as_ref().map(ui::ringing_spoken);
@@ -701,6 +710,13 @@ impl App {
                 }
                 Hint::Camera => {
                     call::ask_for_camera(env, self, activity)?;
+                    continue;
+                }
+                Hint::Screen => {
+                    if screen::ask(env, activity).is_err() {
+                        env.exception_clear();
+                        self.screen_answered(env, 0, &Intent::null())?;
+                    }
                     continue;
                 }
                 Hint::Save {
@@ -1061,6 +1077,37 @@ impl App {
     pub fn drawn(&self, number: jlong) -> Option<Rc<Drawn>> {
         let stage = self.stage.borrow();
         stage.iter().find(|drawn| drawn.number == number).cloned()
+    }
+
+    /// Someone has said whether others may see the phone's screen.
+    pub fn screen_answered(
+        self: &Rc<Self>,
+        env: &mut Env,
+        result: jint,
+        intent: &Intent,
+    ) -> Result<()> {
+        // A value of `Activity`.
+        const RESULT_OK: jint = -1;
+        let is_yes = result == RESULT_OK;
+        if is_yes {
+            screen::claim();
+            call::follow(env, self)?;
+        }
+        let allowed = screen::answered(env, result, intent);
+        let mut counts = false;
+        self.run(env, |client, now| {
+            if is_yes && !allowed {
+                client.inform(NOT_RECORDED);
+            }
+            let (todo, own) = client.screen(allowed, now);
+            counts = own;
+            todo
+        })?;
+        if is_yes && !counts {
+            screen::give_back(env);
+            call::follow(env, self)?;
+        }
+        Ok(())
     }
 
     /// The activity that is there, if there is one.

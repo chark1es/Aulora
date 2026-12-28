@@ -15,8 +15,9 @@ use super::{FIRST_BUTTON, parts::Line, stage::Stage};
 use crate::{android::*, app::App, call, small};
 
 /// As many buttons as there ever are, except for the one of the output: two for one's own camera
-/// are among them. The last one leaves the call, so one too few would keep people in it.
-const BUTTONS: jint = 5;
+/// and one for one's own screen are among them. The last one leaves the call, so one too few would
+/// keep people in it.
+const BUTTONS: jint = 6;
 const OUTPUT_BUTTON: jint = 110;
 
 const INTERRUPTED: &str = "Something else has the sound now.";

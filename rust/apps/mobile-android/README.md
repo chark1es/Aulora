@@ -300,6 +300,16 @@ once calls are in the app,** because Google compares them with the app and with 
 > The person stops hearing the call as soon as the screen turns off or another app is in front, and misses what is said
 > to them.
 
+**Media projection.** Use case: *Screen sharing in a call*
+
+> Someone in a call can show the others the screen of their phone. They press a button, and Android asks each time what
+> may be seen. The service has this type only from their answer until they stop, and its notification then says that
+> others see the screen, with a button to stop. It also ends with the call. Nothing is stored.
+
+*If it is deferred or interrupted:*
+
+> The others see nothing of what the person is explaining to them at that moment, or go on seeing it after they stopped.
+
 **Videos,** one for each type, from a workspace with invented people and content:
 
 1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
@@ -418,6 +428,8 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
   small window that stays over other apps.
 - The phone's own camera asks first. The other person sees it from either side, the right way up however the phone
   is held, and it goes off when someone leaves the app.
+- Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android
+  itself says that nothing is recorded before or afterwards.
 - A call that comes in is answered on its card.
 
 Every one of these is also looked at in its opposite state, so a check that always says yes would fail. Whether a tone
@@ -468,6 +480,7 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | `src/screens` | One module for each screen |
 | `src/voice` | The foreground audio service and its audio thread |
 | `src/camera.rs` | The phone's two cameras for a call, through the NDK and without any Java |
+| `src/screen.rs` | Recording the phone's screen for a call, on a thread of its own |
 | `src/small.rs` | The small window that keeps a call over other apps |
 | `src/canvas.rs` | The pictures of others in a call, on their way from the engine to the screen. Neither the engine nor the main thread ever waits for a window |
 | `device` | The device tests, in an APK of their own |

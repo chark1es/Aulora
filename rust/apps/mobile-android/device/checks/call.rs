@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     android::since,
-    phone::{MAIN, Node, Outcome, Phone},
+    phone::{APP, MAIN, Node, Outcome, Phone},
 };
 
 const LINE: &str = "127.0.0.1:38445";
@@ -291,6 +291,97 @@ fn until_turned(phone: &Phone, quarters: u64) -> Outcome {
 
 fn is_dark(now: &Value) -> bool {
     now["camera"] == false && now["frames"] == 0
+}
+
+/// Whether Android says that this app records the screen.
+fn records_screen(phone: &Phone) -> Outcome<bool> {
+    Ok(phone.shell("dumpsys media_projection")?.contains(APP))
+}
+
+fn until_records(phone: &Phone, wanted: bool) -> Outcome {
+    let what = if wanted {
+        "recording of the screen"
+    } else {
+        "end of the recording"
+    };
+    phone.until(what, 20, || {
+        Ok((records_screen(phone)? == wanted).then_some(()))
+    })
+}
+
+/// Lets others see everything. Since Android 14 the question offers one app first.
+fn allow_screen(phone: &Phone) -> Outcome {
+    const START: [&str; 4] = ["Start now", "Start", "Share screen", "Next"];
+    let mut is_all = false;
+    phone.until("answer about the screen", 60, || {
+        if phone.shows("Stop sharing")? {
+            return Ok(Some(()));
+        }
+        let nodes = phone.nodes(None)?;
+        let find = |wanted: &dyn Fn(&Node) -> bool| {
+            let mut others = nodes.iter().filter(|node| node.package != APP);
+            others.find(|node| wanted(node))
+        };
+        let all = find(&|node| node.label().to_lowercase().contains("entire screen"));
+        let choice = find(&|node| node.class == "android.widget.Spinner");
+        let step = if is_all || (all.is_none() && choice.is_none()) {
+            find(&|node| node.enabled && START.contains(&node.label()))
+        } else {
+            all.or(choice)
+        };
+        if let Some(step) = step
+            && phone.tap(step)?
+        {
+            is_all |= all.is_some();
+            sleep(Duration::from_secs(1));
+        }
+        Ok(None)
+    })
+}
+
+/// Theo's screen is seen once Android has asked, also while he is in another app, and nothing is
+/// recorded before that or afterwards.
+pub fn shares(phone: &Phone) -> Outcome {
+    let is_seen = |now: &Value| {
+        let side = |name: &str| now[name].as_i64().unwrap_or(0);
+        now["shares"] == true && side("frames") > 0 && side("height") > side("width")
+    };
+    let is_over = |now: &Value| now["shares"] == false && now["frames"] == 0;
+    let until = |what: &str, wanted: &dyn Fn(&Value) -> bool| {
+        until_wish(phone, "screen", what, wanted).map(drop)
+    };
+    mira("leave")?;
+    signed_in(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    until("no screen yet", &is_over)?;
+    ensure!(!records_screen(phone)?, "it records before anybody asked");
+
+    press_button(phone, "Share screen")?;
+    allow_screen(phone)?;
+    until("the phone’s screen", &is_seen)?;
+    until_records(phone, true)?;
+    phone.picture("shares")?;
+    // Showing other apps is what it is for.
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(5));
+    until("the screen behind another app", &is_seen)?;
+    open(phone)?;
+    press_button(phone, "Stop sharing")?;
+    until("the end of the screen", &is_over)?;
+    until_records(phone, false)?;
+    until_she(phone, "the sound afterwards", is_heard)?;
+
+    // The call takes it along.
+    press_button(phone, "Share screen")?;
+    allow_screen(phone)?;
+    until("the phone’s screen again", &is_seen)?;
+    leaves(phone)?;
+    until_records(phone, false)
 }
 
 /// Theo's camera goes on after two questions, films with either side however the phone is held,

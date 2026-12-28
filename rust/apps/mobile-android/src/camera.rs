@@ -69,7 +69,7 @@ fn nearest(sizes: impl Iterator<Item = (u32, u32)>, wanted: (u32, u32)) -> Optio
 }
 
 #[cfg(all(feature = "calls", target_os = "android"))]
-pub use native::{Cameras, begin, turn};
+pub use native::{Cameras, begin, screen_size, turn};
 
 #[cfg(all(feature = "calls", target_os = "android"))]
 mod native {
@@ -96,7 +96,7 @@ mod native {
 
     use super::{Plane, nearest, read, upright};
     use crate::{
-        android::{Context, Display, DisplayManager},
+        android::{Context, Display, DisplayManager, Point},
         net::with_env,
     };
 
@@ -161,6 +161,20 @@ mod native {
             HELD.store(quarters, Ordering::Relaxed);
         }
         turn()
+    }
+
+    /// How many points the phone's display has, as it is held now.
+    pub fn screen_size() -> Option<(u32, u32)> {
+        let display = DISPLAY.get()?;
+        let size = with_env(|env| {
+            env.with_local_frame(4, |env| {
+                let size = Point::new(env)?;
+                display.get_real_size(env, &size)?;
+                Ok::<_, jni::errors::Error>((size.x(env)?, size.y(env)?))
+            })
+        });
+        let (width, height) = size.ok()?;
+        Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
     }
 
     /// For `adb shell dumpsys activity`.

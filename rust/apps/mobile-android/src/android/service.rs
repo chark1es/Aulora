@@ -101,3 +101,36 @@ bind! { RemoteAction => "android.app.RemoteAction",
         fn new(icon: Icon, title: JCharSequence, words: JCharSequence, intent: PendingIntent),
     },
 }
+
+bind! { MediaProjectionManager => "android.media.projection.MediaProjectionManager",
+    methods {
+        fn create_screen_capture_intent() -> Intent,
+        fn get_media_projection(result: jint, intent: Intent) -> MediaProjection,
+    },
+}
+bind! { MediaProjection => "android.media.projection.MediaProjection",
+    methods {
+        #[allow(clippy::too_many_arguments, reason = "Android decides how many there are")]
+        fn create_virtual_display(
+            name: JString,
+            width: jint,
+            height: jint,
+            density: jint,
+            flags: jint,
+            surface: Surface,
+            callback: VirtualDisplayCallback,
+            handler: Handler,
+        ) -> VirtualDisplay,
+        fn register_callback(callback: MediaProjectionCallback, handler: Handler),
+        fn stop(),
+    },
+}
+bind! { MediaProjectionCallback => "android.media.projection.MediaProjection$Callback", }
+bind! { VirtualDisplay => "android.hardware.display.VirtualDisplay",
+    methods {
+        fn release(),
+        fn resize(width: jint, height: jint, density: jint),
+        fn set_surface(surface: Surface),
+    },
+}
+bind! { VirtualDisplayCallback => "android.hardware.display.VirtualDisplay$Callback", }

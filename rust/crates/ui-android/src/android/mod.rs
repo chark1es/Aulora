@@ -56,6 +56,7 @@ macro_rules! bind {
                 JavaList => "java.util.List",
                 PersistableBundle => "android.os.PersistableBundle",
                 Rect => "android.graphics.Rect",
+                Point => "android.graphics.Point",
                 PictureInPictureParams => "android.app.PictureInPictureParams",
                 PictureInPictureParamsBuilder => "android.app.PictureInPictureParams$Builder",
                 Rational => "android.util.Rational",

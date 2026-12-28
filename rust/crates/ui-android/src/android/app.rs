@@ -198,7 +198,14 @@ bind! { DisplayManager => "android.hardware.display.DisplayManager",
     methods { fn get_display(id: jint) -> Display },
 }
 bind! { Display => "android.view.Display",
-    methods { fn get_rotation() -> jint },
+    methods {
+        fn get_real_size(size: Point),
+        fn get_rotation() -> jint,
+    },
+}
+bind! { Point => "android.graphics.Point",
+    constructors { fn new() },
+    fields { x: jint, y: jint },
 }
 
 bind! { #[jni(requires = since(30))] WindowMetrics => "android.view.WindowMetrics",

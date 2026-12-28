@@ -118,11 +118,11 @@ async function listens() {
   };
 }
 
-/** In the page: how many pictures come from the phone's camera within a second, and their size the
- * right way up. */
-async function watches() {
+/** In the page: how many pictures come from the phone's camera or screen within a second, and their
+ * size the right way up. */
+async function watches(source) {
   const [other] = window.seat?.room.remoteParticipants.values() ?? [];
-  const track = other?.getTrackPublication("camera")?.track;
+  const track = other?.getTrackPublication(source)?.track;
   if (!track) return { frames: 0, width: 0, height: 0 };
   const frames = async () => {
     const all = [...(await track.receiver.getStats()).values()];
@@ -210,7 +210,14 @@ const does = {
   async watch() {
     const { participants } = await ask("calls.get", { call: seat.call });
     const other = participants.find(({ user }) => user !== me.user);
-    return { camera: other?.media.camera ?? null, ...(await page.evaluate(watches)) };
+    return { camera: other?.media.camera ?? null, ...(await page.evaluate(watches, "camera")) };
+  },
+  /** And about its screen. */
+  async screen() {
+    const { participants, sharer } = await ask("calls.get", { call: seat.call });
+    const other = participants.find(({ user }) => user !== me.user);
+    const shares = Boolean(other) && sharer === other.user;
+    return { shares, ...(await page.evaluate(watches, "screen_share")) };
   },
   speaker,
   async camera() {

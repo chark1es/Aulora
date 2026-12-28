@@ -7,7 +7,8 @@
 //! say while nobody looks at the app.
 //!
 //! `call` keeps a call going while another app is in front, and `small` shows it there. `canvas`
-//! brings the pictures of others to the screen, and `camera` has one's own.
+//! brings the pictures of others to the screen, `camera` has one's own, and
+//! `screen` records the phone's screen.
 //!
 //! The trial of M7 is still here, as an activity of its own, until its screens have
 //! replacements: `state`, `model`, `screens` and `voice`. `callbacks` receives what Android
@@ -28,6 +29,7 @@ mod heap;
 mod model;
 mod net;
 mod notices;
+mod screen;
 mod screens;
 mod small;
 mod sounds;

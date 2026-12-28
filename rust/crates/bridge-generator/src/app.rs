@@ -238,6 +238,18 @@ const STUBS: &[Stub] = &[
         module: "windows",
         ..LISTENER
     },
+    // Android has ended a recording of the screen. Instead of a session it has the number of that.
+    Stub {
+        class: "ScreenListener",
+        parent: Type(
+            "android.media.projection.MediaProjection$Callback",
+            "MediaProjectionCallback",
+        ),
+        interface: false,
+        methods: &[event("onStop", &[])],
+        module: "windows",
+        ..LISTENER
+    },
     // Google wakes the app with this. It runs beside the main thread.
     Stub {
         class: "PushService",

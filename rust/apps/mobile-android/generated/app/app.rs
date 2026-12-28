@@ -342,6 +342,22 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub ScreenListener => "dev.spwnd.aulora.ScreenListener",
+    type_map = {
+        MediaProjectionCallback => "android.media.projection.MediaProjection$Callback",
+    },
+    is_instance_of = { MediaProjectionCallback },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn on_stop {
+            sig = (session: jlong, screen: jint),
+            name = "nativeOnStop",
+            fn = callbacks::windows::on_stop,
+        },
+    },
+}
+
+jni::bind_java_type! {
     pub PushService => "dev.spwnd.aulora.PushService",
     type_map = {
         RemoteMessage => "com.google.firebase.messaging.RemoteMessage",

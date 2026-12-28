@@ -91,6 +91,10 @@ const CALL: &[(&str, Check)] = &[
         "call: the phone’s own camera is seen, and goes off with the app",
         call::shows,
     ),
+    (
+        "call: the phone’s own screen is seen, also behind other apps",
+        call::shares,
+    ),
     ("call: one that comes in is answered", call::answers),
 ];
 
