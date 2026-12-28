@@ -17,11 +17,11 @@ use aulora_api_client::News;
 use aulora_client_chat::{Names, text::Unsendable};
 use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
-    Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
+    Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Shelf, Slot, Talks,
 };
 use aulora_from_1x::{Past, Places, Work};
 use aulora_storage::{
-    Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
+    Account as Owner, CLEAR_FAILED, KeyError, SecretVault, Store, SystemVault, VaultKeys,
 };
 use aulora_ui_gpui::{
     diagnostics::{Level, record},
@@ -29,7 +29,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     rc::Rc,
@@ -104,6 +104,8 @@ pub struct People {
     talking: BTreeMap<u64, Talking>,
     /// What the 1.x app has left. Nothing until it is read, and without a folder of our own.
     past: Option<Past>,
+    /// Those of its messages that are on their way into a draft.
+    moving: BTreeSet<String>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
@@ -264,6 +266,7 @@ impl People {
             spare: false,
             talking: BTreeMap::new(),
             past: None,
+            moving: BTreeSet::new(),
             backs,
         });
         aulora_feature::install(features::Behind(people.downgrade()), cx);
@@ -526,7 +529,6 @@ impl People {
         (!unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
     }
 
-    /// A tab shows this conversation. Call [`Self::close`] when it no longer does.
     /// Puts text below what is written in a slot, also of a conversation that no tab shows.
     pub fn add_text(
         &mut self,
@@ -596,7 +598,63 @@ impl People {
             return vec![];
         };
         let own = past.work_of(&account.kept.user);
-        own.chain(past.unowned()).cloned().collect()
+        let all = own.chain(past.unowned());
+        all.filter(|work| !self.moving.contains(&work.key))
+            .cloned()
+            .collect()
+    }
+
+    /// Puts a message of 1.x below what is written in a conversation. It leaves the list only
+    /// once this computer's store has the text: if the app ends before that, it is still there.
+    pub fn move_past(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        slot: Slot,
+        work: Work,
+        cx: &mut Context<Self>,
+    ) {
+        /// How often to look, and how long in between. A draft is written soon after it changes.
+        const TRIES: usize = 20;
+        const PAUSE: Duration = Duration::from_millis(250);
+        if !self.moving.insert(work.key.clone()) {
+            // The second of two quick clicks.
+            return;
+        }
+        self.add_text(number, channel, slot.clone(), work.text.clone(), cx);
+        let channel = channel.clone();
+        cx.spawn(async move |this, cx| {
+            let mut is_there = false;
+            for _ in 0..TRIES {
+                let (sender, answer) = async_channel::bounded(1);
+                let (channel, slot) = (channel.clone(), slot.clone());
+                let text = work.text.clone();
+                let look = move |store: &mut Store| {
+                    let draft = Shelf::default().draft(store, &channel, &slot);
+                    draft.contains(&text)
+                };
+                let asks = this.update(cx, |this, _| {
+                    this.desk.store(number, look, move |found| {
+                        let _ = sender.try_send(found);
+                    });
+                });
+                // Without a store nobody answers.
+                is_there = asks.is_ok() && answer.recv().await.unwrap_or(false);
+                if is_there {
+                    break;
+                }
+                cx.background_executor().timer(PAUSE).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.moving.remove(&work.key);
+                if is_there {
+                    this.past_done(&work.key, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn past_done(&mut self, key: &str, cx: &mut Context<Self>) {

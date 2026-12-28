@@ -134,11 +134,11 @@ impl PastView {
         };
         let host = host.clone();
         let slot = work.thread.clone().map_or(Slot::Channel, Slot::Thread);
+        let thread = work.thread.clone();
         self.people.update(cx, |people, cx| {
-            people.add_text(number, channel, slot, work.text, cx);
-            people.past_done(&work.key, cx);
+            people.move_past(number, channel, slot, work, cx);
         });
-        match work.thread {
+        match thread {
             Some(root) => host.open_at(&route, root.as_str(), Place::Here, w, cx),
             None => host.open(&route, Place::Here, w, cx),
         }
@@ -381,7 +381,17 @@ mod tests {
             draft(this, &slot, cx).as_deref() == Some("At the boat house")
         });
         assert!(stage.left("chat.send").is_empty());
-        // Both are done with, also after a restart. Theirs is still in 1.x's own file.
+        // Both are done with once the store has them, also after a restart. Theirs is still in
+        // 1.x's own file.
+        for _ in 0..40 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            cx.run_until_parked();
+            if left.open().work_of(&id("mira")).count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(left.open().work_of(&id("mira")).count(), 0);
         assert_eq!(left.open().work().count(), 2);
     }
