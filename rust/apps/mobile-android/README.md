@@ -203,9 +203,13 @@ Android variants in another way:
 
 **From outside**, with the same names as in today's release workflow: `BUILD_NUMBER` and
 `RELEASE_VERSION`, and for the owner's key `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Without a key, a test key signs. With
-`AULORA_RELEASE_BUILD=true` nothing is built unless all of them are there, and the checks refuse the test
-key. They always say which key it was.
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. New is `ANDROID_CERT_SHA256`, the fingerprint of the owner's
+certificate. The checks compare that, and call every other key a test key. With `AULORA_RELEASE_BUILD=true`
+nothing is built unless all of them are there, and the checks refuse a test key.
+
+Without a key, `build.sh` makes a test key and uses it again for later builds, so that a phone takes them as
+updates. CI keeps its own in the cache of the workflow, apart from yours. If that is ever dropped, remove the
+app from the phone once.
 
 **Everything is pinned.** [gradle.lock](packaging/gradle.lock) has Gradle's own checksum.
 `packaging/gradle/verification-metadata.xml` has one for every plugin and library, also those that

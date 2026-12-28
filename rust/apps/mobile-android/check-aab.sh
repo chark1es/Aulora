@@ -8,6 +8,8 @@ fail() {
     echo "check-aab: $*" >&2
     exit 1
 }
+# shellcheck source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/signer.sh"
 aab=$1
 shift
 [[ -s $aab ]] || fail "there is no bundle at $aab"
@@ -15,12 +17,8 @@ shift
 
 signature=$(LC_ALL=C jarsigner -verify -verbose -certs "$aab") || fail "jarsigner refused it"
 grep -qx 'jar verified.' <<<"$signature" || fail "it isn't signed"
-if grep -q 'CN=Aulora spike test key' <<<"$signature"; then
-    [[ ${AULORA_RELEASE_BUILD:-} != true ]] || fail "a release is signed with the test key"
-    echo "Signed with the TEST key. The store refuses it."
-else
-    echo "Signed with the key of: $(sed -n 's/^ *X\.509, //p' <<<"$signature" | sort -u | head -1)"
-fi
+fingerprints=$(LC_ALL=C keytool -printcert -jarfile "$aab" | sed -n 's/^.*SHA256: //p' | sort -u)
+name_signer check-aab "$fingerprints" || fail "see above"
 
 python3 - "$aab" "$@" <<'PYTHON'
 import sys, zipfile

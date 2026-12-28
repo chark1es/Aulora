@@ -17,6 +17,8 @@ shift 2
 [[ $# -gt 0 ]] || fail "say which ABIs it is for"
 [[ -s $apk ]] || fail "there is no APK at $apk"
 [[ -s $rules ]] || fail "there are no keep rules at $rules"
+# shellcheck source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/signer.sh"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 tools=$sdk/build-tools/37.0.0
 work=$(mktemp -d)
@@ -28,14 +30,10 @@ trap 'rm -rf "$work"' EXIT
 grep -q '^Verified using v3 scheme .*: true$' "$work/signature" ||
     fail "the signature isn't valid under scheme v3"
 grep -qx 'Number of signers: 1' "$work/signature" || fail "there isn't exactly one signer"
-signer=$(sed -n 's/^Signer .*certificate DN: //p' "$work/signature" | head -1)
-[[ $signer ]] || fail "apksigner names no signer, so its output has another form now"
-if [[ $signer = "CN=Aulora spike test key" ]]; then
-    [[ ${AULORA_RELEASE_BUILD:-} != true ]] || fail "a release is signed with the test key"
-    echo "Signed with the TEST key. Never distribute it."
-else
-    echo "Signed with the key of: $signer"
-fi
+# apksigner writes "V3.0 Signer:" before it, "V2 Signer:" or "Signer #1", by the scheme.
+fingerprints=$(sed -nE 's/^(V[0-9.]+ Signer|Signer #1):? certificate SHA-256 digest: //p' \
+    "$work/signature" | sort -u)
+name_signer check-apk "$fingerprints" || fail "see above"
 
 "$tools/zipalign" -c -P 16 4 "$apk" ||
     fail "the native library isn't aligned to 16 KB pages"
@@ -161,7 +159,10 @@ for name in app.namelist():
         there |= set(own)
 if len(named) < 100 or len(there) < 1000:
     sys.exit("check-apk: hardly any classes were found, so a file has another form now")
-# These are part of the format itself.
+# Every Android has this one, and only its SDK leaves it out. The shrinker itself uses it
+# for atomic updates, such as those of Kotlin's coroutines.
+there.add("Lsun/misc/Unsafe;")
+# The others are part of the format itself.
 missing = sorted(n for n in named - there if not n.startswith("Ldalvik/annotation/"))
 if missing:
     sys.exit("check-apk: named and missing: " + " ".join(missing))
