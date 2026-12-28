@@ -20,6 +20,9 @@ devices, and `administration`, which is the workspace and, for owners, the serve
   account, and only then the shell asks.
 - **Whoever deploys a bot reads first what is different.** An AI client can write a revision and never deploy it.
   Such a page compares it with the one that runs, and shows long code in parts.
+- **Pictures of people and the logo** come from [`aulora-desktop-people`](../desktop-people/README.md), which loads and
+  draws them safely. A page only says whom it shows, with `Form::face`. A name or other words stand beside each picture,
+  because screen readers pass over it.
 - **A field for a password or a token** is emptied as soon as it was used.
 
 Whole screens are tested in [the app](../../apps/desktop/src/settings_tests.rs), and everything below them in
@@ -27,6 +30,4 @@ Whole screens are tested in [the app](../../apps/desktop/src/settings_tests.rs),
 
 ## Not in here yet
 
-- Someone's picture, and the logo, are chosen here and aren't shown yet. The part of the app that draws pictures safely
-  belongs to the chat.
 - GitHub, Google Calendar and Google Drive are connected in a package of their own.

@@ -32,7 +32,8 @@ use crate::{
 
 const NO_CHANCE: &str = "This device can’t make a secret right now. Try again.";
 const EMPTY: &str = "Fill this in first.";
-const UNREADABLE: &str = "The server gave an answer that this app can’t read. Update the app.";
+pub(crate) const UNREADABLE: &str =
+    "The server gave an answer that this app can’t read. Update the app.";
 const NO_BROWSER: &str = "No browser opened. Try again.";
 const PASSWORD: &str = "Your password is changed. Every other device was signed out.";
 const CONNECTED: &str = "The provider is connected. You can sign in with it now.";
@@ -109,7 +110,12 @@ pub(crate) enum Then {
     Webhook(Secret, Option<Id>),
     License,
     Picture(Picture, Stage),
+    /// The answer says how things are now, and this what to change then. Nothing if they are
+    /// so already.
+    Next(Box<Next>),
 }
+
+type Next = dyn Fn(&Page, &Came) -> Result<Option<Act>, &'static str> + Send;
 
 /// Where a picture is on its way.
 pub(crate) enum Stage {
@@ -736,6 +742,11 @@ impl Settings {
                     None => self.blame(&page, UNREADABLE.to_owned(), step),
                 }
             }
+            Then::Next(next) => match next(&page, came) {
+                Ok(Some(act)) => self.send(accounts, act, now, step),
+                Ok(None) => return true,
+                Err(why) => self.blame(&page, why.to_owned(), step),
+            },
             Then::Picture(picture, stage) => {
                 return self.picture(accounts, page, (picture, stage), came, now, step);
             }
