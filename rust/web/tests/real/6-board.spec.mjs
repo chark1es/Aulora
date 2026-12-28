@@ -28,9 +28,9 @@ const withBoard = test.extend({
   },
 });
 
-/** Theo may see boards and move cards. */
-async function worker(owner, member) {
-  const theo = await member("Theo Park");
+/** Someone who may see boards and change cards. */
+async function worker(owner, member, name = "Theo Park") {
+  const theo = await member(name);
   const permissions = String((1n << 30n) | (1n << 31n) | (1n << 32n));
   const role = await owner.run("access.create_role", { name: "Trail crew", permissions });
   await owner.run("access.assign_role", { user: theo.user, role });
@@ -263,20 +263,26 @@ withBoard("two people write the same description, and nothing is lost", async ({
 });
 
 withBoard("comments call people, and are changed and deleted", async ({ owner, member, trail }) => {
-  const theo = await worker(owner, member);
+  const ines = await worker(owner, member, "Ines Falk");
+  // Two accounts with one name, and nothing public tells them apart.
+  for (let i = 0; i < 2; i++) await member("Kim Ray");
   const id = trail.cards["Paint the signs"];
   const [mine, theirs] = [
     await owner.open(`/board/${trail.id}/card/${id}`),
-    await theo.open(`/board/${trail.id}/card/${id}`),
+    await ines.open(`/board/${trail.id}/card/${id}`),
   ];
   const [own, other] = [mine, theirs].map((page) => sheet(page, "Paint the signs"));
   const field = own.getByRole("textbox", { name: "Comment on this card" });
-  await field.pressSequentially("Which color, @The");
-  await expect(own.getByRole("option", { name: /^Theo Park/ })).toBeVisible();
+  const offered = own.getByRole("listbox", { name: "Suggestions" }).getByRole("option");
+  await field.pressSequentially("@Kim");
+  await expect(offered).toHaveText("Kim Ray 2 people with this name");
+  await field.fill("");
+  await field.pressSequentially("Which color, @Ines");
+  await expect(offered).toHaveText("Ines Falk person");
   await field.press("Enter");
-  await expect(field).toHaveValue("Which color, @Theo Park ");
+  await expect(field).toHaveValue("Which color, @Ines Falk ");
   await field.press("Enter");
-  await expect(other.getByRole("list", { name: "Comments" })).toContainText("Which color, @Theo Park");
+  await expect(other.getByRole("list", { name: "Comments" })).toContainText("Which color, @Ines Falk");
   await expect(field).toHaveValue("");
   // Only one's own can be changed.
   await expect(other.getByRole("button", { name: /^Edit the comment/ })).toHaveCount(0);
@@ -290,6 +296,12 @@ withBoard("comments call people, and are changed and deleted", async ({ owner, m
   await press(dialog, "Delete");
   await expect(other.getByText("Which green?")).toHaveCount(0);
   await expect(other.getByText("No comments yet.")).toBeVisible();
+
+  // Whoever chooses one of them for the card sees which is which.
+  await press(own, "Choose people");
+  await dialog.getByRole("textbox", { name: "Find by name" }).fill("Kim");
+  await expect(dialog.getByRole("checkbox", { name: /^Kim Ray \(here since / })).toHaveCount(2);
+  await press(dialog, "Close");
 
   // A deleted card says so, and takes what was written about it along.
   await field.fill("half a thought");
@@ -318,7 +330,7 @@ withBoard("a board gets its columns, labels and members", async ({ owner, member
   await added.fill("Waiting");
   await added.press("Enter");
   await expect(added).toHaveValue("");
-  const label = dialog.getByRole("textbox", { name: "New label" });
+  const label = dialog.getByRole("textbox", { name: "New label", exact: true });
   await label.fill("wet");
   await label.press("Enter");
   await expect(label).toHaveValue("");
@@ -360,7 +372,7 @@ withBoard("cards are found on every board, also archived ones", async ({ owner, 
   await press(view(page), "Search all boards");
   await found.getByRole("link", { name: "Paint the signs" }).click();
   const own = sheet(page, "Paint the signs");
-  await expect(own.getByText("Archived")).toBeVisible();
+  await expect(own.getByText("Archived", { exact: true })).toBeVisible();
   await expect(own.getByRole("button", { name: "Rename" })).toHaveCount(0);
   await press(own, "Restore");
   await expect(own.getByRole("button", { name: "Rename" })).toBeVisible();

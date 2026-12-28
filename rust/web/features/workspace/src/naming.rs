@@ -1,7 +1,7 @@
 //! Names to choose from while someone writes `@` or `#`.
 use aulora_client_chat::{
     Names, Token,
-    mentions::{complete, suggest, token},
+    mentions::{by_name, complete, suggest, token},
     text::{from_utf16, to_utf16},
 };
 use aulora_web_ui::{Assist, Show, fresh_id};
@@ -10,9 +10,11 @@ use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*};
 const SUGGESTIONS: usize = 8;
 
 /// What can stand after this mark, in the order of a list.
-fn choices(names: &Names, mark: char) -> Vec<(String, &'static str)> {
-    let list = |list: &[(aulora_api::Id, String)], kind| -> Vec<(String, &'static str)> {
-        list.iter().map(|(_, name)| (name.clone(), kind)).collect()
+fn choices(names: &Names, mark: char) -> Vec<(String, String)> {
+    let list = |list: &[(aulora_api::Id, String)], kind: &str| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(_, name)| (name.clone(), kind.to_owned()))
+            .collect()
     };
     if mark == '#' {
         return [
@@ -21,10 +23,17 @@ fn choices(names: &Names, mark: char) -> Vec<(String, &'static str)> {
         ]
         .concat();
     }
-    let mut all = [list(&names.people, "person"), list(&names.roles, "role")].concat();
+    let people = by_name(&names.people).into_iter().map(|(name, count)| {
+        let kind = match count {
+            1 => "person".into(),
+            _ => format!("{count} people with this name"),
+        };
+        (name, kind)
+    });
+    let mut all: Vec<_> = people.chain(list(&names.roles, "role")).collect();
     if names.everyone {
-        all.push(("everyone".into(), "all who can read this"));
-        all.push(("here".into(), "all who are online"));
+        all.push(("everyone".into(), "all who can read this".into()));
+        all.push(("here".into(), "all who are online".into()));
     }
     all
 }
@@ -37,7 +46,7 @@ pub struct Naming {
     /// Hears what is being looked for, and can ask the server for more names.
     wanted: Callback<Token>,
     open: RwSignal<Option<(Token, usize)>>,
-    found: Memo<Vec<(String, &'static str)>>,
+    found: Memo<Vec<(String, String)>>,
     chosen: RwSignal<usize>,
     list: StoredValue<String>,
 }
@@ -145,7 +154,7 @@ impl Naming {
 #[component]
 pub fn Suggestions(naming: Naming) -> impl IntoView {
     let found = naming.found;
-    let row = move |(at, (name, kind)): (usize, (String, &'static str))| {
+    let row = move |(at, (name, kind)): (usize, (String, String))| {
         view! {
             <li
                 id=naming.option_id(at)
