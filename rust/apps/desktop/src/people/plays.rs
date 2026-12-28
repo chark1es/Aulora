@@ -1,6 +1,6 @@
 //! Sound and video in messages. A player needs a copy on this computer, which is here as long
 //! as a tab has it open.
-use super::{People, transfers::Sink};
+use super::{People, id_of, transfers::Sink};
 use aulora_api::{Id, attachments::Variant};
 use aulora_conversation::{About, Part};
 use aulora_player::{Kind, LocalCopy, look_at};
@@ -8,6 +8,7 @@ use gpui::Context;
 use std::{
     collections::btree_map::Entry,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 const NO_ROOM: &str = "This computer has no room for a copy to play.";
@@ -106,6 +107,23 @@ impl People {
             self.forget_load(number, load);
         }
         cx.notify();
+    }
+
+    /// An account is gone. Its players end with their tabs, and their copies with them. What
+    /// another program shows goes now, and what the system still held goes a moment later.
+    pub(super) fn forget_plays(&mut self, cx: &mut Context<Self>) {
+        /// By then every player has let go.
+        const SOON: Duration = Duration::from_secs(5);
+        let servers: Vec<_> = self.accounts().all().iter().filter_map(id_of).collect();
+        let place = self.copies.clone();
+        cx.defer(move |cx| aulora_player::keep_lent(&servers, cx));
+        let executor = cx.background_executor().clone();
+        let waits = executor.clone();
+        let clears = async move {
+            waits.timer(SOON).await;
+            aulora_player::clear(&place);
+        };
+        executor.spawn(clears).detach();
     }
 
     fn now_plays(&mut self, number: u64, file: &Id, now: Play, cx: &mut Context<Self>) {
