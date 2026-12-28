@@ -524,12 +524,7 @@ impl CallScreen {
         let height = {
             let pictures = self.ivars().pictures.borrow();
             let stage: Vec<_> = pictures.iter().map(|(_, own)| own.shown.clone()).collect();
-            let (areas, height) = lay_out(
-                &stage,
-                width as f32,
-                tallest as f32,
-                f32::from(tokens::space(2)),
-            );
+            let (areas, height) = lay_out(&stage, width as f32, tallest as f32, tokens::space(2));
             for ((_, picture), area) in pictures.iter().zip(areas) {
                 let (x, wide) = (f64::from(area.x), f64::from(area.width));
                 let x = if is_mirrored { width - x - wide } else { x };
