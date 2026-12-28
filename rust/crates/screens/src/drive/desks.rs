@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_client_files::{
     pages::MOST_BYTES,
-    viewer::{Can, Pdf},
+    viewer::{Can, Pdf, Viewer},
 };
 use aulora_drive::{Disk, Drive, Runner, Say, Step, Take, To};
 use aulora_storage::{Account as Owner, Store};
@@ -18,6 +18,7 @@ use super::{
     Pane, Text,
     changing::{CLEANED, Doing, MOST_IN_NAME, known_name},
     loads::{Loads, State},
+    paging::Paging,
     reading::Reading,
 };
 use crate::{
@@ -126,6 +127,7 @@ pub(crate) struct Desk {
     pub words: String,
     look_at: Option<u64>,
     readings: BTreeMap<Id, Reading>,
+    pub(super) paging: Paging,
     loads: Loads,
     old: BTreeMap<(Id, i64), Reading>,
     channels: Vec<Id>,
@@ -167,6 +169,7 @@ impl Desk {
             words: String::new(),
             look_at: None,
             readings: BTreeMap::new(),
+            paging: Paging::default(),
             loads: Loads::default(),
             old: BTreeMap::new(),
             channels: vec![],
@@ -328,11 +331,6 @@ impl Desk {
                 }
             }
             Say::Unkept if self.drive().is_unkept() => out.tells.push(UNKEPT.to_owned()),
-            Say::File(file) => {
-                for load in self.loads.waiting(&file) {
-                    out.join(self.fetch(accounts, load, now));
-                }
-            }
             Say::Moving => {
                 for (load, why) in self.loads.lost(&self.runner.drive().loads()) {
                     self.loads.remove(load);
@@ -422,10 +420,8 @@ impl Desk {
                 let load = self.loads.add(what.clone(), side, State::Waiting);
                 let mut out = self.fetch(accounts, load, now);
                 // For whoever listens to it. The picture says nothing.
-                let (file, page) = (file.clone(), *page);
-                out.join(self.call(accounts, now, |drive, now| {
-                    drive.read_page(&file, page, now)
-                }));
+                let read = self.paging.read(accounts, self.number, (file, *page));
+                out.dos.extend(read);
                 (Some(load), out)
             }
             What::Drive(file, revision) => {
@@ -458,8 +454,8 @@ impl Desk {
         let is_current = sheet
             .and_then(|sheet| sheet.file())
             .is_some_and(|own| own.revision == revision);
-        let problem = sheet.and_then(|sheet| sheet.problem(revision));
-        let why = match problem {
+        let is_current = is_current && self.paging.is_of(&file, revision);
+        let why = match self.paging.problem(&file) {
             _ if !is_current => Some(NEWER.to_owned()),
             Some(problem) => Some(problem.to_owned()),
             None => (!drive.is_online()).then(|| OFFLINE.to_owned()),
@@ -472,7 +468,7 @@ impl Desk {
         let clock = accounts.account(self.number);
         let clock = clock.map_or(now.unix, |account| time(account, now));
         let at = page as usize;
-        let path = sheet.and_then(|sheet| sheet.pages()).and_then(|column| {
+        let path = self.paging.column(&file).and_then(|column| {
             // It is asked for by its width, and most pages are higher than that.
             let width = load.side as f32 / column.height(at, 1.).max(1.);
             let pictures = column.pictures(at..at + 1, width.ceil() as u32, clock);
@@ -490,15 +486,37 @@ impl Desk {
             }
             // It is only asked for once, however many pages wait for it.
             let is_refused = load.refused.is_some();
-            return self.call(accounts, now, |drive, now| {
-                drive.renew_pages(&file, is_refused, now)
-            });
+            let renewed = (&file, is_refused);
+            let paging = &mut self.paging;
+            out.dos
+                .extend(paging.renew(accounts, self.number, renewed, clock));
+            return out;
         };
         let whole = Some(0..MOST_BYTES);
         if let Some((ticket, dos)) = accounts.fetch(self.number, &path, whole) {
             load.path = path;
             load.state = State::Fetching(ticket);
             out.dos.extend(dos);
+        }
+        out
+    }
+
+    /// An answer about the pages of a PDF. Nothing if it is about something else.
+    fn paged(
+        &mut self,
+        accounts: &mut Accounts,
+        ticket: u64,
+        answer: &Result<String, Failure>,
+        now: Now,
+    ) -> Outcome {
+        let clock = accounts.account(self.number);
+        let clock = clock.map_or(now.unix, |account| time(account, now));
+        let is_online = self.runner.drive().is_online();
+        let mut out = Outcome::default();
+        if let Some(file) = self.paging.answered(ticket, answer, is_online, clock) {
+            for load in self.loads.waiting(&file) {
+                out.join(self.fetch(accounts, load, now));
+            }
         }
         out
     }
@@ -632,6 +650,15 @@ impl Desk {
         out.join(self.follow_old(accounts, now));
         self.follow_names(now);
         let drive = self.runner.drive();
+        let pdfs = self.wanted.files.iter().filter_map(|file| {
+            let sheet = drive.file(file).filter(|sheet| !sheet.fresh().is_gone())?;
+            let is_pdf = matches!(sheet.shown()?.viewer, Viewer::Pages(_));
+            is_pdf.then(|| Some((file.clone(), sheet.file()?.revision)))?
+        });
+        let pdfs = pdfs.collect();
+        let paging = &mut self.paging;
+        out.dos
+            .extend(paging.follow(accounts, self.number, pdfs, drive.is_online()));
         for (file, reading) in &mut self.readings {
             let sheet = drive.file(file);
             let revision = sheet.and_then(|sheet| Some(sheet.content()?.0));
@@ -841,6 +868,9 @@ impl sections::Part for Desks {
             }
             Told::News { number, .. } | Told::Answer { number, .. } => {
                 if let Some(desk) = self.0.get_mut(number) {
+                    if let Told::Answer { ticket, answer, .. } = told {
+                        out.join(desk.paged(accounts, *ticket, answer, now));
+                    }
                     let step = desk.runner.told(accounts, told, now);
                     out.join(desk.carried(accounts, step, now));
                     out.join(desk.follow_channels(accounts, now));

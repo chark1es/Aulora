@@ -6,6 +6,7 @@ mod about;
 mod changing;
 mod desks;
 mod loads;
+mod paging;
 mod reading;
 
 use aulora_account::{Account, Do, Now, Standing};
@@ -417,18 +418,20 @@ fn shelf(account: &Account, numbers: &mut Numbers, desk: &Desk, place: &Place) -
 }
 
 /// Why nothing of a file is here, or not all of it.
-fn state(drive: &Drive, sheet: &Sheet) -> Option<String> {
+fn state(desk: &Desk, sheet: &Sheet) -> Option<String> {
+    let drive = desk.drive();
     if let Fresh::Gone(why) = sheet.fresh() {
         return Some(why.clone());
     }
     let (Some(file), Some(shown)) = (sheet.file(), sheet.shown()) else {
         return age(drive, sheet.fresh());
     };
-    if let Some(problem) = sheet.problem(file.revision) {
+    let problem = sheet.problem(file.revision);
+    if let Some(problem) = problem.or(desk.paging.problem(&file.id)) {
         return Some(problem.to_owned());
     }
     let is_here = match shown.viewer {
-        Viewer::Pages(_) => sheet.pages().is_some(),
+        Viewer::Pages(_) => desk.paging.column(&file.id).is_some(),
         Viewer::Picture | Viewer::Nothing => true,
         _ => sheet.content().is_some(),
     };
@@ -452,7 +455,7 @@ fn opened(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> Vie
     let file = sheet.and_then(|sheet| sheet.file());
     let title = file.map_or_else(|| "File".to_owned(), name);
     let status = match sheet {
-        Some(sheet) => state(drive, sheet),
+        Some(sheet) => state(desk, sheet),
         None => Some(LOADING.to_owned()),
     };
     let is_gone = sheet.is_none_or(|sheet| sheet.fresh().is_gone());
@@ -497,7 +500,7 @@ fn opened(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> Vie
     if shown.is_some_and(|shown| shown.approximate) {
         list.row("approximate", "", APPROXIMATE);
     }
-    pages(number, sheet, file, &mut list);
+    pages(number, desk, file, &mut list);
     if let Some(reading) = desk.reading(id) {
         held(number, id, reading, true, &mut list);
         let is_whole = status.is_none() && sheet.content().is_some();
@@ -512,15 +515,15 @@ fn opened(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> Vie
 }
 
 /// The pages of a PDF, which the server draws.
-fn pages(number: u64, sheet: &Sheet, file: &File, list: &mut List<'_>) {
-    let Some(column) = sheet.pages() else {
+fn pages(number: u64, desk: &Desk, file: &File, list: &mut List<'_>) {
+    let Some(column) = desk.paging.column(&file.id) else {
         return;
     };
     for at in 0..column.len() {
         let (Some(page), Ok(index)) = (Page::new(column, at), u32::try_from(at)) else {
             continue;
         };
-        let text = sheet.page_text(index);
+        let text = desk.paging.text(&file.id, index);
         let has_holes = text.is_some_and(|text| text.missing);
         let text = text.map(|text| text.text.trim());
         let words = page.problem.or(text).unwrap_or_default();
@@ -547,15 +550,14 @@ fn one_page(account: &Account, desk: &Desk, id: &Id, at: u32) -> View {
     let number = account.number;
     let sheet = desk.drive().file(id);
     let file = sheet.and_then(|sheet| sheet.file());
-    let page = sheet
-        .and_then(|sheet| sheet.pages())
-        .and_then(|column| Page::new(column, at as usize));
+    let column = desk.paging.column(id);
+    let page = column.and_then(|column| Page::new(column, at as usize));
     let picture = file
         .zip(page.as_ref())
         .filter(|(_, page)| page.problem.is_none());
     let picture = picture.map(|(file, _)| What::Page(id.clone(), file.revision, at));
     let status = match sheet {
-        Some(sheet) => state(desk.drive(), sheet),
+        Some(sheet) => state(desk, sheet),
         None => Some(LOADING.to_owned()),
     };
     // The next version can have fewer pages.
@@ -669,7 +671,7 @@ fn whole_row(
     let is_empty = list.rows.is_empty();
     let mut view = listing(title, None, list);
     let sheet = desk.drive().file(id);
-    let state = sheet.and_then(|sheet| state(desk.drive(), sheet));
+    let state = sheet.and_then(|sheet| state(desk, sheet));
     // The next version can have fewer rows.
     let empty = is_empty.then(|| "This row isn’t there any more.".to_owned());
     view.status = state.or(empty);
