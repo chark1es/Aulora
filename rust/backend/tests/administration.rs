@@ -12,8 +12,9 @@ use aulora_api::{
 use aulora_backend::{execute, modules, query, run_next, start};
 use aulora_operator::settings::{SETTINGS, To};
 use serde_json::{Value, json};
+use std::time::Duration;
 use support::{
-    authority::{DAY, LIVEKIT, RELAY},
+    authority::{DAY, LIVEKIT, RELAY, VAULT},
     office::{Office, id, office},
 };
 
@@ -877,15 +878,23 @@ async fn a_missing_key_is_shown_for_as_long_as_it_is_missing() {
     let Some(office) = office(&[]).await else {
         return;
     };
-    // The second server lacks an older key, and the first one doesn't know of it.
+    // The second server has an older key in a sealed Vault, and the first one
+    // doesn't know of it.
     office
         .sql(
             "INSERT INTO encryption_keys (version, provider, kek_id, status, retired_at)
-             VALUES ('0', 'local', 'older', 'retired', now())",
+             VALUES ('0', 'vault', 'aulora-kek', 'retired', now())",
         )
         .await;
+    let older = json!({"0": {
+        "AULORA_EKM_PROVIDER": "vault", "VAULT_ADDR": VAULT, "VAULT_TOKEN": "synthetic",
+        "AULORA_KEK_WRAPPED": "vault:v1:synthetic",
+    }});
     let pool = office.server.state.pool().clone();
-    let settings = office.server.state.settings().clone();
+    let mut settings = office.server.state.settings().clone();
+    let older = older.to_string();
+    settings.env = settings.env.with("AULORA_RETIRED_KEYS", &older);
+    office.net.trick(|tricks| tricks.status = Some(503));
     let (_, second) = start(pool, settings, modules()).await.unwrap();
     let (caller, _) = office.server.sign_in("mira").await;
     let seen = async || {
@@ -896,13 +905,25 @@ async fn a_missing_key_is_shown_for_as_long_as_it_is_missing() {
     // At once, and not twice after the checkup.
     let broken = seen().await;
     assert_eq!((broken.len(), broken[0].0), (2, Level::Broken));
-    assert!(broken[0].1.contains("older version 0"), "{broken:?}");
+    for part in ["older version 0", "Vault is sealed", "keeps trying"] {
+        assert!(broken[0].1.contains(part), "{broken:?}");
+    }
     while run_next(&second).await.unwrap() {}
     assert_eq!(seen().await, broken);
     // A server that has every key doesn't repeat what the other one found.
     let whole = overview(&office).await;
     let keys = about(&whole, "encryption key");
     assert_eq!((keys.len(), keys[0].0), (1, Level::Ok));
+
+    // Someone opens Vault. No checkup runs, and the overview knows.
+    office.net.trick(|tricks| tricks.status = None);
+    let opened = async {
+        while seen().await[0].0 == Level::Broken {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let opened = tokio::time::timeout(Duration::from_secs(20), opened).await;
+    opened.expect("the overview still says that the key is missing");
     office.server.close().await;
 }
 

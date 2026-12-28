@@ -142,7 +142,9 @@ async fn database(state: &State) -> Vec<Finding> {
     findings
 }
 
-/// Reads what the server holds in memory, so it is always current.
+/// Reads what the server holds in memory, so it is always current. A version that
+/// can't be used is broken, also while the server keeps trying: whether anything
+/// still needs it is only known after reading every table and stored file.
 pub(crate) fn encryption(state: &State) -> Vec<Finding> {
     let active = state.keys().active_version();
     let describe = |key: aulora_crypto::Readiness| {
