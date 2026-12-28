@@ -19,7 +19,7 @@ use aulora_api::Id;
 use serde::{Deserialize, Serialize};
 
 pub use self::{
-    book::{Back, Job},
+    book::{Apart, Back, Job},
     choices::{Choices, Chosen, Edit, Same, Scope},
     list::{Entry, Inbox},
     notices::{Badge, Notices},

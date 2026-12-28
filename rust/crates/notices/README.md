@@ -44,15 +44,25 @@ the accounts themselves, such as a name, is told to nobody.
 
 ## On a phone
 
-The process that a push wakes needs an `Accounts`, a `Notices` and the store, and no live connection:
+A push only has an ID. What it was about comes from the server, without a live connection:
 
-1. Call `woken(account, wake)` with the ID in the push, or with nothing if it has none.
-2. Follow the steps until `Step::woken` has that ID. `Outcome::Shown` has the notice, with its words.
+1. Call `woken(account, wake)` with that ID, or with nothing if the push has none.
+2. Follow the steps until `Step::woken` has the ID. `Outcome::Shown` has the notice, with its words.
    `Outcome::Nothing` means that it was read, shown already, or isn't for this person any more.
    `Outcome::Unreachable` means that nobody answered: say only that there is something.
-3. When the app itself comes to the front, call `reopened`. It takes over what that process decided.
 
 If a system insists on showing something for each push, show a text without content for the last two.
+
+**On an iPhone** a process of its own gets the push, and it can't open the store while the app has it. So the two
+write a file for each other. Each one only writes its own, and both have IDs and times but no content:
+
+- The app: whenever a job has a `Job::ledger`, write that too.
+- The process: `Notices::new` with the app's `Settings`, and `Job::run_apart` with both files in place of
+  `Job::run`. `Apart::Write` is what to put into its own file.
+- The app comes to the front: hand it that file with `reopened`, and delete it after the jobs of that step.
+
+If both decide at the same moment, a notice can come twice. It has the same `Notice::id`, so it replaces itself.
+In that process nobody knows the channels, so the title has only the person's name.
 
 ## What it holds to
 

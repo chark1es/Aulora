@@ -134,8 +134,8 @@ impl Book {
         cut(&mut self.seen);
     }
 
-    /// Another process of this app wrote meanwhile, such as the one that a push wakes on a
-    /// phone. What it decided stays decided, and what it shows can be taken away.
+    /// What another process of this app decided stays decided, and what it shows can be taken
+    /// away.
     pub fn join(&mut self, other: Self) {
         for one in other.shown {
             let known = self.decided.iter().any(|(id, _)| *id == one.id);
@@ -151,6 +151,22 @@ impl Book {
             set(&mut self.seen, &id, at);
         }
         cut(&mut self.seen);
+        self.since = self.since.max(other.since);
+    }
+
+    /// For another process: IDs and times, and neither content nor who wrote what.
+    fn ledger(&self) -> String {
+        let ledger = Self {
+            cursor: None,
+            items: vec![],
+            ..self.clone()
+        };
+        serde_json::to_string(&ledger).unwrap_or_default()
+    }
+
+    /// Nothing in it if this version can't read it.
+    pub fn of_ledger(text: &str) -> Self {
+        serde_json::from_str(text).unwrap_or_default()
     }
 }
 
@@ -192,11 +208,10 @@ impl Job {
                 account: self.account,
                 book: read(store, &stream).map(|(_, book)| Box::new(book)),
             }),
-            Work::Keep(mut book) => {
+            Work::Keep(book) => {
                 // If it can't be saved, everything still works until the app ends. Then
                 // something may be announced once more.
-                let (revision, other) = read(store, &stream)?;
-                book.join(other);
+                let (revision, _) = read(store, &stream)?;
                 if let Ok(text) = serde_json::to_string(&book) {
                     let saved = store.save_draft(&stream, SLOT, revision, &text);
                     debug_assert!(!matches!(saved, Ok(DraftSave::Conflict(_))));
@@ -205,6 +220,44 @@ impl Job {
             }
         }
     }
+
+    /// The same for a process that can't have the store, because the app has it: the one that
+    /// a push wakes on an iPhone. `ledgers` are what the app and earlier ones of these
+    /// processes wrote.
+    pub fn run_apart(self, ledgers: &[&str]) -> Apart {
+        match self.work {
+            Work::Open => {
+                let mut book = Book::default();
+                for text in ledgers {
+                    book.join(Book::of_ledger(text));
+                }
+                Apart::Back(Back {
+                    account: self.account,
+                    book: Some(Box::new(book)),
+                })
+            }
+            Work::Keep(book) => Apart::Write(book.ledger()),
+        }
+    }
+
+    /// What the app writes for such a process, whenever there is something. It has no content,
+    /// but it says which messages there were, so protect the file like the app's others.
+    pub fn ledger(&self) -> Option<String> {
+        match &self.work {
+            Work::Open => None,
+            Work::Keep(book) => Some(book.ledger()),
+        }
+    }
+}
+
+/// What came of [`Job::run_apart`].
+#[derive(Debug)]
+pub enum Apart {
+    /// For [`Notices::back`](crate::Notices::back).
+    Back(Back),
+    /// Put this into the process's own file, in place of what was there. The app hands it to
+    /// [`Notices::reopened`](crate::Notices::reopened).
+    Write(String),
 }
 
 #[cfg(test)]
@@ -276,7 +329,7 @@ mod tests {
         // Of the two, only the first is news. The other was hidden here meanwhile.
         other.show(shown("message:b"));
         other.show(shown("message:a"));
-        book.join(other);
+        book.join(Book::of_ledger(&other.ledger()));
         assert_eq!(book.shown.len(), 1);
         assert_eq!(book.shown[0].id, "message:b");
         assert!(book.is_decided("message:a", 9) && book.is_decided("message:b", 9));

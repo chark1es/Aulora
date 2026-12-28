@@ -122,3 +122,34 @@ fn a_quiet_device_stays_quiet() {
         .insert("w1".into(), woken("message", &own, at));
     assert_eq!(push(&mut app), Outcome::Nothing);
 }
+
+/// The process that a push wakes on an iPhone. It has no store and no connection.
+#[test]
+fn a_process_beside_the_app_shares_what_was_decided() {
+    let mut app = App::start();
+    app.say("general", "theo", "one");
+    app.cut();
+    app.online = true;
+    let second = app.say("general", "theo", "two");
+    let at = app.server_now();
+    let wakes = [("w1", "m1"), ("w2", second.as_str())];
+    for (wake, message) in wakes {
+        app.world
+            .wakes
+            .insert(wake.into(), woken("message", message, at));
+    }
+    let ledger = app.ledger.clone();
+    assert!(ledger.contains("m1") && !ledger.contains("one") && !ledger.contains("theo"));
+    let left = app.beside(&ledger, "w1");
+    assert_eq!(left.outcome, Outcome::Nothing, "the app has shown it");
+    let left = app.beside(&ledger, "w2");
+    let Outcome::Shown(notice) = left.outcome else {
+        panic!("nothing shown");
+    };
+    assert_eq!((&*notice.title, &*notice.body), ("Theo Park", "two"));
+    // The app comes back, and then its connection with the same message.
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.reopened(accounts, number, &left.ledger, now));
+    app.reconnect();
+    assert_eq!(app.shown.len(), 1);
+}

@@ -187,6 +187,8 @@ pub(crate) struct One {
     tries: u8,
     /// Events of the person's own stream from before the book was here.
     early: Vec<(i64, String, Option<Value>)>,
+    /// The same for what another process of the app left.
+    left: Option<Book>,
     head: Option<i64>,
     /// Events up to this one happened while the app was away.
     away: i64,
@@ -283,6 +285,7 @@ impl One {
             reopen: None,
             tries: 0,
             early: vec![],
+            left: None,
             head: None,
             away: 0,
             back: None,
@@ -331,8 +334,8 @@ impl One {
         }
     }
 
-    /// Reads the book, also once more if another process of the app may have written in it.
-    pub fn open(&self, step: &mut Step) {
+    /// Reads the book.
+    fn open(&self, step: &mut Step) {
         step.jobs.push(self.job(Work::Open));
     }
 
@@ -354,10 +357,7 @@ impl One {
     // What happened.
 
     pub fn opened(&mut self, book: Option<Box<Book>>, cx: &mut Cx<'_>) {
-        if let Some(own) = &mut self.book {
-            if let Some(book) = book {
-                own.join(*book);
-            }
+        if self.book.is_some() {
             return;
         }
         let book = match book {
@@ -377,6 +377,10 @@ impl One {
             }
         }
         self.book = Some(book);
+        if let (Some(book), Some(left)) = (&mut self.book, self.left.take()) {
+            book.join(left);
+            self.dirty = true;
+        }
         if let Some(head) = self.head.take() {
             self.starts_at(head, cx);
         }
@@ -384,6 +388,18 @@ impl One {
             self.own_event(seq, &kind, data.as_ref(), cx);
         }
         cx.step.changed = true;
+    }
+
+    /// What another process of the app left. Before the book is here, it waits.
+    pub fn take_over(&mut self, ledger: &str) {
+        let left = Book::of_ledger(ledger);
+        match &mut self.book {
+            Some(book) => {
+                book.join(left);
+                self.dirty = true;
+            }
+            None => self.left = Some(left),
+        }
     }
 
     /// The person's own stream begins anew after this event.

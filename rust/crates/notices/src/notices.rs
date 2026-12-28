@@ -111,13 +111,20 @@ impl Notices {
         self.finish(accounts, Step::default(), now)
     }
 
-    /// On a phone, when the app comes to the front: the process that a push woke may have
-    /// shown something meanwhile.
-    pub fn reopened(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+    /// On an iPhone, when the app comes to the front: what the process that a push woke left
+    /// for this account, see [`Job::run_apart`](crate::Job::run_apart). Its file can go once
+    /// [`Step::jobs`] are done.
+    pub fn reopened(
+        &mut self,
+        accounts: &mut Accounts,
+        number: u64,
+        ledger: &str,
+        now: Now,
+    ) -> Step {
         let mut step = Step::default();
-        for one in self.ones.values() {
-            one.open(&mut step);
-        }
+        self.with(accounts, number, &mut step, now, |one, _| {
+            one.take_over(ledger);
+        });
         self.finish(accounts, step, now)
     }
 

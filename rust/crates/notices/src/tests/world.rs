@@ -446,6 +446,14 @@ pub(crate) struct App {
     pub shown: Vec<Notice>,
     pub woken: Vec<(Option<Id>, Outcome)>,
     pub says: Vec<String>,
+    /// What the app wrote for a process beside it.
+    pub ledger: String,
+}
+
+/// What a process beside the app came to.
+pub(crate) struct Left {
+    pub outcome: Outcome,
+    pub ledger: String,
 }
 
 impl App {
@@ -490,6 +498,7 @@ impl App {
             shown: vec![],
             woken: vec![],
             says: vec![],
+            ledger: String::new(),
         };
         this.sign_in();
         this.pass(1_000);
@@ -721,6 +730,7 @@ impl App {
                 continue;
             };
             let store = self.stores.get_mut(account.kept.origin.as_str()).unwrap();
+            self.ledger = job.ledger().unwrap_or(std::mem::take(&mut self.ledger));
             if let Some(back) = job.run(store) {
                 let now = self.now();
                 let step = self.notices.back(&mut self.accounts, back, now);
@@ -783,6 +793,64 @@ impl App {
             }
         }
         self.time.0.fetch_max(end, Relaxed);
+    }
+
+    /// A push wakes a process that has the sign-in and this ledger of the app.
+    pub fn beside(&self, app: &str, wake: &str) -> Left {
+        let now = self.now();
+        let mut accounts = Accounts::new(Device::default(), chance()).0;
+        let kept = self.accounts.all().iter().map(|own| own.kept.clone());
+        let saved = Saved {
+            accounts: kept.collect(),
+            visit: None,
+        };
+        // It never opens the connection.
+        drop(accounts.handle(Event::Recalled(Ok(saved)), now));
+        let number = accounts.all()[0].number;
+        let mut notices = Notices::new(self.notices.settings().clone(), 0);
+        let mut left = String::new();
+        let mut steps = vec![notices.woken(&mut accounts, number, Some(id(wake)), now)];
+        while let Some(step) = steps.pop() {
+            if let Some((_, outcome)) = step.woken.into_iter().next() {
+                for job in step.jobs {
+                    if let Apart::Write(text) = job.run_apart(&[]) {
+                        left = text;
+                    }
+                }
+                return Left {
+                    outcome,
+                    ledger: left,
+                };
+            }
+            for job in step.jobs {
+                match job.run_apart(&[app, &left]) {
+                    Apart::Back(back) => steps.push(notices.back(&mut accounts, back, now)),
+                    Apart::Write(text) => left = text,
+                }
+            }
+            for one in step.dos {
+                let Do::Send { ticket, ask, .. } = one else {
+                    continue;
+                };
+                let query = ask.path.rsplit('/').next().unwrap();
+                let args = ask.body.as_ref().map_or("null", Secret::expose);
+                let args = serde_json::from_str(args).unwrap();
+                let answer = self.world.answer(query, &args).unwrap();
+                let replied = Event::Replied {
+                    ticket,
+                    reply: Some(Reply {
+                        status: 200,
+                        body: answer.to_string(),
+                    }),
+                    refused: None,
+                };
+                let dos = accounts.handle(replied, now);
+                assert!(dos.is_empty());
+                let told = accounts.told();
+                steps.push(notices.told(&mut accounts, &told, now));
+            }
+        }
+        panic!("the push has no answer");
     }
 
     // What others do.
