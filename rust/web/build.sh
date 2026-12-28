@@ -12,10 +12,11 @@ target=wasm32-unknown-unknown
 flags="--cfg erase_components"
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$flags
 
-# bind <crate> <file.wasm>: writes what a page needs to run it
+# bind <crate> <file.wasm> [option]: writes what a page needs to run it
 bind() {
   rm -rf "target/bindings/$1"
-  wasm-bindgen --target web --no-typescript --out-name app --out-dir "target/bindings/$1" "$2"
+  wasm-bindgen --target web --no-typescript "${@:3}" \
+    --out-name app --out-dir "target/bindings/$1" "$2"
 }
 
 if [[ ${3:-} == parts ]]; then
@@ -27,7 +28,8 @@ if [[ ${3:-} == parts ]]; then
   rm -rf target/parts
   mkdir -p target/parts
   wasm-split-cli --target web --out-name app "target/$target/web/$crate.wasm" target/parts
-  bind "$crate" target/parts/app.wasm
+  # The parts need the table of functions, which it would leave out.
+  bind "$crate" target/parts/app.wasm --keep-lld-exports
   for file in target/parts/*; do
     [[ $file == */app.wasm ]] || cp "$file" "target/bindings/$crate/"
   done
