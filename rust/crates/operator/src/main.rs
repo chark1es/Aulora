@@ -2,7 +2,7 @@ use anyhow::{Context, bail, ensure};
 use aulora_operator::{
     check,
     env_file::{EnvFile, is_name},
-    host::{Folder, Host, Machine, ask, ask_secret},
+    host::{Folder, Host, Machine, ask, ask_secret, is_yes},
     import::{self, Step},
     install::{self, Options, Unfinished},
     key, old_env, push, push_relay, release, service, settings, transcriber,
@@ -393,7 +393,7 @@ fn run() -> anyhow::Result<()> {
             let _lock = folder.lock()?;
             let agreed = || {
                 let question = "Remove it now? yes or no";
-                Ok(args.has("--yes") || ask(question, Some("no"))? == "yes")
+                Ok(args.has("--yes") || is_yes(&ask(question, Some("no"))?))
             };
             key::remove(&host, &folder, version, &agreed)
         }
@@ -447,7 +447,7 @@ fn run() -> anyhow::Result<()> {
 
 /// Nobody there to answer is a no.
 fn yes(question: &str) -> bool {
-    ask(question, Some("no")).is_ok_and(|answer| answer == "yes")
+    ask(question, Some("no")).is_ok_and(|answer| is_yes(&answer))
 }
 
 fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result<()> {
@@ -463,7 +463,7 @@ fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result
     if !args.has("--download") && !args.has("--yes") {
         println!("The server will be away for a few minutes while it is backed up and updated.");
         let answer = ask("Install it now? yes or no", Some("no"))?;
-        ensure!(answer == "yes", "nothing was changed");
+        ensure!(is_yes(&answer), "nothing was changed");
     }
     updater.download(release)?;
     if args.has("--download") {

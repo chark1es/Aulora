@@ -1,6 +1,7 @@
 //! The move from 1.x. The server's own importer does the work, in a container
 //! that sees the export and the database while nothing else writes to either.
 use crate::{
+    check,
     host::{Folder, Machine, download},
     old_env::{self, Ask},
     push,
@@ -75,6 +76,14 @@ pub fn run(
     let manifest = export.join("manifest.json");
     for file in [&manifest, &export.join("convex.zip")] {
         ensure!(file.is_file(), "there is no {}", file.display());
+    }
+
+    if matches!(step, Step::Copy { .. }) {
+        // The files go into the storage, and once more into the first backup.
+        let files = std::fs::metadata(export.join("convex.zip"))?.len();
+        for warning in check::scarce(machine, files * 2) {
+            machine.say(&format!("warning: {warning}"));
+        }
     }
 
     // Here and not by the way, because the commands below would try it only once.

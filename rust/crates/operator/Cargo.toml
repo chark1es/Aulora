@@ -16,5 +16,8 @@ ring = "0.17"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 url = "2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
