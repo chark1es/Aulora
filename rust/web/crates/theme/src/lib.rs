@@ -100,7 +100,7 @@ mod tests {
             .into_iter()
             .map(|(name, _)| name.to_owned())
             // Set by a component on its own element.
-            .chain(["gap", "height", "viewport"].map(String::from))
+            .chain(["depth", "gap", "height", "label", "viewport"].map(String::from))
             .collect();
         for used in RULES.split("var(--").skip(1) {
             let name = used.split([')', ',']).next().unwrap();

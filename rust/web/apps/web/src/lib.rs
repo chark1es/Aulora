@@ -1,6 +1,8 @@
 //! The signed-in web client: the shell with every feature.
 #![cfg(target_family = "wasm")]
-use aulora_web_shell::{Options, Route, Shell, View, run};
+mod parts;
+
+use aulora_web_shell::{Later, Options, Route, Shell, View, later, run};
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 
@@ -8,19 +10,24 @@ use wasm_bindgen::prelude::*;
 fn features() -> Vec<Box<dyn View>> {
     vec![
         Box::new(aulora_web_chat::Chat),
-        Box::new(aulora_web_workspace::People),
-        Box::new(aulora_web_workspace::Invitation),
-        Box::new(aulora_web_identity::Preferences),
-        Box::new(aulora_web_identity::Recovery),
-        Box::new(aulora_web_workspace::Admin),
+        Box::new(Later(parts::BOARDS, parts::BOARD)),
+        Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
+        Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
+        Box::new(Later(aulora_web_identity::Preferences, parts::PREFERENCES)),
+        Box::new(Later(aulora_web_identity::Recovery, parts::RECOVERY)),
+        Box::new(Later(aulora_web_workspace::Admin, parts::ADMIN)),
     ]
 }
 
 /// Each part finds the ones before it.
 fn begin(shell: Shell) {
-    aulora_web_identity::begin(shell);
+    aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell);
     aulora_web_chat::begin(shell);
+}
+
+fn sign_in(shell: Shell) -> AnyView {
+    later(shell, "Sign in to Aulora", parts::SIGN_IN, None)
 }
 
 fn above(shell: Shell) -> AnyView {
@@ -35,6 +42,15 @@ pub fn start() {
         begin,
         above,
         start: Some(Route::Chat),
-        ..Options::new(features(), aulora_web_identity::sign_in)
+        // The last one first.
+        parts: vec![
+            parts::ADMIN,
+            parts::SIGN_IN,
+            parts::PREFERENCES,
+            parts::PEOPLE,
+            parts::CARD,
+            parts::BOARD,
+        ],
+        ..Options::new(features(), sign_in)
     });
 }

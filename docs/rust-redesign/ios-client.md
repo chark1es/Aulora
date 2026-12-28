@@ -50,9 +50,9 @@ what only UIKit shows.
 | **4. Reading** | Messages, older ones on the way up, threads, typing, where the unread begin. Cached content at once and offline | 3, `aulora-conversation` |
 | **5. Writing** | Send, answer, edit, delete, react, mention. Drafts and unsent messages survive everything | 4 |
 | **6. Finding** | Search over people, conversations and messages, links to a message | 4 |
-| **7. Files** | Camera, photos, documents and the clipboard, previews, saving and sharing | 5 |
+| **7. Files** | Camera, photos, videos, documents and the clipboard, previews, PDFs, saving and sharing | 5 |
 | **8. Notices** | Push, badges over all workspaces, do not disturb, and the way from a notice to its message | 3, the relay, the owner's key |
-| **9. Voice** | Joining a call, mute, speaker, headset and Bluetooth, interruptions, taking over a seat. Only while the app is in front | 3, `crates/media` |
+| **9. Calls** | Everything that 1.x has, in [five parts](#calls): sound, others' pictures, the own camera, picture-in-picture, sharing the phone's screen | 3, `crates/media` |
 | **10. Board, Notes, GitHub, Calendar** | Each as a section of its own | 3, one after the other |
 | **11. Drive, meetings, moderation, bots' messages** | As in the [release matrix](feature-audit.md#platform-release-matrix) | 3 |
 | **12. The store** | In place over 1.x: profiles taken over, recovery file kept for Files, review mode, signed builds | all |
@@ -89,6 +89,71 @@ What it can't show: real keyboards, VoiceOver by ear, sound, push, smoothness. T
 test case that no compiler has listed, and reports its failure. An app that is only signed ad hoc is refused by
 the keychain (-34018). It works with made-up entitlements in a section of the program, which is what Xcode does
 for the simulator too. `simulator.sh` adds them.
+
+**What the job checks today:** the keychain, that a check can fail, that the app opens and goes on, the keyboard of
+the address field, typing while the phone is turned, a server that is away, and Apple's accessibility audit in both
+directions. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
+seven days. The other rows of the table are still to come.
+
+**A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
+about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
+those messages.
+
+## Calls
+
+2.0 has everything in calls on phones that 1.x has. The audit had proposed to leave out cameras, screen capture and
+picture-in-picture, but the owner wants every feature. Each part is a pull request of its own, in this order:
+
+1. **Sound:** joining, mute, speaker, headset and Bluetooth, interruptions, taking over a seat, and going on when the
+   phone is locked.
+2. **Seeing others:** their cameras and shared screens, on the stage of `client-calls`. A shared screen can be made
+   larger, and each picture is only loaded as large as its tile.
+3. **The own camera,** front and back. It is off while the app is in the background, and the others see that.
+4. **Picture-in-picture** while another app is in front.
+5. **Sharing the phone's screen.** iOS runs this in a process of its own, a broadcast extension, which may use about
+   50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
+   done well for 2.0, the owner decides on this one point.
+
+`aulora-screens` describes the stage and its pictures from the first part on, for both phones, so that nothing is built
+twice.
+
+### When the app isn't in front
+
+A call goes on when the phone is locked or another app is in front, as it does in 1.x. This replaces the first plan,
+in which calls lasted only while the app was in front: iOS stops an app soon after someone leaves it, so locking the
+phone would have ended the call. The decision has two parts.
+
+**The background mode for sound: yes.** `UIBackgroundModes` in Info.plist has `audio`, under these conditions:
+
+- The app's audio session is active only while a call or a recording runs, so iOS keeps the app running only then.
+- iOS shows its own sign for the microphone. The app never hides that something is being sent.
+- Whoever comes back to the app finds its line about the call, with a way into it.
+- The own camera pauses in the background, and the others see that it does.
+- Whoever refuses the microphone can still listen.
+- Android behaves the same, and has a notification for it.
+
+**CallKit: not in 2.0.** It would add ringing like a phone call while the app is closed, and controls on the lock
+screen. Ringing also needs Apple's special push for calls and a relay that sends it, estimated together at 5 to 8
+person-weeks. Apple also demanded in 2018 that apps in the Chinese App Store switch it off, and developers still report
+rejections over that. Without it, everyone has the same app. An incoming call is an ordinary notice, and shows by
+itself while the app is open. CallKit can come later without rebuilding the rest, and then has to stay off in the
+Chinese App Store.
+
+### For the App Store review
+
+For the review notes of the first build with calls. Cameras, picture-in-picture and sharing need words of their own when
+they come:
+
+> Aulora declares the background mode "audio" for voice calls between members of a workspace. When someone is in a
+> call and locks the phone or opens another app, they go on hearing the others, and the others go on hearing them. The
+> mode is not used for anything else: the audio session starts when someone joins a call or records a voice message,
+> and ends with it. iOS shows its microphone indicator for as long as the microphone is on. The app asks for the
+> microphone when someone first joins a call, and people who decline can still listen. Aulora does not use CallKit or
+> PushKit.
+>
+> To try it: join a call in a voice channel on two devices, lock one of them, and speak on the other.
+
+Before it is sent, compare it with what the build really does, above all the last two sentences of the first paragraph.
 
 ## What only the owner can provide
 

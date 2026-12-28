@@ -277,11 +277,14 @@ impl Room {
         self.typists.update(|t| t.wrote(&message.author));
         let own = self.shell.user().get_untracked().as_ref() == Some(&message.author);
         if new && !own && here && message.system.is_none() {
-            let (shell, author) = (self.shell, message.author.clone());
+            let (room, shell, author) = (*self, self.shell, message.author.clone());
             let text = message.body.clone().unwrap_or_default();
             spawn_local(async move {
                 let name = workspace().name_soon(&author).await;
-                shell.say(format!("{name}: {text}"));
+                // Someone else can be signed in by then.
+                if room.main.alive() {
+                    shell.say(format!("{name}: {text}"));
+                }
             });
         }
     }

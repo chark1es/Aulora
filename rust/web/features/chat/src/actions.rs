@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_client_chat::text;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Route;
-use aulora_web_ui::{Confirm, Dialog, TextArea, TextField};
+use aulora_web_ui::{Confirm, Dialog, Show, TextArea, TextField};
 use aulora_web_workspace::copy;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -94,7 +94,7 @@ pub fn ActionDialogs(
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let Some(message) = actions.id() else { return };
-        let body = edited.get_untracked();
+        let body = edited.with_untracked(|text| text::trimmed(text).to_owned());
         match text::check(&body) {
             Err(text::Unsendable::Empty) => {
                 problem.set(Some("Write something, or delete the message.".into()));

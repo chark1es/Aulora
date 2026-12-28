@@ -97,6 +97,9 @@ without any:
 2. It pauses scheduled actions. New ones wait, and running ones finish. Writes still work.
 3. It freezes the server, then holds every job that is left.
 
+Each of these reads the list of jobs, in which Convex keeps the finished ones for a week. That is one for each
+message and more, and it is read in pages of 200 inside the engine.
+
 **No held job is lost by a rollback.** A mutation that the freeze refuses left nothing behind,
 so it is held and runs again. Scheduled actions are waiting, not cut short, so no push or email
 is sent twice. The licence check is the one exception. A cron repeats it every 30 minutes.

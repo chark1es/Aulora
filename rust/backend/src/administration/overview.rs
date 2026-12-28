@@ -157,14 +157,15 @@ impl Answer for GetOverview {
         checks.extend(older_keys(&older, progress.as_ref()));
         checks.push(match state.held() {
             None => check("server", Level::Ok, "It runs."),
-            Some(reason) => check(
-                "server",
-                Level::Warning,
-                format!(
-                    "This is a restored copy that sends nothing to the outside, because {reason}. \
-                     Check it, then run `aulora go-live` and restart it."
-                ),
-            ),
+            Some(reason) => {
+                let next = if state.is_rehearsal() {
+                    "It can never become the real server."
+                } else {
+                    "Check it, then run `aulora go-live` and restart it."
+                };
+                let why = format!("It sends nothing to the outside, because {reason}. {next}");
+                check("server", Level::Warning, why)
+            }
         });
         if last.at.is_some_and(|at| now - at >= STALE_MS) {
             checks.push(check(

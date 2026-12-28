@@ -4,7 +4,7 @@ use aulora_api::{Command, Id, chat::SendMessage};
 use aulora_client_chat::outbox::{self as rules, Answer, Next, Unsent};
 use aulora_storage::Error;
 use aulora_web_client::{Link, News, new_id};
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shared, Shell};
 use aulora_web_storage::Saving;
 use leptos::{prelude::*, task::spawn_local};
 use std::cell::Cell;
@@ -22,7 +22,7 @@ struct Unsaved {
 #[derive(Clone, Copy)]
 pub struct Outbox {
     shell: Shell,
-    unsent: RwSignal<Vec<Unsent>>,
+    unsent: Shared<Vec<Unsent>>,
     rules: StoredValue<rules::Outbox>,
     unsaved: StoredValue<Unsaved>,
     ticking: StoredValue<bool>,
@@ -39,7 +39,7 @@ pub fn outbox() -> Outbox {
 pub(crate) fn begin(shell: Shell) {
     let outbox = Outbox {
         shell,
-        unsent: RwSignal::new(vec![]),
+        unsent: Shared::new(vec![]),
         rules: StoredValue::new(rules::Outbox::default()),
         unsaved: StoredValue::new(Unsaved::default()),
         ticking: StoredValue::new(false),
@@ -77,7 +77,7 @@ pub(crate) fn begin(shell: Shell) {
 impl Outbox {
     /// In the order of sending. A message that has arrived isn't in it.
     pub fn unsent(&self) -> Signal<Vec<Unsent>> {
-        self.unsent.into()
+        self.unsent.signal()
     }
 
     /// Saves the message and sends it as soon as it is stored. The draft it

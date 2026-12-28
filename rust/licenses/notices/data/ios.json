@@ -781,6 +781,18 @@
    "note": "This package names its licence and brings no text, so this is the licence’s own."
   },
   {
+   "name": "objc2-core-graphics",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     16
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
    "name": "objc2-encode",
    "version": "4.1.0",
    "license": "MIT",
@@ -805,6 +817,18 @@
    "note": "This package names its licence and brings no text, so this is the licence’s own."
   },
   {
+   "name": "objc2-image-io",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     16
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
    "name": "objc2-security",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
@@ -818,6 +842,18 @@
   },
   {
    "name": "objc2-ui-kit",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     16
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
+   "name": "objc2-uniform-type-identifiers",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "texts": [
