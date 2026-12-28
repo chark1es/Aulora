@@ -4,19 +4,20 @@ use aulora_api::{
     Id,
     access::Permissions,
     bots::{
-        Bot, Bots, DeleteBot, Deploy, File, GetRunner, GetSource, Language, Logs, MCP_DAYS,
-        McpScope, McpTokens, Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner,
-        SaveFiles, SetEnv, Setting, SwitchBot, Undeploy,
+        Bot, Bots, DeleteBot, File, GetRunner, GetSource, Language, Logs, MCP_DAYS, McpScope,
+        McpTokens, Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner, SaveFiles,
+        SetEnv, Setting, SwitchBot, Template, Undeploy,
     },
     webhooks::{DeleteWebhook, UpdateWebhook, Webhooks},
 };
-use aulora_settings::{EVERYWHERE, Field, May, Page, parse_rights, words};
+use aulora_settings::{EVERYWHERE, Field, May, NewBot, Page, parse_rights, words};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
 use super::{
     about,
     account::{change, revealed},
+    approve::look,
     called, may,
     people::rights,
 };
@@ -158,8 +159,12 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
 }
 
 const LANGUAGES: [(&str, &str); 2] = [("typescript", "TypeScript"), ("python", "Python")];
+const TEMPLATES: [(&str, &str); 2] = [
+    ("hello", "A bot that answers !ping"),
+    ("blank", "Nothing but the connection"),
+];
 
-fn runner(form: &mut Form, runner: &Runner) {
+pub fn runner(form: &mut Form, runner: &Runner) {
     let words = match (runner.hosting, runner.online) {
         (false, _) => "This server runs no bots. Run them elsewhere, with their API tokens.",
         (true, true) => "The bot runner is there.",
@@ -191,17 +196,27 @@ pub fn bots(view: &mut View, form: &mut Form) {
         return form.why(can);
     }
     form.section("New bot");
-    let make: Act = Rc::new(|view, w, cx| {
-        let name = view.take("bot", w, cx);
-        let language = match view.picked("language") {
-            Some("python") => Language::Python,
-            _ => Language::Typescript,
+    let make: Act = Rc::new(|view, _, cx| {
+        // They stay until the bot is there, with a page of its own.
+        let new = NewBot {
+            name: view.value("bot", cx),
+            about: view.value("about", cx),
+            language: match view.picked("language") {
+                Some("python") => Language::Python,
+                _ => Language::Typescript,
+            },
+            template: match view.picked("template") {
+                Some("blank") => Template::Blank,
+                _ => Template::Hello,
+            },
         };
         view.drive(cx, |settings, accounts, now| {
-            settings.create_bot(accounts, &name, language, now)
+            settings.create_bot(accounts, new, now)
         });
     });
     form.own(view, "bot", "Name", Some(make.clone()));
+    let label = "Description, if you want";
+    form.own(view, "about", label, Some(make.clone()));
     let language = view.picked("language").unwrap_or("typescript").to_owned();
     form.choice(
         "language",
@@ -211,6 +226,17 @@ pub fn bots(view: &mut View, form: &mut Form) {
         Ok(()),
         |view, value, cx| {
             view.pick("language", value.to_owned(), cx);
+        },
+    );
+    let template = view.picked("template").unwrap_or("hello").to_owned();
+    form.choice(
+        "template",
+        "Begin with",
+        &TEMPLATES,
+        &template,
+        Ok(()),
+        |view, value, cx| {
+            view.pick("template", value.to_owned(), cx);
         },
     );
     form.muted("It starts switched off, and without any right.");
@@ -282,11 +308,9 @@ pub fn bot(view: &mut View, id: &Id, form: &mut Form) {
 
 fn hosting(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
     form.section("Running it here");
-    let found = form.answer(view, &GetRunner {});
-    if let Some(found) = &found {
-        runner(form, found);
+    if let Some(found) = form.answer(view, &GetRunner {}) {
+        runner(form, &found);
     }
-    let hosts = found.is_some_and(|found| found.hosting);
     form.text(state(bot));
     match bot.deployed {
         Some(revision) => {
@@ -321,25 +345,19 @@ fn hosting(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
             } else {
                 by
             };
-            let mut buttons = vec![];
-            if hosts && bot.deployed != Some(one.revision) {
-                let (bot, revision) = (bot.id.clone(), one.revision);
-                let id = format!("deploy.{revision}");
-                buttons.push(button(id, "Deploy", can, move |view, w, cx| {
-                    let bot = bot.clone();
-                    let deploy: Act = Rc::new(move |view, _, cx| {
-                        let bot = bot.clone();
-                        change(view, Deploy { bot, revision }, cx);
-                    });
-                    let question = format!("Run revision {revision}?");
-                    let detail = "This exact code runs then, with all of its variables and \
-                                  rights. Look at it first if somebody else made it.";
-                    view.ask(&question, detail, "Deploy", deploy, w, cx);
-                }));
-            }
+            let (own, revision) = (bot.id.clone(), one.revision);
+            let id = format!("look.{revision}");
+            let look = button(id, "Look at it", Ok(()), move |view, _, cx| {
+                look(view, &own, revision, cx);
+            });
             let row = format!("revision.{}", one.revision);
             let detail = format!("{} · by {by}", moment(one.at));
-            form.row(&row, format!("Revision {}", one.revision), detail, buttons);
+            form.row(
+                &row,
+                format!("Revision {}", one.revision),
+                detail,
+                vec![look],
+            );
         }
     }
 }
@@ -684,13 +702,22 @@ pub fn tokens(view: &mut View, form: &mut Form) {
             Some(own) => {
                 let names = bots.iter().filter(|bot| own.contains(&bot.id));
                 let names: Vec<&str> = names.map(|bot| bot.name.as_str()).collect();
-                names.join(", ")
+                if names.is_empty() {
+                    "bots that aren’t here any more".to_owned()
+                } else {
+                    names.join(", ")
+                }
             }
         };
         let used = one.last_used_at.map(moment);
         let used = used.map_or("never used".to_owned(), |at| format!("last used {at}"));
         let until = moment(one.expires_at);
-        let detail = format!("{can} {which} · by {by} · {used} · until {until}");
+        let until = if one.expires_at > view.server_time(form.cx) {
+            format!("until {until}")
+        } else {
+            format!("stopped working {until}")
+        };
+        let detail = format!("{can} {which} · by {by} · {used} · {until}");
         let id = one.id.clone();
         let revoke = button(
             format!("revoke.{id}"),

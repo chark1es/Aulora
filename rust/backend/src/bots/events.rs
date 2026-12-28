@@ -152,11 +152,9 @@ pub(super) async fn poll(state: &State, caller: &Caller, wanted: Ask) -> Result<
     };
     // One from the future belongs to a database that was replaced by a backup.
     let missed = cursor < pruned || cursor > last;
-    let from = if cursor > last {
-        last
-    } else {
-        cursor.max(pruned)
-    };
+    // Not from `pruned`: a transaction that began earlier can write its event later, so a
+    // younger event may have a place before one that is gone.
+    let from = cursor.min(last);
     if from == last {
         return Ok(nothing(last, missed));
     }

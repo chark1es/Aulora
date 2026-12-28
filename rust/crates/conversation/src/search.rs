@@ -99,8 +99,8 @@ pub struct Index {
     /// How far each channel is, and when the server said so.
     heads: BTreeMap<Id, i64>,
     counted: Option<u64>,
-    /// It is being asked.
-    counting: bool,
+    /// It is being asked, since then.
+    counting: Option<u64>,
     /// What each channel had when it was brought up to date.
     visited: BTreeMap<Id, Mark>,
     /// Those that have had their turn in this round.
@@ -159,18 +159,18 @@ impl Index {
         self.online = true;
         let holds = if self.slow { FRESH_ENOUGH } else { 0 };
         if self.counted.is_none_or(|at| at + holds <= now.ticks) {
-            self.count(&mut out);
+            self.count(&mut out, now);
         }
         // Otherwise it would look twice at what is new.
-        if self.state == State::Idle && !self.counting {
+        if self.state == State::Idle && self.counting.is_none() {
             self.step(&mut out, now);
         }
         self.finish(out, now)
     }
 
-    fn count(&mut self, out: &mut Vec<Fill>) {
-        if !self.counting {
-            self.counting = true;
+    fn count(&mut self, out: &mut Vec<Fill>, now: Now) {
+        if self.counting.is_none() {
+            self.counting = Some(now.ticks);
             out.push(Fill::Heads);
         }
     }
@@ -182,9 +182,8 @@ impl Index {
         now: Now,
     ) -> (Vec<Fill>, Option<u64>) {
         let mut out = vec![];
-        // After `stop`, it is asked again anyway.
-        if self.counting {
-            self.counting = false;
+        // After `stop`, it is asked again anyway, and nobody waits for a late one.
+        if self.counting.take().is_some() {
             self.counted = Some(now.ticks);
             if let Some(heads) = answer.ok().and_then(|text| parse::<Heads>(&text)) {
                 let heads = heads.into_iter();
@@ -202,7 +201,7 @@ impl Index {
     /// The app has no connection, or goes into the background.
     pub fn stop(&mut self) -> Vec<Fill> {
         self.online = false;
-        self.counting = false;
+        self.counting = None;
         match std::mem::take(&mut self.state) {
             State::Visiting { channel, .. } => vec![Fill::Unfollow(channel)],
             State::Asking => vec![Fill::Save(None)],
@@ -268,9 +267,15 @@ impl Index {
                 self.state = State::Resting(now.ticks + self.pause(BETWEEN));
             }
             State::Resting(until) if *until <= now.ticks => self.step(&mut out, now),
+            State::Idle if self.gives_up().is_some_and(|at| at <= now.ticks) => {
+                // The last message of each channel still says most of it.
+                self.counting = None;
+                self.counted = Some(now.ticks);
+                self.step(&mut out, now);
+            }
             State::Idle if self.recount().is_some_and(|at| at <= now.ticks) => {
                 self.tried.clear();
-                self.count(&mut out);
+                self.count(&mut out, now);
             }
             _ => {}
         }
@@ -320,9 +325,15 @@ impl Index {
         self.finish(out, now)
     }
 
+    /// When to go on without an answer about what is new.
+    fn gives_up(&self) -> Option<u64> {
+        self.counting.map(|since| since + PATIENCE)
+    }
+
     /// When to look for something new once everything is here, for whoever goes on searching.
     fn recount(&self) -> Option<u64> {
-        let waits = self.online && !self.slow && !self.counting && !self.channels.is_empty();
+        let waits =
+            self.online && !self.slow && self.counting.is_none() && !self.channels.is_empty();
         self.counted.filter(|_| waits).map(|at| at + FRESH)
     }
 
@@ -359,7 +370,7 @@ impl Index {
         let until = match &self.state {
             State::Visiting { since, .. } => Some(since + PATIENCE),
             State::Resting(until) => Some(*until),
-            State::Idle => self.recount(),
+            State::Idle => self.gives_up().or_else(|| self.recount()),
             State::Looking | State::Asking => None,
         };
         (out, until.map(|until| until.saturating_sub(now.ticks)))

@@ -10,30 +10,32 @@ use aulora_account::Account;
 use aulora_api::{
     Id,
     connections::State,
-    files::{File, FilePlace, Format, Person, Picked},
+    files::{File, FilePlace, Format, Picked},
 };
 use aulora_client_files::{
     making,
-    rights::{Allowed, Rights},
+    rights::Rights,
     shelf::{Badge, badge},
     words::clean,
 };
-use aulora_drive::{Batch, Change, Drive, Fresh, Say, Stage, Take, To};
+use aulora_drive::{Batch, Change, Drive, Fresh, Rescued, Say, Stage, Take, To};
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place},
     kit::{self, Kind, Row},
 };
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
-    Focusable, KeyDownEvent, Modifiers, PathPromptOptions, Role, SharedString, Stateful,
-    Subscription, Window, div, prelude::*,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity,
+    ExternalPaths, FocusHandle, Focusable, KeyDownEvent, Modifiers, PathPromptOptions,
+    SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 
 use crate::{
     adding::{Adding, LEFT},
+    managing::{Manages, Managing, frame},
     model::{Files, Heard, downloads},
+    open::UNKEPT,
     paper::Works,
     route_to,
     section::{Section, age, detail},
@@ -44,16 +46,11 @@ mod google;
 const NO_DIALOG: &str = "The window for choosing a file couldn’t be opened.";
 const LOOKING: &str = "Looking at the files…";
 const SEARCH: &str = "Search files by name";
-/// People that are offered at once.
-const OFFERED: usize = 8;
 
 type Colors = &'static aulora_tokens::Palette;
 
 /// Something that takes more than one click.
 enum Form {
-    Rename(Id, Field),
-    Move(Id),
-    Share(Id, Vec<Person>, Field),
     New(Format, Field),
     /// A file that was picked in Google Drive, and where it goes once that is chosen.
     Link(Picked, Option<FilePlace>),
@@ -89,6 +86,8 @@ pub struct Browser {
     /// The file whose options are open.
     chosen: Option<Id>,
     form: Option<Form>,
+    /// Another name, place or reader for one of the files.
+    managing: Managing,
     /// Files that wait for an answer, the first ones first.
     asking: VecDeque<Adding>,
     /// Where the question is.
@@ -99,15 +98,13 @@ pub struct Browser {
     forms: FocusHandle,
     /// What came of the last thing, and whether it is a problem.
     said: Option<(SharedString, bool)>,
-    /// A file that was just deleted, to bring it back.
-    deleted: Option<Id>,
     /// A file that is being made here. It opens once it is there.
     making: Option<u64>,
     /// A file of Google Drive that is being linked.
     linking: Option<u64>,
     /// What was picked in Google Drive has been asked for.
     has_picks: bool,
-    /// Changes that were made here.
+    /// What was done here with Google documents.
     acts: Vec<u64>,
     /// Names that were asked for.
     met: HashSet<Id>,
@@ -133,6 +130,7 @@ impl Browser {
             }),
             cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
             cx.on_release(|this, cx| {
+                this.give_up(cx);
                 let (section, view) = (this.section.clone(), this.view);
                 this.files.update(cx, |files, cx| {
                     leave(files, &section, cx);
@@ -152,12 +150,12 @@ impl Browser {
             looked: SharedString::default(),
             chosen: None,
             form: None,
+            managing: Managing::new(cx),
             asking: VecDeque::new(),
             asks: cx.focus_handle(),
             next: None,
             forms: cx.focus_handle(),
             said: None,
-            deleted: None,
             making: None,
             linking: None,
             has_picks: false,
@@ -187,6 +185,8 @@ impl Browser {
             leave(files, &old, cx);
         });
         (self.chosen, self.form, self.said) = (None, None, None);
+        self.managing.close();
+        self.managing.forget_deleted();
         self.has_picks = false;
         self.look_for_picks(cx);
         cx.notify();
@@ -226,6 +226,9 @@ impl Browser {
     }
 
     fn hear(&mut self, say: &Say, cx: &mut Context<Self>) {
+        if self.managed(say, cx) {
+            return;
+        }
         match say {
             Say::Acted { act, result } if self.acts.contains(act) => {
                 self.acts.retain(|own| own != act);
@@ -260,7 +263,8 @@ impl Browser {
     }
 
     fn say(&mut self, words: impl Into<SharedString>, problem: bool) {
-        (self.said, self.deleted) = (Some((words.into(), problem)), None);
+        self.said = Some((words.into(), problem));
+        self.managing.forget_deleted();
     }
 
     // What someone does.
@@ -273,22 +277,7 @@ impl Browser {
             files.call(cx, |drive, now| drive.search(view, &words, now));
         });
         (self.chosen, self.form) = (None, None);
-        cx.notify();
-    }
-
-    fn change(&mut self, file: &Id, change: Change, cx: &mut Context<Self>) {
-        let deletes = change == Change::Delete;
-        let act = self.files.update(cx, |files, cx| {
-            files.with(cx, |drive, now| drive.change(file, change, now))
-        });
-        self.acts.extend(act);
-        self.close_form();
-        if deletes {
-            self.say("Deleted. You can bring it back for 30 days.", false);
-            self.deleted = Some(file.clone());
-        } else {
-            self.said = None;
-        }
+        self.managing.close();
         cx.notify();
     }
 
@@ -402,23 +391,6 @@ impl Browser {
         .detach();
     }
 
-    fn rename(&mut self, file: &Id, cx: &mut Context<Self>) {
-        let name = self.file(file, cx).and_then(|file| file.name.clone());
-        let field = Field::line(self.id("rename"), "New name", cx);
-        field.set_value(name.unwrap_or_default(), cx);
-        self.next = Some(field.focus_handle(cx));
-        self.form = Some(Form::Rename(file.clone(), field));
-        cx.notify();
-    }
-
-    fn share(&mut self, file: &Id, cx: &mut Context<Self>) {
-        let people = self.file(file, cx).map(|file| file.people.clone());
-        let field = Field::line(self.id("people"), "Find people", cx);
-        self.next = Some(field.focus_handle(cx));
-        self.form = Some(Form::Share(file.clone(), people.unwrap_or_default(), field));
-        cx.notify();
-    }
-
     fn new_file(&mut self, format: Format, cx: &mut Context<Self>) {
         let field = Field::line(self.id("new-name"), "Name of the new file", cx);
         let ending = making::NEW.iter().find(|(own, ..)| *own == format);
@@ -441,14 +413,6 @@ impl Browser {
     /// Enter in the field of a form, or its button.
     fn send(&mut self, cx: &mut Context<Self>) {
         match &self.form {
-            Some(Form::Rename(file, field)) => {
-                let (file, name) = (file.clone(), field.value(cx).to_string());
-                self.change(&file, Change::Rename(name), cx);
-            }
-            Some(Form::Share(file, people, _)) => {
-                let (file, people) = (file.clone(), people.clone());
-                self.change(&file, Change::Share(people), cx);
-            }
             Some(Form::New(format, field)) => {
                 let (format, name) = (*format, field.value(cx));
                 let place = self.section.place();
@@ -461,11 +425,14 @@ impl Browser {
                 self.say("Making the file…", false);
                 cx.notify();
             }
-            Some(Form::Move(_) | Form::Link(..)) | None => {}
+            Some(Form::Link(..)) | None => {}
         }
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.manage_key(event, w, cx) {
+            return cx.stop_propagation();
+        }
         let stroke = &event.keystroke;
         if stroke.modifiers != Modifiers::default() || event.is_held {
             return;
@@ -476,7 +443,7 @@ impl Browser {
             "enter" if in_field(&self.search) => self.look(cx),
             "enter" => {
                 let own = match &self.form {
-                    Some(Form::Rename(_, field) | Form::New(_, field)) => in_field(field),
+                    Some(Form::New(_, field)) => in_field(field),
                     _ => false,
                 };
                 if !own {
@@ -640,6 +607,7 @@ impl Browser {
         .on_click(cx.listener(move |this, _, _, cx| {
             this.chosen = (this.chosen.as_ref() != Some(&id)).then(|| id.clone());
             this.form = None;
+            this.managing.close();
             cx.notify();
         }));
         div()
@@ -663,14 +631,6 @@ impl Browser {
             file,
             user: &account.kept.user,
         };
-        let id = file.id.clone();
-        let act =
-            |name: &str, words, allowed: Allowed, act: fn(&mut Self, &Id, &mut Context<Self>)| {
-                let id = id.clone();
-                self.button(name, words, allowed.is_ok(), cx, move |this, cx| {
-                    act(this, &id, cx);
-                })
-            };
         let kept = self.drive(cx).and_then(|drive| drive.kept(&file.id));
         let keep = kept != Some(true);
         let keep_id = file.id.clone();
@@ -679,38 +639,30 @@ impl Browser {
         } else {
             "Don’t keep offline"
         };
-        let bar = if file.deleted_at.is_some() {
-            vec![act(
-                "undelete",
-                "Bring back",
-                rights.undelete(),
-                |this, id, cx| {
-                    this.change(id, Change::Undelete, cx);
-                },
-            )]
-        } else {
+        let id = file.id.clone();
+        let bar: Vec<_> = if file.deleted_at.is_some() {
+            let may = rights.undelete().is_ok();
             vec![
-                act("save", "Save to this computer", rights.read(), Self::save),
-                act("rename-it", "Rename", rights.rename(), Self::rename),
-                act("move", "Move", rights.delete(), |this, id, cx| {
-                    this.form = Some(Form::Move(id.clone()));
-                    this.next = Some(this.forms.clone());
-                    cx.notify();
-                }),
-                act("share", "Share", rights.share(), Self::share),
-                self.button("keep", keeps, rights.read().is_ok(), cx, move |this, cx| {
-                    let result = this.files.update(cx, |files, cx| {
-                        files.with(cx, |drive, now| drive.keep(&keep_id, keep, now))
-                    });
-                    if let Some(Err(why)) = result {
-                        this.say(why, true);
-                    }
-                    cx.notify();
-                }),
-                act("delete", "Delete", rights.delete(), |this, id, cx| {
-                    this.change(id, Change::Delete, cx);
+                self.button("undelete", "Bring back", may, cx, move |this, cx| {
+                    this.change(&id, Change::Undelete, cx);
                 }),
             ]
+        } else {
+            let may = rights.read().is_ok();
+            let save = self.button("save", "Save to this computer", may, cx, move |this, cx| {
+                this.save(&id, cx);
+            });
+            let keep = self.button("keep", keeps, may, cx, move |this, cx| {
+                let result = this.files.update(cx, |files, cx| {
+                    files.with(cx, |drive, now| drive.keep(&keep_id, keep, now))
+                });
+                if let Some(Err(why)) = result {
+                    this.say(why, true);
+                }
+                cx.notify();
+            });
+            let tools = self.tools(file, account, cx);
+            [save, keep].into_iter().chain(tools).collect()
         };
         // Why most of it can't be done, said once.
         let why = rights.rename().err().filter(|_| file.deleted_at.is_none());
@@ -733,141 +685,74 @@ impl Browser {
             this.close_form();
             cx.notify();
         });
-        let frame = |words: &'static str| {
-            let id = self.id("form");
-            div()
-                .id(id.clone())
-                .accessibility_id(id)
-                .role(Role::Group)
-                .aria_label(words)
-                .track_focus(&self.forms)
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_2()
-                .mx_4()
-                .my_2()
-                .p_3()
-                .rounded(kit::space(1))
-                .bg(kit::color(colors.surface_2))
-        };
+        let frame = |words: &'static str| frame(colors, self.id("form"), words, &self.forms);
         let ends = |done: Option<Stateful<Div>>| div().flex().gap_2().children(done).child(cancel);
         Some(match self.form.as_ref()? {
-            Form::Rename(_, field) => frame("Rename")
-                .child(title("Rename"))
-                .child(field.show(colors, w, cx))
-                .child(ends(Some(done("Rename"))))
-                .into_any_element(),
             Form::New(_, field) => frame("New file")
                 .child(title("New file"))
                 .child(field.show(colors, w, cx))
                 .child(ends(Some(done("Make it"))))
                 .into_any_element(),
-            Form::Move(file) => {
-                let of = self.file(file, cx)?;
-                let rights = Rights {
-                    file: of,
-                    user: &account.kept.user,
-                };
-                let places = places(account).into_iter();
-                let places = places.filter(|(place, _)| *place != of.place);
-                let places: Vec<_> = places
-                    .map(|(place, words)| {
-                        let name = match &place {
-                            FilePlace::Private => "to.private".to_owned(),
-                            FilePlace::Channel(id) => format!("to.{id}"),
-                        };
-                        let allowed = rights.move_to(&place).is_ok();
-                        let file = file.clone();
-                        kit::button(colors, self.id(&name), words, Kind::Other, allowed).when(
-                            allowed,
-                            |x| {
-                                x.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.change(&file, Change::Move(place.clone()), cx);
-                                }))
-                            },
-                        )
-                    })
-                    .collect();
-                frame("Move to")
-                    .child(title("Move to"))
-                    .child(kit::note(
-                        colors,
-                        self.id("form-note"),
-                        "In a channel, everybody who sees it can read the file.",
-                    ))
-                    .child(div().flex().flex_wrap().gap_2().children(places))
-                    .child(ends(None))
-                    .into_any_element()
-            }
             Form::Link(pick, to) => frame("Link a file")
                 .child(self.link_form(pick, to.as_ref(), account, cx))
                 .child(ends(None))
                 .into_any_element(),
-            Form::Share(_, people, field) => {
-                let words = field.value(cx).trim().to_lowercase();
-                let me = &account.kept.user;
-                let has = |id: &Id| people.iter().find(|person| person.user == *id);
-                let known = account.lists.people().filter(|(id, name)| {
-                    **id != *me && (has(id).is_some() || name.to_lowercase().contains(&words))
-                });
-                let mut known: Vec<(&Id, &str)> = known.collect();
-                // Those who have it already come first.
-                known.sort_by_key(|(id, name)| (has(id).is_none(), name.to_lowercase()));
-                let offered = known.iter().take(OFFERED.max(people.len()));
-                let rows: Vec<_> = offered
-                    .map(|(id, name)| self.sharer(id, name, has(id), cx))
-                    .collect();
-                frame("Share with")
-                    .child(title("Share with"))
-                    .child(field.show(colors, w, cx))
-                    .children(rows)
-                    .child(ends(Some(done("Share"))))
-                    .into_any_element()
-            }
         })
     }
 
-    /// Somebody who may read a file by name, or could.
-    fn sharer(&self, id: &Id, name: &str, has: Option<&Person>, cx: &Context<Self>) -> Div {
+    /// Words that nobody received any more, from files that may not even have been open.
+    fn rescued(&self, drive: &Drive, cx: &Context<Self>) -> Vec<Div> {
         let colors = self.host.colors(cx);
-        let ways = [
-            ("no", "No access", None),
-            ("read", "Can read", Some(false)),
-            ("edit", "Can edit", Some(true)),
-        ];
-        let ways = ways.map(|(key, words, edit)| {
-            let is = has.map(|person| person.edit) == edit;
-            let own = id.clone();
-            kit::button(
-                colors,
-                self.id(&format!("share.{id}.{key}")),
-                words,
-                if is { Kind::Main } else { Kind::Other },
+        let row = |(at, own): (usize, &Rescued)| {
+            let name = own
+                .name
+                .as_deref()
+                .map(clean)
+                .filter(|name| !name.is_empty());
+            let name = name.unwrap_or_else(|| "a file".into());
+            let words =
+                format!("What you typed into {name} couldn’t be saved: you can’t use it any more.");
+            let (text, file) = (own.text.clone(), own.file.clone());
+            let copy = self.button(
+                &format!("rescued.{at}.copy"),
+                "Copy what I typed",
                 true,
-            )
-            .aria_label(format!("{name}: {words}"))
-            .aria_selected(is)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(Form::Share(_, people, _)) = &mut this.form {
-                    people.retain(|person| person.user != own);
-                    if let Some(edit) = edit {
-                        people.push(Person {
-                            user: own.clone(),
-                            edit,
-                        });
+                cx,
+                {
+                    move |this, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        this.say("Copied.", false);
+                        cx.notify();
                     }
-                }
-                cx.notify();
-            }))
-        });
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
-            .children(ways)
+                },
+            );
+            let away = self.button(
+                &format!("rescued.{at}.drop"),
+                "I don’t need it",
+                true,
+                cx,
+                {
+                    move |this, cx| {
+                        this.files.update(cx, |files, cx| {
+                            files.call(cx, |drive, now| drive.take_rescued(&file, now));
+                        });
+                        cx.notify();
+                    }
+                },
+            );
+            let id = self.id(&format!("rescued.{at}"));
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(kit::status(colors, id, words, true))
+                .child(
+                    kit::paragraph(self.id(&format!("rescued.{at}.text")), own.text.clone())
+                        .line_clamp(4),
+                )
+                .child(div().flex().flex_wrap().gap_2().child(copy).child(away))
+        };
+        drive.rescued().iter().enumerate().map(row).collect()
     }
 
     /// What is on its way in either direction.
@@ -1123,10 +1008,49 @@ pub fn save_as<T: 'static>(
     .detach();
 }
 
+impl Manages for Browser {
+    fn colors_of(&self, cx: &App) -> Colors {
+        self.host.colors(cx)
+    }
+
+    fn control(&self, name: &str) -> SharedString {
+        self.id(name)
+    }
+
+    fn model(&self) -> &Entity<Files> {
+        &self.files
+    }
+
+    fn managing(&self) -> &Managing {
+        &self.managing
+    }
+
+    fn managing_mut(&mut self) -> &mut Managing {
+        &mut self.managing
+    }
+
+    fn one<'a>(&'a self, id: &Id, cx: &'a App) -> Option<&'a File> {
+        self.file(id, cx)
+    }
+
+    fn tell(&mut self, words: Option<(SharedString, bool)>) {
+        self.said = words;
+        self.managing.forget_deleted();
+    }
+
+    fn focus_next(&mut self, to: FocusHandle) {
+        self.next = Some(to);
+    }
+
+    fn home(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Works for Browser {
     /// Files that wait for an answer have to be chosen again if nobody gives it.
-    fn revision(&self, _: &App) -> u64 {
-        self.asking.len() as u64
+    fn revision(&self, cx: &App) -> u64 {
+        self.asking.len() as u64 + self.waiting(cx)
     }
 }
 
@@ -1194,11 +1118,6 @@ impl Render for Browser {
             })
         });
         let said = self.said.clone().map(|(words, problem)| {
-            let undo = self.deleted.clone().map(|file| {
-                self.button("undo", "Bring it back", true, cx, move |this, cx| {
-                    this.change(&file, Change::Undelete, cx);
-                })
-            });
             div()
                 .flex()
                 .items_center()
@@ -1206,9 +1125,13 @@ impl Render for Browser {
                 .px_6()
                 .py_2()
                 .child(kit::status(colors, self.id("said"), words, problem).flex_1())
-                .children(undo)
+                .children(self.drawn_undo(cx))
         });
-        let moving = self.moving(drive, cx);
+        let unkept = drive
+            .is_unkept()
+            .then(|| div().child(kit::status(colors, self.id("unkept"), UNKEPT, true)));
+        let first = self.rescued(drive, cx).into_iter().chain(unkept);
+        let moving: Vec<_> = first.chain(self.moving(drive, cx)).collect();
         page.child(self.side(account, colors, cx)).child(
             div()
                 .flex()
@@ -1232,6 +1155,8 @@ impl Render for Browser {
                 .children(self.asking.front().and_then(|asking| {
                     asking.draw(colors, |name| self.id(name), &self.asks, cx, Self::answer)
                 }))
+                .children(self.drawn_question(cx))
+                .children(self.drawn_form(account, w, cx))
                 .children(self.form(account, w, cx))
                 .children(words.map(|words| {
                     let status = kit::status(colors, self.id("standing"), words, gone);

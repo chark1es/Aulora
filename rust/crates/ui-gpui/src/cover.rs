@@ -11,6 +11,8 @@ pub enum AccountRequest {
     /// Sign out of the server that this window shows. Ask about [`Shell::work_on`]
     /// and [`Shell::unsent_on`] first.
     SignOut,
+    /// Delete the account at that server, after the same question.
+    Delete,
 }
 impl EventEmitter<AccountRequest> for Shell {}
 

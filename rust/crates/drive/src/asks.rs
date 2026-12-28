@@ -4,10 +4,10 @@ use aulora_api::{
     attachments::{Discard, Finish, GetProgress, Start},
     connections::{Connections, Disconnect},
     files::{
-        Action, AddGoogle, Conflicts, Content, CopyGoogle, Create, Decide, Delete, Edit,
-        EditGoogle, GetGoogleFiles, GetLink, GetNotices, GetPicked, GetTerms, History, Import,
-        Link, List, Move, New, Open, OpenGoogle, PreviewDisconnect, ReadGoogle, RefreshCopy,
-        RemoveGoogle, Rename, Resolve, Restore, Save, Search, Share, Undelete, View,
+        Action, AddGoogle, Conflicts, Content, CopyClean, CopyGoogle, Create, Decide, Delete, Edit,
+        EditGoogle, GetGoogleFiles, GetLink, GetNotices, GetPicked, GetTells, GetTerms, History,
+        Import, Link, List, Move, New, Open, OpenGoogle, PreviewDisconnect, ReadGoogle,
+        RefreshCopy, RemoveGoogle, Rename, Resolve, Restore, Save, Search, Share, Undelete, View,
     },
 };
 use aulora_api_client::sign_in::Request;
@@ -95,8 +95,8 @@ macro_rules! orders {
 }
 
 orders! {
-    AddGoogle, CopyGoogle, Create, Decide, Edit, EditGoogle, GetLink,
-    GetPicked, Import, Link, New, OpenGoogle, ReadGoogle, RefreshCopy, Resolve, Restore, Save,
+    AddGoogle, CopyClean, CopyGoogle, Create, Decide, Edit, EditGoogle, GetLink,
+    GetPicked, GetTells, Import, Link, New, OpenGoogle, ReadGoogle, RefreshCopy, Resolve, Restore, Save,
     View,
 }
 
@@ -110,6 +110,7 @@ impl From<&Work> for Order {
             Work::Resolve(it) => it.into(),
             Work::Import(it) => it.into(),
             Work::CopyGoogle(it) => it.into(),
+            Work::CopyClean(it) => it.into(),
             Work::RefreshCopy(it) => it.into(),
         }
     }

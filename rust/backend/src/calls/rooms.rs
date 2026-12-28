@@ -71,6 +71,7 @@ impl Room {
 
 impl Job for Room {
     const KIND: &'static str = "calls.room";
+    const LANE: crate::Lane = crate::Lane::Calls;
 
     async fn run(self, run: &Run) -> Result<()> {
         check(&run.state, &self.room).await
@@ -85,6 +86,7 @@ pub(super) struct Deadline {
 
 impl Job for Deadline {
     const KIND: &'static str = "calls.deadline";
+    const LANE: crate::Lane = crate::Lane::Calls;
 
     async fn run(self, run: &Run) -> Result<()> {
         tend(&run.state, &self.call).await
@@ -311,6 +313,7 @@ pub(super) struct Sweep {}
 
 impl Job for Sweep {
     const KIND: &'static str = "calls.sweep";
+    const LANE: crate::Lane = crate::Lane::Calls;
     const EVERY: Option<Duration> = Some(Duration::from_secs(30));
 
     fn periodic() -> Option<Self> {

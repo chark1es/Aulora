@@ -65,7 +65,8 @@ requests! { Command:
 requests! { Query:
     /// Those that the caller may manage, newest first.
     Webhooks("webhooks.list") -> Vec<Webhook> {}
-    /// Any member may ask, to label messages. Deleted ones are among them.
+    /// Any member may ask, to label messages. Those of the channels that they see, also
+    /// deleted ones.
     WebhookNames("webhooks.names") -> Vec<Author> {}
 }
 

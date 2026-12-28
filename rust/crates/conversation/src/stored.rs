@@ -542,7 +542,7 @@ fn the_index_catches_up_and_then_reads_the_past() {
     };
     assert!(matches!(question, Question::MessagesById(asked) if asked.messages == [id("m7")]));
     search.answered(ask, Ok(json!([old]).to_string()));
-    assert_eq!(search.messages, [old]);
+    assert_eq!(search.messages, [old.clone()]);
     assert!(search.is_done && !search.is_busy && search.more().is_none());
 
     // An edit leaves the last message as it is. Whoever goes on searching finds it too.
@@ -571,6 +571,33 @@ fn the_index_catches_up_and_then_reads_the_past() {
     index.set_slow(true, next);
     let (wants, wake) = index.run(channels, BTreeSet::new(), next);
     assert!(!wants.contains(&Fill::Heads) && wake.is_some());
+}
+
+/// An older server refuses the question, and a request can get lost.
+#[test]
+fn without_word_of_what_is_new_the_index_goes_on() {
+    let channels = || vec![(id("c"), Some(5))];
+    let mut index = Index::default();
+    index.run(channels(), BTreeSet::new(), NOW);
+    let (wants, _) = index.headed(Err(refusal(Code::NotFound, None)), NOW);
+    assert_eq!(wants, [Fill::Follow(id("c"))]);
+
+    let mut index = Index::default();
+    let (wants, wake) = index.run(channels(), BTreeSet::new(), NOW);
+    assert_eq!(wants, [Fill::Heads]);
+    let at = |ticks| Now { ticks, ..NOW };
+    let end = wake.unwrap();
+    assert!(index.tick(at(end - 1)).0.is_empty());
+    // Whoever opens the search meanwhile doesn't make it wait longer.
+    assert!(
+        index
+            .run(channels(), BTreeSet::new(), at(end - 1))
+            .0
+            .is_empty()
+    );
+    assert_eq!(index.tick(at(end)).0, [Fill::Follow(id("c"))]);
+    // Its answer comes too late, and changes nothing.
+    assert!(index.headed(heads(100), at(end + 1)).0.is_empty());
 }
 
 #[test]

@@ -168,6 +168,11 @@ impl Rewrite {
         self.text.set(self.before.get_value());
     }
 
+    /// Gives it up for good, for a view that closes now.
+    pub fn forget(self) {
+        self.when_saved()();
+    }
+
     /// What to do once the server has the new text. The view can be gone by then.
     pub fn when_saved(self) -> impl FnOnce() + 'static {
         let Draft {

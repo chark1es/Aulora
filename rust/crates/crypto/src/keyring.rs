@@ -101,7 +101,9 @@ impl Keyring {
         self.merge(fresh);
     }
 
-    pub(crate) fn adopt(&self, fresh: Self) {
+    /// Takes over the keys of a ring that was loaded and checked already. Unlike
+    /// [`Self::refresh`] it asks no manager again, which could fail this time.
+    pub fn adopt(&self, fresh: Self) {
         self.merge(fresh.0.into_inner().unwrap_or_else(PoisonError::into_inner));
     }
 

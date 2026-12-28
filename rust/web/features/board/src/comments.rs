@@ -8,6 +8,7 @@ use aulora_api::{
     board::{Activity, AddComment, Comment, DeleteComment, EditComment, MAX_COMMENT},
     people::{Directory, Section},
 };
+use aulora_client_board::Detail;
 use aulora_client_chat::{Names, Token, text::trimmed};
 use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Rewrite, Route};
@@ -267,44 +268,110 @@ fn EditForm(
         return ().into_any();
     };
     let draft = whole.draft(&format!("edit:{}", own.id), "Change to a comment on", None);
-    let rewrite = Rewrite::new(draft, own.body.unwrap_or_default());
-    let id = StoredValue::new(own.id);
+    let rewrite = Rewrite::new(draft, own.body.clone().unwrap_or_default());
+    // Nobody knows any more what it said when they began, so they see what it says now.
+    let earlier = own.body.clone().filter(|_| rewrite.is_restored);
+    let earlier = earlier.map(|body| {
+        view! {
+            <p class="hint">
+                "You began this change earlier. It isn't saved yet. The comment says now:"
+            </p>
+            <p class="text">{body}</p>
+        }
+    });
+    // What the text goes over: the comment as someone saw it last.
+    let seen = RwSignal::new(own);
+    let now = move || {
+        let id = seen.with(|own| own.id.clone());
+        let find = |detail: &Detail| detail.comments().iter().find(|own| own.id == id).cloned();
+        whole.read(find).flatten()
+    };
+    // The same person can have changed it on another device, or a manager.
+    let theirs = Memo::new(move |_| {
+        let now = now()?;
+        let newer = seen.with(|seen| now.revision > seen.revision && now.body != seen.body);
+        let body = now.body.filter(|_| newer)?;
+        let same = rewrite.text.with(|text| trimmed(text) == body);
+        (!same).then_some(body)
+    });
     let problem = RwSignal::new(None::<String>);
-    let save = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let send = move || {
         let body = rewrite.text.with_untracked(|text| trimmed(text).to_owned());
         if let Some(long) = too_long(&body) {
             problem.set(Some(long));
             return;
         }
         problem.set(None);
-        let (comment, saved) = (id.get_value(), rewrite.when_saved());
-        run(shell, EditComment { comment, body }, move |()| {
+        let seen = seen.get_untracked();
+        // Its text is as they saw it, or else there is a question.
+        let now = untrack(now).map_or(0, |now| now.revision);
+        let command = EditComment {
+            comment: seen.id,
+            revision: now.max(seen.revision),
+            body,
+        };
+        let saved = rewrite.when_saved();
+        run(shell, command, move |_| {
             saved();
             open.try_set(false);
         });
     };
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if theirs.with_untracked(Option::is_none) {
+            send();
+        }
+    };
+    let replace = move |_| {
+        if let Some(now) = untrack(now) {
+            seen.set(now);
+            send();
+        }
+    };
+    let leave = move |_| {
+        rewrite.forget();
+        open.set(false);
+    };
     view! {
         <form on:submit=save>
-            {rewrite
-                .is_restored
-                .then(|| {
-                    view! { <p class="hint">"You began this change earlier. It isn't saved yet."</p> }
-                })}
-            <TextArea label="Comment" value=rewrite.text />
+            {earlier} <TextArea label="Comment" value=rewrite.text />
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>
-            <div class="actions">
-                <button class="button primary" type="submit">
-                    "Save"
-                </button>
-                <Show when=move || rewrite.is_changed.get()>
-                    <button class="button" type="button" on:click=move |_| rewrite.discard()>
-                        "Discard my changes"
-                    </button>
-                </Show>
-            </div>
+            <Show
+                when=move || theirs.with(Option::is_some)
+                fallback=move || {
+                    view! {
+                        <div class="actions">
+                            <button class="button primary" type="submit">
+                                "Save"
+                            </button>
+                            <Show when=move || rewrite.is_changed.get()>
+                                <button
+                                    class="button"
+                                    type="button"
+                                    on:click=move |_| rewrite.discard()
+                                >
+                                    "Discard my changes"
+                                </button>
+                            </Show>
+                        </div>
+                    }
+                }
+            >
+                <div class="theirs" role="status">
+                    <p>"This comment was changed somewhere else meanwhile. It says now:"</p>
+                    <p class="text">{move || theirs.get()}</p>
+                    <div class="actions">
+                        <button class="button" type="button" on:click=replace>
+                            "Replace it with mine"
+                        </button>
+                        <button class="button" type="button" on:click=leave>
+                            "Leave it"
+                        </button>
+                    </div>
+                </div>
+            </Show>
         </form>
     }
     .into_any()

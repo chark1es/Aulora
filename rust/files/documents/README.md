@@ -128,7 +128,9 @@ is a format's number. A colour from the theme isn't told as a colour.
 
 **When cells move, so does everything that names them:** formulas on every
 sheet, defined names, charts, pictures, merged cells, conditional formats,
-validations, links, filters and page breaks. A reference to what was taken out
+validations, links, filters and page breaks. On the other sheets that includes
+lists to choose from, sparklines and newer conditional formats, which Excel keeps
+apart, columns of tables, and shapes that show a cell. A reference to what was taken out
 becomes `#REF!`. Shared formulas in the sheet are written out one by one.
 
 A stored result is kept if its formula reads the same cells as before. It is
@@ -151,6 +153,8 @@ listed in `stale_caches`.
 - Merging over a table, or cells of which any but the first holds something.
 - Changing the order of sheets while a formula reads a span of them.
 - Removing a sheet that anything else names, or the only one in sight.
+- Renaming a sheet, or moving its rows or columns, while a button or a list box
+  on any sheet uses its cells.
 
 ## What names something that isn't there
 
@@ -167,6 +171,16 @@ A sheet's name is the user's to choose. If a formula already names a sheet that 
 there, a new or renamed sheet of that name is the one it reads, as in Excel. The
 workbook then says that everything is to be worked out when it is opened. Until a
 program does that, the stored result stays, and a client shows the old one.
+
+## An edit made for an older version
+
+`Document::loses` says all that an edit takes away for good: a removed paragraph, row, column, slide or sheet with
+its looks, the very pictures, the speaker's notes and whatever else goes along. Compare it before an edit that
+somebody made for one version is made to a newer one. If it isn't the same, somebody else has changed what would go.
+The server does that in [`fit.rs`](../../backend/src/files/engines/fit.rs) and refuses the edit.
+
+Files that go through another program in between can differ in their markup alone. They are refused too, and the
+person makes the edit again in the newest version. Parts such as pictures are compared by their size and checksum.
 
 ## Checks
 

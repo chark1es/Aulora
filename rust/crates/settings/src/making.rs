@@ -9,13 +9,13 @@ use aulora_api::{
     },
     administration::{self, ChangeOverrides},
     attachments::{Discard, Finish, Place, SetAvatar, SetLogo, Start, Started, Variant, part},
-    bots::{self, CreateBot, CreateMcpToken, Language, McpScope, SetToken, Template},
+    bots::{CreateBot, CreateMcpToken, Language, McpScope, SetToken, Template},
     identity::{
         self, BackupCodes, ChangePassword, ChangeSettings, Enrollment, FactorCode, Mailed, Return,
         Switch, TestMail, Verify, path,
     },
     licensing::{self, SetKey, Verified},
-    webhooks::{self, CreateWebhook, SetWebhookToken},
+    webhooks::{CreateWebhook, SetWebhookToken},
 };
 use aulora_api_client::{
     Secret,
@@ -27,6 +27,7 @@ use crate::{
     Page, Say, Settings, Step,
     acts::{Act, Came, Sent},
     picture::Picture,
+    secret,
 };
 
 const NO_CHANCE: &str = "This device can’t make a secret right now. Try again.";
@@ -132,25 +133,21 @@ pub struct NewInvite {
     pub note: Option<String>,
 }
 
-/// `bytes` in the alphabet that fits into an address, without padding.
-fn base64url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut text = String::new();
-    for three in bytes.chunks(3) {
-        let one = |at: usize| u32::from(three.get(at).copied().unwrap_or(0));
-        let bits = (one(0) << 16) | (one(1) << 8) | one(2);
-        for place in 0..=three.len() {
-            let at = (bits >> (18 - 6 * place)) & 63;
-            text.push(char::from(ALPHABET[at as usize]));
-        }
-    }
-    text
+/// A bot that someone makes. It starts switched off, and without any right.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewBot {
+    pub name: String,
+    /// Can be empty.
+    pub about: String,
+    pub language: Language,
+    /// The code that it begins with.
+    pub template: Template,
 }
 
-/// What the server wants a token to look like: a prefix and 32 random bytes.
-fn token(accounts: &Accounts, prefix: &str) -> Option<Secret> {
+/// A secret that this device makes. The server keeps only what recognizes it.
+fn token(accounts: &Accounts, make: fn(&[u8; 32]) -> String) -> Option<Secret> {
     let random = accounts.random()?;
-    Some(Secret::new(format!("{prefix}{}", base64url(&random[..32]))))
+    random.first_chunk().map(|random| Secret::new(make(random)))
 }
 
 fn filled(text: &str) -> Option<String> {
@@ -382,16 +379,18 @@ impl Settings {
             let Some(random) = accounts.random() else {
                 return self.refuse(accounts, &page, NO_CHANCE, now);
             };
-            random[..24]
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect()
+            random
+                .first_chunk()
+                .map(secret::invite_code)
+                .unwrap_or_default()
         };
         let origin = accounts
             .account(self.number)
             .map(|account| account.kept.origin.clone());
         let shown = match origin {
-            Some(origin) if new.kind != InviteKind::Code => format!("{origin}/invite/{code}"),
+            Some(origin) if new.kind != InviteKind::Code => {
+                secret::invite_link(origin.as_str(), &code)
+            }
             _ => code.clone(),
         };
         let command = CreateInvite {
@@ -417,7 +416,7 @@ impl Settings {
         if self.is_doing(&page, CreateWebhook::NAME) {
             return self.finish(accounts, Step::default(), now);
         }
-        let Some(token) = token(accounts, webhooks::TOKEN_PREFIX) else {
+        let Some(token) = token(accounts, secret::webhook_token) else {
             return self.refuse(accounts, &page, NO_CHANCE, now);
         };
         let command = CreateWebhook {
@@ -435,7 +434,7 @@ impl Settings {
         if self.is_doing(&page, SetWebhookToken::NAME) {
             return self.finish(accounts, Step::default(), now);
         }
-        let Some(token) = token(accounts, webhooks::TOKEN_PREFIX) else {
+        let Some(token) = token(accounts, secret::webhook_token) else {
             return self.refuse(accounts, &page, NO_CHANCE, now);
         };
         let command = SetWebhookToken {
@@ -452,7 +451,7 @@ impl Settings {
         if self.is_doing(&page, SetToken::NAME) {
             return self.finish(accounts, Step::default(), now);
         }
-        let Some(token) = token(accounts, bots::TOKEN_PREFIX) else {
+        let Some(token) = token(accounts, secret::bot_token) else {
             return self.refuse(accounts, &page, NO_CHANCE, now);
         };
         let command = SetToken {
@@ -463,7 +462,8 @@ impl Settings {
         self.start(accounts, vec![Act::command(&page, command).then(then)], now)
     }
 
-    /// `days` is one of [`bots::MCP_DAYS`], and no `bots` are all of them, also later ones.
+    /// `days` is one of [`MCP_DAYS`](aulora_api::bots::MCP_DAYS), and no `bots` are all of them,
+    /// also later ones.
     pub fn create_client_token(
         &mut self,
         accounts: &mut Accounts,
@@ -477,7 +477,7 @@ impl Settings {
         if self.is_doing(&page, CreateMcpToken::NAME) {
             return self.finish(accounts, Step::default(), now);
         }
-        let Some(token) = token(accounts, bots::MCP_PREFIX) else {
+        let Some(token) = token(accounts, secret::client_token) else {
             return self.refuse(accounts, &page, NO_CHANCE, now);
         };
         let command = CreateMcpToken {
@@ -548,18 +548,12 @@ impl Settings {
         self.make(accounts, &Page::Channels, command, Page::Channel, now)
     }
 
-    pub fn create_bot(
-        &mut self,
-        accounts: &mut Accounts,
-        name: &str,
-        language: Language,
-        now: Now,
-    ) -> Step {
+    pub fn create_bot(&mut self, accounts: &mut Accounts, new: NewBot, now: Now) -> Step {
         let command = CreateBot {
-            name: name.to_owned(),
-            description: None,
-            language,
-            template: Template::Hello,
+            name: new.name,
+            description: filled(&new.about),
+            language: new.language,
+            template: new.template,
         };
         self.make(accounts, &Page::Bots, command, Page::Bot, now)
     }
@@ -732,7 +726,7 @@ impl Settings {
                 let webhook = webhook.or_else(|| came.read());
                 let origin = accounts.account(self.number).map(|one| &one.kept.origin);
                 let address = origin.zip(webhook).map(|(origin, webhook)| {
-                    webhooks::address(origin.as_str(), &webhook, token.expose())
+                    secret::webhook_address(origin.as_str(), &webhook, token.expose())
                 });
                 match address {
                     Some(address) => {
@@ -817,22 +811,4 @@ fn variables(page: &Page, set: Vec<(String, String)>, clear: Vec<String>) -> Act
         Request::post(administration::path::SETTINGS, &change)
     };
     Act::request(page, request)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_token_is_what_the_server_wants() {
-        assert_eq!(base64url(b""), "");
-        assert_eq!(base64url(b"f"), "Zg");
-        assert_eq!(base64url(b"fo"), "Zm8");
-        assert_eq!(base64url(b"foobar"), "Zm9vYmFy");
-        assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
-        for seed in [0, 7, 255] {
-            let token = format!("{}{}", bots::TOKEN_PREFIX, base64url(&[seed; 32]));
-            assert!(bots::is_secret(&token, bots::TOKEN_PREFIX));
-        }
-    }
 }

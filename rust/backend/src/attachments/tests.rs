@@ -1432,3 +1432,22 @@ async fn a_file_that_someone_may_not_read_is_like_one_that_is_not_there() {
     hidden("owner", card, "while boards are off").await;
     world.server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_object_that_stays_doesnt_keep_the_others() {
+    let Some(world) = world().await else {
+        return;
+    };
+    for _ in 0..3 {
+        world.upload("mira", Place::Own, "image/png", PNG).await;
+    }
+    world.server.advance(DAY);
+    world.sweep().await;
+    world.server.advance(8 * DAY);
+    world.bucket.fault("DELETE", Fault::Refused);
+    world.sweep().await;
+    assert_eq!(world.bucket.keys().len(), 1);
+    world.sweep().await;
+    assert!(world.bucket.keys().is_empty());
+    world.server.close().await;
+}
