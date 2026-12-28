@@ -158,6 +158,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(Sent::Refused(why));
         }
         if self.now() - passed.at > WINDOW_MS {
+            // Only this worker could have sent it, and it did not.
+            let (mut db, _) = self.fenced(claim).await?;
+            store::mark_unsent(&mut db, operation).await?;
+            self.commit(db, "take back an unsent chunk").await?;
             return Ok(Sent::TooLate);
         }
         let call = context(link, timeout);

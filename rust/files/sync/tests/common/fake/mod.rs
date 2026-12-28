@@ -5,12 +5,14 @@
 
 mod api;
 mod faults;
+mod revisions;
+mod sharing;
 mod state;
 mod upload;
 mod world;
 
 pub use faults::{Effect, Failure, Kind, Lie, Side};
-pub use state::{State, Write, Writer};
+pub use state::{PinRequest, Rev, State, Write, Writer};
 pub use world::rfc3339;
 
 use super::Clock;
@@ -20,8 +22,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-/// State, completion known, and the last payload's deadline, time and takeover.
-type Journal = (String, bool, Option<i64>, i64, bool);
+/// State, completion known, the last payload's deadline, time and takeover, and
+/// whether the file is a copy whose access was due for a look before that payload.
+type Journal = (String, bool, Option<i64>, i64, bool, bool);
 
 /// What the journal says of whoever makes a request.
 #[derive(Clone, Copy, Debug, Default)]
@@ -121,7 +124,8 @@ impl Fake {
         let task = tokio::spawn(async move {
             let row = sqlx::query_as::<_, Journal>(
                 "SELECT state,completion_known,payload_until,coalesce(payload_at,0),
-                 prior_lease_until>0 FROM drive_sessions WHERE id=$1",
+                 prior_lease_until>0, coalesce((SELECT c.look_at<payload_at FROM drive_copies c
+                   WHERE c.copy_link=link_id), false) FROM drive_sessions WHERE id=$1",
             )
             .bind(session)
             .fetch_optional(&pool)
@@ -132,8 +136,11 @@ impl Fake {
         });
         let row = task.await.unwrap();
         let mut sender = Sender::default();
-        if let Some((.., recorded_at, taken_over)) = row {
+        if let Some((_, _, _, recorded_at, taken_over, due)) = row {
             (sender.recorded_at, sender.taken_over) = (recorded_at, taken_over);
+            if payload && due {
+                self.violate("content sent to a copy before looking at who may see it");
+            }
         }
         match row {
             Some((state, ..)) if state == "active" => {}

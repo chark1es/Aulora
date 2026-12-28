@@ -41,6 +41,24 @@ async fn an_account_exists_only_after_the_mailed_code() {
     assert_eq!(world.count("accounts").await, 1);
     let letter = world.letter(MIRA).await;
     let code = letter.code().unwrap();
+    // Eight digits can be guessed, so their digest needs the server's key.
+    let digests: Vec<Vec<u8>> = sqlx::query_scalar("SELECT code_hash FROM email_proofs")
+        .fetch_all(world.server.state.pool())
+        .await
+        .unwrap();
+    assert_eq!(digests.len(), 1);
+    assert!(digests[0].starts_with(b"aulora-mac-v1.1."));
+    // Nor does a limit tell which addresses were typed.
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM rate_limits WHERE key LIKE 'mail:%'")
+            .fetch_all(world.server.state.pool())
+            .await
+            .unwrap();
+    assert!(!keys.is_empty());
+    assert!(
+        keys.iter()
+            .all(|key| key.starts_with("mail:aulora-mac-v1.1."))
+    );
     // The code alone, or the secret alone, opens nothing.
     world.verify("guess", &code).await.refused("invalid");
     world.verify(&proof, "00000000x").await.refused("invalid");
@@ -49,11 +67,9 @@ async fn an_account_exists_only_after_the_mailed_code() {
     assert_eq!((me.email.as_str(), me.email_verified), (MIRA, true));
     assert!(me.has_password && !me.factor);
     world.verify(&proof, &code).await.refused("invalid");
-    // Neither the code nor the token is in the database.
-    for (table, column) in [("email_proofs", "code_hash"), ("sessions", "token_hash")] {
-        let sql = format!("SELECT {column} FROM {table} WHERE length({column}) <> 32");
-        assert_eq!(world.sql(&sql).await, Ok(0));
-    }
+    // The token is random, so a plain digest of it is enough.
+    let plain = "SELECT token_hash FROM sessions WHERE length(token_hash) <> 32";
+    assert_eq!(world.sql(plain).await, Ok(0));
     world.server.close().await;
 }
 
