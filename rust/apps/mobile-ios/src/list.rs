@@ -411,7 +411,8 @@ fn beside(row: &Row, mtm: MainThreadMarker) -> Option<Retained<UIView>> {
 fn glyph(name: &NSString, ink: &UIColor, mtm: MainThreadMarker) -> Retained<UIView> {
     let image = UIImageView::new(mtm);
     image.setImage(symbol(name).as_deref());
-    image.setTintColor(Some(ink));
+    // SAFETY: a plain setter, and an image view takes any color.
+    unsafe { image.setTintColor(Some(ink)) };
     Retained::into_super(image)
 }
 
