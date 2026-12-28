@@ -4,7 +4,7 @@
 use aulora_account::Account;
 use aulora_api::{
     Id,
-    documents::Edits,
+    documents::{Content, Edits},
     files::{FilePlace, Format, GoogleKind},
 };
 use aulora_client_edit::{
@@ -13,6 +13,7 @@ use aulora_client_edit::{
 };
 use aulora_client_files::{
     session::{State, Stop},
+    view::Overview,
     words::clean,
 };
 use aulora_drive::{Doc, Drive, Fresh, Say, typed};
@@ -39,7 +40,10 @@ use crate::{
 const CELLS: (u32, u32) = (200, 26);
 const SAME_CELL: &str = "If you and somebody in Google Sheets change the same cell within the same second, only one \
                          of the two stays. The other is in Google’s version history.";
-const NO_COPY: &str = "Its owner allows no copies, so it can’t be shown here either.";
+const NO_COPY: &str = "Its owner allows no copies, so none can be made here.";
+const AS_A_WHOLE: &str = "This is all of it, the way Google writes it into an Office file. It can look different than \
+                          in Google, and nothing can be changed in it.";
+const OLD: &str = "The document has changed since then.";
 
 pub struct DocView {
     files: Entity<Files>,
@@ -48,6 +52,10 @@ pub struct DocView {
     /// The title that the tab has.
     named: SharedString,
     paper: Paper,
+    /// All of it is shown, to look at, and not the tab that can be changed.
+    whole: bool,
+    /// The sheet that was on screen before that.
+    from: Option<String>,
     /// Someone chooses where a copy of this kind goes.
     copying: Option<Format>,
     /// A copy that is being made.
@@ -89,6 +97,8 @@ impl DocView {
             id,
             named: SharedString::default(),
             paper: Paper::new(),
+            whole: false,
+            from: None,
             copying: None,
             making: None,
             made: None,
@@ -122,7 +132,7 @@ impl DocView {
                     .doc(cx)
                     .is_some_and(|doc| doc.unsaved().is_some() && doc.stop().is_none());
                 // It is read once more after that is saved.
-                if !types {
+                if !types && !self.whole {
                     self.paper.grows_old(cx);
                 }
                 self.follow(cx);
@@ -172,7 +182,9 @@ impl DocView {
             }
             return;
         }
-        if self.paper.held.is_none()
+        if self.whole {
+            self.take_all(doc);
+        } else if self.paper.held.is_none()
             && doc.is_whole()
             && let Some(content) = doc.content()
         {
@@ -212,6 +224,48 @@ impl DocView {
         let opened = self.doc(cx).and_then(Doc::opened);
         let name = opened.and_then(|opened| opened.file.name.clone());
         clean(&name.unwrap_or_default())
+    }
+
+    /// Takes the newest that is here of the document as a whole.
+    fn take_all(&mut self, doc: &Doc) {
+        let all = doc.overview();
+        let (Some(at), Some(content)) = (
+            all.and_then(Overview::modified_at),
+            all.and_then(Overview::content),
+        ) else {
+            return;
+        };
+        let version = at.to_string();
+        let held = self.paper.held.as_ref();
+        if held.is_some_and(|held| held.version == version) {
+            return;
+        }
+        let held = Held::new(version, content);
+        if let Some(from) = self.from.take()
+            && let Some(at) = held.tables.iter().position(|table| table.name == from)
+        {
+            self.paper.table = at;
+        }
+        self.paper.take(held);
+        self.paper.part = None;
+    }
+
+    /// All of the document to look at, or the tab again that can be changed.
+    fn show_all(&mut self, whole: bool, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        if self.whole != whole {
+            self.from = self.doc(cx).and_then(Doc::tab).map(str::to_owned);
+            self.paper.clear();
+            self.whole = whole;
+        }
+        if whole {
+            let id = self.id.clone();
+            self.call(cx, |drive, now| drive.show_all(&id, now));
+        }
+        self.follow(cx);
+        cx.notify();
     }
 
     fn show_tab(&mut self, tab: &str, cx: &mut Context<Self>) {
@@ -274,7 +328,9 @@ impl DocView {
         let (state, problem) = state_words(doc.saving(), online);
         let is_sheet = opened.is_some_and(|it| it.file.kind == GoogleKind::Spreadsheet);
         let formats = opened.map(|it| it.formats.clone()).unwrap_or_default();
-        let no_copy = opened.is_some() && formats.is_empty();
+        // One in the trash can't be copied either, and says so itself.
+        let no_copy = opened.is_some_and(|it| !it.trashed) && formats.is_empty();
+        let can_show = !formats.is_empty();
         let notes = [
             age(doc.fresh(), now, &self.zone),
             doc.problem().map(str::to_owned),
@@ -287,8 +343,23 @@ impl DocView {
                 let changed = moment(it.file.modified_at, now, &self.zone);
                 format!("In Google Drive, changed {changed}")
             }),
-            (is_sheet && doc.can_edit()).then(|| SAME_CELL.to_owned()),
+            (is_sheet && doc.can_edit() && !self.whole).then(|| SAME_CELL.to_owned()),
         ];
+        // It is one button, so it keeps the keyboard.
+        let all = match self.whole {
+            true => self.press("all", "Back to the document", true, cx, |this, _, cx| {
+                this.show_all(false, cx);
+            }),
+            false => self.press(
+                "all",
+                "Show all of it",
+                can_show && online,
+                cx,
+                |this, _, cx| {
+                    this.show_all(true, cx);
+                },
+            ),
+        };
         let copies = formats.into_iter().map(|format| {
             let words = format!("Copy as {}", format_name(format));
             let id = format!("copy.{}", format_name(format));
@@ -363,10 +434,51 @@ impl DocView {
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    .child(all)
                     .children(copies)
                     .children(made),
             )
             .children(form)
+    }
+
+    /// What somebody has to know about the document as a whole, and a way to a newer one.
+    fn about_all(&self, doc: &Doc, cx: &Context<Self>) -> Option<Div> {
+        if !self.whole {
+            return None;
+        }
+        let colors = self.host.colors(cx);
+        let online = self.files.read(cx).drive(cx).is_some_and(Drive::is_online);
+        let (reads, problem) = doc.overview_state();
+        let here = doc.overview().is_some();
+        let is_old = here && doc.is_overview_old();
+        let state = match (reads, problem) {
+            (true, _) => Some(("Google is writing it…".to_owned(), false)),
+            (false, Some(why)) => Some((why.to_owned(), true)),
+            (false, None) => is_old.then(|| (OLD.to_owned(), false)),
+        };
+        let again = !reads && (is_old || problem.is_some());
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_2()
+                .px_6()
+                .py_3()
+                .child(kit::note(colors, self.id("all-note"), AS_A_WHOLE))
+                .children(doc.unsaved().map(|_| {
+                    let words = "What you typed and isn’t saved yet isn’t in it.";
+                    kit::note(colors, self.id("all-unsaved"), words)
+                }))
+                .children(state.map(|(words, problem)| {
+                    kit::status(colors, self.id("all-state"), words, problem)
+                }))
+                .children(again.then(|| {
+                    self.press("all-again", "Read it again", online, cx, |this, _, cx| {
+                        this.show_all(true, cx);
+                    })
+                })),
+        )
     }
 
     /// Why nothing is saved, or what others changed at the same time.
@@ -515,6 +627,10 @@ impl DocView {
 
     fn body(&self, doc: &Doc, w: &Window, cx: &Context<Self>) -> AnyElement {
         let Some(held) = &self.paper.held else {
+            if self.whole {
+                // What is said above it is enough.
+                return div().into_any_element();
+            }
             let words = match doc.fresh() {
                 Fresh::Old(_) => "Google documents can only be read with a connection.",
                 _ => "Loading…",
@@ -522,7 +638,11 @@ impl DocView {
             let status = kit::status(self.host.colors(cx), self.id("body"), words, false);
             return div().p_6().child(status).into_any_element();
         };
-        if doc.cells().is_some() {
+        let in_cells = match self.whole {
+            true => matches!(held.content, Content::Grid(_) | Content::Workbook(_)),
+            false => doc.cells().is_some(),
+        };
+        if in_cells {
             self.drawn_table(held, w, cx)
         } else {
             self.drawn_lines(held, w, cx)
@@ -566,7 +686,7 @@ impl Shows for DocView {
     }
 
     fn may_change(&self, cx: &App) -> bool {
-        let doc = self.doc(cx);
+        let doc = self.doc(cx).filter(|_| !self.whole);
         doc.is_some_and(|doc| doc.can_edit() && !doc.fresh().is_gone())
     }
 
@@ -646,13 +766,14 @@ impl Render for DocView {
         page.child(self.head(doc, account, cx))
             .children(said)
             .children(stop)
-            .children(self.around(doc, cx))
+            .children(self.about_all(doc, cx))
+            .children(self.around(doc, cx).filter(|_| !self.whole))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .children(self.tabs(doc, cx))
+                    .children(self.tabs(doc, cx).filter(|_| !self.whole))
                     .child(
                         div()
                             .flex_1()

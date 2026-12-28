@@ -71,6 +71,9 @@ the picker opens. If others were faster, both versions wait.
 
 ## Google
 
+- **A document as a whole.** `Drive::show_all` has Google write all of it the way it writes a copy, to look at only. It is
+  in `Doc::overview`, and `is_overview_old` says when the document has changed since. The tabs and cells that can be
+  changed stay in `Doc::content`.
 - **Nobody loads Google's script.** The picker is a page of Google's in the browser. `connections::path::START` with
   `Service::GoogleDrive` gives its address, also for picking more, and `Return` says where the browser comes back to.
   Then `Collect` and `Activate`, as in [the contract](../api/src/connections.rs). Afterwards ask `GetPicked`. A pick is good for a day.
