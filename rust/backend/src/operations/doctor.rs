@@ -138,7 +138,8 @@ async fn database(state: &State) -> Vec<Finding> {
     findings
 }
 
-fn encryption(state: &State) -> Vec<Finding> {
+/// Reads what the server holds in memory, so it is always current.
+pub(crate) fn encryption(state: &State) -> Vec<Finding> {
     let active = state.keys().active_version();
     let describe = |key: aulora_crypto::Readiness| {
         let role = if active.as_ref() == Some(&key.version) {

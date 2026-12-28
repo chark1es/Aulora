@@ -29,6 +29,7 @@ mod outbound;
 mod roles;
 mod session;
 mod socket;
+mod trouble;
 mod view;
 mod waiting;
 

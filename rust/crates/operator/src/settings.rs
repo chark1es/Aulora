@@ -189,7 +189,7 @@ pub const SETTINGS: &[Setting] = &[
         NETWORK,
         "AULORA_MAX_UPLOAD",
         "100m",
-        &[To::Proxy],
+        &[To::Proxy, To::Server],
         "The largest request that the proxy lets through.",
     ),
     set(

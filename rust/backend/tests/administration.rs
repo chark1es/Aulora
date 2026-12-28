@@ -801,6 +801,65 @@ async fn storage_limits_come_from_the_owner_once_saved() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nobody_promises_more_than_the_proxy_lets_through() {
+    let Some(office) = office(&[("AULORA_MAX_UPLOAD", "1m")]).await else {
+        return;
+    };
+    const MIB: i64 = 1024 * 1024;
+    // The default is larger than what the proxy takes.
+    assert_eq!(overview(&office).await.storage.max_upload_bytes, MIB);
+    let set = |max_upload_bytes| SetStorage {
+        quota_bytes: 0,
+        max_upload_bytes,
+    };
+    let refused = office.run("mira", &set(MIB + 1)).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Invalid);
+    let why = refused.into_failure().message;
+    assert!(why.contains("AULORA_MAX_UPLOAD is 1m"), "{why}");
+    office.run("mira", &set(MIB)).await.unwrap();
+    // Somebody lowered the proxy's limit after a larger one was saved.
+    office
+        .sql("UPDATE storage_limits SET max_upload_bytes = 5000000")
+        .await;
+    assert_eq!(overview(&office).await.storage.max_upload_bytes, MIB);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_key_is_shown_for_as_long_as_it_is_missing() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    // The second server lacks an older key, and the first one doesn't know of it.
+    office
+        .sql(
+            "INSERT INTO encryption_keys (version, provider, kek_id, status, retired_at)
+             VALUES ('0', 'local', 'older', 'retired', now())",
+        )
+        .await;
+    let pool = office.server.state.pool().clone();
+    let settings = office.server.state.settings().clone();
+    let (_, second) = start(pool, settings, modules()).await.unwrap();
+    let (caller, _) = office.server.sign_in("mira").await;
+    let seen = async || {
+        let answer = query(&second, &caller, GetOverview::NAME, json!({})).await;
+        let seen: Overview = serde_json::from_value(answer.unwrap()).unwrap();
+        about(&seen, "encryption key")
+    };
+    // At once, and not twice after the checkup.
+    let broken = seen().await;
+    assert_eq!((broken.len(), broken[0].0), (2, Level::Broken));
+    assert!(broken[0].1.contains("older version 0"), "{broken:?}");
+    while run_next(&second).await.unwrap() {}
+    assert_eq!(seen().await, broken);
+    // A server that has every key doesn't repeat what the other one found.
+    let whole = overview(&office).await;
+    let keys = about(&whole, "encryption key");
+    assert_eq!((keys.len(), keys[0].0), (1, Level::Ok));
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owners_follow_changes_until_they_are_no_owners() {
     let Some(office) = office(&[]).await else {
         return;

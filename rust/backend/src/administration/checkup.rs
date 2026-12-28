@@ -5,7 +5,7 @@ use super::{backups, changed, counts, environment};
 use crate::{
     Ctx, Env, Handle, Job, Result, Run, State, access,
     mail::{self, Letter},
-    operations::{self, Effort},
+    operations::{self, Effort, Finding},
 };
 use aulora_api::administration::{Check, CheckNow, Level};
 use aulora_crypto::Context;
@@ -19,7 +19,22 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const REMIND_MS: i64 = 7 * DAY_MS;
 
 /// These are read when an owner looks, so an older answer isn't kept.
-const LIVE: [&str; 3] = ["server", "jobs", "backups"];
+const LIVE: [&str; 4] = ["server", "jobs", "backups", "encryption key"];
+
+impl From<Finding> for Check {
+    fn from(finding: Finding) -> Self {
+        Self {
+            what: finding.what.into(),
+            level: match finding.level {
+                operations::Level::Ok => Level::Ok,
+                operations::Level::Warning => Level::Warning,
+                operations::Level::Broken => Level::Broken,
+                operations::Level::Off => Level::Off,
+            },
+            detail: finding.detail,
+        }
+    }
+}
 
 pub(super) struct Last {
     /// When this server first looked at itself.
@@ -214,7 +229,7 @@ async fn look(run: &Run, asked: bool) -> Result<()> {
     // This talks to other servers, so nothing is locked meanwhile.
     let mut findings = operations::examine(state, effort).await;
     findings.retain(|finding| !LIVE.contains(&finding.what));
-    let mut checks: Vec<Check> = serde_json::from_value(serde_json::to_value(findings)?)?;
+    let mut checks: Vec<Check> = findings.into_iter().map(Check::from).collect();
 
     let mut ctx = run.begin().await?;
     let now = ctx.now;

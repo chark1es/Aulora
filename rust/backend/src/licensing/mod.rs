@@ -9,7 +9,7 @@ mod refresh;
 mod report;
 
 use crate::{Address, Answer, Caller, Ctx, Error, Handle, Module, Result, State, View};
-use crate::{access, administration, identity, limit};
+use crate::{access, administration, identity, limit, trouble};
 use aulora_api::{
     Id,
     licensing::{GetLicense, License, LicenseState, RemoveKey, SetKey, Verified, path},
@@ -138,13 +138,10 @@ async fn load(state: &State, db: &mut PgConnection) -> Result<Row> {
         .await?;
     let saved = match sealed {
         None => Saved::None,
-        Some(sealed) => match state.keys().open_string(&key_context(), &sealed) {
-            Ok(key) => Saved::Key(key),
-            Err(e) => {
-                eprintln!("the saved license key can't be opened: {e}");
-                Saved::Lost
-            }
-        },
+        Some(sealed) => {
+            let key = state.keys().open_string(&key_context(), &sealed);
+            trouble::opened("the saved license key", key).map_or(Saved::Lost, Saved::Key)
+        }
     };
     Ok(Row {
         saved,

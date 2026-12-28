@@ -3,7 +3,7 @@
 use super::changed;
 use crate::{
     Answer, Caller, Ctx, Env, Error, Handle, Result, State, View, access, identity, limit,
-    outbound::https_url,
+    outbound::https_url, trouble,
 };
 use aulora_api::{
     Code,
@@ -86,11 +86,9 @@ async fn saved(state: &State, db: &mut PgConnection) -> Result<Saved> {
     for (key, sealed, at) in rows {
         // A key that is no longer in the list has no effect.
         let Ok(variable) = known(&key) else { continue };
-        let opened = state.keys().open_string(&context(&key), &sealed);
-        if let Err(e) = &opened {
-            eprintln!("the saved setting {key} can't be opened: {e}");
-        }
-        saved.insert(variable.key, (opened.ok(), at));
+        let value = state.keys().open_string(&context(&key), &sealed);
+        let value = trouble::opened(&format!("the saved setting {key}"), value);
+        saved.insert(variable.key, (value, at));
     }
     Ok(saved)
 }
@@ -145,7 +143,23 @@ pub(crate) struct Limits {
     pub max_upload_bytes: i64,
 }
 
-/// The limits in force. Uploads must respect them.
+/// The largest request that the proxy lets through, written as for nginx: `100m`,
+/// `2g` or a number of bytes. `None` if nothing is known or 0 lifts the limit.
+fn proxy_limit(env: &Env) -> Option<i64> {
+    let text = env.get("AULORA_MAX_UPLOAD")?;
+    let digits = text.trim_end_matches(['m', 'M', 'g', 'G']);
+    let unit = match &text[digits.len()..] {
+        "" => 1,
+        "m" | "M" => 1 << 20,
+        "g" | "G" => 1 << 30,
+        _ => return None,
+    };
+    let bytes = digits.parse::<i64>().ok()?.checked_mul(unit)?;
+    (bytes > 0).then_some(bytes)
+}
+
+/// The limits in force. Uploads must respect them. What the proxy would refuse
+/// is never promised, also if its limit was lowered later.
 pub(crate) async fn limits(state: &State, db: &mut PgConnection) -> Result<Limits> {
     let saved = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
         "SELECT quota_bytes, max_upload_bytes FROM storage_limits",
@@ -156,7 +170,7 @@ pub(crate) async fn limits(state: &State, db: &mut PgConnection) -> Result<Limit
         let bytes = state.env().get("UPLOAD_MAX_BYTES")?.parse::<i64>().ok()?;
         (bytes > 0).then_some(bytes)
     };
-    Ok(match saved {
+    let mut limits = match saved {
         (Some(quota_bytes), Some(max_upload_bytes)) => Limits {
             quota_bytes,
             max_upload_bytes,
@@ -165,7 +179,11 @@ pub(crate) async fn limits(state: &State, db: &mut PgConnection) -> Result<Limit
             quota_bytes: 0,
             max_upload_bytes: deployment().unwrap_or(DEFAULT_UPLOAD),
         },
-    })
+    };
+    if let Some(most) = proxy_limit(state.env()) {
+        limits.max_upload_bytes = limits.max_upload_bytes.min(most);
+    }
+    Ok(limits)
 }
 
 impl Handle for SetStorage {
@@ -185,6 +203,16 @@ impl Handle for SetStorage {
             return Err(Error::invalid(
                 "The largest upload can't exceed the storage quota.",
             ));
+        }
+        if let Some(most) = proxy_limit(state.env())
+            && upload > most
+        {
+            let set = state.env().get("AULORA_MAX_UPLOAD").unwrap_or_default();
+            return Err(Error::invalid(format!(
+                "The proxy in front of this server refuses requests over {most} bytes, because \
+                 AULORA_MAX_UPLOAD is {set}. Choose a smaller upload, or ask whoever runs the \
+                 server to raise it."
+            )));
         }
         sqlx::query("SELECT 1 FROM storage_limits FOR UPDATE")
             .execute(ctx.db())
@@ -479,6 +507,17 @@ mod tests {
         for variable in &CATALOG {
             let setting = aulora_operator::settings::find(variable.key).unwrap();
             assert!(setting.to.contains(&To::Server), "{}", variable.key);
+        }
+    }
+
+    #[test]
+    fn the_proxys_limit_is_read_as_nginx_reads_it() {
+        let of = |text: &str| proxy_limit(&Env::new([("AULORA_MAX_UPLOAD", text)]));
+        assert_eq!(of("100m"), Some(104_857_600));
+        assert_eq!(of("2G"), Some(2_147_483_648));
+        assert_eq!(of("4096"), Some(4096));
+        for none in ["", "0", "0m", "m", "10k", "10mm", "99999999999g"] {
+            assert_eq!(of(none), None, "{none}");
         }
     }
 

@@ -31,11 +31,14 @@ server process.
 
 - **The overview asks nobody.** The checkup looks at mail, storage, calls and push, with the checks of
   `aulora doctor`. The overview reads its last findings and says when they are old.
+  Backups, jobs and encryption keys are read live.
 - **A regular look is gentle.** The mail relay only has to answer. The server signs in there once a day, after
   its settings changed, after a failure until it works, and when an owner asks. Of LiveKit it asks only the
   list of rooms. The call relay is really tried, through an empty room, when an owner asks or with
   `auloractl check`, and that result stays until its settings change.
 - **One checkup for all servers.** The job has one row, and one worker holds it.
+- **No more than the proxy takes.** An owner can't save an upload limit above `AULORA_MAX_UPLOAD`, and `limits`
+  never returns a larger one. A proxy of your own has its own limit, which the server can't know.
 - **Counting stops at 5,000 rows.** Larger tables show the checkup's last number, and jobs stop at 10,000.
 - **Owners hear about backups by mail:** at once when one fails or none was made for two days, then weekly
   until it works. A server with `BACKUP_ENABLED=false` only shows a warning.

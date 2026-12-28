@@ -1,7 +1,7 @@
 //! The monthly number of active people, sent every hour and once more after the
 //! month has ended. The licensing server gets a number, never who they were.
 use super::refresh::{report_context, server};
-use crate::{Answer, Job, Request, Result, Run, State, View, access, administration};
+use crate::{Answer, Job, Request, Result, Run, State, View, access, administration, trouble};
 use aulora_api::licensing::{GetUsage, Month};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,17 +46,19 @@ async fn due(state: &State) -> Result<Vec<Due>> {
     .await?;
     let mut due = Vec::with_capacity(rows.len());
     for (license, instance, sealed, month, users) in rows {
-        match state.keys().open_string(&report_context(&license), &sealed) {
-            Ok(key) => due.push(Due {
-                last: month < current,
-                license,
-                instance,
-                key,
-                month,
-                users,
-            }),
-            Err(e) => eprintln!("a license's report key can't be opened: {e}"),
-        }
+        let key = state.keys().open_string(&report_context(&license), &sealed);
+        let Some(key) = trouble::opened(&format!("the report key of license {license}"), key)
+        else {
+            continue;
+        };
+        due.push(Due {
+            last: month < current,
+            license,
+            instance,
+            key,
+            month,
+            users,
+        });
     }
     Ok(due)
 }

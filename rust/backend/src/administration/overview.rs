@@ -1,7 +1,7 @@
 //! One screen that says how the server is doing. It reads single rows, short
 //! indexes and at most a few thousand rows, however large the workspace is.
 use super::{backups, checkup, counts, jobs, limits};
-use crate::{Answer, Result, State, View, access, licensing};
+use crate::{Answer, Result, State, View, access, licensing, operations};
 use aulora_api::{
     administration::{
         Check, Counts, EncryptionKey, GetOverview, KeyHealth, Level, Overview, Storage,
@@ -86,6 +86,7 @@ impl Answer for GetOverview {
         let mut checks = backups::judge(&facts, last.first_at.unwrap_or(now), now);
         checks.push(jobs::judge(&numbers, oldest, now));
         checks.push(license_check(&license));
+        checks.extend(operations::encryption(&state).into_iter().map(Check::from));
         checks.push(match state.held() {
             None => check("server", Level::Ok, "It runs."),
             Some(reason) => check(

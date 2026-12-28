@@ -1,6 +1,8 @@
 //! How people may sign in: the environment, with an owner's values on top.
 use super::{Private, sessions::confirmed};
-use crate::{Answer, Caller, Ctx, Error, Result, State, View, access, limit, outbound::https_url};
+use crate::{
+    Answer, Caller, Ctx, Error, Result, State, View, access, limit, outbound::https_url, trouble,
+};
 use aulora_api::{
     Code,
     identity::{
@@ -137,11 +139,9 @@ async fn overrides(
     Ok(rows
         .into_iter()
         .map(|(key, sealed, at)| {
-            let opened = state.keys().open_string(&context(&key), &sealed);
-            if let Err(e) = &opened {
-                eprintln!("the saved setting {key} can't be opened: {e}");
-            }
-            (key, (opened.ok(), at))
+            let value = state.keys().open_string(&context(&key), &sealed);
+            let value = trouble::opened(&format!("the saved setting {key}"), value);
+            (key, (value, at))
         })
         .collect())
 }
