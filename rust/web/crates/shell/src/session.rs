@@ -53,14 +53,6 @@ fn write(key: &str, value: Option<&str>) {
     }
 }
 
-/// Whether an operation with this answer may have worked.
-fn is_unclear(code: Code) -> bool {
-    matches!(
-        code,
-        Code::SignInRequired | Code::Unavailable | Code::Expired
-    )
-}
-
 /// Lets other work of the page run for a while.
 pub async fn pause(time: Duration) {
     let promise = Promise::new(&mut |done, _| {
@@ -110,11 +102,32 @@ impl Shell {
                 }
                 self.tell(DELETED);
             }
-            // Nobody knows how it went. The next connection says whether the session is over.
-            Err(failure) if is_unclear(failure.code) => {}
+            // The page signs out by itself.
+            Err(failure) if failure.code == Code::SignInRequired => {}
+            // Nobody knows how it went.
+            Err(failure) if matches!(failure.code, Code::Unavailable | Code::Expired) => {
+                self.clear_up();
+            }
             Err(_) => write(DELETING, None),
         }
         sent
+    }
+
+    /// Asks until the server says whether the account is still there. The next connection would
+    /// say so too, but that can be hours later, and the session could end before for another
+    /// reason.
+    fn clear_up(&self) {
+        let shell = *self;
+        spawn_local(async move {
+            while read(DELETING).is_some() && !shell.deleting.get_value() {
+                match shell.http().ask(&GetMe {}).await {
+                    Ok(_) => shell.is_still_there(),
+                    // The connection hears that too, and ends the deletion.
+                    Err(failure) if failure.code == Code::SignInRequired => return,
+                    Err(_) => pause(AGAIN).await,
+                }
+            }
+        });
     }
 
     /// The session is over. True if that was while someone deleted the account, and then

@@ -6,7 +6,7 @@ use aulora_api::{
     Code, Command, Failure, Id, Query, Server,
     access::{Channels, Directs, GetJoining, Joining},
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
-    identity::{self, Sessions},
+    identity::{self, GetMe, Sessions},
     people::PeopleById,
 };
 use aulora_api_client::{
@@ -102,6 +102,8 @@ pub struct Account {
     pub(crate) over: bool,
     /// The operation that deletes the account, until it has an answer.
     deletion: Option<Id>,
+    /// Nobody knows how that went, and the session goes on. So somebody has to ask.
+    unclear: bool,
     /// The server has deleted the account.
     deleted: bool,
     live: Connection,
@@ -132,6 +134,7 @@ impl Account {
             problem: None,
             over: false,
             deletion: None,
+            unclear: false,
             deleted: false,
             live: Connection::native(random),
             socket: None,
@@ -669,11 +672,32 @@ impl Account {
                     error.code,
                     Code::SignInRequired | Code::Unavailable | Code::Expired
                 );
+                self.unclear = self.kept.deleting && error.code != Code::SignInRequired;
             }
-            // The session is still good, so the account is there.
-            News::Welcome { .. } if self.deletion.is_none() => self.kept.deleting = false,
+            // The server says such things only to a session that is good. An answer to a request
+            // isn't enough, since that can have been on its way before.
+            News::Welcome { .. }
+            | News::Done { .. }
+            | News::Snapshot { .. }
+            | News::Event { .. }
+            | News::Ready { .. } => self.is_there(),
             _ => {}
         }
+    }
+
+    /// The server has just taken this session. Without an operation on its way, nothing is
+    /// deleted any more.
+    pub(crate) fn is_there(&mut self) {
+        if self.deletion.is_none() {
+            self.kept.deleting = false;
+        }
+    }
+
+    /// Asks whether the account is still there, if nobody knows. Something else can say so too,
+    /// but that can be hours later, and the session could end before for another reason.
+    pub(crate) fn clear_up(&mut self, tickets: &mut Tickets) -> Option<Do> {
+        let asks = std::mem::take(&mut self.unclear) && !self.over;
+        asks.then(|| self.send(query(&GetMe {}), Asked::StillThere(self.number), tickets))
     }
 
     /// Everything but the answers to this account's own work goes to the app too.

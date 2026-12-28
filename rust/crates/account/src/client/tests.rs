@@ -1,4 +1,7 @@
-use aulora_api::{Config, Server, identity::Removed};
+use aulora_api::{
+    Config, Server,
+    identity::{GetMe, Removed},
+};
 use aulora_api_client::{Gate, News, Origin};
 use serde_json::{Value, json};
 
@@ -433,6 +436,53 @@ fn a_refused_deletion_is_forgotten_at_once() {
         let out = hear(&mut all, socket, failed(&op, code));
         assert_eq!(marked(&out), Some(false), "{code:?}");
         assert!(why(&mut all).is_empty());
+        hear(&mut all, socket, Server::SignInRequired);
+        assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
+    }
+}
+
+#[test]
+fn a_deletion_that_failed_costs_no_draft_later() {
+    for code in [Code::Unavailable, Code::Expired] {
+        // The same connection goes on, and says nothing by itself.
+        let unclear = || {
+            let (mut all, _, socket, op, _) = deleting();
+            // It tries again some times before it gives up.
+            for _ in 0..10 {
+                let out = hear(&mut all, socket, failed(&op, code));
+                if out.iter().any(|one| matches!(one, Do::Send { .. })) {
+                    let path = format!("{}/{}", aulora_api::QUERY, GetMe::NAME);
+                    return (all, socket, sent(&out, &path));
+                }
+            }
+            panic!("nobody asked after {code:?}")
+        };
+        let (mut all, socket, ticket) = unclear();
+        let out = all.handle(reply(ticket, json!({})), NOW);
+        assert_eq!(marked(&out), Some(false), "{code:?}");
+        hear(&mut all, socket, Server::SignInRequired);
+        assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
+
+        // It ends at once.
+        let (mut all, socket, _) = unclear();
+        hear(&mut all, socket, Server::SignInRequired);
+        assert_eq!(why(&mut all), [Gone::PerhapsDeleted], "{code:?}");
+
+        // Nobody answers, so it stays open until the server says something else.
+        let (mut all, socket, ticket) = unclear();
+        let silence = Event::Replied {
+            ticket,
+            reply: None,
+            refused: None,
+        };
+        all.handle(silence, NOW);
+        assert!(all.all()[0].kept.deleting);
+        let own = Server::Snapshot {
+            stream: "user:mira".into(),
+            head: 1,
+            data: user(true, &[], false),
+        };
+        assert_eq!(marked(&hear(&mut all, socket, own)), Some(false));
         hear(&mut all, socket, Server::SignInRequired);
         assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
     }

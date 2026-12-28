@@ -190,6 +190,46 @@ test("a browser remembers over a reload that an account was being deleted", asyn
   await expect.poll(async () => (await kept(page)).databases).toEqual([]);
 });
 
+test("a deletion that failed costs no draft when the session ends later", async ({
+  browser,
+  contextOptions,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  await theo.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    page.onMessage((text) => {
+      const { type, name, op } = JSON.parse(text);
+      if (type !== "command" || name !== "identity.delete_account") return server.send(text);
+      const error = { code: "expired", message: "Nobody knows." };
+      page.send(JSON.stringify({ type: "failed", op, error }));
+    });
+  });
+  const place = `/chat/${await newChannel("still-here")}`;
+  const page = await theo.open(place);
+  await rail(page).getByRole("link", { name: "Settings" }).click();
+  await view(page).getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete account" }).click();
+  await expect(page.getByText("Nobody knows.")).toBeVisible();
+  await expect.poll(async () => (await kept(page)).keys).not.toContain(DELETING);
+  await page.goto(place);
+  await composer(page).fill("a private draft");
+  await page.waitForTimeout(1_000);
+
+  // Another device ends this session.
+  const other = new Person(await browser.newContext(contextOptions));
+  await become(other, theo);
+  await other.run("identity.revoke_others");
+  await other.context.close();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await expect(page.getByText(/while your account was being deleted/)).toHaveCount(0);
+  await signIn(page, theo);
+  await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
+  await page.goto(place);
+  await expect(composer(page)).toHaveValue("a private draft");
+});
+
 test("every tab signs out and in together", async ({ member }) => {
   const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
   const first = await theo.open("/people");

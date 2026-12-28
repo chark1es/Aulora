@@ -108,7 +108,8 @@ impl Accounts {
         let mut out = match self.accounts.iter_mut().find(|account| find(account)) {
             Some(account) => {
                 let before = account.kept.deleting;
-                let out = act(account, &mut self.tickets);
+                let mut out = act(account, &mut self.tickets);
+                out.extend(account.clear_up(&mut self.tickets));
                 marks = account.kept.deleting != before;
                 out
             }
@@ -400,6 +401,20 @@ impl Accounts {
                         account.problem = Some(failure.message);
                         vec![]
                     }
+                },
+            ),
+            Asked::StillThere(number) => self.with(
+                |account| account.number == number,
+                |account, tickets| match answer(reply) {
+                    Ok(_) => {
+                        account.is_there();
+                        vec![]
+                    }
+                    Err(failure) if failure.code == Code::SignInRequired => {
+                        account.unauthorized(now.ticks, tickets)
+                    }
+                    // Still nobody knows, until the server says anything else.
+                    Err(_) => vec![],
                 },
             ),
             Asked::SignOut => {

@@ -209,6 +209,8 @@ pub(crate) enum Asked {
     },
     Need(u64, Need),
     Sessions(u64),
+    /// Whether the account is still there, after a deletion that nobody knows about.
+    StillThere(u64),
     SignOut,
     /// The session that a newer sign-in to the same account replaced.
     Nothing,
