@@ -12,7 +12,6 @@ use std::rc::Rc;
 use jni::{
     Env,
     errors::Result,
-    refs::Reference as _,
     sys::{jint, jlong},
 };
 
