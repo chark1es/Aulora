@@ -109,6 +109,11 @@ The shell drops all views when the session ends, keeps the five most recent ones
 are hidden, moves focus to a new view's heading, and purges what was cached for a stream that this
 account may no longer read. `place.visible` says whether anyone sees the view.
 
+[`Menu`](crates/ui/src/menu.rs) from `aulora-web-ui` is the menu of a right click, of the context-menu key
+and of a long press. It only repeats what a button or a dialog offers, so make one list of actions for both.
+The browser keeps its own menu for fields, links and pictures, for selected text, and with Shift held.
+[`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
+
 Use these from the features that are there already:
 
 | | |
@@ -147,6 +152,11 @@ the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
   then sends it under one ID until there is an answer, also after a reload.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
   second. Each hit is read from the server before it is shown.
+
+- **The list.** Channels and categories [move](features/chat/src/arrange.rs) by dragging, with Alt and the
+  arrow keys, and from the menu. [`arranged()`](features/workspace/src/order.rs) shows a move at once and
+  takes it back if the server refuses it. A folded group still shows what is open and what is unread. Which
+  ones are folded is stored like a draft: encrypted, for this account in this browser.
 
 A quote isn't stored with its words, because the quoted message can be deleted without an event about
 the message that quotes it.

@@ -3,14 +3,18 @@
 //! selection and the accessibility tree.
 mod composer;
 mod dialog;
+mod drag;
 mod field;
 mod heights;
+mod menu;
 mod once;
 mod rows;
 pub use composer::{Assist, Composer, sends};
 pub use dialog::{Confirm, Dialog};
+pub use drag::{Drag, Point, scroll_near_edge};
 pub use field::{Choice, Field, TextArea, TextField, Toggle, focus_when_drawn};
 pub use heights::Heights;
+pub use menu::{Menu, MenuItem};
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
 

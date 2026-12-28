@@ -3,20 +3,24 @@
 //! again.
 #![cfg(target_family = "wasm")]
 mod admin;
+mod categories;
 mod channels;
 mod join;
 mod model;
 mod naming;
+mod order;
 mod people;
 mod permissions;
 mod picker;
 mod roles;
 mod text;
 pub use admin::Admin;
+pub use categories::CategorySettings;
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
+pub use order::LOOSE;
 pub use people::{People, Presence};
 pub use picker::{NewConversation, PeoplePicker};
 pub use text::{body, document, named};
