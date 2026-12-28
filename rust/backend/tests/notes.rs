@@ -531,7 +531,7 @@ async fn tags_come_off_every_note_and_limits_hold() {
         color: "#ff0000".into(),
     };
     assert_eq!(view.tags, [shown]);
-    assert_eq!(view.notes[0].tags, [label.clone()]);
+    assert_eq!(view.notes[0].tags, std::slice::from_ref(&label));
     for bad in [
         tag("x", "blue"),
         tag("", "#000000"),

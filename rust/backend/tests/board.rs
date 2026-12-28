@@ -1380,7 +1380,7 @@ async fn a_search_reaches_every_card_that_one_may_read() {
         unassigned: true,
         ..everything()
     };
-    assert_eq!(find("vera", free.clone()).await, [one.clone()]);
+    assert_eq!(find("vera", free.clone()).await, std::slice::from_ref(&one));
     let either = SearchCards {
         assignees: ids(&["theo"]),
         ..free
