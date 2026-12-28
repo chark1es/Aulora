@@ -237,6 +237,8 @@ async fn claim(run: &Run, most: usize) -> Result<(usize, Vec<Phone>, Arc<Push>)>
         let quiet = quiet.map_or(Some(now + LOOK_AGAIN_MS), |quiet| quiet?.over(now));
         let busy = standing.is_some_and(|own| own.dnd);
         let recent = hushed.map(|at| at + APART_MS).filter(|_| !ended);
+        // Those have no relay that could be too old.
+        let off = off.filter(|_| kind.as_deref() != Some(Kind::UnifiedPush.name()));
         let later = [quiet, busy.then_some(now + LOOK_AGAIN_MS), recent, off];
         let later = later.into_iter().flatten().filter(|at| *at > now).max();
         let goes = kind.zip(sealed).filter(|_| later.is_none());

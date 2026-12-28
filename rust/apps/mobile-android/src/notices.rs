@@ -11,7 +11,10 @@ use std::{
 
 use aulora_api::Id;
 use aulora_client_notices::{Cue, Kind, Notice, Outcome, Place};
-use aulora_screens::alerts::{Alert, Allowed};
+use aulora_screens::{
+    alerts::{Alert, Allowed},
+    unified::Said,
+};
 use jni::{
     Env,
     errors::Result,
@@ -23,10 +26,10 @@ use jni::{
 use crate::{
     android::*,
     app::{self, App},
-    reminders,
+    reminders, unified,
 };
 
-/// What Google said in a thread of its own, for the main one.
+/// What Google said in a thread of its own, or another app, for the main one.
 pub enum Heard {
     Push {
         server: String,
@@ -36,6 +39,8 @@ pub enum Heard {
     },
     /// Where Google finds this phone.
     Address(Option<String>),
+    /// What the app says that does this in place of Google.
+    Distributor(Said),
     /// Someone doesn't want to answer a call.
     Declined(String, Option<Place>),
 }
@@ -84,7 +89,7 @@ const COLOR: jint = 0xFFF5_A45B_u32.cast_signed();
 // Values of public constants in the Android SDK.
 const IMPORTANCE_DEFAULT: jint = 3;
 const IMPORTANCE_HIGH: jint = 4;
-const FLAG_IMMUTABLE: jint = 0x0400_0000;
+pub const FLAG_IMMUTABLE: jint = 0x0400_0000;
 const FLAG_UPDATE_CURRENT: jint = 0x0800_0000;
 pub const FLAGS: jint = FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT;
 /// The sound goes on until the notice is gone, or someone has looked at it.
@@ -288,6 +293,8 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
             FirebaseMessaging::get_instance(env)?.delete_token(env)?;
             Ok(())
         }
+        Alert::Register(at) => unified::register(env, context, &at),
+        Alert::Unregister(at) => unified::unregister(env, context, &at),
         Alert::Keep(text) => {
             app.notice_files().keep(&text);
             Ok(())

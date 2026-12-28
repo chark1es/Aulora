@@ -50,10 +50,19 @@ if [[ $calls ]]; then
     livekit="LIVEKIT_URL=wss://localhost:38444 LIVEKIT_API_URL=http://127.0.0.1:7880 \
         LIVEKIT_API_KEY=fixture LIVEKIT_API_SECRET=fixture-for-tests-only-0123456789"
 fi
+# By these a push server knows who sends. They are made here and for this run only.
+vapid=$(node -e '
+    const pair = require("node:crypto").createECDH("prime256v1");
+    pair.generateKeys();
+    const [open, own] = [pair.getPublicKey("base64url"), pair.getPrivateKey()];
+    const whole = Buffer.concat([Buffer.alloc(32 - own.length), own]).toString("base64url");
+    console.log(`VAPID_PUBLIC_KEY=${open} VAPID_PRIVATE_KEY=${whole}`);')
 # The stage gives the server settings of its own, and knows nothing of files or calls.
 cat >"$work/aulora" <<WITH_FILES
 #!/bin/sh
-export S3_ENDPOINT_URL=$s3 S3_ACCESS_KEY=fixture S3_SECRET_KEY=fixture-secret $livekit
+export S3_ENDPOINT_URL=$s3 S3_ACCESS_KEY=fixture S3_SECRET_KEY=fixture-secret $livekit $vapid
+# push.mjs, as somebody lists the push server that they have at home.
+export UNIFIEDPUSH_ALLOWED_HOSTS=127.0.0.1:38446
 exec "$server" "\$@"
 WITH_FILES
 chmod +x "$work/aulora"
@@ -91,11 +100,13 @@ else
     ios=$(cd "$here/../../../mobile-ios/device" && pwd)
     node "$ios/sections.mjs" "$out/ids.json"
     nohup node "$ios/act.mjs" "$out/ids.json" --listen >"$out/act.txt" 2>&1 &
+    nohup node "$here/push.mjs" >"$out/push.txt" 2>&1 &
 fi
 
 "$here/../ready.sh" "$out"
 adb reverse tcp:38443 tcp:38443
 adb reverse tcp:38444 tcp:38444
+adb reverse tcp:38446 tcp:38446
 if [[ $calls ]]; then adb reverse tcp:38445 tcp:38445; fi
 # Named as Android names the authorities that a person installs.
 name=$(openssl x509 -in "$work/ca.pem" -noout -subject_hash_old).0

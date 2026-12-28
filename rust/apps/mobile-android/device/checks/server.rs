@@ -30,6 +30,8 @@ const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
 pub(super) const MESSAGE: &str = "Message";
 const SEARCH: &str = "Search messages";
+/// Where `act.mjs` listens.
+const ACT: u16 = 38444;
 pub(super) const CHANNEL: &str = "north-ridge";
 /// Whether she is there stands after her name.
 pub(super) const HER_ROW: &str = "Mira Solen, ";
@@ -76,28 +78,41 @@ pub(super) fn does(who: &str, command: &str, args: &str) -> Outcome<String> {
         return Ok("null".into());
     }
     let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
+    let (status, said) = http(ACT, "POST /act", &body)?;
+    ensure!(status == "200", "{who} can’t do {command}: {said}");
+    Ok(said)
+}
+
+/// The same for a question, which changes nothing.
+pub(super) fn asks(who: &str, query: &str, args: &str) -> Outcome<String> {
+    let body = format!(r#"{{"who": "{who}", "query": "{query}", "args": {args}}}"#);
+    let (status, said) = http(ACT, "POST /act", &body)?;
+    ensure!(status == "200", "{who} can’t ask for {query}: {said}");
+    Ok(said)
+}
+
+/// Asks something on the machine that has the emulator, where `start.sh` leads this port. Returns
+/// the status and what it said.
+pub(super) fn http(port: u16, what: &str, body: &str) -> Outcome<(String, String)> {
     let length = body.len();
     let ask = || {
-        // `start.sh` leads it to the machine that has the emulator.
-        let mut line = TcpStream::connect("127.0.0.1:38444")?;
+        let mut line = TcpStream::connect(("127.0.0.1", port))?;
         line.set_read_timeout(Some(Duration::from_secs(20)))?;
         write!(
             line,
-            "POST /act HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}"
+            "{what} HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}"
         )?;
         let mut answer = String::new();
         // It ends the connection after its answer, so that is all there is to read.
         line.read_to_string(&mut answer).map(|_| answer)
     };
-    let answer = ask().map_err(|error| format!("act.mjs doesn’t answer: {error}"))?;
+    let answer =
+        ask().map_err(|error| format!("nothing answers to “{what}” at {port}: {error}"))?;
     let (head, said) = answer
         .split_once("\r\n\r\n")
         .unwrap_or((answer.as_str(), ""));
-    ensure!(
-        head.split(' ').nth(1) == Some("200"),
-        "{who} can’t do {command}: {said}"
-    );
-    Ok(said.to_owned())
+    let status = head.split(' ').nth(1).unwrap_or_default();
+    Ok((status.to_owned(), said.to_owned()))
 }
 
 /// Presses the row that begins like this. What comes after it can change any moment.

@@ -26,14 +26,18 @@ macro_rules! bind {
                 AudioFocusRequestBuilder => "android.media.AudioFocusRequest$Builder",
                 Bitmap => "android.graphics.Bitmap",
                 Bundle => "android.os.Bundle",
+                ComponentName => "android.content.ComponentName",
                 CollectionInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionInfo",
                 CollectionItemInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionItemInfo",
                 Context => "android.content.Context",
                 DisplayMetrics => "android.util.DisplayMetrics",
                 EditorInfo => "android.view.inputmethod.EditorInfo",
                 InputConnection => "android.view.inputmethod.InputConnection",
+                Intent => "android.content.Intent",
                 LayoutParams => "android.view.ViewGroup$LayoutParams",
+                PackageManager => "android.content.pm.PackageManager",
                 ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
+                Parcelable => "android.os.Parcelable",
                 Rect => "android.graphics.Rect",
                 Region => "android.graphics.Region",
                 Resources => "android.content.res.Resources",
@@ -51,8 +55,48 @@ bind! { BuildVersion => "android.os.Build$VERSION",
 }
 bind! { Context => "android.content.Context",
     methods {
+        fn get_package_manager() -> PackageManager,
         fn get_resources() -> Resources,
         fn get_system_service(name: JString) -> JObject,
+        fn send_broadcast(intent: Intent),
+    },
+}
+bind! { PackageManager => "android.content.pm.PackageManager",
+    methods {
+        fn set_component_enabled_setting(part: ComponentName, state: jint, flags: jint),
+    },
+}
+bind! { ComponentName => "android.content.ComponentName",
+    constructors { fn new(package: JString, class: JString) },
+}
+bind! { Parcelable => "android.os.Parcelable", }
+bind! { PendingIntent => "android.app.PendingIntent",
+    is_instance_of = { Parcelable },
+    methods { fn get_creator_package() -> JString },
+}
+bind! { Intent => "android.content.Intent",
+    is_instance_of = { Parcelable },
+    constructors { fn new() },
+    methods {
+        fn get_action() -> JString,
+        fn get_parcelable_extra(name: JString) -> Parcelable,
+        fn get_string_extra(name: JString) -> JString,
+        fn put_bytes {
+            sig = (name: JString, value: jbyte[]) -> Intent,
+            name = "putExtra",
+        },
+        fn put_text {
+            sig = (name: JString, value: JString) -> Intent,
+            name = "putExtra",
+        },
+        fn set_action(action: JString) -> Intent,
+        fn set_package(package: JString) -> Intent,
+    },
+}
+bind! { BroadcastReceiver => "android.content.BroadcastReceiver",
+    methods {
+        #[jni(requires = since(34))]
+        fn get_sent_from_package() -> JString,
     },
 }
 bind! { Activity => "android.app.Activity",

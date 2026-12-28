@@ -10,6 +10,7 @@ use aulora_api::{
     Id,
     notifications::{GetPushSettings, NoticeKind, PushSettings},
 };
+use aulora_web_push::Recipient;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
     rand::SystemRandom,
@@ -59,13 +60,6 @@ impl Kind {
     fn is_their_own(self) -> bool {
         matches!(self, Self::Web | Self::UnifiedPush)
     }
-    /// The relay's word for it.
-    fn platform(self) -> &'static str {
-        match self {
-            Self::UnifiedPush => "unifiedpush",
-            other => other.name(),
-        }
-    }
 }
 
 struct Vapid {
@@ -74,20 +68,46 @@ struct Vapid {
     subject: String,
 }
 
-/// The hosts that the operator trusts for UnifiedPush, with the meaning that the
-/// list has for the relay.
+/// The hosts that the operator trusts for UnifiedPush.
 const HOSTS: &str = "UNIFIEDPUSH_ALLOWED_HOSTS";
+const UNIFIED: &str = "UNIFIEDPUSH_ENABLED";
 
-/// Whether a wake may go to this UnifiedPush address. The relay looks the name up
-/// and checks what it finds, with the same list.
+/// 1.x had it only with `1`. Here it needs no relay and no key, so it is on unless the operator
+/// says something else.
+fn has_unified(env: &Env) -> bool {
+    matches!(env.get(UNIFIED), None | Some("1" | "true"))
+}
+
+/// Whether a wake may go to this UnifiedPush address. What its name leads to is checked when it
+/// is connected.
 fn allows(hosts: &Hosts, address: &str) -> bool {
     public_url(address).is_some() || url::Url::parse(address).is_ok_and(|url| hosts.list(&url))
+}
+
+/// An address as it is stored: what seals a push for it stands in a second line. No address has a
+/// line break, and both are sealed together.
+pub(super) fn stored(address: String, keys: Option<&Recipient>) -> String {
+    match keys {
+        Some(keys) => format!("{address}\n{} {}", keys.p256dh(), keys.auth()),
+        None => address,
+    }
+}
+
+/// The address alone, and the line with its keys.
+fn apart(stored: &str) -> (&str, Option<&str>) {
+    match stored.split_once('\n') {
+        Some((address, keys)) => (address, Some(keys)),
+        None => (stored, None),
+    }
 }
 
 /// The operator's push settings. Has no `Debug`, because it holds secrets.
 pub(super) struct Push {
     vapid: Option<Vapid>,
+    /// For the phones of Apple and Google, which take a push only with a key of the app's.
     relay: Option<PushRelay>,
+    /// Whether this server wakes phones through UnifiedPush.
+    unified: bool,
     hosts: Hosts,
     server: String,
 }
@@ -165,6 +185,7 @@ impl Push {
         Self {
             vapid: vapid(env, origin).unwrap_or_default(),
             relay: relay(env, origin).unwrap_or_default(),
+            unified: has_unified(env),
             hosts: Hosts::parse(env.get(HOSTS).unwrap_or_default()).0,
             server: env.get("AULORA_SERVER_ID").unwrap_or(origin).into(),
         }
@@ -174,19 +195,20 @@ impl Push {
     pub fn takes(&self, kind: Kind, address: &str) -> bool {
         match kind {
             Kind::Web => public_url(address).is_some(),
-            Kind::UnifiedPush => allows(&self.hosts, address),
+            Kind::UnifiedPush => self.unified && allows(&self.hosts, apart(address).0),
             Kind::Ios | Kind::Android => true,
         }
     }
 
     pub fn is_off(&self) -> bool {
-        self.vapid.is_none() && self.relay.is_none()
+        self.vapid.is_none() && self.relay.is_none() && !self.unified
     }
 
     pub fn reaches(&self, kind: Kind) -> bool {
         match kind {
             Kind::Web => self.vapid.is_some(),
-            _ => self.relay.is_some(),
+            Kind::UnifiedPush => self.unified,
+            Kind::Ios | Kind::Android => self.relay.is_some(),
         }
     }
 
@@ -201,18 +223,61 @@ impl Push {
                     NoticeKind::Ring => "call",
                     _ => "message",
                 };
-                phone(
-                    self.relay.as_ref()?,
-                    about,
-                    &wake.notice,
-                    kind,
-                    &wake.address,
-                )
+                match kind {
+                    Kind::UnifiedPush => {
+                        self.unified(about, &wake.notice, &wake.address, (keep(wake, now), now))?
+                    }
+                    _ => {
+                        let relay = self.relay.as_ref()?;
+                        phone(relay, about, &wake.notice, kind, &wake.address)
+                    }
+                }
             }
         };
         request.timeout = TIMEOUT;
         request.max_reply = MAX_REPLY;
         Some(request)
+    }
+
+    /// Asks the server that the phone named to wake it. That one takes a push from everybody, so
+    /// there is nothing that a relay would have to keep secret. A phone that brought keys gets it
+    /// sealed, with a proof of who sends it, because some of these servers want both.
+    fn unified(
+        &self,
+        about: &str,
+        id: &Id,
+        stored: &str,
+        (keep, now): (i64, i64),
+    ) -> Option<Request> {
+        let (address, keys) = apart(stored);
+        let url = url::Url::parse(address).ok()?;
+        let body = json!({
+            "serverId": self.server,
+            "channelId": NO_CHANNEL,
+            "messageId": id,
+            "kind": about,
+        });
+        let body = body.to_string();
+        let request = match keys {
+            None => Request::post(address, "application/json", body),
+            Some(keys) => {
+                let (p256dh, auth) = keys.split_once(' ')?;
+                let sealed = Recipient::parse(p256dh, auth)?.seal(body.as_bytes())?;
+                let request = Request::post(address, "application/octet-stream", sealed)
+                    .header("content-encoding", "aes128gcm");
+                match &self.vapid {
+                    Some(vapid) => request.header("authorization", vapid.proof(&url, now)?),
+                    None => request,
+                }
+            }
+        };
+        let request = request.header("ttl", keep.to_string());
+        // A listed name can look public and lead to an address at home.
+        Some(if self.hosts.list(&url) {
+            request.listed()
+        } else {
+            request.public()
+        })
     }
 
     pub async fn send(&self, state: &State, wake: &Wake) -> Sent {
@@ -224,9 +289,10 @@ impl Push {
         };
         let started = Instant::now();
         let result = state.outbound().deliver(request).await;
-        let outcome = match wake.kind {
-            Kind::Web => web_outcome(result),
-            _ => relay_outcome(result),
+        let outcome = if wake.kind.is_their_own() {
+            direct_outcome(result)
+        } else {
+            relay_outcome(result)
         };
         let is_slow = wake.kind.is_their_own() && started.elapsed() > SLOW;
         Sent {
@@ -239,17 +305,28 @@ impl Push {
     /// call that stopped ringing, which can't wait until the phone is awake. Returns whether
     /// the relay understood it. What became of it otherwise doesn't matter.
     pub async fn hush(&self, state: &State, kind: Kind, address: &str, ended: bool) -> bool {
-        let relay = self.relay.as_ref().filter(|_| self.takes(kind, address));
-        let Some(relay) = relay else {
+        if !self.takes(kind, address) {
+            return true;
+        }
+        let about = if ended { "ended" } else { "seen" };
+        let now = state.now();
+        let id = new_id(now);
+        let request = match kind {
+            Kind::UnifiedPush => self.unified(about, &id, address, (KEEP_MS / 1000, now)),
+            _ => {
+                let relay = self.relay.as_ref();
+                relay.map(|relay| phone(relay, about, &id, kind, address))
+            }
+        };
+        let Some(mut request) = request else {
             return true;
         };
-        let about = if ended { "ended" } else { "seen" };
-        let mut request = phone(relay, about, &new_id(state.now()), kind, address);
         request.timeout = TIMEOUT;
         request.max_reply = MAX_REPLY;
         let reply = state.outbound().deliver(request).await;
-        // What the push service refuses arrives as 502.
-        !matches!(reply, Ok(reply) if reply.status == 400)
+        // What the push service refuses arrives as 502. Without a relay nobody can be too old.
+        let is_refused = matches!(reply, Ok(reply) if reply.status == 400);
+        kind.is_their_own() || !is_refused
     }
 }
 
@@ -262,9 +339,18 @@ pub(super) struct Wake {
     pub expires_at: i64,
 }
 
+/// For how many seconds a push service keeps this wake. A ring is worth nothing once the call
+/// has stopped ringing.
+fn keep(wake: &Wake, now: i64) -> i64 {
+    match wake.about {
+        NoticeKind::Ring => ((wake.expires_at - now) / 1000).max(0),
+        _ => KEEP_MS / 1000,
+    }
+}
+
 impl Vapid {
-    fn request(&self, wake: &Wake, now: i64) -> Option<Request> {
-        let url = public_url(&wake.address)?;
+    /// Tells the push service at this address who sends something.
+    fn proof(&self, url: &url::Url, now: i64) -> Option<String> {
         let encode = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
         let input = format!(
             "{}.{}",
@@ -280,19 +366,16 @@ impl Vapid {
             .sign(&SystemRandom::new(), input.as_bytes())
             .ok()?;
         let token = format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()));
-        // A ring is worth nothing once the call has stopped ringing.
-        let keep = match wake.about {
-            NoticeKind::Ring => ((wake.expires_at - now) / 1000).max(0),
-            _ => KEEP_MS / 1000,
-        };
+        Some(format!("vapid t={token}, k={}", self.public))
+    }
+
+    fn request(&self, wake: &Wake, now: i64) -> Option<Request> {
+        let url = public_url(&wake.address)?;
         Some(
             Request::new(axum::http::Method::POST, wake.address.clone())
                 .public()
-                .header("ttl", keep.to_string())
-                .header(
-                    "authorization",
-                    format!("vapid t={token}, k={}", self.public),
-                )
+                .header("ttl", keep(wake, now).to_string())
+                .header("authorization", self.proof(&url, now)?)
                 // Some services refuse a POST that doesn't say that it is empty.
                 .header("content-length", "0"),
         )
@@ -308,7 +391,7 @@ fn phone(relay: &PushRelay, about: &str, id: &Id, kind: Kind, address: &str) -> 
         "serverId": relay.server,
         "channelId": NO_CHANNEL,
         "messageId": id,
-        "platform": kind.platform(),
+        "platform": kind.name(),
         "token": address,
     });
     Request::post(
@@ -343,7 +426,8 @@ fn service(status: u16) -> Outcome {
     match status {
         200..=299 => Outcome::Done,
         404 | 410 => Outcome::Gone,
-        429 | 500 | 502 | 503 => Outcome::Later,
+        // ntfy says 507 for a phone that it hasn't seen for a while, and keeps nothing for it.
+        429 | 500 | 502 | 503 | 507 => Outcome::Later,
         // A gateway that waited in vain doesn't know what happened behind it.
         504 => Outcome::Done,
         _ => Outcome::GivenUp,
@@ -357,8 +441,8 @@ fn missing(error: Undelivered) -> Outcome {
     }
 }
 
-/// The address is one that the browser named, so its silence says something about it.
-fn web_outcome(result: Result<Reply, Undelivered>) -> Outcome {
+/// The address is one that the browser or the phone named, so its silence says something about it.
+fn direct_outcome(result: Result<Reply, Undelivered>) -> Outcome {
     match result {
         Ok(reply) => service(reply.status),
         Err(Undelivered::Unknown) => Outcome::Unsure,
@@ -400,6 +484,7 @@ impl Answer for GetPushSettings {
         Ok(PushSettings {
             web_key: push.vapid.map(|vapid| vapid.public),
             relay: push.relay.is_some(),
+            unified_push: push.unified,
             server: push.server,
         })
     }
@@ -425,15 +510,16 @@ mod tests {
             (410, Outcome::Gone),
             (429, Outcome::Later),
             (503, Outcome::Later),
+            (507, Outcome::Later),
             (504, Outcome::Done),
             (400, Outcome::GivenUp),
             (403, Outcome::GivenUp),
             (302, Outcome::GivenUp),
         ] {
-            assert_eq!(web_outcome(reply(status, "")), outcome, "{status}");
+            assert_eq!(direct_outcome(reply(status, "")), outcome, "{status}");
         }
-        assert_eq!(web_outcome(Err(Undelivered::NotSent)), Outcome::Later);
-        assert_eq!(web_outcome(Err(Undelivered::Unknown)), Outcome::Unsure);
+        assert_eq!(direct_outcome(Err(Undelivered::NotSent)), Outcome::Later);
+        assert_eq!(direct_outcome(Err(Undelivered::Unknown)), Outcome::Unsure);
         assert_eq!(relay_outcome(Err(Undelivered::Unknown)), Outcome::Done);
     }
 
@@ -475,6 +561,42 @@ mod tests {
             panic!("the bundled relay works");
         };
         assert_eq!(relay.url, "http://push-relay:8790");
+    }
+
+    #[test]
+    fn a_phone_without_a_relay_is_asked_at_its_own_server() {
+        let wake = |address: &str, about| Wake {
+            notice: Id::new("w1").unwrap(),
+            about,
+            kind: Kind::UnifiedPush,
+            address: address.into(),
+            expires_at: 60_000,
+        };
+        let env = Env::new([(HOSTS, "ntfy.home:8080,ntfy.example.com")]);
+        let push = Push::of(&env, "https://team.example");
+        let asked = |address: &str| push.request(&wake(address, NoticeKind::Ring), 15_000);
+        // Whatever isn't on the list has to be public, also behind its name.
+        let far = asked("https://push.example.com/up?a=b").unwrap();
+        assert!(far.public && !far.listed);
+        for listed in ["http://ntfy.home:8080/up", "https://ntfy.example.com/up"] {
+            let near = asked(listed).unwrap();
+            assert!(near.listed && !near.public, "{listed}");
+        }
+        assert!(asked("http://postgres:5432/").is_none());
+        assert_eq!(far.url, "https://push.example.com/up?a=b");
+        assert!(far.headers.contains(&("ttl", "45".into())));
+        assert!(far.headers.iter().all(|(name, _)| *name != "authorization"));
+        let body: serde_json::Value = serde_json::from_slice(&far.body).unwrap();
+        let expected = json!({"serverId": "https://team.example", "channelId": "-",
+            "messageId": "w1", "kind": "call"});
+        assert_eq!(body, expected);
+        for (value, is_on) in [("1", true), ("true", true), ("0", false), ("false", false)] {
+            let push = Push::of(&Env::new([(UNIFIED, value)]), "https://team.example");
+            let request = push.request(&wake("https://a.example/up", NoticeKind::Message), 0);
+            assert_eq!(request.is_some(), is_on, "{value}");
+            assert_eq!(push.reaches(Kind::UnifiedPush), is_on);
+            assert_eq!(push.is_off(), !is_on);
+        }
     }
 
     /// The cases of `infra/push-relay/test/endpoint.test.mjs`, as far as they can

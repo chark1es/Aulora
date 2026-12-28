@@ -25,12 +25,12 @@ nobody can write (steps 5 to 9).
   each section can break something.
 - **Bots that run inside the server stand still after the move.** 2.0 has no runner, and whether it will get
   one isn't decided. Run their programs elsewhere, or wait.
-- **Phones are woken only by a push relay.** 2.0 starts none by itself. If yours ran next to the old server
-  (`--profile push-relay`), it goes away with it, and phones get no notifications while they sleep. Step 3 takes
-  it along together with its keys. A relay on another machine goes on, and needs nothing.
-- **The bundled relay doesn't wake phones that use UnifiedPush,** which are those without Google's services. Its
-  version, 1.9.1, would send such a wake to any address that a member's app names, also into your own network. If
-  people need it, keep a relay on another machine, and tell the others that notifications come once the app is open.
+- **iPhones and phones with Google's services are woken only by a push relay.** 2.0 starts none by itself. If yours
+  ran next to the old server (`--profile push-relay`), it goes away with it, and phones get no notifications while
+  they sleep. Step 3 takes it along together with its keys. A relay on another machine goes on, and needs nothing.
+- **Phones without Google's services** got no notifications while the app of 1.x was closed. The one of 2.0 can be woken
+  by another app through UnifiedPush, such as ntfy, and needs no relay for that. A push server at home has to be in
+  `UNIFIEDPUSH_ALLOWED_HOSTS`.
 - **Everybody needs the new app, but only after the move.** Then 1.x apps say so and lead there by themselves. In a
   browser it is enough to reload. Don't send links before: the new app can't open your server until step 8. Tell
   people beforehand:

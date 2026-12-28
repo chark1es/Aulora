@@ -90,6 +90,10 @@ fn sessions_of_different_classes_never_share_a_number() {
         first("NoticeReceiver"),
         "private static long sessions = 4L << 32;"
     );
+    assert_eq!(
+        first("UnifiedReceiver"),
+        "private static long sessions = 5L << 32;"
+    );
 }
 
 #[test]

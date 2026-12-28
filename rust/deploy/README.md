@@ -118,7 +118,7 @@ LiveKit what it really allows, also one of your own.
 
 A sleeping phone can only be woken by Apple or Google, and they take that only from whoever published the
 app. So the server asks a **push relay**, which holds those keys. It gets no content and no names. Without a
-relay, phones get no notifications while they sleep, and `auloractl check` says so.
+relay, these phones get no notifications while they sleep, and `auloractl check` says so.
 
 | Whose app | What to do |
 | --- | --- |
@@ -126,8 +126,10 @@ relay, phones get no notifications while they sleep, and `auloractl check` says 
 | Your own | Set `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` and `APNS_TOPIC` for iPhones, `FCM_PROJECT_ID` and `FCM_SERVICE_ACCOUNT_JSON` for Android, or only one of the two. Then run `auloractl push-relay on` |
 
 - The bundled relay is the program of 1.9.1. Only the server reaches it, inside the deployment.
-- **It doesn't serve UnifiedPush.** That version would send a wake to any address that a member's app names,
-  also into your network. The next version checks the address first, and then it comes back.
+- **Phones without Apple and Google need no relay.** The server asks the push server that such a phone names
+  through [UnifiedPush](https://unifiedpush.org), and there is nothing to set up. That server hears which server
+  sends something and when, and can't read it. It must have a public https address. For one in your own network, such
+  as ntfy at home, name its host in `UNIFIEDPUSH_ALLOWED_HOSTS`. `UNIFIEDPUSH_ENABLED=false` turns all of it off.
 - `auloractl push-relay off` removes it. The keys stay in `.env`.
 - On Coolify, `AULORA_PUSH_RELAY=1` starts it, with `PUSH_RELAY_URL=http://push-relay:8790` and a token.
 

@@ -16,6 +16,18 @@
             android:name=".LeakyActivity"
             android:exported="true"
             android:process=":leaky" />
+        <!-- An app that wakes others, for phones without Google's services. Only the check that is
+             about it turns it on. The others see lists without a question about it. -->
+        <receiver
+            android:name=".Distributor"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.distributor.REGISTER" />
+                <action android:name="org.unifiedpush.android.distributor.UNREGISTER" />
+                <action android:name="org.unifiedpush.android.distributor.MESSAGE_ACK" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".ScriptedKeyboard"
             android:exported="true"

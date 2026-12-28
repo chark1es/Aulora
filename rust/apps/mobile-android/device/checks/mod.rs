@@ -10,6 +10,7 @@ mod drive;
 mod lifecycle;
 mod meetings;
 mod people;
+mod push;
 mod reopen;
 mod server;
 mod timeline;
@@ -105,6 +106,10 @@ const SERVER: &[(&str, Check)] = &[
         "drive: a file gets a name, opens offline, and comes back",
         drive::manages,
     ),
+    (
+        "push: without Google another app wakes this one, and a notice comes",
+        push::wakes,
+    ),
     ("server: signing out leaves nothing", server::signs_out),
     (
         "people: a private note is saved, and a draft survives a restart",
@@ -176,6 +181,7 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "meetings.cancel",
     ),
     ("no draft of a meeting is made up", meetings::plans, "type"),
+    ("no notice comes without its push", push::wakes, "pass on"),
 ];
 
 /// The step that is left out now, and whether the check got there.

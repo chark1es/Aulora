@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aulora_api::notifications::PushTarget;
+use aulora_api::notifications::{PushKeys, PushTarget};
 use aulora_calls::{
     MakeHosts,
     fixtures::{Room as Seats, hosts},
@@ -16,10 +16,17 @@ use aulora_client_notices::{Cue, Notice, Outcome, Place};
 
 use super::*;
 use crate::{
+    account,
     alerts::{Alert, Allowed},
     apart::{Apart, Ledgers},
     calling::Act,
+    unified::{Distributor, Registration, Said, Wakers, read_push, registration},
 };
+
+thread_local! {
+    /// How the server proves to push services who it is.
+    static WEB_KEY: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
 
 fn target() -> PushTarget {
     PushTarget::Ios {
@@ -38,7 +45,10 @@ fn place(channel: &str, message: &str) -> Place {
 fn answer(path: &str, body: &Value, relay: bool) -> Option<Value> {
     let name = path.rsplit('/').next().unwrap();
     Some(match name {
-        "notifications.push" => json!({"webKey": null, "relay": relay, "server": "ridge"}),
+        "notifications.push" => {
+            json!({"webKey": WEB_KEY.get(), "relay": relay, "unifiedPush": true,
+            "server": "ridge"})
+        }
         "device" => json!({"device": "phone-1"}),
         "notifications.preferences" => json!({"workspace": {}, "dnd": "broadcasts",
             "noReviews": false, "noConnections": false, "channels": [], "next": null}),
@@ -584,4 +594,332 @@ fn a_process_beside_the_app_keeps_to_what_someone_chose() {
         panic!("it wasn’t shown")
     };
     assert!(!format!("{notice:?}").contains("text 7"));
+}
+
+fn named(name: &str) -> String {
+    format!("made.up.{name}")
+}
+
+impl Phone {
+    /// What there is to wake this phone, besides the system.
+    fn woken_by(&mut self, google: bool, names: &[&str]) {
+        let all = names.iter().map(|name| Distributor {
+            app: named(name),
+            name: (*name).into(),
+        });
+        let wakers = Wakers {
+            google,
+            distributors: all.collect(),
+        };
+        self.call(|client, now| client.can_be_woken_by(wakers, now));
+    }
+
+    /// Whom the app asks for an address, and whom it leaves.
+    fn registers(&mut self) -> (Option<Registration>, Option<Registration>) {
+        let (mut asked, mut left) = (None, None);
+        for alert in self.client.alerts() {
+            match alert {
+                Alert::Register(at) => assert!(asked.replace(at).is_none(), "asked twice"),
+                Alert::Unregister(at) => assert!(left.replace(at).is_none(), "left twice"),
+                Alert::FindAddress => panic!("nobody wants Google"),
+                _ => {}
+            }
+        }
+        (asked, left)
+    }
+
+    fn told(&mut self, said: Said) {
+        self.call(|client, now| client.distributor_said(said, now));
+    }
+
+    /// The distributor gives this address, and the server gets it.
+    fn found_at(&mut self, at: &Registration, address: &str) -> Vec<(String, Value)> {
+        self.told(Said::Address {
+            token: at.token.clone(),
+            address: address.into(),
+            keys: None,
+        });
+        self.devices(false)
+    }
+
+    /// Where the phone says that it can be woken.
+    fn devices(&mut self, relay: bool) -> Vec<(String, Value)> {
+        let mut asked = self.serve(relay);
+        asked.retain(|(path, _)| path == "/v2/push/device");
+        asked
+    }
+
+    /// Lets time pass on a connection that lasts.
+    fn wait(&mut self, seconds: u64) {
+        for _ in 0..seconds / 10 {
+            self.pass(10_000);
+            self.hear(Server::Pong);
+        }
+    }
+
+    fn says_of_waking(&mut self) -> String {
+        let open = account::Act::Open(account::Pane::Notices);
+        self.act(&Action::Own(self.account, open));
+        self.row("What wakes Aulora").detail
+    }
+}
+
+fn unified(address: &str) -> (String, Value) {
+    let target = json!({"type": "unifiedPush", "endpoint": address, "keys": null});
+    let body = json!({"platform": "android", "target": target});
+    ("/v2/push/device".into(), body)
+}
+
+#[test]
+fn without_google_another_app_wakes_the_phone() {
+    let mut phone = Phone::noticing(false, None);
+    phone.woken_by(false, &["ntfy"]);
+    assert_eq!(phone.above()[0], "Turn on notifications");
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let alerts = phone.client.alerts();
+    let asked = alerts.iter().find_map(|alert| match alert {
+        Alert::Register(at) => Some(at.clone()),
+        _ => None,
+    });
+    let at = asked.unwrap();
+    assert_eq!(at.app, named("ntfy"));
+    // Before it starts for a push, the app knows what counts.
+    let last = kept(&alerts).unwrap().to_owned();
+    assert_eq!(registration(&last), Some(at.clone()));
+    assert!(!format!("{at:?}").contains(&at.token), "it is a secret");
+
+    let guess = Registration {
+        token: "a guess".into(),
+        ..at.clone()
+    };
+    assert!(phone.found_at(&guess, "https://evil.example/1").is_empty());
+    assert!(phone.found_at(&at, "not an address").is_empty());
+    let first = "https://ntfy.example/up1";
+    assert_eq!(phone.found_at(&at, first), [unified(first)]);
+    // It says the same at every start, and another one if that has changed.
+    assert!(phone.found_at(&at, first).is_empty());
+    let second = "https://ntfy.example/up2";
+    assert_eq!(phone.found_at(&at, second), [unified(second)]);
+    assert_eq!(phone.says_of_waking(), "ntfy");
+
+    let mut again = Phone::noticing(false, Some(&last));
+    again.woken_by(false, &["ntfy"]);
+    again.call(|client, now| client.allowed(Allowed::Yes, now));
+    assert_eq!(again.registers(), (Some(at.clone()), None));
+
+    let mut settings = phone.client.notice_settings().unwrap().clone();
+    settings.on = false;
+    phone.call(|client, now| client.set_notices(settings, now));
+    assert_eq!(phone.registers(), (None, Some(at)));
+    assert_eq!(phone.left("notifications.revoke_device").len(), 1);
+}
+
+#[test]
+fn the_server_gets_what_seals_a_push_for_this_phone() {
+    let mut phone = Phone::noticing(false, None);
+    phone.woken_by(false, &["ntfy"]);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let at = phone.registers().0.unwrap();
+    let address = "https://ntfy.example/up1";
+    let mut found = |auth: &str| {
+        phone.told(Said::Address {
+            token: at.token.clone(),
+            address: address.into(),
+            keys: Some(PushKeys {
+                p256dh: "made-up".into(),
+                auth: auth.into(),
+            }),
+        });
+        phone.devices(false)
+    };
+    let sent = found("one");
+    let keys = json!({"p256dh": "made-up", "auth": "one"});
+    assert_eq!(sent[0].1["target"]["keys"], keys);
+    assert!(found("one").is_empty());
+    // The phone had to make others, and the address is the same.
+    assert_eq!(found("two")[0].1["target"]["keys"]["auth"], "two");
+}
+
+#[test]
+fn an_app_that_wants_to_know_the_server_hears_its_key() {
+    let failed = |at: &Registration| Said::Failed {
+        token: at.token.clone(),
+        why: "VAPID_REQUIRED".into(),
+    };
+    WEB_KEY.set(Some("made-up-key"));
+    let mut phone = Phone::noticing(false, None);
+    phone.woken_by(false, &["Sunup"]);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let first = phone.registers().0.unwrap();
+    // Nobody hears it without a reason, because then only one server could send.
+    assert_eq!(first.vapid, None);
+    phone.told(failed(&first));
+    let alerts = phone.client.alerts();
+    let last = kept(&alerts).unwrap().to_owned();
+    let second = registration(&last).unwrap();
+    assert!(alerts.contains(&Alert::Register(second.clone())), "at once");
+    assert_eq!(second.vapid.as_deref(), Some("made-up-key"));
+    assert_ne!(second.token, first.token);
+    let address = "https://sunup.example/1";
+    assert_eq!(phone.found_at(&second, address), [unified(address)]);
+    assert_eq!(phone.says_of_waking(), "Sunup");
+
+    // The server has another key after a restart, so it couldn't send there any more.
+    WEB_KEY.set(Some("another-key"));
+    let mut again = Phone::noticing(false, Some(&last));
+    again.woken_by(false, &["Sunup"]);
+    again.call(|client, now| client.allowed(Allowed::Yes, now));
+    let (third, left) = again.registers();
+    let third = third.unwrap();
+    assert_eq!(
+        (third.vapid.as_deref(), left),
+        (Some("another-key"), Some(second))
+    );
+
+    // It wants something else than that key.
+    again.told(failed(&third));
+    again.wait(3_600);
+    assert_eq!(again.registers(), (None, None));
+    let words = "Sunup asks for something that Aulora can’t do. Another app, such as ntfy, can \
+                 wake it.";
+    assert_eq!(again.says_of_waking(), words);
+
+    // And a server without a key has none to give.
+    WEB_KEY.set(None);
+    let mut bare = Phone::noticing(false, None);
+    bare.woken_by(false, &["Sunup"]);
+    bare.call(|client, now| client.allowed(Allowed::Yes, now));
+    let at = bare.registers().0.unwrap();
+    bare.told(failed(&at));
+    bare.wait(3_600);
+    assert_eq!(bare.registers(), (None, None));
+    assert_eq!(bare.says_of_waking(), words);
+}
+
+#[test]
+fn a_push_through_another_app_has_what_google_brings() {
+    let push = br#"{"serverId": "ridge", "channelId": "-", "messageId": "w5", "kind": "message"}"#;
+    let read = read_push(push);
+    assert_eq!(read, Some(("ridge".into(), Some("w5".into()))));
+    assert_eq!(read_push(br#"{"messageId": "w5"}"#), None);
+    assert_eq!(read_push(b"\xff\x00"), None);
+    assert_eq!(registration("not ours"), None);
+    assert_eq!(registration("{}"), None);
+}
+
+#[test]
+fn someone_chooses_between_several_and_the_choice_can_go() {
+    let mut phone = Phone::noticing(false, None);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    phone.client.alerts();
+    phone.woken_by(false, &["ntfy", "Sunup"]);
+    assert_eq!(phone.registers(), (None, None));
+    assert_eq!(phone.above()[..2], ["Choose what wakes Aulora", "Not now"]);
+    phone.press("Choose what wakes Aulora");
+    phone.press("Sunup");
+    let at = phone.registers().0.unwrap();
+    assert_eq!(at.app, named("Sunup"));
+    assert_eq!(phone.above()[0], "For you");
+    phone.found_at(&at, "https://sunup.example/1");
+
+    // It is uninstalled. Nothing is left to choose, so the other one does it.
+    phone.woken_by(false, &["ntfy"]);
+    let (next, left) = phone.registers();
+    let next = next.unwrap();
+    assert_eq!(
+        (next.app.as_str(), left),
+        ("made.up.ntfy", Some(at.clone()))
+    );
+    assert_ne!(next.token, at.token);
+    // Whatever the old one still says counts for nothing.
+    assert!(phone.found_at(&at, "https://sunup.example/2").is_empty());
+    let address = "https://ntfy.example/up1";
+    assert_eq!(phone.found_at(&next, address), [unified(address)]);
+
+    phone.woken_by(false, &[]);
+    assert_eq!(phone.registers(), (None, Some(next)));
+    assert_eq!(
+        phone.says_of_waking(),
+        "Install an app such as ntfy to be notified while Aulora is closed."
+    );
+    assert!(phone.row("What wakes Aulora").tap.is_none());
+}
+
+#[test]
+fn google_stays_until_someone_chooses_something_else() {
+    let mut phone = Phone::noticing(true, None);
+    phone.woken_by(true, &["ntfy"]);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    assert!(phone.client.alerts().contains(&Alert::FindAddress));
+    let google = |token: &str| {
+        Some(PushTarget::Android {
+            token: token.into(),
+        })
+    };
+    phone.call(|client, now| client.reachable_at(google("one"), now));
+    assert_eq!(phone.devices(true).len(), 1);
+    assert_eq!(phone.says_of_waking(), "Google’s services");
+
+    phone.act(&Action::WakeBy(Some(named("ntfy"))));
+    let alerts = phone.client.alerts();
+    assert!(alerts.contains(&Alert::DropAddress), "{alerts:?}");
+    let at = registration(kept(&alerts).unwrap()).unwrap();
+    assert!(alerts.contains(&Alert::Register(at.clone())), "{alerts:?}");
+    // Google says something once more, and nobody asked.
+    phone.call(|client, now| client.reachable_at(google("two"), now));
+    assert!(phone.devices(true).is_empty());
+    let address = "https://ntfy.example/up1";
+    assert_eq!(phone.found_at(&at, address), [unified(address)]);
+
+    phone.act(&Action::WakeBy(None));
+    let alerts = phone.client.alerts();
+    assert!(alerts.contains(&Alert::Unregister(at)), "{alerts:?}");
+    assert!(alerts.contains(&Alert::FindAddress), "{alerts:?}");
+    // With Google alone there is nothing to choose.
+    phone.woken_by(true, &[]);
+    let rows = view(&mut phone.client).rows;
+    assert!(rows.iter().all(|row| row.title != "What wakes Aulora"));
+}
+
+#[test]
+fn a_distributor_that_fails_is_asked_again_when_that_makes_sense() {
+    let mut phone = Phone::noticing(false, None);
+    phone.woken_by(false, &["ntfy"]);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let first = phone.registers().0.unwrap();
+    // It never answers.
+    phone.wait(30);
+    assert_eq!(phone.registers(), (Some(first.clone()), None));
+    let failed = |at: &Registration, why: &str| Said::Failed {
+        token: at.token.clone(),
+        why: why.into(),
+    };
+    phone.told(failed(&first, "NETWORK"));
+    assert_eq!(phone.registers(), (None, None));
+    phone.wait(130);
+    let second = phone.registers().0.unwrap();
+    assert_ne!(second.token, first.token);
+
+    // Only somebody can help here.
+    phone.told(failed(&second, "ACTION_REQUIRED"));
+    phone.wait(3_600);
+    assert_eq!(phone.registers(), (None, None));
+    let words = "ntfy waits for you. Open it, and then come back.";
+    assert_eq!(phone.says_of_waking(), words);
+    phone.woken_by(false, &["ntfy"]);
+    let third = phone.registers().0.unwrap();
+    phone.found_at(&third, "https://ntfy.example/up3");
+    assert_eq!(phone.says_of_waking(), "ntfy");
+    // This comes too late.
+    phone.told(failed(&third, "INTERNAL_ERROR"));
+    phone.wait(3_600);
+    assert_eq!(phone.registers(), (None, None));
+
+    // Somebody removes Aulora there.
+    phone.told(Said::Gone {
+        token: third.token.clone(),
+    });
+    phone.wait(30);
+    let fourth = phone.registers().0.unwrap();
+    assert_ne!(fourth.token, third.token);
 }

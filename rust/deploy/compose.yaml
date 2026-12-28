@@ -207,6 +207,7 @@ services:
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-}
       DEVICE_RETENTION_DAYS: ${DEVICE_RETENTION_DAYS:-}
+      UNIFIEDPUSH_ENABLED: ${UNIFIEDPUSH_ENABLED:-}
       UNIFIEDPUSH_ALLOWED_HOSTS: ${UNIFIEDPUSH_ALLOWED_HOSTS:-}
       FILE_RETENTION_DAYS: ${FILE_RETENTION_DAYS:-}
       UPLOAD_RATE_LIMIT: ${UPLOAD_RATE_LIMIT:-}
@@ -532,8 +533,8 @@ services:
   # Wakes phones through Apple and Google. `auloractl push-relay on` starts it.
   # Its keys belong to whoever published the apps, so most servers use a relay elsewhere.
   # The program is that of 1.9.1. It would send a wake for UnifiedPush to any address, also
-  # into this network, so it doesn't get UNIFIEDPUSH_ENABLED. The next version checks the
-  # address, and then it and UNIFIEDPUSH_ALLOWED_HOSTS belong here.
+  # into this network, so it never gets UNIFIEDPUSH_ENABLED. The server wakes those phones
+  # itself, and checks each address.
   push-relay:
     <<: *sealed
     image: ${AULORA_PUSH_RELAY_IMAGE:-ghcr.io/chark1es/aulora-push-relay:1.9.1@sha256:b65e7bde70a05dfaeb66a8066165746bc0ec2fd351b2107aa3fd74ba5e276c66}
