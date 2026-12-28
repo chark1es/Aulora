@@ -69,7 +69,8 @@ where
 }
 
 fn list(each: Box<dyn Fn() -> Vec<Item> + Send>) -> AnyView {
-    leptos::prelude::For(ForProps {
+    // Its own props: the component above has some of the same name.
+    leptos::prelude::For(leptos::prelude::ForProps {
         each,
         key: |item: &Item| item.key,
         children: |item: Item| (item.draw)(),
