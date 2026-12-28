@@ -5,6 +5,7 @@ use aulora_account::Account;
 use aulora_api::{Code, Command as Change, Id};
 use aulora_calls::{Unsent, words};
 use aulora_media::{
+    audio::{Ringing, device::AudioHost},
     control::{JoinTarget, Participant, UserId},
     engine::{CallView, Command, Phase},
     session::TranscriptNotice,
@@ -42,6 +43,8 @@ use page::CallsView;
 use pictures::Pictures;
 
 pub type Screens = Arc<dyn ShareHost>;
+/// What the ringtone plays on.
+pub type Speakers = Arc<dyn AudioHost>;
 
 /// The engine of a build that has one: LiveKit with this computer's devices.
 #[cfg(feature = "calls")]
@@ -63,6 +66,15 @@ fn screens() -> Option<Screens> {
     None
 }
 
+#[cfg(feature = "calls")]
+fn speakers() -> Option<Speakers> {
+    Some(Arc::new(aulora_media::desktop::SystemAudioDevices))
+}
+#[cfg(not(feature = "calls"))]
+fn speakers() -> Option<Speakers> {
+    None
+}
+
 /// Someone calls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ring {
@@ -77,9 +89,12 @@ pub struct Calling {
     people: Entity<People>,
     pictures: Entity<Pictures>,
     screens: Option<Screens>,
+    speakers: Option<Speakers>,
     /// The account, and what there is to show.
     now: Option<(u64, CallView)>,
     rings: Vec<Ring>,
+    /// The ringtone, while it is heard.
+    ringing: Option<Ringing>,
     /// Goes while there is a call, for its length, and while one rings, for its end.
     seconds: Option<Task<()>>,
     /// The tabs in which the notice about the transcript is on the screen.
@@ -96,10 +111,15 @@ pub struct Calling {
 
 impl Calling {
     pub fn new(people: Entity<People>, cx: &mut App) -> Entity<Self> {
-        Self::with(people, screens(), cx)
+        Self::with(people, screens(), speakers(), cx)
     }
 
-    fn with(people: Entity<People>, screens: Option<Screens>, cx: &mut App) -> Entity<Self> {
+    fn with(
+        people: Entity<People>,
+        screens: Option<Screens>,
+        speakers: Option<Speakers>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let pictures = Pictures::new(people.clone(), cx);
         let folder = people.read(cx).folder();
         let file = folder.map(|folder| folder.join("calls.json"));
@@ -110,8 +130,10 @@ impl Calling {
                 people,
                 pictures,
                 screens,
+                speakers,
                 now: None,
                 rings: vec![],
+                ringing: None,
                 seconds: None,
                 noticing: HashSet::new(),
                 volumes: HashMap::new(),
@@ -162,6 +184,25 @@ impl Calling {
             })
         });
         self.rings = rings.collect();
+        self.ring(cx);
+    }
+
+    /// Lets the ringtone begin or end. It doesn't play into a call: the corner of the window
+    /// says it there.
+    fn ring(&mut self, cx: &App) {
+        let calls = self.people.read(cx).calls();
+        let now = aulora_account::now();
+        let mut rings = self.rings.iter();
+        let is_heard =
+            !self.is_busy() && rings.any(|ring| calls.is_loud(ring.number, &ring.call, now));
+        if !is_heard {
+            self.ringing = None;
+        } else if self.ringing.is_none()
+            && let Some(speakers) = self.speakers.clone()
+        {
+            let device = calls.settings().output_device_id.clone();
+            self.ringing = Some(Ringing::start(speakers, device));
+        }
     }
 
     fn look_for_refusal(&mut self, cx: &mut Context<Self>) {

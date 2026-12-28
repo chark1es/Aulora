@@ -1,11 +1,16 @@
 //! The calls of one account: what its server says about them, and what the engine asks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use aulora_account::{Accounts, Do, Lists, Now, Told};
 use aulora_api::{
-    Code, Id,
+    Code, Id, Query,
     calls::{Call, CallChange, CallStatus, Calls, RING_MS},
+    notifications::{Effective, GetPreferences, Preferences, Reason},
+    people::{Choice, GetStatus, OwnPresence},
 };
 use aulora_api_client::{News, Reader};
 use aulora_client_calls::Service;
@@ -19,6 +24,8 @@ use crate::{
 };
 
 const STREAM: &str = "calls";
+/// How long the ringtone waits to learn whether the person wants to hear it.
+const PATIENCE_MS: u64 = 3_000;
 
 /// Whether this can be about calls. Most of what an account is told isn't.
 #[must_use]
@@ -36,6 +43,22 @@ pub fn concerns(told: &Told) -> bool {
     }
 }
 
+/// How this person wants to be called. Asked again for each call, because it can have changed
+/// on another device.
+#[derive(Default)]
+struct Wishes {
+    choice: Option<Choice>,
+    preferences: Option<Preferences>,
+    /// More of them are to come after this.
+    next: Option<Id>,
+    /// Questions without an answer.
+    open: usize,
+}
+
+fn lock(wishes: &Mutex<Wishes>) -> MutexGuard<'_, Wishes> {
+    wishes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Exchange {
     number: u64,
     reader: Option<Reader>,
@@ -45,6 +68,10 @@ pub struct Exchange {
     rings: BTreeMap<Id, u64>,
     /// The person has answered or declined these.
     quiet: BTreeSet<Id>,
+    /// For these the wishes were asked, the last time at `asked_at`.
+    asked: BTreeSet<Id>,
+    asked_at: u64,
+    wishes: Arc<Mutex<Wishes>>,
     /// Changes that only the person waits for.
     own: BTreeSet<Id>,
     refused: Option<Code>,
@@ -62,6 +89,9 @@ impl Exchange {
             calls: BTreeMap::new(),
             rings: BTreeMap::new(),
             quiet: BTreeSet::new(),
+            asked: BTreeSet::new(),
+            asked_at: 0,
+            wishes: Arc::default(),
             own: BTreeSet::new(),
             refused: None,
             waiting: BTreeMap::new(),
@@ -99,6 +129,91 @@ impl Exchange {
                 && !self.quiet.contains(&call.id)
                 && self.rings.get(&call.id).is_some_and(|end| now.ticks < *end)
         })
+    }
+
+    /// Whether a call that rings may be heard, by the same rule as the server's for waking
+    /// phones: levels, mutes and Do Not Disturb. Without an answer it may, as usual.
+    pub(crate) fn is_loud(&self, call: &Id, now: Now) -> bool {
+        let Some(call) = self
+            .calls
+            .get(call)
+            .filter(|it| self.asked.contains(&it.id))
+        else {
+            return false;
+        };
+        let wishes = lock(&self.wishes);
+        let waits = wishes.open > 0 || wishes.next.is_some();
+        if waits && now.ticks < self.asked_at + PATIENCE_MS {
+            return false;
+        }
+        let Some(own) = &wishes.preferences else {
+            return true;
+        };
+        let mut places = own.channels.iter();
+        let place = places.find(|one| Some(&one.channel) == call.channel.as_ref());
+        let place = place.map(|one| &one.preference);
+        let is_disturbed = wishes.choice == Some(Choice::Dnd) && own.dnd.silences(Reason::Call);
+        Effective::of(&own.workspace, place, now.unix).wants(Reason::Call) && !is_disturbed
+    }
+
+    /// Asks how the person wants to be called, once for each call that rings.
+    pub(crate) fn ask_wishes(&mut self, user: &Id, accounts: &mut Accounts, now: Now) -> Vec<Do> {
+        let new = self
+            .ringing(user, now)
+            .map(|call| call.id.clone())
+            .find(|id| !self.asked.contains(id));
+        let Some(call) = new else {
+            return self.ask_for_more(accounts);
+        };
+        self.asked.insert(call);
+        self.asked_at = now.ticks;
+        // Answers to earlier questions go nowhere.
+        self.wishes = Arc::default();
+        let mut out = self.ask(&GetStatus {}, accounts, |wishes, own: OwnPresence| {
+            wishes.choice = Some(own.choice);
+        });
+        out.extend(self.ask_page(None, accounts));
+        out
+    }
+
+    fn ask_for_more(&mut self, accounts: &mut Accounts) -> Vec<Do> {
+        let next = lock(&self.wishes).next.take();
+        next.map_or(vec![], |after| self.ask_page(Some(after), accounts))
+    }
+
+    fn ask_page(&mut self, after: Option<Id>, accounts: &mut Accounts) -> Vec<Do> {
+        let question = GetPreferences { after };
+        self.ask(&question, accounts, |wishes, page: Preferences| {
+            wishes.next = page.next.clone();
+            match &mut wishes.preferences {
+                Some(all) => all.channels.extend(page.channels),
+                none => *none = Some(page),
+            }
+        })
+    }
+
+    fn ask<Q: Query>(
+        &mut self,
+        question: &Q,
+        accounts: &mut Accounts,
+        take: impl FnOnce(&mut Wishes, Q::Output) + Send + 'static,
+    ) -> Vec<Do> {
+        let Some((ticket, out)) = accounts.ask(self.number, question) else {
+            return vec![];
+        };
+        lock(&self.wishes).open += 1;
+        let wishes = Arc::clone(&self.wishes);
+        let finish: Finish = Box::new(move |answer| {
+            let mut wishes = lock(&wishes);
+            wishes.open -= 1;
+            if let Ok(Answer::Text(text)) = answer
+                && let Ok(answer) = serde_json::from_str(&text)
+            {
+                take(&mut wishes, answer);
+            }
+        });
+        self.waiting.insert(Key::Question(ticket), finish);
+        out
     }
 
     pub(crate) fn hush(&mut self, call: &Id) {
@@ -244,6 +359,7 @@ impl Exchange {
         self.calls.remove(id);
         self.rings.remove(id);
         self.quiet.remove(id);
+        self.asked.remove(id);
         self.tell(ServerEvent::Gone(id.as_str().into()));
     }
 

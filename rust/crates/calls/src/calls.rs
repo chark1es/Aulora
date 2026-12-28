@@ -162,8 +162,14 @@ impl Calls {
         let (Told::News { number, .. } | Told::Answer { number, .. }) = told else {
             return vec![];
         };
-        let exchange = self.exchanges.get_mut(number);
-        exchange.map_or(vec![], |exchange| exchange.told(told, accounts, now))
+        let Some(exchange) = self.exchanges.get_mut(number) else {
+            return vec![];
+        };
+        let mut out = exchange.told(told, accounts, now);
+        if let Some(user) = accounts.account(*number).map(|own| own.kept.user.clone()) {
+            out.extend(exchange.ask_wishes(&user, accounts, now));
+        }
+        out
     }
 
     /// Does what the engine asked for since the last time, and lets go of one that has
@@ -254,6 +260,15 @@ impl Calls {
             calls.map(|call| (*number, call))
         });
         all.collect()
+    }
+
+    /// Whether one of [`Self::ringing`] may make a sound here. It takes a moment to know, for
+    /// each call, and is false until then. The server decides about phones that sleep by the
+    /// same rule.
+    #[must_use]
+    pub fn is_loud(&self, number: u64, call: &Id, now: Now) -> bool {
+        let exchange = self.exchanges.get(&number);
+        exchange.is_some_and(|exchange| exchange.is_loud(call, now))
     }
 
     /// The person doesn't want to answer. Also while they are in another call.

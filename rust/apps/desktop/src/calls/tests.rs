@@ -10,7 +10,10 @@ use aulora_api::{Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Room, call, hosts};
 use aulora_media::{
-    audio::device::Broken, engine::TileKey, synthetic::ColourScreen, transcriber::TranscriberState,
+    audio::device::Broken,
+    engine::TileKey,
+    synthetic::{ColourScreen, ToneAudio},
+    transcriber::TranscriberState,
 };
 use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
@@ -370,6 +373,44 @@ fn a_ringing_call_takes_no_focus_and_goes_when_it_is_declined(cx: &mut TestAppCo
     stage.wait("silence", cx, |stage, cx| {
         !stage.page(cx).contains("Theo Park is calling.")
     });
+}
+
+#[gpui::test]
+fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    cx.update(|cx| {
+        let speakers = Arc::new(ToneAudio::new(440.));
+        stage
+            .calling
+            .update(cx, |calling, _| calling.speakers = Some(speakers));
+    });
+    let mut ringing = call(1, &[("theo", 1)]);
+    ringing["id"] = json!("c2");
+    ringing["channel"] = json!("both");
+    ringing["status"] = json!("ringing");
+    ringing["ringing"] = json!(["mira"]);
+    stage.event(2, &ringing, cx);
+    let rings = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.calling.read(cx).ringing.is_some())
+    };
+    stage.sees("Theo Park is calling.", cx);
+    assert!(!rings(&stage, cx), "nobody knows yet whether it may");
+    let status = json!({"choice": "automatic", "presence":
+        {"user": "mira", "status": "online", "text": null, "version": 1}});
+    stage.answer("people.status", &status, cx);
+    let wishes = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
+        "noConnections": false, "channels": [], "next": null});
+    stage.answer("notifications.preferences", &wishes, cx);
+    assert!(rings(&stage, cx));
+
+    // She answers on her phone.
+    let mut answered = call(2, &[("theo", 1), ("mira", 1)]);
+    answered["id"] = json!("c2");
+    answered["channel"] = json!("both");
+    answered["participants"][1]["client"] = json!("her-phone");
+    stage.event(3, &answered, cx);
+    assert!(!rings(&stage, cx));
+    assert!(!stage.page(cx).contains("Theo Park is calling."));
 }
 
 #[gpui::test]

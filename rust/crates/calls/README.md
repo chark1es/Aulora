@@ -29,6 +29,8 @@ calls.switch(number, target, accounts)?;
 - **The answers of these are `Do`s** for the network, as those of `Accounts`.
 - **Ringing** needs no engine. `ringing` has every call that rings now, for all accounts, and `decline` works during
   another call too. Look again every second, because a call stops ringing without a word from the server.
+- **Whether it may be heard** says `is_loud`, by the person's levels, mutes and Do Not Disturb. The engine has a
+  ringtone, `aulora_media::audio::Ringing`, for apps whose system brings none.
 - **Settings** go through `set_settings`, so that the next engine has them too.
 - **Muting or removing someone else** isn't the engine's: `change` sends the command, and `take_refused` says once why
   it didn't work.

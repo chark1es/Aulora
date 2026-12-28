@@ -386,6 +386,56 @@ fn a_call_rings_without_an_engine_until_someone_reacts_or_the_time_is_over() {
 }
 
 #[test]
+fn a_call_is_only_heard_as_the_person_wants_it() {
+    let at = |ticks: u64| Now { ticks, ..now() };
+    let status = |choice: &str| {
+        json!({"choice": choice, "presence":
+            {"user": "mira", "status": "online", "text": null, "version": 1}})
+    };
+    let wishes = |dnd: &str, muted: &[&str], next: Option<&str>| {
+        let mute = json!({"level": null, "mute": {"type": "forever"}, "noBroadcasts": null});
+        let channels = muted
+            .iter()
+            .map(|id| json!({"channel": id, "preference": mute}));
+        json!({"workspace": {}, "dnd": dnd, "noReviews": false, "noConnections": false,
+            "channels": channels.collect::<Vec<_>>(), "next": next})
+    };
+    for (choice, dnd, muted, loud) in [
+        ("automatic", "everything", vec![], true),
+        // As it is for whoever changed nothing.
+        ("dnd", "broadcasts", vec![], true),
+        ("dnd", "allButCalls", vec![], true),
+        ("dnd", "everything", vec![], false),
+        ("automatic", "broadcasts", vec!["both"], false),
+        ("automatic", "broadcasts", vec!["elsewhere"], true),
+    ] {
+        let mut stage = Stage::new();
+        let number = stage.number(0);
+        stage.event(2, json!({"id": "c2", "call": ringing(1)}));
+        let is_loud = |stage: &Stage, now: Now| stage.calls.is_loud(number, &id("c2"), now);
+        assert!(!is_loud(&stage, at(1_000)), "nobody knows yet");
+        // Without an answer it rings after a while.
+        assert!(is_loud(&stage, at(4_000)));
+        stage.answer("people.status", &status(choice));
+        // The mute is on the second page.
+        let first = wishes(dnd, &[], Some("a"));
+        stage.answer("notifications.preferences", &first);
+        assert!(!is_loud(&stage, at(1_000)));
+        stage.answer("notifications.preferences", &wishes(dnd, &muted, None));
+        assert_eq!(
+            is_loud(&stage, at(1_000)),
+            loud,
+            "{choice}, {dnd}, {muted:?}"
+        );
+        // The call changes, and nobody is asked again.
+        let asked = stage.asked.len();
+        stage.event(3, json!({"id": "c2", "call": ringing(2)}));
+        assert_eq!(stage.asked.len(), asked);
+        assert_eq!(is_loud(&stage, at(1_000)), loud);
+    }
+}
+
+#[test]
 fn an_answered_call_stops_ringing_at_once() {
     let mut stage = Stage::new();
     let number = stage.number(0);
