@@ -57,6 +57,49 @@ These were checked because they may look like changes.
 - A bot holds exactly its grants and never the rights of everyone.
 - All 200 decisions of the M0c answer key.
 
+## Calls
+
+### Can break something that works today
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Two people were connected directly, and LiveKit was optional. | Every call goes through LiveKit. Without it calls are off. | Servers without LiveKit | Install with `--calls`, or run a LiveKit and set `LIVEKIT_*` |
+| Everyone in a call could speak. `Speak` was in the role editor and did nothing. | Without `Speak` one can only listen. | People to whom a role or an override denies it. New workspaces give it to everyone | Before the import, look for roles and overrides without `Speak` |
+| A timeout, a kick or a lost channel didn't end a running call. | The person is out at once, and their token is refused. | People who lose access during a call | Nothing |
+| Calls went on after a channel was archived or calls were turned off. | They end. Without video, cameras go off. | People in such a call | Nothing |
+
+### Different
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| The app sent a heartbeat every few seconds, and lost its seat after 45 without one. | LiveKit says who is there. A lost app keeps its seat for 75 seconds, because apps try to come back for a minute. | Others see someone who crashed for up to two minutes | Nothing |
+| Signing out left the call running. | It ends the seat, also when the session is ended from another device. | People who sign out during a call | Nothing |
+| Whoever started a ringing call and opened it again had answered it. | It goes on ringing. | People whose app restarts while it rings | Nothing |
+| A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
+| Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
+| Tokens let an old connection of the same person in. | Each entry has an identity of its own, and the earlier one is refused. | Nobody | Nothing |
+| A call could last without its media server. | It ends when LiveKit hasn't answered for five minutes. | People in a call during a long outage | Nothing |
+
+### New
+
+| What | Who may |
+| --- | --- |
+| Taking someone's microphone away for the rest of the call, and giving it back | `ModerateAudio`, over people with a lower role |
+| Putting someone out for the rest of the call, and letting them back in | Whoever may end the call, over people with a lower role |
+
+Both are in the audit log, and so is a moderator's end of a call that they aren't in. Conversations have
+no moderators.
+
+### The same as 1.x
+
+- One call for each voice channel or conversation, one seat for each person, and one share at a time.
+- Ringing for 60 seconds. The first answer stops it for everyone in a group.
+- Taking a call over from another of your devices has to be confirmed first.
+- Five minutes alone, Stay, and `AULORA_CALL_ALONE_TIMEOUT_SECONDS`.
+- Participants, the person who started it, and holders of `MuteMembers` or `MoveMembers` can end a call.
+- Relay sign-ins, with the same variables and limits.
+- No history of calls. An import brings none.
+
 ## Identity
 
 | 1.x | 2.0 | Who notices | What an operator can do |
