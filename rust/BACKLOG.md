@@ -18,6 +18,15 @@ whether the frame marker reaches the Xvfb root window and whether the
 [frame sampler](crates/ui-gpui/src/chat/live.rs) samples it at the expected
 coordinates. Preserve the registered trial limits and report missing samples.
 
+## Sync journal lock can outlive its owner (M0b)
+
+[The M0b journal](crates/sync/src/journal.rs) releases its lock only by closing
+the file. On macOS and Linux a process that starts at that moment holds a copy
+until it runs its own program, so opening the journal again can fail. Unlocking
+the file explicitly fixes it, as [the client store](crates/storage/src/sqlite.rs)
+does. Not fixed here, because that store replaces the journal when the clients
+are integrated.
+
 ## File revision log (M0d)
 
 From the reviews of [the file log](files/README.md). Not built.

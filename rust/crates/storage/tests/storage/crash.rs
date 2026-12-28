@@ -216,7 +216,10 @@ fn another_process_cannot_open_the_profile_until_the_first_ends() -> Result<()> 
         line.clear();
         assert!(output.read_line(&mut line).unwrap() > 0, "child failed");
     }
-    assert!(matches!(device.open(), Err(Error::InUse)));
+    // A refused attempt must not release the other process's lock.
+    for _ in 0..2 {
+        assert!(matches!(device.open(), Err(Error::InUse)));
+    }
     holder.kill().unwrap();
     holder.wait().unwrap();
     device.open()?;

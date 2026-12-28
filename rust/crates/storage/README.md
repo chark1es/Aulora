@@ -154,7 +154,8 @@ so later commands can use it too.
 The [open M2 decision on late commits](../sync/README.md) is unchanged here.
 
 One process owns a profile, through a file lock and SQLite's exclusive mode.
-Windows of one app share the `Store`.
+Windows of one app share the `Store`. Closing it unlocks the file explicitly, so
+a helper process that starts at that moment can't keep the profile locked.
 
 ## Drafts and windows
 
