@@ -56,14 +56,24 @@ register(Board { /* … */ });
   `Shell::set_float`. It lies over the corner, also while a window is covered, and takes no focus.
 - **Space** belongs to push-to-talk while a `Call` says so, in the whole window and before any screen sees it. It stays
   a space in every field, because those have the key context `Typing`: give it to a field of your own too.
-- **Restart.** `Feature::restore` says whether a tab reopens on the same object
-  (the default), on the feature's home, or not at all. A tab that moves to
+- **While the shell calls you,** it is being changed: in `Feature::open` and `Feature::search`, and in
+  `Screen::show`, `find` and `restore_draft`. `Host::server`, `colors` and `link` work there, and so does the
+  account of `aulora-feature`. Titles, requests and announcements follow right after. Only `Host::is_shown` can't be
+  answered: a debug build panics and names the feature, and a release says false. Ask that while drawing.
+- **Restart.** `Feature::restore` says whether a tab reopens on the same object,
+  on the feature's home (the default), or not at all. The file with the open tabs
+  isn't sealed, so `Restore::Reopen` is only for routes whose ID tells nothing by
+  itself, such as one that the server made. The name of a repository does, and so
+  would an address or a date of birth. Signing out and losing the workspace take a
+  server's tabs out of that file. A tab that moves to
   another window keeps its object either way. Rights can change while
   the app is closed, so the server must be asked again before a screen shows
   anything. If the reader may not see an object, show the same screen as for one
   that doesn't exist.
 - **Places.** `Screen::anchor` returns the ID of a place to come back to, such as
   the top row. It is written to disk, so return an ID and never content.
+- **What is in front.** `Shell::in_front` says what someone sees in a window, so that no notice comes for it. If a
+  screen shows a part of its object, such as a thread, `Screen::within` names it, or says that something covers it all.
 - **Unsaved work.** Every feature that takes input follows this contract:
   1. `Screen::unsaved` says whether the screen holds work that is nowhere else.
      The shell then asks before the screen is closed or replaced, and the app
@@ -82,6 +92,9 @@ register(Board { /* … */ });
   5. A screen that says `unsaved` without a `draft` can't move. The shell refuses,
      and closing its window asks, even if the app goes on in the tray. After
      "Discard" the work is gone, and nobody asks again.
+- **Work on its way.** A change that waits for the server's answer belongs to the feature and not to a tab, so closing
+  the tab loses nothing. `Feature::busy` says so in one sentence, and the app asks before it ends and before someone
+  signs out.
 - **Late answers.** A `Host` belongs to one screen. `set_title`, `open` and `close`
   do nothing once the tab shows another one, also on the same route.
 - **Two tabs on one object** call `Feature::open` twice. Keep the object in one

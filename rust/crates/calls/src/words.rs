@@ -77,6 +77,11 @@ pub fn refusal(refusal: &Refusal) -> &'static str {
         Refusal::Ended => "This call has ended.",
         Refusal::Full => "This call is full.",
         Refusal::Unavailable => "This server has no calls at the moment.",
+        Refusal::NotOpen { .. } => "This meeting isn’t open yet. You can wait on its page.",
+        Refusal::MustAsk => "A host has to let you in. You can ask on the page of the meeting.",
+        // With how many: see `in_use`.
+        Refusal::InUse { .. } => "People who aren’t invited are in this channel’s call.",
+        Refusal::Occupied => "Another meeting is using this channel now.",
         Refusal::Unreachable => "The server doesn’t answer. Try again.",
     }
 }
@@ -105,6 +110,12 @@ pub const ALONE: &str = "You’re alone here, so the call ends soon.";
 
 /// Before someone leaves a call to join another one.
 pub const SWITCH: &str = "You’re in another call. Joining this one leaves it.";
+
+/// For [`Refusal::InUse`], with a way to join and one to leave it at that.
+#[must_use]
+pub fn in_use(count: u64) -> String {
+    aulora_client_connections::meeting::put_out(i64::try_from(count).unwrap_or(i64::MAX))
+}
 
 /// Someone calls. `place` is what the conversation is called.
 #[must_use]
@@ -141,7 +152,7 @@ pub fn problem(problem: &Problem) -> &'static str {
             DeviceError::Failed(_) => "The camera is off, because it didn’t start.",
         },
         Problem::BackgroundUnavailable => {
-            "The camera is off, because this version can’t change your background."
+            "This version can’t hide your background yet, so everyone would see your room. The camera is off."
         }
         Problem::Share(why) => share(why),
         Problem::ShareSound(_) => "Your screen is shared without its sound.",

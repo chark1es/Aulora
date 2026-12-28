@@ -265,6 +265,9 @@ impl Exchange {
                 .channel
                 .as_ref()
                 .is_some_and(|own| own.as_str() == channel.0),
+            JoinTarget::Meeting { call: known, .. } => known
+                .as_ref()
+                .is_some_and(|known| known.0 == call.id.as_str()),
         };
         let calls = self.calls.values().filter(reached);
         self.quiet.extend(calls.map(|call| call.id.clone()));

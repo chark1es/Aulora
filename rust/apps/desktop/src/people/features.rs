@@ -1,10 +1,10 @@
 //! What features get from the accounts, through `aulora-feature`.
-use super::People;
+use super::{People, id_of};
 use aulora_account::{Accounts, Now, now};
 use aulora_api::identity::Me;
 use aulora_client_chat::outbox::Posted;
 use aulora_feature::{Backend, Decide, Order, Work};
-use gpui::{App, Context, WeakEntity};
+use gpui::{App, Context, SharedString, WeakEntity};
 
 /// The accounts live as long as the app.
 pub(super) struct Behind(pub WeakEntity<People>);
@@ -26,6 +26,10 @@ impl Backend for Behind {
         Some(account.number)
     }
 
+    fn server(&self, number: u64, cx: &App) -> Option<SharedString> {
+        id_of(self.people(cx)?.accounts().account(number)?)
+    }
+
     fn accounts<'a>(&self, cx: &'a App) -> Option<&'a Accounts> {
         Some(self.people(cx)?.accounts())
     }
@@ -39,7 +43,7 @@ impl Backend for Behind {
     }
 
     fn decide(&self, decide: Decide<'_>, cx: &mut App) {
-        self.update(cx, |people, cx| people.run(decide, cx));
+        self.update(cx, |people, cx| people.decide(decide, cx));
     }
 
     fn store(&self, number: u64, work: Work, cx: &mut App) {

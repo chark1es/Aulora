@@ -8,7 +8,8 @@
 	<string>Aulora Preview</string>
 	<key>CFBundleExecutable</key>
 	<string>aulora-mobile-ios</string>
-	<!-- Not the 1.x ID, so the preview never replaces the released app. -->
+	<!-- Not the 1.x ID, so the preview never replaces the released app. package.sh writes the
+	     released app's ID and name, the version, and whatever else only the store asks for. -->
 	<key>CFBundleIdentifier</key>
 	<string>dev.spwnd.aulora.rust-preview</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -50,6 +51,9 @@
 	<!-- iOS shows this once, when someone first takes a photo, and ends the app without it. -->
 	<key>NSCameraUsageDescription</key>
 	<string>Aulora uses the camera when you take a photo for a message.</string>
+	<!-- iOS shows this once, when the server is at home or in an office. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Aulora connects to a workspace server you run yourself, which can be on your local network.</string>
 	<!-- iOS shows this once, when someone first wants to be heard in a call. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Aulora uses the microphone so that others in a call can hear you.</string>
@@ -69,15 +73,25 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- iPhone and iPad, like 1.x. Apple refuses an update that leaves one of them out. -->
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>
+		<integer>2</integer>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<!-- All four, or the app couldn't share an iPad's screen with another one. -->
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>

@@ -3,10 +3,13 @@
 //! needed to fit there. Wayland neither reports nor accepts a position, so its
 //! compositor places the windows.
 use aulora_preferences::{SavedPlace, SavedState, SavedWindow, WindowFile};
-use aulora_ui_gpui::diagnostics::{Level, record};
+use aulora_ui_gpui::{
+    diagnostics::{Level, record},
+    without_servers,
+};
 use gpui::{
-    AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, Size,
-    WeakEntity, Window, WindowBounds, point, px, size,
+    AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, SharedString,
+    Size, WeakEntity, Window, WindowBounds, point, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -321,6 +324,27 @@ impl Writer {
             Err(error) => eprintln!("Could not save the windows: {error}"),
         }
     }
+
+    /// Removes what was put aside. With a turn, also what the file says of these
+    /// servers, because no window does.
+    fn forget(&self, turn: Option<u64>, gone: &[SharedString]) {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(turn) = turn.filter(|turn| *turn >= last.0)
+            && let Ok(mut windows) = self.file.load()
+            && !windows.is_empty()
+        {
+            last.0 = turn;
+            for layout in windows.iter_mut().filter_map(|it| it.layout.as_mut()) {
+                *layout = without_servers(layout, gone);
+            }
+            match self.file.save(&windows) {
+                Ok(()) => last.1 = windows,
+                Err(error) => eprintln!("Could not save the windows: {error}"),
+            }
+        }
+        // Last, because reading a damaged file puts it aside.
+        self.file.clear_aside();
+    }
 }
 
 /// Every open window is saved in one operation, soon after a change and once
@@ -438,6 +462,25 @@ impl<V: 'static> Windows<V> {
         {
             eprintln!("Could not put the saved windows aside: {error}");
         }
+    }
+
+    /// Someone signed out of these servers or lost their workspaces. What was open there goes
+    /// from the files at once, also while the app is in the tray and no window saves itself.
+    pub fn forget(self: &Rc<Self>, gone: &[SharedString], cx: &mut App) {
+        let Some(writer) = &self.writer else {
+            return;
+        };
+        let entries = self.entries.borrow();
+        for entry in entries.iter() {
+            // It is saved again if the window can't give another one.
+            if let Some(layout) = entry.layout.borrow_mut().as_mut() {
+                *layout = without_servers(layout, gone);
+            }
+        }
+        let turn = entries.is_empty().then(|| self.next_turn());
+        drop(entries);
+        writer.forget(turn, gone);
+        self.changed(cx);
     }
 
     /// Whether the file stays as it is, because something in it could be neither
@@ -815,6 +858,32 @@ mod tests {
             let layout = scratch.file().load().unwrap().remove(0).layout;
             assert_eq!(layout.as_deref(), Some(saved));
         }
+    }
+
+    #[gpui::test]
+    fn an_app_without_a_window_forgets_a_server_too(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("forget");
+        let windows = scratch.windows(cx);
+        // It goes on in the tray.
+        windows.when_empty(|_, _, _| true);
+        let handle = open(&windows, cx);
+        let before = "v1 a true\na 0.5 0 L 0 0 1 board/card/7:false:::\nb 0.5 -";
+        handle
+            .update(cx, |root, _, cx| {
+                let root = root.downcast::<View>().ok().unwrap();
+                root.update(cx, |it, _| it.0 = before)
+            })
+            .unwrap();
+        close(handle, cx);
+        let layout = || scratch.file().load().unwrap().remove(0).layout.unwrap();
+        assert_eq!(layout(), before);
+        let aside = ["window.old", "window.1.tmp"].map(|name| scratch.0.join(name));
+        for path in &aside {
+            fs::write(path, before).unwrap();
+        }
+        cx.update(|cx| windows.forget(&["a".into()], cx));
+        assert_eq!(layout(), "v1 - true\nb 0.5 -");
+        assert!(aside.iter().all(|path| !path.exists()));
     }
 
     /// Windows calls a minimized window neither maximized nor full screen.

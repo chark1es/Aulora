@@ -100,6 +100,11 @@ impl Screen for BoardScreen {
     fn anchor(&self, cx: &App) -> Option<String> {
         self.view.read(cx).place.clone()
     }
+    fn within(&self, cx: &App) -> Option<Vec<String>> {
+        let place = self.view.read(cx).place.clone();
+        // Stands in for something that covers the board.
+        (place.as_deref() != Some("covered")).then(|| place.into_iter().collect())
+    }
     fn show(&self, anchor: &str, cx: &mut App) {
         self.view
             .update(cx, |view, _| view.place = Some(anchor.to_owned()));
@@ -180,6 +185,40 @@ impl Rig {
         let nodes = crate::tests::manifest::controls(&page);
         nodes[id.as_str()]["label"].as_str().unwrap().to_owned()
     }
+}
+
+#[test]
+fn only_what_someone_sees_is_in_front() {
+    let mut rig = rig();
+    rig.v.update(|w, _| w.activate_window());
+    rig.v.run_until_parked();
+    rig.follow("aulora://open/RS/board/card/7?at=item-3")
+        .unwrap();
+    let s = rig.s.clone();
+    let seen = |rig: &mut Rig| rig.v.update(|w, cx| s.read(cx).in_front(w, cx));
+    let card = Seen {
+        server: "RS".into(),
+        route: "board/card/7".parse().unwrap(),
+        within: vec!["item-3".into()],
+    };
+    // The sample workspace has a file in the pane beside it.
+    let file = Seen {
+        server: "RS".into(),
+        route: "drive/file/q3-roadmap".parse().unwrap(),
+        within: vec![],
+    };
+    assert_eq!(seen(&mut rig), [card.clone(), file]);
+    // There is only room for the pane that someone works in, so nobody sees the file.
+    rig.v.simulate_resize(size(px(640.), px(676.)));
+    rig.v.run_until_parked();
+    assert_eq!(seen(&mut rig), [card]);
+    rig.follow("aulora://open/RS/board/card/7?at=covered")
+        .unwrap();
+    assert!(seen(&mut rig).is_empty());
+    rig.follow("aulora://open/RS/board/card/7?at=item-3")
+        .unwrap();
+    rig.v.deactivate_window();
+    assert!(seen(&mut rig).is_empty(), "they work somewhere else");
 }
 
 #[test]
@@ -363,6 +402,120 @@ fn a_restart_follows_each_routes_policy() {
         let active = s.workspace.current().active();
         assert_eq!(s.views.routes[&active], INBOX);
     });
+}
+
+/// Its IDs are names, and it doesn't say what a restart does with them.
+struct Names;
+impl Feature for Names {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "names",
+            name: "Names",
+            glyph: "side",
+        }
+    }
+    fn title(&self, _: &Route) -> Option<SharedString> {
+        Some("Names".into())
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let opened = Rc::default();
+        let dirty = Rc::default();
+        let id = "names";
+        Boards { id, opened, dirty }.open(route, host, cx)
+    }
+}
+
+#[test]
+fn a_name_in_a_route_stays_out_of_the_file() {
+    let mut rig = rig();
+    register(Names);
+    let secret = "names/repository/ridge-line~maps_2.0";
+    for place in [&format!("{secret}?at=ridge-line"), "names"] {
+        rig.follow(&format!("aulora://open/RS/{place}")).unwrap();
+    }
+    let (s, tab) = (rig.s.clone(), rig.active());
+    let saved = rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let at = |s: &str| resolve(&s.parse().unwrap()).unwrap();
+            let history = (vec![at("names"), at(secret)], vec![at(secret)]);
+            s.views.history.insert(tab, history);
+            s.snapshot(cx).unwrap()
+        })
+    });
+    assert!(!saved.contains("ridge"), "{saved}");
+    assert!(saved.contains(" names:false:"), "{saved}");
+    // A window of this app still gets the page itself.
+    let whole = rig.v.update(|_, cx| s.read(cx).window_layout(cx).unwrap());
+    assert!(whole.contains(secret), "{whole}");
+}
+
+/// Asks its host for everything as soon as the shell opens it.
+struct Curious {
+    found: Rc<RefCell<Vec<String>>>,
+    /// Also for what nobody can know then.
+    too_much: bool,
+}
+impl Feature for Curious {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "curious",
+            name: "Curious",
+            glyph: "side",
+        }
+    }
+    fn title(&self, _: &Route) -> Option<SharedString> {
+        Some("Curious".into())
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        if self.too_much {
+            host.is_shown(cx);
+        }
+        let light = std::ptr::eq(host.colors(cx), Scheme::Light.palette());
+        let link = host.link(route, None, cx).unwrap();
+        let server = host.server(cx).unwrap();
+        self.found
+            .borrow_mut()
+            .push(format!("{server} {link} {light}"));
+        host.set_title("Named at once", cx);
+        host.announce("Opened", cx);
+        let opened = Rc::default();
+        let dirty = Rc::default();
+        let id = "curious";
+        Boards { id, opened, dirty }.open(route, host, cx)
+    }
+}
+
+#[test]
+fn a_feature_can_ask_its_host_while_it_is_opened() {
+    let mut rig = rig();
+    let found = Rc::new(RefCell::new(vec![]));
+    register(Curious {
+        found: found.clone(),
+        too_much: false,
+    });
+    rig.follow("aulora://open/NB/curious").unwrap();
+    assert_eq!(*found.borrow(), ["NB aulora://open/NB/curious false"]);
+    // These come right after it.
+    let tab = rig.active();
+    let s = rig.s.clone();
+    rig.v.update(|_, cx| {
+        let s = s.read(cx);
+        assert_eq!(s.tab_title(tab), "Named at once");
+        assert_eq!(s.feedback.announcement, "Opened");
+        assert_eq!(s.server, 1);
+    });
+    LENT.with_borrow(|all| assert!(all.is_empty()));
+}
+
+#[test]
+#[should_panic(expected = "curious in Feature::open asks its host for whether it is shown")]
+fn what_nobody_can_know_then_names_the_feature() {
+    let mut rig = rig();
+    register(Curious {
+        found: Rc::default(),
+        too_much: true,
+    });
+    let _ = rig.follow("aulora://open/NB/curious");
 }
 
 #[test]
