@@ -130,6 +130,7 @@
         "pushRelayUrl": "optional",
         "serverId": "optional",
         "backupsEnabled": "required",
+        "backupsChangedAt": "optional",
         "authProviders": "optional",
         "fileCount": "optional",
         "fileBytes": "optional",
@@ -170,7 +171,8 @@
     },
     "backupRunner": {
       "fields": {
-        "seenAt": "required"
+        "seenAt": "required",
+        "skippedAt": "optional"
       }
     },
     "encryptionKeys": {

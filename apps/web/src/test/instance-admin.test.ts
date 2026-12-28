@@ -9,6 +9,7 @@ import {
   formatTimestamp,
   licenseStateLabel,
   licenseStateTone,
+  nightlyOffText,
   splitByteSize,
 } from "../lib/instance-admin";
 
@@ -96,6 +97,27 @@ describe("backupProblemText", () => {
     );
     expect(backupProblemText({ kind: "failed", since, message: null })).toContain(
       "docker compose logs backup",
+    );
+  });
+});
+
+describe("nightlyOffText", () => {
+  const since = Date.UTC(2026, 2, 1, 3);
+  const lastSuccessAt = Date.UTC(2026, 10, 2, 3, 5);
+
+  it("says since when they are off and how old the last backup is", () => {
+    expect(nightlyOffText({ since, confirmed: true, lastSuccessAt })).toBe(
+      "Nightly backups have been off since 2026-03-01 03:00 UTC. The last successful backup is from 2026-11-02 03:05 UTC.",
+    );
+  });
+
+  it("warns owners whose runner went on making backups", () => {
+    const text = nightlyOffText({ since, confirmed: false, lastSuccessAt: null });
+    expect(text).toContain("after the night of 2026-03-01 03:00 UTC");
+    expect(text).toContain("the backup runner ignored that");
+    expect(text).toContain("No successful backup is recorded.");
+    expect(nightlyOffText({ since: null, confirmed: false, lastSuccessAt })).toContain(
+      "turned off some time ago",
     );
   });
 });

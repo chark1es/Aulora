@@ -41,6 +41,14 @@ If the runner disappears after a request, the request ends as failed after 15 to
 
 Backups on the same `backup-data` volume never run at the same time. A second one, for example from a one-off container, waits for the first.
 
+## Turn nightly backups off
+
+**Instance admin → Backups → Disable nightly backups** tells the runner to skip them. It asks before every nightly backup, so turning them on again takes effect the next night, without a restart. A requested backup still works. The page and the runner's log say that they are off, and the page says since when.
+
+Up to release 1.9.1 the runner ignored this setting and went on making backups. If you turned them off back then, the page warns you until you choose **Enable nightly backups** or **Keep them off**.
+
+If the runner can't read the setting, because the server is older or can't be reached, it makes the backup. To stop the runner itself, set `BACKUP_ENABLED=false`, which also stops requested backups, or stop the container.
+
 ## If a backup fails
 
 The workspace owner sees failed backups in **Instance admin → Backups**, with the reason. The panel also shows an error when a whole night passes without any result, for example because the runner is stopped or keeps restarting. For details, run `docker compose logs --tail=100 backup`.

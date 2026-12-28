@@ -8,7 +8,7 @@ import {
   openRequest,
   REQUEST_MAX_AGE_MS,
   RUNNER_SILENT_MS,
-  runnerSeenAt,
+  runnerState,
   settleRequest,
   takeRequest,
   waitingRequest,
@@ -24,8 +24,8 @@ import { loadInstanceSettings, requireInstanceAdmin } from "./lib/instance";
  * backup runner (`infra/docker/backup`) performs the export and upload and
  * reports the result back through `record`. Rows hold no key material or data.
  *
- * The runner keeps its own nightly schedule. It asks for manual requests with
- * `poll`; see `lib/backupRequests.ts`.
+ * The runner keeps its own nightly schedule. With `poll` it asks for manual
+ * requests and whether nightly backups are on; see `lib/backupRequests.ts`.
  */
 
 const NIGHTLY_SCHEDULE = "0 3 * * *";
@@ -63,8 +63,8 @@ export const status = query({
       runnerConfigured,
       schedule: NIGHTLY_SCHEDULE,
       lastRun,
-      problem: await backupProblem(ctx, settings.backupsEnabled && runnerConfigured),
-      runner: { seenAt: await runnerSeenAt(ctx) },
+      problem: await backupProblem(ctx, settings, runnerConfigured),
+      runner: await runnerState(ctx),
       request: await openRequest(ctx),
       frozen: (await readFreezePhase(ctx)) === "frozen",
     };
@@ -80,7 +80,7 @@ export const request = mutation({
   handler: async (ctx) => {
     const { userId } = await requireInstanceAdmin(ctx);
     const startedAt = Date.now();
-    const seenAt = await runnerSeenAt(ctx);
+    const { seenAt } = await runnerState(ctx);
     if (seenAt === null) {
       throw new ConvexError(
         "No backup runner takes requests here. Start it, or update it together with the server.",
@@ -128,24 +128,33 @@ function assertRunner(token: string): void {
 }
 
 /**
- * What the runner asks twice a minute. It reads at most two documents and no
- * clock, so Convex answers from its cache until a request or the freeze changes.
+ * What the runner asks twice a minute, and before each nightly backup. It reads
+ * at most three documents and no clock, so Convex answers from its cache until a
+ * request, the freeze or the instance settings change.
  */
 export const poll = query({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
     assertRunner(token);
-    if ((await readFreezePhase(ctx)) === "frozen") return { frozen: true, requested: false };
-    return { frozen: false, requested: (await waitingRequest(ctx)) !== null };
+    const nightly = (await loadInstanceSettings(ctx)).backupsEnabled;
+    if ((await readFreezePhase(ctx)) === "frozen") {
+      return { frozen: true, requested: false, nightly };
+    }
+    return { frozen: false, requested: (await waitingRequest(ctx)) !== null, nightly };
   },
 });
 
 /** The runner is alive and works on `running`, or on no request. */
 export const checkIn = mutation({
-  args: { token: v.string(), running: v.union(v.id("backups"), v.null()) },
-  handler: async (ctx, { token, running }) => {
+  args: {
+    token: v.string(),
+    running: v.union(v.id("backups"), v.null()),
+    /** It just left out a nightly backup because they are turned off. */
+    skipped: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { token, running, skipped }) => {
     assertRunner(token);
-    await noteRunner(ctx, running);
+    await noteRunner(ctx, running, skipped);
     return null;
   },
 });

@@ -95,6 +95,32 @@ describe("backups in the instance panel", () => {
     expect(screen.getByTestId("instance-overview")).toHaveTextContent("Needs attention");
   });
 
+  it("asks an owner who turned them off before the runner knew to confirm it", async () => {
+    const off = { since: NIGHT, confirmed: false, lastSuccessAt: NIGHT };
+    const overview = overviewWith({ enabled: false, problem: null, off });
+    render(<OverviewSection overview={overview} />);
+    expect(screen.getByTestId("instance-overview")).toHaveTextContent("Needs attention");
+    render(<BackupsSection overview={overview} />);
+    expect(screen.getByTestId("instance-backup-off")).toHaveTextContent("the backup runner ignored that");
+    await userEvent.click(screen.getByRole("button", { name: "Keep them off" }));
+    expect(mock.mutate).toHaveBeenCalledWith({ enabled: false });
+  });
+
+  it("shows since when they are off, and that the runner skipped one", () => {
+    const runner = { seenAt: Date.now(), skippedAt: NIGHT };
+    mock.status = { runner, request: null, frozen: false };
+    const off = { since: NIGHT, confirmed: true, lastSuccessAt: null };
+    const overview = overviewWith({ enabled: false, problem: null, off });
+    render(<OverviewSection overview={overview} />);
+    expect(screen.getByTestId("instance-overview")).toHaveTextContent("have been off since");
+    expect(screen.getByTestId("instance-overview")).not.toHaveTextContent("Needs attention");
+    render(<BackupsSection overview={overview} />);
+    expect(screen.getByTestId("instance-backup-off")).toHaveTextContent("last skipped one at");
+    expect(screen.queryByRole("button", { name: "Keep them off" })).toBeNull();
+    // A requested backup still works.
+    expect(screen.getByRole("button", { name: "Request backup now" })).toBeEnabled();
+  });
+
   // `undefined` is what a server older than the field sends.
   it.each([null, undefined])("stays quiet when the problem is %s", (problem) => {
     const overview = overviewWith({ problem });

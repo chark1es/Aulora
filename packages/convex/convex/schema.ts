@@ -323,6 +323,11 @@ export default defineSchema({
     serverId: v.optional(v.string()),
     backupsEnabled: v.boolean(),
     /**
+     * When an owner last turned nightly backups on or off. Absent on settings
+     * from before the runner followed them, so nobody has seen that change yet.
+     */
+    backupsChangedAt: v.optional(v.number()),
+    /**
      * Per-provider auth toggles. Absent means "inherits the deployment
      * environment"; an explicit `false` hides a provider even when its
      * credentials are present. `local` gates email/password sign-in and takes
@@ -405,7 +410,11 @@ export default defineSchema({
    * One row: when the backup runner last checked in. A table of its own, so the
    * check-ins don't refresh queries that read the settings or the run log.
    */
-  backupRunner: defineTable({ seenAt: v.number() }),
+  backupRunner: defineTable({
+    seenAt: v.number(),
+    /** When it last left out a nightly backup because they are turned off. */
+    skippedAt: v.optional(v.number()),
+  }),
 
   /**
    * Key-version registry for server-side encryption. Rows record which key

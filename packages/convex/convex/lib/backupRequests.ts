@@ -25,8 +25,14 @@ const EXPIRED =
 const STOPPED =
   "The backup runner stopped before this backup finished. Check: docker compose logs backup";
 
-export async function runnerSeenAt(ctx: QueryCtx): Promise<number | null> {
-  return (await ctx.db.query("backupRunner").first())?.seenAt ?? null;
+interface RunnerState {
+  readonly seenAt: number | null;
+  readonly skippedAt: number | null;
+}
+
+export async function runnerState(ctx: QueryCtx): Promise<RunnerState> {
+  const row = await ctx.db.query("backupRunner").first();
+  return { seenAt: row?.seenAt ?? null, skippedAt: row?.skippedAt ?? null };
 }
 
 function manual(ctx: QueryCtx, status: "requested" | "running") {
@@ -60,11 +66,16 @@ export async function expireOldRequests(ctx: MutationCtx): Promise<void> {
  * Notes that the runner is alive and which request it is working on. Any other
  * running one belongs to a runner that was restarted, or ended without a report.
  */
-export async function noteRunner(ctx: MutationCtx, running: Id<"backups"> | null): Promise<void> {
+export async function noteRunner(
+  ctx: MutationCtx,
+  running: Id<"backups"> | null,
+  skipped = false,
+): Promise<void> {
   const row = await ctx.db.query("backupRunner").first();
   const seenAt = Date.now();
-  if (row === null) await ctx.db.insert("backupRunner", { seenAt });
-  else await ctx.db.patch(row._id, { seenAt });
+  const state = { seenAt, ...(skipped ? { skippedAt: seenAt } : {}) };
+  if (row === null) await ctx.db.insert("backupRunner", state);
+  else await ctx.db.patch(row._id, state);
   for (const left of await manual(ctx, "running").take(BATCH)) {
     if (left._id !== running) await fail(ctx, left._id, STOPPED);
   }
@@ -88,7 +99,7 @@ export async function settleRequest(ctx: MutationCtx, id: Id<"backups">): Promis
   const row = await ctx.db.get(id);
   if (row === null || (row.status !== "requested" && row.status !== "running")) return false;
   const now = Date.now();
-  const alive = ((await runnerSeenAt(ctx)) ?? 0) > now - RUNNER_SILENT_MS;
+  const alive = ((await runnerState(ctx)).seenAt ?? 0) > now - RUNNER_SILENT_MS;
   const waitedTooLong = row.status === "requested" && row.startedAt < now - REQUEST_MAX_AGE_MS;
   if (alive && !waitedTooLong) return true;
   await fail(ctx, id, row.status === "running" ? STOPPED : EXPIRED);

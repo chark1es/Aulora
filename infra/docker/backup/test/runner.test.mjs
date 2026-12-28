@@ -8,10 +8,14 @@ const NIGHTLY = Date.UTC(2026, 10, 2, 3);
 
 /** A runner on a clock the test moves, with a server that keeps one request. */
 function setup({ at = NIGHTLY - 60 * MINUTE, takes = 10 * MINUTE, duringBackup, ...server } = {}) {
-  const world = { now: at, requested: null, frozen: false, runs: [], checkIns: [], logs: [] };
+  const world = { now: at, requested: null, frozen: false, nightly: true };
+  Object.assign(world, { runs: [], checkIns: [], logs: [] });
   let active = 0;
   const calls = {
-    poll: async () => ({ frozen: world.frozen, requested: world.requested !== null }),
+    poll: async () => {
+      const { frozen, nightly } = world;
+      return { frozen, nightly, requested: !frozen && world.requested !== null };
+    },
     claim: async () => {
       const id = world.requested;
       world.requested = null;
@@ -19,8 +23,8 @@ function setup({ at = NIGHTLY - 60 * MINUTE, takes = 10 * MINUTE, duringBackup, 
       world.checkIns.push({ at: world.now, running: null });
       return id;
     },
-    checkIn: async (running) => {
-      world.checkIns.push({ at: world.now, running });
+    checkIn: async (running, skipped) => {
+      world.checkIns.push({ at: world.now, running, skipped });
     },
     ...server,
   };
@@ -126,6 +130,49 @@ test("nightly backups go on with a server that doesn't know requests", async () 
     ],
   );
   assert.equal(world.logs.length, 1);
+});
+
+test("nightly backups follow the setting without a restart, and requests still work", async () => {
+  const day = 24 * 60 * MINUTE;
+  const { world, advance } = setup();
+  world.nightly = false;
+  await advance(NIGHTLY + MINUTE);
+  assert.deepEqual(world.runs, []);
+  assert.deepEqual(
+    world.checkIns.filter((entry) => entry.skipped).map((entry) => entry.at),
+    [NIGHTLY],
+  );
+  assert.deepEqual(world.logs, [
+    "nightly backups are off in Instance admin",
+    "skipped this nightly backup, because they are off in Instance admin",
+  ]);
+  world.requested = "request1";
+  await advance(NIGHTLY + 60 * MINUTE);
+  world.nightly = true;
+  await advance(NIGHTLY + day + 30 * MINUTE);
+  assert.deepEqual(
+    world.runs.map((run) => run.trigger),
+    ["manual", "cron"],
+  );
+  assert.equal(world.runs[1].at, NIGHTLY + day);
+});
+
+test("a night is not skipped when the setting can't be read", async () => {
+  let reachable = true;
+  const { world, advance } = setup({
+    poll: async () => {
+      if (!reachable) throw new Error("fetch failed");
+      return { frozen: false, requested: false, nightly: false };
+    },
+  });
+  await advance(NIGHTLY - 10 * MINUTE);
+  // The last answer was "off", but it may be out of date by now.
+  reachable = false;
+  await advance(NIGHTLY + 30 * MINUTE);
+  assert.deepEqual(
+    world.runs.map((run) => run.trigger),
+    ["cron"],
+  );
 });
 
 test("a frozen server is left alone, and the request is taken afterwards", async () => {

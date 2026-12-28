@@ -260,7 +260,7 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -290,6 +290,8 @@ jobs:
           provenance: false
       - name: Check that setup still drops root
         run: bash infra/docker/setup/test/volume-permissions.sh localhost/aulora-ci/aulora-setup:ci
+      - name: Request a backup on a real Convex backend
+        run: sudo infra/docker/backup/test/request-live.sh localhost/aulora-ci ci
 
   desktop:
     needs: changes

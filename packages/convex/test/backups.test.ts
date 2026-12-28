@@ -50,15 +50,15 @@ async function runnerTest() {
 describe("a requested backup", () => {
   it("goes from waiting to running to done on one row", async () => {
     const { t, asOwner, request, poll, claim, rows } = await runnerTest();
-    expect(await poll()).toEqual({ frozen: false, requested: false });
+    expect(await poll()).toEqual({ frozen: false, requested: false, nightly: true });
     const id = await request();
-    expect(await poll()).toEqual({ frozen: false, requested: true });
+    expect(await poll()).toEqual({ frozen: false, requested: true, nightly: true });
     expect((await asOwner.query(api.backups.status, {})).request).toMatchObject({
       _id: id,
       status: "requested",
     });
     expect(await claim()).toBe(id);
-    expect(await poll()).toEqual({ frozen: false, requested: false });
+    expect(await poll()).toEqual({ frozen: false, requested: false, nightly: true });
     expect(await rows()).toMatchObject([{ id, status: "running" }]);
     await t.mutation(api.backups.record, {
       token,
@@ -162,7 +162,7 @@ describe("a requested backup", () => {
     await t.mutation(internal.bridge.drain, {});
     await t.mutation(internal.bridge.freeze, {});
     await expect(request()).rejects.toThrow(FROZEN_MESSAGE);
-    expect(await poll()).toEqual({ frozen: true, requested: false });
+    expect(await poll()).toEqual({ frozen: true, requested: false, nightly: true });
     await expect(claim()).rejects.toThrow(FROZEN_MESSAGE);
     await t.mutation(internal.bridge.unfreeze, {});
     await checkIn(null);
@@ -186,6 +186,75 @@ describe("a requested backup", () => {
     });
     await t.mutation(internal.backups.nightly, {});
     expect(await asOwner.query(api.backups.list, {})).toMatchObject([{ status: "failed" }]);
+  });
+});
+
+describe("nightly backups turned off", () => {
+  const off = async (asOwner: Awaited<ReturnType<typeof ownerTest>>["asOwner"]) =>
+    (await asOwner.query(api.instance.overview, {})).backups.off;
+
+  it("tells the runner, the owner and since when, and takes requests", async () => {
+    const { asOwner, t, poll, request, claim } = await runnerTest();
+    expect(await off(asOwner)).toBeNull();
+    const since = Date.now();
+    await asOwner.mutation(api.instance.updateBackups, { enabled: false });
+    vi.advanceTimersByTime(MINUTE);
+    expect(await poll()).toMatchObject({ nightly: false });
+    expect(await off(asOwner)).toEqual({ since, confirmed: true, lastSuccessAt: null });
+    // Saving it again doesn't move the date.
+    await asOwner.mutation(api.instance.updateBackups, { enabled: false });
+    expect(await off(asOwner)).toMatchObject({ since });
+    await t.mutation(api.backups.checkIn, { token, running: null, skipped: true });
+    await t.mutation(api.backups.checkIn, { token, running: null });
+    const { runner } = await asOwner.query(api.backups.status, {});
+    expect(runner.skippedAt).toBe(since + MINUTE);
+    const id = await request();
+    expect(await claim()).toBe(id);
+    await asOwner.mutation(api.instance.updateBackups, { enabled: true });
+    expect(await poll()).toMatchObject({ nightly: true });
+    expect(await off(asOwner)).toBeNull();
+  });
+
+  it("asks owners to confirm a setting the runner used to ignore", async () => {
+    const { t, asOwner } = await ownerTest();
+    const lastNight = Date.UTC(2026, 2, 1, 3);
+    const lastSuccessAt = Date.UTC(2026, 10, 2, 3);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("instanceSettings", {
+        storageQuotaBytes: 0,
+        maxUploadBytes: 1024,
+        pushRelayEnabled: false,
+        backupsEnabled: false,
+      });
+      const rows = [
+        { status: "requested", startedAt: lastNight },
+        { status: "succeeded", startedAt: lastSuccessAt },
+      ] as const;
+      for (const row of rows) await ctx.db.insert("backups", { trigger: "cron", ...row });
+    });
+    const expected = { since: lastNight, lastSuccessAt };
+    expect(await off(asOwner)).toEqual({ ...expected, confirmed: false });
+    await asOwner.mutation(api.instance.updateBackups, { enabled: false });
+    expect(await off(asOwner)).toEqual({ ...expected, confirmed: true });
+  });
+
+  it("reports no missed night from the time they were off", async () => {
+    vi.useFakeTimers();
+    process.env.BACKUP_TOKEN = token;
+    const { t, asOwner } = await ownerTest();
+    const day = 24 * 60 * MINUTE;
+    const problem = async () => (await asOwner.query(api.backups.status, {})).problem;
+    // Turned off after the server's intent and before the runner's hour.
+    await t.mutation(internal.backups.nightly, {});
+    await asOwner.mutation(api.instance.updateBackups, { enabled: false });
+    vi.advanceTimersByTime(day);
+    await asOwner.mutation(api.instance.updateBackups, { enabled: true });
+    vi.advanceTimersByTime(MINUTE);
+    await t.mutation(internal.backups.nightly, {});
+    expect(await problem()).toBeNull();
+    vi.advanceTimersByTime(day);
+    await t.mutation(internal.backups.nightly, {});
+    expect(await problem()).toMatchObject({ kind: "missed" });
   });
 });
 

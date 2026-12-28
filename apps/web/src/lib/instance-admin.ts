@@ -144,9 +144,31 @@ export function backupProblemText(problem: BackupProblem): string {
   return `The backup of ${since} failed: ${reason}`;
 }
 
+export interface NightlyOff {
+  readonly since: number | null;
+  readonly confirmed: boolean;
+  readonly lastSuccessAt: number | null;
+}
+
+/**
+ * Says since when nightly backups are off. Up to release 1.9.1 the runner made
+ * them anyway, so an owner who never confirmed the setting may rely on them.
+ */
+export function nightlyOffText({ since, confirmed, lastSuccessAt }: NightlyOff): string {
+  const last =
+    lastSuccessAt === null
+      ? "No successful backup is recorded."
+      : `The last successful backup is from ${formatTimestamp(lastSuccessAt)}.`;
+  if (confirmed && since !== null) {
+    return `Nightly backups have been off since ${formatTimestamp(since)}. ${last}`;
+  }
+  const when = since === null ? "some time ago" : `after the night of ${formatTimestamp(since)}`;
+  return `Nightly backups were turned off ${when}. Up to release 1.9.1 the backup runner ignored that. It now follows the setting, so no nightly backups are made. ${last} Turn them on if you rely on them.`;
+}
+
 /** The parts of `backups.status` a request depends on. Older servers send none. */
 export interface BackupRunnerStatus {
-  readonly runner?: { readonly seenAt: number | null };
+  readonly runner?: { readonly seenAt: number | null; readonly skippedAt?: number | null };
   readonly request?: { readonly status: BackupStatus; readonly startedAt: number } | null;
   readonly frozen?: boolean;
 }

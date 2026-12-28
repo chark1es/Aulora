@@ -12,7 +12,7 @@ jobs are skipped when nothing they cover changed:
 | Infrastructure tests | `infra`, `install.sh`, `install.ps1`, `packages/core` | `test:infra` |
 | Workflow validation | `.github` | actionlint (pinned Docker image) with shellcheck |
 | Image build | `infra`, `.dockerignore`, `bun.lock`, `package.json` | each image builds for amd64, without pushing |
-| Backup runner on real volumes | the same as Image build | published 1.9.1 fails to write to a new volume and a private `.env`; the PR's image works |
+| Backup runner on real volumes | the same as Image build | published 1.9.1 fails to write to a new volume and a private `.env`; the PR's image works, also for a requested backup on a real Convex backend |
 | Desktop, Android, iOS | their native project paths, the `build-native` label | native compile |
 | Secret scan | always | gitleaks over the PR's commits only |
 

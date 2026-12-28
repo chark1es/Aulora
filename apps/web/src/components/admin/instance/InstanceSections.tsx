@@ -12,6 +12,7 @@ import {
   formatBytes,
   formatQuota,
   formatTimestamp,
+  nightlyOffText,
 } from "../../../lib/instance-admin";
 import { SettingsGroup, SettingsGroupRow } from "../SettingsGroup";
 import { SettingsSection } from "../SettingsSection";
@@ -33,6 +34,8 @@ function lastRunText({ lastRun }: Overview["backups"]): string {
 /** At-a-glance server status: version, counts, storage, license and backups. */
 export function OverviewSection({ overview }: { readonly overview: Overview }) {
   const backupProblem = backupProblemOf(overview.backups);
+  const off = overview.backups.off ?? null;
+  const offText = off === null ? null : nightlyOffText(off);
   return (
     <div className="flex flex-col gap-6" data-testid="instance-overview">
       <UpdatesCard />
@@ -65,9 +68,9 @@ export function OverviewSection({ overview }: { readonly overview: Overview }) {
         </SettingsGroupRow>
         <SettingsGroupRow
           label="Backups"
-          description={backupProblem ?? lastRunText(overview.backups)}
+          description={backupProblem ?? offText ?? lastRunText(overview.backups)}
         >
-          {backupProblem === null ? (
+          {backupProblem === null && off?.confirmed !== false ? (
             <span className="text-[13px] text-text">
               {overview.backups.enabled ? "Enabled" : "Disabled"}
             </span>
@@ -94,12 +97,16 @@ function useMinuteClock(): number {
 
 export function BackupsSection({ overview }: { readonly overview: Overview }) {
   const backups = useQuery(api.backups.list, {});
-  const request = backupRequestState(useQuery(api.backups.status, {}), useMinuteClock());
+  const status = useQuery(api.backups.status, {});
+  const request = backupRequestState(status, useMinuteClock());
   const updateBackups = useMutation(api.instance.updateBackups);
   const requestBackup = useMutation(api.backups.request);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const problem = backupProblemOf(overview.backups);
+  // Older servers don't send `off`.
+  const off = overview.backups.off ?? null;
+  const skippedAt = status?.runner?.skippedAt ?? null;
 
   async function run(task: () => Promise<unknown>): Promise<void> {
     setError(null);
@@ -129,7 +136,28 @@ export function BackupsSection({ overview }: { readonly overview: Overview }) {
             {problem}
           </Text>
         )}
+        {off !== null && (
+          <Text
+            size="sm"
+            tone={off.confirmed ? "secondary" : "danger"}
+            data-testid="instance-backup-off"
+          >
+            {nightlyOffText(off)}
+            {skippedAt !== null && ` The runner last skipped one at ${formatTimestamp(skippedAt)}.`}
+          </Text>
+        )}
         <div className="flex flex-wrap items-center gap-2">
+          {off?.confirmed === false && (
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => {
+                void run(() => updateBackups({ enabled: false }));
+              }}
+            >
+              Keep them off
+            </Button>
+          )}
           <Button
             variant="secondary"
             disabled={busy}

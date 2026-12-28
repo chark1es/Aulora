@@ -3,8 +3,9 @@
 // (backup.sh also locks the volume, for one-off containers.)
 //
 // Twice a minute it asks the server whether someone requested a backup. A server
-// from before requests doesn't know the question. Nothing depends on the answer,
-// so the nightly backup then works as it always did.
+// from before requests doesn't know the question. The nightly backup then works as
+// it always did: only a clear "off" stops it, because a backup too many is better
+// than one missing.
 
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,7 +18,7 @@ const CHECK_IN_MS = 5 * 60_000;
 /**
  * @param now      the time in milliseconds
  * @param hourUtc  the hour of the nightly backup
- * @param server   poll(), claim() and checkIn(runningId), which may all reject
+ * @param server   poll(), claim() and checkIn(runningId, skipped), which may reject
  * @param backup   runs one backup: (trigger, requestId) => Promise
  * @param every    calls a function repeatedly and returns a stop function
  */
@@ -25,10 +26,11 @@ export function createRunner({ now, hourUtc, server, backup, every, log }) {
   let nightlyAt = nextRunAt(now(), hourUtc);
   let checkedInAt = Number.NEGATIVE_INFINITY;
   let problem = null;
+  let nightlyOn = true;
 
-  async function checkIn(running) {
+  async function checkIn(running, skipped = false) {
     try {
-      await server.checkIn(running);
+      await server.checkIn(running, skipped);
       checkedInAt = now();
     } catch {
       // The next poll tries again.
@@ -46,10 +48,33 @@ export function createRunner({ now, hourUtc, server, backup, every, log }) {
     await checkIn(null);
   }
 
+  /** Asks the server and logs when nightly backups were turned on or off. */
+  async function poll() {
+    const answer = await server.poll();
+    const on = answer.nightly !== false;
+    if (on !== nightlyOn) log(`nightly backups are ${on ? "on again" : "off"} in Instance admin`);
+    nightlyOn = on;
+    return answer;
+  }
+
+  /** Asks again for each night, and makes the backup if there is no answer. */
+  async function runNightly() {
+    const off = await poll().then(
+      (answer) => answer.nightly === false,
+      () => false,
+    );
+    if (off) {
+      log("skipped this nightly backup, because they are off in Instance admin");
+      await checkIn(null, true);
+    } else {
+      await run("cron", null);
+    }
+  }
+
   /** The id of a request to run now, or null. */
   async function nextRequest() {
     try {
-      const { frozen, requested } = await server.poll();
+      const { frozen, requested } = await poll();
       if (problem !== null) log("the server answers again");
       problem = null;
       if (frozen) return null;
@@ -69,7 +94,7 @@ export function createRunner({ now, hourUtc, server, backup, every, log }) {
     async step() {
       if (now() >= nightlyAt) {
         nightlyAt = nextRunAt(now(), hourUtc);
-        await run("cron", null);
+        await runNightly();
       } else {
         const id = await nextRequest();
         if (id !== null) await run("manual", id);
@@ -98,7 +123,7 @@ export function connect(url, token) {
   return {
     poll: () => call("query", "poll"),
     claim: () => call("mutation", "claim"),
-    checkIn: (running) => call("mutation", "checkIn", { running }),
+    checkIn: (running, skipped) => call("mutation", "checkIn", { running, skipped }),
   };
 }
 

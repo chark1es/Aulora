@@ -559,12 +559,18 @@ The backup runner and the server can be updated separately, and all of this is a
 | older | newer | Nightly backups and their results work as before. The runner never checks in, so `backups.request` is refused with the reason. Before, it stored a request that nobody answered. |
 | newer | older | `backups:poll` is unknown. The runner logs that once and makes the nightly backups. It sends `requestId` only for a request it got from the server. |
 
+`backups:poll` also answers whether nightly backups are on, and the runner asks before each one.
+Only a clear "off" stops it: with an older or unreachable server it makes the backup. Up to
+release 1.9.1 the runner ignored **Disable nightly backups**, so owners who used it may rely on
+backups they believe are off. `instanceSettings.backupsChangedAt` is absent on those servers, and
+the panel warns until an owner confirms or changes the setting. Name this in the release notes.
+
 `backups.status` gains `runner`, `request` and `frozen`. A client on an older server finds
 none of them and leaves the button as it was. An expired request is stored as `failed` with a
 message, because older clients and schemas don't know another status.
 
-Polling is one HTTP request every 30 seconds for each runner. The query reads at most two documents
-through an index and no clock, so Convex serves it from its cache until a request or the freeze
-changes. A check-in writes one small row every 5 minutes. That row has its own table, so it only
+Polling is one HTTP request every 30 seconds for each runner. The query reads at most three documents
+and no clock, so Convex serves it from its cache until a request, the freeze or the instance
+settings change. A check-in writes one small row every 5 minutes. That row has its own table, so it only
 refreshes `backups.status`, which the open Backups panel uses. A `settle` job runs every
 15 minutes only while a request is open.
