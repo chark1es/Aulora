@@ -1312,13 +1312,14 @@ fn say(channel: &str, body: &str, mentions: chat::Mentions) -> chat::SendMessage
 /// Lets everyone write, mention everybody and call.
 async fn talkative(world: &World) {
     use rights::Permission::{
-        Connect, MentionEveryone, PinMessages, ReadHistory, SendInThreads, SendMessages, Speak,
-        ViewChannel,
+        Connect, CreateThreads, MentionEveryone, PinMessages, ReadHistory, SendInThreads,
+        SendMessages, Speak, ViewChannel,
     };
     let bits = rights::Permissions::of(&[
         ViewChannel,
         ReadHistory,
         SendMessages,
+        CreateThreads,
         SendInThreads,
         MentionEveryone,
         PinMessages,

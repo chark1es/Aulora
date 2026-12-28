@@ -288,10 +288,11 @@ async fn a_restored_copy_does_none_of_it() {
         touched,
         "the copy connected past its client"
     );
-    // What the real server's bucket has stays known, so nothing there is lost.
+    // What the real server's bucket has stays known, so nothing there is lost. The copy
+    // doesn't even begin to clean up.
     for left in [
         "attachment_objects WHERE key = 'a/gone'",
-        "file_objects WHERE state = 'claimed'",
+        "file_objects WHERE key = 'o/' || repeat('0', 32) AND state = 'void'",
     ] {
         assert_eq!(world.count(left).await, 1, "{left}");
     }

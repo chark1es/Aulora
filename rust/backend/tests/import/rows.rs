@@ -317,14 +317,7 @@ async fn a_bot_that_ran_in_the_old_server_is_named() {
     let Some(world) = World::new().await else {
         return;
     };
-    let mut export = workspace();
-    let sealed = Root::key(KEY).seal("2", "bot.file", "b1", "print(1)");
-    export.row(
-        "botFiles",
-        "f1",
-        json!({"botId": "b1", "path": "main.py", "contentCiphertext": sealed}),
-    );
-    let digest = export.write(&world.directory);
+    let digest = workspace().write(&world.directory);
     let report = world.import(&rehearsal(&digest)).await.unwrap();
     has(&report, "noted", "bots", "b1", "stands still");
     // It is news and no fault.

@@ -47,7 +47,8 @@ async fn woken(hall: &Hall) -> Vec<String> {
     hall.outside.forget();
     let asked = hall.outside.asked().into_iter();
     let mut names: Vec<String> = asked
-        .filter(|(url, ..)| url.starts_with(RELAY))
+        // The checkup asks the relay too, with something that is no wake.
+        .filter(|(url, _, body)| url.starts_with(RELAY) && !body.is_null())
         .map(|(_, _, body)| {
             assert!(!body.to_string().contains("Plan"), "no title leaves");
             body["token"].as_str().unwrap().to_owned()
