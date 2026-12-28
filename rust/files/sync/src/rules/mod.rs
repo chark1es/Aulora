@@ -18,8 +18,12 @@ pub const MARGIN_MS: i64 = 30_000;
 pub const REQUEST_MS: i64 = 30_000;
 /// The largest final chunk (R0).
 pub const MAX_CHUNK: u64 = 64 * 1024 * 1024;
-/// From the final pre-check through step 4.
+/// From the final pre-check through step 4. A job has as long once a worker has it.
 pub const PUSH_DEADLINE_MS: i64 = 10 * 60_000;
+/// A job that was due for so long with no worker to take it doesn't lose that time. Shorter waits
+/// count, as between a push and the pull that it asked for: so a file that never holds still ends
+/// its push as before.
+pub const WAITED_MS: i64 = 60_000;
 /// From pre-check response to final-chunk send (R24).
 pub const WINDOW_MS: i64 = 2_000;
 /// Resumes after 308 for one session (R5).
