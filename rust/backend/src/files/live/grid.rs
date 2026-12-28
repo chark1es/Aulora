@@ -639,6 +639,8 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
             sheet: at.unwrap_or(0),
             cells: cells.collect(),
         }],
+        // Google counts as Excel usually does, from March 1900 on.
+        from_1904: false,
     }
 }
 
