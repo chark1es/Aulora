@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use aulora_account::{Account, Accounts, Bytes, Now, Told};
-use aulora_api::{Failure, Id, access::Section, files::Shelf};
+use aulora_account::{Accounts, Bytes, Now, Told};
+use aulora_api::{Failure, Id, files::Shelf};
 use aulora_client_files::{
     pages::MOST_BYTES,
     viewer::{Can, Pdf},
@@ -23,7 +23,7 @@ use crate::{
     finding::PAUSE,
     people::time,
     pictures::What,
-    sections::{self, Outcome, is_there},
+    sections::{self, Outcome},
     stores::Work,
 };
 
@@ -543,12 +543,6 @@ impl Desks {
     }
 }
 
-/// Whether this person can use the files here. Nobody knows before the workspace has said it.
-pub(super) fn may(account: &Account) -> Option<bool> {
-    account.lists.me()?;
-    Some(is_there(account, Section::Drive))
-}
-
 impl sections::Part for Desks {
     fn told(&mut self, accounts: &mut Accounts, told: &Told, now: Now) -> Outcome {
         let mut out = Outcome::default();
@@ -649,7 +643,7 @@ impl Pane {
                     wanted.lists.push(shelf);
                 }
             }
-            Self::File(file) | Self::About(file) | Self::Row(file, ..) => {
+            Self::File(file) | Self::About(file) | Self::Row(file, ..) | Self::Page(file, _) => {
                 if !wanted.files.contains(file) {
                     wanted.files.push(file.clone());
                 }

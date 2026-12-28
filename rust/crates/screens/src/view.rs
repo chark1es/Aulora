@@ -346,8 +346,9 @@ impl Wide {
 /// A row of a table. Its cells are beside each other, all of the same width.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cells {
-    /// Stands before the others, and needs little room. It can be empty in all rows.
-    pub number: String,
+    /// Stands before the others, and needs little room. Nothing in a table that has none, and
+    /// empty above the numbers of the others.
+    pub number: Option<String>,
     pub all: Vec<Cell>,
 }
 
@@ -370,7 +371,8 @@ impl Cells {
 
     /// Whoever can't see the table hears the columns too, and nothing of an empty cell.
     pub fn spoken(&self) -> String {
-        let number = (!self.number.is_empty()).then(|| format!("Row {}", self.number));
+        let number = self.number.as_ref().filter(|number| !number.is_empty());
+        let number = number.map(|number| format!("Row {number}"));
         let filled = self.all.iter().filter(|cell| !cell.words.is_empty());
         let cells = filled.map(|cell| {
             if cell.label.is_empty() || cell.label == cell.words {

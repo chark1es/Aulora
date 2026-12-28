@@ -29,7 +29,8 @@ desktop has its own screens.
 | [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
-| [`pictures`](src/pictures.rs) | Which pictures of messages are loaded, and which leave the memory |
+| [`drive`](src/drive/mod.rs) | The files of a workspace: finding them, and showing what they hold |
+| [`pictures`](src/pictures.rs) | What an app loads, which pictures are in memory, and which leave it |
 | [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
 An app tells the client what happened, carries out what it returns, and draws what is open:
@@ -212,6 +213,8 @@ Besides its words, a `Row` can have:
 | `more` | What a long press does, and a button at its end |
 | `is_danger` | It takes something away. Say that in its words too |
 | `prose` | It is a piece of a longer text |
+| `wide` | A picture as wide as the list, such as a page of a PDF. Its words are only for a screen reader |
+| `cells` | It is a row of a table, with all of its words in cells beside each other |
 
 - **Before something happens** that can't be undone: `Action::Ask`, with the words and with what happens then.
 - **One out of several:** `Action::Pick`. It opens a list, and a tap there closes it and does what was chosen. For three
@@ -249,6 +252,19 @@ know, because that names the system's settings.
 - `Hint::Share` hands a text to the system, for another app.
 
 [`keeping`](src/keeping.rs) seals words that nobody has saved, for a part whose rules have no draft of their own.
+
+## Files of a workspace
+
+[`drive`](src/drive/mod.rs) shows what [`aulora-drive`](../drive/README.md) keeps current. A phone shows files and changes
+nothing in them, so every file says that the desktop app does that.
+
+- **Lists, search and what a file holds** are lists. An app draws only two kinds of rows for them: `Row::wide` and
+  `Row::cells`. `Kind::FindFile` stands above the first screen, and the keyboard waits for a tap there.
+- **A long file** shows its first 400 rows, and more when someone asks. A table shows three columns at a time, and a tap on
+  a row opens all of it.
+- **Pictures, pages and whole files** are loaded like those of messages: `Client::load` takes a `pictures::What`, and
+  brings `Chore::Part`. Give it the longest side of the picture on the screen, which decides how large the server draws
+  a page. If the address of a page has ended, a new one is asked for by itself.
 
 ## Notices
 

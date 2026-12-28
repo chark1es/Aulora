@@ -19,7 +19,7 @@ use aulora_screens::{
     pictures::{Key, What},
     reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
-    view::{Action, Face, Kind, Open, Typed},
+    view::{Action, Face, Kind, Open, Typed, Wide},
 };
 use aulora_storage::VaultKeys;
 use aulora_ui_uikit::{saved::File, speech, theme, turn};
@@ -42,7 +42,7 @@ use crate::scene::{self, Window};
 use crate::{
     emojis::Grid,
     face,
-    files::{Done, Files, Purpose},
+    files::{Done, Files, LARGE, Purpose},
     keychain::{Keychain, StoreSecrets},
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
@@ -963,6 +963,14 @@ pub fn face(face: &Face, side: f64) -> (Retained<UIImage>, bool) {
     (face::draw(face, own, side), is_coming)
 }
 
+/// A picture that is as wide as this many points.
+pub fn wide(wide: &Wide, width: f64) -> Preview {
+    match running() {
+        Some(app) => picture(&app, &wide.key((width * SHARP) as i32)),
+        None => Preview::Nothing,
+    }
+}
+
 /// Asks for one that isn't there yet.
 fn picture(app: &App, key: &Key) -> Preview {
     if let Some(image) = app.files.picture(key) {
@@ -1107,7 +1115,8 @@ impl App {
         };
         let side = match purpose {
             Purpose::Small(side) => side,
-            Purpose::Large(_) | Purpose::Save(_) => 0,
+            Purpose::Large(_) => LARGE,
+            Purpose::Save(_) => 0,
         };
         let (load, todo) = client.load(account, what, side, now);
         if let Some(load) = load {

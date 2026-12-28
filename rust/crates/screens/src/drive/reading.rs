@@ -211,7 +211,7 @@ impl Reading {
         });
         let all: Vec<Cell> = all.collect();
         (!all.is_empty()).then(|| Cells {
-            number: String::new(),
+            number: Some(String::new()),
             all,
         })
     }
@@ -238,12 +238,8 @@ impl Reading {
     }
 
     /// What stands beside a row. A table in a document has no numbers.
-    fn number(&self, row: usize) -> String {
-        if self.is_book {
-            (row + 1).to_string()
-        } else {
-            String::new()
-        }
+    fn number(&self, row: usize) -> Option<String> {
+        self.is_book.then(|| (row + 1).to_string())
     }
 
     pub fn row_name(&self, row: usize) -> String {
@@ -466,7 +462,7 @@ mod tests {
         // The empty row is left out, and the number says so.
         assert_eq!(reading.pieces, [Piece::Row(0, 0), Piece::Row(0, 2)]);
         let cells = reading.cells(0, 2).unwrap();
-        assert_eq!(cells.number, "3");
+        assert_eq!(cells.number.as_deref(), Some("3"));
         let words: Vec<&str> = cells.all.iter().map(|cell| cell.words.as_str()).collect();
         assert_eq!(words, ["Mera", "12", ""]);
         assert!(cells.all[1].is_end && !cells.all[0].is_end);

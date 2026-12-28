@@ -29,7 +29,7 @@ type Opens = fn(u64) -> Action;
 pub(crate) type Fits = fn(&Pane) -> bool;
 
 /// Those that this version has, in the order of their rows, with their names.
-const READY: [(Section, &str, Opens); 1] = [(Section::Drive, "Drive", drive::first)];
+const READY: [(Section, &str, Opens); 0] = [];
 
 /// What a section wants after a call.
 #[derive(Debug, Default)]

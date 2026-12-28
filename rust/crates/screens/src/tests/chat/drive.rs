@@ -35,13 +35,6 @@ fn opened(file: &Value) -> Value {
 }
 
 impl Phone {
-    /// Mira may use the files, or not any more.
-    fn files(&mut self, state: &str) {
-        let mut access = access(&[channel("general", "text", 0)], false);
-        access["me"]["sections"] = json!([["drive", state]]);
-        self.tell("workspace", "access", access);
-    }
-
     fn drive(&mut self, act: Act) {
         self.act(&Action::Drive(self.account, act));
     }
@@ -116,8 +109,6 @@ fn text(words: &str) -> Content {
 #[test]
 fn files_are_found_in_their_lists_and_stay_current() {
     let mut phone = Phone::new();
-    assert!(!titles(&mut phone.client).contains(&"Drive".to_owned()));
-    phone.files("available");
     phone.press("Drive");
     let wanted = [
         "Recent",
@@ -160,7 +151,6 @@ fn files_are_found_in_their_lists_and_stay_current() {
 #[test]
 fn a_file_is_found_by_its_name() {
     let mut phone = Phone::new();
-    phone.files("available");
     phone.press("Drive");
     let type_in = |phone: &mut Phone, words: &str| {
         phone.call(|client, now| client.search(words, now));
@@ -187,7 +177,6 @@ fn a_file_is_found_by_its_name() {
 #[test]
 fn a_text_is_read_part_by_part_and_goes_with_the_access() {
     let mut phone = Phone::new();
-    phone.files("available");
     let plan = file("plan.txt", "text", "mira");
     phone.open_file(&plan);
     assert_eq!(status(&mut phone.client), "Loading…");
@@ -229,20 +218,21 @@ fn a_text_is_read_part_by_part_and_goes_with_the_access() {
 }
 
 #[test]
-fn the_files_close_when_someone_may_not_use_them_any_more() {
+fn the_files_close_when_someone_leaves_the_workspace() {
     let mut phone = Phone::new();
-    phone.files("available");
     phone.press("Drive");
     phone.open_file(&file("plan.txt", "text", "mira"));
-    phone.files("noAccess");
-    assert_eq!(phone.title(), "Ridgeline");
-    assert!(!titles(&mut phone.client).contains(&"Drive".to_owned()));
+    phone.holds(&text("a secret"), 1);
+    phone.hear(snapshot("user:mira", user(false, &[], false)));
+    let shown = format!("{:?}", view(&mut phone.client));
+    assert!(!shown.contains("plan") && !shown.contains("secret"));
+    let rows = view(&mut phone.client).rows;
+    assert!(rows.iter().all(|row| row.title != "Drive"));
 }
 
 #[test]
 fn a_table_shows_a_few_columns_and_a_whole_row() {
     let mut phone = Phone::new();
-    phone.files("available");
     phone.open_file(&file("huts.csv", "text", "mira"));
     let row = |cells: [&str; 4]| cells.map(str::to_owned).to_vec();
     let rows = vec![
@@ -269,7 +259,6 @@ fn a_table_shows_a_few_columns_and_a_whole_row() {
 #[test]
 fn a_picture_comes_in_its_own_bytes() {
     let mut phone = Phone::new();
-    phone.files("available");
     phone.open_file(&file("lake.png", "png", "mira"));
     let what = What::Drive(id("lake"), 4);
     let shown = view(&mut phone.client).shape;
@@ -293,7 +282,6 @@ fn a_picture_comes_in_its_own_bytes() {
 #[test]
 fn nobody_waits_for_a_picture_that_was_closed() {
     let mut phone = Phone::new();
-    phone.files("available");
     phone.open_file(&file("lake.png", "png", "mira"));
     let load = phone.load(&What::Drive(id("lake"), 4), 0);
     phone.answer("/v2/query/files.content", json!("/v2/files/content/x"));
@@ -308,7 +296,6 @@ fn nobody_waits_for_a_picture_that_was_closed() {
 #[test]
 fn pages_of_a_pdf_are_pictures_that_can_be_heard() {
     let mut phone = Phone::new();
-    phone.files("available");
     phone.open_file(&file("huts.pdf", "pdf", "mira"));
     let sizes = json!([[600., 800.], [0., 0.], [800., 600.]]);
     let pages = |url: &str| json!({"sizes": sizes, "url": url});
@@ -344,12 +331,17 @@ fn pages_of_a_pdf_are_pictures_that_can_be_heard() {
     phone.answer("/v2/files/page-text", words);
     let spoken = "Page 1 of 3, Two huts are open.";
     assert_eq!(phone.row("Page 1 of 3").spoken(), spoken);
+
+    // One by itself, which can be made larger.
+    phone.press("Page 1 of 3");
+    let shown = view(&mut phone.client).shape;
+    assert_eq!(shown.title, "Page 1 of 3");
+    assert_eq!(shown.picture, Some((phone.account, key.what)));
 }
 
 #[test]
 fn a_page_that_never_comes_is_given_up() {
     let mut phone = Phone::new();
-    phone.files("available");
     phone.open_file(&file("huts.pdf", "pdf", "mira"));
     let pages = json!({"sizes": [[600., 800.]], "url": "/v2/files/page/one"});
     phone.answer(PAGES, pages.clone());
@@ -370,7 +362,6 @@ fn a_page_that_never_comes_is_given_up() {
 #[test]
 fn a_file_that_was_read_opens_without_a_connection() {
     let mut phone = Phone::new();
-    phone.files("available");
     phone.drive(Act::Open(Of::List(Place::Mine)));
     let plan = file("plan.txt", "text", "mira");
     phone.hear(snapshot(MINE, page(std::slice::from_ref(&plan))));

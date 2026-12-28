@@ -28,7 +28,7 @@ pub(crate) use self::{
     loads::is_load,
 };
 use self::{
-    desks::{VIEW, Wanted, may},
+    desks::{VIEW, Wanted},
     reading::{COLUMNS, Piece, Reading},
 };
 use crate::{
@@ -38,7 +38,7 @@ use crate::{
     files::Page,
     pictures::What,
     rows::List,
-    view::{Action, Badge, Button, Kind, Shape, Spot, View, Wide},
+    view::{Action, Badge, Button, Kind, Row, Shape, Spot, View, Wide},
 };
 
 /// What can be open of files.
@@ -52,6 +52,8 @@ pub enum Pane {
     About(Id),
     /// Everything in one row of a table: the file, the table and the row.
     Row(Id, usize, usize),
+    /// One page of a PDF, from zero, as large as someone wants it.
+    Page(Id, u32),
 }
 
 /// A list of files. The server has no folders.
@@ -97,9 +99,13 @@ fn open(account: u64, pane: Pane) -> Action {
     action(account, Act::Open(pane))
 }
 
-/// What the row of this section opens.
-pub(crate) fn first(account: u64) -> Action {
-    open(account, Pane::Home)
+/// The row at the top of a workspace that leads here. Files are there for every member: what an
+/// operator can switch off is only the connection with Google Drive.
+pub(crate) fn rows(account: &Account, numbers: &mut Numbers) -> Vec<Row> {
+    let mut list = List::new(account, numbers, "drive".into());
+    let first = open(account.number, Pane::Home);
+    list.tap("first", "Drive", "", first, "Open");
+    list.rows
 }
 
 impl Place {
@@ -473,10 +479,44 @@ fn pages(number: u64, sheet: &Sheet, file: &File, list: &mut List<'_>) {
                 what: What::Page(file.id.clone(), file.revision, index),
                 shape: (WIDE as u32, column.height(at, WIDE) as u32),
             });
+            let to = open(number, Pane::Page(file.id.clone(), index));
+            row.tap = Some((to, "Show it larger"));
         }
         if has_holes {
             list.row(&format!("holes {at}"), "", MISSING);
         }
+    }
+}
+
+/// A page by itself.
+fn one_page(account: &Account, desk: &Desk, id: &Id, at: u32) -> View {
+    let number = account.number;
+    let sheet = desk.drive().file(id);
+    let file = sheet.and_then(|sheet| sheet.file());
+    let page = sheet
+        .and_then(|sheet| sheet.pages())
+        .and_then(|column| Page::new(column, at as usize));
+    let picture = file
+        .zip(page.as_ref())
+        .filter(|(_, page)| page.problem.is_none());
+    let picture = picture.map(|(file, _)| What::Page(id.clone(), file.revision, at));
+    let status = match sheet {
+        Some(sheet) => state(desk.drive(), sheet),
+        None => Some(LOADING.to_owned()),
+    };
+    // The next version can have fewer pages.
+    let gone = || "This page isn’t there any more.".to_owned();
+    let status = status.or_else(|| picture.is_none().then(gone));
+    View {
+        shape: Shape {
+            title: page.map_or_else(|| format!("Page {}", at + 1), |page| page.label),
+            goes_back: true,
+            picture: picture.map(|what| (number, what)),
+            ..Shape::default()
+        },
+        status,
+        busy: false,
+        rows: vec![],
     }
 }
 
@@ -589,6 +629,7 @@ impl Client {
             Pane::File(file) => opened(own, numbers, desk, file),
             Pane::About(file) => about::view(own, numbers, desk, file),
             Pane::Row(file, table, row) => whole_row(own, numbers, desk, (file, *table, *row)),
+            Pane::Page(file, page) => one_page(own, desk, file, *page),
         };
         view.status = notice.or(view.status);
         Some(view)
@@ -630,7 +671,7 @@ impl Client {
                     Pane::Home => self.spots.remove(&Spot::Drive(account)),
                     Pane::List(_) => self.spots.remove(&Spot::Files(account)),
                     Pane::File(_) => self.spots.remove(&Spot::File(account)),
-                    Pane::About(_) | Pane::Row(..) => None,
+                    Pane::About(_) | Pane::Row(..) | Pane::Page(..) => None,
                 };
                 self.panes.push(account, crate::Pane::Drive(pane.clone()));
                 vec![]
@@ -734,8 +775,7 @@ impl Client {
             let Some(own) = self.accounts.account(account) else {
                 continue;
             };
-            let is_outside = own.lists.standing() == Standing::Outside;
-            if is_outside || may(own) == Some(false) {
+            if own.lists.standing() == Standing::Outside {
                 // Nothing of a file may stay in sight.
                 self.panes
                     .cut_in(&account, |pane| matches!(pane, crate::Pane::Drive(_)));

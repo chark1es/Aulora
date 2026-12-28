@@ -152,9 +152,9 @@ fn titles(client: &mut Client) -> Vec<String> {
     rows(client).into_iter().map(|row| row.title).collect()
 }
 
-/// Without those at the top of a workspace that lead to its people and its channels.
+/// Without those at the top of a workspace that lead to its files, its people and its channels.
 fn rows(client: &mut Client) -> Vec<Row> {
-    use crate::{channels, people};
+    use crate::{channels, drive, people};
     let mut rows = view(client).rows;
     rows.retain(|row| {
         let leads = matches!(
@@ -163,7 +163,8 @@ fn rows(client: &mut Client) -> Vec<Row> {
                 Action::People(
                     _,
                     people::Act::Open(people::Pane::Members | people::Pane::New)
-                ) | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
+                ) | Action::Channels(_, channels::Act::Open(channels::Pane::Manage))
+                    | Action::Drive(_, drive::Act::Open(drive::Pane::Home)),
                 _
             ))
         );

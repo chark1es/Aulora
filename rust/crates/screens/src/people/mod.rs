@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 pub use self::beside::Ink;
 pub(crate) use self::desks::{Desk, Desks, SLOT, Wanted};
 use crate::{
-    Client, Numbers, channels,
+    Client, Numbers, channels, drive,
     paper::Paper,
     rows::List,
     view::{Action, Button, Face, Kind, Row, Shape, Sign, Spot, View},
@@ -556,7 +556,8 @@ impl Client {
             row.more = Some(channels::menu_of(number, &channel));
             dress(account, &desk.people, &channel, now, row);
         }
-        let mut own = rows(account, &mut self.numbers);
+        let mut own = drive::rows(account, &mut self.numbers);
+        own.extend(rows(account, &mut self.numbers));
         own.extend(channels::rows(account, &mut self.numbers, settings, now));
         // Below the sections, and above the channels.
         let first = view.rows.iter().position(|row| row.is_heading);

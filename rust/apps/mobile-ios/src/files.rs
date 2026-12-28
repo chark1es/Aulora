@@ -34,7 +34,7 @@ use crate::pick;
 
 /// The longest side of a picture on a screen of its own, in pixels. Someone can make it four
 /// times as large as the screen shows it, and it still isn't larger than what iOS can draw.
-const LARGE: u32 = 4096;
+pub const LARGE: u32 = 4096;
 const NOT_A_PICTURE: &str = "This phone can’t show the picture. Save it to open it in another app.";
 
 const NO_PORTRAIT: &str = "The photo library didn’t hand over this picture. Try again.";
