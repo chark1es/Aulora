@@ -1,6 +1,7 @@
 //! One tab about calls: the call that someone is in, the way into one, or those that go on.
 use super::{
-    Calling, above, before::Before, elapsed, name, pictures::Pictures, place, share::Picker,
+    Calling, above, before::Before, elapsed, name, pictures::Pictures, place, removed::Removed,
+    share::Picker,
 };
 use crate::people::People;
 use aulora_account::Account;
@@ -57,6 +58,7 @@ pub struct CallsView {
     /// The page before a call shows how someone sounds and looks, too.
     pub(super) tunes: bool,
     beside: Option<Beside>,
+    pub(super) removed: Removed,
     stage: Stage,
     /// Of the button for push-to-talk.
     talk: FocusHandle,
@@ -120,6 +122,7 @@ impl CallsView {
             meter: None,
             tunes: false,
             beside: None,
+            removed: Removed::default(),
             stage: Stage::default(),
             talk: cx.focus_handle().tab_stop(true),
             talking: false,
@@ -913,6 +916,7 @@ impl CallsView {
         });
         self.panel("People", cx)
             .children(rows)
+            .children(ends.then(|| self.put_out(account, cx)).flatten())
             .children(end)
             .into_any_element()
     }
@@ -1011,6 +1015,14 @@ impl CallsView {
         }
     }
 
+    /// Whether this person may end the call, and so put people out of it.
+    fn may_end(&self, call: &Call, cx: &gpui::App) -> bool {
+        let lists = self.account(cx).map(|account| &account.lists);
+        let channel = call.channel.as_ref();
+        let channel = lists.zip(channel).and_then(|(lists, id)| lists.channel(id));
+        channel.is_some_and(|channel| channel.permissions.ends_calls())
+    }
+
     fn ask_to_end(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let answers = [
             PromptButton::cancel("Cancel"),
@@ -1106,6 +1118,9 @@ impl CallsView {
             if let (Some(call), Some(me)) = (call.cloned(), account.map(|it| it.kept.user.clone()))
             {
                 self.stage.look(&call, &me);
+                if self.beside == Some(Beside::People) && self.may_end(&call, cx) {
+                    self.follow_removed(&call, cx);
+                }
             }
             let places = self.stage.places().iter();
             drawn.extend(places.filter_map(|place| Self::picture_of(place, view)));
