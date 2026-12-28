@@ -55,9 +55,10 @@ pub struct Events {
     every: Duration,
     own: bool,
     ready: bool,
-    /// After everything that has arrived, and after everything handed out.
-    cursor: Option<i64>,
-    done: Option<i64>,
+    /// After everything that has arrived, and after everything handed out. Only the
+    /// second is for the next run, which would miss what still waits here.
+    arrived: Option<i64>,
+    handed_out: Option<i64>,
     /// With the place of each. `None` for what the server doesn't count.
     waiting: VecDeque<(Option<i64>, Event)>,
     /// When to ask again.
@@ -78,8 +79,8 @@ impl Bot {
             every: EVERY,
             own: false,
             ready: false,
-            cursor,
-            done: cursor,
+            arrived: cursor,
+            handed_out: cursor,
             waiting: VecDeque::new(),
             at: Instant::now(),
         }
@@ -102,7 +103,7 @@ impl Events {
 
     /// Where the next run can go on without hearing anything twice.
     pub fn cursor(&self) -> Option<i64> {
-        self.done
+        self.handed_out
     }
 
     /// Waits for the next event. An error isn't the end: the next call goes on
@@ -113,10 +114,10 @@ impl Events {
         loop {
             if let Some((place, event)) = self.waiting.pop_front() {
                 if place.is_some() {
-                    self.done = place;
+                    self.handed_out = place;
                 }
                 if self.waiting.is_empty() {
-                    self.done = self.cursor;
+                    self.handed_out = self.arrived;
                 }
                 return Ok(event);
             }
@@ -130,7 +131,7 @@ impl Events {
 
     async fn poll(&mut self) -> Result<()> {
         let question = serde_json::to_vec(&Ask {
-            cursor: self.cursor,
+            cursor: self.arrived,
             limit: Some(PAGE),
         })?;
         let answer = self
@@ -164,9 +165,9 @@ impl Events {
             let event = self.read(event);
             self.waiting.push_back((place, event));
         }
-        self.cursor = Some(answer.cursor);
+        self.arrived = Some(answer.cursor);
         if self.waiting.is_empty() {
-            self.done = self.cursor;
+            self.handed_out = self.arrived;
         }
         self.at = Instant::now() + if full { Duration::ZERO } else { self.every };
         Ok(())

@@ -55,11 +55,12 @@ Without `auloractl`, run `aulora import` with a database that no server has star
 [two database roles](../../rust/crates/crypto/README.md#database-roles) as for the server.
 
 **If it stops,** run the same command again. It continues after the last committed batch, or with the
-file that it was copying. Messages go on with the next channel. Each start checks the whole export again before it goes on, which can take
-minutes.
+file that it was copying. Messages go on with the next channel. Each start checks the whole export again
+before it goes on, which can take minutes.
 
-**It isn't stuck** as long as it prints. It says how many messages are connected, and every half minute
-that a long piece of work still goes on. One very large channel is one such piece.
+**It isn't stuck** as long as it prints. It says how many messages are connected. Each channel is one piece
+of work, and during a large one it prints every ten seconds how many of its messages are written. That
+number starts after they are sorted, and at 100% they are still checked and their mentions stored.
 
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
