@@ -505,6 +505,7 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .note header a.button { font-weight: 600; }
 .shelves { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 1.5rem; }
 .shelves h2 { font-size: 0.9375rem; }
+.shelves section > .field { max-width: 16rem; margin-top: 0.5rem; }
 .places { display: grid; align-content: start; gap: 0.25rem; }
 .place {
   display: flex; justify-content: space-between; gap: 0.5rem; width: 100%; min-height: 2.25rem;
