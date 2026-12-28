@@ -226,7 +226,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let logs = sqlx::query_as::<_, (String, String)>(
             "SELECT DISTINCT l.grant_id, coalesce(l.drive_id,'user') FROM drive_links l
              JOIN drive_grants g ON g.id=l.grant_id
-             WHERE drive_state(l.id)<>'stopped' AND NOT g.revoked",
+             WHERE drive_state(l.id)<>'stopped' AND NOT g.revoked ORDER BY 1,2",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -336,7 +336,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         )
         .fetch_one(&mut *db)
         .await?;
-        let look = store::to_inspect(&mut db).await?.into_iter();
+        let look = self.to_inspect(&mut db).await?.into_iter();
         let share = store::to_share(&mut db).await?.into_iter();
         let notify = store::to_notify(&mut db).await?.into_iter();
         let remind = store::to_remind(&mut db).await?.into_iter();
@@ -348,7 +348,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 async fn takeover(db: &mut PgConnection, link: &str, lease_until: i64) -> Result<(), Error> {
     store::record_prior_lease(db, link, lease_until).await?;
     let active = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM drive_sessions WHERE link_id=$1 AND state='active'",
+        "SELECT id FROM drive_sessions WHERE link_id=$1 AND state='active' ORDER BY id",
     )
     .bind(link)
     .fetch_all(&mut *db)

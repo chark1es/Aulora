@@ -322,7 +322,8 @@ pub(crate) async fn contents(
     id: &str,
 ) -> Result<Vec<(Option<String>, Option<u64>)>, Error> {
     let rows = sqlx::query_as::<_, (Option<String>, Option<i64>)>(
-        "SELECT DISTINCT md5,size FROM drive_observations WHERE link_id=$1 AND revision_id=$2",
+        "SELECT DISTINCT md5,size FROM drive_observations WHERE link_id=$1 AND revision_id=$2
+         ORDER BY 1,2",
     )
     .bind(link)
     .bind(id)

@@ -3,11 +3,13 @@
 //! the recovery of what a push displaced (3b). See the README for the design and
 //! what is left to later slices.
 
+mod disclosure;
 mod drive;
 mod engine;
 pub mod rules;
 mod store;
 
+pub use disclosure::before_linking;
 pub use drive::{
     Account, Call, Change, ChangePage, ChangesQuery, Chunk, CompletedFile, Drive, DriveError,
     Grant, Grantee, Head, Metadata, NewFile, Permission, PermissionPage, Reply, RevisionMeta,

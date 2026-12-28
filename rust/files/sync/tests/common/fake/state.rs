@@ -180,6 +180,23 @@ pub struct Grant {
     pub account: Account,
 }
 
+/// When somebody lost access to an original, and when a reply first showed it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Ended {
+    pub at: i64,
+    pub told: Option<i64>,
+}
+
+/// Somebody who can see or do more on a copy than on its original.
+#[derive(Clone, Debug)]
+pub struct Exposure {
+    pub copy: String,
+    pub who: String,
+    pub permission: String,
+    /// When Aulora was shown that. `i64::MIN` if they never had it there.
+    pub told: Option<i64>,
+}
+
 /// A payload that will arrive after its sender gave up.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pending {
@@ -270,9 +287,15 @@ pub struct State {
     pub free_ids: BTreeMap<String, String>,
     /// Addresses that Drive will share nothing with.
     pub unshareable: BTreeSet<String>,
-    /// Every moment somebody could see a copy who could not see its original:
-    /// `(copy, address or domain)`.
-    pub exposed: BTreeSet<(String, String)>,
+    /// Addresses that Drive will not take a permission from.
+    pub kept: BTreeSet<String>,
+    /// Who has lost an original, or some of what they could do there, by file and
+    /// name. What they still have on its copy is excused until Aulora is shown it.
+    pub ended: BTreeMap<String, BTreeMap<String, Ended>>,
+    /// Permissions on a copy that somebody in Drive made. Theirs to end.
+    pub foreign: BTreeSet<String>,
+    /// How long each removal from a copy took after Aulora was shown the change.
+    pub removals: Vec<(String, i64)>,
     /// The original of each file the app made.
     pub originals: BTreeMap<String, String>,
 }
@@ -356,7 +379,10 @@ impl Default for State {
             drive: 0,
             free_ids: BTreeMap::new(),
             unshareable: BTreeSet::new(),
-            exposed: BTreeSet::new(),
+            kept: BTreeSet::new(),
+            ended: BTreeMap::new(),
+            foreign: BTreeSet::new(),
+            removals: Vec::new(),
             originals: BTreeMap::new(),
         }
     }

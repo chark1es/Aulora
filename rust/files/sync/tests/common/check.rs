@@ -10,6 +10,7 @@ macro_rules! ensure {
     };
 }
 
+mod access;
 mod captures;
 mod dump;
 
@@ -18,6 +19,7 @@ pub use captures::recovered;
 pub use dump::dump;
 
 use super::{World, Writer, fake::Write};
+use access::nobody_sees_more;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -415,11 +417,7 @@ async fn proofs_and_echoes(world: &World, records: &Records) -> Check {
 async fn went_on_or_said_why(world: &World, records: &Records) -> Check {
     let violations = world.fake.violations();
     ensure!(violations.is_empty(), "forbidden calls: {violations:?}");
-    let exposed = world.fake.state().exposed.clone();
-    ensure!(
-        exposed.is_empty(),
-        "a copy was seen by who may not see the original: {exposed:?}"
-    );
+    nobody_sees_more(world, false).await?;
     let over = world
         .count(
             "SELECT count(*) FROM drive_jobs WHERE link_id=$1

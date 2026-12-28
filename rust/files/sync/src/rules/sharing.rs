@@ -5,6 +5,15 @@
 use crate::drive::{Grantee, Permission, Role};
 use serde::{Deserialize, Serialize};
 
+/// How long a change of who may see the original can go unnoticed, if Drive's log
+/// does not show it: every copy is looked at this often.
+pub const LEARN_MS: i64 = 60 * 60_000;
+/// How long it can take from then until the copy follows, while Drive answers and a
+/// worker runs. A job in hand has at most 10 minutes left, or 11 for the proof of an
+/// upload, and one request over. A worker that died holds the copy for 130 seconds.
+/// The look itself has 10 minutes. Nothing is sent to the copy in the meantime.
+pub const ACT_MS: i64 = 30 * 60_000;
+
 /// Access as it is compared: who, with what role, until when.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Access {

@@ -4,7 +4,7 @@
 mod common;
 
 use aulora_files::{Choice, Fork, Member, Side as Keep};
-use aulora_sync::{Grantee, LinkState, Role};
+use aulora_sync::{Grantee, LinkState, Planted, Role};
 use common::*;
 
 const A: &str = "synthetic-A";
@@ -413,3 +413,46 @@ both!(
         }
     }
 );
+
+/// Drive writes twice and Changes tells of the second only. Aulora has a save of
+/// its own, and has never written to the file. The shortest history in which a
+/// revision was left owed for good (seed 11 of the simulation).
+async fn coalesced_under_a_divergence(world: &World) -> String {
+    let hidden = world.fake.edit(&world.drive_file, &pdf("synthetic-B1"));
+    world.fake.edit(&world.drive_file, &pdf(B));
+    world.save(&pdf(A)).await;
+    world.sync().await;
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    hidden
+}
+
+both!(
+    what_drive_displaced_is_kept_while_the_sides_differ,
+    |shared| {
+        let world = World::new(shared).await;
+        let hidden = coalesced_under_a_divergence(&world).await;
+        let status = world.status().await;
+        assert!(status.reasons[0].starts_with("diverged"), "{status:?}");
+        assert!(world.fake.aulora_writes(&world.drive_file).is_empty());
+        let capture = world.capture_of(&hidden).await;
+        assert_eq!(world.bytes(capture.captured).await, pdf("synthetic-B1"));
+        assert_eq!(world.fake.pin_requests(&hidden), 1);
+        assert_eq!(world.owed().await, ["delivery"]);
+        world.check().await;
+        check::recovered(&world).await.unwrap();
+    }
+);
+
+#[tokio::test]
+async fn catches_a_revision_left_owed_while_the_sides_differ() {
+    let shape = Shape {
+        bug: Some(Planted::OwedWhileDiverged),
+        ..Shape::default()
+    };
+    let world = World::shaped(Base::new().await, shape).await;
+    coalesced_under_a_divergence(&world).await;
+    let judged = check::recovered(&world).await;
+    let why = judged.expect_err("the bug went unseen");
+    assert!(why.contains("never recovered"), "{why}");
+}

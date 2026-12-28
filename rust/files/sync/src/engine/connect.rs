@@ -307,7 +307,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .execute(&mut *db)
             .await?;
         store::look_now(&mut db, &link.id, at).await?;
-        store::look_at_copy(&mut db, &link.id, at).await?;
+        store::look_at_copies(&mut db, std::slice::from_ref(&link.id), at).await?;
         self.queue_pull(&mut db, &link.id).await?;
         self.commit(db, "go on with the link").await?;
         Ok(Ok(()))

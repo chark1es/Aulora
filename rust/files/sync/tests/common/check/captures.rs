@@ -312,7 +312,10 @@ const OUT_OF_REACH: [&str; 7] = [
 /// is in the log, or a gap says why it is not. Only the head may wait, for a pull,
 /// and a late completion of Aulora's own, for its review.
 pub async fn recovered(world: &World) -> Check {
-    let judged = nothing_left(world).await;
+    let judged = match nothing_left(world).await {
+        Ok(()) => super::nobody_sees_more(world, true).await,
+        left => left,
+    };
     super::shown(world, judged).await
 }
 
