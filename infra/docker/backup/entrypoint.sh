@@ -96,7 +96,8 @@ if [ -z "$BACKUP_TOKEN_VALUE" ]; then
   log "generated a BACKUP_TOKEN"
 fi
 export BACKUP_TOKEN="$BACKUP_TOKEN_VALUE"
-convex env set BACKUP_TOKEN "$BACKUP_TOKEN_VALUE" >/dev/null
+# Through stdin: as an argument, a value that starts with "-" is an option to the CLI.
+printf '%s' "$BACKUP_TOKEN_VALUE" | convex env set BACKUP_TOKEN >/dev/null
 if [ -f "$HOST_ENV_FILE" ]; then
   # The deployment already has the token, and the next start sets a new one, so
   # a file that can't be written is no reason to stop making backups.
