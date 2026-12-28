@@ -16,8 +16,8 @@ use aulora_api::{
     attachments::Started,
     board::{
         Board, BoardChange, BoardSnapshot, BoardSummary, Card, CardChange, CardHit, CardPage,
-        CardSnapshot, CardSummary, ChecklistItem, Column, ColumnOrder, Comment, CommentPage, Label,
-        Priority, SearchCards, Timer, UpdateCard,
+        CardSnapshot, CardSummary, ChecklistItem, Column, ColumnOrder, Comment, CommentChange,
+        CommentPage, Label, Priority, SearchCards, Timer, UpdateCard,
     },
 };
 use aulora_api_client::{Link, News};
@@ -128,6 +128,7 @@ fn comment(name: &str, author: &str, body: &str) -> Comment {
         body: Some(body.into()),
         at: 5,
         updated_at: 5,
+        revision: 0,
     }
 }
 
@@ -1066,7 +1067,7 @@ fn only_ones_own_comments_can_be_changed_and_older_ones_can_be_loaded() {
     rig.save(spot.clone());
     let (act, sent) = rig.sent();
     assert_eq!(sent.name(), "board.edit_comment");
-    rig.done(act, Value::Null);
+    rig.done(act, 1);
     assert_eq!(rig.state(&spot), None);
 
     assert!(rig.sheet().has_older());
@@ -1082,6 +1083,59 @@ fn only_ones_own_comments_can_be_changed_and_older_ones_can_be_loaded() {
     rig.answers(ask, page);
     assert_eq!(rig.sheet().comments().len(), 3);
     assert!(!rig.sheet().has_older());
+}
+
+/// The same person changes one comment on two devices.
+#[test]
+fn a_comment_that_was_changed_elsewhere_is_never_written_over_unseen() {
+    let mut rig = Rig::ready();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    let mut found = whole(card());
+    found.comments.comments = vec![comment("k2", "mira", "Mine")];
+    rig.arrives("card:c1", 1, found);
+    rig.quiet();
+    let spot = Spot::EditComment(id("k2"));
+    let revision = |act: &Act| match act {
+        Act::EditComment(edit) => edit.revision,
+        other => panic!("{other:?}"),
+    };
+    // One edit after the other, before the first one's event is here.
+    rig.write(spot.clone(), "Mine, better");
+    rig.save(spot.clone());
+    let (act, sent) = rig.sent();
+    assert_eq!(revision(&sent), 0);
+    rig.done(act, 1);
+    assert_eq!(rig.state(&spot), None);
+    assert_eq!(rig.sheet().text(&spot), "Mine, better");
+    rig.write(spot.clone(), "Mine, best");
+    rig.save(spot.clone());
+    let (act, sent) = rig.sent();
+    assert_eq!(revision(&sent), 1);
+    // The other device was faster, and this one hasn't heard of it yet.
+    rig.refuses(act, Code::Conflict, "It was changed meanwhile.");
+    assert_eq!(rig.state(&spot), Some(&FormState::Contested));
+    rig.call(|boards, now| boards.replace(&id("c1"), &spot, now));
+    let (act, sent) = rig.sent();
+    assert_eq!(revision(&sent), 1, "nobody can agree to what isn't here");
+    rig.refuses(act, Code::Conflict, "It was changed meanwhile.");
+    let mut theirs = comment("k2", "mira", "From the phone");
+    theirs.revision = 2;
+    let change = CommentChange {
+        id: id("k2"),
+        comment: Some(theirs),
+    };
+    rig.event("card:c1", 2, "comment", change);
+    assert_eq!(rig.state(&spot), Some(&FormState::Contested));
+    assert_eq!(rig.sheet().text(&spot), "Mine, best");
+    assert_eq!(rig.sheet().saved(&spot), Some("From the phone"));
+    rig.save(spot.clone());
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.replace(&id("c1"), &spot, now));
+    let (act, sent) = rig.sent();
+    assert_eq!(revision(&sent), 2);
+    rig.done(act, 3);
+    assert_eq!(rig.state(&spot), None);
+    assert_eq!(rig.sheet().saved(&spot), Some("Mine, best"));
 }
 
 // Access that ends.

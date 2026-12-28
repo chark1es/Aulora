@@ -23,6 +23,7 @@ mod tells;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use drive::told;
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
 pub(crate) use grants::{
@@ -94,6 +95,11 @@ pub fn module() -> Module {
             1313,
             "edits of google documents",
             include_str!("../../migrations/1313_google_edits.sql"),
+        )
+        .migration(
+            1314,
+            "entries of file notices",
+            include_str!("../../migrations/1314_file_notice_entries.sql"),
         )
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.

@@ -33,7 +33,7 @@ use aulora_ui_android::{
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::JObjectArray,
+    objects::{JCharSequence, JObjectArray},
     refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
@@ -63,6 +63,8 @@ const CONNECTIVITY_SERVICE: &str = "connectivity";
 const POWER_SERVICE: &str = "power";
 /// Marks the answer of the app where someone picks files.
 pub const PICK: jint = 1;
+/// The same for the picture of a profile.
+pub const PICK_PORTRAIT: jint = 2;
 const ACTION_OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
 const CATEGORY_OPENABLE: &str = "android.intent.category.OPENABLE";
 const EXTRA_ALLOW_MULTIPLE: &str = "android.intent.extra.ALLOW_MULTIPLE";
@@ -70,6 +72,8 @@ const EXTRA_INITIAL_INTENTS: &str = "android.intent.extra.INITIAL_INTENTS";
 const ACTION_IMAGE_CAPTURE: &str = "android.media.action.IMAGE_CAPTURE";
 const EXTRA_OUTPUT: &str = "output";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
+const ACTION_SEND: &str = "android.intent.action.SEND";
+const NOT_SHARED: &str = "This phone has no app to share it with. Copy it instead.";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
 const COPIED: &str = "Copied";
@@ -78,6 +82,7 @@ const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
+const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the key into yours.";
 const NO_BROWSER: &str = "No app on this phone opens that link";
 
 thread_local! {
@@ -94,6 +99,8 @@ pub struct App {
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
     picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    /// Whose profile someone picks a picture for.
+    portrait: Cell<Option<u64>>,
     /// What another app shares, until someone has chosen where it goes.
     shared: RefCell<Vec<Held>>,
     /// For photos that are being taken. Empty after a start.
@@ -213,6 +220,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         platform: "android".into(),
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    client.version(VERSION);
     match emojis(env) {
         Ok(support) => client.draws_emojis(support),
         // Then all are offered, also those that this phone shows as a box.
@@ -236,6 +244,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         files,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
+        portrait: Cell::new(None),
         shared: RefCell::default(),
         photos: photo_folder(env, &context),
         timer: Timer::new(env)?,
@@ -492,6 +501,10 @@ impl App {
             match hint {
                 Hint::Say(_)
                 | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Share(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
@@ -515,12 +528,27 @@ impl App {
         let activity = &window.host.activity;
         for hint in after {
             let text = match hint {
-                Hint::Copy(text) if ui::set_clipboard(env, activity.as_ref(), &text).is_ok() => {
-                    COPIED.to_owned()
+                Hint::Copy(text) => copied(env, activity.as_ref(), &text, false).to_owned(),
+                Hint::CopySecret(text) => {
+                    copied(env, activity.as_ref(), text.expose(), true).to_owned()
                 }
-                Hint::Copy(_) => {
+                Hint::Share(text) => {
+                    if share(env, activity.as_ref(), text.expose()).is_ok() {
+                        continue;
+                    }
                     env.exception_clear();
-                    NOT_COPIED.to_owned()
+                    NOT_SHARED.to_owned()
+                }
+                Hint::Authenticator(address) => {
+                    if open_page(env, activity.as_ref(), address.expose()).is_ok() {
+                        continue;
+                    }
+                    env.exception_clear();
+                    NO_AUTHENTICATOR.to_owned()
+                }
+                Hint::Picture(account) => {
+                    self.choose_portrait(env, account)?;
+                    continue;
                 }
                 Hint::Open(address) => {
                     if open_page(env, activity.as_ref(), &address).is_ok() {
@@ -638,6 +666,35 @@ impl App {
             }
         }
         self.add(env, &room, found)
+    }
+
+    fn choose_portrait(self: &Rc<Self>, env: &mut Env, account: u64) -> Result<()> {
+        let Some(window) = self.newest() else {
+            return Ok(());
+        };
+        if pick_picture(env, &window.host.activity).is_ok() {
+            self.portrait.set(Some(account));
+            return Ok(());
+        }
+        env.exception_clear();
+        self.run(env, |client, _| {
+            client.inform(NO_PICKER);
+            Vec::new()
+        })
+    }
+
+    /// Someone came back from picking a picture for their profile, if `is_done` with one.
+    pub fn portrait(&self, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
+        let (Some(window), Some(account)) = (self.newest(), self.portrait.take()) else {
+            return Ok(());
+        };
+        if is_done && !intent.is_null() {
+            let found = named(env, window.host.activity.as_ref(), intent)?;
+            if let Some(Held::App(from)) = found.into_iter().next() {
+                self.files.take_portrait(account, from);
+            }
+        }
+        Ok(())
     }
 
     /// Adds these files to what someone writes in this room.
@@ -1180,6 +1237,7 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),
+        Done::Portrait(account, picture) => return client.portrait(account, picture, now),
         Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
             client.stop(account, load);
@@ -1249,6 +1307,18 @@ fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>) -> Result<()> 
     activity.start_activity_for_result(env, &intent, PICK)
 }
 
+/// The same for one picture, without the camera.
+fn pick_picture(env: &mut Env, activity: &Activity) -> Result<()> {
+    let action = env.new_string(ACTION_OPEN_DOCUMENT)?;
+    let category = env.new_string(CATEGORY_OPENABLE)?;
+    let pictures = env.new_string("image/*")?;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .add_category(env, &category)?
+        .set_type(env, &pictures)?;
+    activity.start_activity_for_result(env, &intent, PICK_PORTRAIT)
+}
+
 /// `FileProvider` in the manifest knows the folder under this name.
 fn camera<'local>(
     env: &mut Env<'local>,
@@ -1288,6 +1358,28 @@ fn limits(env: &mut Env, context: &Context) -> Result<(bool, bool)> {
         network.is_active_network_metered(env)?,
         power.is_power_save_mode(env)?,
     ))
+}
+
+/// Copies a text, and says what came of it.
+fn copied(env: &mut Env, context: &Context, text: &str, is_secret: bool) -> &'static str {
+    if ui::set_clipboard(env, context, text, is_secret).is_ok() {
+        return COPIED;
+    }
+    env.exception_clear();
+    NOT_COPIED
+}
+
+/// Hands a text to the system, for an app that someone chooses.
+fn share(env: &mut Env, context: &Context, text: &str) -> Result<()> {
+    let text = env.new_string(text)?;
+    let (action, kind) = (env.new_string(ACTION_SEND)?, env.new_string("text/plain")?);
+    let name = env.new_string(EXTRA_TEXT)?;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .set_type(env, &kind)?
+        .put_text(env, &name, &text)?;
+    let chooser = Intent::create_chooser(env, &intent, JCharSequence::null())?;
+    context.start_activity(env, &chooser)
 }
 
 fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {

@@ -820,7 +820,8 @@ impl People {
                 let text = work.text.clone();
                 let look = move |store: &mut Store| {
                     let draft = Shelf::default().draft(store, &channel, &slot);
-                    draft.contains(&text)
+                    // If nobody can tell, it isn't there yet, and stays in the list.
+                    draft.is_ok_and(|draft| draft.contains(&text))
                 };
                 let asks = this.update(cx, |this, _| {
                     this.desk.store(number, look, move |found| {

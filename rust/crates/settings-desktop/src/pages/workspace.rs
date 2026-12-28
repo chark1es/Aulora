@@ -31,7 +31,7 @@ type Switch = (
 );
 
 /// Everything about joining and calls that is on or off.
-const SWITCHES: [Switch; 5] = [
+const SWITCHES: [Switch; 7] = [
     (
         "People can create an account",
         "Only on this server, and only with the domains below.",
@@ -74,6 +74,24 @@ const SWITCHES: [Switch; 5] = [
         |now| now.screen_share_enabled,
         |on| UpdateSettings {
             screen_share_enabled: Some(on),
+            ..UNCHANGED
+        },
+    ),
+    (
+        "Pictures in the small call window",
+        "Turn this off only if that window has a fault. It then shows names instead.",
+        |now| now.pip_video_enabled,
+        |on| UpdateSettings {
+            pip_video_enabled: Some(on),
+            ..UNCHANGED
+        },
+    ),
+    (
+        "Lower video on a poor connection",
+        "Turn this off only if cameras get worse or go off for no reason.",
+        |now| now.video_reduction_enabled,
+        |on| UpdateSettings {
+            video_reduction_enabled: Some(on),
             ..UNCHANGED
         },
     ),
