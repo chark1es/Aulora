@@ -15,7 +15,7 @@ pub const FIRST: [(&str, &str); 6] = [
     ("👀", "eyes"),
     ("✅", "check mark button"),
 ];
-/// Of the stored text. A later one can add lines, and this one skips them.
+/// Of the stored text: this number, the tone, and a line for each emoji with its name.
 const FORMAT: &str = "1";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
