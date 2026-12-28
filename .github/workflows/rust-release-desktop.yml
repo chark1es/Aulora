@@ -4,7 +4,7 @@ name: Rust release part (Desktop)
 # the files that rust/deploy/release/parts.json names.
 # docs/rust-redesign/desktop-packages.md says what a 1.x app expects of them.
 #
-# The release workflow calls it. A pull request that changes the packaging builds the same
+# The release workflow calls it. rust-tests.yml does so too, and then it builds the same
 # packages, but signs them with a key that is made up for the run, and lets a real 1.x app
 # take them.
 #
@@ -24,14 +24,6 @@ on:
         description: With the identities of 1.x. Otherwise nobody can install it as an update
         type: boolean
         default: false
-  pull_request:
-    paths:
-      - "rust/apps/desktop/packaging/**"
-      - "rust/crates/client-update/**"
-      - "rust/deploy/release/check-packages.*"
-      - "rust/deploy/release/parts.json"
-      - ".github/workflows/rust-release-desktop.yml"
-      - ".github/workflows/rust-release-packages.yml"
 
 permissions:
   contents: read

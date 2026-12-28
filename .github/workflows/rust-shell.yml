@@ -1,77 +1,13 @@
 name: Rust desktop shell
 
 on:
-  push:
-    branches: [main]
-    # The excluded folders are Cargo workspaces of their own with their own
-    # workflows. Nothing in this workspace reads them, except what the backend is built
-    # and tested with of `rust/files` and `rust/pdf-pages`, and the call engine, which
-    # `aulora-calls` is built with.
-    paths:
-      - "rust/**"
-      - "!rust/files/**"
-      - "rust/files/Cargo.toml"
-      - "rust/files/src/**"
-      - "rust/files/migrations/**"
-      - "rust/files/documents/Cargo.toml"
-      - "rust/files/documents/src/**"
-      - "rust/files/pdf/Cargo.toml"
-      - "rust/files/pdf/src/**"
-      - "rust/files/plain/Cargo.toml"
-      - "rust/files/plain/src/**"
-      - "rust/files/sync/Cargo.toml"
-      - "rust/files/sync/src/**"
-      - "rust/files/sync/migrations/**"
-      - "rust/files/sync/google/Cargo.toml"
-      - "rust/files/sync/google/src/**"
-      - "rust/files/sync/google/tests/google/**"
-      - "!rust/web/**"
-      - "!rust/crates/media/**"
-      - "rust/crates/media/Cargo.toml"
-      - "rust/crates/media/src/**"
-      - "!rust/m0e/**"
-      - "!rust/pdf-pages/**"
-      - "rust/pdf-pages/Cargo.toml"
-      - "rust/pdf-pages/fetch.sh"
-      - "rust/pdf-pages/pdfium.sha256"
-      - "rust/pdf-pages/src/**"
-      - "!rust/BACKLOG.md"
-      - ".github/workflows/rust-shell.yml"
-  pull_request:
-    # The excluded folders are Cargo workspaces of their own with their own
-    # workflows. Nothing in this workspace reads them, except what the backend is built
-    # and tested with of `rust/files` and `rust/pdf-pages`, and the call engine, which
-    # `aulora-calls` is built with.
-    paths:
-      - "rust/**"
-      - "!rust/files/**"
-      - "rust/files/Cargo.toml"
-      - "rust/files/src/**"
-      - "rust/files/migrations/**"
-      - "rust/files/documents/Cargo.toml"
-      - "rust/files/documents/src/**"
-      - "rust/files/pdf/Cargo.toml"
-      - "rust/files/pdf/src/**"
-      - "rust/files/plain/Cargo.toml"
-      - "rust/files/plain/src/**"
-      - "rust/files/sync/Cargo.toml"
-      - "rust/files/sync/src/**"
-      - "rust/files/sync/migrations/**"
-      - "rust/files/sync/google/Cargo.toml"
-      - "rust/files/sync/google/src/**"
-      - "rust/files/sync/google/tests/google/**"
-      - "!rust/web/**"
-      - "!rust/crates/media/**"
-      - "rust/crates/media/Cargo.toml"
-      - "rust/crates/media/src/**"
-      - "!rust/m0e/**"
-      - "!rust/pdf-pages/**"
-      - "rust/pdf-pages/Cargo.toml"
-      - "rust/pdf-pages/fetch.sh"
-      - "rust/pdf-pages/pdfium.sha256"
-      - "rust/pdf-pages/src/**"
-      - "!rust/BACKLOG.md"
-      - ".github/workflows/rust-shell.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
+    inputs:
+      quick:
+        description: Only what rust-quick.yml wants for each push
+        type: boolean
+        default: false
   merge_group:
   workflow_dispatch:
 
@@ -199,7 +135,7 @@ jobs:
     # The rules of calls against the LiveKit that the deployment pins. `quick` has
     # already checked them against an imitation.
     needs: [changes, quick]
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -240,7 +176,7 @@ jobs:
 
   shell:
     needs: [changes, quick]
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -342,7 +278,7 @@ jobs:
     # The desktop as people get it: with LiveKit, libwebrtc and this system's devices.
     # The jobs above leave them out, because they take long to build and link.
     needs: [changes, quick]
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -395,7 +331,7 @@ jobs:
     # Stale after any app, crate or server change until the series is recorded
     # again, once for a group of milestones. Kept apart so that it can't hide a failing test.
     needs: [changes, quick]
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -476,7 +412,7 @@ jobs:
 
   identity:
     needs: [changes, quick]
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -511,7 +447,7 @@ jobs:
     # lockfile or the inventory, until the recordings are made again. `identity` always
     # compares, and `quick` always checks the licences themselves.
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

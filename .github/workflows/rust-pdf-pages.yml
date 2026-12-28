@@ -3,16 +3,12 @@ name: Rust PDF pages
 # The trial of PDFium in a process of its own. Each system's table is in the summary of the
 # run. rust/pdf-pages/README.md says what it has to show.
 on:
-  pull_request:
-    paths:
-      - "rust/pdf-pages/**"
-      - "rust/deny.toml"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-pdf-pages.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: rust-pdf-pages-${{ github.ref }}
+  group: rust-pdf-pages-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

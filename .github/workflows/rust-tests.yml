@@ -1,0 +1,201 @@
+name: Rust tests
+
+# Everything that takes long: browsers, phones, calls, installed servers, simulations, other
+# systems. It starts
+#
+# - by a label on a pull request, once for each time that somebody sets it. A push starts nothing
+#   here. To test the new commit, take the label off and set it again:
+#     gh pr edit <number> --remove-label test:web && gh pr edit <number> --add-label test:web
+# - each night on main, if main has changed since the last night
+# - by hand, on any branch: gh workflow run rust-tests.yml --ref <branch> -f tests="web deploy"
+#
+# The step `plan` says what belongs to which label. The packages of the phones for a release
+# need names of secrets, so rust-release-android.yml and rust-release-ios.yml hear the labels
+# test:release and test:all by themselves, and don't run at night.
+#
+# A release asks for a run of each workflow by its own name on exactly its commit. This one
+# doesn't count for that. docs/rust-redesign/releasing-2.md says how to start those.
+on:
+  pull_request:
+    types: [labeled]
+  schedule:
+    - cron: "23 0 * * *"
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: "all, or some of: android calls crypto deploy desktop files import ios release web"
+        default: all
+
+# No group here, or a label that means nothing would end what another one has started. Each
+# workflow has a group, so a label that is set again ends the older run of the same tests.
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name != 'pull_request' || startsWith(github.event.label.name, 'test:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      # A small file with the name of the commit, so that a night without a change tests nothing.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tested
+        if: github.event_name == 'schedule'
+        with:
+          path: tested
+          key: rust-tests-${{ github.sha }}
+          lookup-only: true
+      - id: plan
+        env:
+          LABEL: ${{ github.event.label.name }}
+          TESTS: ${{ inputs.tests }}
+          TESTED: ${{ steps.tested.outputs.cache-hit }}
+        run: |
+          case $GITHUB_EVENT_NAME in
+            pull_request) wanted=${LABEL#test:} ;;
+            schedule) wanted=all ;;
+            *) wanted=${TESTS:-all} ;;
+          esac
+          if [ "$TESTED" = true ]; then
+            echo 'main has not changed since it was tested'
+            wanted=
+          fi
+          if [[ " $wanted " == *' all '* ]]; then
+            wanted='android calls crypto deploy desktop files import ios release web'
+          fi
+          run=,
+          for one in $wanted; do
+            case $one in
+              android) run+=android,android-calls, ;;
+              calls) run+=web-call,media,android-calls,ios-calls, ;;
+              crypto) run+=crypto, ;;
+              deploy) run+=deploy, ;;
+              desktop) run+=shell,frames, ;;
+              files) run+=files,files-fuzz,pdf-pages, ;;
+              import) run+=import,import-scale,legacy, ;;
+              ios) run+=ios,ios-server,ios-calls, ;;
+              release) run+=release-desktop,release-packages, ;;
+              web) run+=web,storage-web, ;;
+              *) echo "::error::There are no tests called $one"; exit 1 ;;
+            esac
+          done
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+          echo "$GITHUB_SHA" > tested
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'schedule' && steps.tested.outputs.cache-hit != 'true'
+        with:
+          path: tested
+          key: rust-tests-${{ github.sha }}
+
+  shell:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',shell,')
+    uses: ./.github/workflows/rust-shell.yml
+
+  web:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',web,')
+    uses: ./.github/workflows/rust-web.yml
+
+  storage-web:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',storage-web,')
+    uses: ./.github/workflows/rust-storage-web.yml
+
+  web-call:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',web-call,')
+    uses: ./.github/workflows/rust-web-call.yml
+
+  media:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',media,')
+    uses: ./.github/workflows/rust-media.yml
+
+  files:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',files,')
+    uses: ./.github/workflows/rust-files.yml
+
+  files-fuzz:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',files-fuzz,')
+    uses: ./.github/workflows/rust-files-fuzz.yml
+    with: { seconds: "60" }
+
+  pdf-pages:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',pdf-pages,')
+    uses: ./.github/workflows/rust-pdf-pages.yml
+
+  frames:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',frames,')
+    uses: ./.github/workflows/rust-frames.yml
+
+  android:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',android,')
+    uses: ./.github/workflows/rust-android.yml
+
+  android-calls:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',android-calls,')
+    uses: ./.github/workflows/rust-android-calls.yml
+
+  ios:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',ios,')
+    uses: ./.github/workflows/rust-ios.yml
+
+  ios-server:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',ios-server,')
+    uses: ./.github/workflows/rust-ios-server.yml
+
+  ios-calls:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',ios-calls,')
+    uses: ./.github/workflows/rust-ios-calls.yml
+
+  deploy:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',deploy,')
+    uses: ./.github/workflows/rust-deploy.yml
+
+  import:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',import,')
+    uses: ./.github/workflows/rust-import.yml
+
+  import-scale:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',import-scale,')
+    uses: ./.github/workflows/rust-import-scale.yml
+
+  legacy:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',legacy,')
+    uses: ./.github/workflows/rust-legacy.yml
+
+  crypto:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',crypto,')
+    uses: ./.github/workflows/rust-crypto.yml
+
+  release-desktop:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',release-desktop,')
+    uses: ./.github/workflows/rust-release-desktop.yml
+    # Without a version it takes one that was made up, or two that are published.
+    with: { version: "" }
+
+  release-packages:
+    needs: plan
+    if: contains(needs.plan.outputs.run, ',release-packages,')
+    uses: ./.github/workflows/rust-release-packages.yml
+    # Without a version it takes one that was made up, or two that are published.
+    with: { version: "" }
