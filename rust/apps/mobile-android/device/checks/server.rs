@@ -496,6 +496,32 @@ fn signed_in(phone: &Phone) -> Outcome {
 }
 
 /// Nothing of the account is left, also in the next process.
+/// Two buttons stand beside the title. With letters twice as large they would push it out, so
+/// they go below it.
+pub fn keeps_the_title(phone: &Phone) -> Outcome {
+    signed_in(phone)?;
+    phone.shell("settings put system font_scale 2.0")?;
+    let row = phone.find_start("Mira Solen")?;
+    phone.press(row.label())?;
+    field(phone, MESSAGE)?;
+    // Only then the buttons are there.
+    phone.find("Call")?;
+    audit(phone, "large text", &[("Call", BUTTON), ("More", BUTTON)])?;
+    phone.picture("large-title")?;
+    let nodes = phone.app()?;
+    let window = nodes.first().ok_or("the app shows nothing")?.bounds;
+    let title = nodes.iter().find(|node| node.heading);
+    let title = title.ok_or("the conversation has no title")?;
+    ensure!(
+        title.bounds.width() * 5 >= window.width() * 2,
+        "“{}” has only {} of {} pixels",
+        title.label(),
+        title.bounds.width(),
+        window.width()
+    );
+    Ok(())
+}
+
 /// This server has no calls, so nobody can come into one here. The button is there once the
 /// server has said so, and a press on it tells why, without taking away what someone writes.
 pub fn explains_calls(phone: &Phone) -> Outcome {

@@ -154,7 +154,7 @@ impl Talk {
             goes_back: true,
         };
         let frame = Frame::new(env, host, number, &heading, palette.chat)?;
-        let actions = Buttons::new(env, host, number, &frame.header, (FIRST_ACTION, false))?;
+        let actions = Buttons::in_header(env, host, number, (&frame, &heading), FIRST_ACTION)?;
         actions.show(env, host, &view.shape.buttons)?;
         let line = |env: &mut Env, column: &LinearLayout, color: Color| -> Result<Line> {
             let text = style.text(env, context, Size::Ui, color, &style.body)?;
