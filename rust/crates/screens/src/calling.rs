@@ -27,6 +27,7 @@ use crate::{
     Client, Pane,
     before::way_in,
     chat::Hint,
+    seeing::Seen,
     tuning::Tuning,
     view::{Action, Button, Face, Shape, View},
 };
@@ -124,8 +125,7 @@ impl Person {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     pub tile: Tile,
-    /// For the engine: the picture, and [`Command::Show`] with the size that it is drawn in.
-    /// Nothing if there is none.
+    /// For [`Client::see`]. Nothing if there is no picture.
     pub picture: Option<TileKey>,
     pub name: String,
     /// It is large, and the others are small beside it.
@@ -221,6 +221,7 @@ impl Call {
 pub(crate) struct Calling {
     pub calls: Option<Calls>,
     pub tuning: Tuning,
+    pub seen: Seen,
     stage: Stage,
     /// The system's answer, once it was asked.
     pub microphone: Option<bool>,
@@ -524,7 +525,7 @@ impl Client {
         each.collect()
     }
 
-    fn order(&mut self, account: u64, command: Command) -> bool {
+    pub(crate) fn order(&mut self, account: u64, command: Command) -> bool {
         let Some(calls) = &mut self.calling.calls else {
             return false;
         };
@@ -704,14 +705,6 @@ impl Client {
         };
         if changes {
             self.order(account, Command::NoticeShown(about.transcript, can_read));
-        }
-    }
-
-    /// How large a picture is drawn, in pixels, or nothing when it isn't any more. The engine
-    /// loads it in that size.
-    pub fn show_picture(&mut self, picture: &TileKey, size: Option<(u32, u32)>) {
-        if let Some((account, _)) = self.calling.calls.as_ref().and_then(Calls::view) {
-            self.order(account, Command::Show(picture.clone(), size));
         }
     }
 

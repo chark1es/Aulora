@@ -38,6 +38,7 @@ mod rooms;
 mod rows;
 mod searches;
 mod sections;
+pub mod seeing;
 pub mod setting;
 mod sharing;
 pub mod stores;
