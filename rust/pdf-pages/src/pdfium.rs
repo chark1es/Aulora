@@ -20,6 +20,8 @@ use std::{
     ptr::{NonNull, null, null_mut},
 };
 
+mod fields;
+
 /// `FPDF_LIBRARY_CONFIG` in its second version.
 #[repr(C)]
 struct Config {
@@ -241,6 +243,20 @@ api! {
     FPDFFont_GetIsEmbedded: fn(Raw) -> c_int;
     FPDFFont_GetGlyphPath: fn(Raw, c_uint, f32) -> Raw;
     FPDFGlyphPath_CountGlyphSegments: fn(Raw) -> c_int;
+    FPDFPage_GetAnnotCount: fn(Raw) -> c_int;
+    FPDFPage_GetAnnot: fn(Raw, c_int) -> Raw;
+    FPDFPage_CloseAnnot: fn(Raw);
+    FPDFAnnot_GetSubtype: fn(Raw) -> c_int;
+    FPDFAnnot_GetFlags: fn(Raw) -> c_int;
+    FPDFAnnot_GetRect: fn(Raw, *mut RawBox) -> c_int;
+    FPDFAnnot_GetStringValue: fn(Raw, *const c_char, *mut c_ushort, c_ulong) -> c_ulong;
+    FPDFAnnot_GetFormFieldType: fn(Raw, Raw) -> c_int;
+    FPDFAnnot_GetFormFieldFlags: fn(Raw, Raw) -> c_int;
+    FPDFAnnot_GetFormFieldValue: fn(Raw, Raw, *mut c_ushort, c_ulong) -> c_ulong;
+    FPDFAnnot_GetOptionCount: fn(Raw, Raw) -> c_int;
+    FPDFAnnot_IsOptionSelected: fn(Raw, Raw, c_int) -> c_int;
+    FPDFAnnot_GetOptionLabel: fn(Raw, Raw, c_int, *mut c_ushort, c_ulong) -> c_ulong;
+    FPDFAnnot_IsChecked: fn(Raw, Raw) -> c_int;
 }
 
 const ERROR_PASSWORD: c_ulong = 4;
@@ -524,6 +540,7 @@ impl<'a> Document<'a> {
         Ok(pixels)
     }
 
+    /// With what is written in fields and text boxes.
     pub fn text(&mut self, page: u32) -> Result<Text, Refusal> {
         let (raw, size) = self.page(page)?;
         // SAFETY: the page is open, and stays so until this returns.
@@ -575,7 +592,9 @@ impl<'a> Document<'a> {
         }
         // SAFETY: it was opened above and is closed once.
         unsafe { (self.api.FPDFText_ClosePage)(text.as_ptr()) }
-        Ok(found)
+        let (filled, all) = self.filled(raw, size);
+        found.complete = found.complete && all;
+        Ok(fields::insert(found, filled))
     }
 
     /// Whether a letter leaves a hole in the page, because its font isn't in the file and no
@@ -616,7 +635,7 @@ impl<'a> Document<'a> {
         })
     }
 
-    /// Where a letter is on the page as it is shown, turned and cut as the file says.
+    /// Where a letter is on the page as it is shown.
     fn place(
         &self,
         page: NonNull<c_void>,
@@ -628,8 +647,16 @@ impl<'a> Document<'a> {
         // SAFETY: the text page is open, and `found` is a place for the answer.
         let known =
             unsafe { (self.api.FPDFText_GetLooseCharBox)(text.as_ptr(), index, &mut found) };
-        let empty = found.left == found.right || found.top == found.bottom;
-        if known == 0 || empty {
+        match known {
+            0 => [0.0; 4],
+            _ => self.shown(page, &found, size),
+        }
+    }
+
+    /// A place on the page as it is shown, turned and cut as the file says. All 0 for one
+    /// without any width or height.
+    fn shown(&self, page: NonNull<c_void>, found: &RawBox, size: Size) -> [f32; 4] {
+        if found.left == found.right || found.top == found.bottom {
             return [0.0; 4];
         }
         let corner = |x: f32, y: f32| {

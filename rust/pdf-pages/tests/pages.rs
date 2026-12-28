@@ -503,6 +503,65 @@ fn fields_and_notes_without_a_look_of_their_own_are_drawn() {
     }
 }
 
+/// Whoever searches, copies or listens gets what the fields say, where they stand.
+#[test]
+fn the_text_of_a_page_has_what_its_fields_say() {
+    let Some(setup) = setup() else { return };
+    let widget = |entries: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /P 3 0 R /DA (/F1 10 Tf 0 g) {entries} >>")
+    };
+    let tick = |name: &str, state: &str, place: &str| {
+        widget(&format!(
+            "/FT /Btn /T ({name}) /V /{state} /AS /{state} /F 4 /Rect [{place}]
+                /AP << /N << /On 11 0 R /Off 11 0 R >> >>"
+        ))
+    };
+    let more = [
+        widget("/FT /Tx /T (name) /V (Mira) /F 4 /Rect [40 76 95 92]"),
+        tick("yes", "On", "5 48 17 60"),
+        tick("no", "Off", "60 48 72 60"),
+        // A list to choose from, whose value isn't what it shows.
+        widget(
+            "/FT /Ch /Ff 131072 /T (land) /V (DE) /F 4 /Rect [5 20 60 35]
+                /Opt [[(FR) (France)] [(DE) (Germany)]]",
+        ),
+        widget("/FT /Tx /T (hidden) /V (unseen) /F 2 /Rect [5 62 95 74]"),
+        widget("/FT /Tx /Ff 8192 /T (code) /V (dots) /F 4 /Rect [5 62 95 74]"),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length 0 >>
+stream
+
+endstream"
+            .into(),
+        // Typed on the page without a form.
+        "<< /Type /Annot /Subtype /FreeText /P 3 0 R /F 4 /Rect [5 2 60 15] /Contents (Paid)
+            /DA (/F1 10 Tf 0 g) >>"
+            .into(),
+    ];
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    let file = page_with(
+        "/AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>",
+        &format!(
+            "/Resources << /Font << /F1 {font} >> >>
+                /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 12 0 R]"
+        ),
+        "BT /F1 10 Tf 5 80 Td (Name) Tj 20 -30 Td (Yes) Tj ET",
+        &more,
+    );
+    let mut pages = Pages::open(&setup, &file, None).unwrap();
+    let text = pages.text(0).unwrap();
+    let words: Vec<&str> = text.text.split_whitespace().collect();
+    assert_eq!(
+        words.join(" "),
+        "Name Mira \u{2611} Yes \u{2610} Germany Paid"
+    );
+    assert!(text.complete);
+    let first = text.text.chars().position(|letter| letter == 'M').unwrap();
+    // From the top, and a quarter of the field.
+    for (is, should) in text.boxes[first].iter().zip([40.0, 8.0, 53.75, 24.0]) {
+        assert!((is - should).abs() < 0.1, "{:?}", text.boxes[first]);
+    }
+}
+
 #[test]
 fn a_usual_page_has_no_holes() {
     let Some(setup) = setup() else { return };

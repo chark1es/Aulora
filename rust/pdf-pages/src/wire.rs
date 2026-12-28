@@ -25,12 +25,14 @@ pub struct Area {
     pub height: u32,
 }
 
-/// The letters of a page in the order in which it draws them.
+/// The letters of a page in the order in which it draws them, and between them what is written
+/// in its fields and text boxes. A box to tick is `\u{2611}` or `\u{2610}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Text {
     pub text: String,
     /// For each `char`: left, top, right and bottom in points from the top left corner of
-    /// the page as it is shown. All 0 for a space or line end that PDFium added.
+    /// the page as it is shown. All 0 for a space or line end that was added. In a field each
+    /// letter has the same part of it, since PDFium doesn't say where they are.
     pub boxes: Vec<[f32; 4]>,
     /// False if the page has more letters than are given.
     pub complete: bool,
