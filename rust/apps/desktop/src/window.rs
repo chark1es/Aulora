@@ -634,7 +634,7 @@ mod tests {
         cx.simulate_window_resize(handle, size(px(1200.), px(800.)));
         settle(cx);
         let saved = arranged(1200, 800, cx);
-        assert_eq!(scratch.file().load().unwrap(), [saved.clone()]);
+        assert_eq!(scratch.file().load().unwrap(), std::slice::from_ref(&saved));
 
         // The same contents aren't written again.
         let show = |layout: &'static str, cx: &mut TestAppContext| {
@@ -666,7 +666,7 @@ mod tests {
         let default = size(px(1000.), px(700.));
         let place = cx.update(|cx| windows.start_opening(None, &[], default, cx).place);
         show("arranged", cx);
-        assert_ne!(scratch.file().load().unwrap(), [saved.clone()]);
+        assert_ne!(scratch.file().load().unwrap(), std::slice::from_ref(&saved));
         let second = open(&windows, cx);
         cx.update(|cx| windows.finish_opening(place, cx));
         settle(cx);

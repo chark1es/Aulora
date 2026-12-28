@@ -280,12 +280,9 @@ mod tests {
                 thread::sleep(Duration::from_millis(50));
             }
         });
-        let link = Some("aulora://open/RS/drive");
-        assert!(hand_over(&scratch.0.join("instance"), link).is_ok());
-        assert_eq!(
-            received.recv_blocking().unwrap(),
-            Event::Open(link.unwrap().into())
-        );
+        let link = "aulora://open/RS/drive";
+        assert!(hand_over(&scratch.0.join("instance"), Some(link)).is_ok());
+        assert_eq!(received.recv_blocking().unwrap(), Event::Open(link.into()));
         sending.join().unwrap();
         assert!(received.try_recv().is_err());
     }
