@@ -1,0 +1,53 @@
+name: Rust client storage for the web
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/crates/storage/**"
+      - "rust/Cargo.lock"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-storage-web.yml"
+  pull_request:
+    paths:
+      - "rust/crates/storage/**"
+      - "rust/Cargo.lock"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-storage-web.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-storage-web-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    # The browser build has no SQLite and no system keyring.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      # ring compiles C for this target.
+      CC_wasm32_unknown_unknown: clang
+      AR_wasm32_unknown_unknown: llvm-ar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y clang llvm
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: storage-web-v1
+      - run: cargo clippy --locked -p aulora-storage --lib --test web --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --locked -p aulora-storage --test web --target wasm32-unknown-unknown --no-run
+      - name: Keep SQLite and the system keyring out of the browser build
+        run: |
+          tree=$(cargo tree --locked -p aulora-storage --target wasm32-unknown-unknown -e normal,build --prefix none)
+          if grep -E '^(rusqlite|libsqlite3-sys|keyring|keyring-core) ' <<<"$tree"; then exit 1; fi
