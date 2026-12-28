@@ -280,10 +280,16 @@ fn guards_addresses_and_new_text_are_checked() {
         apply(Format::Docx, &bytes, &[away]).unwrap_err().0,
         "no such paragraph"
     );
-    let empty = one("");
+    // An empty paragraph takes text (`structure::an_empty_paragraph_…`), but one
+    // that holds something else has no run for it.
+    let tab = one("<w:r><w:tab/></w:r>");
+    let away = Edit::Word {
+        paragraph: 0,
+        change: change("\t", 0, 0, "x"),
+    };
     assert_eq!(
-        refused(&empty, 0, 0, "x"),
-        "there is no text run there to hold new text"
+        apply(Format::Docx, &tab, &[away]).unwrap_err().0,
+        "the range crosses a tab"
     );
 }
 

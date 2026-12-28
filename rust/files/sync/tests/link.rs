@@ -149,7 +149,9 @@ both!(independent_changes_keep_both_and_push_nothing, |shared| {
     world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
     let queued = world.save(&pdf(U)).await;
     world.run().await;
-    stopped(&world, "diverged").await;
+    let status = world.status().await;
+    assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+    assert!(status.reasons[0].starts_with("diverged"), "{status:?}");
     assert_eq!(world.owed().await, ["delivery"]);
     assert_eq!(world.fake.calls(Kind::StartUpload), 0);
     assert_eq!(world.fake.head_bytes(&world.drive_file), pdf("synthetic-B"));

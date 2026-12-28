@@ -20,9 +20,14 @@ pub struct Limits {
     pub tree_depth: usize,
     /// Cross-reference sections in a `/Prev` chain.
     pub sections: usize,
-    /// Highlights in one call, and quadrilaterals in all of them.
+    /// Marks in one call, and quadrilaterals in all of them.
     pub highlights: usize,
     pub quads: usize,
+    /// Points of ink in one call.
+    pub points: usize,
+    /// Glyphs read from one page, and steps its content may take.
+    pub glyphs: usize,
+    pub steps: usize,
     /// What one call may append to the file.
     pub appended: u64,
 }
@@ -41,6 +46,9 @@ impl Default for Limits {
             sections: 1024,
             highlights: 10_000,
             quads: 100_000,
+            points: 1_000_000,
+            glyphs: 1_000_000,
+            steps: 10_000_000,
             appended: 64 << 20,
         }
     }

@@ -54,6 +54,18 @@ impl Corner {
         self.col.is_some_and(|c| !c.1) || self.row.is_some_and(|r| !r.1)
     }
 
+    /// Written again in another row or column.
+    fn with(&self, row: bool, at: u32) -> String {
+        let written = |half: Option<(u32, bool)>, new: Option<u32>, name: fn(u32) -> String| {
+            half.map_or(String::new(), |(old, fixed)| {
+                let mark = if fixed { "$" } else { "" };
+                format!("{mark}{}", name(new.unwrap_or(old)))
+            })
+        };
+        let col = written(self.col, (!row).then_some(at), address::letters);
+        col + &written(self.row, row.then_some(at), |n| n.to_string())
+    }
+
     /// Written again `rows` down and `cols` across, as a shared formula means it.
     fn shifted(&self, rows: i64, cols: i64) -> Option<String> {
         let shift = |(value, fixed): (u32, bool), by: i64, max: u32| {
@@ -74,6 +86,89 @@ impl Corner {
         }
         Some(made)
     }
+}
+
+/// Rows or columns put in or taken out of a sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shift {
+    pub rows: bool,
+    /// The first row or column that moves or goes, from one.
+    pub at: u32,
+    pub count: u32,
+    pub insert: bool,
+}
+
+impl Shift {
+    fn most(&self) -> u32 {
+        if self.rows { MAX_ROW } else { MAX_COL }
+    }
+
+    /// Where one row or column goes; None if it is taken out or pushed off.
+    pub fn place(&self, at: u32) -> Option<u32> {
+        self.span(at, at).map(|s| s.0)
+    }
+
+    /// What becomes of a stretch, from its first to its last.
+    pub fn span(&self, low: u32, high: u32) -> Option<(u32, u32)> {
+        if self.insert {
+            let move_on = |n: u32| {
+                if n >= self.at {
+                    n.saturating_add(self.count)
+                } else {
+                    n
+                }
+            };
+            let (low, high) = (move_on(low), move_on(high));
+            return (high <= self.most()).then_some((low, high));
+        }
+        let end = self.at + self.count;
+        let low = match low {
+            n if n >= end => n - self.count,
+            n => n.min(self.at),
+        };
+        let high = match high {
+            n if n >= end => n - self.count,
+            n if n >= self.at => self.at - 1,
+            n => n,
+        };
+        (low <= high).then_some((low, high))
+    }
+
+    /// What becomes of a rectangle.
+    pub fn rect(&self, rect: Rect) -> Option<Rect> {
+        Some(if self.rows {
+            let (top, bottom) = self.span(rect.top, rect.bottom)?;
+            Rect {
+                top,
+                bottom,
+                ..rect
+            }
+        } else {
+            let (left, right) = self.span(rect.left, rect.right)?;
+            Rect {
+                left,
+                right,
+                ..rect
+            }
+        })
+    }
+}
+
+/// A change to what formulas name.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Recast<'a> {
+    /// Rows or columns of the sheet moved.
+    Shift(&'a str, Shift),
+    /// The sheet's name became another.
+    Rename(&'a str, &'a str),
+}
+
+/// A formula after a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Recasted {
+    pub text: String,
+    /// It names another number of cells than before, or some that are gone.
+    pub resized: bool,
 }
 
 #[derive(Debug)]
@@ -402,6 +497,125 @@ fn tight_ranges(tokens: &[Token]) -> bool {
         .all(|w| w[1].text != ":" || (adjoins(&w[0], &w[1]) && adjoins(&w[1], &w[2])))
 }
 
+/// A sheet's name as a formula writes it.
+pub(crate) fn quoted(sheet: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphabetic() || c == '_';
+    let bare = !sheet.is_empty() && sheet.chars().all(plain);
+    let short = Corner::parse(sheet).is_none();
+    let word = ["TRUE", "FALSE", "R", "C", "RC"];
+    if bare && short && !word.iter().any(|w| sheet.eq_ignore_ascii_case(w)) {
+        sheet.to_owned()
+    } else {
+        format!("'{}'", sheet.replace('\'', "''"))
+    }
+}
+
+/// The formula as it must read after a change, on the sheet `own` or, for a
+/// name or a chart, on none. None where something could be read two ways.
+pub(crate) fn recast(
+    formula: &str,
+    own: Option<&str>,
+    change: Recast,
+    defined: Defined,
+) -> Option<Recasted> {
+    let tokens = tokens(formula)?;
+    if !tight_ranges(&tokens) {
+        return None;
+    }
+    let text = |i: usize| tokens.get(i).map_or("", |t| t.text);
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let (mut at, mut resized) = (0, false);
+    // The sheet the next reference is on, where one is written; None inside for
+    // another workbook's.
+    let mut on: Option<Option<String>> = None;
+    while let Some(token) = tokens.get(at) {
+        let next = tokens.get(at + 1);
+        // `[1]Sheet!`, whose sheet is another workbook's.
+        let outside = token.kind == Kind::Bracket
+            && next.is_some_and(|n| n.kind == Kind::Word && adjoins(token, n))
+            && text(at + 2) == "!";
+        if outside {
+            (on, at) = (Some(None), at + 3);
+            continue;
+        }
+        if matches!(token.kind, Kind::Word | Kind::Quoted) && text(at + 1) == "!" {
+            let name = unquoted(token.text);
+            if name.contains(':') {
+                return None;
+            }
+            if name.contains('[') {
+                on = Some(None);
+            } else {
+                if let Recast::Rename(from, to) = change
+                    && same(&name, from)
+                {
+                    edits.push((token.at..token.at + token.text.len(), quoted(to)));
+                }
+                on = Some(Some(name));
+            }
+            at += 2;
+            continue;
+        }
+        // A span of sheets, whose ends may be the one that changes.
+        if token.kind == Kind::Word && text(at + 1) == ":" && text(at + 3) == "!" {
+            return None;
+        }
+        let (corners, after) = reference(&tokens, at, defined)?;
+        let sheet = on.take();
+        at = after;
+        let Recast::Shift(target, shift) = change else {
+            continue;
+        };
+        let here = match &sheet {
+            None => own.is_some_and(|own| same(own, target)),
+            Some(None) => false,
+            Some(Some(name)) => same(name, target),
+        };
+        let (Some(first), Some(last)) = (corners.first(), corners.last()) else {
+            continue;
+        };
+        if !here {
+            continue;
+        }
+        let half = |c: &Corner| if shift.rows { c.row } else { c.col };
+        let (Some(a), Some(b)) = (half(&first.1), half(&last.1)) else {
+            // Whole columns have no rows to move, and the other way round.
+            continue;
+        };
+        let (low, high) = (a.0.min(b.0), a.0.max(b.0));
+        let (start, end) = (&tokens[first.0], &tokens[last.0]);
+        let whole = start.at..end.at + end.text.len();
+        let Some((new_low, new_high)) = shift.span(low, high) else {
+            edits.push((whole, "#REF!".to_owned()));
+            resized = true;
+            continue;
+        };
+        resized |= new_high - new_low != high - low;
+        for (place, corner) in &corners {
+            let old = half(corner).map_or(0, |h| h.0);
+            // Corners may be written from the bottom up.
+            let new = if old == low { new_low } else { new_high };
+            if old != new {
+                let token = &tokens[*place];
+                let span = token.at..token.at + token.text.len();
+                edits.push((span, corner.with(shift.rows, new)));
+            }
+        }
+    }
+    let (mut made, mut copied) = (String::new(), 0);
+    for (span, new) in edits {
+        made.push_str(formula.get(copied..span.start)?);
+        made.push_str(&new);
+        copied = span.end;
+    }
+    made.push_str(&formula[copied..]);
+    Some(Recasted {
+        text: made,
+        resized,
+    })
+}
+
 /// The master's formula as the cell `rows` down and `cols` across holds it.
 /// Only the corners of references move, so whatever stands around them is
 /// copied. None wherever a token could be read two ways, or a reference would
@@ -424,4 +638,93 @@ pub(crate) fn translate(formula: &str, rows: i64, cols: i64, defined: Defined) -
     }
     made.push_str(&formula[copied..]);
     Some(made)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shifted(formula: &str, shift: Shift) -> Option<(String, bool)> {
+        let none = |name: &str| name.eq_ignore_ascii_case("tax2024");
+        let change = Recast::Shift("Data", shift);
+        let found = recast(formula, Some("Data"), change, &none)?;
+        Some((found.text, found.resized))
+    }
+
+    const IN: Shift = Shift {
+        rows: true,
+        at: 3,
+        count: 2,
+        insert: true,
+    };
+
+    #[test]
+    fn references_move_with_the_rows_put_in() {
+        for (formula, wanted, resized) in [
+            ("A2+A3", "A2+A5", false),
+            ("SUM(A1:A2)", "SUM(A1:A2)", false),
+            ("SUM(A2:A3)", "SUM(A2:A5)", true),
+            ("SUM($B$3:B$9)*2", "SUM($B$5:B$11)*2", false),
+            ("SUM(A9:A2)", "SUM(A11:A2)", true),
+            ("SUM(3:4)+SUM(A:B)", "SUM(5:6)+SUM(A:B)", false),
+            (
+                "Other!A9+data!A9+'Data'!$A$9",
+                "Other!A9+data!A11+'Data'!$A$11",
+                false,
+            ),
+            ("[1]Data!A9&\"A9\"", "[1]Data!A9&\"A9\"", false),
+            ("Tax_24+LOG10(A9)", "Tax_24+LOG10(A11)", false),
+            ("A1048576", "#REF!", true),
+        ] {
+            let found = shifted(formula, IN).unwrap_or_else(|| panic!("{formula}"));
+            assert_eq!(found, (wanted.to_owned(), resized), "{formula}");
+        }
+        for doubtful in ["Data:Other!A9", "A1 :B2", "A1(1)", "tax2024+1"] {
+            assert_eq!(shifted(doubtful, IN), None, "{doubtful}");
+        }
+    }
+
+    #[test]
+    fn references_to_what_is_taken_out_are_cut_or_lost() {
+        let out = Shift {
+            insert: false,
+            ..IN
+        };
+        for (formula, wanted, resized) in [
+            ("A2+A5", "A2+A3", false),
+            ("A3", "#REF!", true),
+            ("Data!A4", "Data!#REF!", true),
+            ("SUM(A1:A3)", "SUM(A1:A2)", true),
+            ("SUM(A4:A9)", "SUM(A3:A7)", true),
+            ("SUM(A3:A4)", "SUM(#REF!)", true),
+        ] {
+            assert_eq!(
+                shifted(formula, out),
+                Some((wanted.to_owned(), resized)),
+                "{formula}"
+            );
+        }
+        let columns = Shift { rows: false, ..out };
+        assert_eq!(
+            shifted("$D$1+E1+SUM(1:2)", columns).unwrap().0,
+            "#REF!+C1+SUM(1:2)"
+        );
+    }
+
+    #[test]
+    fn a_renamed_sheet_is_named_anew() {
+        let none = |_: &str| false;
+        let change = Recast::Rename("Data", "It's 5");
+        let found = recast("Data!A1+'data'!B2+Other!A1&\"Data!\"", None, change, &none);
+        let wanted = "'It''s 5'!A1+'It''s 5'!B2+Other!A1&\"Data!\"";
+        assert_eq!(found.unwrap().text, wanted);
+        for (name, written) in [
+            ("Costs", "Costs"),
+            ("A1", "'A1'"),
+            ("a b", "'a b'"),
+            ("R", "'R'"),
+        ] {
+            assert_eq!(quoted(name), written);
+        }
+    }
 }
