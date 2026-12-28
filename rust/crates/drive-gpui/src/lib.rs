@@ -19,7 +19,7 @@ use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Screen},
     kit,
 };
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, SharedString, Window,
     div, prelude::*,
@@ -54,6 +54,11 @@ impl Feature for DriveFeature {
             Some("google") => Some("Google document".into()),
             Some(_) => None,
         }
+    }
+
+    /// The IDs are the server's. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
 
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
