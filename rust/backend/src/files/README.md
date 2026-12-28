@@ -14,7 +14,7 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
 | [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
 | [`native.rs`](native.rs) | Google Docs, Sheets and Slides: a list, a look, and copies |
-| [`live`](live/README.md) | Google Docs read and edited in Google |
+| [`live`](live/README.md) | Google Docs, Sheets and Slides read and edited in Google |
 | [`picked.rs`](picked.rs) | What somebody picked in Drive, and copies of it |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |

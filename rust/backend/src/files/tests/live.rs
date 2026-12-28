@@ -435,7 +435,11 @@ async fn others_who_write_at_the_same_time_lose_nothing() {
         typed(4, "ei?", 0, 2, "🌊"),
     ];
     let answer = rig.send(&rig.steps("c", &seen, steps)).await.unwrap();
-    alone(&answer);
+    let EditedGoogle::Saved { merged, review, .. } = &answer else {
+        panic!("{answer:?}");
+    };
+    // There is more in it than the person saw, so the client has to read it again.
+    assert!(*merged && review.is_empty(), "{review:?}");
     assert_eq!(rig.text(), "top\nnew\none\nzwei, two!\ndr\n🌊?\n");
     let seen = rig.revision().await;
     rig.theirs(json!([{"insertText": {"location": at(1), "text": "x"}}]));

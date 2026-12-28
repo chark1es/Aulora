@@ -8,6 +8,7 @@ pub mod docs;
 mod fields;
 mod routes;
 pub mod sheets;
+pub mod slides;
 mod uploads;
 
 use axum::{
@@ -132,6 +133,8 @@ pub struct State {
     pub docs: BTreeMap<String, docs::Document>,
     /// What the Sheets among them hold.
     pub books: BTreeMap<String, sheets::Book>,
+    /// What the Slides among them hold.
+    pub decks: BTreeMap<String, slides::Presentation>,
     /// Why requests to change one were refused.
     pub refusals: Vec<String>,
     /// Another user's write, made just before the final chunk is taken.
@@ -229,6 +232,17 @@ impl Google {
             ..sheets::Book::default()
         };
         self.state().books.insert(id.into(), book);
+    }
+
+    /// A Google Slides presentation.
+    pub fn create_deck(&self, id: &str, name: &str, deck: slides::Presentation) {
+        self.create_native(id, None, "presentation", name);
+        self.state().decks.insert(id.into(), deck);
+    }
+
+    /// Something that happens to a presentation in Google.
+    pub fn in_deck<T>(&self, id: &str, what: impl FnOnce(&mut slides::Presentation) -> T) -> T {
+        what(self.state().decks.get_mut(id).unwrap())
     }
 
     /// Something that happens to a Sheet in Google.

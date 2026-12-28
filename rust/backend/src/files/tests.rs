@@ -7,6 +7,7 @@ mod picked;
 mod restore;
 mod search;
 mod sheets;
+mod slides;
 
 use super::{
     edit::{Change, Changed, Editor, Refusal, use_editors},

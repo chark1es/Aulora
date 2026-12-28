@@ -685,3 +685,52 @@ async fn a_google_sheet_is_read_in_part_and_changed_once() {
     let state = rig.google.state();
     assert!(state.violations.is_empty(), "{:?}", state.violations);
 }
+
+#[tokio::test]
+async fn a_presentation_is_changed_only_at_the_revision_that_was_seen() {
+    let rig = Rig::new(false).await;
+    let deck = google::slides::Presentation::new(&[("slide_one", &["one"])]);
+    rig.google.create_deck("deck", "Talk", deck);
+    let call = rig.call();
+    let read = async || {
+        let mask = "revisionId,slides(objectId)";
+        let bytes = rig.drive.presentation(&call, "deck", mask).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body["slides"][0],
+            serde_json::json!({"objectId": "slide_one"})
+        );
+        body["revisionId"].as_str().unwrap().to_owned()
+    };
+    let insert = |revision: &str| {
+        serde_json::json!({
+            "requests": [{"insertText": {"objectId": "slide_one_0", "insertionIndex": 0,
+                "text": "a"}}],
+            "writeControl": {"requiredRevisionId": revision},
+        })
+    };
+    let text = || {
+        let text =
+            |deck: &mut google::slides::Presentation| deck.element("slide_one_0").unwrap().text();
+        rig.google.in_deck("deck", text)
+    };
+    let seen = read().await;
+    let body = insert(&seen);
+    let after = rig.drive.change_presentation(&call, "deck", &body).await;
+    let now = read().await;
+    assert_eq!(after, Ok(Some(now.clone())));
+    // The same again is refused, so a lost answer can't lead to two of them.
+    let again = rig.drive.change_presentation(&call, "deck", &body).await;
+    assert_eq!(again, Err(DriveError::Refused(400)));
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    let body = insert(&now);
+    let lost = rig.drive.change_presentation(&call, "deck", &body).await;
+    assert!(!aulora_google_drive::undone(lost.unwrap_err()));
+    assert_eq!(rig.google.seen(":batchUpdate").len(), 3);
+    assert_eq!(text(), "aaone");
+    rig.google.in_deck("deck", |deck| deck.read_only = true);
+    let refused = rig.drive.change_presentation(&call, "deck", &body).await;
+    assert_eq!(refused, Err(DriveError::Refused(403)));
+    let state = rig.google.state();
+    assert!(state.violations.is_empty(), "{:?}", state.violations);
+}

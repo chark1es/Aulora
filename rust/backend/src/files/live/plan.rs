@@ -117,13 +117,13 @@ pub(super) struct Plan<'a> {
 }
 
 /// Google takes these out of a text without a word.
-fn typable(text: &str) -> bool {
+pub(super) fn typable(text: &str) -> bool {
     !text.chars().any(
         |c| matches!(c, '\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{e000}'..='\u{f8ff}' | '\u{fffc}'),
     )
 }
 
-fn style_json(format: &TextFormat) -> Result<(Value, Vec<&'static str>), Refusal> {
+pub(super) fn style_json(format: &TextFormat) -> Result<(Value, Vec<&'static str>), Refusal> {
     let (mut style, mut fields) = (Map::new(), Vec::new());
     let mut set = |name: &'static str, value: Value| {
         style.insert(name.into(), value);
@@ -165,7 +165,7 @@ fn style_json(format: &TextFormat) -> Result<(Value, Vec<&'static str>), Refusal
 }
 
 /// The look of a text once `format` is set.
-fn with(mut look: TextFormat, format: &TextFormat, clear: bool) -> TextFormat {
+pub(super) fn with(mut look: TextFormat, format: &TextFormat, clear: bool) -> TextFormat {
     if clear {
         look = TextFormat::default();
     }

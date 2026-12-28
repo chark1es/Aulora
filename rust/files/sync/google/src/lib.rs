@@ -97,6 +97,7 @@ impl Endpoint {
         match service {
             http::Service::Docs if self.origin == GOOGLE => "https://docs.googleapis.com",
             http::Service::Sheets if self.origin == GOOGLE => "https://sheets.googleapis.com",
+            http::Service::Slides if self.origin == GOOGLE => "https://slides.googleapis.com",
             _ => &self.origin,
         }
     }

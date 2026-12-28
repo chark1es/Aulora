@@ -632,7 +632,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Doc, Refusal> {
 
 // --- For the wire ---
 
-fn shown(par: &Par, looks: &[TextFormat], index: usize) -> Paragraph {
+pub(super) fn shown(par: &Par, looks: &[TextFormat], index: usize) -> Paragraph {
     let (mut runs, mut locked): (Vec<Run>, Vec<Locked>) = (Vec::new(), Vec::new());
     let mut last: Option<Unit> = None;
     for (at, unit) in par.units.iter().enumerate() {

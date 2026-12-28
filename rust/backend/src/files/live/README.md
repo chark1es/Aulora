@@ -1,7 +1,7 @@
 # Google documents, edited where they are
 
-A person edits a Google Doc or a Google Sheet in Aulora, in their own name and with their own rights at Google.
-Nothing is converted and nobody else gets access by it. Google Slides follow.
+A person edits a Google Doc, Sheet or presentation in Aulora, in their own name and with their own rights at
+Google. Nothing is converted and nobody else gets access by it.
 
 | File | What is in it |
 | --- | --- |
@@ -14,6 +14,9 @@ Nothing is converted and nobody else gets access by it. Google Slides follow.
 | [`sheets.rs`](sheets.rs) | Sheets: reading, and an edit with a look before and after it |
 | [`grid.rs`](grid.rs) | Sheets: what Google sends, a window at a time, and as the model of a workbook |
 | [`cells.rs`](cells.rs) | Sheets: steps of an edit as Google's requests |
+| [`slides.rs`](slides.rs) | Slides: reading, an edit from the request to its answer, and its place in a newer version |
+| [`deck.rs`](deck.rs) | Slides: what Google sends, and as the model of a PowerPoint file |
+| [`shapes.rs`](shapes.rs) | Slides: steps of an edit as Google's requests |
 
 ## One editor for Word files and Google Docs
 
@@ -82,6 +85,38 @@ written, is answered with `Unsure`.
 Not possible here: charts, filters, pivot tables, notes, comments, protected ranges, rules for formats, frozen
 rows, and text with several looks in one cell. What is there stays as it is.
 
+## Google Slides
+
+`ReadGoogle` gives the same `Content::Deck` as a view of a PowerPoint file, and `EditGoogle` takes the same
+`SlideEdit` steps: text and its looks, order of slides, new, copied and removed slides, places and paint of shapes.
+Google names slides and shapes by texts that stay. The wire's numbers are places in the revision that was read, and
+the server knows which name each one has. A shape inside a group says where it is on the slide.
+
+**An edit is made only to the revision that it was planned for** (`requiredRevisionId`), so nothing of anybody else's
+is overwritten, not even within a second. If there is a newer one, the server finds the same slides, shapes and
+paragraphs in it by their names and plans the edit there. If one of them is gone or reads differently, nothing is done
+and the answer is `Moved`. A slide that somebody has changed isn't removed. After three tries against others who
+keep writing it is `Moved` too.
+
+**Once.** A request whose answer was lost can't get in any more as soon as there is another revision, and until then
+it can be sent again without a danger: Google takes one of the two. If there is another revision, the server compares
+what the edit was about with how it was before and how it should be:
+
+| What it finds | What it does |
+| --- | --- |
+| Everything as it should be, or a new slide with a name of this edit | It is in |
+| Everything as it was | It never got in, and is made anew in the newer revision |
+| Neither, two minutes later | **It can't be told.** `Unsure`, and nothing is sent by itself |
+
+**What isn't certain:** if somebody undoes an edit right after it got in and its answer was lost, it looks as if it
+never got in, and is made again. Looks, such as bold or a colour, are set again in that case even if they were in,
+which changes nothing unless somebody set them differently in between.
+
+Not possible here: pictures, tables, charts and videos can only be moved, and tables not resized. A shape in a group,
+or one that is slanted, stays where it is. An empty line gets no list and no alignment, since Google gives an empty
+text no look. A new slide can be filled once it is saved. Masters, layouts, animations, notes and comments stay as
+they are.
+
 ## What can't be done in a Doc
 
 - Pictures, footnotes, equations, mentions, dates and the like are shown as a place that can't be typed over.
@@ -93,8 +128,9 @@ rows, and text with several looks in one cell. What is there stays as it is.
 
 ## Never tried with Google
 
-The tests use stand-ins for [Docs](../../../../files/sync/google/tests/google/docs.rs) and
-[Sheets](../../../../files/sync/google/tests/google/sheets.rs) that were written from Google's published
+The tests use stand-ins for [Docs](../../../../files/sync/google/tests/google/docs.rs),
+[Sheets](../../../../files/sync/google/tests/google/sheets.rs) and
+[Slides](../../../../files/sync/google/tests/google/slides.rs) that were written from Google's published
 description of 17 December 2026. To be checked with a real account:
 
 - how two changes to the same words come out, and how old a target revision may be;
@@ -105,4 +141,6 @@ description of 17 December 2026. To be checked with a real account:
 - **that Sheets refuses a metadata ID that is taken.** Its description calls the ID unique in the
   spreadsheet and lets a client choose it, but doesn't say what happens to a second one. If a second one is let in, a lost answer needs the same waiting as
   in Docs;
-- that `modifiedTime` in Drive changes with every edit of a spreadsheet, and how soon.
+- that `modifiedTime` in Drive changes with every edit of a spreadsheet, and how soon;
+- how exactly Slides gives back a place that was set, and which look a paragraph has after two were joined;
+- which sign Slides reports for a list with boxes to tick.

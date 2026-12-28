@@ -127,6 +127,7 @@ pub(crate) struct Cache {
     /// Google documents as somebody saw them.
     docs: Mutex<VecDeque<live::KeptDoc>>,
     windows: Mutex<VecDeque<live::KeptWindow>>,
+    decks: Mutex<VecDeque<live::KeptDeck>>,
 }
 
 /// A version, and how its name says that it is shown.

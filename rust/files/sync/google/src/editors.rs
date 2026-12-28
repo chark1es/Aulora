@@ -1,6 +1,6 @@
-//! Google Docs and Sheets through their own APIs, for a person who edits one. The engine has
-//! nothing to do with this. Like everything here a write is sent once, and whoever sent it
-//! finds out what became of it if no answer comes: see [`undone`].
+//! Google Docs, Sheets and Slides through their own APIs, for a person who edits one. The
+//! engine has nothing to do with this. Like everything here a write is sent once, and
+//! whoever sent it finds out what became of it if no answer comes: see [`undone`].
 use crate::{
     GoogleDrive,
     http::{self, Method, Request, Service},
@@ -38,6 +38,10 @@ struct Control {
 
 fn spreadsheet(file: &str, rest: &str) -> String {
     format!("/v4/spreadsheets/{}{rest}", http::segment(file))
+}
+
+fn presentation(file: &str, rest: &str) -> String {
+    format!("/v1/presentations/{}{rest}", http::segment(file))
 }
 
 fn document(file: &str, rest: &str) -> String {
@@ -84,6 +88,34 @@ impl GoogleDrive {
             .once()
             .body(body.clone());
         self.done(call, request).await
+    }
+
+    /// What the mask names of a presentation.
+    pub async fn presentation(&self, call: &Call, file: &str, fields: &str) -> Reply<Vec<u8>> {
+        let request = Request::new("presentations.get", Method::GET, presentation(file, ""))
+            .at(Service::Slides)
+            .of(file)
+            .query("fields", fields);
+        self.media(call, request, MOST).await
+    }
+
+    /// Makes all requests in the body, or none. Gives the revision after it.
+    pub async fn change_presentation(
+        &self,
+        call: &Call,
+        file: &str,
+        body: &Value,
+    ) -> Reply<Option<String>> {
+        let path = presentation(file, ":batchUpdate");
+        let request = Request::new("presentations.batchUpdate", Method::POST, path)
+            .at(Service::Slides)
+            .of(file)
+            .once()
+            .body(body.clone());
+        let written: Written = self.json(call, request).await?;
+        Ok(written
+            .write_control
+            .and_then(|control| control.required_revision_id))
     }
 
     /// Makes all requests in the body, or none. Gives the revision after it, if Google

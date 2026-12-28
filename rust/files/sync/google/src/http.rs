@@ -31,6 +31,7 @@ pub(crate) enum Service {
     Drive,
     Docs,
     Sheets,
+    Slides,
 }
 
 /// A request as the API reference names it.

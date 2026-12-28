@@ -318,11 +318,13 @@ impl Trip<'_> {
         .await
     }
 
-    /// It is in the document. Reads that back and says what is different.
+    /// It is in the document. Reads that back and says what is different. `others` says that it
+    /// was fitted into what somebody else had written.
     async fn landed(
         &self,
         revision: Option<String>,
         expected: Option<&Tab>,
+        others: bool,
     ) -> Result<EditedGoogle> {
         let found = self.fetch().await.ok();
         let (mut merged, mut checked, mut review) = (false, false, Vec::<Review>::new());
@@ -339,7 +341,7 @@ impl Trip<'_> {
         let revision = found.map(|(revision, _)| revision).or(revision);
         let answer = EditedGoogle::Saved {
             revision,
-            merged,
+            merged: merged || others,
             checked,
             review,
         };
@@ -347,10 +349,16 @@ impl Trip<'_> {
     }
 
     /// An earlier try got no answer. The document says whether it is in.
-    async fn settle(&self, base: &str, at: i64, expected: Option<&Tab>) -> Result<Settled> {
+    async fn settle(
+        &self,
+        base: &str,
+        at: i64,
+        expected: Option<&Tab>,
+        others: bool,
+    ) -> Result<Settled> {
         let (revision, doc) = self.fetch().await?;
         if has_mark(&doc, &self.mark) {
-            let answer = self.landed(Some(revision), expected).await?;
+            let answer = self.landed(Some(revision), expected, others).await?;
             return Ok(Settled::Answer(answer));
         }
         if self.edit.state.now() < at + LATE_MS {
@@ -379,7 +387,7 @@ impl Trip<'_> {
                 return Err(expired());
             }
             Known::New => {}
-            Known::Sent { base, at } => match self.settle(&base, at, None).await? {
+            Known::Sent { base, at } => match self.settle(&base, at, None, false).await? {
                 Settled::Answer(answer) => return Ok(answer),
                 Settled::Again => before = Some(at),
             },
@@ -404,7 +412,7 @@ impl Trip<'_> {
             if has_mark(&doc, &self.mark) {
                 // From before this server forgot it, such as before a restore.
                 if self.edit.send(&revision, before, state.now()).await? {
-                    return self.landed(Some(revision), None).await;
+                    return self.landed(Some(revision), None, false).await;
                 }
             }
             let made = {
@@ -428,12 +436,16 @@ impl Trip<'_> {
             let call = call(self.connection, WRITE_MS);
             let sent = adapter.change_document(&call, self.drive_file, &body);
             let e = match sent.await {
-                Ok(revision) => return self.landed(revision, prepared.expected.as_ref()).await,
+                Ok(revision) => {
+                    return self
+                        .landed(revision, prepared.expected.as_ref(), last)
+                        .await;
+                }
                 Err(e) => e,
             };
             if !undone(e) {
                 let settled = self
-                    .settle(&revision, at, prepared.expected.as_ref())
+                    .settle(&revision, at, prepared.expected.as_ref(), last)
                     .await?;
                 return match settled {
                     Settled::Answer(answer) => Ok(answer),

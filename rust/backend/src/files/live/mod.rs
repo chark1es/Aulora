@@ -10,13 +10,16 @@
 //! step or not at all. After a lost answer that says whether the edit is in. The README has
 //! the cases in which it can't be told.
 mod cells;
+mod deck;
 mod doc;
 mod docs;
 mod fit;
 mod grid;
 mod journal;
 mod plan;
+mod shapes;
 mod sheets;
+mod slides;
 
 use super::{
     act::{Act, author},
@@ -34,6 +37,7 @@ use journal::Edit;
 
 pub(super) use docs::Kept as KeptDoc;
 pub(super) use sheets::Kept as KeptWindow;
+pub(super) use slides::Kept as KeptDeck;
 
 const READ_MS: i64 = 30_000;
 const WRITE_MS: i64 = 60_000;
@@ -106,7 +110,7 @@ impl Act for api::ReadGoogle {
         match entry.kind {
             GoogleKind::Document => docs::read(state, caller, &entry, &self).await,
             GoogleKind::Spreadsheet => sheets::read(state, caller, &entry, &self).await,
-            GoogleKind::Presentation => Err(Error::invalid("Slides can't be shown like this yet.")),
+            GoogleKind::Presentation => slides::read(state, caller, &entry, &self).await,
         }
     }
 }
@@ -152,7 +156,7 @@ impl Act for api::EditGoogle {
         match entry.kind {
             GoogleKind::Document => trip.edit_doc(fresh, revision, self.change).await,
             GoogleKind::Spreadsheet => trip.edit_sheet(fresh, revision, self.change).await,
-            GoogleKind::Presentation => Err(Error::invalid("Slides can't be edited yet.")),
+            GoogleKind::Presentation => trip.edit_deck(fresh, revision, self.change).await,
         }
     }
 }

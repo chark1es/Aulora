@@ -2,7 +2,8 @@
 //! page lists. Anything else is noted as a violation.
 
 use super::{
-    Answer, Asked, Refusal, State, answer, docs, fields::masked, md5_hex, refuse, sheets, uploads,
+    Answer, Asked, Refusal, State, answer, docs, fields::masked, md5_hex, refuse, sheets, slides,
+    uploads,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +47,11 @@ pub fn route(origin: &str, state: &mut State, asked: &Asked, take: Option<usize>
         ("POST", ["v1", "documents", file]) if file.ends_with(":batchUpdate") => {
             let file = file.trim_end_matches(":batchUpdate");
             docs::update(state, asked, file)
+        }
+        ("GET", ["v1", "presentations", file]) => slides::get(state, asked, file),
+        ("POST", ["v1", "presentations", file]) if file.ends_with(":batchUpdate") => {
+            let file = file.trim_end_matches(":batchUpdate");
+            slides::update(state, asked, file)
         }
         ("GET", ["v4", "spreadsheets", file]) => sheets::get(state, asked, file),
         ("POST", ["v4", "spreadsheets", file]) if file.ends_with(":batchUpdate") => {

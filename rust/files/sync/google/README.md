@@ -12,7 +12,7 @@ The Drive API v3 behind the sync engine's [`Drive`](../src/drive.rs) trait.
 | [`http`](src/http.rs) | One request: quota, token, deadline, trace |
 | [`upload`](src/upload.rs) | Resumable sessions: chunks, status queries, 308 and `Range` |
 | [`error`](src/error.rs) | What each error of Drive's means to the engine |
-| [`editors`](src/editors.rs) | Google Docs and Sheets through their own APIs, for a person who edits one |
+| [`editors`](src/editors.rs) | Google Docs, Sheets and Slides through their own APIs, for a person who edits one |
 | [`native`](src/native.rs) | Google Docs, Sheets and Slides: what they are, and exports of them. Read only |
 | [`quota`](src/quota.rs) | Requests in flight for the project and each user, and the pause after a limit |
 | [`wire`](src/wire.rs) | Drive's JSON. A missing field makes a reply unreadable |

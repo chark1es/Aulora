@@ -744,8 +744,19 @@ pub struct Review {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "in", rename_all = "snake_case")]
 pub enum Place {
-    Paragraph { index: usize },
-    Cell { sheet: String, cell: String },
+    Paragraph {
+        index: usize,
+    },
+    Cell {
+        sheet: String,
+        cell: String,
+    },
+    /// On a slide.
+    Text {
+        slide: usize,
+        text: usize,
+        paragraph: usize,
+    },
 }
 
 /// What it holds, by way of a copy that isn't kept. Google writes that as an Office file,
