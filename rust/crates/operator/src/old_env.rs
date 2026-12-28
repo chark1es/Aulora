@@ -191,6 +191,21 @@ fn take(env: &mut EnvFile, found: &Found) {
     }
 }
 
+/// The proxy serves nothing but the old addresses at an old name. The API of most
+/// 1.x servers had the name of the site and another port, and the site answers those
+/// itself. Only after everything was taken over is it certain what its name is.
+fn keep_own_name(env: &mut EnvFile) {
+    let (Some(site), Some(hosts)) = (env.get(SITE).and_then(host), env.get(LEGACY_HOSTS)) else {
+        return;
+    };
+    let old = hosts.split_whitespace();
+    let old: Vec<_> = old.filter(|name| !check::same_host(name, &site)).collect();
+    let old = old.join(" ");
+    if old != hosts {
+        env.set(LEGACY_HOSTS, &old);
+    }
+}
+
 /// What the old server had and nothing here takes over.
 fn remarks(old: &EnvFile, new: &EnvFile) -> Vec<String> {
     let mut remarks = Vec::new();
@@ -200,6 +215,16 @@ fn remarks(old: &EnvFile, new: &EnvFile) -> Vec<String> {
     }
     if has("TURN_URLS") && new.get("TURN_URLS").is_none() {
         remarks.push("the old server had a call relay. See auloractl install --relay".into());
+    }
+    let port = |name: &str| Url::parse(old.get(name)?).ok()?.port_or_known_default();
+    let (site, api) = (port("SITE_URL"), port("CONVEX_CLOUD_ORIGIN"));
+    if api.is_some() && api != site {
+        remarks.push(
+            "the old server's API had a port of its own. Apps of 1.x learn only there that they \
+             must update, so after the move this proxy has to have that port too. Add it under \
+             ports in compose.override.yaml"
+                .into(),
+        );
     }
     if has("TRANSCRIBER_TOKEN") && new.get("TRANSCRIBER_TOKEN").is_none() {
         remarks.push(
@@ -326,6 +351,7 @@ pub fn run(
     for found in &taken {
         take(&mut env, found);
     }
+    keep_own_name(&mut env);
     let mut problems = check::problems(&env);
     problems.retain(|problem| !before.contains(problem));
     ensure!(
@@ -469,6 +495,62 @@ LIVEKIT_API_SECRET=synthetic-livekit
         let error = run(&fake, &other.0, &path, &|_| true).unwrap_err();
         assert!(error.to_string().contains("nothing was changed"), "{error}");
         assert_eq!(other.0.load().unwrap().get(KEY), Some("synthetic-new"));
+    }
+
+    #[test]
+    fn an_api_at_the_name_of_the_site_takes_nothing_away_from_it() {
+        let (public, private) = push::new_keys().unwrap();
+        let keys = format!("VAPID_PUBLIC_KEY={public}\nVAPID_PRIVATE_KEY={private}\n");
+        let team = "https://team.example.com";
+        for (site, api, before, after, port) in [
+            // As every 1.x has it that nobody changed.
+            (
+                "http://localhost:8080",
+                "http://localhost:3210",
+                "",
+                "",
+                true,
+            ),
+            (team, "https://team.example.com:3210", "", "", true),
+            (team, "https://TEAM.example.com/", "", "", false),
+            (
+                "https://203.0.113.7",
+                "https://203.0.113.7:3210",
+                "",
+                "",
+                true,
+            ),
+            (
+                team,
+                "https://convex.example.com",
+                "",
+                "convex.example.com",
+                false,
+            ),
+            // The name of the site changes in the same go.
+            (
+                "http://localhost:8080",
+                "http://localhost:3210",
+                "localhost old.example.com",
+                "old.example.com",
+                true,
+            ),
+        ] {
+            let place = installed(&[(LEGACY_HOSTS, before)]);
+            let old = format!("SITE_URL={site}\nCONVEX_CLOUD_ORIGIN={api}\n{keys}");
+            let path = file(&place, &old);
+            let fake = Fake::new(|_| Ok(String::new()));
+            run(&fake, &place.0, &path, &|_| true).unwrap();
+            let env = place.0.load().unwrap();
+            assert_eq!(
+                env.get(LEGACY_HOSTS).unwrap_or_default(),
+                after,
+                "{site} {api}"
+            );
+            assert_eq!(env.get(LEGACY), Some(api));
+            let said = fake.said.borrow().join("\n");
+            assert_eq!(said.contains("a port of its own"), port, "{said}");
+        }
     }
 
     #[test]
