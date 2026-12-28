@@ -5,7 +5,7 @@ use objc2_foundation::NSSize;
 
 use crate::{
     check::given,
-    phone::{App, Kind, until},
+    phone::{App, Kind, photograph, until},
     server::{
         Audits, CHANNEL, FIRST, LAKE, after, asks, does, fetches, go_back, leaves_out, lists, once,
         way_back,
@@ -209,6 +209,43 @@ pub fn explains_calls() {
     assert_eq!(field.text(), written, "the words in the field are others");
     let join = app.element(Kind::Button, "Join");
     assert!(!join.is_there(), "there is a way into a call");
+}
+
+/// Only with the largest letters, which `prove.sh` chooses. The bar has one height, so its title
+/// doesn't grow, but the two buttons beside it must leave it its place. The pictures are for
+/// people, because nothing here can tell whether a screen is easy to read.
+pub fn keeps_the_title() {
+    /// Higher than a row with one line in the usual letters, in points.
+    const LARGE: f64 = 60.;
+    let keep = |screen: &str| photograph(&format!("{}-{screen}.png", given("AULORA_PICTURES")));
+    let app = lists();
+    let row = app.begins(Kind::Row, "For you").frame().size.height;
+    assert!(row > LARGE, "a row of {row} points has the usual letters");
+    keep("large-lists");
+    app.begins(Kind::Row, MIRA).tap();
+    let call = app.element(Kind::Button, "Call");
+    call.wait();
+    let title = app.begins(Kind::Text, MIRA);
+    title.wait();
+    keep("large-title");
+    let place = title.frame();
+    let end = place.origin.x + place.size.width;
+    for button in [call, app.element(Kind::Button, "More")] {
+        let begin = button.frame().origin.x;
+        assert!(
+            end <= begin,
+            "the title ends at {end}, and a button begins at {begin}"
+        );
+    }
+    // What the name takes in the bar's letters, and a little less.
+    assert!(place.size.width > 80., "the title is cut off: {place:?}");
+    go_back(&app);
+    app.begins(Kind::Row, CHANNEL).tap();
+    app.contains(Kind::Row, FIRST).wait();
+    keep("large-conversation");
+    app.contains(Kind::Row, FIRST).tap();
+    app.element(Kind::Row, "Reply").wait();
+    keep("large-message");
 }
 
 /// Apple's audit, on each of the screens above.

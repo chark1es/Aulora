@@ -335,7 +335,12 @@ check_server() {
     testTalkNoCalls passed "a server without calls says so" \
     ${photos[@]+"${photos[@]}"} \
     testTalkReaction passed "an emoji is found by its name, and said by it" \
-    testTalkSearch passed "the search leads to a message, and back" || true
+    testTalkSearch passed "the search leads to a message, and back" \
+    testTalkTitle failed "the usual letters aren't taken for the largest ones" || true
+  xcrun simctl ui "$2" content_size accessibility-extra-extra-extra-large || true
+  "${all[@]}" "with the largest letters" \
+    testTalkTitle passed "a title keeps its place beside its buttons" || true
+  xcrun simctl ui "$2" content_size large || true
   step "every check has a step that it has to pass" all_proven || true
 }
 

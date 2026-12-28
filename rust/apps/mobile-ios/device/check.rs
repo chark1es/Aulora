@@ -68,6 +68,7 @@ extern "C" fn register() {
         testTalkSearch: talk::searches,
         testTalkNoCalls: talk::explains_calls,
         testTalkAudit: talk::everyone_can_use_it,
+        testTalkTitle: talk::keeps_the_title,
     }
     // Only for the probe, which has faults on purpose.
     checks! { c"AuloraProbeChecks":

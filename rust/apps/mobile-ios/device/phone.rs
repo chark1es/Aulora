@@ -301,6 +301,11 @@ fn described(issue: &AnyObject) -> String {
     format!("“{short}” ({long}), audit type {kind:#x}, about {about}")
 }
 
+/// Keeps a picture of the screen for whoever wants to look at it, also if nothing is wrong.
+pub fn photograph(path: &str) {
+    eprintln!("checks: the screen is {}", photographed(path));
+}
+
 /// Puts a picture of the screen there, and says so. A file on the Mac, because the
 /// simulator's programs are the Mac's own.
 fn photographed(path: &str) -> String {
