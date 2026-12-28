@@ -661,8 +661,9 @@ impl Notebook {
             if page.kept != Some(true) || page.write_at.is_some() {
                 page.write_at = Some(now.ticks);
             }
-            // Half a word stays here, as a draft.
-            if page.save_at.is_some() && !page.composing {
+            // Nobody goes on with a word that the keyboard was composing.
+            page.composing = false;
+            if page.save_at.is_some() {
                 page.save_at = Some(now.ticks);
             }
         }
