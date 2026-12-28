@@ -292,6 +292,22 @@ pub fn writes(phone: &Phone) -> Outcome {
         .map(drop)
 }
 
+/// A finger that goes across the messages leads to the members, and going back to the messages.
+pub fn leads_to_members(phone: &Phone) -> Outcome {
+    signed_in(phone)?;
+    open_channel(phone)?;
+    if !leaves_out("swipe") {
+        let list = phone.list()?.bounds;
+        let (from, to) = (list.width() * 4 / 5, list.width() / 5);
+        let (_, middle) = list.center();
+        phone.shell(&format!("input swipe {from} {middle} {to} {middle} 200"))?;
+    }
+    phone.find("Members")?;
+    phone.find_start("Mira Solen")?;
+    phone.press("Back")?;
+    field(phone, MESSAGE).map(drop)
+}
+
 /// One emoji out of all, found by its name.
 pub fn reacts(phone: &Phone) -> Outcome {
     const FIRST: &str = "The hut is open until October.";

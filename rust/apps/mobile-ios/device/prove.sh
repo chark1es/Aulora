@@ -329,6 +329,7 @@ check_server() {
     "${run[@]}" testServerGivesUp 0/1 end || true
   step "a card that goes elsewhere isn't in the next column" \
     "${run[@]}" testBoardMove 0/1 move || true
+  step "a card that nobody carries stays" "${run[@]}" testBoardCarry 0/1 carry || true
   step "nobody else's title is made up" \
     "${run[@]}" testBoardTwoWrite 0/1 board.update_card || true
   step "a board that nobody takes away stays" "${run[@]}" testBoardLost 0/1 board.share || true
@@ -337,6 +338,7 @@ check_server() {
   step "no draft of a meeting is made up" "${run[@]}" testMeetingPlan 0/1 type || true
   step "a message that isn't an answer doesn't look like one" \
     "${run[@]}" testTalkAnswer 0/1 reply || true
+  step "no members come by themselves" "${run[@]}" testTalkMembers 0/1 swipe || true
   step "another emoji isn't taken for the right one" \
     "${run[@]}" testTalkReaction 0/1 rocket || true
   step "nobody else's reaction is made up" "${run[@]}" testTalkReaction 0/1 chat.react || true
@@ -373,6 +375,7 @@ check_server() {
 
   "${all[@]}" "signed in" \
     testAccountLook passed "they see where they are signed in, and a question before the end" \
+    testBoardCarry passed "a finger carries a card into the next column" \
     testBoardLost passed "a lost board goes, and the words for it stay" \
     testBoardMove passed "a card is made, moved, and found with a swipe" \
     testBoardTwoWrite passed "someone decides between two titles" \
@@ -393,6 +396,7 @@ check_server() {
     testNoteTyping passed "a letter is as fast in a long note" \
     testTalkAnswer passed "they answer one message" \
     testTalkAudit passed "everyone can use the conversations" \
+    testTalkMembers passed "a swipe leads from a conversation to its members" \
     testTalkNoCalls passed "a server without calls says so" \
     ${photos[@]+"${photos[@]}"} \
     testTalkReaction passed "an emoji is found by its name, and said by it" \

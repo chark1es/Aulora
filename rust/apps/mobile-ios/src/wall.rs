@@ -1,15 +1,22 @@
 //! A board: the names of its columns, and below them the cards of the one in view. A swipe or
 //! a tap on a name goes to another one.
 //!
-//! A card can be dragged inside its column. Its menu has the same moves and those to other
-//! columns, for whoever doesn't drag.
+//! A card can be dragged inside its column, and into another one: that comes if the finger stays
+//! at the left or right edge, or on the name of a column. `aulora_screens::board::drag` decides
+//! that. The menu of a card has the same moves, for whoever doesn't drag.
+//!
+//! While someone drags, the rows stay as they are for the finger, whatever others do.
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::{NonNull, null_mut};
+use std::time::Instant;
 
 use aulora_api::Id;
 use aulora_screens::{
     aim,
-    board::{Detail, Tile, Wall as Shown, Walled},
+    board::{
+        Detail, Tile, Wall as Shown, Walled,
+        drag::{self, Edge, Side},
+    },
     view::{Typed, View},
 };
 use aulora_tokens as tokens;
@@ -17,8 +24,9 @@ use aulora_ui_uikit::callback::{action, weakly};
 use aulora_ui_uikit::rows::{Key, changes};
 use aulora_ui_uikit::speech;
 use aulora_ui_uikit::theme::{color, fixed, string, text};
+use aulora_ui_uikit::turn;
 use block2::{RcBlock, StackBlock};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -32,11 +40,14 @@ use objc2_ui_kit::{
     NSForegroundColorAttributeName, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIAccessibilityTraitButton, UIAccessibilityTraitNone,
     UIAccessibilityTraitSelected, UIButton, UIButtonConfiguration, UIContextMenuConfiguration,
-    UIDragItem, UIDragSession, UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage,
-    UILayoutConstraintAxis, UIListContentConfiguration, UIMenu, UIMenuElement, UIScrollView,
-    UIScrollViewDelegate, UIStackView, UISwipeGestureRecognizer, UISwipeGestureRecognizerDirection,
-    UITableView, UITableViewCell, UITableViewDataSource, UITableViewDelegate,
-    UITableViewDragDelegate, UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
+    UIDragDropSession, UIDragItem, UIDragSession, UIDropOperation, UIDropSession,
+    UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage, UILayoutConstraintAxis,
+    UIListContentConfiguration, UIMenu, UIMenuElement, UIScrollView, UIScrollViewDelegate,
+    UISpringLoadedInteractionSupporting, UIStackView, UISwipeGestureRecognizer,
+    UISwipeGestureRecognizerDirection, UITableView, UITableViewCell, UITableViewDataSource,
+    UITableViewDelegate, UITableViewDragDelegate, UITableViewDropCoordinator,
+    UITableViewDropDelegate, UITableViewDropIntent, UITableViewDropItem, UITableViewDropProposal,
+    UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
     UIUserInterfaceLayoutDirection, UIView, UIViewController,
 };
 
@@ -61,6 +72,31 @@ struct Parts {
     add: Retained<UIButton>,
 }
 
+/// What somebody drags, or has dragged last.
+#[derive(Clone)]
+struct Carried {
+    id: i64,
+    card: Id,
+}
+
+thread_local! {
+    /// The board that waits for a finger at its edge. There is one at a time.
+    static WAITS: RefCell<Option<Weak<Wall>>> = const { RefCell::new(None) };
+    /// Counts the pauses. Only the last one matters.
+    static PAUSE: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The pause is over, and the finger can still be where it was.
+fn look_again(pause: u64) {
+    if PAUSE.get() != pause {
+        return;
+    }
+    let wall = WAITS.with_borrow(|wall| wall.as_ref().and_then(Weak::load));
+    if let Some(wall) = wall {
+        wall.look_around();
+    }
+}
+
 pub struct WallIvars {
     account: u64,
     board: Id,
@@ -73,6 +109,10 @@ pub struct WallIvars {
     keys: RefCell<Vec<Key<Look>>>,
     /// The name of the column in view still has to be brought there.
     follows: Cell<bool>,
+    carried: RefCell<Option<Carried>>,
+    edge: RefCell<Edge>,
+    /// The edge that a finger with a card is near.
+    side: Cell<Option<Side>>,
 }
 
 define_class!(
@@ -141,33 +181,6 @@ define_class!(
             fill(&cell, self.card(path).as_ref(), self.mtm());
             cell
         }
-
-        #[unsafe(method(tableView:canMoveRowAtIndexPath:))]
-        fn can_move(&self, _: &UITableView, path: &NSIndexPath) -> bool {
-            self.card(path).is_some_and(|card| card.card.is_some())
-        }
-
-        /// Someone let a card go. The table has it there already.
-        #[unsafe(method(tableView:moveRowAtIndexPath:toIndexPath:))]
-        fn moved(&self, _: &UITableView, from: &NSIndexPath, to: &NSIndexPath) {
-            let card = self.card(from).and_then(|card| card.card);
-            let (from, to) = (from.row() as usize, to.row() as usize);
-            {
-                let mut keys = self.ivars().keys.borrow_mut();
-                if from >= keys.len() || to >= keys.len() {
-                    return;
-                }
-                let key = keys.remove(from);
-                keys.insert(to, key);
-            }
-            // In front of which row it goes, in the order from before.
-            let before = if to > from { to + 1 } else { to };
-            let column = self.ivars().column.borrow().clone();
-            if let Some(card) = card {
-                let ivars = self.ivars();
-                app::drop_card(ivars.account, &ivars.board, &card, &column, before);
-            }
-        }
     }
 
     unsafe impl UITableViewDelegate for Wall {
@@ -206,6 +219,58 @@ define_class!(
         #[unsafe(method(tableView:dragSessionIsRestrictedToDraggingApplication:))]
         fn stays(&self, _: &UITableView, _: &ProtocolObject<dyn UIDragSession>) -> bool {
             true
+        }
+
+        /// Whatever came of it. The rows can be what they are again.
+        #[unsafe(method(tableView:dragSessionDidEnd:))]
+        fn ended(&self, _: &UITableView, _: &ProtocolObject<dyn UIDragSession>) {
+            self.is_near(None);
+            self.ivars().carried.take();
+            self.has_gone();
+            // UIKit can count the drag as active until this returns.
+            turn::pause(0, 0, |_| app::draw());
+        }
+    }
+
+    unsafe impl UITableViewDropDelegate for Wall {
+        /// Nothing else can become a card.
+        #[unsafe(method(tableView:canHandleDropSession:))]
+        fn takes(&self, _: &UITableView, session: &ProtocolObject<dyn UIDropSession>) -> bool {
+            session.localDragSession().is_some() && self.ivars().carried.borrow().is_some()
+        }
+
+        /// The finger is there now, and the table opens a gap.
+        #[unsafe(method_id(tableView:dropSessionDidUpdate:withDestinationIndexPath:))]
+        fn goes_over(
+            &self,
+            table: &UITableView,
+            session: &ProtocolObject<dyn UIDropSession>,
+            _: Option<&NSIndexPath>,
+        ) -> Retained<UITableViewDropProposal> {
+            let mirrored = table.effectiveUserInterfaceLayoutDirection()
+                == UIUserInterfaceLayoutDirection::RightToLeft;
+            let (x, width) = (session.locationInView(table).x, table.bounds().size.width);
+            self.is_near(drag::side(x, width, f64::from(drag::EDGE), mirrored));
+            UITableViewDropProposal::initWithDropOperation_intent(
+                self.mtm().alloc(),
+                UIDropOperation::Move,
+                UITableViewDropIntent::InsertAtDestinationIndexPath,
+            )
+        }
+
+        #[unsafe(method(tableView:dropSessionDidExit:))]
+        fn leaves(&self, _: &UITableView, _: &ProtocolObject<dyn UIDropSession>) {
+            self.is_near(None);
+        }
+
+        #[unsafe(method(tableView:performDropWithCoordinator:))]
+        fn dropped(
+            &self,
+            table: &UITableView,
+            coordinator: &ProtocolObject<dyn UITableViewDropCoordinator>,
+        ) {
+            self.is_near(None);
+            self.land(table, coordinator);
         }
     }
 );
@@ -329,6 +394,9 @@ impl Wall {
             column: RefCell::default(),
             keys: RefCell::default(),
             follows: Cell::new(false),
+            carried: RefCell::default(),
+            edge: RefCell::default(),
+            side: Cell::new(None),
         });
         // SAFETY: UIViewController's plain initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -392,15 +460,96 @@ impl Wall {
     fn lift(&self, path: &NSIndexPath) -> Retained<NSArray<UIDragItem>> {
         // The table can only lift the one that lies there.
         let is_meant = touches::meant().is_none();
-        let card = self.card(path);
-        let Some(card) = card.filter(|card| is_meant && card.card.is_some()) else {
+        let at = usize::try_from(path.row()).ok();
+        let id = at.and_then(|at| self.ivars().keys.borrow().get(at).map(|(id, _)| *id));
+        let Some((id, card)) = id.filter(|_| is_meant).zip(self.card(path)) else {
             return NSArray::new();
         };
+        let Some(own) = card.card else {
+            return NSArray::new();
+        };
+        let carried = Carried { id, card: own };
+        self.ivars().carried.replace(Some(carried));
         let title = string(&card.tile.title);
         let title = ProtocolObject::from_ref(&*title);
         let provider = NSItemProvider::initWithObject(NSItemProvider::alloc(), title);
         let item = UIDragItem::initWithItemProvider(self.mtm().alloc(), &provider);
         NSArray::from_retained_slice(&[item])
+    }
+
+    /// Whether a finger with a card is near an edge.
+    fn is_near(&self, side: Option<Side>) {
+        let was = self.ivars().side.replace(side);
+        // A finger that rests is heard of again and again, and the pause goes on.
+        if was != side {
+            self.look_around();
+        }
+    }
+
+    /// Brings the next column into view, if the finger has been at the edge for long enough.
+    fn look_around(&self) {
+        let ivars = self.ivars();
+        let now = Instant::now();
+        let goes = ivars.edge.borrow_mut().at(ivars.side.get(), now);
+        if let Some(side) = goes {
+            self.go(side == Side::Next);
+        }
+        let wait = ivars.edge.borrow().wait(now);
+        let pause = PAUSE.get() + 1;
+        PAUSE.set(pause);
+        if let Some(wait) = wait {
+            WAITS.set(Some(Weak::new(self)));
+            let wait = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX - 1) + 1;
+            turn::pause(wait, pause, look_again);
+        }
+    }
+
+    /// Someone let a card go over the column in view.
+    fn land(
+        &self,
+        table: &UITableView,
+        coordinator: &ProtocolObject<dyn UITableViewDropCoordinator>,
+    ) {
+        let ivars = self.ivars();
+        let Some(Carried { id, card }) = ivars.carried.borrow().clone() else {
+            return;
+        };
+        let old = ivars.keys.borrow().clone();
+        let from = old.iter().position(|(own, _)| *own == id);
+        let others = old.len() - usize::from(from.is_some());
+        // Below all of them if it isn't over any row.
+        let to = coordinator.destinationIndexPath();
+        let to = to.and_then(|path| usize::try_from(path.row()).ok());
+        let to = to.unwrap_or(others).min(others);
+        let below = drag::below(old.iter().map(|(id, _)| *id), id, to);
+        let column = ivars.column.borrow().clone();
+        app::drop_card(ivars.account, &ivars.board, &card, (&column, &below));
+        if self.named(id).is_none() {
+            // It couldn't go there, and the screen says why. The card goes back.
+            return;
+        }
+        // The table waits with its rows for the end of the drag, so it still has the old ones.
+        if *ivars.keys.borrow() == old {
+            let mut new = old;
+            let look = from.map_or((0, 0, 0), |from| new.remove(from).1);
+            new.insert(to, (id, look));
+            ivars.keys.replace(new);
+            let update = StackBlock::new(|| {
+                let none = UITableViewRowAnimation::None;
+                if let Some(from) = from {
+                    table.deleteRowsAtIndexPaths_withRowAnimation(&paths(&[from]), none);
+                }
+                table.insertRowsAtIndexPaths_withRowAnimation(&paths(&[to]), none);
+            });
+            table.performBatchUpdates_completion(Some(&update), None);
+        }
+        let mut keys = ivars.keys.borrow().clone().into_iter();
+        let Some(at) = keys.position(|(own, _)| own == id) else {
+            return;
+        };
+        for item in coordinator.items().to_vec() {
+            let _ = coordinator.dropItem_toRowAtIndexPath(&item.dragItem(), &path(at));
+        }
     }
 
     /// False if `view` is another screen.
@@ -438,6 +587,7 @@ impl Wall {
         }
         table.setDataSource(Some(ProtocolObject::from_ref(self)));
         table.setDragDelegate(Some(ProtocolObject::from_ref(self)));
+        table.setDropDelegate(Some(ProtocolObject::from_ref(self)));
         // On an iPhone it is off otherwise.
         table.setDragInteractionEnabled(true);
         for direction in [
@@ -612,6 +762,8 @@ impl Wall {
             name.setAccessibilityLabel(Some(&string(&head.spoken)), mtm);
             let traits = if is_here { button | chosen } else { button };
             name.setAccessibilityTraits(traits, mtm);
+            // A finger that stays on it with a card brings the column into view too.
+            name.setSpringLoaded(true);
             let height = name.heightAnchor();
             height
                 .constraintGreaterThanOrEqualToConstant(TARGET)
@@ -640,14 +792,19 @@ impl Wall {
         }
     }
 
-    /// Gives the table the cards of the column in view, unless someone drags one.
-    fn take_rows(&self, parts: &Parts, column: String, new: Vec<Key<Look>>) {
+    /// Gives the table the cards of the column in view, unless someone drags one over it.
+    fn take_rows(&self, parts: &Parts, column: String, mut new: Vec<Key<Look>>) {
         let ivars = self.ivars();
         let table = &parts.table;
-        if table.hasActiveDrag() {
-            return;
-        }
         let is_other = *ivars.column.borrow() != column;
+        if table.hasActiveDrag() {
+            if !is_other {
+                return;
+            }
+            // Its own column is in view again, and the card is still under the finger.
+            let carried = ivars.carried.borrow().as_ref().map(|own| own.id);
+            new.retain(|(id, _)| Some(*id) != carried);
+        }
         // Another column is what somebody has just chosen.
         if !is_other && *ivars.keys.borrow() != new && parts.touches.holds() {
             return;

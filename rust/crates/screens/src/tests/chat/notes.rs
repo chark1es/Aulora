@@ -6,7 +6,7 @@ use aulora_api::notes::{
     Folder, FolderChange, Library, Note, NoteChange, NoteSummary, NoteText, Revision,
     RevisionAction, RevisionEntry, Tag, TagChange,
 };
-use aulora_client_notes::Which;
+use aulora_client_notes::{Order, Which};
 use serde::Serialize;
 
 use super::*;
@@ -346,6 +346,55 @@ fn the_library_has_its_folders_and_tags_and_opens_from_the_workspace() {
     assert_eq!(shown.rows[0].title, "Title of a");
     assert_eq!(shown.rows[0].detail, "Soon · Start of a");
     assert_eq!(shown.rows[0].at, Some(NOW.unix + 1));
+}
+
+/// In every list, also after another start: see the test of the notebook.
+#[test]
+fn a_list_of_notes_goes_by_what_someone_chose() {
+    let mut maps = note("a", 1, "");
+    maps.summary.title = "maps".into();
+    maps.summary.created_at = NOW.unix - 5;
+    let mut rope = note("b", 2, "");
+    rope.summary.title = "Rope".into();
+    rope.summary.created_at = NOW.unix - 9;
+    let mut phone = Phone::with_notes(&[&maps, &rope]);
+    phone.show(Screen::List(Which::All));
+    let titles = |phone: &mut Phone| -> Vec<(String, Option<i64>)> {
+        let rows = view(&mut phone.client).rows.into_iter();
+        let notes = rows.filter(|row| row.title != "Sort by");
+        notes.map(|row| (row.title, row.at)).collect()
+    };
+    let line = |title: &str, at| (title.to_owned(), Some(at));
+    let changed = [line("Rope", NOW.unix + 2), line("maps", NOW.unix + 1)];
+    assert_eq!(titles(&mut phone), changed);
+    assert_eq!(phone.row("Sort by").detail, "Recently updated");
+
+    phone.tap("Sort by");
+    let shown = view(&mut phone.client);
+    let choices: Vec<(&str, Option<bool>)> = shown
+        .rows
+        .iter()
+        .map(|row| (row.title.as_str(), row.check))
+        .collect();
+    let wanted = [
+        ("Recently updated", Some(true)),
+        ("Recently created", Some(false)),
+        ("Title (A–Z)", Some(false)),
+    ];
+    assert_eq!(choices, wanted);
+    phone.tap("Recently created");
+    // The times are those that the list goes by.
+    let made = [line("maps", NOW.unix - 5), line("Rope", NOW.unix - 9)];
+    assert_eq!(titles(&mut phone), made);
+    assert_eq!(phone.row("Sort by").detail, "Recently created");
+
+    phone.notes(Act::Sort(Order::Title));
+    assert_eq!(titles(&mut phone)[0].0, "maps");
+    // One note has no order.
+    phone.show(Screen::List(Which::Archived));
+    assert!(titles(&mut phone).is_empty());
+    let rows = view(&mut phone.client).rows;
+    assert!(rows.iter().all(|row| row.title != "Sort by"));
 }
 
 #[test]

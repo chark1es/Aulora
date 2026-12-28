@@ -177,8 +177,8 @@ pub enum Hint {
     Screen,
     /// A short sound in a call, and how loud, up to 100.
     Cue(Cue, u8),
-    /// A short vibration, because someone chose something. Never the only sign of it, and never
-    /// for a long press, where the system does that.
+    /// A short vibration, because someone chose, made or sent something. Never the only sign of
+    /// it, and never for a long press, where the system does that.
     Tick,
     /// Write this into a plain file of the app, in place of what was there, for
     /// [`Client::use_call_settings`] at the next start. It has nothing that somebody wrote.
@@ -633,6 +633,7 @@ impl Client {
         }
         out.extend(self.follow_settings(now));
         out.extend(self.follow_threads());
+        out.extend(self.follow_inside());
         out.extend(self.follow_services(now));
         out.extend(self.follow_people(now));
         out.extend(self.follow_drive(now));
@@ -1134,6 +1135,7 @@ impl Client {
         if why.is_none() {
             // It is a choice for one reply.
             self.also.remove(room);
+            self.hints.push(Hint::Tick);
         }
         self.explain(room, why);
         out

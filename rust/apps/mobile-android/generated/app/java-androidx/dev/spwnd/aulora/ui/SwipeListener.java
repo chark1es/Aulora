@@ -9,11 +9,15 @@ public final class SwipeListener implements androidx.recyclerview.widget.Recycle
         this.session = session;
         this.screen = screen;
     }
-    @Override public void onTouchEvent(androidx.recyclerview.widget.RecyclerView list, android.view.MotionEvent touch) {}
     @Override public void onRequestDisallowInterceptTouchEvent(boolean disallow) {}
 
     @Override public boolean onInterceptTouchEvent(androidx.recyclerview.widget.RecyclerView list, android.view.MotionEvent touch) {
         return nativeOnInterceptTouchEvent(session, screen, touch);
     }
     private static native boolean nativeOnInterceptTouchEvent(long session, int screen, android.view.MotionEvent touch);
+
+    @Override public void onTouchEvent(androidx.recyclerview.widget.RecyclerView list, android.view.MotionEvent touch) {
+        nativeOnTouchEvent(session, screen, touch);
+    }
+    private static native void nativeOnTouchEvent(long session, int screen, android.view.MotionEvent touch);
 }

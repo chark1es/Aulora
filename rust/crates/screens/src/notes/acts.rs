@@ -223,6 +223,9 @@ impl Client {
             Act::Tag(note, tag, on) => self.ask_notes(account, now, After::Nothing, |book, now| {
                 book.tag(note, tag, *on, now)
             }),
+            Act::Sort(order) => {
+                self.with_notes(account, now, |book, now| book.sort_by(*order, now))
+            }
             Act::Archive(note, archived) => {
                 let command = ArchiveNote {
                     note: note.clone(),
@@ -380,6 +383,7 @@ impl Client {
             Change::Send(command) | Change::Contested(_, command) => command,
         };
         (naming.waits, naming.writes) = (true, writes);
+        self.hints.push(Hint::Tick);
         self.command(account, command, After::Named, now)
     }
 

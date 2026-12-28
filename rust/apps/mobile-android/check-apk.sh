@@ -268,7 +268,8 @@ echo "$count classes left, $(stat -c %s "$apk") bytes"
 # Only its name in the manifest leads to this one. Firebase's own shrinker rules keep it.
 grep -qx 'com.google.firebase.messaging.FirebaseMessagingRegistrar' "$work/classes" ||
     fail "the libraries' own shrinker rules weren't used"
-# RecyclerView brings this for dragging rows, which the app never does.
+# RecyclerView brings this for dragging rows. The app drags its cards by itself, also into
+# another column, which this can't do.
 if grep -qx 'androidx.recyclerview.widget.ItemTouchHelper' "$work/classes"; then
     fail "an unused class is still there, so nothing was shrunk"
 fi

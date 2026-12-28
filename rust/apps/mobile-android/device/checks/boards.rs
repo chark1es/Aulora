@@ -1,10 +1,13 @@
 //! Boards with the real server. Theo may change them until somebody takes a board away.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    thread::sleep,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use super::{
     accessibility::{BUTTON, audit},
-    ensure,
+    ensure, leaves_out,
     server::{does, field, press_button, signed_in},
 };
 use crate::phone::{Outcome, Phone};
@@ -76,6 +79,52 @@ pub fn makes_and_moves(phone: &Phone) -> Outcome {
     let (from, to) = (list.width() * 4 / 5, list.width() / 5);
     let (_, middle) = list.center();
     phone.shell(&format!("input swipe {from} {middle} {to} {middle} 200"))?;
+    column(phone, "To do")?;
+    phone.find(&title).map(drop)
+}
+
+/// A finger holds a card, takes it to the edge until the next column comes, and lets it go there.
+/// One that only holds it gets the menu.
+pub fn carries(phone: &Phone) -> Outcome {
+    let title = once("Lamp");
+    signed_in(phone)?;
+    let args = format!(r#"{{"board": "@board", "column": "{FIRST}", "title": "{title}"}}"#);
+    does("mira", "board.create_card", &args)?;
+    open_board(phone, BOARD)?;
+    let finger = |action: &str, x: i32, y: i32| {
+        let event = format!("input motionevent {action} {x} {y}");
+        phone.shell(&event).map(drop)
+    };
+    let place = || phone.find(&title).map(|card| card.bounds.center());
+    // Longer than a long press takes.
+    let held = Duration::from_secs(1);
+
+    let (x, y) = place()?;
+    finger("DOWN", x, y)?;
+    sleep(held);
+    finger("UP", x, y)?;
+    phone.find("In progress")?;
+    phone.press("Back")?;
+    column(phone, "Backlog")?;
+
+    if !leaves_out("carry") {
+        let edge = phone.list()?.bounds.right - 6;
+        let (x, y) = place()?;
+        finger("DOWN", x, y)?;
+        sleep(held);
+        finger("MOVE", (x + edge) / 2, y)?;
+        finger("MOVE", edge, y)?;
+        // After 0.6 seconds the next column comes, and the one after that 1.2 seconds later.
+        sleep(Duration::from_millis(800));
+        finger("MOVE", x, y)?;
+        phone.picture("board-carry")?;
+        finger("UP", x, y)?;
+    }
+    column(phone, "To do")?;
+    phone.find(&title)?;
+    // It isn't only shown there.
+    phone.press("Back")?;
+    phone.press(BOARD)?;
     column(phone, "To do")?;
     phone.find(&title).map(drop)
 }

@@ -554,6 +554,28 @@ impl Element {
         let () = unsafe { msg_send![&*self.object, pressForDuration: 1.5_f64] };
     }
 
+    /// A finger lifts it, goes across to the right edge, stays there for so many seconds, and lets
+    /// go.
+    pub fn carry_right(&self, stays: f64) {
+        self.wait();
+        let place = |dx| CGVector { dx, dy: 0.5 };
+        // SAFETY: two places in the element, and a gesture between them. It takes a speed in points
+        // for each second, and seconds.
+        unsafe {
+            let from: Retained<AnyObject> =
+                msg_send![&*self.object, coordinateWithNormalizedOffset: place(0.4)];
+            let to: Retained<AnyObject> =
+                msg_send![&*self.object, coordinateWithNormalizedOffset: place(0.98)];
+            let () = msg_send![
+                &*from,
+                pressForDuration: 1.0_f64,
+                thenDragToCoordinate: &*to,
+                withVelocity: 400.0_f64,
+                thenHoldForDuration: stays
+            ];
+        }
+    }
+
     /// Without waiting for it.
     pub fn is_there(&self) -> bool {
         // SAFETY: a property that every element has.

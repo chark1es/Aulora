@@ -63,6 +63,15 @@ fn a_view_that_is_watched_still_decides() {
     assert!(java.contains("native boolean nativeDispatchTouchEvent(long session, "));
 }
 
+/// A list drops the rest of a touch that its screen has taken, unless the screen gets it.
+#[test]
+fn a_screen_gets_all_of_a_touch_that_it_takes() {
+    let java = source(&UI, "SwipeListener");
+    assert!(java.contains("return nativeOnInterceptTouchEvent(session, screen, touch);"));
+    assert!(java.contains("        nativeOnTouchEvent(session, screen, touch);\n    }"));
+    assert!(java.contains("onRequestDisallowInterceptTouchEvent(boolean disallow) {}"));
+}
+
 /// Rust finds an activity by its number alone.
 #[test]
 fn sessions_of_different_classes_never_share_a_number() {

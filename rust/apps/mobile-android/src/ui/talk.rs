@@ -26,6 +26,7 @@ use super::{
     parts::{Buttons, Line, Names, Waiting, mark},
     row::{Faces, turn},
     touches::Touches,
+    wall::{DOWN, MOVE, SWIPE, swiped},
     written,
 };
 use crate::{
@@ -141,6 +142,10 @@ pub struct Talk {
     looked: Cell<Option<Option<jlong>>>,
     /// Someone wants to write, once the window can open the keyboard.
     writes: Cell<bool>,
+    /// Where the finger came down. Nothing once this touch was a swipe.
+    touch: Cell<Option<(jfloat, jfloat)>>,
+    /// Someone swiped to the members, who come once the list has let the finger go.
+    leaves: Cell<bool>,
 }
 
 impl Talk {
@@ -276,6 +281,8 @@ impl Talk {
             behind: Cell::new(false),
             looked: Cell::new(None),
             writes: Cell::new(false),
+            touch: Cell::new(None),
+            leaves: Cell::new(false),
             base: Base::new(env, frame)?,
         })
     }
@@ -804,15 +811,32 @@ impl Screen for Talk {
         Ok(true)
     }
 
-    /// Every touch on the list, before its rows get it. They get all of it.
+    /// Every touch on the list, before its rows get it. They get all of it, except for the rest of
+    /// a swipe to the members.
     fn touched(
         &self,
         env: &mut Env,
-        _: &Host,
+        host: &Host,
         action: jint,
-        (_, y): (jfloat, jfloat),
+        (x, y): (jfloat, jfloat),
     ) -> Result<Goes> {
-        self.touches.touched(env, &self.list, action, y)
+        let goes = self.touches.touched(env, &self.list, action, y)?;
+        match (action, self.touch.get()) {
+            // The members belong to the conversation, and not to one of its threads.
+            (DOWN, _) => self.touch.set(self.room.thread.is_none().then_some((x, y))),
+            (MOVE, Some((from_x, from_y))) => {
+                let style = &host.style;
+                let (far, went) = (style.px(SWIPE) as f32, (x - from_x, y - from_y));
+                if swiped(went, far, style.right_to_left) == Some(true) {
+                    self.touch.set(None);
+                    self.leaves.set(true);
+                    self.list.soon(env)?;
+                    return Ok(Goes::Nowhere);
+                }
+            }
+            _ => {}
+        }
+        Ok(goes)
     }
 
     fn text_changed(&self, env: &mut Env, _: &Host, text: String) -> Result<()> {
@@ -953,6 +977,10 @@ impl Screen for Talk {
     fn later(&self, env: &mut Env) -> Result<()> {
         self.list.ready();
         self.touches.later(env, &self.list, |at| self.row_id(at))?;
+        if self.leaves.take() {
+            let members = Action::OpenMembers(self.room.account, self.room.channel.clone());
+            return self.app.act(env, &members, &Typed::default());
+        }
         if let Some(place) = self.list.place(env)? {
             let at_end = self.list.reading(env)?.is_none();
             self.app.near(env, &self.room, place.row < NEAR, at_end)?;

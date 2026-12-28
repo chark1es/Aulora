@@ -94,6 +94,9 @@ invite belongs to the first account that it can be for, and is gone when that on
 a made-up workspace. [`review`](src/review.rs) answers the real client in the place of a server, so these are the real
 screens, and nothing for it reaches the network. An app needs no code for this. It has a film, a sound and a text to open, no files to add, and no calls.
 
+**When it ticks.** `Hint::Tick` asks for a short vibration. [`ticks`](src/ticks.rs) says for which taps, so no app decides
+that itself.
+
 **A newer version.** `Hint::Store` asks for this app's page in the phone's store.
 
 ## Conversations
@@ -314,6 +317,8 @@ another screen, and takes the keyboard away. Only the buttons may change.
 - **Folders and tags** remember how they were when someone began. If somebody else changes the same meanwhile, the
   screen says so and asks. Neither answer is the main button, because the keyboard presses that one.
 - **The rows of a text aren't made anew with every letter,** only with the next pause: nobody sees them then.
+- **The order of the lists** is what someone chose under "Sort by": last changed, last made, or by title. It holds for
+  every list of this account, and the notebook keeps it on the device.
 - **After a restart** the library, the note and its fields are open again. What someone wrote is a draft in the store.
 - **When access ends,** every screen of notes closes, on every stack. The person's own lines are offered for copying.
 
@@ -348,8 +353,12 @@ Most screens of boards are ordinary lists, questions and texts. An app has to dr
 | --- | --- |
 | `wall(account, board)` | The names of the columns with their counts, which one is in view, and the rows of each by ID, with something that differs when a row does |
 | `walled(account, board, column, at)` | One card, when the list of its column asks for it, with what a tap and a long press do |
-| `show_column(account, board, column)` | Someone swiped to this column |
-| `drop_card(account, board, card, (column, before), now)` | Someone dragged a card, and let it go in front of this row or below all of them |
+| `show_column(account, board, column)` | Someone swiped to this column. It ticks if it is another one |
+| `drop_card(account, board, card, (column, below), now)` | Someone dragged a card, and let it go above these rows, as they saw them |
+
+[`board::drag`](src/board/drag.rs) decides what a finger means that carries a card: where the gap goes, and when the next
+column comes into view. While a card is carried, the rows stay as they are, whatever others do. So the place is named by
+the rows below it, and the first one of them that is still there counts.
 
 Everything that dragging does is in the menu of a card too, for whoever can't drag. `Tile::spoken` has a whole card for
 a screen reader, and `Head::spoken` the name of a column.
@@ -369,6 +378,9 @@ A touched notice about a card opens the card on its board, and none comes for a 
 - **Members, a profile, a private note, a new conversation, one's own status, an invite, timeouts and bans** are
   lists and texts. An app draws nothing for them. `Kind::Find` stands above a list of people, and the keyboard waits
   for a tap there: ask `Kind::opens_keyboard`.
+- **The members of a conversation:** `Action::OpenMembers`, for a swipe from it against the way that goes back, and in its
+  menu for whoever can't swipe. A private channel and a conversation show [their own people](src/people/inside.rs), and
+  a public channel everybody. A thread has none.
 - **A channel's menu** is what `Row::more` opens on the first screen of a workspace.
 - **Pictures of people:** `Face::drawing` has the generated one as shapes, for as long as there is no uploaded one. Draw it
   on `surface-3`, and keep it by `seed` and size.

@@ -34,6 +34,7 @@
     void notifyItemRangeChanged(int, int);
     void notifyItemRangeInserted(int, int);
     void notifyItemRangeRemoved(int, int);
+    void notifyItemMoved(int, int);
     void notifyDataSetChanged();
 }
 -keep class androidx.recyclerview.widget.RecyclerView$ViewHolder {

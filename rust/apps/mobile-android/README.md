@@ -434,7 +434,10 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
   channel of others. They are back after a restart, from what Android's key store sealed.
 - Without a network the app says so, and it goes on by itself once there is one again.
 - A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
+- A swipe across the messages leads to the members, and going back to the messages.
 - A card is made on a board, moved from its menu, and found in the next column with a swipe.
+- A finger that holds a card and lets go gets its menu. One that takes the card to the edge gets the next column, and the
+  card stays where it lets go.
 - Somebody else changes the title that this person is writing, and both titles are there to choose from.
 - Somebody takes a board away while this person writes on it. The board goes, and the words stay for copying.
 - In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one

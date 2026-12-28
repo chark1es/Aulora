@@ -18,7 +18,7 @@ use aulora_api::{
     notes::{CreateNote, Library, Note, NoteChange, NotePage, NoteSummary},
 };
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_client_notes::Which;
+use aulora_client_notes::{Order, Which};
 use aulora_storage::{Account, KeyError, MemoryBackend, Options, SecretVault, Store, VaultKeys};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -466,6 +466,29 @@ fn what_was_typed_survives_a_restart_and_leaves_with_the_connection() {
     assert_eq!(args["body"], "one two");
     app.done(&op, json!(2));
     assert_eq!(app.saving("a"), Saving::Saved);
+}
+
+#[test]
+fn the_device_remembers_the_order_of_the_lists() {
+    let mut app = opened();
+    let names = |app: &App| -> Vec<String> {
+        let list = app.book().list(&Which::All).into_iter();
+        list.map(|note| note.id.to_string()).collect()
+    };
+    let before = names(&app);
+    app.call(|book, now| book.sort_by(Order::Title, now));
+    let after = names(&app);
+    assert_eq!(app.book().order(), Order::Title);
+    // It isn't something that nobody has saved.
+    assert!(app.book().unsaved_mark().is_none() && !has_unsaved(&app.store).unwrap());
+    app.restart();
+    app.call(Notebook::open_library);
+    assert_eq!((app.book().order(), names(&app)), (Order::Title, after));
+    // Going back is remembered too.
+    app.call(|book, now| book.sort_by(Order::Updated, now));
+    app.restart();
+    app.call(Notebook::open_library);
+    assert_eq!((app.book().order(), names(&app)), (Order::Updated, before));
 }
 
 #[test]

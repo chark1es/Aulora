@@ -57,6 +57,18 @@ pub fn answers() {
         .wait();
 }
 
+/// A finger that goes across the messages leads to the members, and going back to the messages.
+pub fn leads_to_members() {
+    let app = open(LAKE);
+    if !leaves_out("swipe") {
+        app.swipe_left();
+    }
+    app.shows("Members");
+    app.begins(Kind::Row, MIRA).wait();
+    way_back(&app).tap();
+    app.element(Kind::Area, "Message").wait();
+}
+
 /// One emoji out of all, found by its name and said by it. Then Mira takes the same one.
 pub fn reacts() {
     let said = once("The hut has a new roof");
