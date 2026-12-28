@@ -223,6 +223,10 @@ the message that quotes it.
   an answer, and the browser asks before the page is left meanwhile.
 - **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
   [asks once](features/attachments/src/care.rs) about everything that was picked together.
+- **Pasting.** The tests paste a picture with the keys only in Chromium. In Firefox the test looks at what the
+  browser offers and leaves out the rest if that is no picture, because Firefox without a window may keep
+  only text on its clipboard. So with the keys this was never proven in Firefox, and not at all in Safari. What
+  the client does with a pasted file is tested in all three.
 - **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Everything else can be
   saved to disk. Two versions that wait for a decision are shown with author and time. The desktop app decides.
 
@@ -284,7 +288,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
 | Later: lists of files | 30 kB (now 24 kB) |
 | Later: one file | 35 kB (now 29 kB) |
-| Later: dialogs of channels | 40 kB (not measured yet) |
+| Later: dialogs of channels | 25 kB (was 18 kB without the search for people) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |

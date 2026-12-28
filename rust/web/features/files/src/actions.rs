@@ -9,7 +9,7 @@ use aulora_client_files::rights::{Allowed, Rights};
 use aulora_web_identity::run;
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Choice, Confirm, Dialog, For, Show, TextField, Toggle};
-use aulora_web_workspace::{PeoplePicker, workspace};
+use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
 use std::collections::BTreeSet;
 
@@ -208,7 +208,7 @@ pub fn FileDialog(
                         }
                     }
                 >
-                    <PeoplePicker chosen />
+                    {choose_people(chosen, false)}
                     <button
                         class="button primary"
                         type="button"
