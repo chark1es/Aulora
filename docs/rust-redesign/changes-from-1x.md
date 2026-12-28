@@ -117,6 +117,20 @@ no moderators.
 | Sensitive changes needed a session. | They need a password or code from the last ten minutes. | Everyone, now and then | Nothing |
 | `SETUP_TOKEN` could be short. | It needs 16 characters. | Automated installs | Use a longer one |
 
+## Connected accounts and GitHub
+
+Google Calendar is new in 2.0, so nothing changes there.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| People pasted a personal access token. | They connect through the operator's GitHub App. Pasted tokens aren't imported. | **Everyone who connected GitHub** has to do it once more. Links on cards stay. | Register a GitHub App from the server settings, with one button there and one at GitHub. Without one nobody can browse GitHub. Ask people to delete their old token on GitHub, because Aulora can't. |
+| A token reached every repository that it was made for. | The app sees only repositories whose owners installed it there. | People with repositories of an organization that hasn't installed the app. | Ask the organization to install it. |
+| All repositories came as one list, the last changed first. | The list is grouped by the account that owns them. | People who browse. | Nothing. |
+| Browsing needed the Board addon and `ViewKanban`. | GitHub is a section of its own. Every member can connect. | People without the Board. They can do more. | Leave out the settings to switch GitHub off. |
+| Disconnecting deleted the token here. | It also revokes the grant at GitHub. | Nobody. | Nothing. |
+| Someone in a timeout could browse, and couldn't connect. | The same. They can't comment either. | Nobody. | Nothing. |
+| Linking an item from the browser shared its title without another question. | The person first sees what becomes visible, with a warning for private repositories. | People who link private items. | Nothing. |
+
 ## Import
 
 [The guide](import.md) has the procedure. Everyone signs in once more after the move. The report names

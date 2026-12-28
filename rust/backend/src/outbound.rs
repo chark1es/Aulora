@@ -1,7 +1,7 @@
 //! Requests that the server makes. Every feature sends them through
 //! [`State::outbound`](crate::State::outbound), so a test can answer them.
 use crate::address::is_public;
-use axum::http::Method;
+use axum::http::{HeaderMap, Method};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     fmt,
@@ -13,6 +13,8 @@ use std::{
 
 pub type Sending<'a> = Pin<Box<dyn Future<Output = Result<Reply, Unreachable>> + Send + 'a>>;
 pub type Delivering<'a> = Pin<Box<dyn Future<Output = Result<Reply, Undelivered>> + Send + 'a>>;
+pub type Exchanging<'a> =
+    Pin<Box<dyn Future<Output = Result<(Reply, HeaderMap), Unreachable>> + Send + 'a>>;
 
 /// Can hold secrets in every field, so it has no `Debug`.
 pub struct Request {
@@ -98,6 +100,13 @@ pub trait HttpClient: Send + Sync {
     fn deliver(&self, request: Request) -> Delivering<'_> {
         Box::pin(async move { self.send(request).await.map_err(|_| Undelivered::Unknown) })
     }
+
+    /// [`HttpClient::send`] with the reply's headers, for services that put
+    /// limits, pages and versions there.
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
+        let sending = self.send(request);
+        Box::pin(async move { Ok((sending.await?, HeaderMap::new())) })
+    }
 }
 
 /// An HTTPS address outside of the server's own network, as far as its text
@@ -167,6 +176,18 @@ impl Outbound {
             _ => Err(Undelivered::Unknown),
         }
     }
+
+    /// [`Outbound::send`] with the reply's headers.
+    pub async fn exchange(&self, request: Request) -> Result<(Reply, HeaderMap), Unreachable> {
+        if request.public && public_url(&request.url).is_none() {
+            return Err(Unreachable);
+        }
+        let (timeout, max) = (request.timeout, request.max_reply);
+        match tokio::time::timeout(timeout, self.0.exchange(request)).await {
+            Ok(Ok(answer)) if answer.0.body.len() <= max => Ok(answer),
+            _ => Err(Unreachable),
+        }
+    }
 }
 
 impl fmt::Debug for Outbound {
@@ -225,7 +246,9 @@ impl System {
             .ok_or(Undelivered::NotSent)
     }
 
-    async fn exchange(&self, request: Request) -> Result<Reply, Undelivered> {
+    /// The one place where a request leaves. The other methods drop what their
+    /// callers don't ask for.
+    async fn round_trip(&self, request: Request) -> Result<(Reply, HeaderMap), Undelivered> {
         let client = self.client(request.public)?;
         let mut call = client.request(request.method, request.url);
         for (name, value) in request.headers {
@@ -246,6 +269,7 @@ impl System {
             .get("location")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let headers = reply.headers().clone();
         let mut body = Vec::new();
         while let Some(chunk) = reply.chunk().await.map_err(|_| Undelivered::Unknown)? {
             if body.len() + chunk.len() > request.max_reply {
@@ -253,21 +277,26 @@ impl System {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(Reply {
+        let reply = Reply {
             status: reply.status().as_u16(),
             location,
             body,
-        })
+        };
+        Ok((reply, headers))
     }
 }
 
 impl HttpClient for System {
     fn send(&self, request: Request) -> Sending<'_> {
-        Box::pin(async move { self.exchange(request).await.map_err(|_| Unreachable) })
+        Box::pin(async move { Ok(self.exchange(request).await?.0) })
     }
 
     fn deliver(&self, request: Request) -> Delivering<'_> {
-        Box::pin(self.exchange(request))
+        Box::pin(async move { Ok(self.round_trip(request).await?.0) })
+    }
+
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
+        Box::pin(async move { self.round_trip(request).await.map_err(|_| Unreachable) })
     }
 }
 
@@ -317,6 +346,10 @@ mod tests {
         let inside = Request::get("https://127.0.0.1/").public();
         let result = system.deliver(inside).await;
         assert_eq!(result.err(), Some(Undelivered::NotSent));
+        let inside = Request::get("https://127.0.0.1/").public();
+        assert_eq!(system.send(inside).await.err(), Some(Unreachable));
+        let inside = Request::get("https://127.0.0.1/").public();
+        assert_eq!(system.exchange(inside).await.err(), Some(Unreachable));
     }
 
     #[tokio::test]

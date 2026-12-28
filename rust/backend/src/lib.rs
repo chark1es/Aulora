@@ -7,12 +7,15 @@ mod access;
 mod address;
 mod base;
 mod board;
+mod calendar;
 mod calls;
 mod chat;
 mod command;
+mod connections;
 mod content;
 mod env;
 mod error;
+mod github;
 mod http;
 mod hub;
 mod identity;
@@ -46,7 +49,7 @@ pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{
-    Delivering, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
+    Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
 };
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
@@ -85,6 +88,9 @@ pub fn modules() -> Vec<Module> {
         people::module(),
         board::module(),
         notes::module(),
+        connections::module(),
+        github::module(),
+        calendar::module(),
     ]
 }
 

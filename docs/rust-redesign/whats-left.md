@@ -132,6 +132,10 @@ This work can proceed without Drive or Microsoft:
 | M9 · Web and guests | The web app and guest calls |
 | M10 · Release 2.0 | Final bridge release, distribution, cutover |
 
+**Google Calendar** starts with reading and single events, as the architecture says. Not planned for
+a milestone yet: answering invitations, changing a series or one of its times, and calendars that
+share only when someone is busy.
+
 [The plan](architecture.md#milestones-through-release) has the details and the
 conditions for each one. Its week ranges are for one person.
 
