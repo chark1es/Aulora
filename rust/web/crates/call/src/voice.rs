@@ -6,18 +6,20 @@ use aulora_api::{Id, transcripts::SOCKET};
 use aulora_client_calls::scribe::{
     Act, END, FRAME_BYTES, Refusal, Scribe, Scribing, WAITING, hello,
 };
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use js_sys::{Array, Uint8Array};
 use std::rc::{Rc, Weak};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AudioContext, AudioWorkletNode, CloseEvent, MediaStream, MediaStreamAudioSourceNode,
-    MediaStreamTrack, MessageEvent, MessagePort, WebSocket,
+    AudioContext, AudioContextState, AudioWorkletNode, CloseEvent, MediaStream,
+    MediaStreamAudioSourceNode, MediaStreamTrack, MessageEvent, MessagePort, WebSocket,
 };
 
 /// The code of a connection that was lost.
 const LOST: u16 = 1006;
+/// How many seconds a browser may take to begin reading a microphone.
+const PATIENCE: u32 = 10;
 
 /// What the page does for a voice. It may answer at once or later.
 pub trait Clerk {
@@ -55,6 +57,8 @@ fn now() -> u64 {
 struct Tap {
     context: AudioContext,
     port: MessagePort,
+    /// How often in a row it was found not to have begun. `None` once it has.
+    waits: Cell<Option<u32>>,
     /// A browser may throw away what nobody holds.
     _nodes: (MediaStreamAudioSourceNode, AudioWorkletNode),
     _frames: Closure<dyn FnMut(MessageEvent)>,
@@ -72,6 +76,7 @@ impl Tap {
                 Ok(Self {
                     context,
                     port,
+                    waits: Cell::new(Some(0)),
                     _nodes: nodes,
                     _frames: frames,
                 })
@@ -104,6 +109,20 @@ impl Tap {
 
     fn listen(&self, on: bool) {
         let _ = self.port.post_message(&JsValue::from_bool(on));
+    }
+
+    /// Call it once a second. True if the browser never begins to read, as Firefox does on a
+    /// computer without a sound output. It says nothing about that itself.
+    fn is_dead(&self) -> bool {
+        if self.context.state() == AudioContextState::Running {
+            self.waits.set(None);
+            return false;
+        }
+        // Also after a phone call or another program has stopped it.
+        let _ = self.context.resume();
+        let waits = self.waits.get().map(|waits| waits + 1);
+        self.waits.set(waits);
+        waits.is_some_and(|waits| waits > PATIENCE)
     }
 }
 
@@ -386,7 +405,19 @@ impl Writer for Voice {
     }
 
     fn tick(&self) {
-        self.act(Scribe::tick);
+        let is_dead = {
+            let mut held = self.held.borrow_mut();
+            let is_dead = held.listens && held.tap.as_ref().is_some_and(Tap::is_dead);
+            if is_dead {
+                held.tap = None;
+            }
+            is_dead
+        };
+        if is_dead {
+            self.act(|scribe, _| scribe.unsupported());
+        } else {
+            self.act(Scribe::tick);
+        }
     }
 
     fn ticket(&self, line: u32, answer: Result<String, Refusal>) {
