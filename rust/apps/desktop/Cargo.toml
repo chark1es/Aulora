@@ -16,6 +16,7 @@ aulora-api = { path = "../../crates/api" }
 aulora-api-client = { path = "../../crates/api-client" }
 aulora-client-chat = { path = "../../crates/client-chat" }
 aulora-conversation = { path = "../../crates/conversation" }
+aulora-desktop-board = { path = "../../crates/desktop-board" }
 aulora-feature = { path = "../../crates/feature" }
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-prose = { path = "../../crates/prose" }

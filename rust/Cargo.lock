@@ -772,6 +772,7 @@ dependencies = [
  "aulora-client-chat",
  "aulora-client-files",
  "aulora-conversation",
+ "aulora-desktop-board",
  "aulora-feature",
  "aulora-preferences",
  "aulora-prose",
@@ -793,6 +794,26 @@ dependencies = [
  "windows 0.62.2",
  "zbus 5.19.0",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-desktop-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-boards",
+ "aulora-client-board",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-feature",
+ "aulora-prose",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
 ]
 
 [[package]]
