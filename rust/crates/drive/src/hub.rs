@@ -72,6 +72,8 @@ pub(crate) enum Asked {
     GoogleFiles,
     Picked,
     Terms,
+    /// Of this picked file, by Drive's ID.
+    DriveHistory(String),
     Affected,
     Notices,
     AddGoogle(u64),
