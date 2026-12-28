@@ -4,6 +4,8 @@ allow = [
     "MIT", "MPL-2.0", "NCSA", "Unicode-3.0", "Zlib",
 ]
 confidence-threshold = 0.93
+# Only for browsers, where `rustls-platform-verifier` has no system to ask. No app has it.
+exceptions = [{ crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] }]
 
 [licenses.private]
 ignore = true
