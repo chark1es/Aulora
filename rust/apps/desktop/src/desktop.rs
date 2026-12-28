@@ -413,7 +413,7 @@ impl Desktop {
         let desktop = self.clone();
         shell.update(cx, |_, cx| {
             cx.observe_window_activation(window, move |_, window, cx| {
-                if let Some(alerts) = desktop.alerts.get().cloned() {
+                if let Some(alerts) = desktop.alerts() {
                     // What someone sees now. This window can't be asked before it is done.
                     cx.defer(move |cx| alerts.update(cx, |alerts, cx| alerts.look_around(cx)));
                 }
@@ -747,7 +747,7 @@ impl Desktop {
     /// The reader knows what goes with the app.
     fn end(&self, cx: &mut App) {
         session::agree();
-        if let Some(alerts) = self.alerts.get().cloned() {
+        if let Some(alerts) = self.alerts() {
             alerts.update(cx, |alerts, cx| alerts.close(cx));
         }
         cx.quit();
@@ -1139,7 +1139,7 @@ impl Desktop {
             Event::Notice(id) => {
                 // Also if it leads nowhere any more: someone wants to see Aulora.
                 self.show(cx);
-                if let Some(alerts) = self.alerts.get().cloned() {
+                if let Some(alerts) = self.alerts() {
                     alerts.update(cx, |alerts, cx| alerts.clicked(&id, cx));
                 }
             }
@@ -1173,6 +1173,11 @@ impl Desktop {
         }
     }
 
+    /// What waits for everyone who is signed in here.
+    pub fn alerts(&self) -> Option<Entity<aulora_for_you::Model>> {
+        self.alerts.get().cloned()
+    }
+
     /// The number on the app's icon. False if it is what it was.
     pub fn set_badge(&self, badge: Badge, cx: &App) -> bool {
         if self.badge.replace(badge) == badge {
@@ -1189,7 +1194,7 @@ impl Desktop {
 
     /// The numbers of an account are others.
     pub fn count(&self, account: u64, cx: &mut App) {
-        let (people, alerts) = (self.people.get().cloned(), self.alerts.get().cloned());
+        let (people, alerts) = (self.people.get().cloned(), self.alerts());
         if let (Some(people), Some(alerts)) = (people, alerts) {
             // The model may be changing right now.
             cx.defer(move |cx| {

@@ -10,7 +10,6 @@ aulora-api = { path = "../api" }
 aulora-client-chat = { path = "../client-chat" }
 aulora-client-notices = { path = "../notices" }
 aulora-feature = { path = "../feature" }
-aulora-tokens = { path = "../tokens" }
 aulora-ui-gpui = { path = "../ui-gpui" }
 aulora-workspace = { path = "../workspace" }
 gpui.workspace = true

@@ -189,30 +189,4 @@ fn dock(badge: Badge) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use aulora_client_notices::{Kind, Place};
-
-    #[test]
-    fn a_time_stands_after_the_body() {
-        let mut notice = Notice {
-            id: "n".into(),
-            account: 1,
-            kind: Kind::Meeting,
-            place: Place::ForYou,
-            title: "Trail plan is planned".into(),
-            body: "You are invited.".into(),
-            when: Some(1_800_000_000_000),
-            group: "g".into(),
-            cue: None,
-            until: None,
-        };
-        let utc = || jiff::tz::TimeZone::UTC;
-        let words = "You are invited. Friday, 15 January, 08:00";
-        assert_eq!(body(&notice, utc()), words);
-        notice.body.clear();
-        assert_eq!(body(&notice, utc()), "Friday, 15 January, 08:00");
-        notice.when = None;
-        assert_eq!(body(&notice, utc()), "");
-    }
-}
+mod tests;
