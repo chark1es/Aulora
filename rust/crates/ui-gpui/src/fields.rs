@@ -1,6 +1,7 @@
 //! Text fields for features, such as a form. The composer, the search field and
 //! this one are the same field underneath, with the same keys and accessibility.
 use super::*;
+use std::ops::Range;
 
 /// Keep it for as long as the form is there. Clones are the same field.
 #[derive(Clone)]
@@ -67,10 +68,34 @@ impl Field {
         self.input.read(cx).content.clone()
     }
 
+    /// Whether an input method is composing. Enter is its key then.
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.input.read(cx).marked_range.is_some()
+    }
+
     /// Replaces the text, except while an input method is composing in it.
     pub fn set_value(&self, value: impl Into<SharedString>, cx: &mut App) {
         let value = value.into();
         self.input.update(cx, |input, cx| input.restore(value, cx));
+    }
+
+    /// Where the next letter goes, in bytes. Nothing while text is selected or an input
+    /// method is composing.
+    pub fn caret(&self, cx: &App) -> Option<usize> {
+        self.input.read(cx).only_caret()
+    }
+
+    /// Puts `text` in the place of a part of the value, and the caret behind it. Undo takes
+    /// it back.
+    pub fn replace(&self, range: Range<usize>, text: &str, w: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |input, cx| input.put(range, text, w, cx));
+    }
+
+    /// Up and Down go to whatever is around the field instead of its lines, such as a list
+    /// to choose from.
+    pub fn lend_arrows(&self, lent: bool, cx: &mut App) {
+        self.input.update(cx, |input, _| input.lends_arrows = lent);
     }
 
     /// Empties the field, and forgets what Undo would bring back. Call this once
@@ -86,7 +111,6 @@ impl Field {
     }
 
     /// Calls `f` after every change, and also when only the caret has moved.
-    #[must_use]
     pub fn observe<T: 'static>(
         &self,
         cx: &mut Context<T>,
@@ -97,7 +121,6 @@ impl Field {
 
     /// The label and the field below it.
     pub fn show(&self, colors: Colors, w: &Window, cx: &App) -> impl IntoElement + use<> {
-        let handle = self.focus_handle(cx);
         col()
             .w_full()
             .gap_1()
@@ -106,29 +129,34 @@ impl Field {
                     .text_color(c(colors.text))
                     .whitespace_normal(),
             )
+            .child(self.show_bare(colors, w, cx))
+    }
+
+    /// Only the field, for a place where a placeholder is enough, such as a filter.
+    /// Screen readers still say the label.
+    pub fn show_bare(&self, colors: Colors, w: &Window, cx: &App) -> impl IntoElement + use<> {
+        let handle = self.focus_handle(cx);
+        row()
+            .min_h(s(9))
+            .px_2()
+            .py_1()
+            .gap_2()
+            .rounded(s(1))
+            .bg(c(colors.surface_1))
+            .border_1()
+            .border_color(c(colors.control))
+            .when(handle.is_focused(w), |x| x.shadow(ring(colors)))
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                w.focus(&handle, cx);
+                w.prevent_default();
+            })
             .child(
-                row()
-                    .min_h(s(9))
-                    .px_2()
-                    .py_1()
-                    .gap_2()
-                    .rounded(s(1))
-                    .bg(c(colors.surface_1))
-                    .border_1()
-                    .border_color(c(colors.control))
-                    .when(handle.is_focused(w), |x| x.shadow(ring(colors)))
-                    .on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                        w.focus(&handle, cx);
-                        w.prevent_default();
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(input::themed(&self.input, colors, cx)),
-                    )
-                    .when(self.password, |x| x.child(self.eye(colors, cx))),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(input::themed(&self.input, colors, cx)),
             )
+            .when(self.password, |x| x.child(self.eye(colors, cx)))
     }
 
     fn eye(&self, colors: Colors, cx: &App) -> Control {
@@ -218,5 +246,59 @@ mod tests {
         v.run_until_parked();
         assert_eq!(value(&mut v, 1), "");
         assert_eq!(role(&tree(&mut v), "password"), "PasswordInput");
+    }
+
+    #[test]
+    fn a_list_beside_the_field_can_have_its_arrow_keys() {
+        struct Chooser(Field, Vec<String>);
+        impl Render for Chooser {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let field = self.0.show(Scheme::Dark.palette(), w, cx);
+                let heard = cx.listener(|this: &mut Self, e: &KeyDownEvent, _, _| {
+                    this.1.push(e.keystroke.key.clone());
+                });
+                div().size_full().on_key_down(heard).child(field)
+            }
+        }
+        let (mut shell, _) = crate::tests::shell();
+        let window = shell.cx.open_window(size(px(600.), px(400.)), |w, cx| {
+            let field = Field::text("about", "About you", 3, cx);
+            w.focus(&field.focus_handle(cx), cx);
+            Chooser(field, vec![])
+        });
+        let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
+        let root = window.root(&mut v.cx).unwrap();
+        let field = v.update(|_, cx| root.read(cx).0.clone());
+        let caret = |v: &mut VisualTestContext| v.update(|_, cx| field.caret(cx));
+        v.simulate_input("hi @th");
+        let heard = |v: &mut VisualTestContext| v.update(|_, cx| root.read(cx).1.clone());
+        let arrows = |v: &mut VisualTestContext| {
+            let keys = heard(v).into_iter();
+            keys.filter(|key| key == "up" || key == "down").count()
+        };
+        press(&mut v, "up");
+        assert_eq!((arrows(&mut v), caret(&mut v)), (0, Some(0)));
+        press(&mut v, "down");
+        v.update(|_, cx| field.lend_arrows(true, cx));
+        press(&mut v, "up");
+        press(&mut v, "down");
+        assert_eq!((arrows(&mut v), caret(&mut v)), (2, Some(6)));
+
+        v.update(|w, cx| field.replace(3..6, "@Theo ", w, cx));
+        v.run_until_parked();
+        let value = |v: &mut VisualTestContext| v.update(|_, cx| field.value(cx).to_string());
+        assert_eq!(value(&mut v), "hi @Theo ");
+        assert_eq!(caret(&mut v), Some(9));
+        press(
+            &mut v,
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+        );
+        assert_eq!(value(&mut v), "hi @th");
+        press(&mut v, "shift-left");
+        assert_eq!(caret(&mut v), None);
     }
 }

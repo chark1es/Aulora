@@ -121,6 +121,7 @@ fn the_server_list_keeps_every_control_within_reach_at_any_text_size() {
                     for_you: 3,
                     unread: true,
                     live: true,
+                    account: None,
                 });
             }
             s.set_profile(profile, cx).unwrap();

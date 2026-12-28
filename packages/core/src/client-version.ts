@@ -35,7 +35,8 @@ export function compareClientVersions(current: string, reference: string): numbe
 /**
  * Resolves the update state for a running client. The required gate wins over
  * the recommended notice; an unparseable version or policy is ignored rather
- * than blocking a client we cannot compare.
+ * than blocking a client we cannot compare. A newer major version is never just
+ * recommended: that app could not open this server any more.
  */
 export function clientVersionState(
   currentVersion: string,
@@ -51,9 +52,43 @@ export function clientVersionState(
   const recommended = policy?.recommendedClientVersion?.trim();
   if (recommended !== undefined && recommended.length > 0) {
     const compared = compareClientVersions(currentVersion, recommended);
-    if (compared !== null && compared < 0) {
+    if (compared !== null && compared < 0 && majorOf(currentVersion) === majorOf(recommended)) {
       return "recommended";
     }
   }
   return "ok";
+}
+
+/**
+ * Has the apps of 2.x for every system. It is built in, because a server must
+ * not decide what people install.
+ */
+export const NEXT_APPS_PAGE = "https://github.com/chark1es/Aulora/releases/tag/apps-stable";
+
+/**
+ * Whether a server asks for the next major version of the app.
+ *
+ * - `none`: it doesn't.
+ * - `waiting`: it is still moving. The new app could not open it yet, and the
+ *   operator may still go back.
+ * - `ready`: it has moved, so the new app is the one to get.
+ */
+export type MajorMove = "none" | "waiting" | "ready";
+
+export function majorMove(
+  currentVersion: string,
+  policy: ClientVersionPolicy | null | undefined,
+  serverVersion: string | null | undefined,
+): MajorMove {
+  const current = majorOf(currentVersion);
+  const needed = majorOf(policy?.minClientVersion);
+  if (current === null || needed === null || needed <= current) {
+    return "none";
+  }
+  const server = majorOf(serverVersion);
+  return server !== null && server < needed ? "waiting" : "ready";
+}
+
+function majorOf(version: string | null | undefined): number | null {
+  return parseSemver(version ?? "")?.major ?? null;
 }

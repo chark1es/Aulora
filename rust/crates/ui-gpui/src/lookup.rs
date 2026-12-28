@@ -379,7 +379,7 @@ impl Shell {
             .filter_map(|(route, found)| self.conversation_row(route, query, Matches::new(found)))
             .collect();
         self.work_results(query, &mut rows, cx);
-        Self::feature_results(query, &mut rows, cx);
+        self.feature_results(query, &mut rows, cx);
         let search = &mut self.lookup;
         search.index = same
             .then(|| search.rows.get(search.index))
@@ -397,6 +397,10 @@ impl Shell {
         };
         let route = target.route();
         let phrase = (row.matches != 0).then(|| self.lookup.query.clone());
+        if let Destination::Found(page) = target {
+            let server = self.server_info(cx).id.clone();
+            features::search(page, &server, self.lookup.query.trim(), cx);
+        }
         self.visit(route, false, false, false, w, cx);
         self.search.update(cx, |f, cx| f.reset(w, cx));
         self.lookup = Search::default();

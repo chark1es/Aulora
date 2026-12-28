@@ -440,7 +440,7 @@ impl Shell {
         );
         // Without samples, these are all there is to offer.
         if !q.is_empty() || self.server_info(cx).live {
-            let features = features::destinations(cx);
+            let features = features::destinations(&self.server_info(cx).id, cx);
             items.extend(
                 features
                     .into_iter()

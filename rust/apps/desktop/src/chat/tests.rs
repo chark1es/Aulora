@@ -1,0 +1,678 @@
+//! The whole view, with real accounts and a store in memory. The test plays the server, and
+//! nothing here ever reaches a network.
+use super::{
+    lane::{day_name, why},
+    *,
+};
+use crate::{
+    desktop::{
+        Desktop,
+        tests::{start, type_in, windows},
+    },
+    people::id_of,
+};
+use aulora_account::{Do, Event, Kept, Saved, fixtures};
+use aulora_api::{
+    Code, Failure, Server,
+    access::Permission,
+    chat::{ChannelSnapshot, Located, Mentions, Replies, ThreadView, Window as Messages},
+};
+use aulora_api_client::{Origin, Reply, Secret};
+use aulora_client_chat::text::Unsendable;
+use aulora_ui_gpui::Shell;
+use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
+use jiff::civil::date;
+use serde_json::{Value, json};
+use std::{rc::Rc, time::Duration};
+
+fn id(text: &str) -> Id {
+    fixtures::id(text)
+}
+
+fn message(seq: i64, author: &str, body: &str) -> Message {
+    Message {
+        id: id(&format!("m{seq}")),
+        channel: id("general"),
+        seq,
+        author: id(author),
+        // Far apart, so that each has its name.
+        at: 1_800_000_000_000 + seq * 600_000,
+        body: Some(body.into()),
+        thread: None,
+        reply_to: None,
+        attachments: vec![],
+        mentions: Mentions::default(),
+        mentions_me: false,
+        reactions: vec![],
+        replies: None,
+        edited_at: None,
+        deleted_at: None,
+        pinned_at: None,
+        system: None,
+    }
+}
+
+/// Mira's app, with a window on the channel `general`.
+struct Stage {
+    desktop: Rc<Desktop>,
+    people: Entity<People>,
+    window: WindowHandle<Shell>,
+    socket: u64,
+    /// What went to the server on the connection.
+    frames: Vec<Value>,
+    /// Requests that wait for an answer: ticket and path.
+    asked: Vec<(u64, String)>,
+    _events: async_channel::Receiver<crate::Event>,
+}
+
+impl Stage {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let (desktop, events) = start(cx);
+        // The store has a thread of its own.
+        cx.executor().allow_parking();
+        let people = cx.update(People::played);
+        cx.update(|cx| desktop.connect(people.clone(), cx));
+        let opener = desktop.clone();
+        cx.update(|cx| crate::open(opener, None, &[], crate::DEFAULT_SIZE, None, cx));
+        let window = windows(&desktop, cx)[0];
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.simulate_accessibility_activation();
+        let mut this = Self {
+            desktop,
+            people,
+            window,
+            socket: 0,
+            frames: vec![],
+            asked: vec![],
+            _events: events,
+        };
+        let mira = Kept {
+            origin: Origin::parse("https://chat.example.org").unwrap(),
+            user: id("mira"),
+            session: id("s1"),
+            token: Secret::new("t0ken"),
+        };
+        let saved = Saved {
+            accounts: vec![mira],
+            visit: None,
+        };
+        this.happens(Event::Recalled(Ok(saved)), cx);
+        this.wait("a connection", cx, |this, _| this.socket != 0);
+        this.hear(
+            Server::Welcome {
+                epoch: 1_800_000_000_000,
+                user: id("mira"),
+                session: id("s1"),
+            },
+            cx,
+        );
+        this.snapshot("user:mira", 1, fixtures::user(true, &[], false), cx);
+        let mut general = fixtures::channel("general", "text", 0);
+        let rights = [
+            Permission::ViewChannel,
+            Permission::ReadHistory,
+            Permission::SendMessages,
+            Permission::SendInThreads,
+            Permission::CreateThreads,
+            Permission::AddReactions,
+            Permission::PinMessages,
+        ];
+        let rights = rights
+            .into_iter()
+            .fold(0_u64, |all, one| all | (1 << one as u64));
+        general["permissions"] = json!(rights.to_string());
+        let workspace = fixtures::workspace(&[], &[general]);
+        this.snapshot("workspace", 1, workspace, cx);
+        let id = this.server(cx);
+        let link = format!("aulora://open/{id}/chat/channel/general");
+        cx.update(|cx| this.desktop.follow(&link, cx));
+        this.wait("the channel's stream", cx, |this, _| {
+            let own =
+                |frame: &Value| frame["type"] == "subscribe" && frame["stream"] == "chat:general";
+            this.frames.iter().any(own)
+        });
+        this
+    }
+
+    /// The account's name in the shell.
+    fn server(&self, cx: &mut TestAppContext) -> SharedString {
+        cx.update(|cx| id_of(&self.people.read(cx).accounts().all()[0]).unwrap())
+    }
+
+    /// Until `done`, which can depend on the store's thread.
+    fn wait(
+        &mut self,
+        what: &str,
+        cx: &mut TestAppContext,
+        done: impl Fn(&Self, &mut TestAppContext) -> bool,
+    ) {
+        for _ in 0..2_000 {
+            cx.run_until_parked();
+            for order in cx.update(|cx| self.people.read(cx).orders()) {
+                match order {
+                    Do::Open { socket, .. } => self.socket = socket,
+                    Do::Frame { text, .. } => {
+                        self.frames.push(serde_json::from_str(&text).unwrap());
+                    }
+                    Do::Send { ticket, ask, .. } => self.asked.push((ticket, ask.path)),
+                    _ => {}
+                }
+            }
+            if done(self, cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what} never came. The server got {:?}", self.frames);
+    }
+
+    fn happens(&self, event: Event, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            self.people
+                .update(cx, |people, cx| people.hear_of(event, cx))
+        });
+        cx.run_until_parked();
+    }
+
+    fn hear(&self, frame: Server, cx: &mut TestAppContext) {
+        let socket = self.socket;
+        self.happens(Event::Received { socket, frame }, cx);
+    }
+
+    fn snapshot(&self, stream: &str, head: i64, data: Value, cx: &mut TestAppContext) {
+        let stream = stream.to_owned();
+        let frame = Server::Snapshot {
+            stream: stream.clone(),
+            head,
+            data,
+        };
+        self.hear(frame, cx);
+        let cursor = head;
+        self.hear(Server::Ready { stream, cursor }, cx);
+    }
+
+    /// The channel has these messages, and Mira has read up to `read`.
+    fn has(&self, messages: Vec<Message>, read: i64, cx: &mut TestAppContext) {
+        let window = Messages {
+            messages,
+            older: false,
+            newer: false,
+        };
+        let data = serde_json::to_value(ChannelSnapshot { window, read }).unwrap();
+        self.snapshot("chat:general", 10, data, cx);
+    }
+
+    fn event(&self, seq: i64, message: &Message, cx: &mut TestAppContext) {
+        let frame = Server::Event {
+            stream: "chat:general".into(),
+            seq,
+            kind: "message".into(),
+            data: Some(serde_json::to_value(message).unwrap()),
+        };
+        self.hear(frame, cx);
+    }
+
+    /// Waits for a question of this kind, and answers all of them.
+    fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
+        let path = format!("/{query}");
+        self.wait(query, cx, |this, _| {
+            this.asked.iter().any(|(_, to)| to.ends_with(&path))
+        });
+        for (ticket, to) in std::mem::take(&mut self.asked) {
+            if !to.ends_with(&path) {
+                self.asked.push((ticket, to));
+                continue;
+            }
+            let reply = Reply {
+                status: 200,
+                body: answer.to_string(),
+            };
+            let event = Event::Replied {
+                ticket,
+                reply: Some(reply),
+                refused: None,
+            };
+            self.happens(event, cx);
+        }
+    }
+
+    fn name_everyone(&mut self, cx: &mut TestAppContext) {
+        let all = json!([fixtures::person("theo", "Theo Park", None)]);
+        self.answer("people.by_id", &all, cx);
+    }
+
+    /// The server says where a message is that a tab goes to.
+    fn locate(&mut self, message: Message, root: Message, cx: &mut TestAppContext) {
+        let first = root.clone();
+        let next = super::tests::message(first.seq + 1, "theo", "See you there");
+        let window = Messages {
+            messages: vec![first, next],
+            older: false,
+            newer: false,
+        };
+        let located = Located {
+            message,
+            root: Some(root),
+            window,
+        };
+        let located = serde_json::to_value(located).unwrap();
+        self.answer("chat.locate", &located, cx);
+    }
+
+    /// Everything that a screen reader finds in the window.
+    fn page(&self, cx: &mut TestAppContext) -> String {
+        let mut view = VisualTestContext::from_window(self.window.into(), cx);
+        view.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.debug_a11y_tree_json().unwrap()
+        })
+    }
+
+    fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
+        let mut view = VisualTestContext::from_window(self.window.into(), cx);
+        for key in keys.split(' ') {
+            view.simulate_keystrokes(key);
+            // A button answers when the key comes up again.
+            let keystroke = Keystroke::parse(key).unwrap();
+            view.simulate_event(KeyUpEvent { keystroke });
+        }
+        view.run_until_parked();
+    }
+
+    /// The name of what has the keyboard.
+    fn focused(&self, cx: &mut TestAppContext) -> String {
+        let page: Value = serde_json::from_str(&self.page(cx)).unwrap();
+        let focus = page["gpui_focus"].as_str().unwrap_or_default();
+        let label = page["nodes"][focus]["aria"]["label"].as_str();
+        label.unwrap_or_default().to_owned()
+    }
+
+    /// Goes on with Tab until something with this name has the keyboard.
+    fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
+        let mut passed = vec![];
+        for _ in 0..60 {
+            let here = self.focused(cx);
+            if here == name {
+                return;
+            }
+            passed.push(here);
+            self.press("tab", cx);
+        }
+        panic!("Tab never came to {name}, only to {passed:?}");
+    }
+
+    /// The operations with this name that went out.
+    fn left(&self, name: &str) -> Vec<&Value> {
+        let own = self.frames.iter().filter(|frame| frame["name"] == name);
+        own.collect()
+    }
+}
+
+#[test]
+fn a_day_has_the_shortest_name_that_is_clear() {
+    let today = date(2026, 12, 28);
+    for (day, name) in [
+        (today, "Today"),
+        (date(2026, 12, 27), "Yesterday"),
+        (date(2026, 12, 24), "Thursday, 24 December"),
+        (date(2025, 12, 28), "28 December 2025"),
+    ] {
+        assert_eq!(day_name(day, today), name);
+    }
+    let new_year = date(2027, 1, 1);
+    assert_eq!(day_name(date(2026, 12, 31), new_year), "Yesterday");
+}
+
+#[test]
+fn a_message_that_is_too_long_says_by_how_much() {
+    assert_eq!(why(Unsendable::Empty), None);
+    assert!(why(Unsendable::TooLong(1)).unwrap().contains("one"));
+    assert!(why(Unsendable::TooLong(12)).unwrap().contains("12"));
+}
+
+#[gpui::test]
+fn messages_are_read_written_and_sent(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let first = message(1, "theo", "The **tiles** are ready");
+    stage.has(vec![first, message(2, "theo", "See you there")], 2, cx);
+    stage.name_everyone(cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("general") && page.contains("Theo Park"),
+        "{page}"
+    );
+    // The marks are drawn, and not read out.
+    assert!(page.contains("The tiles are ready") && !page.contains("**"));
+
+    // The keyboard is in the composer from the start.
+    type_in(stage.window, "On my way", cx);
+    stage.wait("the signal that Mira types", cx, |this, _| {
+        this.frames.iter().any(|frame| frame["kind"] == "typing")
+    });
+    stage.press("enter", cx);
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    let sent = stage.left("chat.send")[0].clone();
+    assert_eq!(sent["args"]["body"], "On my way");
+    assert_eq!(sent["args"]["channel"], "general");
+    let page = stage.page(cx);
+    assert!(page.contains("Sending…"));
+    // The server has it, and says so in both ways.
+    let op = id(sent["op"].as_str().unwrap());
+    let own = message(3, "mira", "On my way");
+    stage.event(11, &own, cx);
+    let output = json!({"id": "m3", "seq": 3, "at": own.at});
+    stage.hear(Server::Done { op, output }, cx);
+    stage.wait("the end of sending", cx, |this, cx| {
+        !this.page(cx).contains("Sending…")
+    });
+    assert!(stage.page(cx).contains("You, "));
+    // Enter sent it once, and the field is empty.
+    stage.press("enter", cx);
+    assert_eq!(stage.left("chat.send").len(), 1);
+}
+
+#[gpui::test]
+fn only_what_someone_sees_counts_as_read(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let all = vec![message(1, "theo", "One"), message(2, "theo", "Two")];
+    stage.has(all, 1, cx);
+    stage.name_everyone(cx);
+    assert!(stage.page(cx).contains("Two"));
+    // Longer than a glance.
+    let read = |stage: &mut Stage, cx: &mut TestAppContext| {
+        stage.page(cx);
+        std::thread::sleep(Duration::from_millis(600));
+        cx.executor().advance_clock(Duration::from_millis(600));
+        stage.wait("nothing", cx, |_, _| true);
+        let marks = stage.left("chat.mark_read").into_iter();
+        marks
+            .map(|mark| mark["args"]["seq"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&mut stage, cx), [2]);
+    // Another app is in front.
+    VisualTestContext::from_window(stage.window.into(), cx).deactivate_window();
+    stage.event(11, &message(3, "theo", "Three"), cx);
+    assert_eq!(read(&mut stage, cx), [2]);
+    let _ = stage.window.update(cx, |_, w, _| w.activate_window());
+    cx.run_until_parked();
+    assert_eq!(read(&mut stage, cx), [2, 3]);
+}
+
+#[gpui::test]
+fn lost_access_leaves_only_what_the_person_wrote(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Between us")], 1, cx);
+    stage.name_everyone(cx);
+    type_in(stage.window, "Half a thought", cx);
+    let error = Failure {
+        code: Code::Denied,
+        message: "No.".into(),
+        retry_after_ms: None,
+    };
+    let stream = "chat:general".into();
+    stage.hear(Server::Closed { stream, error }, cx);
+    let (notice, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(notice, "Some of your work couldn’t come along");
+    assert!(detail.contains("Half a thought") && !detail.contains("Between us"));
+    assert!(!stage.page(cx).contains("Between us"));
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn everything_about_a_message_works_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let own = message(2, "mira", "On my wya");
+    stage.has(vec![message(1, "theo", "Ready?"), own.clone()], 2, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    // One step from the composer to the newest message, and Up to the one before.
+    stage.press("shift-tab", cx);
+    assert!(stage.focused(cx).contains("On my wya"));
+    stage.press("up", cx);
+    assert!(stage.focused(cx).starts_with("Theo Park"));
+    // Someone else's message can't be changed.
+    assert!(!stage.page(cx).contains("Edit message"));
+    stage.tab_to("React with an emoji", cx);
+    stage.press("enter", cx);
+    assert!(
+        stage.focused(cx).contains("Ready?"),
+        "Tab goes on from there"
+    );
+    stage.tab_to("Heart", cx);
+    stage.press("enter", cx);
+    stage.wait("the reaction", cx, |this, _| {
+        !this.left("chat.react").is_empty()
+    });
+    let args = json!({"message": "m1", "emoji": "❤️", "on": true});
+    assert_eq!(stage.left("chat.react")[0]["args"], args);
+
+    stage.press("down", cx);
+    stage.tab_to("Edit message", cx);
+    stage.press("enter", cx);
+    // The field has the text and the keyboard.
+    assert_eq!(stage.focused(cx), "Edit message");
+    stage.press("backspace backspace backspace w a y enter", cx);
+    stage.wait("the new text", cx, |this, _| {
+        !this.left("chat.edit").is_empty()
+    });
+    let edit = stage.left("chat.edit")[0].clone();
+    assert_eq!(edit["args"], json!({"message": "m2", "body": "On my way"}));
+    let edited = Message {
+        body: Some("On my way".into()),
+        edited_at: Some(own.at + 1),
+        ..own
+    };
+    stage.event(11, &edited, cx);
+    let op = id(edit["op"].as_str().unwrap());
+    let output = Value::Null;
+    stage.hear(Server::Done { op, output }, cx);
+    assert!(stage.page(cx).contains("On my way, edited"));
+    assert_eq!(stage.focused(cx), "Message", "back in the composer");
+
+    stage.press("shift-tab", cx);
+    stage.tab_to("Delete message", cx);
+    stage.press("enter", cx);
+    assert_eq!(cx.pending_prompt().unwrap().0, "Delete this message?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(stage.left("chat.delete").is_empty());
+}
+
+#[gpui::test]
+fn a_thread_opens_beside_the_channel(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let root = Message {
+        replies: Some(Replies {
+            count: 1,
+            last_at: 0,
+            people: vec![id("theo")],
+        }),
+        ..message(1, "theo", "Where do we meet?")
+    };
+    stage.has(vec![root.clone()], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("1 reply", cx);
+    stage.press("enter", cx);
+    let reply = Message {
+        thread: Some(id("m1")),
+        ..message(2, "theo", "At the boat house")
+    };
+    let thread = ThreadView {
+        root,
+        replies: Messages {
+            messages: vec![reply],
+            older: false,
+            newer: false,
+        },
+        following: false,
+    };
+    let thread = serde_json::to_value(thread).unwrap();
+    stage.answer("chat.thread", &thread, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("At the boat house") && page.contains("Where do we meet?"));
+    // Whoever writes now replies in the thread.
+    assert_eq!(stage.focused(cx), "Reply in the thread");
+    type_in(stage.window, "Fine", cx);
+    stage.press("enter", cx);
+    stage.wait("the reply", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    let sent = &stage.left("chat.send")[0]["args"];
+    assert_eq!(sent["thread"], "m1");
+    assert_eq!(sent["body"], "Fine");
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(!stage.page(cx).contains("At the boat house"));
+}
+
+#[gpui::test]
+fn names_can_be_chosen_while_someone_types(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Who comes along?")], 1, cx);
+    stage.name_everyone(cx);
+    type_in(stage.window, "hi @th", cx);
+    // Who can read this is only asked now, and then what they are called.
+    stage.answer("access.readers", &json!(["mira", "theo", "thea"]), cx);
+    let both = json!([
+        fixtures::person("theo", "Theo Park", None),
+        fixtures::person("thea", "Thea Holm", None),
+    ]);
+    stage.answer("people.by_id", &both, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Thea Holm, person, 1 of 2"), "{page}");
+    // The arrow keys and Enter belong to the list for as long as it is there.
+    stage.press("down", cx);
+    assert!(stage.page(cx).contains("Theo Park, person, 2 of 2"));
+    stage.press("enter", cx);
+    assert!(!stage.page(cx).contains("Theo Park, person"));
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(stage.left("chat.send").is_empty());
+    stage.press("enter", cx);
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    let sent = stage.left("chat.send")[0]["args"].clone();
+    assert_eq!(sent["body"], "hi @Theo Park ");
+    assert_eq!(sent["mentions"]["users"], json!(["theo"]));
+    let op = id(stage.left("chat.send")[0]["op"].as_str().unwrap());
+    let own = message(2, "mira", "hi @Theo Park");
+    stage.event(11, &own, cx);
+    let output = json!({"id": "m2", "seq": 2, "at": own.at});
+    stage.hear(Server::Done { op, output }, cx);
+
+    // Whoever wants none of them says so with Escape, and stays in the composer.
+    type_in(stage.window, "@th", cx);
+    assert!(stage.page(cx).contains("Thea Holm, person, 1 of 2"));
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("Thea Holm, person"));
+    assert_eq!(stage.focused(cx), "Message");
+    stage.press("enter", cx);
+    stage.wait("the second message", cx, |this, _| {
+        this.left("chat.send").len() == 2
+    });
+    assert_eq!(stage.left("chat.send")[1]["args"]["body"], "@th");
+}
+
+#[gpui::test]
+fn a_message_is_found_from_anywhere_and_opens_in_its_place(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let old = message(1, "theo", "The **tiles** are ready");
+    stage.has(
+        vec![old.clone(), message(2, "theo", "See you there")],
+        2,
+        cx,
+    );
+    stage.name_everyone(cx);
+    let mac = cfg!(target_os = "macos");
+    // The field in the title bar hands its phrase on, as no channel has that name.
+    let find = if mac { "cmd-shift-f" } else { "ctrl-shift-f" };
+    stage.press(find, cx);
+    type_in(stage.window, "TILES ready", cx);
+    assert!(stage.page(cx).contains("Search messages"));
+    stage.press("enter", cx);
+    // The server has the last word about each hit.
+    stage.answer("chat.messages", &json!([old]), cx);
+    let page = stage.page(cx);
+    assert!(page.contains("1 message") && page.contains("The tiles are ready"));
+    assert!(!page.contains("See you there"), "{page}");
+    assert_eq!(stage.focused(cx), "Search messages");
+    let result = |name: &str| name.starts_with("Theo Park: The tiles are ready");
+    for _ in 0..10 {
+        if result(&stage.focused(cx)) {
+            break;
+        }
+        stage.press("tab", cx);
+    }
+    assert!(result(&stage.focused(cx)));
+    stage.press("enter", cx);
+    // The channel was open a moment ago, and all of it is here.
+    stage.wait("the message", cx, |this, cx| {
+        let there = this.focused(cx);
+        there.starts_with("Theo Park, ") && there.contains("The tiles are ready")
+    });
+    assert!(stage.page(cx).contains("See you there"));
+
+    stage.tab_to("Copy the link to this message", cx);
+    stage.press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    let server = stage.server(cx);
+    let link = format!("aulora://open/{server}/chat/channel/general?at=m1");
+    assert_eq!(copied, Some(link));
+}
+
+#[gpui::test]
+fn jump_offers_the_channels_of_this_account(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let mac = cfg!(target_os = "macos");
+    stage.press(if mac { "cmd-k" } else { "ctrl-k" }, cx);
+    type_in(stage.window, "gener", cx);
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let nodes = page["nodes"].as_object().unwrap().values();
+    let mut offers = nodes.filter(|node| node["aria"]["role"] == "ListBoxOption");
+    assert!(offers.any(|node| node["aria"]["label"] == "general"));
+}
+
+#[gpui::test]
+fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let root = Message {
+        replies: Some(Replies {
+            count: 1,
+            last_at: 0,
+            people: vec![id("theo")],
+        }),
+        ..message(1, "theo", "Where do we meet?")
+    };
+    let reply = Message {
+        thread: Some(id("m1")),
+        ..message(9, "theo", "At the boat house")
+    };
+    stage.has(vec![message(5, "theo", "Long after that")], 5, cx);
+    stage.name_everyone(cx);
+    let server = stage.server(cx);
+    let link = format!("aulora://open/{server}/chat/channel/general?at=m9");
+    cx.update(|cx| stage.desktop.follow(&link, cx));
+    stage.locate(reply.clone(), root.clone(), cx);
+    let thread = ThreadView {
+        root,
+        replies: Messages {
+            messages: vec![reply],
+            older: false,
+            newer: false,
+        },
+        following: false,
+    };
+    let thread = serde_json::to_value(thread).unwrap();
+    stage.answer("chat.thread", &thread, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Where do we meet?"), "{page}");
+    let there = stage.focused(cx);
+    assert!(there.contains("At the boat house"), "{there}");
+}

@@ -297,7 +297,8 @@ impl Shell {
             self.show_server(next, cx);
             self.arrived = true;
         }
-        for slot in gone.into_iter().filter(|slot| *slot != self.server) {
+        let shown = self.server;
+        for slot in gone.into_iter().filter(|slot| *slot != shown) {
             self.forget_server(slot, cx);
         }
     }

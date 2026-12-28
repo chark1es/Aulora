@@ -28,7 +28,7 @@ impl Shell {
     }
 
     /// What to draw a cover with.
-    pub fn palette(&self) -> &'static t::Palette {
+    pub fn cover_colors(&self) -> &'static t::Palette {
         self.colors()
     }
 
@@ -202,10 +202,8 @@ mod tests {
             ..profile::Profile::default().servers[0].clone()
         };
         let set = |v: &mut VisualTestContext, s: &Entity<Shell>, servers| {
-            let profile = profile::Profile {
-                servers,
-                ..profile::Profile::nobody()
-            };
+            let mut profile = profile::Profile::nobody();
+            profile.servers = servers;
             v.update(|_, cx| s.update(cx, |s, cx| s.set_profile(profile, cx).unwrap()));
             v.run_until_parked();
         };
