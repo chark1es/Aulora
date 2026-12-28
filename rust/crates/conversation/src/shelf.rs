@@ -157,13 +157,17 @@ pub fn has_unsent_words(store: &Store, own: &str, channels: &[Id]) -> Result<boo
     }
     for channel in channels {
         let stream = stream(channel);
-        let mut texts = store.drafts(&stream)?;
+        let found = store.drafts(&stream)?;
+        let mut texts = found.texts;
         // This one names what is quoted, too, which nobody has written.
         let unfinished = readable(store.draft(&stream, UNFINISHED))?.text;
         texts.retain(|text| *text != unfinished);
         let unfinished: Unfinished = serde_json::from_str(&unfinished).unwrap_or_default();
         if !unfinished.edits.is_empty() || texts.iter().any(|text| !text.trim().is_empty()) {
             return Ok(true);
+        }
+        if found.damaged {
+            return Err(Error::Damaged("draft"));
         }
     }
     Ok(false)
@@ -232,7 +236,7 @@ impl Shelf {
     pub(crate) fn written(&self, store: &Store, channel: &Id) -> Vec<Rescued> {
         let stream = stream(channel);
         let unfinished = store.draft(&stream, UNFINISHED).unwrap_or_default().text;
-        let mut texts = store.drafts(&stream).unwrap_or_default();
+        let mut texts = store.drafts(&stream).unwrap_or_default().texts;
         texts.retain(|text| *text != unfinished);
         let edits: Unfinished = serde_json::from_str(&unfinished).unwrap_or_default();
         let edits = edits.edits.into_iter().map(|(message, text)| Rescued {
