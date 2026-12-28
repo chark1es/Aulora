@@ -256,6 +256,12 @@ impl Conversation {
         self.drafts.get(slot).map_or("", String::as_str)
     }
 
+    /// Everything that someone has written here and not sent.
+    pub(crate) fn written(&self) -> impl Iterator<Item = &str> {
+        let texts = self.drafts.values().map(String::as_str);
+        texts.filter(|text| !text.trim().is_empty())
+    }
+
     /// Whether something is written there, or was. Before the store has answered nobody knows.
     pub(crate) fn has_draft(&self, slot: &Slot) -> bool {
         // Also once the store has answered that there is none.

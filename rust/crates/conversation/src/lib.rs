@@ -40,7 +40,7 @@ pub use self::{
     naming::{nameable, named},
     post::{Leave, Post},
     search::{Archives, Fill, Find, Found, Index, Next, Search},
-    shelf::{Edge, Keep, Kept, Shelf, Unfinished},
+    shelf::{Edge, Keep, Kept, Shelf, Unfinished, has_unsent_words},
     talks::{Pressed, Say, Step, Talks},
 };
 

@@ -535,6 +535,16 @@ impl Settings {
             roles: vec![],
             overrides: vec![],
         };
+        self.make_channel(accounts, command, now)
+    }
+
+    /// The same with everything that a new channel can have, such as a topic.
+    pub fn make_channel(
+        &mut self,
+        accounts: &mut Accounts,
+        command: CreateChannel,
+        now: Now,
+    ) -> Step {
         self.make(accounts, &Page::Channels, command, Page::Channel, now)
     }
 

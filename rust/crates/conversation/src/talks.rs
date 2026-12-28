@@ -285,6 +285,20 @@ impl Talks {
         self.trouble
     }
 
+    /// What is written in the conversations that are open, and not sent. The store has the
+    /// others: see [`has_unsent_words`](crate::has_unsent_words).
+    pub fn written(&self) -> impl Iterator<Item = &str> {
+        let late = self.late.values().flat_map(BTreeMap::values);
+        let late = late.map(String::as_str);
+        let open = self.talks.values().flat_map(|talk| talk.talk.written());
+        // Nobody has these but the memory.
+        let unkept = self.unkept.values().filter_map(|keep| match keep {
+            Keep::Draft { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        open.chain(late.chain(unkept).filter(|text| !text.trim().is_empty()))
+    }
+
     pub fn search(&self) -> &Search {
         &self.search
     }
