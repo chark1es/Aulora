@@ -7,10 +7,11 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use crate::app;
+use crate::{app, net};
 
-pub fn run<'local>(env: &mut Env<'local>, _: JClass<'local>, _: jlong, _: jint) -> Result<()> {
+pub fn run<'local>(env: &mut Env<'local>, _: JClass<'local>, _: jlong, what: jint) -> Result<()> {
     match app::running() {
+        Some(app) if what == net::CALLS => app.calls_work(env),
         Some(app) => app.news(env),
         None => Ok(()),
     }

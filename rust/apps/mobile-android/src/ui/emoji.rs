@@ -406,6 +406,14 @@ impl Screen for Emojis {
         &self.base.root
     }
 
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
+    }
+
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
         // The keyboard stays closed: most people look first, and it would cover half of them.
         let listener = SearchListener::new(env, host.id, self.number)?;

@@ -13,6 +13,7 @@ use jni::{
     Env, JavaVM,
     errors::{Error, Result},
     refs::{LoaderContext, Reference},
+    sys::jint,
 };
 
 pub use self::{keys::PhoneKeys, trust::report};
@@ -22,7 +23,7 @@ use crate::{android::*, app::VERSION};
 /// `folder` is private to the app and left out of backups. Without one, nothing is kept.
 pub fn start(env: &mut Env, folder: Option<&Path>) -> Result<Net> {
     load_bindings(env)?;
-    let wake = waker(env)?;
+    let wake = waker(env, NEWS)?;
     let file = folder.map(|folder| folder.join("accounts"));
     Net::start(
         VERSION,
@@ -38,15 +39,19 @@ pub fn start(env: &mut Env, folder: Option<&Path>) -> Result<Net> {
 /// main one in the same way.
 pub fn stores(env: &mut Env, folder: Option<&Path>) -> Result<Stores<PhoneKeys>> {
     let place = folder.map(|folder| Place::new(folder.join("stores"), || PhoneKeys));
-    Ok(Stores::new(place, waker(env)?))
+    Ok(Stores::new(place, waker(env, NEWS)?))
 }
 
-/// Has the main thread ask for news. It can be called from any thread.
-pub fn waker(env: &mut Env) -> Result<impl Fn() -> bool + Send + Sync + use<>> {
+/// What the main thread is woken for: something from the network or a store, or from a call.
+pub const NEWS: jint = 0;
+pub const CALLS: jint = 1;
+
+/// Has the main thread look at one of those. It can be called from any thread.
+pub fn waker(env: &mut Env, what: jint) -> Result<impl Fn() -> bool + Send + Sync + use<>> {
     let looper = Looper::get_main_looper(env)?;
     let handler = Handler::new(env, &looper)?;
     let handler = env.new_global_ref(&handler)?;
-    let notice = NetNotice::new(env, 0, 0)?;
+    let notice = NetNotice::new(env, 0, what)?;
     let notice = env.new_global_ref(&notice)?;
     Ok(move || with_env(|env| handler.post(env, &notice)) == Ok(true))
 }

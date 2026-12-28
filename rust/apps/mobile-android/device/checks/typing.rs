@@ -144,10 +144,22 @@ pub fn cursor(phone: &Phone) -> Outcome {
     keyboard.commit("one three")?;
     holds(phone, "one three")?;
     ensure!(keyboard.select(4, 4)?, "the cursor didn’t move");
+    // Android only passes that on. The app's answer to this shows that it has done it.
+    let before = keyboard.before_cursor()?;
+    ensure!(
+        before == "one ",
+        "the cursor is after “{before}” before the rotation"
+    );
     phone.rotate(1)?;
     phone.open_keyboard(window(phone)?)?;
     // Without a touch in between. The words go where the cursor was.
     let keyboard = phone.connect()?;
+    let before = keyboard.before_cursor()?;
+    ensure!(
+        before == "one ",
+        "the cursor is after “{before}” once it has turned, and the app put it at {}",
+        phone.counter("caret")?
+    );
     keyboard.commit("two ")?;
     holds(phone, "one two three")?;
     phone.rotate(0)?;
