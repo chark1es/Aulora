@@ -208,6 +208,14 @@ check_server() {
   step "they read and answer a message" "${run[@]}" testServerMessage 1/0 || true
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "what somebody else writes comes in" "${run[@]}" testServerNews 1/0 || true
+  step "a card that goes elsewhere isn't in the next column" \
+    "${run[@]}" testBoardMove 0/1 move || true
+  step "a card is made, moved, and found with a swipe" "${run[@]}" testBoardMove 1/0 || true
+  step "nobody else's title is made up" \
+    "${run[@]}" testBoardTwoWrite 0/1 board.update_card || true
+  step "someone decides between two titles" "${run[@]}" testBoardTwoWrite 1/0 || true
+  step "a board that nobody takes away stays" "${run[@]}" testBoardLost 0/1 board.share || true
+  step "a lost board goes, and the words for it stay" "${run[@]}" testBoardLost 1/0 || true
 }
 
 # <simulator> <app>. Without the test runner, to tell the app's faults from the runner's.

@@ -119,6 +119,16 @@ impl App {
         self.element(Kind::Text, text).wait();
     }
 
+    /// A finger goes across the list from right to left.
+    pub fn swipe_left(&self) {
+        // SAFETY: the first table of the app, and a gesture on it.
+        unsafe {
+            let tables: Retained<AnyObject> = msg_send![&*self.0, tables];
+            let first: Retained<AnyObject> = msg_send![&*tables, firstMatch];
+            let () = msg_send![&*first, swipeLeft];
+        }
+    }
+
     /// Types where the focus is. Fails if it is nowhere.
     pub fn types(&self, text: &str) {
         // SAFETY: takes a string.
@@ -156,6 +166,19 @@ impl Element {
         self.wait();
         // SAFETY: takes nothing.
         let () = unsafe { msg_send![&*self.object, tap] };
+    }
+
+    /// Until a menu opens.
+    pub fn hold(&self) {
+        self.wait();
+        // SAFETY: takes seconds.
+        let () = unsafe { msg_send![&*self.object, pressForDuration: 1.5_f64] };
+    }
+
+    /// Without waiting for it.
+    pub fn is_there(&self) -> bool {
+        // SAFETY: a property that every element has.
+        unsafe { msg_send![&*self.object, exists] }
     }
 
     /// What a field holds.

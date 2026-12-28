@@ -39,6 +39,7 @@ use objc2_ui_kit::{
 };
 
 use crate::app;
+use crate::list;
 use crate::screen::{self, Place};
 use crate::talk::{Line, TARGET, names, path, paths};
 
@@ -284,8 +285,12 @@ fn fill(cell: &UITableViewCell, card: Option<&Walled>, mtm: MainThreadMarker) {
         let tap = action("", None, run, mtm);
         let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
         button.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(TARGET, TARGET)));
+        // The row says it, and offers the same.
+        button.setAccessibilityElementsHidden(true, mtm);
         button
     });
+    let offered = card.and_then(|card| card.more.as_ref());
+    list::offer(cell, offered, mtm);
     cell.setAccessoryView(more.as_deref().map(|more| more as &UIView));
     let spoken = tile.map(|tile| string(&tile.spoken()));
     cell.setAccessibilityLabel(spoken.as_deref(), mtm);

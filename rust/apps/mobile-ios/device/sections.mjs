@@ -1,6 +1,6 @@
 // Fills the sections of the checks' workspace, after people.mjs has made it: a library of
-// notes, a board, and another channel. Mira may do everything there. Theo may only read notes, and that through
-// a role of his own, so that a check can take it away.
+// notes, a board, and another channel. Mira may do everything there. Theo may only read notes, and change boards.
+// Each comes from a role that nobody else has, so that a check can take it away.
 //
 // usage: sections.mjs <file for the IDs>, which act.mjs reads
 // Needs NODE_EXTRA_CA_CERTS with the authority of the server.
@@ -10,6 +10,7 @@ import { person } from "./act.mjs";
 
 /** Bits of `Permission` in `aulora-api`. */
 const VIEW_NOTES = 34n;
+const EDIT_KANBAN = 31n;
 /** What everyone may do in a new workspace, but for notes. */
 const USUAL = [0n, 12n, 13n, 14n, 15n, 17n, 21n, 10n, 23n, 24n, 25n, 26n, 30n, 32n, 49n];
 const bits = (all) => String(all.reduce((sum, bit) => sum | (1n << bit), 0n));
@@ -29,6 +30,11 @@ await run("access.assign_role", { user: theo, role: ids.notes });
 
 // Where somebody writes while a check looks on.
 ids.lake = await run("access.create_channel", { kind: "text", name: "lake-path" });
+
+// And everybody could change boards.
+const planners = { name: "Planners", permissions: bits([EDIT_KANBAN]) };
+ids.planners = await run("access.create_role", planners);
+await run("access.assign_role", { user: theo, role: ids.planners });
 
 ids.trips = await run("notes.create_folder", { name: "Trips" });
 ids.autumn = await run("notes.create_folder", { name: "Autumn", parent: ids.trips });
