@@ -12,27 +12,14 @@
 //   POST http://127.0.0.1:38444/act {"who": "mira", "command": "notes.delete", "args": {…}}
 // The answer has what the server returned, or status 500 and why it refused.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
-const SITE = "https://localhost:38443";
-// As in people.mjs of the Android app.
-const PASSWORD = "a-long-Fixture-passphrase-1";
+import { PASSWORD, post } from "../../mobile-android/device/server/people.mjs";
+
+/** Whom people.mjs has made. */
 export const PEOPLE = { mira: "owner@example.test", theo: "theo@example.test" };
-
-async function post(path, data, token) {
-  const headers = { "content-type": "application/json" };
-  if (token) headers.authorization = `Bearer ${token}`;
-  const answer = await fetch(`${SITE}${path}`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(data),
-  });
-  const text = await answer.text();
-  if (!answer.ok) throw new Error(`${path}: ${answer.status} ${text}`);
-  return JSON.parse(text);
-}
 
 /** Someone who is signed in, with their ID, and what they can do. */
 export async function person(name) {
@@ -82,7 +69,7 @@ function listen(ids) {
   server.listen(PORT, "127.0.0.1", () => console.log("act.mjs listens"));
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [file, who, command, args = "{}"] = process.argv.slice(2);
   const ids = JSON.parse(readFileSync(file, "utf8"));
   if (who === "--listen") {
