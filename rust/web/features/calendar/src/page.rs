@@ -10,7 +10,7 @@ use aulora_client_connections::{calendar::View, day::local, words::as_of};
 use aulora_web_connections::{links, offset};
 use aulora_web_identity::run;
 use aulora_web_shell::{Place, Shell};
-use aulora_web_ui::{Dialog, For, Show, Toggle};
+use aulora_web_ui::{Dialog, For, IconButton, Show, Toggle, icon, icons};
 use leptos::prelude::*;
 
 pub fn page(shell: Shell, place: Place) -> AnyView {
@@ -46,7 +46,7 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                         aria-haspopup="dialog"
                         on:click=move |_| desk.write(None)
                     >
-                        "New event"
+                        {icon(icons::PLUS)} "New event"
                     </button>
                 </Show>
                 <Show when=move || face.is_connected()>
@@ -65,9 +65,11 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                     {title}
                 </p>
                 <div class="actions">
-                    <button class="button" type="button" on:click=move |_| step(-1)>
-                        "Previous"
-                    </button>
+                    <IconButton
+                        icon=icons::LEFT
+                        label="Previous"
+                        on_click=Callback::new(move |()| step(-1))
+                    />
                     <button
                         class="button"
                         type="button"
@@ -75,9 +77,11 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                     >
                         "Today"
                     </button>
-                    <button class="button" type="button" on:click=move |_| step(1)>
-                        "Next"
-                    </button>
+                    <IconButton
+                        icon=icons::RIGHT
+                        label="Next"
+                        on_click=Callback::new(move |()| step(1))
+                    />
                 </div>
                 <div class="actions" role="group" aria-label="Show">
                     {views.into_iter().collect_view()}
@@ -142,7 +146,7 @@ fn standing(face: Face) -> AnyView {
                     run(shell, Refresh {}, move |()| shell.say("Asking Google…"));
                 }
             >
-                "Ask Google now"
+                {icon(icons::REFRESH)} "Ask Google now"
             </button>
         </div>
         <p class="problem" role="alert">

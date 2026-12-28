@@ -6,7 +6,7 @@ use aulora_client_connections::{
     words::count,
 };
 use aulora_web_connections::offset;
-use aulora_web_ui::{For, Show, once_drawn};
+use aulora_web_ui::{For, Show, empty, icon, icons, once_drawn};
 use leptos::{
     ev::{KeyboardEvent, MouseEvent},
     html,
@@ -27,6 +27,8 @@ struct Shown {
     text: String,
     color: String,
     declined: bool,
+    /// It began on an earlier day.
+    before: bool,
     from: u16,
     to: u16,
     column: u16,
@@ -61,9 +63,6 @@ fn pieces(face: Face, date: Date, which: Which) -> Vec<Shown> {
         if piece.to > 0 && !piece.before {
             text = format!("{} {text}", clock(piece.from));
         }
-        if piece.before {
-            text = format!("← {text}");
-        }
         // It comes from Google, and nothing but a color belongs into a style.
         let color = entry.color.clone().filter(|color| {
             let digits = color.strip_prefix('#').unwrap_or_default();
@@ -79,6 +78,7 @@ fn pieces(face: Face, date: Date, which: Which) -> Vec<Shown> {
             text,
             color: color.unwrap_or_else(|| own.into()),
             declined: entry.declined,
+            before: piece.before,
             from: piece.from,
             to: piece.to,
             column: piece.column,
@@ -105,7 +105,7 @@ fn button(face: Face, one: Shown) -> AnyView {
             style=("--label", one.color)
             on:click=move |_| face.open(key.clone())
         >
-            {one.text}
+            {one.before.then(|| icon(icons::LEFT))} {one.text}
         </button>
     }
     .into_any()
@@ -299,7 +299,7 @@ fn agenda(face: Face) -> AnyView {
     view! {
         <div class="agenda">
             <Show when=move || some().is_empty()>
-                <p>"Nothing is planned in these days."</p>
+                {empty(icons::CALENDAR, "Nothing is planned in these days.")}
             </Show>
             <For each=some key=|date| *date let(date)>
                 <section class="stack">
