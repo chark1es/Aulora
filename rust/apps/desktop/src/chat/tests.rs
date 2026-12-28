@@ -11,7 +11,7 @@ use crate::{
     },
     people::id_of,
 };
-use aulora_account::{Do, Event, Kept, Saved, fixtures};
+use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
     Code, Failure, Server,
     access::Permission,
@@ -62,6 +62,10 @@ struct Stage {
     frames: Vec<Value>,
     /// Requests that wait for an answer: ticket and path.
     asked: Vec<(u64, String)>,
+    /// Parts of files on their way to the server: ticket and bytes.
+    puts: Vec<(u64, Vec<u8>)>,
+    /// Tickets of files that were asked for.
+    fetches: Vec<u64>,
     _events: async_channel::Receiver<crate::Event>,
 }
 
@@ -84,6 +88,8 @@ impl Stage {
             socket: 0,
             frames: vec![],
             asked: vec![],
+            puts: vec![],
+            fetches: vec![],
             _events: events,
         };
         let mira = Kept {
@@ -116,6 +122,7 @@ impl Stage {
             Permission::CreateThreads,
             Permission::AddReactions,
             Permission::PinMessages,
+            Permission::AttachFiles,
         ];
         let rights = rights
             .into_iter()
@@ -155,6 +162,8 @@ impl Stage {
                         self.frames.push(serde_json::from_str(&text).unwrap());
                     }
                     Do::Send { ticket, ask, .. } => self.asked.push((ticket, ask.path)),
+                    Do::Put { ticket, bytes, .. } => self.puts.push((ticket, bytes.0)),
+                    Do::Fetch { ticket, .. } => self.fetches.push(ticket),
                     _ => {}
                 }
             }
@@ -545,9 +554,13 @@ fn names_can_be_chosen_while_someone_types(cx: &mut TestAppContext) {
         fixtures::person("thea", "Thea Holm", None),
     ]);
     stage.answer("people.by_id", &both, cx);
+    // Theo's name was there first. It stays chosen when a better one comes above it, or
+    // Enter would take somebody else from one moment to the next.
     let page = stage.page(cx);
-    assert!(page.contains("Thea Holm, person, 1 of 2"), "{page}");
+    assert!(page.contains("Theo Park, person, 2 of 2"), "{page}");
     // The arrow keys and Enter belong to the list for as long as it is there.
+    stage.press("up", cx);
+    assert!(stage.page(cx).contains("Thea Holm, person, 1 of 2"));
     stage.press("down", cx);
     assert!(stage.page(cx).contains("Theo Park, person, 2 of 2"));
     stage.press("enter", cx);
@@ -675,4 +688,101 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
     assert!(page.contains("Where do we meet?"), "{page}");
     let there = stage.focused(cx);
     assert!(there.contains("At the boat house"), "{there}");
+}
+
+#[gpui::test]
+fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("aulora-chat-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("plan.txt");
+    std::fs::write(&source, "tiles").unwrap();
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Do you have the plan?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add files", cx);
+    stage.press("enter", cx);
+    assert!(cx.did_prompt_for_paths());
+    let chosen = source.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    let starts = |this: &Stage, _: &mut TestAppContext| !this.left("attachments.start").is_empty();
+    stage.wait("the upload", cx, starts);
+    assert!(stage.page(cx).contains("plan.txt"));
+    // The message goes first, and waits for the file.
+    stage.tab_to("Message", cx);
+    type_in(stage.window, "Here it is", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Here it is") && page.contains("Sending, 0 bytes of 5 bytes"));
+    assert!(stage.left("chat.send").is_empty());
+
+    let start = stage.left("attachments.start")[0].clone();
+    assert_eq!(start["args"]["name"], "plan.txt");
+    let op = |frame: &Value| id(frame["op"].as_str().unwrap());
+    let output = json!({"id": "a1", "partSize": 4 * 1024 * 1024, "parts": 1});
+    let done = Server::Done {
+        op: op(&start),
+        output,
+    };
+    stage.hear(done, cx);
+    stage.wait("the part", cx, |this, _| !this.puts.is_empty());
+    let (ticket, bytes) = stage.puts.remove(0);
+    assert_eq!(bytes, b"tiles");
+    let arrived = Event::Replied {
+        ticket,
+        reply: Some(Reply {
+            status: 204,
+            body: String::new(),
+        }),
+        refused: None,
+    };
+    stage.happens(arrived, cx);
+    stage.wait("the end of the upload", cx, |this, _| {
+        !this.left("attachments.finish").is_empty()
+    });
+    let finish = stage.left("attachments.finish")[0].clone();
+    let done = Server::Done {
+        op: op(&finish),
+        output: json!("a1"),
+    };
+    stage.hear(done, cx);
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    let sent = stage.left("chat.send")[0].clone();
+    assert_eq!(sent["args"]["attachments"], json!(["a1"]));
+
+    // One that came from someone else, whose name tries something.
+    let theirs = Message {
+        attachments: vec![id("f1")],
+        ..message(2, "theo", "")
+    };
+    stage.event(11, &theirs, cx);
+    let about = json!([{"id": "f1", "uploader": "theo", "size": 5, "name": "../map.pdf",
+        "mime": "application/pdf", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/attachments/content/t1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("File map.pdf, 5 bytes"), "{page}");
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Save map.pdf", cx);
+    stage.press("enter", cx);
+    assert!(cx.did_prompt_for_new_path());
+    let target = folder.join("map.pdf");
+    let chosen = target.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    stage.wait("the download", cx, |this, _| !this.fetches.is_empty());
+    let ticket = stage.fetches.remove(0);
+    let bytes = Event::Fetched {
+        ticket,
+        status: 206,
+        bytes: Some(Bytes(b"slate".to_vec())),
+    };
+    stage.happens(bytes, cx);
+    let whole = target.clone();
+    stage.wait("the saved file", cx, move |_, _| whole.exists());
+    assert_eq!(std::fs::read(&target).unwrap(), b"slate");
+    assert!(stage.page(cx).contains("Saved"));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

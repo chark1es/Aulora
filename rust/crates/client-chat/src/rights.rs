@@ -156,6 +156,12 @@ impl Rights<'_> {
         }
     }
 
+    /// Whether a message can have files. In a thread, ask [`Self::reply`] too.
+    pub fn attach(&self) -> Allowed {
+        self.send()?;
+        self.need(Permission::AttachFiles)
+    }
+
     pub fn react(&self, message: &Message) -> Allowed {
         self.open()?;
         self.need(Permission::AddReactions)?;
