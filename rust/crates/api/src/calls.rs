@@ -130,8 +130,10 @@ pub struct Call {
     pub alone_deadline: Option<i64>,
     pub alone_timeout_seconds: Option<i64>,
     pub ended_because: Option<EndedBecause>,
-    /// This call is being transcribed. Say so to the person at all times, and send
-    /// their sound only after [`NOTICE_MS`](crate::transcripts::NOTICE_MS).
+    /// This call is being transcribed. Say so to the person at all times. If it was so
+    /// when they came, nobody hears them until the notice has stood for
+    /// [`NOTICE_MS`](crate::transcripts::NOTICE_MS). If it starts while they are in the
+    /// call, its sound goes on, and only what goes to the transcriber waits that long.
     pub transcript: Option<Id>,
     /// Why the viewer is no longer in this call, if someone else decided that.
     pub put_out: Option<PutOut>,
@@ -206,7 +208,7 @@ pub enum Entry {
     Full,
     Ended,
     /// The workspace has calls, or video calls, turned off, or there is no media
-    /// server.
+    /// server that apps can reach.
     Off,
 }
 
