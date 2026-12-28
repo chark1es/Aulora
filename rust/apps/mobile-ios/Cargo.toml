@@ -68,7 +68,7 @@ features = [
 [target.'cfg(target_os = "ios")'.dependencies.objc2-core-graphics]
 version = "0.3.2"
 default-features = false
-features = ["std", "CGImage"]
+features = ["std", "CGContext", "CGImage"]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-image-io]
 version = "0.3.2"
@@ -106,6 +106,7 @@ features = [
     "NSFormatter",
     "NSGeometry",
     "NSIndexPath",
+    "NSIndexSet",
     "NSItemProvider",
     "NSNotification",
     "NSObject",
@@ -134,6 +135,7 @@ features = [
     "NSLayoutAnchor",
     "NSLayoutConstraint",
     "NSParagraphStyle",
+    "NSStringDrawing",
     "UIAccessibility",
     "UIAccessibilityConstants",
     "UIAccessibilityCustomAction",
@@ -146,6 +148,7 @@ features = [
     "UIBarCommon",
     "UIBarButtonItem",
     "UIBarItem",
+    "UIBezierPath",
     "UIButton",
     "UIButtonConfiguration",
     "UIColor",
@@ -161,6 +164,8 @@ features = [
     "UIFontDescriptor",
     "UIGeometry",
     "UIGestureRecognizer",
+    "UIGraphicsImageRenderer",
+    "UIGraphicsRenderer",
     "UIImage",
     "UIImagePickerController",
     "UIImageView",
@@ -171,6 +176,7 @@ features = [
     "UILargeContentViewer",
     "UILayoutGuide",
     "UIListContentConfiguration",
+    "UIListContentImageProperties",
     "UIListContentTextProperties",
     "UIMenu",
     "UIMenuElement",
@@ -191,6 +197,7 @@ features = [
     "UISearchController",
     "UISearchTextField",
     "UIStackView",
+    "UISwitch",
     "UITableView",
     "UITableViewCell",
     "UITableViewController",
