@@ -114,7 +114,9 @@ fn header<'local>(
     header.set_gravity(env, GRAVITY_CENTER_VERTICAL)?;
     style.pad(env, header.as_ref(), 2, 1)?;
     if content.goes_back {
-        let back = style.button(env, context, BACK_BUTTON, "←", None, click)?;
+        // Back is where the line begins.
+        let arrow = if style.right_to_left { "→" } else { "←" };
+        let back = style.button(env, context, BACK_BUTTON, arrow, None, click)?;
         name(env, back.as_ref(), "Back")?;
         add(env, &header, &back, style.px(TARGET), WRAP_CONTENT, 0.)?;
     }

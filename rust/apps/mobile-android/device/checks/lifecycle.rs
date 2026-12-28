@@ -162,13 +162,21 @@ fn swipe(phone: &Phone, path: &[i32]) -> Outcome {
 pub fn back(phone: &Phone) -> Outcome {
     phone.fresh("")?;
     phone.open_conversation("#general")?;
+    // Android 14 is the first that reports the gesture while it is under way.
+    let reports = phone.api()? >= 34;
     // Out and back to the edge, which cancels.
     swipe(phone, &[1, 40, 120, 260, 420, 260, 120, 30, 3])?;
-    phone.until_counter("back_cancelled", |count| count == 1)?;
+    if reports {
+        phone.until_counter("back_cancelled", |count| count == 1)?;
+    } else {
+        sleep(Duration::from_secs(1));
+    }
     let counters = phone.counters()?;
+    let reported = (counters["back_started"], counters["back_cancelled"]);
+    let expected = if reports { (1, 1) } else { (0, 0) };
     ensure!(
-        counters["back_started"] == 1 && counters["back_moved"] >= 1,
-        "the gesture wasn’t reported: {counters:?}"
+        reported == expected && (counters["back_moved"] >= 1) == reports,
+        "the gesture should have been reported: {reports}. {counters:?}"
     );
     ensure!(
         counters["back_taken"] == 0 && phone.shows("Send")?,

@@ -570,6 +570,13 @@ impl Phone {
         self.until("app", 20, || Ok((!self.app()?.is_empty()).then_some(())))
     }
 
+    /// Which Android this is.
+    pub fn api(&self) -> Outcome<u32> {
+        let answer = self.shell("getprop ro.build.version.sdk")?;
+        let api = answer.trim().parse();
+        api.map_err(|_| format!("unexpected version: {answer}"))
+    }
+
     pub fn pid(&self, process: &str) -> Outcome<Option<u32>> {
         let pid = self.shell(&format!("pidof {process}"))?;
         Ok(pid.trim().parse().ok())
@@ -787,6 +794,10 @@ impl Typist {
     /// Composes text again that was entered before.
     pub fn recompose(&self, start: jint, end: jint) -> Outcome<bool> {
         android(|env| self.0.set_composing_region(env, start, end))
+    }
+
+    pub fn select(&self, start: jint, end: jint) -> Outcome<bool> {
+        android(|env| self.0.set_selection(env, start, end))
     }
 
     pub fn before_cursor(&self) -> Outcome<String> {

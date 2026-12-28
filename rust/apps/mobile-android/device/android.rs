@@ -194,6 +194,7 @@ bind! { InputConnection => "android.view.inputmethod.InputConnection",
         fn get_text_before_cursor(units: jint, flags: jint) -> JCharSequence,
         fn set_composing_region(start: jint, end: jint) -> jboolean,
         fn set_composing_text(text: JCharSequence, cursor: jint) -> jboolean,
+        fn set_selection(start: jint, end: jint) -> jboolean,
     },
 }
 

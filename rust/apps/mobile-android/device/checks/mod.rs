@@ -32,12 +32,28 @@ const CHECKS: &[(&str, Check)] = &[
         timeline::keeps_focus,
     ),
     (
+        "timeline: focus returns to a button in a recycled row",
+        timeline::keeps_focus_in_a_row,
+    ),
+    (
+        "timeline: rotation keeps the place in a tall message",
+        timeline::keeps_the_place_in_a_tall_row,
+    ),
+    (
         "typing: Japanese is composed and sent once",
         typing::japanese,
     ),
     (
         "typing: a late keyboard can’t repeat a sent message",
         typing::late,
+    ),
+    (
+        "typing: a paste that is too long is kept and explained",
+        typing::too_long,
+    ),
+    (
+        "typing: rotation keeps the cursor and the keyboard",
+        typing::cursor,
     ),
     (
         "typing: emoji and right-to-left text are sent once",

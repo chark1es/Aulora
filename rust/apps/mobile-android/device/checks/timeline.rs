@@ -87,6 +87,68 @@ pub fn prepends(phone: &Phone) -> Outcome {
     Err("scrolling to the top loaded nothing".into())
 }
 
+/// The Edit button of a message, and not only its row, gets the focus back.
+pub fn keeps_focus_in_a_row(phone: &Phone) -> Outcome {
+    open(phone)?;
+    phone.set_text("Message", "Mine")?;
+    phone.press("Send")?;
+    phone.find("Edit message")?;
+    phone.do_to("Edit message", ACTION_FOCUS)?;
+    let on_edit = || -> Outcome<bool> {
+        let nodes = phone.app()?;
+        Ok(nodes
+            .iter()
+            .any(|n| n.focused && n.label() == "Edit message"))
+    };
+    ensure!(on_edit()?, "the button didn’t take the focus");
+    let recycled = phone.counter("rows_recycled")?;
+    for _ in 0..60 {
+        if !phone.shows("Edit message")? && phone.counter("rows_recycled")? > recycled {
+            break;
+        }
+        phone.scroll(ACTION_SCROLL_BACKWARD)?;
+    }
+    ensure!(!phone.shows("Edit message")?, "the button never left");
+    for _ in 0..60 {
+        if phone.shows("Edit message")? {
+            break;
+        }
+        phone.scroll(ACTION_SCROLL_FORWARD)?;
+    }
+    phone.until("focus on the Edit button", 5, || {
+        Ok(on_edit()?.then_some(()))
+    })
+}
+
+/// Someone who reads the middle of a message that is taller than the screen, at the end
+/// of a conversation, is still there after a rotation.
+pub fn keeps_the_place_in_a_tall_row(phone: &Phone) -> Outcome {
+    phone.fresh("")?;
+    phone.open_conversation("#general")?;
+    let tall: Vec<String> = (1..=120).map(|line| format!("line {line}")).collect();
+    phone.set_text("Message", &tall.join("\n"))?;
+    phone.press("Send")?;
+    phone.settled()?;
+    // How much of the last row is below the list. A node ends where the list does, so
+    // this is told by whether the list can still go down.
+    let can_go = |action| -> Outcome<bool> { Ok(phone.list()?.can(action)) };
+    ensure!(!can_go(ACTION_SCROLL_FORWARD)?, "it didn’t go to the end");
+    phone.scroll(ACTION_SCROLL_BACKWARD)?;
+    ensure!(
+        can_go(ACTION_SCROLL_FORWARD)?,
+        "the message isn’t tall enough"
+    );
+    for turns in [1, 0] {
+        phone.rotate(turns)?;
+        phone.settled()?;
+        ensure!(
+            can_go(ACTION_SCROLL_FORWARD)?,
+            "turn {turns} jumped to the end of the message"
+        );
+    }
+    Ok(())
+}
+
 pub fn keeps_focus(phone: &Phone) -> Outcome {
     open(phone)?;
     // Near enough to the top that going up also loads older messages.

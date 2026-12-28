@@ -25,7 +25,7 @@ use aulora_api_client::{Gate, Origin, check};
 use jni::{
     Env, JavaVM,
     errors::{Error, Result},
-    refs::{Global, Reference as _},
+    refs::{Global, LoaderContext, Reference},
 };
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -50,6 +50,7 @@ impl Net {
     /// `folder` is private to the app and left out of backups. Without one, nothing is
     /// kept.
     pub fn start(env: &mut Env, folder: Option<&Path>) -> Result<Self> {
+        load_bindings(env)?;
         let looper = Looper::get_main_looper(env)?;
         let handler = Handler::new(env, &looper)?;
         let notice = NetNotice::new(env, 0, 0)?;
@@ -92,6 +93,42 @@ impl Net {
         self.posted.store(false, SeqCst);
         self.events.try_iter().collect()
     }
+}
+
+/// Looks up every class that the background thread uses, on the main thread and before
+/// it starts. A thread that Rust made only finds Android's own classes, and a name that is
+/// wrong shows at once and not in the middle of a connection.
+fn load_bindings(env: &mut Env) -> Result<()> {
+    macro_rules! load {
+        ($($class:ident),* $(,)?) => {
+            $(<$class as Reference>::lookup_class(env, &LoaderContext::default())?;)*
+        };
+    }
+    load!(
+        AlgorithmParameterSpec,
+        ByteArrayInputStream,
+        Certificate,
+        CertificateFactory,
+        Cipher,
+        GcmParameterSpec,
+        Handler,
+        InputStream,
+        Key,
+        KeyGenParameterSpec,
+        KeyGenParameterSpecBuilder,
+        KeyGenerator,
+        KeyStore,
+        LoadStoreParameter,
+        NetNotice,
+        Runnable,
+        SecretKey,
+        TrustManager,
+        TrustManagerFactory,
+        X509Certificate,
+        X509TrustManager,
+        X509TrustManagerExtensions,
+    );
+    Ok(())
 }
 
 /// The background thread's end.

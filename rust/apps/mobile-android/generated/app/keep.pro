@@ -27,8 +27,10 @@
 }
 -keep class androidx.recyclerview.widget.RecyclerView$Adapter {
     void setHasStableIds(boolean);
-    void notifyDataSetChanged();
+    void notifyItemRangeChanged(int, int);
     void notifyItemRangeInserted(int, int);
+    void notifyItemRangeRemoved(int, int);
+    void notifyDataSetChanged();
 }
 -keep class androidx.recyclerview.widget.RecyclerView$ViewHolder {
     long getItemId();
@@ -40,6 +42,7 @@
     void scrollToPositionWithOffset(int, int);
     int findFirstVisibleItemPosition();
     int findLastVisibleItemPosition();
+    android.view.View findViewByPosition(int);
 }
 -keep class androidx.recyclerview.widget.DividerItemDecoration {
     <init>(android.content.Context, int);

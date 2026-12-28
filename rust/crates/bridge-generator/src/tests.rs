@@ -111,6 +111,23 @@ fn the_shrinker_keeps_every_class_and_member_that_rust_names() {
             }
         }
     }
+    // A member that a binding names has to be in the rule of its own class.
+    for library in UI.libraries {
+        let rules = UI.keep_rules();
+        let start = format!("-keep class {} {{", library.ty.0);
+        let (_, rule) = rules.split_once(&start).unwrap();
+        let (rule, _) = rule.split_once("\n}").unwrap_or((rule, ""));
+        let rust = UI.rust();
+        let (_, binding) = rust
+            .split_once(&format!("pub {} =>", library.ty.1))
+            .unwrap();
+        let (binding, _) = binding.split_once("\n}").unwrap();
+        for part in binding.split("name = \"").skip(1) {
+            let member = part.split('"').next().unwrap();
+            let kept = [format!(" {member}("), format!(" {member};")];
+            assert!(kept.iter().any(|k| rule.contains(k)), "{member}");
+        }
+    }
     let rules = UI.keep_rules();
     assert!(
         rules.contains("    void setAdapter(androidx.recyclerview.widget.RecyclerView$Adapter);\n")

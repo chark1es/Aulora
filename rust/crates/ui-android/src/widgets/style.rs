@@ -15,6 +15,7 @@ use super::{add, add_state, argb, ripple, set_text, units};
 use crate::android::*;
 
 const TRANSPARENT: jint = 0;
+const LAYOUT_DIRECTION_RTL: jint = 1;
 const UI_MODE_NIGHT_MASK: jint = 0x30;
 const UI_MODE_NIGHT_YES: jint = 0x20;
 /// Drawable states. Negated, a state must be absent.
@@ -36,6 +37,8 @@ fn scheme(ui_mode: jint) -> Scheme {
 pub struct Style {
     pub palette: &'static Palette,
     density: f32,
+    /// Whether the system's language is written from right to left.
+    pub right_to_left: bool,
     pub body: Global<Typeface<'static>>,
     pub strong: Global<Typeface<'static>>,
     pub display: Global<Typeface<'static>>,
@@ -48,6 +51,7 @@ impl Style {
         let density = resources.get_display_metrics(env)?.density(env)?;
         let configuration = resources.get_configuration(env)?;
         let ui_mode = configuration.ui_mode(env)?;
+        let right_to_left = configuration.get_layout_direction(env)? == LAYOUT_DIRECTION_RTL;
         let assets = context.get_assets(env)?;
         let mut font = |path: &str| -> Result<Global<Typeface<'static>>> {
             let path = env.new_string(path)?;
@@ -57,6 +61,7 @@ impl Style {
         Ok(Self {
             palette: scheme(ui_mode).palette(),
             density,
+            right_to_left,
             body: font("fonts/dmsans-400.ttf")?,
             strong: font("fonts/dmsans-600.ttf")?,
             display: font("fonts/spacegrotesk-600.ttf")?,

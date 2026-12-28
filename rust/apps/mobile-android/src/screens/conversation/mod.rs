@@ -380,11 +380,20 @@ impl Screen for Conversation {
             host.open_keyboard_at_start(env, typing.keyboard)?;
         }
         self.list.fill(env)?;
-        let start = {
+        let (start, inside) = {
             let model = self.state.model.borrow();
             let id = model.chat.start_at();
-            id.map(|id| (id, model.chat.position(id)))
+            let start = id.map(|id| (id, model.chat.position(id)));
+            let inside = model.chat.reading.map(|reading| (reading, start));
+            (start, inside)
         };
+        if let Some(((id, above), Some((_, position)))) = inside
+            && above > 0.
+        {
+            return self
+                .list
+                .hold_inside(env, &host.style, (id, above), position);
+        }
         // Before the list is attached, so that its first frame is in place.
         match start {
             Some((id, position)) => self.list.hold_at(env, &host.style, id, position),
@@ -399,7 +408,7 @@ impl Screen for Conversation {
         } else {
             None
         };
-        let reading = self.list.reading(env, self.rows())?;
+        let reading = self.list.reading(env)?;
         let cursor = self.composer.cursor(env, edited.is_some())?;
         let typing = cursor.map(|cursor| Typing {
             cursor,
@@ -410,8 +419,8 @@ impl Screen for Conversation {
         model.chat.typing = typing;
         // A held row stays the one to go back to. The first row in view is the one
         // above it, and would move the page back a little every time.
-        let first = reading.map(|position| model.chat.id(position));
-        model.chat.reading = self.list.held().or(first);
+        let first = reading.map(|place| (model.chat.id(place.row), place.above));
+        model.chat.reading = self.list.held().map(|id| (id, 0.)).or(first);
         Ok(())
     }
 
@@ -489,7 +498,7 @@ impl Screen for Conversation {
 
     fn scrolled(&self, env: &mut Env) -> Result<()> {
         let has_older = self.state.model.borrow().chat.has_older();
-        self.list.scrolled(env, self.rows(), has_older)
+        self.list.scrolled(env, has_older)
     }
 
     fn later(&self, env: &mut Env) -> Result<()> {

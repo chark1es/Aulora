@@ -1,5 +1,7 @@
 //! Text from a keyboard that composes, through Android's input connection.
 
+use std::{thread::sleep, time::Duration};
+
 use super::ensure;
 use crate::phone::{Bounds, Node, Outcome, Phone, Typist};
 
@@ -26,6 +28,16 @@ fn holds(phone: &Phone, wanted: &str) -> Outcome {
         Ok((last == wanted).then_some(()))
     });
     found.map_err(|_| format!("the field holds “{last}”, not “{wanted}”"))
+}
+
+/// Looks for a while, because what a late keyboard does takes its time.
+fn stays_empty(phone: &Phone) -> Outcome {
+    for _ in 0..8 {
+        let text = field(phone)?.text;
+        ensure!(text.is_empty(), "“{text}” came back into the field");
+        sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 /// Sends, and checks that exactly one message holds exactly `body`.
@@ -69,9 +81,17 @@ pub fn late(phone: &Phone) -> Outcome {
     sends(phone, "明日 かな")?;
     let rows = phone.counter("rows")?;
     // A keyboard that hasn't noticed yet finishes its word through the connection
-    // that it had. Whether Android refuses that or not, nothing may come back.
-    keyboard.finish()?;
-    holds(phone, "")?;
+    // that it had, in every way that it can. Nothing of it may come back.
+    for (what, result) in [
+        ("finish", keyboard.finish()),
+        ("commit", keyboard.commit("仮名")),
+        ("compose", keyboard.compose("かなで")),
+    ] {
+        // Whether Android refuses it is its own business.
+        result.map_err(|error| format!("late {what}: {error}"))?;
+        stays_empty(phone).map_err(|error| format!("late {what}: {error}"))?;
+    }
+    ensure!(phone.counter("rows")? == rows, "the message was sent again");
     let keyboard = phone.connect()?;
     keyboard.finish()?;
     holds(phone, "")?;
@@ -79,6 +99,45 @@ pub fn late(phone: &Phone) -> Outcome {
     keyboard.compose("次")?;
     keyboard.commit("次")?;
     sends(phone, "次")
+}
+
+/// A paste that is too long stays as it is, is explained, and can't be sent.
+pub fn too_long(phone: &Phone) -> Outcome {
+    let keyboard = open(phone)?;
+    let rows = phone.counter("rows")?;
+    let long = "x".repeat(4012);
+    keyboard.commit(&long)?;
+    phone.find("12 characters too long to send")?;
+    phone.press("Send")?;
+    let text = field(phone)?.text;
+    ensure!(
+        text.len() == 4012 && phone.counter("rows")? == rows,
+        "{} characters are left, and {} messages were added",
+        text.len(),
+        phone.counter("rows")? - rows
+    );
+    // The note goes with its reason.
+    phone.set_text("Message", &long[..4000])?;
+    phone.until("end of the note", 10, || {
+        Ok((!phone.shows("12 characters too long to send")?).then_some(()))
+    })?;
+    sends(phone, &long[..4000])
+}
+
+/// A rotation while someone types keeps the focus, the cursor and the keyboard.
+pub fn cursor(phone: &Phone) -> Outcome {
+    let keyboard = open(phone)?;
+    keyboard.commit("one three")?;
+    holds(phone, "one three")?;
+    ensure!(keyboard.select(4, 4)?, "the cursor didn’t move");
+    phone.rotate(1)?;
+    phone.open_keyboard(window(phone)?)?;
+    // Without a touch in between. The words go where the cursor was.
+    let keyboard = phone.connect()?;
+    keyboard.commit("two ")?;
+    holds(phone, "one two three")?;
+    phone.rotate(0)?;
+    holds(phone, "one two three")
 }
 
 pub fn emoji_and_rtl(phone: &Phone) -> Outcome {

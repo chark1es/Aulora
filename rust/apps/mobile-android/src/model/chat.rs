@@ -31,8 +31,9 @@ pub struct ChatModel {
     pub edit: Option<Edit>,
     pub search: Search,
     archive: Archive,
-    /// The oldest message in view when the reader isn't at the end.
-    pub reading: Option<RowId>,
+    /// The oldest message in view when the reader isn't at the end, and how much of it is
+    /// above the list, from 0 to 1.
+    pub reading: Option<(RowId, f32)>,
     /// In the field that is shown, if it had the focus.
     pub typing: Option<Typing>,
 }
@@ -283,6 +284,7 @@ impl ChatModel {
         let edited = self.edit.as_ref().map(|edit| edit.message as RowId);
         // Someone who scrolled away from an edit or a match stays where they went.
         self.reading
+            .map(|(id, _)| id)
             .or(edited)
             .or(self.search.found().map(|index| index as RowId))
     }
@@ -400,7 +402,7 @@ mod tests {
         assert!(model.open(0));
         let found = model.start_at();
         assert!(found.is_some() && found != Some(3));
-        model.reading = Some(3);
+        model.reading = Some((3, 0.5));
         assert_eq!(model.start_at(), Some(3));
     }
 
@@ -413,7 +415,7 @@ mod tests {
         model.typed("sent".into(), None);
         model.send();
         model.start_edit(model.rows() - 1);
-        model.reading = Some(1);
+        model.reading = Some((1, 0.));
         assert!(model.leave());
         assert_eq!(model.start_at(), None);
         assert!(model.edit.is_none());

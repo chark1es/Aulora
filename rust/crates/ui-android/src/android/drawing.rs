@@ -11,6 +11,7 @@ bind! { Resources => "android.content.res.Resources",
     },
 }
 bind! { Configuration => "android.content.res.Configuration",
+    methods { fn get_layout_direction() -> jint },
     fields { ui_mode: jint },
 }
 bind! { ColorStateList => "android.content.res.ColorStateList",

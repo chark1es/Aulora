@@ -64,6 +64,10 @@ impl Rows {
     }
 }
 
+fn numbered(rows: &[Row]) -> Vec<(jlong, Row)> {
+    rows.iter().map(|row| (row.id, row.clone())).collect()
+}
+
 impl Screen for Rows {
     fn root(&self) -> &View<'static> {
         &self.base.root
@@ -191,11 +195,8 @@ impl Screen for Rows {
         };
         say_status(env, &self.status, view.status.as_deref())?;
         // Not while it is borrowed, because the list asks for its rows again.
-        let changed = *self.rows.borrow() != view.rows;
-        if changed {
-            self.rows.replace(view.rows);
-            self.list.changed(env)?;
-        }
-        Ok(())
+        let new = numbered(&view.rows);
+        let old = numbered(&self.rows.replace(view.rows));
+        self.list.update(env, &old, &new)
     }
 }
