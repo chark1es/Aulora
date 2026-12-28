@@ -479,6 +479,26 @@ impl Table {
         all
     }
 
+    /// What each cell shows that isn't empty, by its row and column, from the first to the last.
+    pub fn shown(&self) -> Vec<((usize, usize), &str)> {
+        let own = self.cells.iter();
+        let own = own.map(|(place, cell)| (*place, cell.shown.as_str()));
+        let rows = 0..self.texts.rows.len();
+        let texts = rows.flat_map(|row| {
+            let columns =
+                (0..).map_while(move |column| Some((column, self.texts.get(row, column)?)));
+            columns.map(move |(column, text)| ((row, column), text))
+        });
+        // What somebody has typed stands over what the file had.
+        let texts = texts.filter(|(place, _)| !self.cells.contains_key(place));
+        let mut all: Vec<_> = own
+            .chain(texts)
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
+        all.sort_unstable_by_key(|(place, _)| *place);
+        all
+    }
+
     pub fn get(&self, row: usize, column: usize) -> Option<Cow<'_, TableCell>> {
         if let Some(cell) = self.cells.get(&(row, column)) {
             return Some(Cow::Borrowed(cell));
