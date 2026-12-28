@@ -12,6 +12,12 @@ import { Stage, pause } from "./stage.mjs";
 
 const [dist, binary, results, browsers] = process.argv.slice(2);
 const rounds = Number(process.env.ROUNDS ?? 3);
+/** Longer than the slowest scenario may take, and shorter than anyone waits. */
+const SCENARIO = 90_000;
+/** A page that doesn't answer for this long is broken. */
+const ANSWER = 45_000;
+/** After this no new scenario begins, so that the table is always written. */
+const ALL = 22 * 60_000;
 mkdirSync(results, { recursive: true });
 const label = browsers.replaceAll("+", "-");
 const log = join(results, `livekit-${label}.log`);
@@ -43,6 +49,19 @@ async function stays(what, ask, long = 1_500) {
     const answer = await ask();
     if (answer !== true) throw new Error(`${what}, but got ${JSON.stringify(answer)}`);
     await pause(100);
+  }
+}
+
+/** Fails if something takes too long, whatever becomes of it. */
+async function within(milliseconds, what, work) {
+  let timer;
+  const late = new Promise((_, fail) => {
+    timer = setTimeout(() => fail(new Error(`${what} took longer than ${milliseconds / 1000} s`)), milliseconds);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -594,15 +613,21 @@ const table = [];
 const failures = [];
 let failed = false;
 
+/** A browser with the page open, whose every answer has a limit. */
+async function start(name) {
+  const tab = await within(90_000, `starting ${name}`, open[name]());
+  const { run } = tab;
+  return {
+    ...tab,
+    run: (method, ...args) => within(ANSWER, `${name}'s answer to ${method}`, run(method, ...args)),
+  };
+}
+
 async function attempt(name, scenario, round) {
   const room = new Room(tabs);
   const began = Date.now();
-  let limit;
   try {
-    const late = new Promise((_, fail) => {
-      limit = setTimeout(() => fail(new Error("it took longer than two minutes")), 120_000);
-    });
-    const note = await Promise.race([scenario(room), late]);
+    const note = await within(SCENARIO, "it", scenario(room));
     const noise = tabs.flatMap((tab) => tab.noise()).filter((line) => /panic|unreachable|RuntimeError/.test(line));
     if (noise.length) throw new Error(noise.join("; "));
     return { ok: true, ms: Date.now() - began, note };
@@ -622,20 +647,26 @@ async function attempt(name, scenario, round) {
     for (const line of noise) console.log(`  page: ${line}`);
     return { ok: false, ms: Date.now() - began, note: error.message };
   } finally {
-    clearTimeout(limit);
     try {
       stage.media(true);
       if (stage.process.exitCode !== null || stage.process.signalCode !== null) await stage.livekit();
     } catch (error) {
       console.log(String(error));
     }
-    for (const tab of tabs) await tab.run("clear").catch(() => {});
+    for (const [at, tab] of tabs.entries()) {
+      await tab.run("clear").catch(async () => {
+        // It hangs, and the next scenario needs one that doesn't.
+        console.log(`${names[at]} is started again`);
+        await within(10_000, "closing", tab.close()).catch(() => {});
+        tabs[at] = await start(names[at]);
+      });
+    }
   }
 }
 
 try {
   for (const name of names) {
-    const tab = await open[name]();
+    const tab = await start(name);
     tabs.push(tab);
     console.log(`${name}: ${JSON.stringify(tab.about)}`);
     if (!tab.about.calls) throw new Error(`${name} has no calls at all`);
@@ -644,8 +675,14 @@ try {
   const list = names.includes("chromium-picker")
     ? Object.entries(extras)
     : [...Object.entries(scenarios), ...(names.length === 1 ? Object.entries(extras) : [])];
+  const began = Date.now();
   for (const [name, scenario] of list) {
     if (!name.includes(wanted)) continue;
+    if (Date.now() - began > ALL) {
+      failed = true;
+      table.push({ name, good: 0, runs: 0, slowest: 0, notes: "no time was left for it" });
+      continue;
+    }
     // Only a browser that was started for it promises a picker.
     const optional = name in extras && !names.includes("chromium-picker");
     const runs = [];
@@ -664,7 +701,7 @@ try {
   failures.push({ scenario: "the browser", error: String(error) });
   console.log(String(error?.stack ?? error));
 } finally {
-  for (const tab of tabs) await tab.close().catch(() => {});
+  for (const tab of tabs) await within(10_000, "closing", tab.close()).catch(() => {});
   await stage.stop();
 }
 
