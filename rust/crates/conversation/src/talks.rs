@@ -6,19 +6,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aulora_account::{Accounts, Do, Now as Clock, Told};
-use aulora_api::{Command, Failure, Id, Query, chat::Message};
+use aulora_account::{Accounts, Bytes, Do, Now as Clock, Told};
+use aulora_api::{Command, Failure, Id, Query, attachments::Variant, chat::Message};
 use aulora_api_client::{Link, News, Reader};
 use aulora_client_chat::{Unsent, outbox::Next as Leaving};
 
 use crate::{
-    Asker, Change, Changer, Conversation, Fill, Find, Index, Now, Out, Place, Rescued, Search,
-    Want,
+    About, Added, Asker, Change, Changer, Conversation, Fill, Find, Index, Keep, Now, Out, Part,
+    Picked, Place, Read, Rescued, Search, Slot, Want,
     drawer::{Back, Came, Job, Said, Work},
+    files::Files,
 };
 
 /// The stream that everyone in a workspace can read.
 const WORKSPACE: &str = "workspace";
+
+const UNSAVED: &str = "This message couldn’t be saved. Try again.";
 
 /// What an app has to do after a call, all of it before the next one. Afterwards take
 /// [`Accounts::told`] too, as after every use of the accounts, and pass it on.
@@ -33,6 +36,13 @@ pub struct Step {
     /// Call [`Talks::tick`] after so many milliseconds. It replaces the last one, also with
     /// nothing.
     pub wake: Option<u64>,
+    /// Read these parts of files that someone added, away from the main thread, and give each
+    /// to [`Talks::read`].
+    pub reads: Vec<Read>,
+    /// Bytes of files that someone looks at or saves, from [`Talks::load`].
+    pub parts: Vec<Part>,
+    /// Nobody needs these any more, by [`Picked::source`]. A copy can be deleted.
+    pub frees: Vec<String>,
 }
 
 /// What the views have to show.
@@ -62,6 +72,14 @@ pub enum Say {
     Unsent,
     /// The search has other results, or knows more.
     Found,
+    /// What someone added to a message is different, or how far it is.
+    Added,
+    /// More is known of these files. See [`Talks::file`].
+    Files(Vec<Id>),
+    /// Once after a start: [`Talks::sources`] has all that is still needed.
+    Sources,
+    /// After [`Talks::pause`]: everything is written down.
+    Rested,
 }
 
 struct Talk {
@@ -105,6 +123,9 @@ pub struct Talks {
     index_reader: Option<(Id, Reader)>,
     index_wake: Option<u64>,
     search: Search,
+    files: Files,
+    /// What the outbox has of `unsent`.
+    outbox: Vec<Unsent>,
 }
 
 struct Asking<'a>(&'a mut Accounts, u64);
@@ -130,6 +151,8 @@ impl Changer for Changing<'_> {
 impl Talks {
     /// For the account with this number, which belongs to `me`.
     pub fn new(number: u64, me: Id) -> (Self, Step) {
+        let files = Files::new(number, &me);
+        let first = files.first();
         let this = Self {
             number,
             me,
@@ -144,9 +167,11 @@ impl Talks {
             index_reader: None,
             index_wake: None,
             search: Search::default(),
+            files,
+            outbox: vec![],
         };
         let step = Step {
-            jobs: vec![Job(Work::Refresh)],
+            jobs: vec![Job(Work::Refresh), first],
             ..Step::default()
         };
         (this, step)
@@ -185,6 +210,7 @@ impl Talks {
         if accounts.account(self.number).is_some() && !self.talks.contains_key(channel) {
             let (mut talk, first) = Conversation::new(channel.clone(), self.me.clone());
             talk.waits(&self.unsent);
+            talk.attached(self.files.slots(channel));
             let talk = Talk {
                 talk,
                 reader: None,
@@ -240,7 +266,19 @@ impl Talks {
                 ticket,
                 answer,
             } if *number == self.number => {
-                self.answered(accounts, *ticket, answer.clone(), now, &mut step);
+                let step = &mut step;
+                if self.files.answered(accounts, *ticket, answer, now, step) {
+                    self.go_files(accounts, now, step);
+                } else {
+                    self.answered(accounts, *ticket, answer.clone(), now, step);
+                }
+            }
+            Told::Fetched {
+                number,
+                ticket,
+                bytes,
+            } if *number == self.number => {
+                self.files.fetched(accounts, *ticket, bytes, now, &mut step);
             }
             _ => {}
         }
@@ -254,10 +292,14 @@ impl Talks {
                 self.epoch = Some(*epoch);
                 step.jobs.push(Job(Work::Authorize));
                 self.pump(now, step);
+                self.files.online(accounts, now, step);
+                self.go_files(accounts, now, step);
             }
             News::Link(link) if *link != Link::Online => {
                 self.epoch = None;
                 self.again = None;
+                self.files.offline();
+                step.says.push(Say::Added);
                 step.jobs.push(Job(Work::Offline));
             }
             News::Done { op, output } => {
@@ -278,12 +320,14 @@ impl Talks {
                     .push(Job(Work::Leave(format!("user:{}", self.me))));
                 // An answer that is on its way is for nobody any more either.
                 self.search.find("", vec![]);
+                self.files.leave(accounts, None, now, step);
                 step.says.push(Say::Found);
             } else if channel.as_ref().is_none_or(|id| self.get(id).is_none()) {
                 step.jobs.push(Job(Work::Purge(stream.clone())));
             }
             if let Some(channel) = channel {
                 self.search.forget(&channel);
+                self.files.leave(accounts, Some(&channel), now, step);
                 step.says.push(Say::Found);
             }
         }
@@ -293,6 +337,10 @@ impl Talks {
             };
             let out = talk.talk.hear(news, clock);
             self.apply(accounts, &channel, out, now, step);
+        }
+        if matches!(news, News::Closed { .. }) {
+            // Only now, so that a conversation could hand its unsent words back.
+            self.go_files(accounts, now, step);
         }
         let (fills, wake) = self.index.hear(news, clock);
         self.fill(accounts, fills, wake, now, step);
@@ -307,7 +355,9 @@ impl Talks {
         now: Clock,
         step: &mut Step,
     ) {
-        if let Some((channel, act)) = self.acts.remove(op) {
+        if self.files.settled(accounts, op, &said, now, step) {
+            self.go_files(accounts, now, step);
+        } else if let Some((channel, act)) = self.acts.remove(op) {
             let result = match said {
                 Said::Failed(failure) => Err(failure),
                 Said::Done(_) | Said::Absent => Ok(()),
@@ -396,9 +446,15 @@ impl Talks {
                 id,
                 result,
             } => {
-                to(self, channel, &mut |talk| {
-                    talk.saved(&id, result.map_err(str::to_owned), clock)
-                });
+                if self.files.holds(&id) {
+                    // Its words are kept there, whatever came of this.
+                    self.files.saved(&id, result, step);
+                    self.go_files(accounts, now, step);
+                } else {
+                    to(self, channel, &mut |talk| {
+                        talk.saved(&id, result.map_err(str::to_owned), clock)
+                    });
+                }
                 self.pump(now, step);
             }
             Came::Retried(result) => {
@@ -408,12 +464,42 @@ impl Talks {
                 self.pump(now, step);
             }
             Came::Unsent(unsent) => {
-                if self.unsent != unsent {
-                    self.unsent = unsent;
-                    for talk in self.talks.values_mut() {
-                        talk.talk.waits(&self.unsent);
+                self.outbox = unsent;
+                self.gather(step);
+            }
+            Came::Files(waiting) => {
+                self.files.found(*waiting, step);
+                self.go_files(accounts, now, step);
+            }
+            Came::KeptFiles {
+                messages,
+                kept,
+                rests,
+            } => {
+                let mut jobs = vec![];
+                for (channel, id, slot) in messages {
+                    if kept {
+                        // Only now, so that a crash can leave the words twice, but never not
+                        // at all. Someone can have gone on writing.
+                        let text = self.get(&channel).map(|talk| talk.draft(&slot).to_owned());
+                        let text = text.unwrap_or_default();
+                        let draft = Keep::Draft { slot, text };
+                        jobs.push(Job(Work::Keep(channel.clone(), draft)));
+                    } else if self.files.holds(&id) {
+                        self.files.unhold(&id);
+                    } else {
+                        // The outbox has it already.
+                        continue;
                     }
-                    step.says.push(Say::Unsent);
+                    let result = || kept.then_some(()).ok_or_else(|| UNSAVED.to_owned());
+                    to(self, channel, &mut |talk| talk.saved(&id, result(), clock));
+                }
+                step.jobs.extend(jobs);
+                if !kept {
+                    self.go_files(accounts, now, step);
+                }
+                if rests {
+                    step.says.push(Say::Rested);
                 }
             }
             Came::Leave {
@@ -470,7 +556,35 @@ impl Talks {
             let (fills, wake) = self.index.tick(clock);
             self.fill(accounts, fills, wake, now, &mut step);
         }
+        if over(self.files.wake()) {
+            self.files.tick(accounts, now, &mut step);
+            self.go_files(accounts, now, &mut step);
+        }
         self.finish(step, now)
+    }
+
+    /// Everything that waits, also for its files. Those come last, as they leave last.
+    fn gather(&mut self, step: &mut Step) {
+        // For a moment one can be in both.
+        let mut unsent = self.outbox.clone();
+        let held = self.files.unsent();
+        unsent.extend(held.filter(|held| self.outbox.iter().all(|it| it.id != held.id)));
+        if self.unsent != unsent {
+            self.unsent = unsent;
+            for talk in self.talks.values_mut() {
+                talk.talk.waits(&self.unsent);
+            }
+            step.says.push(Say::Unsent);
+        }
+    }
+
+    /// Lets everything about files go on that can, after every change.
+    fn go_files(&mut self, accounts: &mut Accounts, now: Clock, step: &mut Step) {
+        self.files.drive(accounts, now, step);
+        for (channel, talk) in &mut self.talks {
+            talk.talk.attached(self.files.slots(channel));
+        }
+        self.gather(step);
     }
 
     fn apply(
@@ -485,6 +599,8 @@ impl Talks {
             talk.wake = out.wake.map(|after| now.ticks + after);
         }
         let own = || channel.clone();
+        // Whether its message, and the copy that comes right after it, wait for files.
+        let mut held = false;
         step.says
             .extend(out.rows.into_iter().map(|(place, change)| Say::Rows {
                 channel: own(),
@@ -502,6 +618,23 @@ impl Talks {
                     before,
                 },
                 Want::Keep(keep) => Work::Keep(own(), keep),
+                Want::Send {
+                    id,
+                    message,
+                    slot: Some(slot),
+                } if self.files.is_attached(channel, &slot) => {
+                    held = true;
+                    self.files.hold(id, *message, &slot);
+                    continue;
+                }
+                Want::Send {
+                    id,
+                    message,
+                    slot: None,
+                } if held => {
+                    self.files.hold_copy(id, *message);
+                    continue;
+                }
                 Want::Send { id, message, slot } => Work::Send { id, message, slot },
                 Want::Follow(from) => {
                     let stream = format!("chat:{channel}");
@@ -567,6 +700,9 @@ impl Talks {
             };
             step.jobs.push(Job(job));
         }
+        if held {
+            self.go_files(accounts, now, step);
+        }
     }
 
     // Sending.
@@ -616,20 +752,180 @@ impl Talks {
     }
 
     /// Tries a failed message again, as a new one with the ID `id`.
-    pub fn retry(&mut self, failed: Id, id: Id, now: Clock) -> Step {
-        let step = Step {
-            jobs: vec![Job(Work::Retry { failed, id })],
-            ..Step::default()
-        };
+    pub fn retry(&mut self, accounts: &mut Accounts, failed: Id, id: Id, now: Clock) -> Step {
+        let mut step = Step::default();
+        if self.files.holds(&failed) {
+            self.files.retry(&failed);
+            self.go_files(accounts, now, &mut step);
+        } else {
+            step.jobs.push(Job(Work::Retry { failed, id }));
+        }
         self.finish(step, now)
     }
 
     /// Gives up a message that failed.
-    pub fn discard(&mut self, id: Id, now: Clock) -> Step {
-        let step = Step {
-            jobs: vec![Job(Work::Discard(id))],
-            ..Step::default()
-        };
+    pub fn discard(&mut self, accounts: &mut Accounts, id: Id, now: Clock) -> Step {
+        let mut step = Step::default();
+        if self.files.holds(&id) {
+            self.files.give_up(accounts, &id, now, &mut step);
+            self.go_files(accounts, now, &mut step);
+        } else {
+            step.jobs.push(Job(Work::Discard(id)));
+        }
+        self.finish(step, now)
+    }
+
+    // Files. A message can be sent before its files are there. It waits for them, also after a
+    // restart, and later messages don't wait for it.
+
+    /// The files that someone has added in this place.
+    pub fn added(&self, channel: &Id, slot: &Slot) -> Vec<Added> {
+        self.files.added(channel, slot)
+    }
+
+    /// The files that an unsent message waits for. Empty for any other.
+    pub fn waits_for(&self, message: &Id) -> Vec<Added> {
+        self.files.with(message)
+    }
+
+    /// Someone adds a file. It shows at once, and [`Talks::picked`] follows as soon as the app
+    /// has it, or [`Talks::lost`]. Nothing if the message is full, which is said.
+    pub fn add(
+        &mut self,
+        accounts: &mut Accounts,
+        channel: &Id,
+        slot: &Slot,
+        name: String,
+        now: Clock,
+    ) -> (Option<u64>, Step) {
+        let mut step = Step::default();
+        let file = self.files.add(accounts, channel, slot, name, &mut step);
+        self.go_files(accounts, now, &mut step);
+        (file, self.finish(step, now))
+    }
+
+    /// The app has the file now. Also for one that failed, if someone chooses it again.
+    pub fn picked(
+        &mut self,
+        accounts: &mut Accounts,
+        file: u64,
+        picked: Picked,
+        now: Clock,
+    ) -> Step {
+        self.change_files(accounts, now, |files, _, step| {
+            files.picked(file, picked, step);
+        })
+    }
+
+    /// The app couldn't get the file. `why` is for the person.
+    pub fn lost(&mut self, accounts: &mut Accounts, file: u64, why: String, now: Clock) -> Step {
+        self.change_files(accounts, now, |files, _, step| {
+            files.lost(file, why);
+            step.says.push(Say::Added);
+        })
+    }
+
+    /// Tries a file again that failed.
+    pub fn send_again(&mut self, accounts: &mut Accounts, file: u64, now: Clock) -> Step {
+        self.change_files(accounts, now, |files, _, step| {
+            files.again(file);
+            step.says.push(Say::Added);
+        })
+    }
+
+    /// Takes a file away. A message that waits for it goes without it.
+    pub fn remove(&mut self, accounts: &mut Accounts, file: u64, now: Clock) -> Step {
+        self.change_files(accounts, now, |files, accounts, step| {
+            files.remove(accounts, file, now, step);
+        })
+    }
+
+    /// What the app read for one of [`Step::reads`]. Nothing if it can't read that any more.
+    pub fn read(
+        &mut self,
+        accounts: &mut Accounts,
+        read: &Read,
+        bytes: Option<Bytes>,
+        now: Clock,
+    ) -> Step {
+        self.change_files(accounts, now, |files, accounts, step| {
+            files.read(accounts, read, bytes, now, step);
+        })
+    }
+
+    /// All that is still needed, by [`Picked::source`]. Complete after [`Say::Sources`].
+    pub fn sources(&self) -> impl Iterator<Item = &str> {
+        self.files.sources()
+    }
+
+    /// Whether anything is still being sent or loaded.
+    pub fn is_busy(&self) -> bool {
+        self.files.is_busy() || self.outbox.iter().any(|unsent| unsent.failed.is_none())
+    }
+
+    /// The system is about to stop the app. No new part leaves, and one that breaks off isn't
+    /// a failure. [`Say::Rested`] follows once everything is written down.
+    pub fn pause(&mut self, accounts: &mut Accounts, now: Clock) -> Step {
+        self.change_files(accounts, now, |files, _, _| files.pause())
+    }
+
+    pub fn go_on(&mut self, accounts: &mut Accounts, now: Clock) -> Step {
+        self.change_files(accounts, now, |files, _, _| files.go_on())
+    }
+
+    /// What is known of a file in a message.
+    pub fn file(&self, file: &Id) -> About<'_> {
+        self.files.about(file)
+    }
+
+    /// Finds out about the files of messages in this channel. [`Say::Files`] follows.
+    pub fn describe(
+        &mut self,
+        accounts: &mut Accounts,
+        channel: &Id,
+        files: Vec<Id>,
+        now: Clock,
+    ) -> Step {
+        let mut step = Step::default();
+        self.files.describe(accounts, channel, files, &mut step);
+        self.finish(step, now)
+    }
+
+    /// Loads a file, or the small picture of it. [`Step::parts`] brings it, under the number
+    /// that this returns.
+    pub fn load(
+        &mut self,
+        accounts: &mut Accounts,
+        file: &Id,
+        variant: Variant,
+        now: Clock,
+    ) -> (u64, Step) {
+        let mut step = Step::default();
+        let load = self.files.load(accounts, file, variant, now, &mut step);
+        (load, self.finish(step, now))
+    }
+
+    /// The app is done with the last part, so the next one can come.
+    pub fn wrote(&mut self, accounts: &mut Accounts, load: u64, now: Clock) -> Step {
+        let mut step = Step::default();
+        self.files.fetch(accounts, load, now, &mut step);
+        self.finish(step, now)
+    }
+
+    /// Nobody wants the rest any more.
+    pub fn stop(&mut self, load: u64) {
+        self.files.stop(load);
+    }
+
+    fn change_files(
+        &mut self,
+        accounts: &mut Accounts,
+        now: Clock,
+        change: impl FnOnce(&mut Files, &mut Accounts, &mut Step),
+    ) -> Step {
+        let mut step = Step::default();
+        change(&mut self.files, accounts, &mut step);
+        self.go_files(accounts, now, &mut step);
         self.finish(step, now)
     }
 
@@ -760,6 +1056,7 @@ impl Talks {
     fn finish(&self, mut step: Step, now: Clock) -> Step {
         let talks = self.talks.values().filter_map(|talk| talk.wake);
         let all = talks.chain(self.again).chain(self.index_wake);
+        let all = all.chain(self.files.wake());
         step.wake = all.min().map(|at| at.saturating_sub(now.ticks));
         step
     }

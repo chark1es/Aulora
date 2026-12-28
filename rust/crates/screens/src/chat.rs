@@ -487,6 +487,8 @@ impl Client {
             }
             Say::Found => return self.found(account, self.now),
             Say::Rows { .. } | Say::Unsent => {}
+            // Files in messages aren't on the phones yet.
+            Say::Added | Say::Files(_) | Say::Sources | Say::Rested => {}
             Say::Show {
                 channel,
                 place,
@@ -841,11 +843,13 @@ impl Client {
                     self.tell(NO_CHANCE);
                     return vec![];
                 };
-                let retry = |talks: &mut Talks| talks.retry(id, new, now);
+                let accounts = &mut self.accounts;
+                let retry = |talks: &mut Talks| talks.retry(accounts, id, new, now);
                 self.rooms.act(room.account, now, retry)
             }
             Does::Discard => {
-                let discard = |talks: &mut Talks| talks.discard(id, now);
+                let accounts = &mut self.accounts;
+                let discard = |talks: &mut Talks| talks.discard(accounts, id, now);
                 self.rooms.act(room.account, now, discard)
             }
         }

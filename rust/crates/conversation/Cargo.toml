@@ -9,6 +9,7 @@ aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
 aulora-client-chat = { path = "../client-chat" }
+aulora-client-files = { path = "../client-files" }
 aulora-storage = { path = "../storage" }
 serde = "1"
 serde_json = "1"

@@ -314,7 +314,7 @@ impl Client {
                     }
                 }
             }
-            Told::News { .. } | Told::Answer { .. } => {}
+            Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }

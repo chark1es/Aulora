@@ -1,12 +1,16 @@
 //! Requests and the live connection to one server, over a TLS that asks the app whom to
 //! trust.
 
-use std::{sync::Arc, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
-use aulora_api::{MAX_SERVER_FRAME, Server as Frame};
+use aulora_api::{MAX_SERVER_FRAME, Server as Frame, attachments::MAX_THUMBNAIL};
 use aulora_api_client::{Fetch, Origin, Reply, Secret, sign_in::Method};
 use futures_util::{SinkExt as _, StreamExt as _};
-use reqwest::{Client, header::CONTENT_TYPE, redirect::Policy};
+use reqwest::{
+    Body, Client, Response,
+    header::{CONTENT_TYPE, RANGE},
+    redirect::Policy,
+};
 use rustls::{ClientConfig, client::danger::ServerCertVerifier, crypto::CryptoProvider};
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 use tokio_tungstenite::{
@@ -19,10 +23,20 @@ use tokio_tungstenite::{
     },
 };
 
-use crate::{Ask, Refusal};
+use crate::{
+    Ask, Bytes, Refusal,
+    progress::{Moved, Pieces},
+};
 
 const CONNECT: Duration = Duration::from_secs(10);
 const REQUEST: Duration = Duration::from_secs(20);
+/// How long a part of a file may stand still. What has left can wait in the system for a
+/// while on a slow line, and the server needs a moment to store it.
+const SILENCE: Duration = Duration::from_secs(2 * 60);
+/// For what has no other end than that.
+const PATIENCE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Of an answer that says why there is no file.
+const REASON: usize = 64 * 1024;
 /// How long a connection may take to close politely.
 const GOODBYE: Duration = Duration::from_secs(2);
 
@@ -100,19 +114,35 @@ impl Server {
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.expose().to_owned());
         }
-        let mut answer = request.send().await.ok()?;
-        let mut data = Vec::new();
-        while let Some(part) = answer.chunk().await.ok()? {
-            // As much as the server ever sends at once.
-            if data.len() + part.len() > MAX_SERVER_FRAME {
-                return None;
-            }
-            data.extend_from_slice(&part);
+        reply(request.send().await.ok()?).await
+    }
+
+    /// Sends a part of a file. The same goes for the answer.
+    pub async fn put(&self, path: &str, bytes: Bytes, token: &Secret) -> Option<Reply> {
+        let request = self.http.put(format!("{}{path}", self.origin));
+        let request = request.bearer_auth(token.expose()).timeout(PATIENCE);
+        let moved = Moved::default();
+        let body = Body::wrap(Pieces::new(bytes.0, moved.clone()));
+        let sent = async { reply(request.body(body).send().await.ok()?).await };
+        moved.within(SILENCE, sent).await?
+    }
+
+    /// The bytes at a path, or this part of them, and the status. Never more than were asked
+    /// for, or than a small picture has. An address of a file is good without a token, so none
+    /// goes with it.
+    pub async fn fetch(&self, path: &str, range: Option<Range<u64>>) -> Option<(u16, Bytes)> {
+        let mut request = self.http.get(format!("{}{path}", self.origin));
+        let mut most = MAX_THUMBNAIL;
+        if let Some(range) = &range {
+            let last = range.end.checked_sub(1)?;
+            request = request.header(RANGE, format!("bytes={}-{last}", range.start));
+            most = range.end - range.start;
         }
-        Some(Reply {
-            status: answer.status().as_u16(),
-            body: String::from_utf8(data).ok()?,
-        })
+        let sent = request.timeout(PATIENCE).send();
+        let answer = timeout(SILENCE, sent).await.ok()?.ok()?;
+        let status = answer.status().as_u16();
+        let most = usize::try_from(most).ok()?.max(REASON);
+        Some((status, Bytes(read(answer, most).await?)))
     }
 
     /// Runs one live connection until it ends. Closes it once nobody can send any more
@@ -176,6 +206,26 @@ impl Server {
             }
         }
     }
+}
+
+/// Everything that an answer holds, or nothing if that is too much.
+async fn read(mut answer: Response, most: usize) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    while let Some(part) = timeout(SILENCE, answer.chunk()).await.ok()?.ok()? {
+        if data.len() + part.len() > most {
+            return None;
+        }
+        data.extend_from_slice(&part);
+    }
+    Some(data)
+}
+
+async fn reply(answer: Response) -> Option<Reply> {
+    let status = answer.status().as_u16();
+    // As much as the server ever sends at once.
+    let data = read(answer, MAX_SERVER_FRAME).await?;
+    let body = String::from_utf8(data).ok()?;
+    Some(Reply { status, body })
 }
 
 impl Fetch for Server {
