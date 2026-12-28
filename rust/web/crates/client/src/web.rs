@@ -1,5 +1,5 @@
 //! Carries out what [`Connection`] decides, in a page.
-use crate::{Connection, Effect, Fetch, Link, News, Reply};
+use crate::{Connection, Effect, Fetch, Link, News, Reply, decode};
 use aulora_api::{
     Call, Client, Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server,
     identity::GetMe,
@@ -9,7 +9,7 @@ use aulora_api_client::{
     sign_in::{Method, Request},
 };
 use futures_channel::oneshot;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -133,8 +133,8 @@ impl Fetch for Http {
 
 fn answered<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failure> {
     match reply {
-        Some(reply) if reply.status == 200 => read(&reply.body),
-        Some(reply) => Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unreadable())),
+        Some(reply) if reply.status == 200 => decode(reply.body.as_bytes()).ok_or_else(unreadable),
+        Some(reply) => Err(decode(reply.body.as_bytes()).unwrap_or_else(unreadable)),
         None => Err(failure(
             Code::Unavailable,
             "The server can't be reached. Try again.",
@@ -152,10 +152,6 @@ fn failure(code: Code, message: &str) -> Failure {
 
 fn unreadable() -> Failure {
     failure(Code::Unavailable, "The answer couldn't be read. Try again.")
-}
-
-fn read<T: DeserializeOwned>(text: &str) -> Result<T, Failure> {
-    serde_json::from_str(text).map_err(|_| unreadable())
 }
 
 /// A new operation ID.
@@ -406,7 +402,7 @@ impl Live {
     pub async fn run<C: Command>(&self, command: &C) -> Result<C::Output, Failure> {
         let args = serde_json::to_value(command).map_err(|_| unreadable())?;
         let output = self.send(new_id(), C::NAME, args).await?;
-        serde_json::from_value(output).map_err(|_| unreadable())
+        C::Output::deserialize(&output).map_err(|_| unreadable())
     }
 
     /// For the outbox, which has its own IDs.

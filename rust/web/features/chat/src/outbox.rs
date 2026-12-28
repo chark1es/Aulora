@@ -7,7 +7,7 @@ use aulora_api::{
     chat::{SendMessage, Sent},
 };
 use aulora_storage::{Error, Operation, OperationState, Reply, Submission, Transmission};
-use aulora_web_client::{Link, News, new_id};
+use aulora_web_client::{Link, News, decode, new_id};
 use aulora_web_shell::Shell;
 use aulora_web_storage::Saving;
 use leptos::{prelude::*, task::spawn_local};
@@ -206,7 +206,7 @@ impl Outbox {
     }
 
     fn unsent_of(&self, operation: &Operation) -> Option<Unsent> {
-        let saved: Saved = serde_json::from_slice(&operation.payload).ok()?;
+        let saved: Saved = decode(&operation.payload)?;
         let id = Id::new(operation.id.clone())?;
         let reason = || {
             let known = self.reasons.with_value(|r| r.get(&id).cloned());
@@ -214,7 +214,7 @@ impl Outbox {
         };
         Some(Unsent {
             failed: (operation.state == OperationState::Failed).then(reason),
-            message: serde_json::from_value(saved.args).ok()?,
+            message: SendMessage::deserialize(&saved.args).ok()?,
             stream: operation.stream.clone(),
             id,
         })
@@ -239,8 +239,8 @@ impl Outbox {
         for transmission in due {
             let check = matches!(transmission, Transmission::Check(_));
             let operation = transmission.operation();
-            let saved = serde_json::from_slice::<Saved>(&operation.payload);
-            let (Ok(saved), Some(op)) = (saved, Id::new(operation.id.clone())) else {
+            let saved = decode::<Saved>(&operation.payload);
+            let (Some(saved), Some(op)) = (saved, Id::new(operation.id.clone())) else {
                 continue;
             };
             let call = Call {

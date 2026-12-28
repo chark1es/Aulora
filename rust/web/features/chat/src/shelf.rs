@@ -10,6 +10,7 @@ use aulora_api::{
 };
 use aulora_client_chat::track::{quote_of, searchable};
 use aulora_storage::{Change, Collection, Document, Edge, Event, Record, SearchText};
+use aulora_web_client::decode;
 use aulora_web_storage::Local;
 
 /// Its records' positions are the places where complete history begins.
@@ -116,7 +117,7 @@ fn read(local: &Local, stream: &str, end: Option<&Record>, limit: usize) -> Opti
             start = page.len() < FIRST || page[0].position <= floor.position;
             end = page.first().cloned().or(end);
             for record in page.iter().rev().filter(|r| r.position >= floor.position) {
-                let message: Option<Message> = serde_json::from_slice(&record.body).ok();
+                let message: Option<Message> = decode(&record.body);
                 found.extend(message.filter(|m| m.thread.is_none()));
             }
         }
@@ -128,7 +129,7 @@ fn read(local: &Local, stream: &str, end: Option<&Record>, limit: usize) -> Opti
                     .record(stream, Collection::MESSAGES, quote.id.as_str())
                     .ok()
                     .flatten()
-                    .and_then(|r| serde_json::from_slice::<Message>(&r.body).ok());
+                    .and_then(|r| decode::<Message>(&r.body));
                 let quote = quoted.map_or_else(|| unknown(quote), |m| quote_of(&m));
                 message.reply_to = Some(quote);
             }
