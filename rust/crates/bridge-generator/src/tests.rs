@@ -63,6 +63,22 @@ fn a_view_that_is_watched_still_decides() {
     assert!(java.contains("native boolean nativeDispatchTouchEvent(long session, "));
 }
 
+/// Android's player reads a file that only Rust has.
+#[test]
+fn a_file_answers_the_player_with_what_rust_says() {
+    let java = source(&APP, "FileSource");
+    assert!(java.contains("class FileSource extends android.media.MediaDataSource {"));
+    assert!(java.contains(
+        "public int readAt(long position, byte[] buffer, int offset, int size) {\n        \
+         return nativeReadAt(session, screen, position, buffer, offset, size);"
+    ));
+    assert!(java.contains("return nativeGetSize(session, screen);"));
+    assert!(
+        APP.rust()
+            .contains("buffer: jbyte[], offset: jint, size: jint) -> jint,")
+    );
+}
+
 /// Rust finds an activity by its number alone.
 #[test]
 fn sessions_of_different_classes_never_share_a_number() {

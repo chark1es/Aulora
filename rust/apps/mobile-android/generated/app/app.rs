@@ -358,6 +358,49 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub FileSource => "dev.spwnd.aulora.FileSource",
+    type_map = {
+        MediaDataSource => "android.media.MediaDataSource",
+    },
+    is_instance_of = { MediaDataSource },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn get_size {
+            sig = (session: jlong, screen: jint) -> jlong,
+            name = "nativeGetSize",
+            fn = callbacks::play::get_size,
+        },
+        static extern fn read_at {
+            sig = (session: jlong, screen: jint, position: jlong, buffer: jbyte[], offset: jint, size: jint) -> jint,
+            name = "nativeReadAt",
+            fn = callbacks::play::read_at,
+        },
+        static extern fn close {
+            sig = (session: jlong, screen: jint),
+            name = "nativeClose",
+            fn = callbacks::play::close,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub CaptionListener => "dev.spwnd.aulora.CaptionListener",
+    type_map = {
+        TimedText => "android.media.TimedText",
+        OnTimedTextListener => "android.media.MediaPlayer$OnTimedTextListener",
+    },
+    is_instance_of = { OnTimedTextListener },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn on_timed_text {
+            sig = (session: jlong, screen: jint, text: TimedText),
+            name = "nativeOnTimedText",
+            fn = callbacks::play::on_timed_text,
+        },
+    },
+}
+
+jni::bind_java_type! {
     pub ScreenListener => "dev.spwnd.aulora.ScreenListener",
     type_map = {
         MediaProjectionCallback => "android.media.projection.MediaProjection$Callback",

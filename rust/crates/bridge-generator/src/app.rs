@@ -11,6 +11,7 @@ const DEVICE: Type = Type("android.media.AudioDeviceInfo", "");
 const CONFIGURATION: Type = Type("android.content.res.Configuration", "");
 const HOLDER: Type = Type("android.view.SurfaceHolder", "SurfaceHolder");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
+const PLAYER: Type = Type("android.media.MediaPlayer", "");
 
 pub const APP: Bridge = Bridge {
     package: "dev.spwnd.aulora",
@@ -241,6 +242,46 @@ const STUBS: &[Stub] = &[
         ],
         fixed: "    @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}\n",
         module: "windows",
+        ..LISTENER
+    },
+    // Android's player asks for a film or a sound, whose parts can still be on their way. In
+    // threads of its own. Instead of a session it has the number of the file.
+    Stub {
+        class: "FileSource",
+        parent: Type("android.media.MediaDataSource", "MediaDataSource"),
+        interface: false,
+        methods: &[
+            question(LONG, "getSize", &[]),
+            question(
+                INT,
+                "readAt",
+                &[
+                    pass(LONG, "position"),
+                    pass(Type("byte[]", "jbyte[]"), "buffer"),
+                    pass(INT, "offset"),
+                    pass(INT, "size"),
+                ],
+            ),
+            event("close", &[]),
+        ],
+        module: "play",
+        ..LISTENER
+    },
+    // The captions of a film. The same number.
+    Stub {
+        class: "CaptionListener",
+        parent: Type(
+            "android.media.MediaPlayer$OnTimedTextListener",
+            "OnTimedTextListener",
+        ),
+        methods: &[event(
+            "onTimedText",
+            &[
+                skip(PLAYER, "player"),
+                pass(Type("android.media.TimedText", "TimedText"), "text"),
+            ],
+        )],
+        module: "play",
         ..LISTENER
     },
     // Android has ended a recording of the screen. Instead of a session it has the number of that.

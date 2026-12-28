@@ -12,11 +12,15 @@ use jni::{
     Env,
     errors::Result,
     refs::Global,
-    sys::{jfloat, jint, jlong},
+    sys::{jfloat, jint},
 };
 
 use super::{
-    FIRST_BUTTON, page::PageTouches, parts::Buttons, play::Controls, say_status, status_line,
+    FIRST_BUTTON,
+    page::PageTouches,
+    parts::Buttons,
+    play::{Controls, Spot},
+    say_status, status_line,
 };
 use crate::{android::*, app::App};
 
@@ -29,6 +33,10 @@ const SHOW: &str = "Show password";
 const HIDE: &str = "Hide password";
 /// Of a password that can be read. It is a value of `InputType`.
 const READABLE: jint = 0x1 | 0x90;
+/// The space beside a film, on both sides together.
+const BESIDE: f32 = 32.;
+/// How much of the window's height a film takes at most.
+const TALLEST: f32 = 0.6;
 const NO_PICTURE: &str = "This picture can’t be shown here. Save it to open it.";
 
 pub struct Form {
@@ -119,16 +127,18 @@ impl Form {
         // Large text in landscape can need more room than there is, so it scrolls.
         let touches = PageTouches::on(env, host, number, (&frame.root, &column), &column)?;
 
-        let track = app.track().0.filter(|_| shape.plays.is_some());
-        let controls = match track {
-            Some(track) => {
-                let kind = &track.kind;
-                let about = (
-                    (host.id << 32) | jlong::from(number),
-                    kind.is_film,
-                    kind.upright(),
-                );
-                Some(Controls::new(env, host, &column, &frame.click, about)?)
+        let controls = match app.track().0.zip(shape.plays.clone()) {
+            Some((track, file)) => {
+                let metrics = context.get_resources(env)?.get_display_metrics(env)?;
+                let wide = (metrics.width_pixels(env)? - style.px(BESIDE)).max(1) as f32;
+                let high = metrics.height_pixels(env)? as f32 * TALLEST;
+                let spot = Spot {
+                    file,
+                    name: None,
+                    most: Some((wide, high)),
+                };
+                let place = (&column, &frame.click);
+                Some(Controls::new(env, host, place, &track.kind, spot, None)?)
             }
             None => None,
         };

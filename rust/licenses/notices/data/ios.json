@@ -1577,6 +1577,30 @@
    "note": "This package names its licence and brings no text, so this is the licence’s own."
   },
   {
+   "name": "objc2-core-audio",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     6
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
+   "name": "objc2-core-audio-types",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     6
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
    "name": "objc2-core-data",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",

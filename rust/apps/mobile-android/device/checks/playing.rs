@@ -6,7 +6,7 @@ use std::{thread::sleep, time::Duration};
 
 use super::{
     accessibility::BUTTON,
-    ensure,
+    ensure, leaves_out,
     server::{begin, choose, press_button, sign_in},
 };
 use crate::phone::{APP, Outcome, Phone};
@@ -69,12 +69,12 @@ fn is_playing(phone: &Phone, plays: bool) -> Outcome<Option<Player>> {
     })
 }
 
-/// In seconds, as the app says it.
+/// In seconds, as the app writes it. A screen reader hears it in words.
 fn position(phone: &Phone) -> Outcome<u32> {
     phone.until("the position", 15, || {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find_map(|node| {
-            let (minutes, seconds) = node.label().strip_suffix(LENGTH)?.split_once(':')?;
+            let (minutes, seconds) = node.text.strip_suffix(LENGTH)?.split_once(':')?;
             Some(minutes.parse::<u32>().ok()? * 60 + seconds.parse::<u32>().ok()?)
         }))
     })
@@ -134,9 +134,42 @@ fn plays(phone: &Phone, (file, kind): (&str, &str), turns: bool) -> Outcome {
     })?;
     ensure!(play.enabled, "nobody can play it again");
     let nodes = phone.app()?;
-    let is_open = nodes.iter().any(|node| node.label().ends_with(LENGTH));
+    let is_open = nodes.iter().any(|node| node.text.ends_with(LENGTH));
     ensure!(!is_open, "the player of the first time is still there");
     press_button(phone, "Back")
+}
+
+/// Both have their buttons in the message itself, and only one of them plays.
+fn plays_in_its_row(phone: &Phone) -> Outcome {
+    press_button(phone, "Play Sunrise.mp4")?;
+    let film = is_playing(phone, true)?;
+    // The same player goes on, as large as the window.
+    press_button(phone, "Full screen")?;
+    phone.press("Film")?;
+    let full = is_playing(phone, true)?;
+    ensure!(full == film, "{film:?} became {full:?} in the full screen");
+    phone.picture("full-screen")?;
+    press_button(phone, "Leave full screen")?;
+    phone.until("the film in its message", 15, || {
+        Ok((position(phone)? > 0).then_some(()))
+    })?;
+    press_button(phone, "Pause Sunrise.mp4")?;
+    is_playing(phone, false)?;
+    press_button(phone, "Play Sunrise.mp4")?;
+    is_playing(phone, true)?;
+
+    press_button(phone, "Play Waves.wav")?;
+    phone.until("the sound in place of the film", 20, || {
+        let now = started(phone)?;
+        Ok((now.is_some() && now != film).then_some(()))
+    })?;
+    if !leaves_out("leave") {
+        press_button(phone, "Back")?;
+    }
+    is_playing(phone, false)?;
+    phone.until("app without a player", 10, || {
+        Ok(players(phone)?.is_empty().then_some(()))
+    })
 }
 
 pub fn stops_with_its_screen(phone: &Phone) -> Outcome {
@@ -146,5 +179,6 @@ pub fn stops_with_its_screen(phone: &Phone) -> Outcome {
     let channel = phone.find_start("design")?;
     phone.press(channel.label())?;
     plays(phone, ("Sunrise.mp4", "Video"), true)?;
-    plays(phone, ("Waves.wav", "Sound"), false)
+    plays(phone, ("Waves.wav", "Sound"), false)?;
+    plays_in_its_row(phone)
 }

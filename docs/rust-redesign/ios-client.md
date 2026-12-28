@@ -103,7 +103,8 @@ for the simulator too. `simulator.sh` adds them.
 the address field, typing while the phone is turned, a server that is away, a link that starts the app or finds it
 open, and Apple's accessibility audit in both directions, each once the screen has come to rest. What the audit finds
 fails the check, with the element, its place and a picture. In the offline demo of `demo.aulora.example`, it also plays
-a film and a sound, pauses both, and sees that neither goes on after its screen.
+a film and a sound, on their own screens and in their message, pauses both, and sees that only one of them plays and
+that neither goes on after its screen or its conversation.
 If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
 seven days. The other rows of the table are still to come.
 

@@ -174,7 +174,9 @@ impl Client {
         let is_covered = self.accounts.enter().is_some() || self.is_sharing();
         let is_there = self.panes.here() == Some(&playing.account)
             && self.panes.top().is_some_and(|top| playing.is_on(top));
-        self.is_shown && is_there && !is_covered && !self.is_in_call()
+        // Whoever is called hears that.
+        let rings = self.ringing().is_some_and(|ringing| ringing.makes_sound);
+        self.is_shown && is_there && !is_covered && !rings && !self.is_in_call()
     }
 
     fn is_in_call(&self) -> bool {
@@ -268,7 +270,8 @@ impl Client {
                 next
             }
             Err(why) => {
-                own.state = State::Failed(why);
+                own.state = State::Failed(why.clone());
+                self.tell_failed(&why);
                 None
             }
         };
@@ -278,7 +281,9 @@ impl Client {
                 talks.wrote_and_wants(accounts, load, next, now)
             });
         }
-        own.load = None;
+        if let Some(own) = &mut self.playing {
+            own.load = None;
+        }
         self.rooms.stop(account, load);
         let mut out = vec![];
         self.settled(&mut out, now);
@@ -294,9 +299,20 @@ impl Client {
              in another app."
         );
         if let Some(playing) = &mut self.playing {
-            playing.state = State::Failed(why);
+            playing.state = State::Failed(why.clone());
             let (account, load) = (playing.account, playing.load.take());
             self.end_load(account, load);
+            self.tell_failed(&why);
+        }
+    }
+
+    /// The row of a message has the words too, but a screen reader only hears the line above all
+    /// of them. The file's own screen has just that line.
+    fn tell_failed(&mut self, why: &str) {
+        let playing = self.playing.as_ref();
+        let place = playing.map(|playing| &playing.place);
+        if matches!(place, Some(Pane::Room(_))) && place == self.panes.top() {
+            self.tell(why);
         }
     }
 

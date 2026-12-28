@@ -74,6 +74,8 @@
 -keep class dev.spwnd.aulora.EngineNotice { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.PictureListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.WindowListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.FileSource { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.CaptionListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ScreenListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.PushService { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.TokenListener { <init>(...); native <methods>; }
