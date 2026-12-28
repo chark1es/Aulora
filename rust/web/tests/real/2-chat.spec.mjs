@@ -118,7 +118,7 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   await expect(row(theirs, "I'll bring tea")).toContainText("Message deleted");
 });
 
-test("one's own messages stand on the right for whoever wants that, as in 1.x", async ({
+test("one's own messages stand on the right for whoever wants that", async ({
   owner,
   member,
   newChannel,
@@ -127,11 +127,10 @@ test("one's own messages stand on the right for whoever wants that, as in 1.x", 
   const id = await newChannel("sides");
   await theo.say(id, "From Theo");
   await owner.say(id, "From me");
-  // What 1.x left in this browser.
   const page = await owner.open("/settings/appearance");
   const side = (name) => view(page).getByRole("radio", { name });
   await expect(side("On the left, like all others")).toBeChecked();
-  await page.evaluate(() => localStorage.setItem("aulora.messageAlignment.v1", "right"));
+  await page.evaluate(() => localStorage.setItem("aulora.ownSide", "right"));
   await page.goto(`/chat/${id}`);
   /** How far the words of a message are from the left and from the right edge of the list. */
   const gaps = async (text) => {

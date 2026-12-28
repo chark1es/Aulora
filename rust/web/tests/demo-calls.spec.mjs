@@ -976,19 +976,19 @@ async function equipped(page, kept = {}) {
     } else {
       Object.defineProperty(navigator, "mediaDevices", { value: own });
     }
-    const key = "aulora.voiceSettings.v1";
+    const key = "aulora.devices";
     if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(kept));
   }, kept);
 }
 const chosen = (page) =>
-  page.evaluate(() => JSON.parse(localStorage.getItem("aulora.voiceSettings.v1")));
+  page.evaluate(() => JSON.parse(localStorage.getItem("aulora.devices")));
 
 test("devices are chosen in the middle of a call, hold at once, and stay chosen", async ({
   page,
   server,
   rust,
 }) => {
-  await equipped(page, { streamQuality: "saver" });
+  await equipped(page, { somethingNewer: "yes" });
   const calls = await arrive(page, server, rust);
   // Without these two, everything below would only say that there is nothing to choose.
   const listed = await page.evaluate(() => navigator.mediaDevices.enumerateDevices());
@@ -1015,7 +1015,7 @@ test("devices are chosen in the middle of a call, hold at once, and stay chosen"
   await dialog.getByRole("combobox", { name: "Largest picture of my camera" }).selectOption("1080p");
   await dialog.getByRole("checkbox", { name: "Join muted" }).check();
   expect(await chosen(page)).toEqual({
-    streamQuality: "saver",
+    somethingNewer: "yes",
     inputDeviceId: "desk",
     inputVolume: 0.5,
     noiseGateThreshold: 0.25,
@@ -1035,7 +1035,7 @@ test("devices are chosen in the middle of a call, hold at once, and stay chosen"
   await expect.poll(() => calls.pictures()).toEqual([["camera", 1920, 1080]]);
 });
 
-test("what was chosen in 1.x holds for the next call", async ({ page, server, rust }) => {
+test("what was chosen before holds for the next call", async ({ page, server, rust }) => {
   await equipped(page, { inputDeviceId: "desk", outputVolume: 0.5, joinMuted: true });
   const calls = await arrive(page, server, rust);
   await join(page, calls);
@@ -1309,7 +1309,7 @@ test("a browser without small windows offers none", async ({ page, server, rust 
 /** What was put behind this person so far. */
 const behind = (rust) => rust("covered_with");
 
-test("a room that was hidden in 1.x is covered from the first picture", async ({
+test("a room that is hidden is covered from the first picture", async ({
   page,
   server,
   rust,
@@ -1400,7 +1400,7 @@ test("a background is chosen in a call, and also a picture of one's own", async 
   await field.setInputFiles({ name: "mine.png", mimeType: "image/png", buffer: picture });
   await expect(background).toHaveValue("custom");
   await expect.poll(async () => (await behind(rust)).at(-1)?.[0]).toBe("picture");
-  const kept = () => page.evaluate(() => localStorage.getItem("aulora.voiceBackdrop.v1"));
+  const kept = () => page.evaluate(() => localStorage.getItem("aulora.background"));
   expect(await kept()).toMatch(/^data:image\/jpeg;base64,/);
   await field.setInputFiles({ name: "no.png", mimeType: "image/png", buffer: Buffer.from("no") });
   await expect(dialog.getByText("This browser can't read that picture.")).toBeVisible();
@@ -1485,8 +1485,7 @@ test("the network is offered with its licence, and takes the browser's place", a
   server,
   rust,
 }) => {
-  // As 1.x kept it.
-  await equipped(page, { enhancedNoiseSuppression: true, voiceIsolation: true });
+  await equipped(page, { noise: "network" });
   const calls = await arrive(page, server, rust);
   await join(page, calls);
   const about = async (what) => (await calls.heard())[0].filter(([name]) => name === what);
@@ -1499,17 +1498,11 @@ test("the network is offered with its licence, and takes the browser's place", a
   const text = await page.request.get(licence);
   expect(text.ok()).toBe(true);
   expect(await text.text()).toContain("Xiph.Org Foundation");
-  // 1.x had something stronger, and this doesn't take its place without a word.
-  await expect(dialog).toContainText("You used voice isolation before.");
   const opened = (await about("microphone")).length;
   await noise.selectOption("Remove steady noise");
   await expect.poll(async () => (await about("microphone")).length).toBe(opened + 1);
   await expect(dialog.getByRole("link", { name: "Licence of RNNoise" })).toHaveCount(0);
-  expect(await chosen(page)).toMatchObject({
-    noiseSuppression: true,
-    enhancedNoiseSuppression: false,
-    voiceIsolation: false,
-  });
+  expect(await chosen(page)).toMatchObject({ noise: "usual" });
 });
 
 test("a new version waits for the end of the call", async ({ page, server, rust, browserName }) => {

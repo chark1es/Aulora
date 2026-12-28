@@ -136,7 +136,7 @@ stream that ends because the server is busy costs nothing: only `Denied` and `No
 ## Other servers
 
 The rail and the settings have links to [other servers](crates/shell/src/servers.rs) that someone uses. They are names
-and addresses in this browser, taken over once from 1.x. The page never asks another server for anything. `Options`
+and addresses in this browser. The page never asks another server for anything. `Options`
 also has `rail_end`, a place at the end of the rail for something like the controls of a call.
 
 ## Icons and tips
@@ -175,7 +175,7 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
 - **Sending.** The [outbox](features/chat/src/outbox.rs) stores a message and clears its draft in one step,
   then sends it under one ID until there is an answer, also after a reload.
 - **One's own messages** stand on the left like all others, or on the right for whoever chooses that in the
-  settings, as in 1.x. The choice stays in this browser, under the key of 1.x.
+  settings. The choice stays in this browser.
 - **Files on their way.** A message whose files haven't all arrived [waits](features/chat/src/parcel.rs) above the
   field with them, and later messages go ahead of it. Closing its thread stops nothing. A reload loses the files,
   so the browser asks first, and the words come back into the field.

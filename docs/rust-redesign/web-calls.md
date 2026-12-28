@@ -169,13 +169,12 @@ turned on.
 
 **V10 is built** (28 December 2026). What differs from the table, and from 1.x:
 
-- The choices stay where 1.x kept them in the browser, `aulora.voiceSettings.v1`, with its names. Whatever
-  2.0 doesn't know of them stays there too.
+- The choices are in the browser, under `aulora.devices`. Those of 1.x aren't taken over.
 - The filter for level and gate is 50 lines of plain JavaScript beside the page, in the file that reads a voice for
   the transcript. For arithmetic this small, a Wasm of its own would only cost time to load. The network of V11
   needs one.
 - Only somebody who changes the level or the gate has a filter. In 1.x everybody had one, with a gate far below any
-  voice. A choice saved in 1.x holds, also that one.
+  voice.
 - If a browser can't run the filter, the microphone is sent as it is, and the dialog says so.
 - A device that isn't connected gives way to the system's own, and the dialog shows that.
 - The space bar talks only where it means nothing else. In 1.x it also took it from buttons, so nobody could press
@@ -192,8 +191,7 @@ turned on.
 - **It isn't on the page's own thread.** Chromium gives it a stream of pictures, which goes on while the page is
   hidden. In Safari and Firefox the page takes a picture 30 times a second, and a browser may slow that down while
   nobody sees the page.
-- **The choices and the own picture** stay where 1.x kept them. Somebody who agreed to show their room while 2.0 had no
-  backgrounds is covered again.
+- **The choices and the own picture** of 1.x aren't taken over. Whoever hid their room there chooses it again.
 - **Guests have none,** because their page has no settings.
 
 **V08 is built.** The sizes and rates are those of 1.x, under its names. It begins with 15 pictures a second and not
@@ -221,7 +219,7 @@ the [web client's inventory](../../rust/web/licenses/inventory.toml).
 - The browser's own suppression is off only while the network runs. If its file doesn't come within 10 seconds, or
   something else fails, the microphone is opened with the browser's, and the dialog says that it isn't what was asked.
 - A voice comes 10 ms later with it.
-- Voice isolation (V12) isn't there. Whoever had it on in 1.x gets this, as 1.x did where it couldn't run.
+- Voice isolation (V12) isn't there.
 
 So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
 runtime is Q1 as well, but on the server.

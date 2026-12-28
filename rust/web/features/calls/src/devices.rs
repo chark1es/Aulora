@@ -5,8 +5,8 @@ use crate::{
     rooms,
 };
 use aulora_client_calls::devices::{
-    BACKGROUNDS, Background, Devices, Kind, Level, NO_ISOLATION, Noise, OWN, RATES, SHARES, SIZES,
-    Switch, loudness,
+    BACKGROUNDS, Background, Devices, Kind, Level, Noise, OWN, RATES, SHARES, SIZES, Switch,
+    loudness,
 };
 use aulora_web_call::{Meter, Trouble, devices_of, named};
 use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
@@ -232,7 +232,6 @@ fn noise(desk: Desk) -> AnyView {
         }
     });
     let is_network = move || desk.devices.with(|devices| devices.noise()) == Noise::Network;
-    let isolated = move || desk.devices.with(Devices::wanted_isolation);
     view! {
         <Choice label="Noise" options value on_change=choose />
         <Show when=is_network>
@@ -242,9 +241,6 @@ fn noise(desk: Desk) -> AnyView {
                     "Licence of RNNoise"
                 </a>
             </p>
-            <Show when=isolated>
-                <p class="hint">{NO_ISOLATION}</p>
-            </Show>
         </Show>
     }
     .into_any()

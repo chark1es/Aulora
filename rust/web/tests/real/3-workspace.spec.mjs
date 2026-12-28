@@ -80,18 +80,18 @@ test("the rail has icons, and says what they mean", async ({ owner }) => {
   await expect(tip).not.toHaveText("People");
 });
 
-test("other servers are links, taken over from 1.x", async ({ owner }) => {
+test("other servers are links", async ({ owner }) => {
   const saved = [
-    { id: SITE, baseUrl: SITE, name: "Ridgeline" },
-    { id: "https://north.example.test", baseUrl: "https://north.example.test", name: "North Bay" },
-    { id: "bad", baseUrl: "javascript:alert(1)", name: "Trap" },
-    { id: "odd", baseUrl: "https://not an address", name: "Nowhere" },
+    { address: SITE, name: "Ridgeline" },
+    { address: "https://north.example.test", name: "North Bay" },
+    { address: "javascript:alert(1)", name: "Trap" },
+    { address: "https://not an address", name: "Nowhere" },
   ];
   await owner.context.addInitScript(({ saved, site }) => {
     // A new tab begins with an empty page, which has no storage.
     if (location.origin !== site) return;
     if (!localStorage.getItem("aulora.servers")) {
-      localStorage.setItem("aulora.profiles.v1", JSON.stringify(saved));
+      localStorage.setItem("aulora.servers", JSON.stringify(saved));
     }
   }, { saved, site: SITE });
   const page = await owner.open("/settings/servers");
