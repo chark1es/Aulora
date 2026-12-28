@@ -2096,7 +2096,7 @@ async fn a_call_that_stopped_ringing_does_not_wait() {
     };
     for token in [&mira, &theo] {
         let told = world.ask(token, SeenNotices {}).await.unwrap();
-        assert_eq!(told, [gone.clone()]);
+        assert_eq!(told, std::slice::from_ref(&gone));
     }
     // The next one doesn't wait for the five minutes either. A deleted message does.
     world.wakes(ring(&["mira"])).await;
