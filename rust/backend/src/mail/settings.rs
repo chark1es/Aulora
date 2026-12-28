@@ -418,9 +418,16 @@ mod tests {
     #[tokio::test]
     async fn a_look_at_the_relay_signs_in_only_if_asked() {
         assert_eq!(heard(false).await, ["EHLO team.example", "NOOP", "QUIT"]);
+        // Then it also names the sender, whom a relay can refuse, and sends nothing.
         assert_eq!(
             heard(true).await,
-            ["EHLO team.example", "AUTH", "NOOP", "QUIT"]
+            [
+                "EHLO team.example",
+                "AUTH",
+                "MAIL FROM:<aulora@team.example>",
+                "NOOP",
+                "QUIT"
+            ]
         );
     }
 }
