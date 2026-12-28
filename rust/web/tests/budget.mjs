@@ -18,10 +18,12 @@ const limits = [
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
   ["Later: administration", /^part-admin\./, 65_000],
-  ["Later: calls", /^part-calls\./, 75_000],
+  ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
-  ["With the first call: its stage", /^part-stage\./, 40_000],
-  ["Later: what these share", /^part-chunk_/, 50_000],
+  ["With the first call: its stage", /^part-stage\./, 18_000],
+  // 60 kB of it are what the calls and their stage have in common, which is loaded
+  // with the calls.
+  ["Later: what these share", /^part-chunk_/, 110_000],
 ];
 console.log("| part | brotli | limit |\n|---|---|---|");
 let over = false;
