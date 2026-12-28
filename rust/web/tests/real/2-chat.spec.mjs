@@ -447,6 +447,59 @@ test("a channel, a person and a message are found by keys alone", async ({
   await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("larch");
 });
 
+test.describe("a slow answer about people", () => {
+  // The browser may keep what goes through a service worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("going to a person never leads to somebody whom nobody looked for", async ({
+    owner,
+    member,
+  }) => {
+    const wanda = `Wanda ${randomUUID().slice(0, 6)}`;
+    const quentin = `Quentin ${randomUUID().slice(0, 6)}`;
+    await member(wanda);
+    await member(quentin);
+    const page = await owner.open("/chat");
+    const button = page.getByRole("button", { name: /^Go to/ }).filter({ visible: true });
+    await page.keyboard.press(await button.getAttribute("aria-keyshortcuts"));
+    const dialog = page.getByRole("dialog", { name: "Go to" });
+    const field = dialog.getByRole("combobox");
+    const people = dialog.getByRole("option").filter({ hasText: "person" });
+    await field.fill(wanda.slice(0, -2));
+    await expect(people).toHaveText([new RegExp(wanda)]);
+
+    // From here on the test lets each answer through by itself.
+    const path = "/v2/query/people.directory";
+    const held = [];
+    await owner.context.route(`**${path}`, async (route) => {
+      await new Promise((letThrough) => held.push(letThrough));
+      await route.continue();
+    });
+    // Whoever was found for other words is gone at once.
+    await field.fill(quentin);
+    await expect(people).toHaveCount(0);
+    await expect.poll(() => held.length).toBe(1);
+    // Whoever has the new words in their name stays.
+    await field.fill(wanda);
+    await expect(people).toHaveText([new RegExp(wanda)]);
+    await expect.poll(() => held.length).toBe(2);
+    await field.fill(quentin);
+    await expect.poll(() => held.length).toBe(3);
+    await page.keyboard.press("Enter");
+
+    // The answer to the older words changes nothing, and Enter still waits.
+    const older = page.waitForResponse((one) => one.url().endsWith(path));
+    held[1]();
+    await (await older).finished();
+    await expect(people).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    held[2]();
+    await expect(dialog).toHaveCount(0);
+    await expect(heading(page)).toHaveText(quentin);
+    held[0]();
+  });
+});
+
 test("who is here stands beside the channel, by role", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
   const nora = await member("Nora Lind");
