@@ -21,7 +21,7 @@ use crate::{
     Client, Pane, board,
     calling::Act,
     chat::Room,
-    lasting,
+    drive, lasting,
     reach::{Known, Reach},
     rooms::Errand,
     sections::is_there,
@@ -860,6 +860,10 @@ impl Client {
             Place::Connections => {
                 self.panes
                     .push(account, Pane::Services(services::Pane::Connections));
+            }
+            Place::File { file } => {
+                let pane = drive::Pane::File(file.clone());
+                self.panes.push(account, Pane::Drive(pane));
             }
             _ => {
                 self.panes.push(account, Pane::ForYou);

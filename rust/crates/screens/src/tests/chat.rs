@@ -10,6 +10,7 @@ mod drive;
 mod files;
 mod flood;
 mod github;
+mod google;
 mod lists;
 mod meetings;
 mod notes;
