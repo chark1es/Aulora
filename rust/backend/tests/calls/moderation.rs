@@ -63,7 +63,7 @@ async fn only_someone_named_for_it_can_take_a_microphone_away() {
     // Leaving and coming back doesn't help, and neither does the old token.
     let (_, generation) = world.join(&mira, &call.id).await;
     let granted = world.grant(&mira, &call.id, generation).await.unwrap();
-    let Granted::Granted { grant } = granted else {
+    let Granted::Grant { grant } = granted else {
         panic!("{granted:?}");
     };
     assert!(!grant.rights.speak);

@@ -40,7 +40,7 @@ impl Answer for GetGrant {
         // `now` is from before this view opened. A change that it doesn't see
         // comes later, and its eviction then refuses this token too.
         let token = livekit.token(&call.room, &identity, rights, now);
-        Ok(Granted::Granted {
+        Ok(Granted::Grant {
             grant: Grant {
                 url: livekit.url,
                 token,

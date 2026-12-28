@@ -232,7 +232,7 @@ impl World {
     /// Gets a grant and connects with it. Returns the token.
     pub async fn connect(&self, person: &Person, call: &Id, generation: i64) -> String {
         let granted = self.grant(person, call, generation).await.unwrap();
-        let Granted::Granted { grant } = granted else {
+        let Granted::Grant { grant } = granted else {
             panic!("{granted:?}");
         };
         assert!(self.livekit.connect(&grant.token));

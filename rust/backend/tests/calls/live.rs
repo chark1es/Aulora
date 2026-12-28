@@ -71,7 +71,7 @@ async fn admin(method: &str, room: &str) -> Value {
 
 async fn token(world: &World, person: &Person, call: &Id, generation: i64) -> String {
     let granted = world.grant(person, call, generation).await.unwrap();
-    let Granted::Granted { grant } = granted else {
+    let Granted::Grant { grant } = granted else {
         panic!("{granted:?}");
     };
     assert_eq!(grant.url, "ws://127.0.0.1:7880");

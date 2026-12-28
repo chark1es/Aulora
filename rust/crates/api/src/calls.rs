@@ -201,7 +201,7 @@ impl fmt::Debug for Grant {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Granted {
-    Granted {
+    Grant {
         grant: Grant,
     },
     /// See [`SeatState::Taken`].
@@ -362,7 +362,7 @@ mod tests {
             server_now: 0,
             rights: Rights::default(),
         };
-        assert!(!format!("{:?}", Granted::Granted { grant }).contains("hidden"));
+        assert!(!format!("{:?}", Granted::Grant { grant }).contains("hidden"));
         let relay = Relay {
             urls: vec!["turn:relay.example".into()],
             username: "1:mira".into(),
