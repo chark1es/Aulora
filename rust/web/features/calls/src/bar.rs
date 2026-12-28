@@ -106,7 +106,8 @@ fn present(desk: Desk) -> AnyView {
             <Show when=move || {
                 is(|session| session.call().is_some_and(|call| call.transcript.is_some()))
             }>
-                <span class="tag">"Being transcribed"</span>
+                // No browser sends its voice to the transcriber yet.
+                <span class="tag">"Being transcribed, without voices from a browser"</span>
             </Show>
             <Show
                 when=move || is(|session| session.rights().speak && !session.is_silenced())

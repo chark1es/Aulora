@@ -530,7 +530,8 @@ impl Room {
                 if room.opted_out {
                     "This call is being transcribed, without your voice."
                 } else {
-                    "This call is being transcribed. What you say is written down, unless you keep your voice out."
+                    // No browser sends its voice to the transcriber yet.
+                    "This call is being transcribed. Voices from a browser aren't in the transcript yet, so what you say isn't written down."
                 },
             );
         }

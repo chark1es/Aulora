@@ -274,7 +274,8 @@ test("a transcript is announced, and a voice can stay out of it", async ({ page,
   await ask(page, visit);
   await visit.admits([person("ana-1", "Mira Solen"), ada], { transcript: "t" });
   const notice = page.getByRole("status").filter({ hasText: "being transcribed" });
-  await expect(notice).toContainText("What you say is written down");
+  // No browser sends its voice to the transcriber yet.
+  await expect(notice).toContainText("what you say isn't written down");
   const out = button(page, "Keep my voice out");
   await expect(out).toHaveAttribute("aria-pressed", "false");
   await out.click();
