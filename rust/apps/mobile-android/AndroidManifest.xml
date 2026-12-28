@@ -43,6 +43,14 @@
                     android:path="/callback"
                     android:scheme="aulora" />
             </intent-filter>
+            <!-- Text and files that someone shares from another app. They choose where it goes,
+                 and nothing is sent by itself. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
         <!-- The trial of M7. Only the device tests open it: they run as the shell, which
              has this permission, and other apps can't get it. One activity at a time,

@@ -21,7 +21,10 @@ use aulora_screens::{
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
 };
-use aulora_ui_android::{Host, widgets::say};
+use aulora_ui_android::{
+    Host,
+    widgets::{say, to_string},
+};
 use jni::{
     Env,
     errors::{Error, Result},
@@ -60,6 +63,7 @@ const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
 const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
+const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
@@ -79,7 +83,9 @@ pub struct App {
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
     picking: RefCell<Option<(Room, Option<PathBuf>)>>,
-    /// For such photos. Empty after a start.
+    /// What another app shares, until someone has chosen where it goes.
+    shared: RefCell<Vec<Held>>,
+    /// For photos that are being taken. Empty after a start.
     photos: Option<PathBuf>,
     /// Calls [`App::news`] when something wants to happen later, and when that is.
     timer: Timer,
@@ -193,6 +199,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         files,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
+        shared: RefCell::default(),
         photos: photo_folder(env, context),
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
@@ -383,7 +390,11 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::Open(_)
+                | Hint::Save { .. }
+                | Hint::Shared(_) => {
                     after.push(hint);
                 }
                 Hint::Rested => {}
@@ -425,10 +436,19 @@ impl App {
                     self.save(env, account, &file, (name, mime))?;
                     continue;
                 }
+                Hint::Shared(room) => {
+                    let files = self.shared.take();
+                    self.add(env, &room, files)?;
+                    continue;
+                }
                 _ => continue,
             };
             let view = activity.get_window(env)?.get_decor_view(env)?;
             say(env, &view, &text)?;
+        }
+        if !self.client.borrow().is_sharing() {
+            // They have gone where they should, or someone went back.
+            self.shared.borrow_mut().clear();
         }
         Ok(())
     }
@@ -505,6 +525,11 @@ impl App {
                 let _ = fs::remove_file(photo);
             }
         }
+        self.add(env, &room, found)
+    }
+
+    /// Adds these files to what someone writes in this room.
+    fn add(self: &Rc<Self>, env: &mut Env, room: &Room, found: Vec<Held>) -> Result<()> {
         let mut chosen = Vec::new();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
@@ -515,7 +540,7 @@ impl App {
                     break;
                 };
                 // Only the other thread asks what it is called.
-                let (file, out) = client.attach(&room, "File".into(), now);
+                let (file, out) = client.attach(room, "File".into(), now);
                 todo.extend(out);
                 let Some(file) = file else { break };
                 chosen.push(Chosen {
@@ -533,6 +558,28 @@ impl App {
             self.files.take(one);
         }
         Ok(())
+    }
+
+    /// Another app shares text or files. Someone chooses where they go, and meanwhile the files
+    /// stay where they are: Android lets the app read them as long as this activity is there.
+    pub fn share(self: &Rc<Self>, env: &mut Env, intent: &Intent) -> Result<()> {
+        let Some(window) = self.newest() else {
+            return Ok(());
+        };
+        let name = env.new_string(EXTRA_TEXT)?;
+        let text = intent.get_char_sequence_extra(env, &name)?;
+        let text = if text.is_null() {
+            None
+        } else {
+            Some(to_string(env, &text)?).filter(|text| !text.trim().is_empty())
+        };
+        let files = named(env, window.host.activity.as_ref(), intent)?;
+        if text.is_none() && files.is_empty() {
+            return Ok(());
+        }
+        let count = files.len();
+        self.shared.replace(files);
+        self.run(env, |client, now| client.share(text, count, now))
     }
 
     pub fn take_out(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {

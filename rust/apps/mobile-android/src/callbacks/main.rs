@@ -16,6 +16,10 @@ use crate::{
     app::{self, App},
 };
 
+// Values of `Intent`.
+const SEND: &str = "android.intent.action.SEND";
+const SEND_MULTIPLE: &str = "android.intent.action.SEND_MULTIPLE";
+
 pub fn on_create<'local>(
     env: &mut Env<'local>,
     _: JClass<'local>,
@@ -52,6 +56,16 @@ pub fn on_new_intent<'local>(
 fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
     if intent.is_null() {
         return Ok(());
+    }
+    let action = intent.get_action(env)?;
+    if !action.is_null() && matches!(&*action.try_to_string(env)?, SEND | SEND_MULTIPLE) {
+        // Android gives the same intent again to someone who comes back from the list of apps,
+        // and nobody has shared anything then.
+        const FROM_HISTORY: jint = 0x10_0000;
+        if intent.get_flags(env)? & FROM_HISTORY != 0 {
+            return Ok(());
+        }
+        return app.share(env, intent);
     }
     let address = intent.get_data_string(env)?;
     if address.is_null() {

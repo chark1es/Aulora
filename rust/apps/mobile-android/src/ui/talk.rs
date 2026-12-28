@@ -504,8 +504,12 @@ impl Talk {
                     self.list.soon(env)?;
                 }
                 // The app has done these itself.
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } | Hint::Rested => {
-                }
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::Open(_)
+                | Hint::Save { .. }
+                | Hint::Shared(_)
+                | Hint::Rested => {}
             }
         }
         Ok(())
