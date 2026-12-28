@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
-use aulora_api::{Command, Id, access::Permission, identity::DeleteAccount, people::MAX_BIO};
-use aulora_api_client::{Secret, sign_in::PendingVisit};
+use aulora_api::{Code, Command, Id, access::Permission, identity::DeleteAccount, people::MAX_BIO};
+use aulora_api_client::{News, Secret, sign_in::PendingVisit};
 use aulora_settings::{Field, Page, Say, Settings, Step};
 use aulora_storage::Store;
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,8 @@ pub(crate) struct Desk {
     proves: bool,
     /// The account goes, once the server has said so.
     deletes: bool,
+    /// The session ended while that was on its way, so nobody will ever say how it went.
+    was_cut_off: bool,
     /// Closes with the next change that works, because it was only there for that.
     pub closes: Option<Fits>,
     /// The session or the device that someone ends now.
@@ -129,8 +131,27 @@ impl Desk {
             is_resting: false,
             proves: false,
             deletes: false,
+            was_cut_off: false,
             closes: None,
             ending: None,
+        }
+    }
+
+    /// The server has the wish to delete the account, or gets it as soon as it can. While it
+    /// still asks for the password, nothing has happened.
+    fn is_deleting(&self) -> bool {
+        self.deletes && self.settings.proof().is_none()
+    }
+
+    /// Everything that waits fails before the account leaves, also the deletion.
+    fn hear(&mut self, news: &News) {
+        match news {
+            News::Failed { error, .. } if error.code == Code::SignInRequired => {
+                self.was_cut_off |= self.is_deleting();
+            }
+            // The session is still good.
+            News::Welcome { .. } => self.was_cut_off = false,
+            _ => {}
         }
     }
 
@@ -303,7 +324,7 @@ impl Desks {
             return told;
         };
         let desk = self.desks.get(&number);
-        let goes = desk.is_some_and(|desk| desk.deletes && desk.settings.proof().is_none());
+        let goes = desk.is_some_and(|desk| desk.was_cut_off || desk.is_deleting());
         if goes {
             let words = format!(
                 "You were signed out of {name} while your account there was being deleted. If you \
@@ -436,6 +457,9 @@ impl Part for Desks {
                 Outcome::default()
             }
             Told::News { number, .. } | Told::Answer { number, .. } => {
+                if let (Told::News { news, .. }, Some(desk)) = (told, self.desks.get_mut(number)) {
+                    desk.hear(news);
+                }
                 self.call(accounts, *number, now, |settings, accounts, now| {
                     settings.told(accounts, told, now)
                 })
