@@ -1,7 +1,8 @@
 // A guest's visit, with a server that the test plays: the link, the form, the
 // lobby, the call and each way it can end. Sound and pictures are tried in
 // tests/call.
-import { expect, test } from "./support.mjs";
+import { nameless, shape, tooWide, walk } from "./pages.mjs";
+import { expect, phone, test } from "./support.mjs";
 
 const code = `agu_${"0123456789abcdef".repeat(4)}`;
 const heading = (page) => page.getByRole("heading", { level: 1 });
@@ -113,14 +114,16 @@ test("the page is a program of its own and keeps the code to itself", async ({ p
   await expect(licences).toHaveAttribute("href", "/licences.html");
   await expect(licences).toHaveAttribute("target", "_blank");
   expect(requests.some((request) => request.url().includes("agu_"))).toBe(false);
-  // Nothing of the client was loaded, and nothing is kept for others to find.
+  // Nothing of the client was loaded, and nothing is kept for others to find. Only this tab has
+  // the code, until somebody has asked to be let in with it.
   expect(requests.some((request) => /assets\/(app|part)/.test(request.url()))).toBe(false);
   const left = await page.evaluate(async () => ({
     databases: (await indexedDB.databases()).length,
-    keys: localStorage.length + sessionStorage.length,
+    keys: localStorage.length,
+    tab: Object.keys(sessionStorage),
     workers: (await navigator.serviceWorker?.getRegistrations())?.length ?? 0,
   }));
-  expect(left).toEqual({ databases: 0, keys: 0, workers: 0 });
+  expect(left).toEqual({ databases: 0, keys: 0, tab: ["aulora.guest.code"], workers: 0 });
   // A member's cookie exists here and still isn't sent.
   expect((await visit.sent("preview")).map(({ cookie }) => cookie)).toEqual([false]);
 });
@@ -136,6 +139,70 @@ test("a link that can't be used says so", async ({ page, server }) => {
   await page.goto(`/call/guest#${code}`);
   await expect(heading(page)).toHaveText("This guest link isn't available");
   await expect(heading(page)).toBeFocused();
+});
+
+test("an invitation isn't lost while the server can't be reached", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await visit.opens();
+  await visit.is("pending");
+  const discovery = "**/.well-known/aulora-v2.json";
+  await page.route(discovery, (route) => route.abort());
+  await page.goto(`/call/guest#${code}`);
+  await expect(heading(page)).toHaveText("The server can't be reached");
+  expect(page.url()).not.toContain("agu_");
+  // Still not there, and somebody tries both ways.
+  await button(page, "Try again").click();
+  await expect(heading(page)).toHaveText("The server can't be reached");
+  await page.reload();
+  await expect(heading(page)).toHaveText("The server can't be reached");
+  await page.unroute(discovery);
+  await button(page, "Try again").click();
+  await expect(heading(page)).toHaveText("Roof repairs");
+  // The form outlives a reload too. Once the code was used, nothing has it any more.
+  await page.reload();
+  await expect(heading(page)).toHaveText("Roof repairs");
+  await field(page, "Your name").fill("Ada");
+  await button(page, "Ask to join").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  const kept = await page.evaluate(() => Object.keys(sessionStorage).sort());
+  expect(kept).toEqual(["aulora.guest", "aulora.guest.browser"]);
+});
+
+test("the pages for a guest have names, an outline, room, and a way through by keys", async ({
+  page,
+  server,
+  browserName,
+}) => {
+  const visit = new Visit(server);
+  const own = page.viewportSize();
+  const look = async (name) => {
+    const found = await shape(page, "main");
+    expect.soft(await nameless(page), `${name}: without a name`).toEqual([]);
+    expect.soft(found.twice, `${name}: the same ID twice`).toEqual([]);
+    expect.soft(found.h1, `${name}: one heading of the first level`).toBe(1);
+    expect.soft(found.jumps, `${name}: no level of the outline is left out`).toEqual([]);
+    expect.soft(found.small, `${name}: targets below 24 pixels`).toEqual([]);
+    await page.setViewportSize({ width: 320, height: 640 });
+    expect.soft(await tooWide(page, "main"), `${name}, 320 pixels wide`).toEqual([]);
+    await page.setViewportSize(own);
+    await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+    expect.soft(await tooWide(page, "main"), `${name}, text at 200%`).toEqual([]);
+    await page.evaluate(() => document.documentElement.style.removeProperty("font-size"));
+    // A phone has no Tab key. Safari leaves links out unless somebody has it set otherwise.
+    const key = browserName === "webkit" ? "Alt+Tab" : "Tab";
+    if (!phone()) expect.soft(await walk(page, "main", key), `${name}, by keys`).toEqual([]);
+  };
+  await visit.opens();
+  await visit.is("pending");
+  await open(page);
+  await look("the form");
+  await field(page, "Your name").fill("Ada");
+  await button(page, "Ask to join").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  await look("the lobby");
+  await visit.admits([ada, person("u-1", "Mira Solen")]);
+  await expect(button(page, "Leave")).toBeVisible();
+  await look("the call");
 });
 
 test("a guest gives a name, waits and is let in", async ({ page, server }) => {

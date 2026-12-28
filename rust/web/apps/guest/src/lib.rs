@@ -1,7 +1,7 @@
 //! The account-free guest page, a separate program from the signed-in client.
 //!
 //! It shares the origin, so it keeps itself apart: no member cookie on its
-//! requests, no local storage, no service worker, and nothing of the client's
+//! requests, nothing that outlives the tab, no service worker, and nothing of the client's
 //! views or data code linked in. It draws without a renderer, because it has to
 //! come fast to somebody who has never seen Aulora. The rules and the words of a
 //! visit are in `aulora-client-calls`.
@@ -29,7 +29,8 @@ pub fn start() {
 }
 
 /// The code of the link, which leaves the address bar, the history and any
-/// screenshot at once. Browsers never send what stands behind the `#`.
+/// screenshot at once. Browsers never send what stands behind the `#`. The tab
+/// keeps it until it was used, or a reload would lose the invitation.
 fn code() -> Option<String> {
     let window = window();
     let place = window.location();
@@ -37,7 +38,13 @@ fn code() -> Option<String> {
     if let (Ok(history), Ok(path)) = (window.history(), place.pathname()) {
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
     }
-    guest::code(&fragment).map(str::to_owned)
+    if fragment.trim_start_matches('#').is_empty() {
+        return store::code();
+    }
+    store::forget_code();
+    let code = guest::code(&fragment)?;
+    store::keep_code(code);
+    Some(code.to_owned())
 }
 
 async fn visit() {
@@ -47,33 +54,39 @@ async fn visit() {
         return over(End::NoCode);
     }
     let http = Http::anonymous();
-    match check(&http, env!("CARGO_PKG_VERSION")).await {
-        Gate::Open(_) => {}
-        Gate::OldServer => {
-            let text = "Ask its operator to upgrade it to 2.0.";
-            return Screen::new("This server runs Aulora 1.x").say(text).show();
-        }
-        Gate::OldClient { .. } => {
-            let screen = Screen::new("This page is too old for the server");
-            return screen
-                .say("Reload it, or open the link again.")
-                .reload()
-                .show();
-        }
-        Gate::Offline | Gate::Unknown => {
-            let screen = Screen::new("The server can't be reached");
-            return screen
-                .say("Check your connection and try again.")
-                .reload()
-                .show();
+    loop {
+        match check(&http, env!("CARGO_PKG_VERSION")).await {
+            Gate::Open(_) => break,
+            Gate::OldServer => {
+                let text = "Ask its operator to upgrade it to 2.0.";
+                return Screen::new("This server runs Aulora 1.x").say(text).show();
+            }
+            Gate::OldClient { .. } => {
+                let screen = Screen::new("This page is too old for the server");
+                return screen
+                    .say("Reload it, or open the link again.")
+                    .reload()
+                    .show();
+            }
+            Gate::Offline | Gate::Unknown => {
+                let screen = Screen::new("The server can't be reached");
+                let screen = screen.say("Check your connection and try again.");
+                screen.ask("Try again").await;
+            }
         }
     }
     loop {
         let token = match (store::token(), &code) {
             (Some(token), _) => token,
             (None, Some(code)) => match lobby::ask(http, code).await {
-                Ok(token) => token,
-                Err(end) => return over(end),
+                Ok(token) => {
+                    store::forget_code();
+                    token
+                }
+                Err(end) => {
+                    store::forget_code();
+                    return over(end);
+                }
             },
             (None, None) => return over(End::Left),
         };
