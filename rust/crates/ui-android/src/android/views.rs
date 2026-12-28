@@ -172,6 +172,9 @@ bind! { EditText => "android.widget.EditText",
 }
 
 bind! { Spannable => "android.text.Spannable", }
+bind! { Editable => "android.text.Editable",
+    methods { fn replace(start: jint, end: jint, with: JCharSequence) -> Editable },
+}
 bind! { BaseInputConnection => "android.view.inputmethod.BaseInputConnection",
     methods { static fn get_composing_span_start(text: Spannable) -> jint },
 }
