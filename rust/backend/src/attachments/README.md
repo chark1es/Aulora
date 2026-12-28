@@ -113,3 +113,7 @@ An account that is deleted takes its unused uploads with it. What it shared stay
   markers, patterns and a few effects, because the result would be another picture. It also refuses what is
   nested, repeated or painted too much. Such a file stays an SVG that can only be saved. The report has a
   line for each of these. Uploads aren't drawn: they are limited to PNG, JPEG, GIF, WebP and AVIF.
+
+**After a change of the root key** [`reseal.rs`](reseal.rs) reads each object, seals it again and stores it
+under a new name. `attachment_objects.key_version` says which version has sealed it, and is null for what
+nobody has looked at. The old objects go like deleted ones, and the job waits for room when there are many.

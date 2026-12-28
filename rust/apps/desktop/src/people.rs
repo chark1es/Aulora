@@ -109,8 +109,16 @@ struct Talking {
     phrase: SharedString,
     /// How many tabs show the results.
     searches: usize,
-    /// Whether the index is being filled slowly, and the channels that it was given.
-    ahead: Option<(bool, Vec<(Id, Option<i64>)>)>,
+    /// Nothing while the index rests.
+    ahead: Option<Ahead>,
+}
+
+/// How the index of the search is being filled.
+#[derive(PartialEq)]
+struct Ahead {
+    slow: bool,
+    /// Those that it was given, each with the time of its last message.
+    channels: Vec<(Id, Option<i64>)>,
 }
 
 /// Something for the tabs that show a conversation of this account.
@@ -529,13 +537,17 @@ impl People {
     /// Tries a message again that the server refused.
     pub fn retry(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
         if let Some(id) = self.accounts().new_id() {
-            self.talk(number, cx, |talks, _, now| talks.retry(failed, id, now));
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.retry(accounts, failed, id, now)
+            });
         }
     }
 
     /// Gives up a message that the server refused.
     pub fn discard(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
-        self.talk(number, cx, |talks, _, now| talks.discard(failed, now));
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.discard(accounts, failed, now)
+        });
     }
 
     /// Fills the index of the search. While someone searches that is quick, whatever it costs.
@@ -554,7 +566,10 @@ impl People {
             }
             return;
         }
-        let next = Some((slow, channels.clone()));
+        let next = Some(Ahead {
+            slow,
+            channels: channels.clone(),
+        });
         if talking.ahead != next {
             talking.ahead = next;
             self.talk(number, cx, |talks, accounts, now| {
@@ -617,7 +632,10 @@ impl People {
 
     fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
         for told in step.told {
-            if let Told::News { number, .. } | Told::Answer { number, .. } = &told {
+            if let Told::News { number, .. }
+            | Told::Answer { number, .. }
+            | Told::Fetched { number, .. } = &told
+            {
                 self.talk(*number, cx, |talks, accounts, now| {
                     talks.told(accounts, &told, now)
                 });
@@ -704,7 +722,7 @@ impl People {
             }
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
-            Told::News { .. } => {}
+            Told::News { .. } | Told::Fetched { .. } => {}
         }
     }
 

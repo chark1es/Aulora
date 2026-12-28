@@ -38,8 +38,9 @@ For everything beyond the lists, an app uses an account's connection through the
 | `transmit`, `check` | An operation that the app keeps itself, for an outbox. It left if they return anything |
 
 While nobody is signed in, the app calls `begin` to add a workspace. It turns its fields and buttons into
-an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do::Check`, `Do::Send` and
-`Do::Open`. An app gives it a `Trust`, which has to be as strict as the system.
+an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do::Check`, `Do::Send`,
+`Do::Put`, `Do::Fetch` and `Do::Open`. A part of a file may take as long as it needs, but not stand still.
+An app gives `Server` a `Trust`, which has to be as strict as the system.
 
 ## On a computer
 

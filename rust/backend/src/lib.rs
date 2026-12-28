@@ -38,6 +38,7 @@ mod notifications;
 pub mod operations;
 mod outbound;
 mod people;
+mod reseal;
 mod roles;
 mod session;
 mod socket;
@@ -56,7 +57,9 @@ pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
-pub use files::{WORKER, WorkerHealth, document_worker, examine_workers};
+pub use files::{
+    PAGE_WORKER, WORKER, WorkerHealth, document_worker, examine_pages, examine_workers, page_worker,
+};
 pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
@@ -67,6 +70,8 @@ pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{
     Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
 };
+#[doc(hidden)]
+pub use reseal::unnamed_seals;
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 pub use waiting::start_serving;
@@ -112,6 +117,7 @@ pub fn modules() -> Vec<Module> {
         meetings::module(),
         notifications::module(),
         people::module(),
+        reseal::module(),
         board::module(),
         notes::module(),
         connections::module(),
@@ -461,6 +467,8 @@ async fn build(
         None => router,
     };
     if let Some(settings) = for_keys {
+        let server = Arc::downgrade(&state.0);
+        tokio::spawn(keys::follow(server, settings.clone()));
         tokio::spawn(keys::open_missing(state.clone(), settings));
     }
     Ok((router, state))

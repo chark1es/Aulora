@@ -18,7 +18,7 @@ use aulora_storage::{
     Change, Collection, Document, DraftSave, Event, Record, Result, SearchText, Store,
 };
 
-use crate::Slot;
+use crate::{Slot, files::Waiting};
 
 /// Its records' positions are the places where complete history begins. The web client uses
 /// the same number.
@@ -82,6 +82,9 @@ impl Unfinished {
 /// Where [`Unfinished`] is among the drafts. No ID has a colon.
 const UNFINISHED: &str = ":unfinished";
 
+/// Where the files are that aren't sent, among the drafts of the person's own stream.
+const FILES: &str = ":files";
+
 /// The message that a page has to join.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edge {
@@ -97,6 +100,8 @@ pub type Kept = (i64, Window);
 pub struct Shelf {
     /// The revision of each draft, by channel and slot.
     drafts: BTreeMap<(Id, String), u64>,
+    /// The same of [`FILES`].
+    files: u64,
 }
 
 pub(crate) fn stream(channel: &Id) -> String {
@@ -105,7 +110,7 @@ pub(crate) fn stream(channel: &Id) -> String {
 
 impl Slot {
     /// The name of its draft in the store. The web client uses the same.
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match self {
             Self::Channel => String::new(),
             Self::Thread(root) => root.to_string(),
@@ -113,7 +118,7 @@ impl Slot {
         }
     }
 
-    fn named(name: &str) -> Option<Self> {
+    pub(crate) fn named(name: &str) -> Option<Self> {
         if name.is_empty() {
             return Some(Self::Channel);
         }
@@ -166,6 +171,28 @@ impl Shelf {
         found.text
     }
 
+    /// The files and messages that wait, of all channels. `own` is the person's own stream.
+    pub(crate) fn files(&mut self, store: &Store, own: &str) -> Waiting {
+        let found = store.draft(own, FILES).unwrap_or_default();
+        self.files = found.revision;
+        serde_json::from_str(&found.text).unwrap_or_default()
+    }
+
+    pub(crate) fn keep_files(
+        &mut self,
+        store: &mut Store,
+        own: &str,
+        waiting: &Waiting,
+    ) -> Result<()> {
+        let text = if waiting.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(waiting).unwrap_or_default()
+        };
+        self.files = put(store, own, FILES, self.files, &text)?.unwrap_or(self.files);
+        Ok(())
+    }
+
     /// The draft that a message comes from, for the outbox, which clears it in the same step.
     pub(crate) fn source(&self, channel: &Id, slot: &Slot) -> (String, u64) {
         let name = slot.name();
@@ -216,16 +243,24 @@ impl Shelf {
         let stream = stream(channel);
         let key = (channel.clone(), name);
         let base = self.drafts.get(&key).copied().unwrap_or_default();
-        let mut saved = store.save_draft(&stream, &key.1, base, text)?;
-        if let DraftSave::Conflict(other) = saved {
-            // Something else saved this place first. What is being typed wins.
-            saved = store.save_draft(&stream, &key.1, other.revision, text)?;
-        }
-        if let DraftSave::Saved(revision) = saved {
+        if let Some(revision) = put(store, &stream, &key.1, base, text)? {
             self.drafts.insert(key, revision);
         }
         Ok(())
     }
+}
+
+/// Saves a draft over the one with this revision, and says which it has then.
+fn put(store: &mut Store, stream: &str, name: &str, base: u64, text: &str) -> Result<Option<u64>> {
+    let mut saved = store.save_draft(stream, name, base, text)?;
+    if let DraftSave::Conflict(other) = saved {
+        // Something else saved this place first. What is being typed wins.
+        saved = store.save_draft(stream, name, other.revision, text)?;
+    }
+    Ok(match saved {
+        DraftSave::Saved(revision) => Some(revision),
+        DraftSave::Conflict(_) => None,
+    })
 }
 
 fn searched(message: &Message) -> Option<SearchText> {

@@ -557,7 +557,9 @@ dependencies = [
  "aulora-api-client",
  "aulora-client-chat",
  "aulora-storage",
+ "bytes",
  "futures-util",
+ "http-body",
  "reqwest",
  "rustix",
  "rustls",
@@ -603,12 +605,14 @@ dependencies = [
  "aulora-legacy",
  "aulora-operator",
  "aulora-pdf",
+ "aulora-pdf-pages",
  "aulora-plain",
  "axum",
  "base64 0.22.1",
  "futures-util",
  "http-body",
  "httpdate",
+ "image",
  "jiff 0.2.46",
  "landlock",
  "lettre",
@@ -673,6 +677,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-files"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-conversation"
 version = "0.1.0"
 dependencies = [
@@ -680,6 +693,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-files",
  "aulora-storage",
  "serde",
  "serde_json",
@@ -925,6 +939,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-pdf-pages"
+version = "0.1.0"
+dependencies = [
+ "landlock",
+ "libc",
+ "libloading",
+ "rustix",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "aulora-plain"
 version = "0.1.0"
 dependencies = [
@@ -960,6 +988,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-files",
  "aulora-conversation",
  "aulora-notices",
  "aulora-storage",

@@ -6,8 +6,8 @@ use super::{
 };
 use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
-    Clock, Ctx, Env, HttpClient, Outbound, Reply, Request, Result, Sending, Settings, State,
-    access,
+    Clock, Ctx, Env, HttpClient, Module, Outbound, Reply, Request, Result, Sending, Settings,
+    State, access,
     attachments::NoBackup,
     execute, installation,
     keys::{self, Away},
@@ -33,7 +33,11 @@ use std::{
 };
 
 async fn claimed() -> Option<Fixture> {
-    let server = server_with(modules(), |_| {}).await?;
+    claimed_with(modules()).await
+}
+
+async fn claimed_with(modules: Vec<Module>) -> Option<Fixture> {
+    let server = server_with(modules, |_| {}).await?;
     let owner = Id::new("owner").unwrap();
     server.sign_in("owner").await;
     let mut ctx = Ctx::begin(&server.state, None).await.unwrap();
@@ -591,7 +595,12 @@ async fn dead_jobs_can_be_seen_and_tried_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_finds_every_file_and_key_by_itself() {
-    let Some(server) = claimed().await else {
+    let things = Module::new()
+        .sealed("things", "body", "test.thing", "key")
+        .sealed("things", "extra", "test.thing", "key");
+    let mut all = modules();
+    all.push(things);
+    let Some(server) = claimed_with(all).await else {
         return;
     };
     let pool = server.state.pool();

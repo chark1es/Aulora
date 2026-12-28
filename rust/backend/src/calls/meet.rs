@@ -12,7 +12,7 @@ use super::{
 use crate::{Ctx, Error, Result, State, access};
 use aulora_api::{
     Id,
-    calls::{Call, CallKind, EndedBecause, Entry, Granted, Relay, SeatState, SetMedia},
+    calls::{Call, CallKind, EndedBecause, Entry, Granted, Relay, SeatState, SetMedia, VideoCodec},
 };
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashSet};
@@ -35,20 +35,26 @@ pub(crate) async fn call_in(db: &mut PgConnection, channel: &Id) -> Result<Optio
     store::live_in(db, channel).await
 }
 
+/// The client that a member enters with.
+pub(crate) struct Entering<'a> {
+    pub client: &'a Id,
+    pub takeover: bool,
+    pub decodes: &'a [VideoCodec],
+}
+
 /// Takes the caller into a live call, and puts these people out of it once the
 /// caller is there. `None` if the call has ended. Check `Connect` with
 /// `access::require` first.
 pub(crate) async fn enter_call(
     ctx: &mut Ctx,
     call: &Id,
-    client: &Id,
-    takeover: bool,
+    with: &Entering<'_>,
     displaced: &[Seated],
 ) -> Result<Option<Entry>> {
     if enter::is_off(ctx, CallKind::Voice).await? {
         return Ok(Some(Entry::Off));
     }
-    let mut who = match enter::arrive(ctx, client, takeover).await? {
+    let mut who = match enter::arrive(ctx, with.client, with.takeover, with.decodes).await? {
         Arrival::Welcome(who) => who,
         Arrival::Elsewhere(entry) => return Ok(Some(entry)),
     };
@@ -71,13 +77,12 @@ pub(crate) async fn open_call(
     ctx: &mut Ctx,
     call: &Id,
     channel: Option<&Id>,
-    client: &Id,
-    takeover: bool,
+    with: &Entering<'_>,
 ) -> Result<Option<Entry>> {
     if enter::is_off(ctx, CallKind::Voice).await? {
         return Ok(Some(Entry::Off));
     }
-    let who = match enter::arrive(ctx, client, takeover).await? {
+    let who = match enter::arrive(ctx, with.client, with.takeover, with.decodes).await? {
         Arrival::Welcome(who) => who,
         Arrival::Elsewhere(entry) => return Ok(Some(entry)),
     };
@@ -217,6 +222,7 @@ pub(crate) async fn seat_guest(
     guest: &Id,
     client: &Id,
     name: &str,
+    decodes: Vec<VideoCodec>,
 ) -> Result<Seating> {
     let sealed = ctx
         .state
@@ -230,6 +236,7 @@ pub(crate) async fn seat_guest(
         session: None,
         guest_name: Some(sealed),
         room_for: settings.max_call_participants as usize,
+        decodes,
     };
     Ok(match enter::join(ctx, call, &who).await? {
         Some(Entry::Joined { .. }) => Seating::Seated,

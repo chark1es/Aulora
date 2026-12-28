@@ -1,9 +1,10 @@
 //! `aulora <command>`: what an operator does at the machine. In the containers
 //! it runs with `docker compose exec server /aulora …` or, for what needs the
 //! owner of the database, `docker compose run --rm operator …`.
-use super::{backup, database, doctor, host, jobs, restore, restore::Mode, store::Store};
-use crate::{Clock, Env, State, installation, mail};
+use super::{archive, backup, database, doctor, host, jobs, restore, restore::Mode, store::Store};
+use crate::{Clock, Env, State, installation, mail, reseal};
 use anyhow::{anyhow, bail, ensure};
+use serde_json::json;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -20,6 +21,8 @@ In the running server:
   jobs [dead]                     background work, or what gave up
   jobs retry|discard <id|kind>    queue or remove jobs that gave up
   rotate-key                      seal new data with the configured key version
+  keys [--json]                   every key version, and what still needs an older one
+  remove-key <version>            forget an older one that nothing here needs
   go-live                         let a restored copy act as the real server
 
 In a container of its own:
@@ -213,6 +216,9 @@ pub async fn with_state(state: &State, args: &[&str]) -> Option<anyhow::Result<(
         ["doctor", "--json"] => examine(state, true).await,
         ["go-live"] => go_live(state).await,
         ["rotate-key"] => rotate_key(state).await,
+        ["keys"] => keys(state, false).await,
+        ["keys", "--json"] => keys(state, true).await,
+        ["remove-key", version] => remove_key(state, version).await,
         ["jobs", rest @ ..] => work(state, rest).await,
         ["updates", rest @ ..] => updates(state, rest).await,
         _ => return None,
@@ -260,8 +266,66 @@ async fn go_live(state: &State) -> anyhow::Result<()> {
 async fn rotate_key(state: &State) -> anyhow::Result<()> {
     let version = crate::keys::rotate_now(state.pool(), state.settings()).await?;
     println!(
-        "version {version} is active. Restart the server. Older versions must stay configured \
-         until nothing uses them, backups included"
+        "version {version} is active. Every running server uses it within a minute, and then \
+         seals again what an older one has sealed. Older versions must stay configured until \
+         `aulora keys` says that nothing needs them, and longer for backups"
+    );
+    Ok(())
+}
+
+async fn keys(state: &State, json: bool) -> anyhow::Result<()> {
+    let list = async {
+        let mut db = state.pool().acquire().await?;
+        let progress = reseal::progress(state, &mut db).await?;
+        Ok::<_, crate::Error>((reseal::older(&mut db).await?, progress))
+    };
+    let (older, progress) = list.await.map_err(|e| anyhow!(e.into_failure().message))?;
+    let active = state.keys().active_version();
+    if json {
+        let list: Vec<_> = older
+            .iter()
+            .map(|key| {
+                json!({
+                    "version": key.version, "unusedSince": key.unused_since,
+                    "backupsBefore": key.unused_since.map(archive::name),
+                    "checkedAt": key.checked_at, "usedBy": key.used_by,
+                })
+            })
+            .collect();
+        println!("{}", json!({"active": active, "older": list}));
+        return Ok(());
+    }
+    println!("version {} is active", active.as_deref().unwrap_or("?"));
+    if let Some(now) = progress.filter(|now| now.finished < now.places) {
+        println!(
+            "everything is being sealed again with it: {} of {} places are done",
+            now.finished, now.places
+        );
+    }
+    for key in older {
+        let version = &key.version;
+        match key.unused_since {
+            Some(since) => println!(
+                "version {version}: nothing here needs it. Backups from before {} still do",
+                reseal::day(since)
+            ),
+            None if key.used_by.is_empty() => println!("version {version}: still needed"),
+            None => println!(
+                "version {version}: still needed for {}",
+                reseal::told(&key.used_by)
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// `auloractl key remove` calls it, and then takes the key out of the settings.
+async fn remove_key(state: &State, version: &str) -> anyhow::Result<()> {
+    let since = reseal::remove(state, version).await?;
+    println!(
+        "version {version} is removed. Every backup from before {} still needs it. Keep the key \
+         for as long as you keep one of them",
+        reseal::day(since)
     );
     Ok(())
 }

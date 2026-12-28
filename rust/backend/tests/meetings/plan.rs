@@ -596,6 +596,7 @@ fn join(person: &Person, meeting: &Id, claim: Option<Claim>) -> JoinMeeting {
         meeting: meeting.clone(),
         client: person.client.clone(),
         takeover: false,
+        decodes: vec![],
         claim,
     }
 }

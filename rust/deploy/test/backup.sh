@@ -42,7 +42,7 @@ name=$(newest)
 in_backups "cat /backup/runs/$name/manifest.json" > "$work/manifest"
 grep -q '"files/one"' "$work/manifest"
 for secret in AULORA_ENCRYPTION_KEY POSTGRES_PASSWORD S3_SECRET_KEY; do
-  if grep -qF "$(setting $secret)" "$work/manifest"; then fail "the manifest holds $secret"; fi
+  if grep -qF -- "$(setting $secret)" "$work/manifest"; then fail "the manifest holds $secret"; fi
 done
 [ "$(sql "SELECT one_disk FROM backup_runs WHERE name = '$name'")" = t ]
 aulora doctor | has 'every copy is on the disk'

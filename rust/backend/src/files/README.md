@@ -11,8 +11,11 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`rights.rs`](rights.rs) | Who may do what with a file |
 | [`act.rs`](act.rs) | Create, save, view, edit, restore, resolve, and downloads |
 | [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
+| [`pages.rs`](pages.rs) | Pages of a PDF as pictures, for clients without a renderer |
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
 | [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
+| [`native.rs`](native.rs) | Google Docs, Sheets and Slides: a list, a look, and copies |
+| [`live`](live/README.md) | Google Docs, Sheets and Slides read and edited in Google |
 | [`picked.rs`](picked.rs) | What somebody picked in Drive, and copies of it |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
@@ -75,8 +78,38 @@ same ID for something else is refused. A refused edit leaves its ID free.
 that and why the result can't be told here. `staleCharts` says after an edit that charts or pivot
 tables still show the old numbers until Excel opens the file. An app has to say all three.
 
-A PDF's text and its places aren't in a view: a client draws the pages from the bytes, and selects with
-the library that draws them.
+A PDF's text and its places aren't in a view. The desktop draws the pages from the bytes, and selects with
+the library that draws them. Other clients ask the server for both.
+
+## Pages of a PDF
+
+[`pages.rs`](pages.rs) draws them for the web, iOS and Android, so that none of them has to bring a renderer.
+
+| Request | Answer |
+| --- | --- |
+| `GetPages` | The size of every page, and an address for the pictures |
+| `GET {url}/{page}/{width}` | A picture of one page, at least that wide, up to 2,048 pixels |
+| `GetPageText` | What the page says, with the place of every letter, to select, search and read aloud |
+
+- **PDFium never runs in the server's process.** It is C++ and reads files from strangers. Each open file has a
+  process of its own, which gives up files, network, programs and unlisted system calls before it gets the
+  file: see [`rust/pdf-pages`](../../../pdf-pages/README.md). On a system that can't close it, no page is drawn.
+  Nothing it gives back is saved in a file: the server makes the picture from bare pixels.
+- **Two processes at most**, and one on a machine with less than 2 GB. Each has 256 MiB and twice the size of
+  its file. It stays for a minute after the last page, so that the next one doesn't load the file again.
+- **Nothing is stored.** The latest pictures stay in memory, 32 MiB for five minutes, by version and width.
+  All of them go, and the open processes with them, as soon as anybody's access changes on any server or a file
+  is deleted. So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and
+  a map of 100,000 lines half a second.
+- **Access** is checked for each request, also if the picture is still in memory, and once more after drawing.
+  The address ends after five minutes and with the session, as for downloads.
+- Text comes as WebP without any loss, and scans and photographs as JPEG.
+
+`PDF_PREVIEWS=false` turns it off. `aulora doctor` draws an empty page and says whether that works, and what
+keeps the process in.
+
+**Not here:** fonts that a file names and doesn't bring, forms to fill in, links, and files with a password.
+Word, Excel and PowerPoint: the engines say what is in a file, and not where it goes on a page.
 
 ## Seams for other packages
 
@@ -144,7 +177,7 @@ somebody who lost access. The link carries the ID of that text, and an old one i
 What somebody picked is theirs alone. `GetPicked` asks Drive for each name and says whether the file can be
 linked, copied or neither. A pick ends after a day, and `Link` and `Import` refuse a file without one.
 `Import` makes a copy that has nothing to do with Drive afterwards. A repeat of it gets the first answer, also
-if the file in Drive is another one by then. Google Docs, Sheets and Slides are neither linked nor copied.
+if the file in Drive is another one by then. Google Docs, Sheets and Slides have [actions of their own](#google-docs-sheets-and-slides).
 
 The engine's jobs run in the server's queue: `files.drive` once a minute, and `files.drive.now` after a
 save or a decision. The engine has claims and a journal of its own, so two turns at once do no harm.
@@ -157,6 +190,22 @@ The adapter has HTTP connections of its own. An upload to Drive must never be se
 and the server's shared client can't promise that.
 
 `AULORA_DRIVE_ENDPOINT` names a stand-in for Google in tests. It works only for `http://127.0.0.1:`.
+
+## Google Docs, Sheets and Slides
+
+They stay in Drive. **A look and a copy never write to one.** Only [an edit](live/README.md) by the person
+does. A person puts picked ones into a list of their own. Nobody else sees that list, and every request
+goes out with that person's access.
+
+- **A look** (`ViewGoogle`) shows what Google writes as an Office file. The bytes are shown like any other
+  Office file, kept in memory for some minutes and never stored.
+- **A copy** (`CopyGoogle`) is a new file here, as Word, Excel, PowerPoint or PDF. Whoever may read that file
+  reads what the document held at that moment. They see that it is a copy, and not of which document.
+- **Fetched again** (`RefreshCopy`), the copy gets a new version, if the document has changed since. The person
+  who made it asks for that. If somebody has changed the copy meanwhile, both versions wait for a decision.
+- **Google exports at most 10 MB**, and nothing if the document's owner forbids copies. A Doc can still be read and edited, see below.
+
+What counts as a change is `modifiedTime`. The bytes can't tell: two exports of one document are never the same.
 
 ## Search
 

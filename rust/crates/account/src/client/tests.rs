@@ -726,3 +726,56 @@ fn another_stream_never_changes_the_lists() {
     let account = all.account(number).unwrap();
     assert_eq!(account.lists.standing(), crate::Standing::Member);
 }
+
+#[test]
+fn a_file_goes_in_parts_and_comes_back_from_its_address() {
+    let (mut all, _) = started(vec![kept("https://chat.example.org", "mira")]);
+    let number = all.all()[0].number;
+    let bytes = Bytes(b"tiles".to_vec());
+    let path = "/v2/attachments/a1/original/0";
+    let (ticket, out) = all.put(number, path.into(), bytes.clone()).unwrap();
+    assert!(matches!(&out[..], [Do::Put { token, .. }] if token.expose() == "t0ken"));
+    assert!(!format!("{out:?}").contains("116"), "no byte is printed");
+    let arrived = Event::Replied {
+        ticket,
+        reply: Some(Reply {
+            status: 204,
+            body: String::new(),
+        }),
+        refused: None,
+    };
+    all.handle(arrived, NOW);
+    let answer = Ok(String::new());
+    assert_eq!(
+        told(&mut all),
+        [Told::Answer {
+            number,
+            ticket,
+            answer
+        }]
+    );
+
+    // An address is a path on the account's own server, whatever the server says.
+    for elsewhere in ["https://b.example/x", "@b.example/x", ".b.example/x", ""] {
+        assert!(all.fetch(number, elsewhere, None).is_none(), "{elsewhere}");
+    }
+    let address = "/v2/attachments/content/t1";
+    let mut fetch = |status: u16, body: Option<Bytes>| {
+        let (ticket, _) = all.fetch(number, address, Some(0..5)).unwrap();
+        let event = Event::Fetched {
+            ticket,
+            status,
+            bytes: body,
+        };
+        all.handle(event, NOW);
+        match told(&mut all).remove(0) {
+            Told::Fetched { bytes, .. } => bytes,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(fetch(206, Some(bytes.clone())), Ok(bytes));
+    assert_eq!(fetch(0, None).unwrap_err().code, Code::Unavailable);
+    let why = json!({"code": "not_found", "message": "Not there."}).to_string();
+    let gone = fetch(404, Some(Bytes(why.into_bytes()))).unwrap_err();
+    assert_eq!(gone.code, Code::NotFound);
+}

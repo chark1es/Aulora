@@ -4,10 +4,12 @@ use super::{backups, checkup, counts, jobs, limits};
 use crate::{
     Answer, Result, State, View, access, licensing,
     operations::{self, Queue},
+    reseal::{self, Older, Progress},
 };
 use aulora_api::{
     administration::{
-        Check, Counts, EncryptionKey, GetOverview, Jobs, KeyHealth, Level, Overview, Storage,
+        Check, Counts, EncryptionKey, GetOverview, Jobs, KeyHealth, KeyUse, Level, Overview,
+        Resealing, Storage,
     },
     licensing::{License, LicenseState},
 };
@@ -16,21 +18,78 @@ use aulora_crypto::KeyState;
 /// The checkup runs every half an hour. After this it isn't running at all.
 const STALE_MS: i64 = 2 * 60 * 60 * 1000;
 
-fn keys(state: &State) -> Vec<EncryptionKey> {
+fn keys(state: &State, older: &[Older]) -> Vec<EncryptionKey> {
     let active = state.keys().active_version();
     let list = state.keys().readiness();
     list.into_iter()
-        .map(|key| EncryptionKey {
-            active: active.as_ref() == Some(&key.version),
-            provider: key.provider.as_str().into(),
-            version: key.version,
-            health: match key.state {
-                KeyState::Ready => KeyHealth::Ready,
-                KeyState::Unproven => KeyHealth::Unproven,
-                KeyState::Blocked(_) => KeyHealth::Blocked,
-            },
+        .map(|key| {
+            let known = older.iter().find(|one| one.version == key.version);
+            let uses = known.map_or(&[][..], |one| one.used_by.as_slice());
+            EncryptionKey {
+                active: active.as_ref() == Some(&key.version),
+                provider: key.provider.as_str().into(),
+                health: match key.state {
+                    KeyState::Ready => KeyHealth::Ready,
+                    KeyState::Unproven => KeyHealth::Unproven,
+                    KeyState::Blocked(_) => KeyHealth::Blocked,
+                },
+                unused_since: known.and_then(|one| one.unused_since),
+                used_by: uses
+                    .iter()
+                    .map(|one| KeyUse {
+                        place: one.place.clone(),
+                        values: one.values,
+                        ends: one.ends,
+                    })
+                    .collect(),
+                version: key.version,
+            }
         })
         .collect()
+}
+
+/// How far the way to a new key is, and what the operator does at its end.
+fn older_keys(older: &[Older], progress: Option<&Progress>) -> Vec<Check> {
+    let what = "older encryption key";
+    let mut checks = Vec::new();
+    for key in older {
+        let version = &key.version;
+        let detail = match (key.unused_since, progress) {
+            (Some(since), _) => {
+                let since = reseal::day(since);
+                format!(
+                    "Nothing on this server needs version {version} any more. Backups from \
+                     before {since} still do. `auloractl key remove {version}` takes it out of \
+                     the settings and keeps a copy for them."
+                )
+            }
+            (None, Some(now)) if now.finished < now.places => format!(
+                "Version {version} is still needed while everything is sealed again with version \
+                 {}: {} of {} places are done.",
+                now.version, now.finished, now.places
+            ),
+            _ if key.used_by.is_empty() => {
+                format!("Version {version} is still needed until the server has looked for uses.")
+            }
+            _ => format!(
+                "Version {version} is still needed for {}.",
+                reseal::told(&key.used_by)
+            ),
+        };
+        checks.push(check(what, Level::Ok, detail));
+    }
+    if let Some(now) = progress.filter(|now| now.failed > 0) {
+        checks.push(check(
+            what,
+            Level::Warning,
+            format!(
+                "{} values can't be opened, so they can't be sealed again, and their key stays \
+                 in use. The server's log names the places.",
+                now.failed
+            ),
+        ));
+    }
+    checks
 }
 
 fn check(what: &str, level: Level, detail: impl Into<String>) -> Check {
@@ -87,12 +146,15 @@ impl Answer for GetOverview {
         let files = counts::read(db, "files").await?;
         let used = counts::read(db, "used").await?;
         let deleted = counts::read(db, "deleted").await?;
+        let older = reseal::older(db).await?;
+        let progress = reseal::progress(&state, db).await?;
         let missing = || anyhow::anyhow!("a table is missing from the counted ones");
 
         let mut checks = backups::judge(&facts, last.first_at.unwrap_or(now), now);
         checks.extend(jobs::judge(&queue, now));
         checks.push(license_check(&license));
         checks.extend(operations::encryption(&state).into_iter().map(Check::from));
+        checks.extend(older_keys(&older, progress.as_ref()));
         checks.push(match state.held() {
             None => check("server", Level::Ok, "It runs."),
             Some(reason) => check(
@@ -145,7 +207,14 @@ impl Answer for GetOverview {
                 dead: queue.dead,
             },
             license,
-            keys: keys(&state),
+            keys: keys(&state, &older),
+            resealing: progress.map(|now| Resealing {
+                version: now.version,
+                places: now.places,
+                finished: now.finished,
+                moved: now.moved,
+                failed: now.failed,
+            }),
             checks,
             checked_at: last.at,
         })

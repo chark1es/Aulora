@@ -16,12 +16,13 @@ pub mod fixtures;
 mod hands;
 mod lists;
 pub mod net;
+mod progress;
 mod refusal;
 pub mod shelf;
 pub mod thread;
 mod vault;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt, ops::Range};
 
 use aulora_api::{Failure, Query, Server, identity::Removed};
 use aulora_api_client::{
@@ -68,6 +69,16 @@ pub enum Timer {
     Counts(u64),
 }
 
+/// A part of a file. It says only how long it is when it is printed.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Bytes(pub Vec<u8>);
+
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
 /// What to do, in order.
 #[derive(Debug)]
 pub enum Do {
@@ -88,6 +99,21 @@ pub enum Do {
         origin: Origin,
         token: Option<Secret>,
         ask: Ask,
+    },
+    /// `PUT` these bytes, such as a part of an upload. [`Event::Replied`] says what came of it.
+    Put {
+        ticket: u64,
+        origin: Origin,
+        token: Secret,
+        path: String,
+        bytes: Bytes,
+    },
+    /// Get the bytes at an address that needs no token, or this part of them.
+    Fetch {
+        ticket: u64,
+        origin: Origin,
+        path: String,
+        range: Option<Range<u64>>,
     },
     /// Open the live connection.
     Open {
@@ -140,6 +166,12 @@ pub enum Event {
         reply: Option<Reply>,
         refused: Option<Refusal>,
     },
+    /// What came of [`Do::Fetch`]. Nothing if nobody answered, or with something else.
+    Fetched {
+        ticket: u64,
+        status: u16,
+        bytes: Option<Bytes>,
+    },
     Received {
         socket: u64,
         frame: Server,
@@ -184,6 +216,8 @@ pub(crate) enum Asked {
     Browse(String),
     /// The app asked it for an account.
     App(u64),
+    /// The same for the bytes of a file.
+    Bytes(u64),
 }
 
 /// Numbers for requests and sockets. None is used twice.
@@ -253,6 +287,12 @@ pub enum Told {
         number: u64,
         ticket: u64,
         answer: Result<String, Failure>,
+    },
+    /// What came of [`Accounts::fetch`].
+    Fetched {
+        number: u64,
+        ticket: u64,
+        bytes: Result<Bytes, Failure>,
     },
     /// A sign-in lasts only until the app ends, because it couldn't be saved.
     Unsaved,

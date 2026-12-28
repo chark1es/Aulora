@@ -12,6 +12,7 @@ its own screens.
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
+| [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`finding`](src/finding.rs) | The search for messages |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
@@ -51,6 +52,28 @@ After each call that returns something to do, an app also takes:
 
 While someone types `@` or `#`, `Field::offers` has names that fit. An app tells where the caret is with `caret`, and
 `complete` takes one of them.
+
+## Files in messages
+
+An app asks for `chores()` after every call, as for `errands()`, and does them in their order in a thread that may
+wait for the disk. `owner` in them names the account's folder for copies of picked files.
+
+**Adding.** `Field::may_attach` says whether to offer it.
+
+1. `attach(room, name)` shows the file at once and returns its number. Make a copy meanwhile, because the phone lets the
+   app read a picked file only for a moment. `fetching` says how far that is.
+2. Hand it in with `picked`, whose `source` is the name of the copy, or say `lost`.
+3. Answer each `Chore::Read` with `read`, and with nothing if the copy is gone.
+
+`Field::files` has what goes with the next message, and `Said::going` what a sent message still waits for. Each has a
+number for `take_out` and, if `can_retry`, for `try_again`.
+
+**Showing.** `Said::files` has the files of a message. `Does::OpenFile` opens one on a screen, whose `Shape::picture`
+names the picture to draw. `load` brings the bytes of a file or of its small picture as `Chore::Part`, and `wrote` asks
+for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it.
+
+**Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
+wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
 
 ## Search
 

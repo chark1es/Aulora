@@ -20,6 +20,7 @@ pub use watch::{MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch};
 
 use crate::{Cleanup, Ctx, Module, Result, stored_id};
 use aulora_api::{Id, meetings as api};
+use aulora_crypto::scope;
 use serde_json::json;
 
 /// The stream of every meeting, and of who waits.
@@ -37,6 +38,20 @@ pub fn module() -> Module {
             "transcripts",
             include_str!("../../migrations/0801_transcripts.sql"),
         )
+        .migration(
+            802,
+            "guest codecs",
+            include_str!("../../migrations/0802_guest_codecs.sql"),
+        )
+        .sealed("meetings", "title", scope::SCHEDULED_CALL, "id")
+        .sealed("meetings", "description", scope::SCHEDULED_CALL, "id")
+        .sealed("guests", "name", scope::GUEST_IDENTITY, "id")
+        .sealed("guests", "affiliation", scope::GUEST_IDENTITY, "id")
+        .sealed("transcripts", "title", scope::TRANSCRIPT_TITLE, "id")
+        .sealed("transcripts", "summary", scope::TRANSCRIPT_SUMMARY, "id")
+        .sealed("transcript_lines", "name", scope::TRANSCRIPT_SEGMENT, "id")
+        .sealed("transcript_lines", "text", scope::TRANSCRIPT_SEGMENT, "id")
+        .sealed("transcription", "api_key", scope::TRANSCRIPT_CONFIG, "id")
         .watch_calls::<gate::Gate>()
         .cleanup::<Endings>()
         .stream::<stream::Feed>()

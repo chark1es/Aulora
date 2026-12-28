@@ -19,13 +19,15 @@ use aulora_api::{
     access::InviteMail,
     identity::{ChangeMail, GetMailSettings, TestMail, path},
 };
-use aulora_crypto::Context;
+use aulora_crypto::{Context, scope};
 use axum::{Json, Router, extract::State as Shared, routing::post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+const LETTER: &str = "mail.letter";
+
 fn context(id: &str) -> Context {
-    Context::new("mail.letter").record(id)
+    Context::new(LETTER).record(id)
 }
 
 /// Sends a letter soon after this transaction commits, and tries again if the
@@ -193,6 +195,19 @@ async fn change(
 pub fn module() -> Module {
     Module::new()
         .job::<Outgoing>()
+        .sealed_field(("jobs", "payload", "sealed"), LETTER, "payload->>'id'")
+        .sealed(
+            "mail_settings",
+            "password_sealed",
+            scope::EMAIL_SETTING,
+            "'smtp-password'",
+        )
+        .sealed(
+            "mail_settings",
+            "resend_key_sealed",
+            scope::EMAIL_SETTING,
+            "'resend-api-key'",
+        )
         .query::<GetMailSettings>()
         .routes(
             Router::new()

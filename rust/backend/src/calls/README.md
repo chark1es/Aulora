@@ -33,6 +33,12 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 | A token works | for 10 minutes. LiveKit accepts it for one minute longer |
 | An ended call is forgotten | after 5 minutes |
 
+**Codecs.** Each client says what it can show when it enters, in `decodes`. Every [`Call`](../../../crates/api/src/calls.rs)
+has the `codecs` that all of them share, and it changes as people come and go. VP8 is always in it, also for a
+client that says nothing. Nothing is in it that `LIVEKIT_VIDEO_CODECS` leaves out, because LiveKit would refuse it. With
+a LiveKit of your own, name the video codecs of its `enabled_codecs` there. H.264 is never in the list, whatever a client
+or the setting says, because not every app can show it.
+
 ## When this server can't reach LiveKit
 
 Media can still flow, because the apps have connections of their own. So the server asks them:
@@ -63,6 +69,14 @@ webhook:
   api_key: aulora # the name of the shared key
   urls: ["http://server:38200/v2/calls/livekit"]
 ```
+
+`rust/deploy` sets both, and this too:
+
+- **`room.enabled_codecs`** without H.264 and H.265, because not every app can show them. VP8 and
+  `video/rtx` have to be there. `LIVEKIT_VIDEO_CODECS` is the part that an operator may change.
+- **The relay is coturn.** LiveKit's own stays off, so its `turn.allow_restricted_peer_cidrs` changes
+  nothing there. If the server's address is private, `NODE_IP` opens coturn for that one address. A
+  LiveKit of your own with its own relay needs that option, with exactly its address and `/32`.
 
 - **Without webhooks** everything still works, but crashes and old tokens are noticed only by the
   sweep, up to 30 seconds later.

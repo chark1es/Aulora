@@ -120,10 +120,19 @@ x-backups: &backups
   BACKUP_S3_ACCESS_KEY: ${BACKUP_S3_ACCESS_KEY:-}
   BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
 
+
+# Limits. `mem_limit` is where a service that went wrong stops, not what it needs, so
+# they may add up to more than the machine has. `cpus: 0` lets a service use what is
+# free, and `cpu_shares` says who goes first when there isn't enough: calls, then
+# people, then backups and transcripts. README.md says how the numbers were chosen.
+
 services:
   postgres:
     <<: *service
     image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-1g}
+    cpus: ${POSTGRES_CPUS:-0}
+    cpu_shares: 1024
     environment:
       POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_POSTGRES}
     volumes: ["postgres:/var/lib/postgresql/data"]
@@ -140,6 +149,9 @@ services:
   minio:
     <<: *service
     image: sourcemation/minio:RELEASE.2025-10-15T17-29-55Z-20260920@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276
+    mem_limit: ${MINIO_MEMORY_LIMIT:-1g}
+    cpus: ${MINIO_CPUS:-0}
+    cpu_shares: 512
     command: ["server", "/data"]
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-aulora}
@@ -166,6 +178,9 @@ services:
   setup:
     <<: *sealed
     image: ${AULORA_TOOLS_IMAGE:?take it from the release}
+    mem_limit: ${AULORA_OPERATOR_MEMORY_LIMIT:-2g}
+    cpus: ${AULORA_OPERATOR_CPUS:-0}
+    cpu_shares: 512
     restart: "no"
     command: ["setup-database"]
     environment:
@@ -183,6 +198,9 @@ services:
   server:
     <<: *sealed
     image: ${AULORA_SERVER_IMAGE:?take it from the release}
+    mem_limit: ${AULORA_SERVER_MEMORY_LIMIT:-2g}
+    cpus: ${AULORA_SERVER_CPUS:-0}
+    cpu_shares: 1024
     environment:
       <<: [*serving, *storage, *keys, *people]
       AULORA_LISTEN: 0.0.0.0:38200
@@ -217,6 +235,8 @@ services:
       DOCUMENT_MEMORY_MB: ${DOCUMENT_MEMORY_MB:-}
       DOCUMENT_SECONDS: ${DOCUMENT_SECONDS:-}
       DOCUMENT_WORKER: ${DOCUMENT_WORKER:-}
+      PDF_PREVIEWS: ${PDF_PREVIEWS:-}
+      PDFIUM_LIBRARY: ${PDFIUM_LIBRARY:-}
       TRANSCRIBER_TOKEN: ${TRANSCRIBER_TOKEN:-}
       TRANSCRIBER_URL: ${TRANSCRIBER_URL:-}
       PUSH_RELAY_URL: ${PUSH_RELAY_URL:-}
@@ -239,6 +259,8 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-aulora}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-${SERVICE_PASSWORD_64_LIVEKIT}}
       AULORA_CALL_ALONE_TIMEOUT_SECONDS: ${AULORA_CALL_ALONE_TIMEOUT_SECONDS:-}
+      # The same as LiveKit's, so that nobody shares in a codec that it refuses.
+      LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}
       TURN_URLS: ${TURN_URLS:-}
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
       TURN_TTL_SECONDS: ${TURN_TTL_SECONDS:-}
@@ -272,6 +294,9 @@ services:
   proxy:
     <<: *sealed
     image: ${AULORA_PROXY_IMAGE:?take it from the release}
+    mem_limit: ${AULORA_PROXY_MEMORY_LIMIT:-256m}
+    cpus: ${AULORA_PROXY_CPUS:-1}
+    cpu_shares: 1024
     environment:
       AULORA_TLS: "off"
       AULORA_MAX_UPLOAD: ${AULORA_MAX_UPLOAD:-100m}
@@ -297,6 +322,9 @@ services:
   backup:
     <<: *sealed
     image: ${AULORA_TOOLS_IMAGE:?take it from the release}
+    mem_limit: ${BACKUP_MEMORY_LIMIT:-512m}
+    cpus: ${BACKUP_CPUS:-1}
+    cpu_shares: 128
     command: ["backup", "watch"]
     environment:
       <<: [*reading, *storage, *backups]
@@ -309,6 +337,9 @@ services:
   operator:
     <<: *sealed
     image: ${AULORA_TOOLS_IMAGE:?take it from the release}
+    mem_limit: ${AULORA_OPERATOR_MEMORY_LIMIT:-2g}
+    cpus: ${AULORA_OPERATOR_CPUS:-0}
+    cpu_shares: 512
     profiles: [operator]
     restart: "no"
     command: ["help"]
@@ -327,6 +358,9 @@ services:
   livekit:
     <<: *sealed
     image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+    mem_limit: ${LIVEKIT_MEMORY_LIMIT:-1g}
+    cpus: ${LIVEKIT_CPUS:-0}
+    cpu_shares: 2048
     environment:
       NODE_IP: ${NODE_IP:-}
       LIVEKIT_KEYS: "aulora: ${SERVICE_PASSWORD_64_LIVEKIT}"
@@ -352,14 +386,9 @@ services:
           auto_create: true
           empty_timeout: 60
           # No H.264 or H.265: a client without them couldn't show the picture.
-          # LiveKit gives whoever asks for another codec the first video one.
-          enabled_codecs:
-            - mime: audio/opus
-            - mime: audio/red
-            - mime: video/vp8
-            - mime: video/vp9
-            - mime: video/av1
-            - mime: video/rtx
+          # LiveKit gives whoever asks for another codec VP8. The last one repairs
+          # lost video.
+          enabled_codecs: [mime: audio/opus, mime: audio/red, ${LIVEKIT_VIDEO_CODECS:-mime: video/vp8, mime: video/vp9, mime: video/av1}, mime: video/rtx]
         logging:
           level: info
     ports: ["7881:7881/tcp", "7882:7882/udp"]
@@ -369,19 +398,23 @@ services:
   coturn:
     <<: *service
     image: coturn/coturn:4.18.0-r0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3
+    mem_limit: ${TURN_MEMORY_LIMIT:-256m}
+    cpus: ${TURN_CPUS:-1}
+    cpu_shares: 2048
     environment:
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
+      TURN_REALM: ${TURN_REALM:-aulora}
       NODE_IP: ${NODE_IP:-}
-    # The image's entrypoint expands each argument in a shell, so the secret
-    # and the address are filled in there.
+    # The image's entrypoint runs each argument through a shell. So values come from
+    # the environment, in quotes. Compose would put them into the text of a command.
     command:
       - --log-file=stdout
       - --fingerprint
       - --lt-cred-mech
       - --use-auth-secret
       - '--static-auth-secret="$$TURN_SECRET"'
-      - --realm=${TURN_REALM:-aulora}
-      - --server-name=${TURN_REALM:-aulora}
+      - '--realm="$$TURN_REALM"'
+      - '--server-name="$$TURN_REALM"'
       - --stale-nonce=600
       - --listening-port=3478
       - --no-tls
@@ -439,6 +472,7 @@ services:
     pids_limit: 512
     mem_limit: ${TRANSCRIBER_MEMORY_LIMIT:-2g}
     cpus: ${TRANSCRIBER_CPUS:-2}
+    cpu_shares: 256
     # The same network as the proxy and the server, and only that one. With a
     # network of its own, the proxy would have two addresses, and the server
     # believes only one.

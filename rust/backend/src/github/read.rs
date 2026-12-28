@@ -28,7 +28,7 @@ use std::time::Duration;
 
 /// The version that 1.x used too.
 const VERSION: &str = "2026-03-10";
-const CACHE: &str = "github.cache";
+pub(super) const CACHE: &str = "github.cache";
 /// Larger answers aren't kept.
 const MAX_KEPT: usize = 256 * 1024;
 /// Answers to keep for one person.

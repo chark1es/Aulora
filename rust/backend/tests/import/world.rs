@@ -212,6 +212,9 @@ impl World {
     /// Starts the server as its operator would.
     pub async fn serve(&self) -> anyhow::Result<Server> {
         let (router, state) = start(self.pool.clone(), self.settings.clone(), everything()).await?;
+        // What came along sealed has to be named too, or a new key would never reach it.
+        let unnamed = aulora_backend::unnamed_seals(&state).await;
+        assert_eq!(unnamed.unwrap(), Vec::<String>::new(), "name these places");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?.to_string();
         let service = router.into_make_service_with_connect_info::<SocketAddr>();

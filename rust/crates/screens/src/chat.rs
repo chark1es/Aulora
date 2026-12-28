@@ -8,12 +8,13 @@ use aulora_api::{
 };
 use aulora_client_chat::{Rights, Unsent, text::Unsendable, typing};
 use aulora_conversation::{
-    Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks, nameable,
+    About, Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks, nameable,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Client, Pane,
+    files::{self, File, Going},
     naming::Offer,
     text::{self, Mark},
     view::{Action, Button, Row, Shape, View},
@@ -66,6 +67,10 @@ pub enum Does {
     Copy,
     /// A link in it.
     Open(String),
+    /// A file in it.
+    OpenFile(Id),
+    /// Sends a message that waits, but not this file of it.
+    Without(u64),
     Edit,
     Pin(bool),
     /// Asks first.
@@ -88,10 +93,20 @@ pub enum Hint {
     End(Room),
     /// Go to the field, and open the keyboard.
     Write(Room),
+    /// Load this file, and save it where someone finds it. The name is safe to use.
+    Save {
+        account: u64,
+        file: Id,
+        name: String,
+        mime: Option<String>,
+        size: u64,
+    },
+    /// After [`Client::pause`]: the system can stop the app now.
+    Rested,
 }
 
 /// Names a row while its message is there, with something that differs when it does.
-pub type Key = (i64, (u64, u64));
+pub type Key = (i64, (u64, u64, u64));
 
 /// All that a room shows, except for the rows themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +133,10 @@ pub struct Field {
     pub caret: Option<usize>,
     /// Names for what someone is typing. [`Client::complete`] takes one.
     pub offers: Vec<Offer>,
+    /// What goes with the message.
+    pub files: Vec<Going>,
+    /// Whether someone can add files, with [`Client::attach`].
+    pub may_attach: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,7 +172,11 @@ pub struct Said {
     pub text: Text,
     /// How parts of the text look. An outer one comes before those inside it.
     pub marks: Vec<Mark>,
-    /// Below the text, such as reactions.
+    /// Below the text. Then the text can be empty.
+    pub files: Vec<File>,
+    /// The same for a message that waits for its files.
+    pub going: Vec<Going>,
+    /// Below all that, such as reactions.
     pub notes: Vec<String>,
     /// It names this person.
     pub for_me: bool,
@@ -181,6 +204,14 @@ impl Said {
             Text::Message(_) | Text::Deleted => ": ",
         });
         out.push_str(self.words());
+        let files = self.files.iter().map(File::spoken);
+        let files = files.chain(self.going.iter().map(Going::spoken));
+        for (at, file) in files.enumerate() {
+            if at > 0 || !self.words().is_empty() {
+                out.push_str(". ");
+            }
+            out.push_str(&file);
+        }
         for note in &self.notes {
             out.push_str(". ");
             out.push_str(note);
@@ -235,10 +266,6 @@ fn notes(lists: &Lists, message: &Message, in_thread: bool) -> Vec<String> {
     if message.edited_at.is_some() {
         notes.push("Edited".into());
     }
-    if !message.attachments.is_empty() {
-        let files = many(message.attachments.len() as u32, "file", "files");
-        notes.push(format!("{files}, which this version can’t show yet"));
-    }
     if !message.reactions.is_empty() {
         let each = message.reactions.iter().map(|one| {
             let mine = if one.mine { " with yours" } else { "" };
@@ -254,7 +281,14 @@ fn notes(lists: &Lists, message: &Message, in_thread: bool) -> Vec<String> {
     notes
 }
 
-fn said(lists: &Lists, me: &Id, talk: &Conversation, room: &Room, at: usize) -> Option<Said> {
+fn said(
+    lists: &Lists,
+    me: &Id,
+    talks: &Talks,
+    talk: &Conversation,
+    room: &Room,
+    at: usize,
+) -> Option<Said> {
     let line = line(talk, room)?;
     let Some(row) = line.row(at) else {
         let unsent = talk.unsent(&room.place()).nth(at - line.len())?;
@@ -286,6 +320,13 @@ fn said(lists: &Lists, me: &Id, talk: &Conversation, room: &Room, at: usize) -> 
         quote: reply.map(|reply| quote(lists, &reply.author, reply.excerpt.as_deref())),
         text,
         marks,
+        files: if deleted {
+            vec![]
+        } else {
+            let files = message.attachments.iter();
+            files.map(|id| File::new(id, talks.file(id))).collect()
+        },
+        going: vec![],
         notes: if deleted {
             vec![]
         } else {
@@ -309,7 +350,13 @@ fn unsent_row(lists: &Lists, me: &Id, unsent: &Unsent) -> Said {
         quote: None,
         text: Text::Message(text),
         marks,
-        notes: vec![],
+        files: vec![],
+        going: vec![],
+        // They have arrived, and only the message itself is still on its way.
+        notes: match message.attachments.len() as u32 {
+            0 => vec![],
+            count => vec![many(count, "file", "files")],
+        },
         for_me: false,
         state: match &unsent.failed {
             Some(why) => State::Failed(why.clone()),
@@ -464,29 +511,22 @@ impl Client {
                 place,
                 change: Change::Inserted { rows, .. },
             } => {
-                let room = room(channel, place);
-                let talk = self.rooms.get(account, &room.channel);
-                let line = talk.and_then(|talk| line(talk, &room));
-                let Some(line) = line else { return vec![] };
-                let new = rows.iter().filter_map(|key| line.position(&key.id));
-                let new = new.filter_map(|at| Some(line.row(at)?.message));
-                let people = new.flat_map(named).cloned().collect();
-                return self.accounts.ask_names(account, people);
+                let new: Vec<Id> = rows.into_iter().map(|key| key.id).collect();
+                return self.look_up(&room(channel, place), &new);
             }
             Say::Rows {
                 channel,
                 place,
                 change: Change::Changed { row, .. },
             } => {
-                let room = room(channel, place);
-                let talk = self.rooms.get(account, &room.channel);
-                let line = talk.and_then(|talk| line(talk, &room));
-                let found = line.and_then(|line| line.row(line.position(&row.id)?));
-                let people = found.map(|row| named(row.message).cloned().collect());
-                return self.accounts.ask_names(account, people.unwrap_or_default());
+                return self.look_up(&room(channel, place), &[row.id]);
             }
             Say::Found => return self.found(account, self.now),
             Say::Rows { .. } | Say::Unsent => {}
+            // Whoever draws a row or the field asks for these.
+            Say::Added | Say::Files(_) => {}
+            Say::Sources => self.rooms.sources(account),
+            Say::Rested => self.rested(account),
             Say::Show {
                 channel,
                 place,
@@ -524,21 +564,53 @@ impl Client {
         vec![]
     }
 
+    /// Finds out what these messages show beside their text: people, and files.
+    fn look_up(&mut self, room: &Room, messages: &[Id]) -> Vec<Do> {
+        let talk = self.rooms.get(room.account, &room.channel);
+        let Some(line) = talk.and_then(|talk| line(talk, room)) else {
+            return vec![];
+        };
+        let found = messages.iter().filter_map(|id| line.position(id));
+        let found = found.filter_map(|at| Some(line.row(at)?.message));
+        let found: Vec<&Message> = found.collect();
+        let people = found.iter().flat_map(|message| named(message));
+        let people = people.cloned().collect();
+        let there = found.iter().filter(|message| message.deleted_at.is_none());
+        let files = there.flat_map(|message| &message.attachments);
+        let files: Vec<Id> = files.cloned().collect();
+        let mut out = self.accounts.ask_names(room.account, people);
+        if !files.is_empty() {
+            let (accounts, now) = (&mut self.accounts, self.now);
+            let describe = |talks: &mut Talks| talks.describe(accounts, &room.channel, files, now);
+            out.extend(self.rooms.act(room.account, now, describe));
+        }
+        out
+    }
+
     /// What a room shows now.
     pub fn board(&mut self, room: &Room, now: Now) -> Option<Board> {
         let renamed = self.lists(room)?.renamed();
         let talk = self.rooms.get(room.account, &room.channel)?;
+        let talks = self.rooms.talks(room.account)?;
         let line = line(talk, room)?;
         let mut keys: Vec<Key> = line
             .keys()
-            .map(|key| (key.seq, (key.revision, renamed)))
+            .enumerate()
+            .map(|(at, key)| {
+                let row = line.row(at);
+                let files = row.map_or(0, |row| files::seen(talks, row.message));
+                (key.seq, (key.revision, renamed, files))
+            })
             .collect();
         // What waits stands after the newest message, and not after an old page.
         if !line.has_newer() {
             let account = self.accounts.account(room.account)?;
             for unsent in talk.unsent(&room.place()) {
                 let id = self.numbers.of(account, format!("unsent {}", unsent.id));
-                keys.push((-id - 1, (u64::from(unsent.failed.is_some()), 0)));
+                let going = talks.waits_for(&unsent.id);
+                let going = files::going(&self.fetching, room.account, &going);
+                let failed = u64::from(unsent.failed.is_some());
+                keys.push((-id - 1, (failed, 0, files::look(&going))));
             }
         }
         let clock = Clock {
@@ -598,7 +670,12 @@ impl Client {
                 .filter(|_| !is_edit)
                 .map(|why| why.message().to_owned())
         };
+        let added = self.rooms.talks(room.account)?;
+        let added = added.added(&room.channel, &slot);
+        let may_attach = self.rights(room, now, |rights| rights.attach().is_ok());
         Some(Field {
+            files: files::going(&self.fetching, room.account, &added),
+            may_attach: !is_edit && refusal.is_none() && may_attach == Some(true),
             fill: (!is_there).then(|| text.to_owned()),
             cue,
             is_edit,
@@ -611,13 +688,14 @@ impl Client {
 
     pub fn said(&self, room: &Room, at: usize) -> Option<Said> {
         let account = self.accounts.account(room.account)?;
-        said(
-            &account.lists,
-            &account.kept.user,
-            self.talk(room)?,
-            room,
-            at,
-        )
+        let (lists, me) = (&account.lists, &account.kept.user);
+        let talks = self.rooms.talks(room.account)?;
+        let mut said = said(lists, me, talks, self.talk(room)?, room, at)?;
+        if said.state != State::Here {
+            let going = talks.waits_for(&said.message);
+            said.going = files::going(&self.fetching, room.account, &going);
+        }
+        Some(said)
     }
 
     /// The field has this text now, because someone typed it or because of [`Field::fill`].
@@ -821,6 +899,17 @@ impl Client {
                 self.hints.push(Hint::Open(address.clone()));
                 vec![]
             }
+            Does::OpenFile(file) => {
+                let pane = Pane::File(room.account, file.clone());
+                self.panes.push(room.account, pane);
+                vec![]
+            }
+            Does::Without(file) => {
+                self.fetching.remove(&(room.account, *file));
+                let accounts = &mut self.accounts;
+                let remove = |talks: &mut Talks| talks.remove(accounts, *file, now);
+                self.rooms.act(room.account, now, remove)
+            }
             Does::Edit => {
                 self.editing.insert(room.clone(), message.clone());
                 self.carets.remove(room);
@@ -841,11 +930,13 @@ impl Client {
                     self.tell(NO_CHANCE);
                     return vec![];
                 };
-                let retry = |talks: &mut Talks| talks.retry(id, new, now);
+                let accounts = &mut self.accounts;
+                let retry = |talks: &mut Talks| talks.retry(accounts, id, new, now);
                 self.rooms.act(room.account, now, retry)
             }
             Does::Discard => {
-                let discard = |talks: &mut Talks| talks.discard(id, now);
+                let accounts = &mut self.accounts;
+                let discard = |talks: &mut Talks| talks.discard(accounts, id, now);
                 self.rooms.act(room.account, now, discard)
             }
         }
@@ -889,12 +980,32 @@ impl Client {
             status.clone_from(&unsent.failed);
             if unsent.failed.is_some() {
                 add("Try again".into(), Does::Retry, "Send");
+                let going = self.rooms.talks(room.account);
+                let going = going.map(|talks| talks.waits_for(message));
+                for file in files::going(&self.fetching, room.account, &going.unwrap_or_default()) {
+                    if file.is_stuck {
+                        let title = format!("Send without {}", file.name);
+                        add(title, Does::Without(file.file), "Send");
+                    }
+                }
                 add("Discard".into(), Does::Discard, "Discard");
             }
             add("Copy text".into(), Does::Copy, "Copy");
         } else if let Some(found) = found {
             for link in found.body.iter().flat_map(|body| text::links(body)) {
                 add(format!("Open {link}"), Does::Open(link), "Open");
+            }
+            let talks = self.rooms.talks(room.account);
+            for id in found
+                .attachments
+                .iter()
+                .filter(|_| found.deleted_at.is_none())
+            {
+                let file = File::new(id, talks.map_or(About::Gone, |talks| talks.file(id)));
+                if file.kind.is_some() {
+                    let title = format!("Open {}", file.name);
+                    add(title, Does::OpenFile(id.clone()), "Open");
+                }
             }
             let may = |ask: fn(&Rights<'_>, &Message) -> bool| {
                 self.rights(room, now, |rights| ask(&rights, found)) == Some(true)
@@ -951,6 +1062,7 @@ impl Client {
                 is_list: true,
                 spot: None,
                 room: None,
+                picture: None,
             },
             status,
             busy: false,
@@ -994,6 +1106,7 @@ impl Client {
                 is_list: true,
                 spot: None,
                 room: Some(room.clone()),
+                picture: None,
             },
             status: notice.or(status).or(own),
             busy: false,
@@ -1037,6 +1150,7 @@ fn form(title: &str, text: String, buttons: Vec<Button>) -> View {
             is_list: false,
             spot: None,
             room: None,
+            picture: None,
         },
         status: None,
         busy: false,

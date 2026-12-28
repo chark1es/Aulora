@@ -66,6 +66,8 @@ pub enum Action {
     /// A message with those around it: the channel, and then the message.
     OpenMessage(u64, Id, Id),
     Message(Room, Id, Does),
+    /// Saves a file of a message on the phone, by its account.
+    SaveFile(u64, Id),
     /// What others made that is in the app.
     OpenLicences(u64),
     /// One of those, by its place in the list.
@@ -137,6 +139,8 @@ pub struct Shape {
     /// The messages of this room, with a field below them. The app draws both from
     /// [`Client::board`](crate::Client::board), and `rows` is empty.
     pub room: Option<Room>,
+    /// The app loads and draws this picture, by its account, and lets someone make it larger.
+    pub picture: Option<(u64, Id)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

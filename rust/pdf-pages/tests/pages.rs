@@ -1,0 +1,279 @@
+//! The process with the real PDFium. `AULORA_PDFIUM` names its library.
+use aulora_pdf_pages::{Area, Fault, Limits, MOST_SIDE, Pages, Refusal, Setup, Size, Tile};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+#[path = "../src/synthetic.rs"]
+mod synthetic;
+use synthetic::{Dice, damaged, hostile, report, simple};
+
+fn setup() -> Option<Setup> {
+    let Some(library) = std::env::var_os("AULORA_PDFIUM") else {
+        // CI always has it, so nothing passes there without having run.
+        assert!(std::env::var_os("CI").is_none(), "AULORA_PDFIUM isn't set");
+        eprintln!("skipped: AULORA_PDFIUM isn't set");
+        return None;
+    };
+    Some(Setup {
+        worker: env!("CARGO_BIN_EXE_aulora-pdf-worker").into(),
+        argument: None,
+        library: library.into(),
+        limits: Limits::default(),
+    })
+}
+
+fn all(size: Size, scale: f32) -> Area {
+    Area {
+        x: 0,
+        y: 0,
+        width: (size.width * scale) as u32,
+        height: (size.height * scale) as u32,
+    }
+}
+
+/// Blue, green and red.
+fn pixel(tile: &Tile, x: u32, y: u32) -> [u8; 3] {
+    let at = ((y * tile.width + x) * 4) as usize;
+    assert_eq!(tile.pixels[at + 3], 255, "transparent");
+    [tile.pixels[at], tile.pixels[at + 1], tile.pixels[at + 2]]
+}
+
+const RED: [u8; 3] = [0, 0, 255];
+const WHITE: [u8; 3] = [255; 3];
+
+#[test]
+fn a_page_and_its_tiles_show_the_same() {
+    let Some(setup) = setup() else { return };
+    let mut pages = Pages::open(&setup, &simple(""), None).unwrap();
+    let size = Size {
+        width: 200.0,
+        height: 100.0,
+    };
+    assert_eq!(pages.sizes(), [size]);
+    let whole = pages.tile(0, 2.0, all(size, 2.0)).unwrap();
+    assert_eq!(pixel(&whole, 50, 50), RED);
+    assert_eq!(pixel(&whole, 150, 50), WHITE);
+    assert_eq!(pixel(&whole, 50, 150), WHITE);
+    // Put together from tiles it is the same picture, without a seam.
+    for (x, y) in [(0, 0), (150, 0), (0, 75), (150, 75)] {
+        let area = Area {
+            x,
+            y,
+            width: 150,
+            height: 75,
+        };
+        let tile = pages.tile(0, 2.0, area).unwrap();
+        for row in 0..75 {
+            let line = |tile: &Tile, x: u32, y: u32| {
+                let at = ((y * tile.width + x) * 4) as usize;
+                tile.pixels[at..at + 600].to_vec()
+            };
+            let (left, top) = (x as u32, y as u32 + row);
+            assert_eq!(
+                line(&tile, 0, row),
+                line(&whole, left, top),
+                "{x} {y} {row}"
+            );
+        }
+    }
+    // Past the page there is white.
+    let beyond = Area {
+        x: -10,
+        y: 390,
+        width: 20,
+        height: 20,
+    };
+    let beyond = pages.tile(0, 2.0, beyond).unwrap();
+    assert!(beyond.pixels.iter().all(|byte| *byte == 255));
+}
+
+#[test]
+fn a_letter_is_where_the_page_shows_it() {
+    let Some(setup) = setup() else { return };
+    // As it is, turned, and cut to its right half.
+    for (entries, width, height) in [
+        ("", 200.0, 100.0),
+        ("/Rotate 90", 100.0, 200.0),
+        ("/Rotate 180", 200.0, 100.0),
+        ("/CropBox [90 0 200 100]", 110.0, 100.0),
+    ] {
+        let mut pages = Pages::open(&setup, &simple(entries), None).unwrap();
+        let size = pages.sizes()[0];
+        assert_eq!((size.width, size.height), (width, height), "{entries}");
+        let text = pages.text(0).unwrap();
+        assert_eq!(text.text.trim_end(), "Hi you", "{entries}");
+        assert!(text.complete);
+        let scale = 4.0;
+        let whole = pages.tile(0, scale, all(size, scale)).unwrap();
+        let [left, top, right, bottom] = text.boxes[0];
+        assert!(left < right && top < bottom, "{:?}", text.boxes[0]);
+        let dark = |x: u32, y: u32| pixel(&whole, x, y).iter().all(|part| *part < 100);
+        let (across, down) = (
+            (left * scale) as u32..(right * scale) as u32,
+            (top * scale) as u32..(bottom * scale) as u32,
+        );
+        let ink = across.flat_map(|x| down.clone().map(move |y| (x, y)));
+        assert!(ink.filter(|(x, y)| dark(*x, *y)).count() > 50, "{entries}");
+    }
+}
+
+#[test]
+fn what_cannot_be_answered_is_refused_and_the_file_stays_open() {
+    let Some(setup) = setup() else { return };
+    let mut pages = Pages::open(&setup, &simple(""), None).unwrap();
+    let area = |width, height| Area {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    for (page, scale, area, why) in [
+        (1, 1.0, area(9, 9), Refusal::NoSuchPage),
+        (u32::MAX, 1.0, area(9, 9), Refusal::NoSuchPage),
+        (0, 1.0, area(0, 9), Refusal::TooLarge),
+        (0, 1.0, area(9, MOST_SIDE + 1), Refusal::TooLarge),
+        (0, 0.0, area(9, 9), Refusal::TooLarge),
+        (0, -1.0, area(9, 9), Refusal::TooLarge),
+        (0, 1e9, area(9, 9), Refusal::TooLarge),
+    ] {
+        let found = pages.tile(page, scale, area);
+        assert!(
+            matches!(found, Err(Fault::No(it)) if it == why),
+            "{found:?}"
+        );
+    }
+    assert!(pages.tile(0, 1.0, area(9, 9)).is_ok());
+    let open = |bytes: &[u8]| Pages::open(&setup, bytes, None).map(drop);
+    for bytes in [&b""[..], b"no PDF", b"%PDF-1.7\n"] {
+        assert!(matches!(open(bytes), Err(Fault::No(Refusal::Damaged))));
+    }
+    let missing = Setup {
+        library: setup.library.with_file_name("missing"),
+        ..setup.clone()
+    };
+    let found = Pages::open(&missing, &simple(""), None).map(drop);
+    assert!(matches!(found, Err(Fault::Broken(_))), "{found:?}");
+}
+
+#[test]
+fn the_process_reaches_nothing_outside() {
+    let Some(setup) = setup() else { return };
+    let guard = Pages::open(&setup, &simple(""), None).unwrap().guard();
+    assert!(guard.closed);
+    assert_eq!(guard.memory, !cfg!(target_os = "macos"));
+    assert_eq!(guard.ends, cfg!(target_os = "linux"));
+    let private = Private::new();
+    let held = setup.examine(&private.0, &setup.worker).unwrap();
+    assert!(held.no_files, "it can read files");
+    assert!(held.no_network, "it can connect");
+    assert!(held.no_programs, "it can start programs");
+}
+
+/// A file as a person has them.
+struct Private(PathBuf);
+
+impl Private {
+    fn new() -> Self {
+        let name = format!("aulora-pdf-private-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, "synthetic").unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn whatever_a_file_does_the_app_goes_on() {
+    let Some(mut setup) = setup() else { return };
+    setup.limits = Limits {
+        memory: 256,
+        open: Duration::from_secs(10),
+        answer: Duration::from_secs(3),
+    };
+    let small = Area {
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 200,
+    };
+    for (name, bytes) in hostile() {
+        let started = Instant::now();
+        let mut memory = 0;
+        let outcome = Pages::open(&setup, &bytes, None).and_then(|mut pages| {
+            let done = pages.tile(0, 1.0, small).and_then(|_| pages.text(0));
+            memory = pages.memory();
+            done.map(drop)
+        });
+        // Two limits to open, two for the answers, and time to end a process.
+        assert!(started.elapsed() < Duration::from_secs(30), "{name}");
+        // macOS looks at it now and then, so it can be passed for a moment.
+        let most = if cfg!(target_os = "macos") { 1024 } else { 384 };
+        assert!(memory < most << 20, "{name}: {memory}");
+        let odd = matches!(
+            outcome,
+            Err(Fault::Nonsense | Fault::Forbidden | Fault::Io(_))
+        );
+        assert!(!odd, "{name}: {outcome:?}");
+    }
+    assert!(Pages::open(&setup, &simple(""), None).is_ok());
+}
+
+#[test]
+fn damage_anywhere_is_no_reason_for_a_forbidden_call() {
+    let Some(setup) = setup() else { return };
+    let (good, mut dice) = (report(2), Dice(0x5eed));
+    for round in 0..60 {
+        let bytes = damaged(&good, &mut dice);
+        let outcome = Pages::open(&setup, &bytes, None).and_then(|mut pages| {
+            let size = pages.sizes().first().copied().unwrap_or_default();
+            pages.tile(0, 1.0, all(size, 1.0)).map(drop)
+        });
+        let odd = matches!(
+            outcome,
+            Err(Fault::Nonsense | Fault::Forbidden | Fault::Io(_))
+        );
+        assert!(!odd, "{round}: {outcome:?}");
+    }
+}
+
+#[test]
+fn a_process_that_takes_too_long_is_ended() {
+    let Some(mut setup) = setup() else { return };
+    let started = Instant::now();
+    setup.limits.answer = Duration::ZERO;
+    let mut pages = Pages::open(&setup, &report(1), None).unwrap();
+    // Large enough that nobody draws it in no time.
+    let area = Area {
+        x: 0,
+        y: 0,
+        width: MOST_SIDE,
+        height: MOST_SIDE,
+    };
+    assert!(matches!(pages.tile(0, 4.0, area), Err(Fault::TooSlow)));
+    // It is gone, and says so at once.
+    assert!(matches!(pages.tile(0, 4.0, area), Err(Fault::Ended)));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[cfg(unix)]
+#[test]
+fn another_program_in_its_place_is_not_believed() {
+    let setup = |worker: &str| Setup {
+        worker: worker.into(),
+        argument: None,
+        library: "/nowhere".into(),
+        limits: Limits::default(),
+    };
+    // This one sends every question back.
+    let found = Pages::open(&setup("/bin/cat"), b"", None).map(drop);
+    assert!(matches!(found, Err(Fault::Nonsense)), "{found:?}");
+    let found = Pages::open(&setup("/nowhere"), b"", None).map(drop);
+    assert!(matches!(found, Err(Fault::Io(_))), "{found:?}");
+}
