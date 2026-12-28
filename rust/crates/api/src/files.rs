@@ -458,6 +458,55 @@ query!(Content, "files.content", String);
 /// Where the bytes are, for a token.
 pub const CONTENT: &str = "/v2/files/content";
 
+/// The pages of a PDF, drawn by the server, for a client that can't draw them itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetPages {
+    pub file: Id,
+    pub revision: i64,
+}
+action!(GetPages, "/v2/files/pages", Pages);
+
+/// The widest picture of a page, in pixels.
+pub const MOST_WIDE: u32 = 2048;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pages {
+    /// Width and height of each, in points. Both are 0 for a page that can't be read.
+    pub sizes: Vec<(f32, f32)>,
+    /// `{url}/{page}/{width}` is a picture of one page, counted from zero, at least that
+    /// many pixels wide. Only a page that is much higher than wide can come smaller. It is
+    /// a WebP or a JPEG.
+    ///
+    /// The address works for a few minutes without a session, as those of files do. Ask
+    /// for a new one when a picture is refused.
+    pub url: String,
+}
+
+/// What a page says and where, to select, search and read aloud.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetPageText {
+    pub file: Id,
+    pub revision: i64,
+    /// From zero.
+    pub page: u32,
+}
+action!(GetPageText, "/v2/files/page-text", PageText);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageText {
+    /// In the order in which the page draws it.
+    pub text: String,
+    /// For each `char`: left, top, right and bottom in points from the page's top left
+    /// corner. All 0 for a space or a line end that isn't drawn.
+    pub boxes: Vec<[f32; 4]>,
+    /// False if the page has more letters than are given.
+    pub complete: bool,
+}
+
 // --- Google Drive ---
 
 /// What to show before a file is linked, in these words and in full.

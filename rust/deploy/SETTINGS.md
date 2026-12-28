@@ -134,6 +134,8 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `DOCUMENT_MEMORY_MB` | half of the machine's | Memory for reading documents, all together, from 128 to 2048. |
 | `DOCUMENT_SECONDS` | 30 | How long reading or changing one document may take. |
 | `DOCUMENT_WORKER` | the server itself | The program that reads documents. Only for tests and special builds. |
+| `PDF_PREVIEWS` | true | `false` draws no pages of a PDF for the web and phones. They then offer to save the file. |
+| `PDFIUM_LIBRARY` | the one in the image | PDFium, which draws pages for the web and phones. Without the file no pages are drawn. |
 
 ## Calls
 

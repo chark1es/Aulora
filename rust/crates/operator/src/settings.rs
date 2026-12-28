@@ -697,6 +697,20 @@ pub const SETTINGS: &[Setting] = &[
         "The program that reads documents. Only for tests and special builds.",
     ),
     set(
+        OBJECTS,
+        "PDF_PREVIEWS",
+        "true",
+        SERVER,
+        "`false` draws no pages of a PDF for the web and phones. They then offer to save the file.",
+    ),
+    set(
+        OBJECTS,
+        "PDFIUM_LIBRARY",
+        "the one in the image",
+        SERVER,
+        "PDFium, which draws pages for the web and phones. Without the file no pages are drawn.",
+    ),
+    set(
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",

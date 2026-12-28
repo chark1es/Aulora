@@ -13,6 +13,7 @@ mod keep;
 mod list;
 mod live;
 mod native;
+mod pages;
 mod picked;
 mod restore;
 mod rights;
@@ -26,6 +27,7 @@ pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
 pub(crate) use grants::{
     Asked, Grants, TokenError, disconnecting, picked, switched_on, use_grants,
 };
+pub use pages::{PAGE_WORKER, examine_pages, page_worker};
 pub(crate) use restore::{Checked, mark_restored, measure, verify_restore};
 
 use crate::{
@@ -129,6 +131,7 @@ pub(crate) struct Cache {
     docs: Mutex<VecDeque<live::KeptDoc>>,
     windows: Mutex<VecDeque<live::KeptWindow>>,
     decks: Mutex<VecDeque<live::KeptDeck>>,
+    pages: OnceLock<Arc<pages::Desk>>,
 }
 
 /// A version, and how its name says that it is shown.

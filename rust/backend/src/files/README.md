@@ -11,6 +11,7 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`rights.rs`](rights.rs) | Who may do what with a file |
 | [`act.rs`](act.rs) | Create, save, view, edit, restore, resolve, and downloads |
 | [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
+| [`pages.rs`](pages.rs) | Pages of a PDF as pictures, for clients without a renderer |
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
 | [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
 | [`native.rs`](native.rs) | Google Docs, Sheets and Slides: a list, a look, and copies |
@@ -77,8 +78,38 @@ same ID for something else is refused. A refused edit leaves its ID free.
 that and why the result can't be told here. `staleCharts` says after an edit that charts or pivot
 tables still show the old numbers until Excel opens the file. An app has to say all three.
 
-A PDF's text and its places aren't in a view: a client draws the pages from the bytes, and selects with
-the library that draws them.
+A PDF's text and its places aren't in a view. The desktop draws the pages from the bytes, and selects with
+the library that draws them. Other clients ask the server for both.
+
+## Pages of a PDF
+
+[`pages.rs`](pages.rs) draws them for the web, iOS and Android, so that none of them has to bring a renderer.
+
+| Request | Answer |
+| --- | --- |
+| `GetPages` | The size of every page, and an address for the pictures |
+| `GET {url}/{page}/{width}` | A picture of one page, at least that wide, up to 2,048 pixels |
+| `GetPageText` | What the page says, with the place of every letter, to select, search and read aloud |
+
+- **PDFium never runs in the server's process.** It is C++ and reads files from strangers. Each open file has a
+  process of its own, which gives up files, network, programs and unlisted system calls before it gets the
+  file: see [`rust/pdf-pages`](../../../pdf-pages/README.md). On a system that can't close it, no page is drawn.
+  Nothing it gives back is saved in a file: the server makes the picture from bare pixels.
+- **Two processes at most**, and one on a machine with less than 2 GB. Each has 256 MiB and twice the size of
+  its file. It stays for a minute after the last page, so that the next one doesn't load the file again.
+- **Nothing is stored.** The latest pictures stay in memory, 32 MiB for five minutes, by version and width.
+  All of them go, and the open processes with them, as soon as anybody's access changes on any server or a file
+  is deleted. So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and
+  a map of 100,000 lines half a second.
+- **Access** is checked for each request, also if the picture is still in memory, and once more after drawing.
+  The address ends after five minutes and with the session, as for downloads.
+- Text comes as WebP without any loss, and scans and photographs as JPEG.
+
+`PDF_PREVIEWS=false` turns it off. `aulora doctor` draws an empty page and says whether that works, and what
+keeps the process in.
+
+**Not here:** fonts that a file names and doesn't bring, forms to fill in, links, and files with a password.
+Word, Excel and PowerPoint: the engines say what is in a file, and not where it goes on a page.
 
 ## Seams for other packages
 

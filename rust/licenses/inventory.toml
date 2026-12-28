@@ -899,10 +899,11 @@ review = "reviewed"
 
 [[component]]
 name = "PDFium"
-source = "https://pdfium.googlesource.com/pdfium/"
-version = "unpinned"
-notices = "LICENSE and third_party notices pending"
-obligations = "Block packaging until pinned and reviewed."
+source = "https://pdfium.googlesource.com/pdfium/ at 2be387ab2df44893ceeafda0a692c20c48bad941, built by https://github.com/bblanchon/pdfium-binaries"
+version = "162.0.8230.0 (chromium/8230), without V8 and XFA, pinned by pdf-pages/pdfium.sha256"
+license = "BSD-3-Clause AND Apache-2.0, with the parts below"
+notices = "LICENSE and licenses/ of each archive: abseil, AGG, brotli, dragonbox, fast_float, FreeType, HarfBuzz, highway, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libyuv, llvm-libc, PDFium, the Rust library, simdutf and zlib"
+obligations = "In the server's image, with LICENSE and all of licenses/ under /licenses/pdfium. The apps don't have it yet. Before the merge somebody else than who added it reads the notices, and it becomes reviewed and included. The texts name the GPL for two scripts that build ICU, with an exception, and the LGPL for GMP, which tests of the Rust library use. Neither is in the library."
 review = "planned"
 included = false
 

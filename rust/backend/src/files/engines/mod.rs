@@ -10,6 +10,7 @@ mod worker;
 
 pub(super) use fit::{align, nearly};
 pub use guard::WorkerHealth;
+pub(super) use places::half;
 pub(super) use view::split;
 pub use worker::document_worker;
 
