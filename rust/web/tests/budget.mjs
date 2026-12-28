@@ -45,10 +45,10 @@ const waits = {
   sign_in: ["Sign-in", ["sign_in"], 660_000],
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
-  comings: ["Invites, bans and the log", ["admin", "comings"], USUAL],
-  server: ["The server, for its owners", ["admin", "server"], USUAL],
-  bots: ["Webhooks, bots and tokens", ["admin", "bots"], USUAL],
-  bot: ["One bot, by its link", ["admin", "bot"], USUAL],
+  comings: ["Invites, bans and the log", ["comings"], USUAL],
+  server: ["The server, for its owners", ["server"], USUAL],
+  bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
+  bot: ["One bot, by its link", ["bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
 };
 
