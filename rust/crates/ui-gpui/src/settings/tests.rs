@@ -84,15 +84,17 @@ fn every_text_size_keeps_the_essential_controls_inside_the_window() {
                     "{state}: {id} {at:?}"
                 );
             }
-            assert!(find("close-window").size.width >= d(48.), "{state}");
-            assert!(find("Leave call").size.height >= d(36.), "{state}");
-            assert!(find("tab.0").size.height >= d(28.), "{state}");
+            // GPUI rounds each length to whole device pixels, here half ones.
+            let least = |units| d(units) - px(0.5);
+            assert!(find("close-window").size.width >= least(48.), "{state}");
+            assert!(find("Leave call").size.height >= least(36.), "{state}");
+            assert!(find("tab.0").size.height >= least(28.), "{state}");
             // One below the other, with the features above them.
             let (features, mute) = (find("features"), find("Mute"));
             assert!(features.bottom() <= mute.top(), "{state}");
             assert!(find("Leave call").bottom() <= find("account").top());
             if percent <= 250 {
-                assert!(features.size.height >= d(44.), "{state}: {features:?}");
+                assert!(features.size.height >= least(44.), "{state}: {features:?}");
             }
             v.update(|_, cx| {
                 let tools = &s.read(cx).openers[&Menu::Tabs(CHAT)];
