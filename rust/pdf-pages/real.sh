@@ -17,7 +17,7 @@ grep -v '^#' "$here/real.sha256" | xargs -P 8 -L 1 bash -c 'get "$@"' _
 for file in files/*.pdf; do
   name=$(basename "$file" .pdf)
   for page in 1 2; do
-    pdftoppm -f "$page" -l "$page" -singlefile -scale-to-x 800 -scale-to-y -1 -png "$file" "reference/$name-$page" 2>/dev/null || true
+    pdftoppm -f "$page" -l "$page" -singlefile -cropbox -scale-to-x 800 -scale-to-y -1 -png "$file" "reference/$name-$page" 2>/dev/null || true
     pdftotext -f "$page" -l "$page" "$file" "reference/$name-$page.txt" 2>/dev/null || true
   done
 done

@@ -96,6 +96,7 @@ fn main() -> Result<()> {
         worker,
         argument: None,
         library: std::path::absolute(library)?,
+        fallback: std::env::var_os("AULORA_FALLBACK").map(PathBuf::from),
         limits: LIMITS,
     };
     // Without a process every file would "fail", and none of that would mean anything.

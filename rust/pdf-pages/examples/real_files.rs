@@ -5,6 +5,8 @@
 //! table and writes both pictures side by side into `<folder>/both`. It says where to look.
 //! What it means that a page looks different, somebody has to see.
 //!
+//! `AULORA_FALLBACK` can name the font for Chinese, Japanese and Korean.
+//!
 //! It fails if a listed file isn't there, or if any page isn't drawn and compared.
 use aulora_pdf_pages::{Area, Fault, Limits, Pages, Setup};
 use image::{GrayImage, Luma, RgbImage, imageops};
@@ -112,6 +114,7 @@ fn main() -> Result<()> {
         worker: worker.clone(),
         argument: None,
         library: std::path::absolute(library)?,
+        fallback: std::env::var_os("AULORA_FALLBACK").map(PathBuf::from),
         limits: Limits::default(),
     };
     std::fs::create_dir_all(folder.join("both"))?;
@@ -127,8 +130,8 @@ fn main() -> Result<()> {
     println!(
         "## {} real files without the system's fonts\n\nLeft ours, right Poppler with fonts, in \
          the artifact. *Empty here* are squares of the page where only Poppler has something.\n\n\
-         | File | Page | Drawn in | Memory | Empty here | Only here | Letters found |\n\
-         | --- | --- | --- | --- | --- | --- | --- |",
+         | File | Page | Drawn in | Memory | Empty here | Only here | Letters found | Holes |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- |",
         files.len()
     );
     for file in &files {
@@ -161,7 +164,8 @@ fn main() -> Result<()> {
                 }
             };
             let took = started.elapsed().as_millis();
-            let read = pages.text(page).map(|text| text.text).unwrap_or_default();
+            let read = pages.text(page).unwrap_or_default();
+            let holes = if read.missing { "says so" } else { "" };
             let other = folder
                 .join("reference")
                 .join(format!("{name}-{}", page + 1));
@@ -179,10 +183,10 @@ fn main() -> Result<()> {
             let theirs = theirs.to_rgb8();
             let (empty, only) = compare(&ours, &theirs);
             let text = std::fs::read_to_string(other.with_added_extension("txt"));
-            let found = letters(&read, &text.unwrap_or_default());
+            let found = letters(&read.text, &text.unwrap_or_default());
             let found = found.map_or("no text".into(), |share| format!("{share} %"));
             println!(
-                "| {name} | {} | {took} ms | {} MiB | {empty} % | {only} % | {found} |",
+                "| {name} | {} | {took} ms | {} MiB | {empty} % | {only} % | {found} | {holes} |",
                 page + 1,
                 pages.memory() >> 20
             );
