@@ -2,6 +2,7 @@
 //! in them, and the way in for someone who isn't a member yet. A tab shows the list beside
 //! one conversation.
 mod closed;
+mod invite;
 mod menu;
 #[cfg(test)]
 mod tests;
@@ -155,6 +156,7 @@ struct WorkspaceView {
     focus: FocusHandle,
     filter: Field,
     invite: Field,
+    preview: invite::Preview,
     /// Groups that someone closed. Nothing until the account is here.
     closed: Option<(u64, Entity<Closed>, Subscription)>,
     /// Who is there, beside the names.
@@ -284,6 +286,7 @@ impl WorkspaceView {
                 cx.notify();
             }),
         ];
+        follows.push(invite.observe(cx, |this: &mut Self, cx| this.look_at_invite(cx)));
         // What is muted can change.
         let alerts = aulora_for_you::model(cx);
         follows.extend(alerts.map(|alerts| cx.observe(&alerts, |_, _, cx| cx.notify())));
@@ -301,6 +304,7 @@ impl WorkspaceView {
             focus: cx.focus_handle().tab_stop(true),
             filter,
             invite,
+            preview: invite::Preview::default(),
             closed: None,
             there: None,
             menu: None,
@@ -641,17 +645,16 @@ impl WorkspaceView {
                 x.on_click(cx.listener(move |this, _, _, cx| this.join(with_invite, cx)))
             })
         };
+        let preview = self.preview.words.clone();
+        let preview = preview.map(|(bad, words)| kit::status(colors, id("preview"), words, bad));
         let column = kit::column()
             .child(kit::title(id("title"), title))
             .child(kit::paragraph(id("way"), way_in(account)))
             .children(status)
             .when(!banned, |x| {
-                x.child(self.invite.show(colors, w, cx)).child(button(
-                    "join",
-                    "Join with an invite",
-                    Kind::Main,
-                    true,
-                ))
+                x.child(self.invite.show(colors, w, cx))
+                    .children(preview)
+                    .child(button("join", "Join with an invite", Kind::Main, true))
             })
             .when(is_open(account), |x| {
                 x.child(button("enter", "Join without one", Kind::Other, false))

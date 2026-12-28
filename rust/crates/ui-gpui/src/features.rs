@@ -45,6 +45,11 @@ pub trait Feature: 'static {
         Vec::new()
     }
 
+    /// Someone types this in Jump. Whoever has to ask for more destinations does it now, has
+    /// them in [`Self::destinations`] afterwards, and refreshes the windows. Those that don't
+    /// have the phrase in their name aren't shown.
+    fn look_up(&self, _server: &str, _phrase: &str, _cx: &mut App) {}
+
     /// The page with what [`Self::search`] finds. Its title says what is searched. `None` if
     /// there is nothing to look through.
     fn results(&self) -> Option<Route> {
@@ -602,6 +607,14 @@ pub(super) fn results() -> Vec<Tab> {
 pub(super) fn search(page: Tab, server: &str, phrase: &str, cx: &mut App) {
     if let Some(feature) = typed(page).and_then(|route| feature_for(&route)) {
         feature.search(server, phrase, cx);
+    }
+}
+
+/// Lets all features look for more destinations. See [`Feature::look_up`].
+pub(super) fn look_up(server: &str, phrase: &str, cx: &mut App) {
+    let features = with(|registry| registry.features.clone());
+    for feature in features {
+        feature.look_up(server, phrase, cx);
     }
 }
 
