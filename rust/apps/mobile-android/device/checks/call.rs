@@ -221,9 +221,17 @@ pub fn sees(phone: &Phone) -> Outcome {
         !phone.shows(HER_CAMERA)?,
         "there is a place for a camera that is off"
     );
-    mira("camera")?;
+    let written = mira("camera")?;
     let place = sees_green(phone, "upright")?;
     phone.picture("camera")?;
+    // She paints 00c800 and 00c900. This decides nothing yet, because nobody knows what the
+    // emulator's own decoder makes of it.
+    let (x, y) = place.bounds.center();
+    phone.note(&format!(
+        "her green is {:06x} on the phone, and her browser writes it as {}",
+        phone.pixel(x, y)?,
+        written["written"]
+    ))?;
     audit(
         phone,
         "a camera",

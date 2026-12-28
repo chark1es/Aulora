@@ -164,6 +164,20 @@ async function shows() {
     clearInterval(painting);
     await window.seat.room.localParticipant.unpublishTrack(track);
   };
+  // How the browser writes that green down, which is part of what the phone shows. It decides
+  // nothing, so nothing fails without it.
+  const own = track.clone();
+  const looks = async () => {
+    const reader = new MediaStreamTrackProcessor({ track: own }).readable.getReader();
+    const { value: frame } = await reader.read();
+    const { format, colorSpace } = frame;
+    frame.close();
+    return `${format} ${JSON.stringify(colorSpace)}`;
+  };
+  const late = new Promise((done) => setTimeout(done, 5000, "nothing within 5 s"));
+  const written = await Promise.race([looks().catch(String), late]);
+  own.stop();
+  return written;
 }
 
 /** How much of what the emulator's speaker plays is her tone, in thousandths, over a second. */
@@ -227,9 +241,9 @@ const does = {
   },
   speaker,
   async camera() {
-    await page.evaluate(shows);
+    const written = await page.evaluate(shows);
     await run("calls.set_media", { ...seat, camera: true });
-    return {};
+    return { written };
   },
   async dark() {
     await run("calls.set_media", { ...seat, camera: false });
