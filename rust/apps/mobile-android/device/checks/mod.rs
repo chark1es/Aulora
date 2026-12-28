@@ -165,11 +165,11 @@ pub fn run(
         // Whatever a check changed must not reach the next one.
         for command in [
             "settings put system font_scale 1.0",
-            "cmd uimode night no",
             "cmd statusbar collapse",
         ] {
             let _ = phone.shell(command);
         }
+        let _ = phone.night("no");
         if suite == "trial" {
             let _ = phone.reopen("").and_then(|()| phone.rotate(0));
         }
