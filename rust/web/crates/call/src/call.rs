@@ -6,10 +6,12 @@ use crate::{
     hearing::Sound,
     js,
     mail::{Event, Mail},
+    peer,
     plan::{Over, State},
     sending::Capture,
     signal::Source,
 };
+use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Filter;
 use core::cell::RefCell;
 use js_sys::Array;
@@ -137,6 +139,17 @@ pub async fn cameras() -> Vec<String> {
     found.into_iter().map(|(id, _)| id).collect()
 }
 
+/// What this browser can show. The server wants to know when somebody enters.
+#[must_use]
+pub fn decodes() -> Vec<VideoCodec> {
+    let mut codecs = peer::shows();
+    // LiveKit gives AV1 to neither Firefox nor Safari, whatever they say.
+    if js::browser().0 != "chrome" {
+        codecs.retain(|codec| *codec != VideoCodec::Av1);
+    }
+    codecs
+}
+
 fn first(tracks: &Array) -> Option<MediaStreamTrack> {
     let track = tracks.get(0);
     (!track.is_undefined()).then(|| track.unchecked_into())
@@ -177,6 +190,12 @@ impl Call {
     /// The identities that the call has. Nobody else is heard or seen.
     pub fn allow(&self, identities: Vec<String>) {
         self.mail.push(Event::Allow(identities));
+    }
+
+    /// What everyone in the call can show. A share is sent in the best of them, and in
+    /// VP8 until this is said.
+    pub fn codecs(&self, codecs: Vec<VideoCodec>) {
+        self.mail.push(Event::Codecs(codecs));
     }
 
     /// Shows somebody's camera or share, in the pixels that the tile has. 0 is

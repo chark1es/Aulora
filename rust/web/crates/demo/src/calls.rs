@@ -1,6 +1,9 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
-use aulora_web_call::{Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer};
+use aulora_api::calls::VideoCodec;
+use aulora_web_call::{
+    Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer, codec_name,
+};
 use aulora_web_calls::{
     Engine, Facts, Filter, Kit, Line, MakeWriter, Opening, Powers, Room, Voices, everywhere,
 };
@@ -73,6 +76,10 @@ impl Line for Fake {
     }
     fn allow(&self, identities: Vec<String>) {
         self.note(json!(["allow", identities]));
+    }
+    fn codecs(&self, codecs: Vec<VideoCodec>) {
+        let names: Vec<_> = codecs.into_iter().map(codec_name).collect();
+        self.note(json!(["codecs", names]));
     }
     fn microphone(&self, wanted: JsValue, filter: Option<Filter>) -> Opening {
         self.note(json!(["microphone"]));

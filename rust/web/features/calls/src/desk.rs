@@ -20,7 +20,7 @@ use aulora_api::{
     Code, Command, Id, Query,
     calls::{
         CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted, JoinCall,
-        LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall,
+        LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall, VideoCodec,
     },
     meetings::JoinMeeting,
 };
@@ -33,7 +33,7 @@ use aulora_client_calls::{
     scribe::Scribing,
 };
 use aulora_web_call::{
-    Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
+    Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer, decodes,
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
@@ -97,6 +97,8 @@ struct Connection {
     call: Id,
     generation: i64,
     line: Rc<dyn Line>,
+    /// What it was told that everyone can show.
+    codecs: RefCell<Vec<VideoCodec>>,
 }
 
 #[derive(Clone, Copy)]
@@ -471,6 +473,7 @@ impl Desk {
         for effect in effects {
             self.carry_out(effect);
         }
+        self.tell_codecs();
         self.forget_arrival();
         self.fit_microphone();
         self.fit_share();
@@ -571,6 +574,23 @@ impl Desk {
             for connection in connections {
                 run(&*connection.line);
             }
+        });
+    }
+
+    /// A share goes out in what everyone in the call can show.
+    fn tell_codecs(self) {
+        self.session.with_value(|session| {
+            let Some(call) = session.as_ref().and_then(Session::call) else {
+                return;
+            };
+            self.connections.with_value(|all| {
+                for one in all.iter().filter(|one| one.call == call.id) {
+                    if *one.codecs.borrow() != call.codecs {
+                        one.codecs.borrow_mut().clone_from(&call.codecs);
+                        one.line.codecs(call.codecs.clone());
+                    }
+                }
+            });
         });
     }
 
@@ -678,7 +698,7 @@ impl Desk {
                     client,
                     takeover,
                     claim,
-                    decodes: vec![],
+                    decodes: decodes(),
                 };
                 self.enter(&command, meeting_entry, move |session, answer, now| {
                     session.entered_meeting(ask, answer, now)
@@ -767,8 +787,7 @@ impl Desk {
                     ring: None,
                     client,
                     takeover,
-                    // The server takes that for VP8 alone, which every browser shows.
-                    decodes: vec![],
+                    decodes: decodes(),
                 };
                 self.enter(&command, entry, entered);
             }
@@ -777,7 +796,7 @@ impl Desk {
                     call,
                     client,
                     takeover,
-                    decodes: vec![],
+                    decodes: decodes(),
                 };
                 self.enter(&command, entry, entered);
             }
@@ -808,6 +827,7 @@ impl Desk {
             call,
             generation,
             line,
+            codecs: RefCell::new(vec![VideoCodec::Vp8]),
         };
         self.connections.update_value(|all| all.push(connection));
         self.voices.set(BTreeMap::new());
