@@ -169,6 +169,37 @@ test("a box shows what is true again after a refusal", async ({ owner }) => {
   await owner.run("access.update_settings", { inviteOnly: before });
 });
 
+test("a box that somebody else sets back at once shows it", async ({ owner, member }) => {
+  // The server answers the one who gives a role after three seconds, and says nothing else to
+  // them meanwhile. So this page hears of both changes together.
+  const theo = await member("Theo Park");
+  const held = async () => {
+    const [found] = await owner.ask("access.members_by_id", { users: [theo.user] });
+    return found.roles.length;
+  };
+  const role = await owner.run("access.create_role", { name: "Pathfinders", permissions: "0" });
+  const page = await owner.open(`/people/${theo.user}`);
+  const box = view(page).getByRole("checkbox", { name: "Pathfinders" });
+  await expect(box).not.toBeChecked();
+  await box.focus();
+  await page.keyboard.press("Space");
+  await expect.poll(held).toBe(1);
+  await owner.run("access.unassign_role", { user: theo.user, role });
+  await expect(box).not.toBeChecked();
+  expect(await held()).toBe(0);
+});
+
+test("the page of the workspace follows what another owner changes", async ({ owner }) => {
+  const page = await owner.open("/admin/workspace");
+  const invites = view(page).getByRole("checkbox", { name: "Only people with an invite can join" });
+  await expect(invites).toBeVisible();
+  const before = await invites.isChecked();
+  await owner.run("access.update_settings", { inviteOnly: !before });
+  await expect(invites).toBeChecked({ checked: !before });
+  await owner.run("access.update_settings", { inviteOnly: before });
+  await expect(invites).toBeChecked({ checked: before });
+});
+
 test("a role is made and given to someone", async ({ owner, member }) => {
   const theo = await member("Theo Park");
   const page = await owner.open("/admin/roles");
