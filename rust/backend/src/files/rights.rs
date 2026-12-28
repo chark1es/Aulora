@@ -202,7 +202,7 @@ pub(super) async fn set_people(
 ) -> Result<()> {
     const MOST: usize = 200;
     let mut others: Vec<&Person> = people.iter().filter(|p| p.user != *owner).collect();
-    others.sort_by(|a, b| a.user.cmp(&b.user));
+    others.sort_by_key(|p| p.user.as_str());
     let names: Vec<&str> = others.iter().map(|p| p.user.as_str()).collect();
     if names.windows(2).any(|pair| pair[0] == pair[1]) || names.len() > MOST {
         return Err(Error::invalid(

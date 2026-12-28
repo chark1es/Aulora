@@ -1,6 +1,6 @@
 //! The bucket: any store that speaks S3. Every request goes through
 //! [`State::outbound`](crate::State::outbound), so a test can be the store.
-use crate::{Error, Outbound, Request, Result, State};
+use crate::{Error, Outbound, Request, Result, Settings, State};
 use aulora_api::Code;
 use axum::http::Method;
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle, actions::ListObjectsV2};
@@ -15,6 +15,8 @@ const DELETE_WITHIN: Duration = Duration::from_secs(10);
 pub(crate) enum Fault {
     /// Something is stored under this key already. Nothing was written.
     Exists,
+    /// What is stored is longer than it should be.
+    TooLarge,
     /// No answer, or a refusal.
     Failed,
 }
@@ -37,7 +39,12 @@ pub(crate) struct Storage {
 
 impl Storage {
     pub(crate) fn of(state: &State) -> Result<Self> {
-        let env = state.env();
+        Self::new(state.settings())
+    }
+
+    /// Without a running server, for a restore.
+    pub(crate) fn new(settings: &Settings) -> Result<Self> {
+        let env = &settings.env;
         let Some(endpoint) = env.get("S3_ENDPOINT_URL") else {
             return Err(Error::new(
                 Code::Unavailable,
@@ -58,7 +65,7 @@ impl Storage {
         Ok(Self {
             bucket,
             credentials: Credentials::new(set("S3_ACCESS_KEY")?, set("S3_SECRET_KEY")?),
-            outbound: state.outbound().clone(),
+            outbound: settings.outbound.clone(),
         })
     }
 
@@ -83,15 +90,20 @@ impl Storage {
         }
     }
 
-    /// `None` if there is no such object. One over `max` bytes is a fault.
+    /// `None` if there is no such object. It asks for one byte more than `max`, so that
+    /// a longer object is told from a store that doesn't answer.
     pub(crate) async fn get(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, Fault> {
         let action = self.bucket.get_object(Some(&self.credentials), key);
-        let mut request = Request::get(action.sign(SIGNED_FOR).to_string());
-        request.max_reply = max;
+        let mut request = Request::get(action.sign(SIGNED_FOR).to_string())
+            .header("range", format!("bytes=0-{max}"));
+        request.max_reply = max.saturating_add(1);
         request.timeout = PATIENCE;
         let reply = self.send(request).await?;
         match reply.status {
             404 => Ok(None),
+            // An empty object has no first byte.
+            416 => Ok(Some(Vec::new())),
+            _ if reply.ok() && reply.body.len() > max => Err(Fault::TooLarge),
             _ if reply.ok() => Ok(Some(reply.body)),
             _ => Err(Fault::Failed),
         }

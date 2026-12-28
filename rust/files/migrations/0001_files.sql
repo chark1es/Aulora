@@ -189,6 +189,13 @@ CREATE TABLE file_expiries (
     revision_id bigint PRIMARY KEY REFERENCES file_revisions,
     expired_at bigint NOT NULL
 );
+-- Versions whose bytes a restore couldn't bring back, and which the operator gave up.
+CREATE TABLE file_losses (
+    revision_id bigint PRIMARY KEY REFERENCES file_revisions,
+    -- There were bytes, but not the ones that were stored.
+    altered boolean NOT NULL,
+    lost_at bigint NOT NULL
+);
 -- Protection hooks for later slices: nothing here creates one yet.
 CREATE TABLE file_holds (
     revision_id bigint NOT NULL REFERENCES file_revisions,

@@ -1,6 +1,6 @@
 //! Expiring references, and the holds that stop it.
 
-use crate::{Error, Files, ObjectStore, log::lock_head, tx};
+use crate::{Error, Files, ObjectStore, log::lock_head, restore::why_gone, tx};
 use sqlx::PgConnection;
 
 /// Why a later slice keeps a revision's bytes past retention.
@@ -39,12 +39,14 @@ pub async fn hold_in(
     holder: &str,
 ) -> Result<(), Error> {
     lock_head(db, file).await?;
-    sqlx::query("SELECT 1 FROM file_object_refs WHERE revision_id=$1 AND file_id=$2")
+    let kept = sqlx::query("SELECT 1 FROM file_object_refs WHERE revision_id=$1 AND file_id=$2")
         .bind(revision)
         .bind(file)
         .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::Gone)?;
+        .await?;
+    if kept.is_none() {
+        return Err(why_gone(db, revision).await?);
+    }
     sqlx::query("INSERT INTO file_holds VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
         .bind(revision)
         .bind(reason.as_str())

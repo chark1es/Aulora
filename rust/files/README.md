@@ -70,6 +70,7 @@ Times are milliseconds from an injected clock.
 | Table | Holds |
 | --- | --- |
 | `files` | A file's workspace, format, and its name as the host stores it |
+| `file_losses` | Versions whose bytes a restore couldn't bring back |
 | `file_grants` | Who reads and who edits. The host's: [standalone.sql](migrations/standalone.sql) here, and a table of the server's own there |
 | `file_objects` | Every key ever staged: owner, save ID, the grant it needs, the command it may serve, digest, lease and state. Never deleted |
 | `file_revisions`, `file_parents` | Immutable history. A trigger refuses updates and deletes |
@@ -294,8 +295,11 @@ restored one; without it `verify_restore` refuses, so it cannot end a running
 backup on a live system. The mark closes the gate. Verification checks every
 referenced object, then, in one transaction, makes the snapshot's stages `void`,
 adopts unknown objects as `void`, ends the snapshot's backups and reopens the
-gate. On a missing or altered object, or a death part way, the gate stays closed
-and it can be run again. Each mark is a new generation, and a run that finds the
+gate. If objects are missing or altered it changes nothing and names all of them in
+`Losses`. `accept_losses` takes the keys that the operator gives up, does the same, and
+opens the gate if no other loss is left. The versions that had those bytes are then
+`lost` for good: their rows stay, reading them says `Lost`, and anybody can save over
+them. After a death part way the gate stays closed, and it can be run again. Each mark is a new generation, and a run that finds the
 gate reopened or marked again changes nothing. Nothing detects a restored
 database by itself.
 
@@ -995,9 +999,8 @@ rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
 events, keys, settings and jobs that this needs. Sessions, access and revocation are its
 [`Host`](src/host.rs). Still owed:
 
-- **Restore.** Nothing runs `mark_restored` and `verify_restore` after a restore yet. The
-  server's own restore checks every object of `stored_objects_files`. What was being
-  uploaded at the time of the backup expires by itself.
+- **Restore.** The installer has to call `mark_restored` and `accept_losses`. The server
+  has [an entry](../backend/src/files/README.md#after-a-restore) for that.
 - **Backups.** The server's backup holds a lock that its deletions share, so
   `begin_backup` and `finish_backup` aren't called.
 - **Wake-ups.** The log keeps a Postgres listener of its own, for `subscribe`, which the

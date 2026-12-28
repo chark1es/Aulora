@@ -4,7 +4,10 @@
 mod google;
 
 use super::*;
-use crate::files::{drive::sync, grants::Asked};
+use crate::{
+    attachments::tests::world_with,
+    files::{drive::sync, grants::Asked},
+};
 use aulora_api::files::{
     Decide, DriveLink, FilePlace, GetLink, GetNotices, GetTerms, Link, LinkState, LinkStep,
     PreviewDisconnect, Share,
@@ -289,5 +292,35 @@ async fn a_connection_ends_after_a_look_and_comes_back_file_by_file() {
     assert_eq!(world.count(left).await, 0);
     let left = "SELECT count(*) FROM drive_accounts";
     assert_eq!(world.count(left).await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_was_lost_stops_its_link_until_the_file_is_saved_again() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    let head = world.open("mira", 1).await.unwrap().file.revision;
+    let unsent = world.save_as("mira", 1, "a", head, &pdf("two")).await;
+    let unsent = unsent.unwrap().revision;
+    super::restore::lose(&world, unsent).await;
+    settle(&world).await;
+    let seen = status(&world, &link).await;
+    assert_eq!(seen.state, LinkState::Stopped, "{seen:?}");
+    assert!(seen.reasons[0].contains("save the file again"), "{seen:?}");
+    assert_eq!(google.head("drive-file"), pdf("one"));
+    world
+        .save_as("mira", 1, "b", unsent, &pdf("three"))
+        .await
+        .unwrap();
+    let resume = Decide {
+        link: link.clone(),
+        step: LinkStep::Resume,
+    };
+    world.act("mira", &resume).await.unwrap();
+    settle(&world).await;
+    assert_eq!(status(&world, &link).await.state, LinkState::Active);
+    assert_eq!(google.head("drive-file"), pdf("three"));
     world.server.close().await;
 }

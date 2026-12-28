@@ -54,6 +54,10 @@ impl Bucket {
     pub fn change(&self, key: &str, bytes: Vec<u8>) {
         self.objects.lock().unwrap().insert(key.into(), bytes);
     }
+    /// Something outside the server deletes it.
+    pub fn lose(&self, key: &str) {
+        self.objects.lock().unwrap().remove(key);
+    }
     pub fn fault(&self, method: &'static str, fault: Fault) {
         self.faults.lock().unwrap().push_back((method, fault));
     }
@@ -114,7 +118,7 @@ impl Bucket {
                 (200, self.listing(query))
             }
             _ => match objects.get(key) {
-                Some(bytes) => (200, bytes.clone()),
+                Some(bytes) => ranged(&request, bytes),
                 None => (404, Vec::new()),
             },
         }
@@ -151,6 +155,20 @@ impl Bucket {
             location: None,
             body,
         })
+    }
+}
+
+/// The start of an object, up to the last byte that was asked for.
+fn ranged(request: &Request, bytes: &[u8]) -> (u16, Vec<u8>) {
+    let range = request.headers.iter().find(|(name, _)| *name == "range");
+    let last = range.and_then(|(_, value)| value.strip_prefix("bytes=0-")?.parse::<usize>().ok());
+    match last {
+        None => (200, bytes.to_vec()),
+        Some(_) if bytes.is_empty() => (416, Vec::new()),
+        Some(last) => (
+            206,
+            bytes[..bytes.len().min(last.saturating_add(1))].to_vec(),
+        ),
     }
 }
 

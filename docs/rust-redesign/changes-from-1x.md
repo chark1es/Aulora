@@ -103,3 +103,4 @@ These were checked because they may look like changes.
   where a result can't be told.
 - Each file is read by a process of its own with up to 1 GiB of memory, and two run at once. An operator
   with little memory can set `DOCUMENT_MEMORY_MB` lower. Large files are then refused sooner.
+- If a restored backup is damaged, the versions it lost stay in the history and say so. The rest works.

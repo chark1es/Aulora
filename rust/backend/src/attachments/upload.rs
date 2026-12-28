@@ -134,7 +134,7 @@ impl Handle for Start {
         .bind(self.size as i64)
         .bind(self.thumbnail_size.map(|size| size as i64))
         .bind(sealed(NAME, Some(&name))?)
-        .bind(sealed(MIME, Some(&content::settle(&self.mime, None)))?)
+        .bind(sealed(MIME, Some(&content::declared(&self.mime)))?)
         .bind(sealed(DIMENSIONS, dimensions.as_ref())?)
         .bind(sealed(BLURHASH, blurhash.as_ref())?)
         .bind(now)
@@ -217,9 +217,7 @@ pub(super) async fn receive(
         (Variant::Original, 0) => content::detect(&body),
         _ => None,
     };
-    if variant == Variant::Thumbnail
-        && !content::detect(&body).is_some_and(|mime| mime.starts_with("image/"))
-    {
+    if variant == Variant::Thumbnail && !content::detect(&body).is_some_and(content::picture) {
         return Err(Error::invalid("The preview isn't a picture."));
     }
     let sealing = (state.clone(), record);
