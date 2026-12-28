@@ -431,7 +431,7 @@ impl Client {
                 }
                 let known = desk.people_of(known);
                 let had = known.iter().find(|own| own.user == *user);
-                if had.map(|own| own.edit) == edit {
+                if had.map(|own| own.edit) == *edit {
                     return vec![];
                 }
                 let others = known.iter().filter(|own| own.user != *user);

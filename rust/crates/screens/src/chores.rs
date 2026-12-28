@@ -898,7 +898,7 @@ mod tests {
     fn what_is_loaded_comes_together_from_its_parts() {
         let phone = Phone::new("load");
         let helper = phone.helper();
-        for goal in [Goal::Memory, Goal::File] {
+        for goal in [Goal::Memory, Goal::File, Goal::Hand] {
             helper.collect((1, 5), MIRA.into(), goal);
             helper.carry_out(part(0, b"one ", false));
             assert_eq!(wait(&helper), WROTE);
@@ -907,7 +907,7 @@ mod tests {
                 (Goal::Memory, done) => {
                     assert_eq!(done, loaded(Ok(Loaded::Memory(b"one two".to_vec()))));
                 }
-                (Goal::File, done) => {
+                (Goal::File | Goal::Hand, done) => {
                     let Done::Loaded {
                         what: Ok(Loaded::File(path)),
                         ..
