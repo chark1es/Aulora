@@ -3,8 +3,8 @@
 # kind of processor. The cryptography in `ring` has C and assembly parts.
 #
 # It sets `min_api` too, the oldest Android that the app runs on, and nothing else says
-# that: Android 13, the first version with OnBackInvokedDispatcher.
-min_api=33
+# that: Android 10. The README lists what an older one would need.
+min_api=29
 ndk=${ANDROID_HOME:-$HOME/Android/Sdk}/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin
 [[ -d $ndk ]] || { echo "missing from the Android SDK: $ndk" >&2; exit 1; }
 for triple in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do

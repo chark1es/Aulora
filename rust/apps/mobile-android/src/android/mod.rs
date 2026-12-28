@@ -6,8 +6,9 @@ use crate::callbacks;
 pub use aulora_ui_android::android::*;
 
 macro_rules! bind {
-    ($rust:ident => $java:literal, $($rest:tt)*) => {
+    ($(#[$mark:meta])* $rust:ident => $java:literal, $($rest:tt)*) => {
         jni::bind_java_type! {
+            $(#[$mark])*
             pub $rust => $java,
             type_map = {
                 AlgorithmParameterSpec => "java.security.spec.AlgorithmParameterSpec",

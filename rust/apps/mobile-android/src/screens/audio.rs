@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use aulora_tokens::Size;
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Host, Screen, older, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use super::{OFFLINE, show};
@@ -79,7 +79,6 @@ impl Audio {
         let toggle = style.button(env, context, TOGGLE_BUTTON, "", accent, &frame.click)?;
         add(env, &column, &toggle, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
         let output = style.button(env, context, OUTPUT_BUTTON, "", None, &frame.click)?;
-        name(env, output.as_ref(), "Audio output")?;
         add(env, &column, &output, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
         Ok(Self {
             state,
@@ -146,8 +145,7 @@ impl Screen for Audio {
         if let Some(output) = output {
             set_text(env, &self.only, &format!("Output: {output}"))?;
             set_text(env, self.output.as_ref(), &format!("Output: {output}"))?;
-            let spoken = env.new_string(output)?;
-            button.set_state_description(env, &spoken)?;
+            older::name_with_state(env, button, "Audio output", output)?;
         }
         Ok(())
     }

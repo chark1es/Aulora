@@ -9,7 +9,7 @@ use jni::{
 
 use crate::{
     android::{View, WindowInsets},
-    host,
+    host, older,
     widgets::{BACK_BUTTON, fit, to_string},
 };
 
@@ -81,7 +81,7 @@ pub fn on_apply_window_insets<'local>(
     match host::current(id, screen) {
         Some((host, shown)) => {
             fit(env, &host, shown.root(), shown.room(), &insets)?;
-            WindowInsets::consumed(env)
+            older::consumed(env, &insets)
         }
         None => Ok(insets),
     }

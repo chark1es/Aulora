@@ -239,6 +239,19 @@ pub fn on_request_permissions_result<'local>(
     voice::answered(env, &session.host.activity, &answers)
 }
 
+/// Only before Android 13. Newer versions ask whoever has registered.
+pub fn on_back_pressed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: SpikeActivity<'local>,
+) -> Result<()> {
+    match state::get(id).map(|session| session.host) {
+        Some(host) => host.go_back(env),
+        None => Ok(()),
+    }
+}
+
 /// `adb shell dumpsys activity`, which only the shell and the system can ask for.
 pub fn dump<'local>(
     env: &mut Env<'local>,

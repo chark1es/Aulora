@@ -4,10 +4,7 @@ use aulora_tokens::{Color, Size};
 use jni::{Env, errors::Result, sys::jint};
 
 use super::*;
-use crate::{
-    host::Host,
-    insets::{self, Edges},
-};
+use crate::{host::Host, insets, older};
 
 /// The Back button in the header. Screens number their own controls from 100.
 pub const BACK_BUTTON: jint = 1;
@@ -70,27 +67,11 @@ pub fn fit(
     room: f32,
     insets: &WindowInsets,
 ) -> Result<()> {
-    // Values of `WindowInsets.Type`: status, navigation and caption bars, the
-    // keyboard, and the cutout.
-    const BARS: jint = 0x1 | 0x2 | 0x4 | 0x80;
-    const KEYBOARD: jint = 0x8;
     /// What the title takes, in dp.
     const TITLE: f32 = 56.;
-    let bars = insets.get_insets(env, BARS)?;
-    let bars = Edges {
-        left: bars.left(env)?,
-        top: bars.top(env)?,
-        right: bars.right(env)?,
-        bottom: bars.bottom(env)?,
-    };
-    let keyboard = insets.get_insets(env, KEYBOARD)?.bottom(env)?;
+    let (bars, keyboard) = older::edges(env, insets)?;
     host.set_keyboard(keyboard > bars.bottom);
-    let height = host
-        .activity
-        .get_window_manager(env)?
-        .get_current_window_metrics(env)?
-        .get_bounds(env)?
-        .height(env)?;
+    let height = older::window_height(env, &host.activity)?;
     let edges = insets::padding(bars, keyboard, height, host.style.px(room));
     root.set_padding(env, edges.left, edges.top, edges.right, edges.bottom)?;
     let header = env

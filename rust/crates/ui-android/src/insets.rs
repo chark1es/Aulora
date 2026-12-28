@@ -8,6 +8,17 @@ pub struct Edges {
     pub bottom: i32,
 }
 
+/// Tells the bars from the keyboard before Android 11, which reports the bottom of both
+/// as one. `stable` is how much the navigation bar takes there, keyboard or not.
+pub fn apart(all: Edges, stable: i32) -> (Edges, i32) {
+    let keyboard = if all.bottom > stable { all.bottom } else { 0 };
+    let bars = Edges {
+        bottom: all.bottom.min(stable),
+        ..all
+    };
+    (bars, keyboard)
+}
+
 /// The padding that keeps a screen clear of `bars` and of a keyboard at the bottom
 /// of a window that is `height` tall.
 ///
@@ -43,6 +54,22 @@ mod tests {
 
     /// 120 dp on the same screen.
     const ROOM: i32 = 315;
+
+    #[test]
+    fn older_versions_tell_the_keyboard_only_by_its_height() {
+        // Without a keyboard, with one, and with the navigation bar hidden.
+        assert_eq!(apart(BARS, 63), (BARS, 0));
+        let open = Edges {
+            bottom: 900,
+            ..BARS
+        };
+        assert_eq!(apart(open, 63), (BARS, 900));
+        let bare = Edges { bottom: 0, ..BARS };
+        assert_eq!(apart(bare, 63), (bare, 0));
+        // It never seems to be there when it isn't, and so the title stays.
+        let (bars, keyboard) = apart(BARS, 63);
+        assert!(title_fits(padding(bars, keyboard, 400, 56), bars, 400, 420));
+    }
 
     /// A phone of 360 dp, on its side, with an ordinary keyboard of 260 dp. In dp.
     #[test]

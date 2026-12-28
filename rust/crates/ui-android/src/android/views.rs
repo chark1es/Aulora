@@ -42,7 +42,10 @@ bind! { View => "android.view.View",
         fn set_padding(left: jint, top: jint, right: jint, bottom: jint),
         fn set_scale_x(scale: jfloat),
         fn set_scale_y(scale: jfloat),
+        #[jni(requires = since(30))]
         fn set_state_description(state: JCharSequence),
+        fn get_system_ui_visibility() -> jint,
+        fn set_system_ui_visibility(flags: jint),
         fn set_visibility(visibility: jint),
     },
 }
@@ -133,8 +136,20 @@ bind! { InputMethodManager => "android.view.inputmethod.InputMethodManager",
 bind! { AccessibilityDelegate => "android.view.View$AccessibilityDelegate", }
 bind! { OnApplyWindowInsetsListener => "android.view.View$OnApplyWindowInsetsListener", }
 bind! { WindowInsets => "android.view.WindowInsets",
-    methods { fn get_insets(kinds: jint) -> Insets },
-    fields { static consumed { sig = WindowInsets, name = "CONSUMED", get = consumed } },
+    methods {
+        fn consume_system_window_insets() -> WindowInsets,
+        #[jni(requires = since(30))]
+        fn get_insets(kinds: jint) -> Insets,
+        fn get_stable_inset_bottom() -> jint,
+        fn get_system_window_inset_bottom() -> jint,
+        fn get_system_window_inset_left() -> jint,
+        fn get_system_window_inset_right() -> jint,
+        fn get_system_window_inset_top() -> jint,
+    },
+    fields {
+        #[jni(requires = since(30))]
+        static consumed { sig = WindowInsets, name = "CONSUMED", get = consumed },
+    },
 }
 bind! { Insets => "android.graphics.Insets",
     fields { left: jint, top: jint, right: jint, bottom: jint },
