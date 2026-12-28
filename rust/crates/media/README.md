@@ -142,10 +142,12 @@ only draws `transcriber`, and offers these:
 - **Microphones and speakers** are in `devices` during a call, or while
   `TestMicrophone(true)` runs a meter for the settings page, and `TestCamera(true)` shows people
   themselves before a call.
-- **Whoever hid their background in 1.x** must not show their room without a word, and no build has effects yet. The
-  camera then never goes on by itself, whatever `join_with_camera` says. Turned on, it stays off with
+- **Backgrounds** run on computers. The app keeps a person's own picture, and gives it to `video::covers::Own`. One that can't keep up, at more than 100 ms for a picture, turns the camera off with
+  `Problem::BackgroundTooSlow`. No picture leaves without its cover, not even then, and turning the camera on tries again.
+- **Whoever hid their background in 1.x** must not show their room without a word, and phones have no effects yet. The
+  camera there never goes on by itself, whatever `join_with_camera` says. Turned on, it stays off with
   `Problem::BackgroundUnavailable`. Say what that means and ask. After a yes, set `background_shown`, keep it with the
-  other settings, and turn the camera on again. Leave `background_effect` as it is, for the day when effects arrive.
+  other settings, and turn the camera on again. Leave `background_effect` as it is, for the day when effects arrive there.
 - **What 1.9.2 left:** `Settings::from_1x` reads the choices for calls from `migration/v1/choices.json`, if that
   file is there. If it can't be read, that counts as a hidden background. `aulora-from-1x` reads the file on a
   computer, so there it is `Settings::from_1x_voice` with the part for calls.
