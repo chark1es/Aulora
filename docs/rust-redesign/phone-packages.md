@@ -12,7 +12,8 @@ How the apps for iPhone, iPad and Android are built for a release, and how they 
 | Builds, without any key | [`package.sh`](../../rust/apps/mobile-ios/package.sh) | [`build.sh --ship`](../../rust/apps/mobile-android/build.sh) |
 | Signs, and runs nothing of others | [`sign.py`](../../rust/apps/mobile-ios/sign.py) | [`sign.sh`](../../rust/apps/mobile-android/sign.sh) |
 | Checks the result | [`check.py`](../../rust/apps/mobile-ios/check.py) | [`check-apk.sh --ships`](../../rust/apps/mobile-android/check-apk.sh), [`check-aab.sh --ships`](../../rust/apps/mobile-android/check-aab.sh) |
-| Starts over 1.x's data | [`leftovers.sh`](../../rust/apps/mobile-ios/device/leftovers.sh), with files made to look like those of 1.x | [`update.sh`](../../rust/apps/mobile-android/device/update.sh), over the released 1.9.1 |
+| Installs and starts on an empty phone. **Stops a release** | `rust-ios.yml`, in the simulator | [`fresh.sh`](../../rust/apps/mobile-android/device/fresh.sh), with the APK of the release |
+| Starts over 1.x's data. Only warns | [`leftovers.sh`](../../rust/apps/mobile-ios/device/leftovers.sh), with files made to look like those of 1.x | [`update.sh`](../../rust/apps/mobile-android/device/update.sh), over the released 1.9.1 |
 
 A pull request builds the same packages: the one for iPhones **isn't signed**, and those for Android have a **test
 key**. The owner's identities are used only when `rust-release.yml` publishes, or when somebody ticks `signed` there. The
@@ -48,7 +49,7 @@ Aulora's servers belong to other people.
 
 ## What 1.x left on the phone
 
-1.9.2 leaves [two files](client-handoff.md) for 2.0: the saved workspaces, and drafts with unsent messages. **The apps
+1.9.2 would have left [two files](client-handoff.md) for 2.0, but it won't be published: the saved workspaces, and drafts with unsent messages. **The apps
 don't read them yet.** One shared crate will, for desktop and phones. Until then people type the address again.
 
 | What those files don't have | At the update |
@@ -99,8 +100,8 @@ iOS starts for a push, and iPhones show "New Aulora message" for each one
 
 **The push relay**
 
-- [ ] Update the relay that wakes the apps from the stores, once a release of 1.9.x has the relay that knows `"v": 2`.
-      Do it before 2.0 is in a store. The order doesn't matter otherwise: servers and apps of 1.x go on as before with it.
+- [ ] Update the relay that wakes the apps from the stores to the image `aulora-push` of the first release of 2.x, which
+      knows `"v": 2`. Do it before 2.0 is in a store. Servers and apps of 1.x go on as before with it.
       Until then Android shows "New message" by itself for every push of a 2.0 server, also during quiet hours, and a
       touch still leads to the message. iPhones notice no difference
 

@@ -15,11 +15,14 @@ digest() {
 }
 # release <name> <version> <tag of server> <tag of tools and proxy>
 release() {
-  local server tools proxy
+  local server tools proxy push speech
   server=$(digest aulora-server "$3")
   tools=$(digest aulora-tools "$4")
   proxy=$(digest aulora-proxy "$4")
-  VERSION=$2 SERVER=$server TOOLS=$tools PROXY=$proxy python3 -I - > "$share/$1.json" <<'PY'
+  # The two optional programs are the same in all of them.
+  push=$(digest aulora-push both)
+  speech=$(digest aulora-speech both)
+  VERSION=$2 SERVER=$server TOOLS=$tools PROXY=$proxy PUSH=$push SPEECH=$speech python3 -I - > "$share/$1.json" <<'PY'
 import json, os
 print(json.dumps({
     "format": 1,
@@ -27,7 +30,7 @@ print(json.dumps({
     "commit": "0" * 40,
     "publishedAt": "2026-12-28T00:00:00Z",
     "notes": "A rehearsal",
-    "images": {name: os.environ[name.upper()] for name in ("server", "tools", "proxy")},
+    "images": {name: os.environ[name.upper()] for name in ("server", "tools", "proxy", "push", "speech")},
 }))
 PY
   AULORA_RELEASE_PRIVATE_KEY=$private "$ctl" release sign "$share/$1.json"

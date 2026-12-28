@@ -24,6 +24,8 @@ pub struct Group {
 pub struct Preferences {
     /// In their order, after those of this feature.
     pub groups: &'static [Group],
+    /// Draws the section for the account's own picture.
+    pub picture: Part,
 }
 
 /// The section and the title. The first one has no section.
@@ -77,7 +79,7 @@ impl View for Preferences {
         });
         let links = links.collect_view();
         let content = match section.as_str() {
-            "" => account(shell),
+            "" => account(shell, self.picture),
             "appearance" => view! { <Appearance /> }.into_any(),
             "servers" => view! { <OtherServers shell /> }.into_any(),
             "log" => view! { <ErrorLog shell /> }.into_any(),
@@ -100,9 +102,10 @@ impl View for Preferences {
     }
 }
 
-fn account(shell: Shell) -> AnyView {
+fn account(shell: Shell, picture: Part) -> AnyView {
     view! {
         <ProfileForm shell />
+        {piece(shell, picture, "picture")}
         <Address shell />
         <PasswordForm shell />
         <SecondFactor shell />

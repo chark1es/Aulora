@@ -28,10 +28,12 @@ pub mod notes;
 pub mod notifications;
 pub mod operations;
 pub mod people;
+mod plain;
 pub mod transcripts;
 pub mod webhooks;
 pub use frame::{Client, Server};
 pub use id::Id;
+pub use plain::{decode, read};
 
 pub const API_VERSION: u32 = 2;
 pub const DISCOVERY: &str = "/.well-known/aulora-v2.json";

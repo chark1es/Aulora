@@ -303,7 +303,7 @@ fn build(app: &Path, guest: &Path, licences: &Path, fonts: &Path, root: &Path) -
     let voice = out.asset("voice", "js", VOICE.as_bytes())?;
     let voice = format!("<meta name=\"voice\" content=\"/assets/{voice}\" />");
     let (boot, head) = out.entry("app", app)?;
-    // Noise out of a voice, and something in front of a room. Guests have neither.
+    // Noise out of a voice, which guests don't have, and something in front of a room.
     let quiet = out.beside(app, "quiet", "quiet")?;
     let program = out.beside(app, "cover", "cover-program")?;
     let cover = out.asset("cover", "js", COVER.as_bytes())?;
@@ -340,7 +340,7 @@ fn build(app: &Path, guest: &Path, licences: &Path, fonts: &Path, root: &Path) -
         .replace("__ASSETS__", &serde_json::to_string(&kept)?);
     fs::write(root.join("sw.js"), worker)?;
     let (boot, head) = out.entry("guest", guest)?;
-    let head = format!("{head}\n    {voice}");
+    let head = format!("{head}\n    {voice}{cover}");
     let guest = page("Join a call · Aulora", &style, &boot, &head, "");
     fs::write(root.join("guest.html"), guest)?;
     fs::write(root.join("icon.svg"), ICON)?;
@@ -513,7 +513,8 @@ mod tests {
         let index = fs::read_to_string(out.join("index.html")).unwrap();
         assert!(index.contains("name=\"cover-program\" content=\"/assets/cover."));
         let guests = fs::read_to_string(out.join("guest.html")).unwrap();
-        assert!(!guests.contains("cover"));
+        // A guest can hide their room too.
+        assert!(guests.contains("name=\"cover\"") && guests.contains("name=\"cover-program\""));
         assert!(
             !fs::read_to_string(out.join("sw.js"))
                 .unwrap()

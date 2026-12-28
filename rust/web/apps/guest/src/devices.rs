@@ -4,7 +4,8 @@ use crate::{
     choices::{Choices, device},
     dom::{Interval, attribute, button, every, node, on, put, say, text, window},
 };
-use aulora_web_call::Trouble;
+use aulora_client_calls::devices::{BACKGROUNDS, Background, Uncovered};
+use aulora_web_call::{Preview, Trouble, is_uncovered, named};
 use js_sys::Array;
 use std::{
     cell::{Cell, RefCell},
@@ -25,15 +26,50 @@ struct Check {
     level: HtmlElement,
     problem: HtmlElement,
     pickers: HtmlElement,
-    open: RefCell<Vec<MediaStream>>,
+    open: RefCell<Option<MediaStream>>,
+    /// The guest's own picture.
+    film: RefCell<Option<Preview>>,
     sound: RefCell<Option<(AudioContext, Interval)>>,
     /// Grows with each try, so that a slow answer to an old one is closed again.
     round: Cell<u32>,
+    /// They want to know that both work.
     checks: Cell<bool>,
+    /// They have turned their camera on, and see first what others would.
+    looks: Cell<bool>,
+}
+
+/// What can be behind a guest. Their own picture would have to be kept somewhere.
+const FIXED: [(&str, &str); 3] = [
+    ("room", "My room, as it is"),
+    ("light", "My room, a little blurred"),
+    ("strong", "My room, blurred"),
+];
+
+fn chosen(id: &str) -> Background {
+    match id {
+        "room" => Background::Room,
+        "light" | "strong" => Background::Blur {
+            strong: id == "strong",
+        },
+        _ => Background::Picture(id.to_owned()),
+    }
+}
+
+fn id(background: &Background) -> &str {
+    match background {
+        Background::Room => "room",
+        Background::Blur { strong: false } => "light",
+        Background::Blur { strong: true } => "strong",
+        Background::Picture(id) => id,
+    }
 }
 
 fn devices() -> Option<MediaDevices> {
     window().navigator().media_devices().ok()
+}
+
+fn has_devices() -> bool {
+    devices().is_some_and(|devices| !devices.is_undefined())
 }
 
 fn stop(stream: &MediaStream) {
@@ -54,7 +90,12 @@ pub fn check(place: &HtmlElement, choices: &Rc<Choices>) -> Box<dyn FnOnce()> {
     for name in ["autoplay", "playsinline", "hidden"] {
         attribute(&video, name, "");
     }
-    attribute(&video, "aria-label", "Your camera");
+    attribute(&video, "role", "img");
+    attribute(
+        &video,
+        "aria-label",
+        "Your camera, which nobody else sees yet",
+    );
     let level = node("meter", "");
     attribute(&level, "aria-label", "Microphone level");
     level.set_hidden(true);
@@ -67,9 +108,11 @@ pub fn check(place: &HtmlElement, choices: &Rc<Choices>) -> Box<dyn FnOnce()> {
         problem,
         pickers: node("div", "inline"),
         open: RefCell::default(),
+        film: RefCell::default(),
         sound: RefCell::default(),
         round: Cell::new(0),
         checks: Cell::new(false),
+        looks: Cell::new(false),
     });
     let switch = |name: &str, chosen: fn(&Choices) -> &Cell<bool>| {
         let toggle = node("label", "toggle");
@@ -81,18 +124,25 @@ pub fn check(place: &HtmlElement, choices: &Rc<Choices>) -> Box<dyn FnOnce()> {
         let (check, box_) = (Rc::clone(&check), input.clone());
         on(&input, "change", move |_| {
             chosen(&check.choices).set(box_.checked());
+            check.looks.set(check.choices.camera.get());
             check.again();
         });
         toggle
     };
     let microphone = switch("Join with my microphone on", |choices| &choices.microphone);
     let camera = switch("Join with my camera on", |choices| &choices.camera);
+    let behind = named("cover-program").map(|_| check.background());
+    let behind = behind.unwrap_or_else(|| {
+        let none = node("div", "");
+        none.set_hidden(true);
+        none
+    });
     let begins = Rc::clone(&check);
     let begin = button("Check camera and microphone", "button", move || {
         begins.checks.set(true);
         begins.again();
     });
-    if devices().is_none_or(|devices| devices.is_undefined()) {
+    if !has_devices() {
         say(
             &check.problem,
             "This browser can't use a camera or microphone here. You can join and listen.",
@@ -105,6 +155,7 @@ pub fn check(place: &HtmlElement, choices: &Rc<Choices>) -> Box<dyn FnOnce()> {
             &text("h2", "", "Camera and microphone"),
             &microphone,
             &camera,
+            &behind,
             &begin,
             &check.problem,
             &check.video,
@@ -118,9 +169,10 @@ pub fn check(place: &HtmlElement, choices: &Rc<Choices>) -> Box<dyn FnOnce()> {
 impl Check {
     fn end(&self) {
         self.round.set(self.round.get() + 1);
-        for stream in self.open.take() {
+        if let Some(stream) = self.open.take() {
             stop(&stream);
         }
+        self.film.take();
         if let Some((context, _)) = self.sound.take() {
             let _ = context.close();
         }
@@ -133,16 +185,20 @@ impl Check {
 
     /// Opens what is chosen now, if the guest wanted a check at all.
     fn again(self: &Rc<Self>) {
+        // It has been said that there are none.
+        if !has_devices() {
+            return;
+        }
         self.end();
         say(&self.problem, "");
-        if self.checks.get() {
+        if self.checks.get() || self.looks.get() {
             spawn_local(Rc::clone(self).look(self.round.get()));
         }
     }
 
     async fn look(self: Rc<Self>, round: u32) {
         let is_old = || self.round.get() != round;
-        if self.choices.microphone.get() {
+        if self.checks.get() && self.choices.microphone.get() {
             let options = MediaStreamConstraints::new();
             options.set_audio(&device(&self.choices.microphone_id.borrow()));
             match open(&options).await {
@@ -152,16 +208,21 @@ impl Check {
             }
         }
         if self.choices.camera.get() && !is_old() {
-            let options = MediaStreamConstraints::new();
-            options.set_video(&device(&self.choices.camera_id.borrow()));
-            match open(&options).await {
-                Ok(stream) if is_old() => return stop(&stream),
-                Ok(stream) => {
+            let found = self.film(round).await;
+            // Whatever has come is closed again, because it is dropped.
+            if is_old() {
+                return;
+            }
+            match found {
+                Ok(film) => {
                     let video: &HtmlMediaElement = self.video.unchecked_ref();
                     video.set_muted(true);
-                    video.set_src_object(Some(&stream));
+                    video.set_src_object(film.stream());
                     self.video.set_hidden(false);
-                    self.open.borrow_mut().push(stream);
+                    *self.film.borrow_mut() = Some(film);
+                }
+                Err(error) if is_uncovered(&error) => {
+                    say(&self.problem, Uncovered::Failed.sentence());
                 }
                 Err(error) => say(&self.problem, Trouble::of(&error).picture_words().0),
             }
@@ -170,6 +231,54 @@ impl Check {
         if !is_old() {
             self.list().await;
         }
+    }
+
+    async fn film(self: &Rc<Self>, round: u32) -> Result<Preview, JsValue> {
+        let check = Rc::downgrade(self);
+        let told = move |why: Uncovered| {
+            let check = check.clone();
+            // Not at once: what says it would be gone while it still speaks.
+            spawn_local(async move {
+                let check = check.upgrade().filter(|check| check.round.get() == round);
+                if let Some(check) = check {
+                    check.end();
+                    say(&check.problem, why.sentence());
+                }
+            });
+        };
+        let covering = self.choices.covering(Rc::new(told)).await?;
+        let wanted = device(&self.choices.camera_id.borrow());
+        if self.round.get() != round {
+            return Err(JsValue::UNDEFINED);
+        }
+        Preview::open(&wanted, covering).await
+    }
+
+    fn background(self: &Rc<Self>) -> HtmlElement {
+        let field = node("label", "field");
+        let select: HtmlSelectElement = node("select", "").unchecked_into();
+        let drawn = BACKGROUNDS.map(|(id, name, _)| (id, name));
+        for (id, name) in FIXED.into_iter().chain(drawn) {
+            let option = text("option", "", name);
+            attribute(&option, "value", id);
+            put(&select, &[&option]);
+        }
+        select.set_value(id(&self.choices.background.borrow()));
+        let hint = "It is made on this device. Nobody else gets your picture without it, and if it stops working, your camera goes off.";
+        put(
+            &field,
+            &[
+                &text("span", "", "Behind me, when my camera is on"),
+                &select,
+                &text("span", "hint", hint),
+            ],
+        );
+        let (check, picked) = (Rc::clone(self), select.clone());
+        on(&select, "change", move |_| {
+            *check.choices.background.borrow_mut() = chosen(&picked.value());
+            check.again();
+        });
+        field
     }
 
     fn hear(&self, stream: MediaStream) {
@@ -192,7 +301,7 @@ impl Check {
             self.level.set_hidden(false);
             *self.sound.borrow_mut() = Some((context, looks));
         }
-        self.open.borrow_mut().push(stream);
+        *self.open.borrow_mut() = Some(stream);
     }
 
     async fn list(self: &Rc<Self>) {

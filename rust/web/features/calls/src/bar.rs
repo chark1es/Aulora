@@ -7,8 +7,10 @@ use crate::{
 use aulora_client_calls::{Link, Notice, Session, Target, UNRUNG, scribe::Scribing};
 use aulora_web_call::Trouble;
 use aulora_web_shell::{Part, Route};
-use aulora_web_ui::Show;
+use aulora_web_ui::{Show, icon, icons};
 use leptos::{ev::KeyboardEvent, html::Button, prelude::*, task::spawn_local};
+use wasm_bindgen::JsCast;
+use web_sys::HtmlElement;
 
 pub fn bar(desk: Desk, small: Part) -> AnyView {
     let here = move || desk.read(|session| session.link().is_some()) == Some(true);
@@ -78,14 +80,7 @@ fn state(desk: Desk) -> String {
     match desk.read(Session::link).flatten() {
         Some(Link::Connecting) => "Connecting…".to_owned(),
         Some(Link::Lost) => "Reconnecting…".to_owned(),
-        _ => speaking(desk).unwrap_or_else(|| {
-            desk.clock.track();
-            let began = desk.read(|session| session.call().map(|call| call.started_at));
-            let now = desk.shell.live().server_time();
-            began
-                .flatten()
-                .map_or(String::new(), |began| text::duration(now - began))
-        }),
+        _ => speaking(desk).unwrap_or_else(|| text::lasts(desk)),
     }
 }
 
@@ -102,12 +97,22 @@ fn present(desk: Desk, small: Part) -> AnyView {
         }
         request_animation_frame(move || {
             let page = document();
-            let lost = page.active_element().is_none_or(|e| e.tag_name() == "BODY");
+            let lost = || {
+                let element = page.active_element();
+                element.is_none_or(|element| element.tag_name() == "BODY")
+            };
             // The call can be over by now.
             let held = hold.try_get_untracked().flatten();
             let button = held.or_else(|| mute.try_get_untracked().flatten());
-            if let Some(button) = button.filter(|_| lost) {
+            if let Some(button) = button.filter(|_| lost()) {
                 let _ = button.focus();
+            }
+            // On a wide page the one in the rail is there instead, and a hidden one takes no
+            // focus.
+            let other = page.query_selector("[data-call=mute]").ok().flatten();
+            let other = other.and_then(|other| other.dyn_into::<HtmlElement>().ok());
+            if let Some(other) = other.filter(|_| lost()) {
+                let _ = other.focus();
             }
         });
     });
@@ -166,21 +171,23 @@ fn present(desk: Desk, small: Part) -> AnyView {
             >
                 <Show when=move || desk.can_hold()>{holding(desk, hold)}</Show>
                 <button
-                    class="button"
+                    class="button in-rail"
                     type="button"
                     node_ref=mute
                     aria-pressed=move || quiet().to_string()
                     on:click=move |_| desk.mute(!quiet())
                 >
+                    {move || icon(if quiet() { icons::MIC_OFF } else { icons::MIC })}
                     "Mute"
                 </button>
             </Show>
             <button
-                class="button"
+                class="button in-rail"
                 type="button"
                 aria-pressed=move || deaf().to_string()
                 on:click=move |_| desk.deafen(!deaf())
             >
+                {icon(icons::HEADPHONES)}
                 "Deafen"
             </button>
             <Show when=move || runs() && desk.scribing.get() != Scribing::Off>
@@ -200,6 +207,7 @@ fn present(desk: Desk, small: Part) -> AnyView {
                     aria-pressed=move || films().to_string()
                     on:click=move |_| desk.turn_camera(!films())
                 >
+                    {move || icon(if films() { icons::VIDEO } else { icons::VIDEO_OFF })}
                     "Camera"
                 </button>
             </Show>
@@ -210,6 +218,7 @@ fn present(desk: Desk, small: Part) -> AnyView {
                     aria-pressed=move || shares().to_string()
                     on:click=move |_| desk.share(!shares())
                 >
+                    {icon(icons::SCREEN)}
                     "Share screen"
                 </button>
             </Show>
@@ -220,6 +229,7 @@ fn present(desk: Desk, small: Part) -> AnyView {
                     aria-pressed=move || runs().to_string()
                     on:click=move |_| desk.transcribe()
                 >
+                    {icon(icons::NOTES)}
                     "Transcribe"
                 </button>
             </Show>
@@ -243,11 +253,13 @@ fn present(desk: Desk, small: Part) -> AnyView {
                         }
                     }
                 >
+                    {icon(icons::PEOPLE)}
                     "Guests"
                 </button>
             </Show>
             {once_here(desk, small)}
             <button class="button" type="button" on:click=move |_| desk.arranging.set(true)>
+                {icon(icons::SETTINGS)}
                 "Devices"
             </button>
             <button
@@ -255,6 +267,7 @@ fn present(desk: Desk, small: Part) -> AnyView {
                 type="button"
                 on:click=move |_| desk.act(|session, _| session.leave())
             >
+                {icon(icons::HANGUP)}
                 "Leave"
             </button>
         </section>

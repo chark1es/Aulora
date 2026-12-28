@@ -9,6 +9,7 @@ mod library;
 mod lists;
 mod paper;
 mod passing;
+mod player;
 mod saving;
 mod search;
 mod sheet;

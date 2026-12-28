@@ -35,27 +35,32 @@ test("the error log shows all that it gives away, and nothing private", async ({
   await expect(report).toContainText("Nothing went wrong on this page.");
 });
 
-test("a request that failed and a lost connection are in the error log", async ({ owner }) => {
-  const page = await owner.open("/settings/log");
-  const report = view(page).getByRole("group", { name: "Report" });
-  await expect(report).toContainText("Server: connected");
-  await stage(owner.context, "outage", { on: true });
-  await expect(report).toContainText("info connection: offline");
-  await expect(report).toContainText("Server: not connected");
-  await stage(owner.context, "outage", { on: false });
-  await expect(report).toContainText("Server: connected", { timeout: 30_000 });
-  // Opening another page fails, and the log is still the one of this page.
-  const refuse = (route) => route.fulfill({ status: 503, body: "" });
-  await owner.context.route("**/v2/query/chat.threads", refuse);
-  const rail = page.getByRole("navigation", { name: "Aulora" });
-  await rail.getByRole("link", { name: /^Chat/ }).click();
-  await expect(heading(page)).toHaveText("Chat");
-  await expect(view(page).getByRole("region", { name: "Your threads" }).locator(".problem")).not.toBeEmpty();
-  await rail.getByRole("link", { name: "Settings" }).click();
-  await view(page).getByRole("link", { name: "Error log" }).click();
-  await expect(view(page).getByRole("group", { name: "Report" })).toContainText(
-    "error request: query/chat.threads: 503",
-  );
+// The test answers a request here, and WebKit shows it none that go through the worker.
+test.describe("without a service worker", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a request that failed and a lost connection are in the error log", async ({ owner }) => {
+    const page = await owner.open("/settings/log");
+    const report = view(page).getByRole("group", { name: "Report" });
+    await expect(report).toContainText("Server: connected");
+    await stage(owner.context, "outage", { on: true });
+    await expect(report).toContainText("info connection: offline");
+    await expect(report).toContainText("Server: not connected");
+    await stage(owner.context, "outage", { on: false });
+    await expect(report).toContainText("Server: connected", { timeout: 30_000 });
+    // Opening another page fails, and the log is still the one of this page.
+    const refuse = (route) => route.fulfill({ status: 503, body: "" });
+    await owner.context.route("**/v2/query/chat.threads", refuse);
+    const rail = page.getByRole("navigation", { name: "Aulora" });
+    await rail.getByRole("link", { name: /^Chat/ }).click();
+    await expect(heading(page)).toHaveText("Chat");
+    await expect(view(page).getByRole("region", { name: "Your threads" }).locator(".problem")).not.toBeEmpty();
+    await rail.getByRole("link", { name: "Settings" }).click();
+    await view(page).getByRole("link", { name: "Error log" }).click();
+    await expect(view(page).getByRole("group", { name: "Report" })).toContainText(
+      "error request: query/chat.threads: 503",
+    );
+  });
 });
 
 test("the error log is there before signing in, and knows where the last page stopped", async ({

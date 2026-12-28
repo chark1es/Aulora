@@ -1,7 +1,7 @@
 # Installing Aulora 2.0 for the first time
 
-For whoever sets up a server and has never done it with Aulora. It takes about half an hour. If you run
-Aulora 1.x already, [move that server](moving-to-2.md) instead.
+For whoever sets up a server and has never done it with Aulora. It takes about half an hour. The new server begins
+empty, also if you run Aulora 1 already: nothing moves over.
 
 ## What you need
 
@@ -24,6 +24,12 @@ calls the latest release is still one of 1.x, so don't take it from there.
 
 ```sh
 sh install.sh
+```
+
+On Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 It fetches the program `auloractl`, checks it, and looks at the machine first: Docker, ports, space and

@@ -4,6 +4,8 @@ use std::fmt;
 
 use aulora_api::{Code, Failure};
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use zeroize::Zeroize;
 
 use crate::{Reply, Secret};
 
@@ -75,8 +77,61 @@ pub(crate) fn read<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failu
         )
     };
     if reply.status == 200 {
-        return serde_json::from_str(body.expose()).map_err(|_| unreadable());
+        return opened(&body).ok_or_else(unreadable);
     }
     // A proxy in front of the server answers with a page of its own.
-    Err(serde_json::from_str(body.expose()).unwrap_or_else(|_| unreadable()))
+    Err(opened(&body).unwrap_or_else(unreadable))
+}
+
+/// Through a [`Value`], as every page reads: a second reader costs the web client room. That
+/// has a copy of whatever is secret, so nothing of it stays in memory.
+fn opened<T: DeserializeOwned>(body: &Secret) -> Option<T> {
+    let mut value: Value = serde_json::from_slice(body.expose().as_bytes()).ok()?;
+    let found = aulora_api::read(&value);
+    wipe(&mut value);
+    found
+}
+
+fn wipe(value: &mut Value) {
+    match value {
+        Value::String(text) => text.zeroize(),
+        Value::Array(all) => all.iter_mut().for_each(wipe),
+        Value::Object(all) => all.values_mut().for_each(wipe),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn no_text_of_an_answer_stays() {
+        let mut answer = json!({"token": "secret", "more": [{"code": "123"}, 5, null, true]});
+        wipe(&mut answer);
+        let empty = json!({"token": "", "more": [{"code": ""}, 5, null, true]});
+        assert_eq!(answer, empty);
+    }
+
+    #[test]
+    fn an_answer_is_read_or_said_to_be_unreadable() {
+        let reply = |status, body: &str| {
+            Some(Reply {
+                status,
+                body: body.into(),
+            })
+        };
+        assert_eq!(read::<Vec<u8>>(reply(200, "[1, 2]")), Ok(vec![1, 2]));
+        let refused = r#"{"code": "denied", "message": "No."}"#;
+        let refused = read::<()>(reply(403, refused)).unwrap_err();
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (Code::Denied, "No.")
+        );
+        for (status, body) in [(200, "<html>"), (502, "<html>"), (200, "{}")] {
+            let failure = read::<Vec<u8>>(reply(status, body)).unwrap_err();
+            assert_eq!(failure.code, Code::Unavailable);
+        }
+    }
 }

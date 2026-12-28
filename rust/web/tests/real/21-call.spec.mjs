@@ -11,24 +11,26 @@ const seat = (page, name) =>
 test.use({
   // Both kinds of false devices need options that only these tests want.
   launchOptions: async ({ browserName }, use) => {
-    await use(
-      browserName === "firefox"
-        ? {
-            firefoxUserPrefs: {
-              "media.navigator.streams.fake": true,
-              "media.navigator.permission.disabled": true,
-              "media.autoplay.default": 0,
-              "media.autoplay.blocking_policy": 0,
-            },
-          }
-        : {
-            args: [
-              "--use-fake-ui-for-media-stream",
-              "--use-fake-device-for-media-stream",
-              "--autoplay-policy=no-user-gesture-required",
-            ],
-          },
-    );
+    const options = {
+      firefox: {
+        firefoxUserPrefs: {
+          "media.navigator.streams.fake": true,
+          "media.navigator.permission.disabled": true,
+          "media.autoplay.default": 0,
+          "media.autoplay.blocking_policy": 0,
+        },
+      },
+      chromium: {
+        args: [
+          "--use-fake-ui-for-media-stream",
+          "--use-fake-device-for-media-stream",
+          "--autoplay-policy=no-user-gesture-required",
+        ],
+      },
+      // It has no calls, and doesn't start with an option that it doesn't know.
+      webkit: {},
+    };
+    await use(options[browserName]);
   },
 });
 
@@ -41,6 +43,8 @@ const watching = () => {
       made.push(this);
     }
   };
+  // The empty page that a tab begins with has no devices, and no screen to share.
+  if (!navigator.mediaDevices) return;
   // No driver can choose in a browser's own picker. tests/call tries Chromium's.
   navigator.mediaDevices.getDisplayMedia = async () => {
     const canvas = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 });
@@ -143,6 +147,18 @@ test("two people hear and see each other, share a screen, and one comes back", a
   await drawn(mira, "Theo Park");
   await drawn(other, "Mira Solen");
   for (const page of [mira, other]) await arrives(page, "audio", "video");
+
+  // A notice about something else covers none of the buttons.
+  const elsewhere = { kind: "text", name: `porch-${Date.now()}`, private: false, members: [] };
+  const porch = await owner.run("access.create_channel", elsewhere);
+  await theo.run("access.join_channel", { channel: porch });
+  const named = { mentions: { users: [owner.user] } };
+  await theo.say(porch, "@Mira Solen the kettle is on", named);
+  const cards = mira.getByRole("list", { name: "Notifications" }).getByRole("listitem");
+  await expect(cards).toHaveCount(1);
+  for (const one of await bar(mira).getByRole("button").all()) {
+    await one.click({ trial: true, timeout: 5_000 });
+  }
 
   // Theo shares a screen, and Mira gets it as large as it is.
   await button(bar(other), "Share screen").click();

@@ -170,13 +170,12 @@ Voice isolation (V12) isn't in 2.0.
 
 **V10 is built** (28 December 2026). What differs from the table, and from 1.x:
 
-- The choices stay where 1.x kept them in the browser, `aulora.voiceSettings.v1`, with its names. Whatever
-  2.0 doesn't know of them stays there too.
+- The choices are in the browser, under `aulora.devices`. Those of 1.x aren't taken over.
 - The filter for level and gate is 50 lines of plain JavaScript beside the page, in the file that reads a voice for
   the transcript. For arithmetic this small, a Wasm of its own would only cost time to load. The network of V11
   needs one.
 - Only somebody who changes the level or the gate has a filter. In 1.x everybody had one, with a gate far below any
-  voice. A choice saved in 1.x holds, also that one.
+  voice.
 - If a browser can't run the filter, the microphone is sent as it is, and the dialog says so.
 - A device that isn't connected gives way to the system's own, and the dialog shows that.
 - The space bar talks only where it means nothing else. In 1.x it also took it from buttons, so nobody could press
@@ -195,9 +194,15 @@ Voice isolation (V12) isn't in 2.0.
   one comes back. In Firefox, and in an older Safari, the page takes a picture 30 times a second, and a browser may
   slow that down while nobody sees the page. A picture can get lost on that way: after 3 seconds without any, the
   camera goes off and its owner reads why.
-- **The choices and the own picture** stay where 1.x kept them. Somebody who agreed to show their room while 2.0 had no
-  backgrounds is covered again.
-- **Guests have none,** because their page has no settings.
+- **The choices and the own picture** of 1.x aren't taken over. Whoever hid their room there chooses it again.
+- **Guests choose one before they ask to join,** beside their own picture: a blur or one of the four. Theirs isn't kept,
+  like everything else of a guest, and there is no own picture for the same reason. A camera whose room can't be
+  covered goes off there too.
+
+**The camera is off when somebody joins,** in every call, until they turn it on or have chosen "Join with my camera on",
+which is off at first and is kept in this browser. A guest chooses it for one visit. "Sound and camera" has "Show me my
+picture" beside the background: nothing of that leaves the page. The first time that somebody shows their room, one
+line says that it can be covered.
 
 **V08 is built.** The sizes and rates are those of 1.x, under its names. It begins with 15 pictures a second and not
 with 60, because the numbers of the trial are for text. Above 15, movement counts for more than sharp letters.
@@ -221,10 +226,10 @@ it: [its numbers](../../rust/crates/media/internals.md#enhanced-noise-suppressio
 its own, which only somebody loads who chooses it, and it runs beside the page. Its licence comes with it, and it is in
 the [web client's inventory](../../rust/web/licenses/inventory.toml).
 
-- The browser's own suppression is off only while the network runs. If its file doesn't come within 10 seconds, or
+- The browser's own suppression is off only while the network runs. If its file isn't there whole within 10 seconds, or
   something else fails, the microphone is opened with the browser's, and the dialog says that it isn't what was asked.
 - A voice comes 10 ms later with it.
-- Voice isolation (V12) isn't there. Whoever had it on in 1.x gets this, as 1.x did where it couldn't run.
+- Voice isolation (V12) isn't there.
 
 So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
 runtime is Q1 as well, but on the server.

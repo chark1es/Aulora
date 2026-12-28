@@ -29,6 +29,8 @@ mod mail;
 #[cfg(target_family = "wasm")]
 mod peer;
 #[cfg(target_family = "wasm")]
+mod preview;
+#[cfg(target_family = "wasm")]
 mod sending;
 #[cfg(target_family = "wasm")]
 mod socket;
@@ -41,8 +43,9 @@ mod voice;
 pub use {
     aulora_client_calls::devices::Filter,
     call::{Call, Mine, Page, Status, Track, cameras, decodes, devices_of, relays},
-    cover::{Behind, MakeCover, Told, UNCOVERED, cover, picture},
+    cover::{Behind, MakeCover, Told, UNCOVERED, behind, cover, is_uncovered, picture, uncovered},
     filter::Meter,
+    preview::Preview,
     sending::Covering,
     trouble::Trouble,
     voice::{Clerk, Voice, Writer, named},

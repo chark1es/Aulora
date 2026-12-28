@@ -17,7 +17,7 @@ use aulora_web_workspace::workspace;
 use js_sys::Array;
 use leptos::{html, prelude::*, task::spawn_local};
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Blob, HtmlAnchorElement, Url};
+use web_sys::{Blob, HtmlAnchorElement, ScrollIntoViewOptions, ScrollLogicalPosition, Url};
 
 /// One turn as it is drawn. Another text or name is another key.
 #[derive(Clone, PartialEq, Hash)]
@@ -227,13 +227,26 @@ pub fn along(shell: Shell, id: Id) -> AnyView {
     let list = NodeRef::<html::Div>::new();
     // Whether it follows, and where it stood last.
     let follows = StoredValue::new((true, 0));
+    // The first lines are on their way.
+    let opens = StoredValue::new(true);
     on_change(move || {
-        sheet.reading.track();
+        let is_empty = sheet.reading.with(|reading| reading.turns().is_empty());
         let Some(list) = list.get() else { return };
-        if follows.get_value().0 {
-            // The new lines are drawn by then.
-            request_animation_frame(move || list.set_scroll_top(list.scroll_height()));
+        if !follows.get_value().0 {
+            return;
         }
+        let first = !is_empty && opens.get_value();
+        opens.set_value(opens.get_value() && !first);
+        // The new lines are drawn by then.
+        request_animation_frame(move || {
+            list.set_scroll_top(list.scroll_height());
+            if first {
+                // A small page can have its end below what is to be seen.
+                let nearest = ScrollIntoViewOptions::new();
+                nearest.set_block(ScrollLogicalPosition::Nearest);
+                list.scroll_into_view_with_scroll_into_view_options(&nearest);
+            }
+        });
     });
     let look = move |_| {
         if let Some(list) = list.get_untracked() {
@@ -260,9 +273,6 @@ pub fn along(shell: Shell, id: Id) -> AnyView {
     };
     view! {
         <section class="along" aria-label="Text of the call">
-            <p class="hint">
-                {WHO_IS_MISSING} " " <a href=address>"Open the whole transcript"</a>
-            </p>
             <p role="status">{state}</p>
             // By keyboard it can be scrolled as well.
             <div class="along-text" node_ref=list tabindex="0" on:scroll=look>
@@ -286,6 +296,10 @@ pub fn along(shell: Shell, id: Id) -> AnyView {
                     </For>
                 </ol>
             </div>
+            // Last, so that what is said has its place on a small page.
+            <p class="hint">
+                {WHO_IS_MISSING} " " <a href=address>"Open the whole transcript"</a>
+            </p>
         </section>
     }
     .into_any()

@@ -17,7 +17,7 @@ chmod +x "$server"
 
 # Where the server keeps files, as in the tests of rust/files. Public test credentials for a
 # container that lives for this job only.
-image=sourcemation/minio@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276
+image=sourcemation/minio@sha256:49161f4220ddb9326484ec86f167b61cacb16b7e7cb5293da2ebc0a4bfef6982
 s3=http://127.0.0.1:59000
 # Docker Hub answers with an error now and then.
 for wait in 5 20 60 0; do docker pull -q "$image" && break; sleep "$wait"; done

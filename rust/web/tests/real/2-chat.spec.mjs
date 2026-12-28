@@ -118,7 +118,7 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   await expect(row(theirs, "I'll bring tea")).toContainText("Message deleted");
 });
 
-test("one's own messages stand on the right for whoever wants that, as in 1.x", async ({
+test("one's own messages stand on the right for whoever wants that", async ({
   owner,
   member,
   newChannel,
@@ -127,11 +127,10 @@ test("one's own messages stand on the right for whoever wants that, as in 1.x", 
   const id = await newChannel("sides");
   await theo.say(id, "From Theo");
   await owner.say(id, "From me");
-  // What 1.x left in this browser.
   const page = await owner.open("/settings/appearance");
   const side = (name) => view(page).getByRole("radio", { name });
   await expect(side("On the left, like all others")).toBeChecked();
-  await page.evaluate(() => localStorage.setItem("aulora.messageAlignment.v1", "right"));
+  await page.evaluate(() => localStorage.setItem("aulora.ownSide", "right"));
   await page.goto(`/chat/${id}`);
   /** How far the words of a message are from the left and from the right edge of the list. */
   const gaps = async (text) => {
@@ -478,7 +477,8 @@ test("a channel, a person and a message are found by keys alone", async ({
 }) => {
   const theo = await member(`Theo ${randomUUID().slice(0, 6)}`);
   const [name] = (await owner.ask("people.by_id", { users: [theo.user] })).map((one) => one.name);
-  const id = await newChannel("lookout");
+  // No other test has a channel of this name, so it is the first that is found.
+  const id = await newChannel("belvedere");
   await owner.say(id, "The larch has fallen over the path");
   const page = await owner.open("/chat");
   const button = page.getByRole("button", { name: /^Go to/ }).filter({ visible: true });
@@ -492,8 +492,8 @@ test("a channel, a person and a message are found by keys alone", async ({
   await expect(dialog).toHaveCount(0);
 
   await page.keyboard.press(keys);
-  await field.fill("lookout");
-  await expect(dialog.getByRole("option", { selected: true })).toContainText("lookout");
+  await field.fill("belvedere");
+  await expect(dialog.getByRole("option", { selected: true })).toContainText("belvedere");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/chat/${id}$`));
 
@@ -667,6 +667,48 @@ test("who is here stands beside the channel, by role", async ({ owner, member, n
   await expect(group(crew).getByRole("link", { name: /^Mira Solen, / })).toBeVisible();
   await expect(group("Offline")).toBeVisible();
   await owner.run("access.delete_role", { role });
+});
+
+test("whoever makes a channel private reads before who stays in it", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member(`Theo ${randomUUID().slice(0, 6)}`);
+  const [{ name }] = await owner.ask("people.by_id", { users: [theo.user] });
+  // Nina sees the channel, and isn't in it.
+  const nina = await member("Nina Solberg");
+  const id = await newChannel("shutting");
+  await theo.run("access.join_channel", { channel: id });
+  const page = await owner.open(`/chat/${id}`);
+  await menu(page, "Channel settings");
+  const settings = page.getByRole("dialog", { name: "Channel settings" });
+  const toggle = settings.getByRole("checkbox", { name: /^Private: / });
+  await toggle.click();
+  const question = page.getByRole("dialog", { name: "Make this channel private?" });
+  await expect(question.getByRole("listitem")).toHaveCount(2);
+  await expect(question.getByRole("listitem").filter({ hasText: name })).toHaveCount(1);
+  await expect(question.getByRole("status")).toContainText("2 people stay in it.");
+  // Nothing has happened yet.
+  await question.getByRole("button", { name: "Close" }).click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await question.getByRole("button", { name: "Make private" }).click();
+  await expect(toggle).toBeChecked();
+  const inside = async () => {
+    const page = await owner.ask("access.channel_members", { channel: id, before: null });
+    return page.items.toSorted();
+  };
+  const both = [owner.user, theo.user].toSorted();
+  expect(await inside()).toEqual(both);
+  await expect(nina.ask("access.channel", { channel: id })).rejects.toThrow();
+
+  await toggle.click();
+  const back = page.getByRole("dialog", { name: "Make this channel public?" });
+  await back.getByRole("button", { name: "Make public" }).click();
+  await expect(toggle).not.toBeChecked();
+  expect(await inside()).toEqual(both);
+  expect((await nina.ask("access.channel", { channel: id })).id).toBe(id);
 });
 
 test("the list of who is here follows a channel that becomes private", async ({

@@ -43,7 +43,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
               rust/web/ rust/backend/src/access/ rust/backend/src/calls/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs rust/backend/src/administration/ rust/backend/src/bots/ rust/backend/src/licensing/ rust/backend/src/operations/ rust/backend/src/webhooks/ rust/backend/src/meetings/ rust/backend/src/files/ \
-              rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-clean/ rust/crates/client-emoji/ rust/crates/client-files/ rust/crates/client-log/ rust/crates/client-notes/ rust/crates/person/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ rust/crates/client-connections/ rust/crates/client-edit/ rust/crates/account/ rust/crates/notices/ \
+              rust/crates/client-avatars/ rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-clean/ rust/crates/client-emoji/ rust/crates/client-files/ rust/crates/client-log/ rust/crates/client-notes/ rust/crates/person/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ rust/crates/client-connections/ rust/crates/client-edit/ rust/crates/account/ rust/crates/notices/ \
               rust/crates/ui-gpui/assets/ rust/deploy/licenses/web/ rust/deploy/release/release.py rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
@@ -383,8 +383,17 @@ jobs:
       && needs.server.outputs.built != ''
     strategy:
       fail-fast: false
+      # Each has a workspace of its own and should end within 25 minutes. WebKit is slower, so it
+      # does half of the files at a time. Playwright's Firefox can't be a phone.
       matrix:
-        browser: [chromium, firefox, webkit]
+        include:
+          - { browser: chromium, size: desktop }
+          - { browser: chromium, size: phone }
+          - { browser: firefox, size: desktop }
+          - { browser: webkit, size: desktop, half: 1 }
+          - { browser: webkit, size: desktop, half: 2 }
+          - { browser: webkit, size: phone, half: 1 }
+          - { browser: webkit, size: phone, half: 2 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -423,28 +432,23 @@ jobs:
         if: matrix.browser != 'webkit'
         working-directory: rust/web/tests/real
         run: ./livekit.sh
-      - name: Test in one browser, with a new workspace for each size
+      - name: Test in one browser and one size
         working-directory: rust/web/tests/real
         env:
-          BROWSER: ${{ matrix.browser }}
+          PROJECT: ${{ matrix.browser }}-${{ matrix.size }}
+          HALF: ${{ matrix.half }}
         run: |
           chmod +x ../../server/aulora
           ../trust.sh ../../results
           export NODE_EXTRA_CA_CERTS="$PWD/../../results/ca.pem"
-          projects=("$BROWSER-desktop")
-          if [[ $BROWSER != firefox ]]; then projects+=("$BROWSER-phone"); fi
-          status=0
-          for project in "${projects[@]}"; do
-            PROJECT=$project ../../node_modules/.bin/playwright test --project "$project" || status=1
-          done
-          exit $status
+          ../../node_modules/.bin/playwright test --project "$PROJECT" ${HALF:+--shard="$HALF/2"}
       - name: Print the measurements
         if: always()
         run: node rust/web/tests/report.mjs rust/web/results rust/web/dist/web | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: real-${{ matrix.browser }}
+          name: real-${{ matrix.browser }}-${{ matrix.size }}${{ matrix.half }}
           path: rust/web/results/files/
           retention-days: 7
 

@@ -3,13 +3,13 @@ use crate::model::Open;
 use aulora_api::{
     Code, Id,
     board::{Activity, Card, CardSnapshot, CardSummary, CommentChange, Comments, GetCard},
+    read,
 };
 use aulora_client_board::{Change, Detail, Next, Rights};
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_shell::Draft;
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
 
 /// How often others may be quicker before someone is told so.
 const TRIES: usize = 5;
@@ -73,7 +73,7 @@ impl Whole {
         }
         match update {
             StreamUpdate::Snapshot { data, .. } => {
-                let Ok(found) = CardSnapshot::deserialize(data) else {
+                let Some(found) = read::<CardSnapshot>(data) else {
                     return;
                 };
                 self.detail.update(|detail| match detail {
@@ -87,17 +87,17 @@ impl Whole {
                 ..
             } => match kind.as_str() {
                 "card" => {
-                    if let Ok(card) = Card::deserialize(data) {
+                    if let Some(card) = read::<Card>(data) {
                         self.update(|detail| detail.received(card));
                     }
                 }
                 "comment" => {
-                    if let Ok(change) = CommentChange::deserialize(data) {
+                    if let Some(change) = read::<CommentChange>(data) {
                         self.update(|detail| detail.comment_changed(change));
                     }
                 }
                 "activity" => {
-                    if let Ok(activity) = Activity::deserialize(data) {
+                    if let Some(activity) = read::<Activity>(data) {
                         self.update(|detail| detail.happened(activity));
                     }
                 }

@@ -27,7 +27,7 @@ or with real accounts at Google, GitHub or Apple yet.**
 | Chat, attachments, people, notifications and push, "For you" | Done |
 | Calls, meetings, guests, transcripts | Done. The transcriber is still the Python program of 1.x |
 | Boards, notes, GitHub, Google Calendar | Done, without a test against the real services |
-| Files with a history, Office, PDF, pictures and text, Google Drive, Docs, Sheets and Slides | Done, without a test against Google or in Microsoft Office |
+| Files of every kind with a history, Office, PDF, pictures, text, films and sounds, Google Drive, Docs, Sheets and Slides | Done, without a test against Google or in Microsoft Office |
 | Administration, licensing, backups, restore, updates, Coolify | Done |
 | Bots, their API, MCP and webhooks | Done, but [no program that runs bots inside the server](../../rust/deploy/README.md) |
 | Import from 1.x | Done. Only rehearsals work until the last release of 1.x is named in `RELEASE` |
@@ -86,14 +86,14 @@ found missing. Not asked for, and there on the desktop and the web: the pages of
 | --- | --- |
 | M0 · Prove the risky parts | Checkpoint B on real computers, the call between two devices (M0e), the live tests with Google (M0d, M0f), and the owner's sign-off |
 | M1 · Desktop shell and import | What needs real computers: frame times, screen readers, input methods, several displays. [Each demand and its test](desktop-gate.md), also for the desktop's part of M3 and M5 |
-| M2 · Accounts, sync and migration | The reviews' findings. The last release of 1.x in `RELEASE`, then a rehearsal with it |
+| M2 · Accounts, sync and migration | The reviews' findings. 2.0 doesn't wait for a move from 1.x. That needs its last release in `RELEASE`, and then a rehearsal with it |
 | M3 · Chat and meetings | The reviews' findings. Two real devices in a call, and a forced relay on a real network |
 | M4 · Work screens | The reviews' findings. Google Drive and Microsoft Office for real |
 | M5 · Administration and rehearsal | The reviews' findings. Desktop packages with the owner's keys. The rehearsal with every client |
 | M6 · iOS, M8 · Android | [What they lack](#what-is-still-missing), and Google Drive. Signed packages for the stores |
 | M7 · Android spike | Passed on emulators. [Two real phones](../../rust/apps/mobile-android/README.md) are still to come |
 | M9 · Web and guests | Pictures of people (#325). Real browsers, phones and screen readers. [Its plan](web-work.md) |
-| M10 · Release 2.0 | 1.9.2 first, then [what a release needs](releasing-2.md#what-only-the-owner-can-provide). `desktop`, `android` and `ios` aren't ready in [`parts.json`](../../rust/deploy/release/parts.json), so nothing can go out yet |
+| M10 · Release 2.0 | [The first release, step by step](releasing-2.md#the-first-release-step-by-step), and [what only the owner can provide](releasing-2.md#what-only-the-owner-can-provide). Nothing of 1.x has to come before it. `desktop`, `android` and `ios` aren't ready in [`parts.json`](../../rust/deploy/release/parts.json), so nothing can go out yet |
 
 [The plan](architecture.md#milestones-through-release) has the details and the conditions for each one.
 After the fixes from the reviews, the benchmarks are [recorded once](execution.md#merging-and-review).

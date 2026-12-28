@@ -98,7 +98,8 @@ pub fn dialog(shell: Shell) -> AnyView {
         let mut named: Vec<(String, String)> = channels
             .values()
             .filter(|channel| {
-                let takes = channel.joined
+                // The server's own rule. Nobody has to have joined it.
+                let takes = channel.permissions.has(Permission::ViewChannel)
                     && !channel.archived
                     && !channel.kind.is_direct()
                     && channel.permissions.has(Permission::AttachFiles);
@@ -237,7 +238,7 @@ pub fn dialog(shell: Shell) -> AnyView {
             </Show>
             <Show when=move || passing.waits()>
                 <p class="hint" role="status">
-                    "Looking at what the picture says…"
+                    "Looking at what the file says…"
                 </p>
             </Show>
             <div class="actions">

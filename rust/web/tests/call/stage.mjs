@@ -253,11 +253,16 @@ export class Stage {
       return reply.end(JSON.stringify(grant));
     }
     const path = url.pathname === "/" ? "/page.html" : url.pathname;
+    // It begins, and the rest never comes.
+    if (path === "/engine/stuck.wasm") {
+      reply.writeHead(200, { "content-type": "application/wasm", "cache-control": "no-store" });
+      return reply.write("\0asm");
+    }
     const engine = path.match(/^\/engine\/([\w.]+)$/);
     const theirs = path === "/livekit-client.mjs";
     // Parts of the engine, but files of their own beside the page.
     const beside = ["/voice.js", "/cover.js"].includes(path);
-    if (!engine && !theirs && !beside && !["/page.html", "/page.js"].includes(path)) {
+    if (!engine && !theirs && !beside && !["/page.html", "/page.js", "/clock.js"].includes(path)) {
       return reply.writeHead(404).end();
     }
     try {

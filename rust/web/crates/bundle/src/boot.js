@@ -28,8 +28,8 @@ async function start() {
   try {
     const theme = localStorage.getItem("aulora.theme");
     if (["light", "system"].includes(theme)) document.documentElement.dataset.theme = theme;
-    // Whoever wants their own messages on the right. The key is that of 1.x.
-    const side = localStorage.getItem("aulora.messageAlignment.v1");
+    // Whoever wants their own messages on the right.
+    const side = localStorage.getItem("aulora.ownSide");
     if (side === "right") document.documentElement.dataset.ownSide = side;
   } catch {
     // Storage can be switched off. Dark is the default.

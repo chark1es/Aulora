@@ -5,9 +5,11 @@ use crate::line::{Line, Opening};
 use aulora_api::calls::Media;
 use aulora_client_calls::{
     Line as Number, Session,
-    devices::{BACKGROUNDS, Background, Devices, Kind, OWN, Uncovered},
+    devices::{Background, Devices, Kind, Switch, Uncovered},
 };
-use aulora_web_call::{Behind, Covering, Mine, Source, Trouble, UNCOVERED, cameras};
+use aulora_web_call::{
+    Behind, Covering, MakeCover, Mine, Source, Trouble, cameras, is_uncovered, named,
+};
 use aulora_web_shell::pause;
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
@@ -25,21 +27,9 @@ const REST: Duration = Duration::from_millis(500);
 /// `cover.js` makes nothing larger.
 const COVERED: (u32, u32) = (1280, 720);
 
-/// What to draw there, or nothing for the room itself. A picture that is gone gives way to
-/// a blur, and never to the room.
-fn behind(background: &Background) -> Option<Behind> {
-    let id = match background {
-        Background::Room => return None,
-        Background::Blur { strong } => return Some(Behind::Blur { strong: *strong }),
-        Background::Picture(id) => id,
-    };
-    let found = if id == OWN {
-        own_picture().map(Behind::Picture)
-    } else {
-        let known = BACKGROUNDS.iter().find(|(name, ..)| name == id);
-        known.map(|(_, _, colors)| Behind::Colors(*colors))
-    };
-    Some(found.unwrap_or(Behind::Blur { strong: true }))
+/// See `aulora_web_call::behind`. Their own picture is in this browser.
+pub(crate) fn behind(background: &Background) -> Option<Behind> {
+    aulora_web_call::behind(background, own_picture)
 }
 
 /// Begins at once: a browser only asks for a screen while a click is handled.
@@ -140,19 +130,38 @@ impl Desk {
             return;
         };
         spawn_local(async move {
-            if self.coverer.get_value().is_none() {
-                self.coverer.set_value((self.covers)().await);
-            }
+            let make = self.cover_maker().await;
             if self.filming.get_value() != turn {
                 return;
             }
-            let Some(make) = self.coverer.get_value() else {
+            let Some(make) = make else {
                 self.uncover(turn, Uncovered::Failed);
                 return;
             };
             let covering = make(behind, Rc::new(move |why| self.uncover(turn, why)));
             self.film(turn, &chosen, Some(covering));
         });
+    }
+
+    /// What covers a room. The first time it has to be loaded, and `None` if that fails.
+    pub(crate) async fn cover_maker(self) -> Option<MakeCover> {
+        if self.coverer.get_value().is_none() {
+            self.coverer.set_value((self.covers)().await);
+        }
+        self.coverer.get_value()
+    }
+
+    /// Everybody sees their room now. One line says once that this can be changed.
+    fn offer_background(self) {
+        let shows_room = self.devices.with_untracked(|devices| {
+            devices.background() == Background::Room && !devices.is(Switch::KnowsBackgrounds)
+        });
+        // Not every build can cover it.
+        if shows_room && named("cover-program").is_some() {
+            self.arrange(|devices| devices.switch(Switch::KnowsBackgrounds, true));
+            self.shell
+                .tell("Others see your room. Under “Devices” you can put something behind you.");
+        }
     }
 
     fn film(self, turn: u32, chosen: &Devices, covering: Option<Covering>) {
@@ -173,10 +182,13 @@ impl Desk {
                 return;
             }
             match opened {
-                Ok(true) => self.change_media(|media| media.camera = true),
+                Ok(true) => {
+                    self.change_media(|media| media.camera = true);
+                    self.offer_background();
+                }
                 // Something newer was wanted in the meantime.
                 Ok(false) => {}
-                Err(error) if text(&error, "name") == UNCOVERED => {
+                Err(error) if is_uncovered(&error) => {
                     self.uncover(turn, Uncovered::Failed);
                 }
                 Err(error) => {
