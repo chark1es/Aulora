@@ -677,7 +677,7 @@ impl NoteView {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let line = kit::space(11) / 2.;
+        let line = kit::space(11) * 0.5;
         let room = w.viewport_size().height - kit::space(100);
         let rows = (room / line).floor().max(6.) as usize;
         self.body.set_rows(rows, cx);

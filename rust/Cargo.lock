@@ -756,6 +756,7 @@ dependencies = [
  "aulora-client-chat",
  "aulora-client-files",
  "aulora-conversation",
+ "aulora-desktop-notes",
  "aulora-feature",
  "aulora-preferences",
  "aulora-prose",

@@ -53,14 +53,15 @@ fn message(seq: i64, author: &str, body: &str) -> Message {
     }
 }
 
-/// Mira's app, with a window on the channel `general`.
-struct Stage {
-    desktop: Rc<Desktop>,
+/// Mira's app, with a window on the channel `general`. The pages of other features are tested
+/// with it, too.
+pub(crate) struct Stage {
+    pub desktop: Rc<Desktop>,
     people: Entity<People>,
-    window: WindowHandle<Shell>,
+    pub window: WindowHandle<Shell>,
     socket: u64,
     /// What went to the server on the connection.
-    frames: Vec<Value>,
+    pub frames: Vec<Value>,
     /// Requests that wait for an answer: ticket and path.
     asked: Vec<(u64, String)>,
     /// Parts of files on their way to the server: ticket and bytes.
@@ -71,7 +72,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(cx: &mut TestAppContext) -> Self {
+    pub fn new(cx: &mut TestAppContext) -> Self {
         let (desktop, events) = start(cx);
         // The store has a thread of its own.
         cx.executor().allow_parking();
@@ -143,12 +144,12 @@ impl Stage {
     }
 
     /// The account's name in the shell.
-    fn server(&self, cx: &mut TestAppContext) -> SharedString {
+    pub fn server(&self, cx: &mut TestAppContext) -> SharedString {
         cx.update(|cx| id_of(&self.people.read(cx).accounts().all()[0]).unwrap())
     }
 
     /// Until `done`, which can depend on the store's thread.
-    fn wait(
+    pub fn wait(
         &mut self,
         what: &str,
         cx: &mut TestAppContext,
@@ -184,12 +185,12 @@ impl Stage {
         cx.run_until_parked();
     }
 
-    fn hear(&self, frame: Server, cx: &mut TestAppContext) {
+    pub fn hear(&self, frame: Server, cx: &mut TestAppContext) {
         let socket = self.socket;
         self.happens(Event::Received { socket, frame }, cx);
     }
 
-    fn snapshot(&self, stream: &str, head: i64, data: Value, cx: &mut TestAppContext) {
+    pub fn snapshot(&self, stream: &str, head: i64, data: Value, cx: &mut TestAppContext) {
         let stream = stream.to_owned();
         let frame = Server::Snapshot {
             stream: stream.clone(),
@@ -223,7 +224,7 @@ impl Stage {
     }
 
     /// Waits for a question of this kind, and answers all of them.
-    fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
+    pub fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
         let path = format!("/{query}");
         self.wait(query, cx, |this, _| {
             this.asked.iter().any(|(_, to)| to.ends_with(&path))
@@ -270,7 +271,7 @@ impl Stage {
     }
 
     /// Everything that a screen reader finds in the window.
-    fn page(&self, cx: &mut TestAppContext) -> String {
+    pub fn page(&self, cx: &mut TestAppContext) -> String {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
         view.update(|w, cx| {
             w.simulate_next_frame(cx);
@@ -278,7 +279,7 @@ impl Stage {
         })
     }
 
-    fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
+    pub fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
         for key in keys.split(' ') {
             view.simulate_keystrokes(key);
@@ -298,7 +299,7 @@ impl Stage {
     }
 
     /// Goes on with Tab until something with this name has the keyboard.
-    fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
+    pub fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
         let mut passed = vec![];
         for _ in 0..60 {
             let here = self.focused(cx);
@@ -312,7 +313,7 @@ impl Stage {
     }
 
     /// The operations with this name that went out.
-    fn left(&self, name: &str) -> Vec<&Value> {
+    pub fn left(&self, name: &str) -> Vec<&Value> {
         let own = self.frames.iter().filter(|frame| frame["name"] == name);
         own.collect()
     }

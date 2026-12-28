@@ -226,6 +226,11 @@ impl List {
 const ROW: u16 = 16;
 
 impl Row {
+    #[cfg(test)]
+    pub fn spoken(&self) -> &str {
+        &self.spoken
+    }
+
     fn show(
         &self,
         i: usize,
