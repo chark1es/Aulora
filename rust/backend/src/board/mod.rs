@@ -7,6 +7,7 @@ mod boards;
 mod cards;
 mod comments;
 mod files;
+mod import;
 mod notices;
 mod purge;
 mod search;
@@ -15,6 +16,7 @@ mod stream;
 mod tests;
 mod timer;
 
+pub(crate) use cards::may_see_card;
 pub(crate) use files::{
     file_uploaded, forget_released, is_shown, may_download, may_upload, released_files,
     upload_deleted,
@@ -44,6 +46,12 @@ pub fn module() -> Module {
         .job::<purge::PurgeCard>()
         .job::<purge::PurgeBoard>()
         .cleanup::<timer::Standing>()
+        .import::<import::Boards>()
+        .import::<import::Files>()
+        .import::<import::Cards>()
+        .import::<import::Comments>()
+        .import::<import::ActivityLines>()
+        .import_check::<import::Visible>()
         .command::<api::CreateBoard>()
         .command::<api::UpdateBoard>()
         .command::<api::ShareBoard>()

@@ -110,11 +110,31 @@ async fn queue(ctx: &mut Ctx, wish: Wish<'_>) -> Result<Write> {
     .bind(now)
     .execute(ctx.db())
     .await?;
-    ctx.enqueue(&Deliver { id: id.clone() }, None, now).await?;
+    ctx.enqueue(&Deliver { id: id.clone() }, Some(id.as_str()), now)
+        .await?;
     Ok(Write {
         id,
         event: wish.event,
     })
+}
+
+/// Sends what waited while the addon was off. Its week starts now. If a job for one
+/// is just ending, it runs once more.
+pub(super) async fn again(ctx: &mut Ctx) -> Result<()> {
+    let now = ctx.now;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "UPDATE calendar_writes SET created_at = $1 WHERE state = 'sending' RETURNING id",
+    )
+    .bind(now)
+    .fetch_all(ctx.db())
+    .await?;
+    for id in ids {
+        let job = Deliver {
+            id: stored_id(id.clone())?,
+        };
+        ctx.enqueue(&job, Some(&id), now).await?;
+    }
+    Ok(())
 }
 
 impl Handle for Create {
@@ -430,6 +450,8 @@ impl Job for Deliver {
         let last = run.attempt >= Self::ATTEMPTS;
         let done = match changed.await {
             Ok(done) => done,
+            // Then `again` sends it.
+            Err(Trouble::SwitchedOff) => return Ok(()),
             Err(Trouble::Unanswered) if last => Done::Failed(
                 "Google didn't answer. Look in Google Calendar whether the change arrived.".into(),
             ),

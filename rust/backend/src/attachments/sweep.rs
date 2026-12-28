@@ -6,7 +6,7 @@ use super::{
     store,
     upload::{doom, remove},
 };
-use crate::{Cleanup, Ctx, Error, Job, Result, Run, State, stored_id};
+use crate::{Cleanup, Ctx, Error, Job, Result, Run, State, operations, stored_id};
 use aulora_api::Id;
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection};
@@ -25,7 +25,8 @@ const BATCH: i64 = 200;
 pub(crate) const GRACE_MS: i64 = 7 * DAY_MS;
 
 /// Whoever deletes objects shares this lock, and a backup takes it alone. `None`
-/// while one runs. Dropping the connection lets go of it.
+/// while one runs, and while a database that a restore replaced may still need the
+/// objects. Dropping the connection lets go of it.
 pub(crate) struct NoBackup(sqlx::postgres::PgConnection);
 
 impl NoBackup {
@@ -38,13 +39,42 @@ impl NoBackup {
         )
         .fetch_one(&mut db)
         .await?;
-        Ok(free.then_some(Self(db)))
+        let may = free && operations::may_delete_objects(state).await?;
+        Ok(may.then_some(Self(db)))
     }
 
     pub(crate) async fn release(self) {
         // The server ends the session, and with it the lock, if this fails.
         let _ = self.0.close().await;
     }
+}
+
+/// After a restore, before any server runs: takes over the objects that this database
+/// doesn't know, such as uploads from after the backup. Otherwise they would stay in the
+/// bucket for good, and no quota would count them. Says how many there were.
+pub(crate) async fn adopt(
+    pool: &sqlx::PgPool,
+    bucket: &[(String, i64)],
+    now: i64,
+) -> sqlx::Result<u64> {
+    let ours = bucket.iter().filter(|(key, _)| {
+        let name = key.strip_prefix("a/").unwrap_or_default();
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    let (keys, sizes): (Vec<&str>, Vec<i64>) =
+        ours.map(|(key, size)| (key.as_str(), *size)).unzip();
+    // Their size before sealing isn't known. It is a few bytes less.
+    let adopted = sqlx::query(
+        "INSERT INTO attachment_objects (key, record, size, state, changed_at)
+         SELECT key, '', size, 'doomed', $3 FROM unnest($1::text[], $2::bigint[]) AS b(key, size)
+         ON CONFLICT (key) DO NOTHING",
+    )
+    .bind(&keys)
+    .bind(&sizes)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(adopted.rows_affected())
 }
 
 #[derive(Serialize, Deserialize)]

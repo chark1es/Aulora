@@ -10,11 +10,11 @@ use super::{
     wire::{Entry, Found, entry},
 };
 use crate::{
-    Ctx, Job, Request, Result, Run, State,
+    Ctx, Job, Request, Result, Run, State, access,
     connections::{Access, Answer, GOOGLE_API, Trouble, Whose, call, open, personal, seal},
     new_id, stored_id,
 };
-use aulora_api::{Id, calendar::Role};
+use aulora_api::{Id, access::Addon, calendar::Role};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -541,6 +541,10 @@ impl Job for Sweep {
     async fn run(self, run: &Run) -> Result<()> {
         let mut ctx = run.begin().await?;
         let now = ctx.now;
+        // What is due stays due.
+        if !access::addon_on(ctx.db(), Addon::Calendar).await? {
+            return Ok(());
+        }
         let lists: Vec<String> = sqlx::query_scalar(
             "UPDATE calendar_lists SET due_at = $2 WHERE connection_id = ANY(ARRAY(
                 SELECT l.connection_id FROM calendar_lists l

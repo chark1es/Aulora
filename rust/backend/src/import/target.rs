@@ -1,9 +1,9 @@
 //! What a feature's importer works with.
 use super::{
     fields::{clean, milliseconds},
-    source::{Manifest, Source},
+    source::{BATCH_ROWS, Manifest, Source},
 };
-use crate::{Env, Error, Result, State};
+use crate::{Env, Error, Result, Settings, State};
 use aulora_api::Id;
 use aulora_crypto::{Context, Keyring, is_sealed};
 use serde::de::DeserializeOwned;
@@ -30,6 +30,15 @@ pub struct Old<T> {
     pub row: T,
 }
 
+/// Work on rows that are stored already, with a transaction of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The IDs that it is about, for example channels.
+    pub of: Vec<String>,
+    /// How much of the table that is, to show how far the import has come.
+    pub rows: u64,
+}
+
 /// Moves one feature's part of one 1.x table.
 ///
 /// The framework reads the table, checks references, writes each batch in one
@@ -43,6 +52,12 @@ pub trait Import: Send + Sync + 'static {
     /// Parts of other tables that must be complete before, as feature and
     /// table. What [`REFERENCES`](Self::REFERENCES) names is added by itself.
     const AFTER: &'static [(&'static str, &'static str)] = &[];
+    /// How many rows share a transaction. Fewer for rows that take long: a run that
+    /// stopped begins with the first row that wasn't committed.
+    const BATCH: usize = BATCH_ROWS;
+    /// A query for how many rows the [`parts`](Self::parts) have written, ever. Another
+    /// connection asks it while one of them runs, so only something like a sequence works.
+    const WRITTEN: Option<&'static str> = None;
     /// Fields that name rows of other tables, or people.
     const REFERENCES: &'static [Reference] = &[];
     /// The fields that this part needs. A row that doesn't fit is rejected.
@@ -54,8 +69,22 @@ pub trait Import: Send + Sync + 'static {
     fn store(to: &mut Target, rows: Vec<Old<Self::Row>>)
     -> impl Future<Output = Result<()>> + Send;
 
-    /// Runs once after the last row, for what needs the whole table, such as
-    /// rows that name each other.
+    /// What is left to do after the last row, if that is too much for one transaction.
+    /// A run that stopped asks again, so what is done must not be named any more.
+    fn parts(to: &mut Target) -> impl Future<Output = Result<Vec<Part>>> + Send {
+        let _ = to;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Does one of the [`parts`](Self::parts). It is committed before the next one.
+    fn part(to: &mut Target, part: Part) -> impl Future<Output = Result<()>> + Send {
+        let _ = (to, part);
+        async { Ok(()) }
+    }
+
+    /// Runs once after everything else, for what needs the whole table, such as
+    /// rows that name each other. Use [`parts`](Self::parts) for a table that can have
+    /// millions of rows.
     fn finish(to: &mut Target) -> impl Future<Output = Result<()>> + Send {
         let _ = to;
         async { Ok(()) }
@@ -188,7 +217,8 @@ pub(super) struct Note {
 }
 
 /// The database and everything an importer may know. It can't queue jobs, send
-/// mail or call another server, so an import has no effect outside.
+/// mail or call another server, so an import has no effect outside. Only files go to
+/// the server's own storage.
 pub struct Target {
     pub(super) tx: Transaction<'static, Postgres>,
     source: Arc<Source>,
@@ -218,7 +248,11 @@ impl Target {
     }
     /// The operator's variables, as the server will read them.
     pub fn env(&self) -> Env {
-        self.source.env.clone()
+        self.source.settings.env.clone()
+    }
+    /// For the file storage, and for nothing else that is outside the database.
+    pub(crate) fn settings(&self) -> &Settings {
+        &self.source.settings
     }
     pub fn manifest(&self) -> &Manifest {
         &self.source.manifest
@@ -316,7 +350,7 @@ impl Target {
     /// were rejected before.
     pub async fn table<T: DeserializeOwned>(&mut self, table: &str) -> Result<Vec<Old<T>>> {
         let mut rows = Vec::new();
-        let mut batches = self.source.batches(table, 0);
+        let mut batches = self.source.batches(table, 0, BATCH_ROWS);
         while let Some(batch) = batches.recv().await {
             for (number, text) in batch?.lines {
                 if let Ok(raw) = Raw::parse(number, &text)
@@ -408,6 +442,8 @@ impl Raw {
 }
 
 type BatchFn = for<'a> fn(&'a mut Target, Vec<Raw>) -> Boxed<'a, ()>;
+type PartsFn = for<'a> fn(&'a mut Target) -> Boxed<'a, Vec<Part>>;
+type PartFn = for<'a> fn(&'a mut Target, Part) -> Boxed<'a, ()>;
 type FinishFn = for<'a> fn(&'a mut Target) -> Boxed<'a, ()>;
 type CheckFn = for<'a> fn(&'a State, &'a mut Target) -> Boxed<'a, String>;
 
@@ -417,8 +453,12 @@ pub(crate) struct Entry {
     pub(super) feature: &'static str,
     pub(super) table: &'static str,
     pub(super) after: &'static [(&'static str, &'static str)],
+    pub(super) batch: usize,
     pub(super) references: &'static [Reference],
     pub(super) store: BatchFn,
+    pub(super) written: Option<&'static str>,
+    pub(super) parts: PartsFn,
+    pub(super) part: PartFn,
     pub(super) finish: FinishFn,
     pub(super) compare: BatchFn,
 }
@@ -429,8 +469,12 @@ impl Entry {
             feature: I::FEATURE,
             table: I::TABLE,
             after: I::AFTER,
+            batch: I::BATCH,
             references: I::REFERENCES,
             store: store::<I>,
+            written: I::WRITTEN,
+            parts: parts::<I>,
+            part: part::<I>,
             finish: finish::<I>,
             compare: compare::<I>,
         }
@@ -481,6 +525,12 @@ fn typed<I: Import>(rows: Vec<Raw>, mut misfits: impl FnMut(&str, String)) -> Ve
 fn store<I: Import>(to: &mut Target, rows: Vec<Raw>) -> Boxed<'_, ()> {
     let rows = typed::<I>(rows, |id, why| to.reject(id, why));
     Box::pin(I::store(to, rows))
+}
+fn parts<I: Import>(to: &mut Target) -> Boxed<'_, Vec<Part>> {
+    Box::pin(I::parts(to))
+}
+fn part<I: Import>(to: &mut Target, part: Part) -> Boxed<'_, ()> {
+    Box::pin(I::part(to, part))
 }
 fn finish<I: Import>(to: &mut Target) -> Boxed<'_, ()> {
     Box::pin(I::finish(to))

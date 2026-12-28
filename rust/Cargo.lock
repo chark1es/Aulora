@@ -594,6 +594,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aulora-api",
+ "aulora-bot",
  "aulora-crypto",
  "aulora-documents",
  "aulora-drive-sync",
@@ -615,6 +616,7 @@ dependencies = [
  "md-5 0.10.6",
  "rand 0.9.5",
  "reqwest",
+ "resvg",
  "ring",
  "rustix",
  "rustls-native-certs",
@@ -637,6 +639,19 @@ dependencies = [
 [[package]]
 name = "aulora-board"
 version = "0.1.0"
+
+[[package]]
+name = "aulora-bot"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "axum",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "aulora-bridge-generator"

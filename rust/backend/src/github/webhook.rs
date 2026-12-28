@@ -3,11 +3,11 @@
 //! do no more than make the server ask GitHub.
 use super::queue::{ask, repository_key};
 use crate::{
-    Ctx, Error, Result, State,
+    Ctx, Error, Result, State, access,
     connections::{Check, configured},
     stored_id,
 };
-use aulora_api::connections::Service;
+use aulora_api::{access::Addon, connections::Service};
 use axum::{
     body::Bytes,
     extract::State as Shared,
@@ -99,6 +99,10 @@ pub(super) async fn receive(
         serde_json::from_slice(&body).map_err(|_| Error::invalid("The delivery isn't JSON."))?;
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
+    // GitHub needn't know. Every queue is read again once the addon is on.
+    if !access::addon_on(ctx.db(), Addon::Github).await? {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let new = sqlx::query("INSERT INTO github_deliveries VALUES ($1, $2) ON CONFLICT DO NOTHING")
         .bind(delivery)
         .bind(now)

@@ -1,8 +1,9 @@
 //! What becomes of each row: stored, left behind with a reason, or rejected.
 use crate::{
     content::{self, LOG, workspace},
-    export::{ACCOUNT, Export, TWO_FACTOR, USER},
-    world::{World, real},
+    export::{ACCOUNT, Export, Root, TWO_FACTOR, USER},
+    support::KEY,
+    world::{World, real, rehearsal},
 };
 use aulora_backend::import::Report;
 use serde_json::json;
@@ -62,7 +63,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     has(&report, "unresolved", "bots", "b1", "deleted-channel");
     has(&report, "unresolved", "members", "m2", "long-gone");
     has(&report, "unresolved", "categories", "k1", "deleted");
-    assert_eq!(of("identity", "envOverrides").passed, 1);
+    assert_eq!(of("identity", "envOverrides").passed, 5);
     let behind = report
         .behind
         .iter()
@@ -73,7 +74,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
     assert_eq!(report.of_kind("changed").count(), 0, "{report}");
-    assert_eq!(report.compared.len(), 2);
+    assert_eq!(report.compared.len(), 6);
 
     // Nobody is signed in, and nothing waits to be sent.
     for table in [
@@ -106,7 +107,7 @@ async fn the_stored_rows_say_what_1x_said() {
         "factors WHERE account = 'ada' AND state = 'pending'",
         "setup WHERE owner_id = 'owner' AND claimed_at IS NOT NULL AND token_hash IS NULL",
         "workspace WHERE id = 'server1' AND settings->>'auditDays' = '90'
-            AND settings->'addons' = '[\"kanban\"]' AND settings->>'maxCallParticipants' = '12'
+            AND settings->'addons' = '[\"kanban\", \"github\"]' AND settings->>'maxCallParticipants' = '12'
             AND settings->'allowedEmailDomains' = '[\"example.com\"]'
             AND settings->>'videoEnabled' = 'false' AND settings->>'voiceEnabled' = 'true'",
         "sign_in_methods WHERE method = 'google' AND NOT enabled",
@@ -129,7 +130,8 @@ async fn the_stored_rows_say_what_1x_said() {
         "users WHERE id = 'deleted' AND disabled_at IS NOT NULL",
         "channel_preferences WHERE user_id = 'mira' AND channel_id = 'c4' AND pinned_at = 3",
         "channel_preferences WHERE user_id = 'mira' AND channel_id = 'c1' AND hidden",
-        "invites WHERE id = 'i2' AND kind = 'email' AND email = 'new@example.com'",
+        "invites WHERE id = 'i2' AND kind = 'email' AND email = 'new@example.com'
+            AND mail_state = 'sent'",
         "invites WHERE id = 'i1' AND kind = 'link' AND max_uses = 0 AND uses = 3",
         "audit_log WHERE id = 'log00000' AND actor IS NULL
             AND metadata = '{\"number\": 0, \"by\": \"setup:anonymous\"}'",
@@ -307,5 +309,49 @@ async fn verification_notices_every_kind_of_change() {
     }
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_ran_in_the_old_server_is_named() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let digest = workspace().write(&world.directory);
+    let report = world.import(&rehearsal(&digest)).await.unwrap();
+    has(&report, "noted", "bots", "b1", "stands still");
+    // It is news and no fault.
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_key_must_be_here_and_1x_never_took_one_from_the_app() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let mut export = workspace();
+    let sealed = Root::key(KEY).seal("2", "env-override", "VAPID_PUBLIC_KEY", "another-key");
+    export.row(
+        "envOverrides",
+        "vapid",
+        json!({
+            "key": "VAPID_PUBLIC_KEY", "valueCiphertext": sealed, "updatedAt": 5.0,
+            "updatedBy": "mira",
+        }),
+    );
+    let digest = export.write(&world.directory);
+    let report = world.import(&rehearsal(&digest)).await.unwrap();
+    has(&report, "left", "envOverrides", "vapid", "1.x ignored it");
+    // Its browsers knew the key of the environment, so this row stops nobody.
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+
+    world.set("VAPID_PUBLIC_KEY", "");
+    let report = world.verify(0).await.unwrap();
+    assert!(!report.verified);
+    let missing = report.of_kind("difference").next().unwrap();
+    assert!(missing.message.contains("2 browsers"), "{report}");
     world.close().await;
 }

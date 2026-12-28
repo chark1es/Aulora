@@ -120,9 +120,20 @@ async fn config(Shared(state): Shared<State>) -> Json<Config> {
 
 /// Ready means that the database answers. Migrations ran before this existed.
 async fn ready(Shared(state): Shared<State>) -> StatusCode {
+    if crate::unwell() {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     match sqlx::query("SELECT 1").execute(state.pool()).await {
         Ok(_) => StatusCode::OK,
         Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+/// The same for a version on trial, which is well and lets nobody in yet.
+pub(crate) async fn ready_on_trial(state: Shared<State>) -> StatusCode {
+    match ready(state).await {
+        StatusCode::OK => StatusCode::ACCEPTED,
+        status => status,
     }
 }
 

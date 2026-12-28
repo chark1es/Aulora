@@ -91,6 +91,82 @@ async fn a_damaged_backup_closes_no_file_for_good() {
     world.server.close().await;
 }
 
+/// The database is the backup's, and the bucket has what came after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_restored_database_does_not_know_counts_as_deleted() {
+    use crate::{administration, attachments};
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let state = &world.server.state;
+    let stored = async || {
+        let mut db = state.pool().acquire().await.unwrap();
+        let stored = attachments::room::stored(&mut db).await.unwrap();
+        (stored.used, stored.deleted)
+    };
+    let (used, before) = stored().await;
+    let (version, upload) = (format!("o/{:032x}", 7), format!("a/{:052x}", 7));
+    for key in [version.as_str(), upload.as_str(), "someone/else"] {
+        world.bucket.change(key, vec![0; 2000]);
+    }
+    mark_restored(state.pool()).await.unwrap();
+    let Checked::Open(restored) = verify(state, &[]).await else {
+        panic!("still closed");
+    };
+    assert_eq!(restored.surplus, 1);
+    let mut bucket = Vec::new();
+    for key in world.bucket.keys() {
+        let bytes = world.bucket.object(&key).unwrap().len() as i64;
+        bucket.push((key, bytes));
+    }
+    let now = state.now();
+    for new in [1, 0] {
+        let adopted = attachments::adopt(state.pool(), &bucket, now).await;
+        assert_eq!(adopted.unwrap(), new, "only what no row knows, and once");
+        measure(state.pool(), &bucket).await.unwrap();
+        // What people have is counted as before.
+        assert_eq!(stored().await, (used, before + 4000));
+    }
+    administration::recount(state.pool(), now).await.unwrap();
+    let counted = "SELECT bytes FROM instance_counts WHERE name = 'deleted'";
+    assert_eq!(world.count(counted).await, before + 4000);
+
+    // Nothing goes while somebody may go back, so nobody is promised room soon.
+    world
+        .sql(
+            "UPDATE storage_limits SET quota_bytes = 2048, max_upload_bytes = 1024;
+             UPDATE installation SET held_since = 1, held_reason = 'a test'",
+        )
+        .await;
+    let new = pdf("new");
+    let start = async || {
+        world
+            .start("mira", Place::Own, "application/pdf", &new)
+            .await
+    };
+    let why = start().await.unwrap_err().into_failure().message;
+    assert!(why.contains("finishes a restore"), "{why}");
+    world
+        .sql("UPDATE installation SET held_since = NULL, held_reason = NULL")
+        .await;
+    let why = start().await.unwrap_err().into_failure().message;
+    assert!(why.contains("becomes free"), "{why}");
+
+    // Then the cleanup takes both, and only them.
+    world
+        .sql("UPDATE attachment_objects SET changed_at = 0 WHERE state = 'doomed'")
+        .await;
+    // In this order, because a sweep here removes the other jobs.
+    world.job("files.keep").await;
+    world.sweep().await;
+    let left = world.bucket.keys();
+    assert!(!left.contains(&version), "{left:?}");
+    assert!(!left.contains(&upload), "{left:?}");
+    assert!(left.iter().any(|key| key == "someone/else"));
+    assert!(left.contains(&key_of(&world, made.revision).await));
+    start().await.unwrap();
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_without_files_or_storage_opens_at_once() {
     let Some(server) = server_with(crate::modules(), |_| {}).await else {

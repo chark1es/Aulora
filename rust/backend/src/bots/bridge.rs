@@ -333,7 +333,8 @@ impl Bridge<'_> {
         let ids: Vec<String> = found.iter().map(|member| member.user.to_string()).collect();
         // Never the address. A bot has no use for it, and 1.x didn't give it.
         let names: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
-            "SELECT user_id, name FROM accounts WHERE user_id = ANY($1)",
+            "SELECT user_id, name FROM accounts WHERE user_id = ANY($1)
+             UNION ALL SELECT user_id, name FROM bots WHERE user_id = ANY($1)",
         )
         .bind(ids)
         .fetch_all(self.state.pool())
@@ -341,12 +342,11 @@ impl Bridge<'_> {
         .into_iter()
         .collect();
         let members = found.iter().map(|member| {
-            let account = names.get(member.user.as_str());
             json!({
                 "id": member.user,
                 "userId": member.user,
                 "nickname": member.nickname,
-                "accountName": account.or(member.nickname.as_ref().filter(|_| member.bot)),
+                "accountName": names.get(member.user.as_str()),
                 "roleIds": member.roles,
                 "joinedAt": member.joined_at,
                 "timeoutUntil": member.timeout_until,
