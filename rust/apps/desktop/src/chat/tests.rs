@@ -71,7 +71,8 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
-    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
+    /// The app has started again, and no server has answered yet.
+    pub(crate) fn offline(cx: &mut TestAppContext) -> Self {
         let (desktop, events) = start(cx);
         // The store has a thread of its own.
         cx.executor().allow_parking();
@@ -106,6 +107,11 @@ impl Stage {
         };
         this.happens(Event::Recalled(Ok(saved)), cx);
         this.wait("a connection", cx, |this, _| this.socket != 0);
+        this
+    }
+
+    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
+        let mut this = Self::offline(cx);
         this.hear(
             Server::Welcome {
                 epoch: 1_800_000_000_000,

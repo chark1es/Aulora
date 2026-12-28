@@ -628,7 +628,7 @@ impl Desktop {
         let (desktop, shell) = (self.clone(), shell.downgrade());
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
-            let writes = answer.recv().await.unwrap_or(false);
+            let writes = answer.recv().await.ok();
             let _ = handle.update(cx, |_, window, cx| {
                 let Some(shell) = shell.upgrade() else {
                     return;
@@ -643,13 +643,13 @@ impl Desktop {
         .detach();
     }
 
-    /// The question itself. `writes` says whether the store has unsent words.
+    /// The question itself. `writes` says whether the store has unsent words, if anybody knows.
     fn put_question(
         self: &Rc<Self>,
         shell: &Entity<Shell>,
         leaves: AccountRequest,
         (server, number, name): (SharedString, u64, String),
-        writes: bool,
+        writes: Option<bool>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -660,7 +660,7 @@ impl Desktop {
             return;
         }
         let mut asked = self.lost_with(&server, cx);
-        asked.loss.drafts |= writes;
+        asked.loss.drafts |= writes == Some(true);
         let deletes = leaves == AccountRequest::Delete;
         let kept = if deletes {
             "Your account, its sessions and your personal settings are gone for good, also from \
@@ -669,7 +669,10 @@ impl Desktop {
         } else {
             format!("What Aulora has kept of {name} on this computer is deleted.")
         };
-        let detail = match asked.loss.detail() {
+        // The phones say the same.
+        let anything = "Whatever you haven’t sent or saved yet will be lost.";
+        let lost = writes.map_or(Some(anything), |_| asked.loss.detail());
+        let detail = match lost {
             Some(lost) => format!("{lost} {kept}"),
             None => kept,
         };

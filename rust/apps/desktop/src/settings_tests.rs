@@ -7,7 +7,8 @@ use aulora_api::{
     access::{Permission, Permissions},
 };
 use aulora_api_client::Reply;
-use gpui::TestAppContext;
+use aulora_ui_gpui::{AccountRequest, Shell};
+use gpui::{Context, TestAppContext, Window};
 use serde_json::{Value, json};
 
 /// Mira's workspace, with these rights in it.
@@ -296,6 +297,21 @@ fn signing_out_warns_of_nothing_that_is_not_there(cx: &mut TestAppContext) {
     stage.has(vec![], 0, cx);
     let detail = before_signing_out(&mut stage, cx);
     assert!(detail.starts_with("What Aulora has kept of "), "{detail}");
+}
+
+#[gpui::test]
+fn signing_out_without_a_connection_says_what_nobody_can_know(cx: &mut TestAppContext) {
+    let mut stage = Stage::offline(cx);
+    // From the menu, since the page waits for the server.
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(question.starts_with("Sign out of "), "{question}");
+    let lost = "Whatever you haven’t sent or saved yet will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
 }
 
 fn is_signed_in(stage: &Stage, cx: &mut TestAppContext) -> bool {
