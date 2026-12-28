@@ -157,7 +157,10 @@ pub fn ActionDialogs(
                         on:click=move |_| {
                             quoting.set(message.get_untracked());
                             choosing.set(false);
-                            after_quote.run(());
+                            // Closing the dialog gives the focus back first.
+                            request_animation_frame(move || {
+                                after_quote.try_run(());
+                            });
                         }
                     >
                         "Reply"
