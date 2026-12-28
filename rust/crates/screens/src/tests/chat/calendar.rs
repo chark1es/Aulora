@@ -352,7 +352,7 @@ fn the_system_gets_reminders_before_the_app_ends() {
     assert_eq!(given.len(), 1);
     assert_eq!((given[0].0, &given[0].1.id), (NOW.unix + 30 * MINUTE, &id));
     phone.press("Never");
-    assert_eq!(phone.taken(), [id.clone()]);
+    assert_eq!(phone.taken(), std::slice::from_ref(&id));
     phone.press("10 min before");
     assert_eq!(phone.given().len(), 1);
 
@@ -360,7 +360,7 @@ fn the_system_gets_reminders_before_the_app_ends() {
     let mut settings = phone.client.notice_settings().unwrap().clone();
     settings.on = false;
     phone.call(|client, now| client.set_notices(settings.clone(), now));
-    assert_eq!(phone.taken(), [id.clone()]);
+    assert_eq!(phone.taken(), std::slice::from_ref(&id));
     settings.on = true;
     phone.call(|client, now| client.set_notices(settings, now));
     assert_eq!(phone.given().len(), 1);
