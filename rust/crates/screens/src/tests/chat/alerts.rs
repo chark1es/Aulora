@@ -412,6 +412,8 @@ fn in_call(phone: &mut Phone, wanted: bool) {
         thread::sleep(Duration::from_millis(5));
         phone.call(Client::calls_work);
     }
+    // The engine can have got there before the first look. It then wakes the app, as `wake` does.
+    phone.call(Client::calls_work);
 }
 
 #[test]
