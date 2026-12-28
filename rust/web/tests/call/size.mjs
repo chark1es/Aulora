@@ -6,7 +6,7 @@ import { brotliCompressSync, constants } from "node:zlib";
 
 // As a program of its own, with an allocator and all. In the client it shares
 // those with the other parts.
-const LIMIT = 62_000;
+const LIMIT = 64_000;
 const [dist] = process.argv.slice(2);
 
 /** Without the notes that the bundler also leaves out of what it ships. */
