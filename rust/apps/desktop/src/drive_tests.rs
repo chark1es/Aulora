@@ -1011,3 +1011,173 @@ fn nothing_of_an_account_stays_once_somebody_signs_out(cx: &mut TestAppContext) 
         !this.page(cx).contains("lake.txt")
     });
 }
+
+/// Letters are shaped as in the app. Other tests do without, since it takes its time.
+fn with_letters() -> TestAppContext {
+    let letters = gpui_renderer_wgpu::CosmicTextSystem::new(aulora_tokens::BODY);
+    let dispatcher = gpui::TestDispatcher::new(0);
+    TestAppContext::build_with_text_system(dispatcher, None, std::sync::Arc::new(letters))
+}
+
+/// For the report of `rust-frames.yml`. A window of a test draws once for each change, and
+/// `act` makes one. The graphics card isn't in it.
+fn times(what: &str, count: usize, mut act: impl FnMut(usize)) {
+    let all: Vec<String> = (0..count)
+        .map(|at| {
+            let start = std::time::Instant::now();
+            act(at);
+            start.elapsed().as_micros().to_string()
+        })
+        .collect();
+    println!("frames: {what} | {}", all.join(" "));
+}
+
+fn open_as(name: &str, format: &str, content: &Value, cx: &mut TestAppContext) -> Stage {
+    let mut file = file(1);
+    (file["name"], file["format"]) = (json!(name), json!(format));
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened, cx);
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    stage
+}
+
+/// Goes down and to the right through a table, and back.
+fn scrolls(what: &str, stage: &Stage, cx: &mut TestAppContext) {
+    const FRAMES: usize = 600;
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let position = view.debug_bounds("grid").unwrap().center();
+    let first = cells(stage, cx);
+    let step = |back: bool| {
+        let way = if back { 1. } else { -1. };
+        ScrollDelta::Pixels(point(px(35. * way), px(900. * way)))
+    };
+    times(what, FRAMES, |at| {
+        view.simulate_event(ScrollEvent {
+            position,
+            delta: step(at > FRAMES / 2),
+            ..ScrollEvent::default()
+        });
+    });
+    // Or all of that was the same picture.
+    let last = cells(stage, cx);
+    assert!(!last.is_empty() && first != last);
+}
+
+/// How large the table is that the plan names.
+const ROWS: usize = 10_000;
+const COLUMNS: usize = 100;
+
+// Each of these runs in a process of its own, since features are registered once in it.
+
+/// A workbook that is full to the last cell is more than the server shows of one, so two of five
+/// cells are filled.
+#[test]
+#[ignore = "a measurement"]
+fn how_long_a_frame_takes_in_a_workbook() {
+    let name = aulora_client_edit::look::name_of;
+    let cell = |at: usize| {
+        let (row, column) = (at / COLUMNS, at % COLUMNS);
+        let holds = match (row, column) {
+            (0, _) => json!({"type": "text", "value": format!("Tide {column}")}),
+            (_, 0) => json!({"type": "text", "value": format!("Station {row}")}),
+            (1..=100, 1) => json!({"type": "formula", "value": format!("A{row}*2")}),
+            _ => json!({"type": "number", "value": at as f64 / 4.}),
+        };
+        json!({"at": name(row, column), "holds": holds, "result": null, "format": at % 2})
+    };
+    let filled = (0..ROWS * COLUMNS).filter(|at| at % 5 < 2 || at / COLUMNS == 0);
+    let widths: Vec<Value> = (1..=COLUMNS)
+        .step_by(3)
+        .map(|at| json!({"first": at, "last": at, "width": 8 + at % 20, "hidden": false}))
+        .collect();
+    let mut book = costs(&[]);
+    let holds = &mut book["holds"];
+    holds["sheets"][0]["frozen"] = json!([1, 1]);
+    holds["sheets"][0]["merged"] = json!(["D5:F8", "H20:J21"]);
+    holds["sheets"][0]["columns"] = json!(widths);
+    holds["formats"] = json!([{"bold": true}, {}]);
+    holds["cells"][0]["cells"] = filled.map(cell).collect();
+    let mut cx = with_letters();
+    let stage = open_as("tides.xlsx", "xlsx", &book, &mut cx);
+    drop(book);
+    scrolls(
+        "Workbook, 10,000 × 100 cells, frozen lines",
+        &stage,
+        &mut cx,
+    );
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn how_long_a_frame_takes_in_a_csv_file() {
+    let row = |row: usize| (0..COLUMNS).map(|own| format!("{}", row * own)).collect();
+    let rows: Vec<Vec<String>> = (0..ROWS).map(row).collect();
+    let grid = json!({"kind": "grid", "holds": {"rows": rows}});
+    let mut cx = with_letters();
+    let stage = open_as("tides.csv", "csv", &grid, &mut cx);
+    scrolls("CSV, 10,000 × 100 cells", &stage, &mut cx);
+}
+
+/// 20 slides with 100 shapes each.
+#[test]
+#[ignore = "a measurement"]
+fn how_long_a_frame_takes_in_a_presentation() {
+    let shape = |slide: usize, at: usize| {
+        let place = placed(
+            (at % 10) as i64 * 900_000,
+            (at / 10) as i64 * 680_000,
+            800_000,
+            600_000,
+        );
+        let kind = ["shape", "shape", "picture"][at % 3];
+        let text = (at % 3 == 0).then_some(at / 3);
+        let words = json!([{"text": format!("Slide {slide}, tide {at}"), "locked": [], "runs": [],
+            "align": null, "level": 0, "list": null}]);
+        json!({"id": at + 2, "name": format!("Tide {at}"), "kind": kind, "placeholder": null,
+            "geometry": place, "inherited": false, "grouped": false,
+            "fill": {"paint": "solid", "color": "cfe2f3"},
+            "line": {"paint": null, "width": null}, "text": text,
+            "paragraphs": if text.is_some() { words } else { json!([]) }})
+    };
+    let slide = |slide: usize| {
+        let shapes: Vec<Value> = (0..100).map(|at| shape(slide, at)).collect();
+        json!({"hidden": false, "layout": 0, "notes": false, "shapes": shapes})
+    };
+    let slides: Vec<Value> = (1..=20).map(slide).collect();
+    let deck = json!({"kind": "deck", "holds": {"width": SLIDE.0, "height": SLIDE.1,
+        "layouts": [{"name": "Title"}], "slides": slides}});
+    let mut cx = with_letters();
+    let mut stage = open_as("tides.pptx", "pptx", &deck, &mut cx);
+    says(&mut stage, "Slide 1 with 100 shapes", &mut cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), &cx);
+    let middle = view.debug_bounds("slide-canvas").unwrap().center();
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_down(middle, left, plain);
+    let what = "Presentation, a shape is moved among 100";
+    times(what, 300, |at| {
+        let to = middle + point(px((at % 60) as f32 + 1.), px((at % 40) as f32));
+        view.simulate_mouse_move(to, left, plain);
+    });
+    view.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    view.simulate_mouse_up(middle, left, plain);
+    tab_until(&stage, "Slide 1: ", &mut cx);
+    // Both the key and letting go of it, which is more than one frame.
+    let what = "Presentation, another of 20 slides";
+    let mut taken = vec![];
+    for _ in 1..20 {
+        stage.press("tab", &mut cx);
+        let start = std::time::Instant::now();
+        stage.press("enter", &mut cx);
+        taken.push(start.elapsed().as_micros().to_string());
+    }
+    println!("frames: {what} | {}", taken.join(" "));
+    assert!(stage.page(&mut cx).contains("Slide 20 with 100 shapes"));
+}

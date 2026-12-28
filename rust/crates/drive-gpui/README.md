@@ -66,6 +66,19 @@ where it was taken.
 through a document. Text that stands by itself is a `kit::paragraph` or a `kit::note`, so screen readers find it.
 [A test in the app](../../apps/desktop/src/drive_tests.rs) goes the whole way with the keyboard alone.
 
+## How long a frame takes
+
+[`rust-frames.yml`](../../../.github/workflows/rust-frames.yml) times the frames of a workbook and a CSV file with 10,000 × 100
+cells, scrolled in both directions, and of a presentation with 20 slides and 100 shapes on each. The limit is 16.7 ms in the
+95th percentile. It counts what the app works out, with a screen reader on, and not the graphics card. GitHub's machines vary,
+so what counts is a run on a real computer:
+
+```sh
+for what in workbook csv_file presentation; do
+  cargo test --release --locked -p aulora-desktop "how_long_a_frame_takes_in_a_$what" -- --ignored --nocapture
+done
+```
+
 ## Not here yet
 
 - Taking a mark out of a PDF once it is saved. The version before it can be made current again.
