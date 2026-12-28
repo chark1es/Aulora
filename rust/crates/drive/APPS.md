@@ -40,7 +40,7 @@ bytes whenever `Disk::Read` asks, also after a restart. Give nothing if it isn't
 
 **Memory.** Text, tables, documents and slides come as a whole in `Sheet::content`. A file has at most 100 MB.
 - Draw only the rows in view. [`look::lines` and `look::tables`](../client-edit/src/look.rs) make plain lines and cells of
-  every kind, and cut a table at 20,000 rows and 200 columns.
+  every kind. A table has all its rows and columns, up to a million and 16,384, so draw only the columns in view too.
 - Pages of a PDF aren't in here. [`pages::Column`](../client-files/src/pages.rs) says which are in view and which pictures
   to load. [The desktop's view](../pdf-view/src/pages.rs) shows the order. Let go of pictures that are out of view.
 - A sheet of Google comes in windows: `Drive::show_cells`.

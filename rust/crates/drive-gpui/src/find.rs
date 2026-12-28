@@ -4,16 +4,22 @@
 
 use std::ops::Range;
 
-use aulora_client_edit::find::{Phrase, said, step};
+use aulora_api::documents::Content;
+use aulora_client_edit::{
+    find::{Phrase, said, step},
+    grid::Area,
+};
 use aulora_ui_gpui::{Field, kit};
 use gpui::{
     Context, Div, FocusHandle, Focusable as _, KeyDownEvent, Modifiers, Role, SharedString,
     Subscription, Window, div, prelude::*,
 };
 
-use crate::paper::Shows;
+use crate::paper::{Place, Shows};
 
 const FIND: &str = "Find in this file";
+const SOME: &str =
+    "Only the cells that were loaded are searched. “Show all of it” has the others too.";
 
 /// One place that has the words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +28,8 @@ pub enum Hit {
     Letters(Range<usize>),
     /// This line of a text that is only read.
     Row(usize),
+    /// A cell or a line of a document.
+    At(Place),
 }
 
 /// What somebody looks for in one view.
@@ -38,14 +46,59 @@ pub struct Finding {
 pub trait Finds: Shows {
     fn finding(&self) -> Option<&Finding>;
     fn finding_mut(&mut self) -> &mut Option<Finding>;
-    /// Whether there is anything to look through now.
-    fn can_find(&self) -> bool;
-    /// Every place in the order of the file.
-    fn places(&self, phrase: &Phrase) -> Vec<Hit>;
-    /// Brings one into view. The keyboard stays where it is.
-    fn reveal(&mut self, hit: &Hit, w: &mut Window, cx: &mut Context<Self>);
     /// Where the keyboard goes when nobody looks any more.
     fn after_find(&self, cx: &Context<Self>) -> FocusHandle;
+
+    /// Whether there is anything to look through now.
+    fn can_find(&self) -> bool {
+        self.paper().held.is_some()
+    }
+
+    /// Every place in the order of the file.
+    fn places(&self, phrase: &Phrase) -> Vec<Hit> {
+        self.places_on_paper(phrase)
+    }
+
+    /// Those in the tables or the lines that are drawn.
+    fn places_on_paper(&self, phrase: &Phrase) -> Vec<Hit> {
+        let Some(held) = &self.paper().held else {
+            return vec![];
+        };
+        if matches!(held.content, Content::Grid(_) | Content::Workbook(_)) {
+            let cells = phrase.in_tables(&held.tables).into_iter();
+            let place = |(table, row, column)| Place::Cell { table, row, column };
+            cells.map(|cell| Hit::At(place(cell))).collect()
+        } else {
+            let lines = phrase.in_lines(&held.lines).into_iter();
+            lines.map(|line| Hit::At(Place::Line(line))).collect()
+        }
+    }
+
+    /// Brings one into view. The keyboard stays where it is.
+    fn reveal(&mut self, hit: &Hit, _: &mut Window, cx: &mut Context<Self>) {
+        if let Hit::At(place) = hit {
+            self.go_to(*place, cx);
+        }
+    }
+
+    /// Whether the keyboard is in the field. Then no key is for the document.
+    fn is_looking(&self, w: &Window, cx: &Context<Self>) -> bool {
+        let finding = self.finding();
+        finding.is_some_and(|finding| finding.field.focus_handle(cx).is_focused(w))
+    }
+
+    /// The document shows where the words are.
+    fn mark_hits(&mut self) {
+        let place = |hit: &Hit| match hit {
+            Hit::At(place) => Some(*place),
+            Hit::Letters(_) | Hit::Row(_) => None,
+        };
+        let (all, at) = self.finding().map_or((vec![], None), |finding| {
+            let all = finding.hits.iter().filter_map(place);
+            (all.collect(), finding.at)
+        });
+        self.paper_mut().mark_found(all, at);
+    }
 
     /// Mod+F. Whoever looks already goes back to the field, and can type over what is there.
     fn begin_find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -89,8 +142,8 @@ pub trait Finds: Shows {
         self.count_hits(cx);
     }
 
-    /// The file reads differently now, or the words do. Whoever was at the third place is at the
-    /// third one that there is.
+    /// The file reads differently now, or the words do. Whoever was at a place stays there. If it
+    /// is gone, they are at the one that has its number now.
     fn count_hits(&mut self, cx: &mut Context<Self>) {
         let Some(finding) = self.finding() else {
             return;
@@ -100,9 +153,12 @@ pub trait Finds: Shows {
             .map(|phrase| self.places(&phrase))
             .unwrap_or_default();
         if let Some(finding) = self.finding_mut() {
-            finding.at = finding.at.filter(|at| *at < hits.len());
+            let own = finding.at.and_then(|at| finding.hits.get(at));
+            let same = own.and_then(|own| hits.iter().position(|hit| hit == own));
+            finding.at = same.or(finding.at.filter(|at| *at < hits.len()));
             finding.hits = hits;
         }
+        self.mark_hits();
         cx.notify();
     }
 
@@ -112,6 +168,7 @@ pub trait Finds: Shows {
         };
         finding.at = step(finding.at, finding.hits.len(), on);
         let hit = finding.at.and_then(|at| finding.hits.get(at)).cloned();
+        self.mark_hits();
         if let Some(hit) = hit {
             self.reveal(&hit, w, cx);
         }
@@ -120,6 +177,7 @@ pub trait Finds: Shows {
 
     fn end_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         *self.finding_mut() = None;
+        self.mark_hits();
         let next = self.after_find(cx);
         w.focus(&next, cx);
         cx.notify();
@@ -188,6 +246,22 @@ pub trait Finds: Shows {
             .child(self.press("find-end", "Done", true, cx, |this, w, cx| {
                 this.end_find(w, cx);
             }));
-        Some(div().flex_none().px_6().py_2().child(bar))
+        // Of a large sheet in Google.
+        let some = self.paper().part().filter(|part| {
+            let all = Area::new(0..part.size.0, 0..part.size.1);
+            !part.areas.iter().any(|own| own.holds(&all))
+        });
+        let some = some.map(|_| kit::note(colors, self.part("find-some"), SOME));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_1()
+                .px_6()
+                .py_2()
+                .child(bar)
+                .children(some),
+        )
     }
 }

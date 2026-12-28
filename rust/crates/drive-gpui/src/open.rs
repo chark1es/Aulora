@@ -551,6 +551,8 @@ impl FileView {
             self.answer(None, w, cx);
         } else if plain && self.marks_key(event, w, cx) {
             // It was for a mark.
+        } else if self.is_looking(w, cx) {
+            return;
         } else {
             // The field of a text has its own way of scrolling.
             let writes = self.writing.is_some() && self.looking.is_none();
@@ -1110,7 +1112,7 @@ impl FileView {
         let finding = self.finding.as_ref();
         let row = |hit: &Hit| match hit {
             Hit::Row(at) => Some(*at),
-            Hit::Letters(_) => None,
+            Hit::Letters(_) | Hit::At(_) => None,
         };
         let found: Vec<usize> =
             finding.map_or_else(Vec::new, |own| own.hits.iter().filter_map(row).collect());
@@ -1266,10 +1268,6 @@ impl Finds for FileView {
         &mut self.finding
     }
 
-    fn can_find(&self) -> bool {
-        self.text().is_some()
-    }
-
     fn places(&self, phrase: &Phrase) -> Vec<Hit> {
         match self.text() {
             Some((text, true)) => phrase
@@ -1282,7 +1280,7 @@ impl Finds for FileView {
                 .into_iter()
                 .map(Hit::Row)
                 .collect(),
-            None => vec![],
+            None => self.places_on_paper(phrase),
         }
     }
 
@@ -1297,6 +1295,7 @@ impl Finds for FileView {
                 .paper
                 .rows()
                 .scroll_to_item(*at, ScrollStrategy::Center),
+            Hit::At(place) => self.go_to(*place, cx),
         }
     }
 

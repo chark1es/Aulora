@@ -19,6 +19,8 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`find`](src/find.rs) | Mod+F in what is open: the field, the count, the next and the previous place. Each view says where the words are |
 | [`paper`](src/paper.rs) | Lines and tables on screen, and changing one of them. Files and Google documents share it |
 | [`open/marks`](src/open/marks.rs) | Highlights, comments and drawings in a PDF, also removing those that are saved, over the pages of [`aulora-pdf-view`](../pdf-view/README.md) |
+| [`canvas`](src/canvas.rs) | A presentation, one slide at a time: choosing, moving, resizing, turning and painting its shapes |
+| [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
 | Route | Screen |
@@ -33,7 +35,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 the first page goes to its field. The server looks through all names.
 
 **What can be changed here:** text and code; cells, rows, columns and sheets of Excel and CSV files; lines, paragraphs and
-tables of Word files; text and slides of PowerPoint files; and pictures, which can be turned and cut. The rules are in
+tables of Word files; text, slides and shapes of PowerPoint files; and pictures, which can be turned and cut. The rules are in
 [`aulora-client-edit`](../client-edit/README.md). Everything else is shown, saved to the computer, or replaced by an upload.
 
 **Uploads and what isn't saved go on without a tab.** The model of an account stays while somebody is signed in there.
@@ -48,6 +50,13 @@ that they can read, the screen asks once for all files. Nothing leaves until eve
 nothing. PDFs and Office files aren't looked at. For a picture that is here already the server looks, also at its older
 versions, and the others can get a copy that says nothing.
 
+**A slide shows where things are, not how they look in the end.** The server doesn't tell its background, the design's own
+letters or what is in a picture or a chart, and the screen says so. A shape is saved when somebody lets go of it. With the
+keyboard that is a moment after the last key, so that ten presses are one step.
+
+**A Google Sheet comes in pieces.** The cells in view are asked for once nobody scrolls any more. Until they are here they
+say so, and nobody can type over them.
+
 **Connecting to Google, picking files and disconnecting** are on the page `connections` of `aulora-ui-connections`. Drive
 only leads there, and looks at the picks when somebody comes back.
 
@@ -57,6 +66,19 @@ where it was taken.
 **Everybody can use it.** A form takes the keyboard and gives it back, Escape closes it, and Page Up and Page Down go
 through a document. Text that stands by itself is a `kit::paragraph` or a `kit::note`, so screen readers find it.
 [A test in the app](../../apps/desktop/src/drive_tests.rs) goes the whole way with the keyboard alone.
+
+## How long a frame takes
+
+[`rust-frames.yml`](../../../.github/workflows/rust-frames.yml) times the frames of a workbook and a CSV file with 10,000 × 100
+cells, scrolled in both directions, and of a presentation with 20 slides and 100 shapes on each. The limit is 16.7 ms in the
+95th percentile. It counts what the app works out, with a screen reader on, and not the graphics card. GitHub's machines vary,
+so what counts is a run on a real computer:
+
+```sh
+for what in workbook csv_file presentation; do
+  cargo test --release --locked -p aulora-desktop "how_long_a_frame_takes_in_a_$what" -- --ignored --nocapture
+done
+```
 
 ## Not here yet
 

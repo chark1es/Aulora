@@ -279,6 +279,7 @@ pub fn at_cell(content: &Content, table: &Table, (row, column): (usize, usize)) 
         return vec![];
     }
     let own = table.get(row, column);
+    let own = own.as_deref();
     let marks = own.map(|cell| cell.marks).unwrap_or_default();
     let change = |format| {
         let range = name_of(row, column);
