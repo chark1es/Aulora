@@ -49,7 +49,10 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 - **`sort_by`** changes the order of every `list`: last changed, last made, or by title. The device remembers it, and
   forgets it with the notes when access ends.
 - **`composes`** says that the keyboard is in the middle of a word, as with Japanese and Chinese. Nobody else gets half
-  a word then. A view can also keep such a text to itself, and hand it over once the word is done.
+  a word then: it is saved once the word is done, and until then it is a draft on this device. After 30 seconds without
+  a letter (`COMPOSING_MS`) it is saved all the same. Android's keyboards compose every word, also in English, and don't
+  end the last one, which would never be saved otherwise. Nobody takes that long to choose a sign. Leaving the note, being
+  done with it (`end_writing`) and closing the app (`pause`) end the word at once, so nothing waits then. A view can also keep such a text to itself, and hand it over once the word is done.
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
 - **A field takes the text over** when `Page::version` is another one than before. Typing changes it too, for the
   other views of the same note. The field that someone types in has that text already: remember the new version right

@@ -372,10 +372,6 @@ fn half_a_word_stays_on_the_device() {
     assert!(hand.change().is_none() && hand.page("a").is_unsaved());
     let kept = |want: &Want| matches!(want, Want::Keep(Job(Work::Draft { .. })));
     assert!(hand.wants.iter().any(kept));
-    // The app goes out of sight, and that changes nothing.
-    hand.call(Notebook::pause);
-    hand.pass(5_000);
-    assert!(hand.change().is_none());
     // It ends as it was.
     composing(&mut hand, false);
     hand.pass(1499);
@@ -394,6 +390,15 @@ fn half_a_word_stays_on_the_device() {
     let (act, update) = hand.update();
     assert_eq!(update.body.as_deref(), Some("one か k"));
     hand.done(act, Ok(json!(3)));
+
+    // So is whoever closes the app.
+    hand.call(|book, now| book.begin_writing(&id("a"), now));
+    composing(&mut hand, true);
+    hand.write("a", "one か ka");
+    hand.call(Notebook::pause);
+    let (act, update) = hand.update();
+    assert_eq!(update.body.as_deref(), Some("one か ka"));
+    hand.done(act, Ok(json!(4)));
 
     // A keyboard that never ends a word doesn't keep it from the others for good.
     hand.call(|book, now| book.begin_writing(&id("a"), now));
