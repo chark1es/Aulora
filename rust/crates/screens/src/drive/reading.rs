@@ -56,6 +56,8 @@ pub(crate) struct Reading {
     /// The first column of it that is shown.
     pub column: usize,
     pub most: usize,
+    /// Numbers are written as people do it there.
+    region: Region,
 }
 
 impl Default for Reading {
@@ -68,13 +70,19 @@ impl Default for Reading {
             sheet: 0,
             column: 0,
             most: ROWS,
+            region: Region::default(),
         }
     }
 }
 
 impl Reading {
+    /// Whether the phone is in another region than when this was read.
+    fn has_moved(&mut self, region: Region) -> bool {
+        std::mem::replace(&mut self.region, region) != region
+    }
+
     /// Follows what is there of this version of the file now.
-    pub fn follow(&mut self, sheet: Option<&Sheet>, revision: Option<i64>) {
+    pub fn follow(&mut self, sheet: Option<&Sheet>, revision: Option<i64>, region: Region) {
         let found = sheet.zip(revision);
         let found = found.and_then(|(sheet, own)| Some((sheet, own, sheet.content_of(own)?)));
         let Some((sheet, revision, content)) = found else {
@@ -85,7 +93,7 @@ impl Reading {
             return;
         };
         let (parts, all) = sheet.progress(revision);
-        if is_due(self.from, (revision, parts), all) {
+        if self.has_moved(region) || is_due(self.from, (revision, parts), all) {
             self.from = Some((revision, parts));
             let viewer = sheet.shown().map(|shown| shown.viewer);
             self.read(content, viewer);
@@ -93,7 +101,7 @@ impl Reading {
     }
 
     /// The same for a Google document as a whole. The one before stays until a newer one is here.
-    pub fn follow_doc(&mut self, doc: Option<&Doc>) {
+    pub fn follow_doc(&mut self, doc: Option<&Doc>, region: Region) {
         let whole = doc.and_then(Doc::overview);
         let found = whole.and_then(|own| Some((own.modified_at()?, own.content()?)));
         let Some((at, content)) = found else {
@@ -103,7 +111,7 @@ impl Reading {
             return;
         };
         let from = Some((at, 1));
-        if self.from != from {
+        if self.has_moved(region) || self.from != from {
             self.from = from;
             self.read(content, None);
         }
@@ -133,8 +141,7 @@ impl Reading {
             }
             Content::Workbook(_) | Content::Grid(_) => {
                 self.is_book = true;
-                // Nobody tells the region of a phone yet, so numbers have a point.
-                self.tables = look::tables(content, Region::default());
+                self.tables = look::tables(content, self.region);
                 self.show_sheet(self.sheet);
             }
             // The app draws these from their bytes, or from pictures of the server.
@@ -208,7 +215,7 @@ impl Reading {
     }
 
     fn read_table(&mut self, table: &documents::Table) {
-        let mut own = Table::new(String::new(), Region::default());
+        let mut own = Table::new(String::new(), self.region);
         for (row, cells) in table.rows.iter().enumerate() {
             if self.is_full() {
                 break;

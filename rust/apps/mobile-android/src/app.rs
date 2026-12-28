@@ -331,6 +331,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     let own = notices::Files::new(folder.as_deref());
     client.use_notices(own.kept().as_deref(), notices::zone(unix()));
     client.use_zone(notices::zone_name(env)?, notices::offset);
+    client.use_region(&notices::region(env)?);
     let context = context.get_application_context(env)?;
     // Before anything asks for an address.
     if let Some(wakers) = wakers(env, &context) {
@@ -1703,10 +1704,11 @@ impl App {
         if !shown {
             return Ok(());
         }
-        // Both can be others since someone last looked.
-        let name = notices::zone_name(env)?;
+        // All of these can be others since someone last looked.
+        let (name, region) = (notices::zone_name(env)?, notices::region(env)?);
         self.run(env, |client, now| {
             client.use_zone(name, notices::offset);
+            client.use_region(&region);
             client.zone(notices::zone(unix()), now)
         })?;
         notices::hide_unknown(env, &self.context)?;

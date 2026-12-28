@@ -7,6 +7,7 @@ use aulora_api::{
     Failure, Id,
     files::{File, Person, Shelf},
 };
+use aulora_client_edit::region::Region;
 use aulora_client_files::{
     link::{HAS_ENDED, ends},
     pages::MOST_BYTES,
@@ -633,7 +634,13 @@ impl Desk {
     }
 
     /// Asks for what the pages about Google Drive show.
-    fn follow_google(&mut self, accounts: &mut Accounts, old: &Wanted, now: Now) -> Outcome {
+    fn follow_google(
+        &mut self,
+        accounts: &mut Accounts,
+        old: &Wanted,
+        region: Region,
+        now: Now,
+    ) -> Outcome {
         let mut out = Outcome::default();
         if self.wanted.is_google && !old.is_google {
             out.join(self.call(accounts, now, |drive, now| drive.open_google(now)));
@@ -690,7 +697,7 @@ impl Desk {
         }
         let drive = self.runner.drive();
         for (doc, reading) in &mut self.docs {
-            reading.follow_doc(drive.doc(doc));
+            reading.follow_doc(drive.doc(doc), region);
         }
         out
     }
@@ -1061,7 +1068,13 @@ impl Desk {
     }
 
     /// Opens what these screens need, and closes what only the others did.
-    pub(super) fn follow(&mut self, accounts: &mut Accounts, wanted: Wanted, now: Now) -> Outcome {
+    pub(super) fn follow(
+        &mut self,
+        accounts: &mut Accounts,
+        wanted: Wanted,
+        region: Region,
+        now: Now,
+    ) -> Outcome {
         let mut out = Outcome::default();
         let old = std::mem::replace(&mut self.wanted, wanted);
         // Whoever goes away from a question has said no.
@@ -1126,7 +1139,7 @@ impl Desk {
                 out.join(self.call(accounts, now, |drive, now| drive.history(&file, now)));
             }
         }
-        out.join(self.follow_google(accounts, &old, now));
+        out.join(self.follow_google(accounts, &old, region, now));
         out.join(self.follow_old(accounts, now));
         self.follow_names(now);
         let drive = self.runner.drive();
@@ -1146,10 +1159,10 @@ impl Desk {
         for (file, reading) in &mut self.readings {
             let sheet = drive.file(file);
             let revision = sheet.and_then(|sheet| Some(sheet.content()?.0));
-            reading.follow(sheet, revision);
+            reading.follow(sheet, revision, region);
         }
         for ((file, revision), reading) in &mut self.old {
-            reading.follow(drive.file(file), Some(*revision));
+            reading.follow(drive.file(file), Some(*revision), region);
         }
         out
     }

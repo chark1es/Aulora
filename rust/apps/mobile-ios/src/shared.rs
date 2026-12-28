@@ -14,7 +14,7 @@ use aulora_client_notices::{Cue, Notice};
 use aulora_screens::apart::Ledgers;
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_foundation::{
-    NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary, NSFileManager, NSString,
+    NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary, NSFileManager, NSLocale, NSString,
     NSTimeZone,
 };
 use objc2_user_notifications::{UNMutableNotificationContent, UNNotificationSound};
@@ -84,6 +84,12 @@ pub fn offset(at: i64) -> i64 {
 /// What the zone is called, such as `Europe/Berlin`.
 pub fn zone_name() -> String {
     NSTimeZone::localTimeZone().name().to_string()
+}
+
+/// The region that somebody has chosen for numbers and days, such as `de_DE`. The language of the
+/// app can be another one.
+pub fn region() -> String {
+    NSLocale::currentLocale().localeIdentifier().to_string()
 }
 
 /// In one step, so that the other process never finds half of it.

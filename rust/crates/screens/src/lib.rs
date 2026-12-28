@@ -69,6 +69,7 @@ use aulora_account::{
 };
 use aulora_api::{Id, chat::Unread, identity::Device};
 use aulora_client_chat::unread::{describe, label};
+use aulora_client_edit::region::Region;
 use aulora_connections::Order;
 use aulora_conversation::{Slot, Talks};
 use aulora_notices::Notices;
@@ -325,6 +326,8 @@ pub struct Client {
     calling: Calling,
     /// Where the phone is.
     zone: Zone,
+    /// How people write numbers there.
+    region: Region,
     /// For the outbox of an account, until someone passes them on.
     orders: Vec<(u64, Order)>,
     /// The meetings whose door has opened to this person, until they are in.
@@ -396,6 +399,7 @@ impl Client {
             saved: None,
             calling: Calling::default(),
             zone: Zone::default(),
+            region: Region::default(),
             orders: vec![],
             entering: vec![],
             sharing: None,

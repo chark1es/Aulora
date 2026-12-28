@@ -295,6 +295,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     without_backup(notices.folder());
     client.use_notices(notices.kept().as_deref(), shared::zone());
     client.use_zone(shared::zone_name(), shared::offset);
+    client.use_region(&shared::region());
     let file = File::new(folder.join("open"));
     let note = Note::begin(folder.join("reopening"), file.read(), &mut client);
     let tuning = File::new(folder.join("calls"));
@@ -1729,6 +1730,7 @@ impl App {
             self.notices.comes();
             self.run(|client, now| {
                 client.use_zone(shared::zone_name(), shared::offset);
+                client.use_region(&shared::region());
                 let mut todo = client.zone(shared::zone(), now);
                 todo.extend(self.notices.take_over(client, now));
                 todo

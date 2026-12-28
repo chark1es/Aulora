@@ -83,6 +83,13 @@ bind! { TimeZone => "java.util.TimeZone",
     },
 }
 
+bind! { Locale => "java.util.Locale",
+    methods {
+        static fn get_default() -> Locale,
+        fn to_language_tag() -> JString,
+    },
+}
+
 bind! { Map => "java.util.Map",
     methods { fn get(key: JObject) -> JObject },
 }
