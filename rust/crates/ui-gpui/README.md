@@ -57,14 +57,19 @@ register(Board { /* … */ });
   1. `Screen::unsaved` says whether the screen holds work that is nowhere else.
      The shell then asks before the screen is closed or replaced, and the app
      before it ends. If the feature keeps its drafts elsewhere, return `false`.
-  2. `Screen::draft` returns all of that work in one string, in any format. When
+  2. `Screen::revision` changes with every change to that work. An answer to
+     "Discard?" counts only for the work that the question was about. Return 0 if
+     `draft` has everything, or if there is never any work.
+  3. `Screen::draft` returns all of that work in one string, in any format. When
      the tab moves to another window, or its window comes back from the tray, the
      new screen gets it through `Screen::restore_draft`. It never goes to disk.
-  3. The new screen confirms: right after `restore_draft`, its own `draft` must
-     return the same string. Only then does the old screen go. If it doesn't, the
-     tab stays where it was, and the shell says so.
-  4. A screen that says `unsaved` without a `draft` can't move. The shell refuses,
-     and closing its window asks, even if the app goes on in the tray.
+  4. The new screen confirms: right after `restore_draft`, its own `draft` must
+     return the same string. Only then does the old screen go. If it doesn't, a
+     tab that was moving stays where it was. A window from the tray has no old one
+     to go back to, so it shows `Screen::draft_in_words` once, to copy.
+  5. A screen that says `unsaved` without a `draft` can't move. The shell refuses,
+     and closing its window asks, even if the app goes on in the tray. After
+     "Discard" the work is gone, and nobody asks again.
 - **Late answers.** A `Host` belongs to one screen. `set_title`, `open` and `close`
   do nothing once the tab shows another one, also on the same route.
 - **Two tabs on one object** call `Feature::open` twice. Keep the object in one
