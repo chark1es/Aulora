@@ -12,6 +12,7 @@ use aulora_api::{
     Code, Id,
     calls::{Granted, Media, Relay, SeatState},
     guests::{GuestMedia, GuestOptOut, GuestPerson, GuestRoom, path},
+    read,
     transcripts::AudioTicket,
 };
 use aulora_client_calls::{
@@ -27,7 +28,6 @@ use aulora_web_call::{
 };
 use aulora_web_client::Http;
 use js_sys::Array;
-use serde::Deserialize;
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -121,7 +121,7 @@ fn alert() -> HtmlElement {
 }
 
 pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
-    let room = GuestRoom::deserialize(view.get("room")?).ok()?;
+    let room = read::<GuestRoom>(view.get("room")?)?;
     let Entry {
         http,
         token,
@@ -275,8 +275,8 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
 
 impl Running for Room {
     fn hear(&self, view: &Value) {
-        let found = view.get("room").map(GuestRoom::deserialize);
-        let Some(Ok(room)) = found else { return };
+        let found = view.get("room").and_then(read::<GuestRoom>);
+        let Some(room) = found else { return };
         self.version.set(self.version.get() + 1);
         let version = self.version.get();
         self.act(|session, now| guest::follow(session, &room, version, now));
