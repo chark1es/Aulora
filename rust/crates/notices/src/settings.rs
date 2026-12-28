@@ -36,6 +36,11 @@ pub struct Sounds {
     pub message: bool,
     pub mention: bool,
     pub ring: bool,
+    /// Someone comes into the call that this person is in. Whoever plays the sounds of calls
+    /// looks at these three, and at the volume. No notice brings them.
+    pub joined: bool,
+    pub left: bool,
+    pub connected: bool,
     /// In percent.
     pub volume: u8,
 }
@@ -46,6 +51,9 @@ impl Default for Sounds {
             message: true,
             mention: true,
             ring: true,
+            joined: true,
+            left: true,
+            connected: true,
             volume: 70,
         }
     }
