@@ -131,6 +131,10 @@ impl Screen for WorkspaceScreen {
     fn revision(&self, _: &App) -> u64 {
         0
     }
+    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        let chat = self.0.read(cx).chat.clone();
+        chat.is_some_and(|chat| chat.update(cx, |chat, cx| chat.find(w, cx)))
+    }
 }
 
 struct WorkspaceView {

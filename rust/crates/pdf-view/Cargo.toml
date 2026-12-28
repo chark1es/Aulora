@@ -1,0 +1,20 @@
+[package]
+name = "aulora-pdf-view"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
+aulora-client-files = { path = "../client-files" }
+aulora-feature = { path = "../feature" }
+aulora-local-files = { path = "../local-files" }
+aulora-ui-gpui = { path = "../ui-gpui" }
+gpui.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+aulora-feature = { path = "../feature", features = ["fixtures"] }
+gpui = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

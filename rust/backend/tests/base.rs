@@ -1,15 +1,15 @@
 //! The rules that every feature relies on, shown with a small feature.
 mod support;
 
-use aulora_api::{Client, Code, Command, EPOCH_MS, Id, Query, Server};
+use aulora_api::{Call, Client, Code, Command, EPOCH_MS, Id, Query, Server};
 use aulora_backend::{
-    Answer, Ctx, Error, Event, Handle, Job, Module, Result, Run, Stream, View, check, execute,
-    limit, query, run_next,
+    Answer, Ctx, Error, Event, Handle, Job, Module, Result, Run, SETTLE, Stream, View, check,
+    execute, limit, query, run_next,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
-use support::{Fixture, call, server};
+use std::time::{Duration, Instant};
+use support::{Fixture, Socket, call, server};
 
 const TABLES: &str = "
     CREATE TABLE readers (list text, user_id text, PRIMARY KEY (list, user_id));
@@ -451,11 +451,11 @@ async fn nothing_arrives_once_a_revocation_has_answered() {
         list: "a".into(),
         user: Id::new("theo").unwrap(),
     };
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     execute(state, &mira, &call("remove", server.now(), &remove))
         .await
         .unwrap();
-    assert!(started.elapsed() >= aulora_backend::SETTLE);
+    assert!(started.elapsed() >= SETTLE);
     let after = call("after", server.now(), &add(&["a"], "secret"));
     execute(state, &mira, &after).await.unwrap();
     let Some(Server::Closed { error, .. }) = theo.next().await else {
@@ -465,6 +465,126 @@ async fn nothing_arrives_once_a_revocation_has_answered() {
     assert!(theo.quiet(Duration::from_secs(1)).await);
     theo.subscribe("list:a", Some(0)).await;
     assert!(matches!(theo.next().await, Some(Server::Closed { .. })));
+    server.close().await;
+}
+
+fn done(op: &str, output: Value) -> Option<Server> {
+    let op = Id::new(op).unwrap();
+    Some(Server::Done { op, output })
+}
+
+/// Mira's socket, which follows list a, and Theo's, which follows list b.
+async fn mira_and_theo(server: &Fixture) -> [Socket; 2] {
+    let mut sockets = Vec::new();
+    for (user, list) in [("mira", "a"), ("theo", "b")] {
+        allow(server, list, user).await;
+        let (_, token) = server.sign_in(user).await;
+        let mut socket = server.connect(&token).await;
+        socket.subscribe(&format!("list:{list}"), None).await;
+        socket.next().await;
+        assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
+        sockets.push(socket);
+    }
+    sockets.try_into().ok().unwrap()
+}
+
+fn without_theo(op: &str, epoch: i64) -> Call {
+    let remove = Remove {
+        list: "b".into(),
+        user: Id::new("theo").unwrap(),
+    };
+    call(op, epoch, &remove)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_goes_on_while_its_revoking_command_waits() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    let [mut mira, mut theo] = mira_and_theo(&server).await;
+    allow(&server, "a", "zoe").await;
+    allow(&server, "b", "zoe").await;
+    let (zoe, _) = server.sign_in("zoe").await;
+    let state = &server.state;
+
+    let remove = without_theo("remove", mira.epoch);
+    let started = Instant::now();
+    mira.send(&Client::Command(remove.clone())).await;
+    // So it is committed, and its answer waits from here on.
+    assert!(matches!(theo.next().await, Some(Server::Closed { .. })));
+
+    let written = Instant::now();
+    let hello = call("hello", server.now(), &add(&["a"], "hello"));
+    execute(state, &zoe, &hello).await.unwrap();
+    assert_eq!(mira.next().await, event(1, Some("hello")));
+    assert!(written.elapsed() < Duration::from_secs(1));
+    // Asking what became of it doesn't bring the answer any earlier.
+    let asked = Instant::now();
+    mira.send(&Client::Check(remove)).await;
+    mira.send(&Client::Ping).await;
+    assert_eq!(mira.next().await, Some(Server::Pong));
+    let own = call("own", mira.epoch, &add(&["a"], "own"));
+    mira.send(&Client::Command(own)).await;
+    let Some(Server::Done { op, .. }) = mira.next().await else {
+        panic!("the second command wasn't answered");
+    };
+    assert_eq!(op.as_str(), "own");
+    assert_eq!(mira.next().await, event(2, Some("own")));
+
+    for since in [started, asked] {
+        assert_eq!(mira.next().await, done("remove", Value::Null));
+        assert!(since.elapsed() >= SETTLE);
+    }
+    let secret = call("secret", server.now(), &add(&["b"], "secret"));
+    execute(state, &zoe, &secret).await.unwrap();
+    assert!(theo.quiet(Duration::from_secs(1)).await);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_with_many_waiting_answers_reads_on_later() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    let [mut mira, _theo] = mira_and_theo(&server).await;
+    let started = Instant::now();
+    let ops: Vec<String> = (0..20).map(|i| format!("remove-{i}")).collect();
+    for op in &ops {
+        let remove = without_theo(op, mira.epoch);
+        mira.send(&Client::Command(remove)).await;
+    }
+    // Everyone is answered, in turn and not too early.
+    for op in &ops {
+        assert_eq!(mira.next().await, done(op, Value::Null));
+        assert!(started.elapsed() >= SETTLE);
+    }
+    // The last four were read only after the first answers had left.
+    assert!(started.elapsed() >= 2 * SETTLE);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_waits_is_dropped_with_its_session() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    let [mut mira, mut theo] = mira_and_theo(&server).await;
+    let remove = without_theo("remove", mira.epoch);
+    mira.send(&Client::Command(remove.clone())).await;
+    assert!(matches!(theo.next().await, Some(Server::Closed { .. })));
+    // Without a wake, so that only the check before the answer can notice.
+    sqlx::query("UPDATE sessions SET revoked_at = 1 WHERE user_id = 'mira'")
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    assert_eq!(mira.next().await, Some(Server::SignInRequired));
+    assert_eq!(mira.next().await, None);
+    // The command stays done, and the next connection can ask about it.
+    server.advance(1);
+    let (_, token) = server.sign_in("mira").await;
+    let mut again = server.connect(&token).await;
+    again.send(&Client::Check(remove)).await;
+    assert_eq!(again.next().await, done("remove", Value::Null));
     server.close().await;
 }
 

@@ -145,10 +145,6 @@ impl Paper {
         (self.held, self.is_old, self.slide) = (Some(held), false, None);
     }
 
-    pub fn scroll(&self) -> &ScrollHandle {
-        &self.scroll
-    }
-
     pub fn rows(&self) -> &UniformListScrollHandle {
         &self.rows
     }
@@ -210,6 +206,10 @@ impl Paper {
 pub trait Works {
     /// As [`Screen::revision`](aulora_ui_gpui::features::Screen::revision): 0 if there is nothing.
     fn revision(&self, cx: &App) -> u64;
+    /// As [`Screen::find`](aulora_ui_gpui::features::Screen::find): false if it has no Find.
+    fn find(&self, _w: &mut Window, _cx: &mut App) -> bool {
+        false
+    }
 }
 
 fn marked<T: Styled>(text: T, marks: Marks) -> T {
