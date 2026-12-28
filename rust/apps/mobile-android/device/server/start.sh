@@ -53,9 +53,14 @@ for _ in {1..90}; do
 done
 [[ $ready = 200 ]] || { echo "start.sh: the server isn't ready. It said:" >&2; cat "$out/server.txt" >&2; exit 1; }
 node "$here/people.mjs"
+# Notes, a board, and somebody who does something while the app is open.
+ios=$(cd "$here/../../../mobile-ios/device" && pwd)
+node "$ios/sections.mjs" "$out/ids.json"
+nohup node "$ios/act.mjs" "$out/ids.json" --listen >"$out/act.txt" 2>&1 &
 
 "$here/../ready.sh" "$out"
 adb reverse tcp:38443 tcp:38443
+adb reverse tcp:38444 tcp:38444
 # Named as Android names the authorities that a person installs.
 name=$(openssl x509 -in "$work/ca.pem" -noout -subject_hash_old).0
 openssl x509 -in "$work/ca.pem" -outform DER -out "$work/$name"

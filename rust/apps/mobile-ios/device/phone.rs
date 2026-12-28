@@ -119,6 +119,17 @@ impl App {
         self.element(Kind::Text, text).wait();
     }
 
+    /// To the screen before. The button has the name of that one, or none.
+    pub fn back(&self) {
+        // SAFETY: the first button in the bar above the screen, and a gesture on it.
+        unsafe {
+            let bars: Retained<AnyObject> = msg_send![&*self.0, navigationBars];
+            let buttons: Retained<AnyObject> = msg_send![&*bars, buttons];
+            let first: Retained<AnyObject> = msg_send![&*buttons, firstMatch];
+            let () = msg_send![&*first, tap];
+        }
+    }
+
     /// A finger goes across the list from right to left.
     pub fn swipe_left(&self) {
         // SAFETY: the first table of the app, and a gesture on it.

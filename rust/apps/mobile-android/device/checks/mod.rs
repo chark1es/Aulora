@@ -1,7 +1,9 @@
-//! One file for each part of the M7 trial, and [`server`] for the app with a real server.
+//! One file for each part of the M7 trial, and [`server`] and [`boards`] for the app with a real
+//! server.
 
 mod accessibility;
 mod audio;
+mod boards;
 mod lifecycle;
 mod reopen;
 mod server;
@@ -49,6 +51,18 @@ const SERVER: &[(&str, Check)] = &[
     (
         "server: a server without calls says so",
         server::explains_calls,
+    ),
+    (
+        "boards: a card is made, moved, and found with a swipe",
+        boards::makes_and_moves,
+    ),
+    (
+        "boards: someone decides between two titles",
+        boards::two_write,
+    ),
+    (
+        "boards: a lost board goes, and the words for it stay",
+        boards::loses_it,
     ),
     ("server: signing out leaves nothing", server::signs_out),
     ("server: someone joins with an invite", server::joins),

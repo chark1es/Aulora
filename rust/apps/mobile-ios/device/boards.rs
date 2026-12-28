@@ -38,6 +38,8 @@ pub fn makes_and_moves() {
     app.element(Kind::Area, "Title of the new card").tap();
     app.types(&title);
     app.element(Kind::Button, "Add").tap();
+    // It stays open for the next card.
+    app.back();
     // Its row says more until the server has it.
     app.element(Kind::Row, &title).hold();
     app.element(Kind::Button, "Move to").tap();
@@ -80,7 +82,7 @@ pub fn two_write() {
     app.element(Kind::Row, &own).wait();
 }
 
-/// Somebody takes the board away while Theo writes a comment on it.
+/// Somebody takes the board away while Theo writes on it.
 pub fn loses_it() {
     let (name, title) = (once("Hut"), once("Roof"));
     let id = does("mira", "board.create", &format!(r#"{{"name": "{name}"}}"#));
@@ -88,8 +90,8 @@ pub fn loses_it() {
     does("mira", "board.create_card", &args);
     let app = board(&name);
     app.element(Kind::Row, &title).tap();
-    app.element(Kind::Row, "Write a comment").tap();
-    app.element(Kind::Area, "Comment").tap();
+    app.element(Kind::Row, "Add a description").tap();
+    app.element(Kind::Area, "Description").tap();
     app.types("Ask Nora first");
     let args = format!(r#"{{"board": {id}, "revision": 0, "private": true, "members": []}}"#);
     does("mira", "board.share", &args);

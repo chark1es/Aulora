@@ -105,7 +105,7 @@ A new check goes into [`server.rs`](../../rust/apps/mobile-ios/device/server.rs)
 taking a right away. It also listens on the Mac, so that a check can have somebody do that while the app is open, with
 `does` in `server.rs`. `prove.sh` can have a check leave such a step out, and then it has to fail. Files have no storage
 there yet, so those checks are only on Android. [`boards.rs`](../../rust/apps/mobile-ios/device/boards.rs) makes and moves
-a card, writes the same title as somebody else, and loses a board in the middle of a comment.
+a card, writes the same title as somebody else, and loses a board in the middle of a sentence. Android's checks do the same.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
