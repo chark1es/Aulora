@@ -32,11 +32,13 @@ want=$(printf '%s\n' "$digests" | sed -n "s/^\([0-9a-f]\{64\}\)  $name\$/\1/p")
 [ -n "$want" ] || fail "this copy names no version. Take install.sh from a release, or set AULORACTL"
 
 folder=${AULORA_BIN:-$HOME/.local/bin}
+# A name that begins with a dash would be an option of the commands below.
+case $folder in -*) folder=./$folder ;; esac
 mkdir -p "$folder"
 new=$(mktemp "$folder/auloractl.XXXXXX")
 trap 'rm -f -- "${new:?}"' EXIT
 
-url="https://github.com/chark1es/Aulora/releases/download/v$version/$name"
+url="https://github.com/chark1es/Aulora/releases/download/aulora-$version/$name"
 if command -v curl >/dev/null 2>&1; then
   curl --proto '=https' -fsSL --retry 3 --retry-connrefused "$url" -o "$new" || fail "$url can't be downloaded"
 elif command -v wget >/dev/null 2>&1; then

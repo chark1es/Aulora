@@ -5,7 +5,10 @@
 //! `meeting` ([`MeetingChange`]), `waiting` ([`WaitingChange`]), `lobby`
 //! ([`LobbyChange`](crate::guests::LobbyChange)) and `meetings`, which replaces
 //! everything. Older ones are in [`ListMeetings`].
-use crate::{Command, Id, Query, calls::Entry};
+use crate::{
+    Command, Id, Query,
+    calls::{Entry, VideoCodec},
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_TITLE: usize = 120;
@@ -261,6 +264,9 @@ requests! { Command:
         client: Id,
         #[serde(default)]
         takeover: bool,
+        /// See [`StartCall::decodes`](crate::calls::StartCall::decodes).
+        #[serde(default)]
+        decodes: Vec<VideoCodec>,
         /// Only after [`MeetingEntry::InUse`], and only if the person agreed.
         #[serde(default)]
         claim: Option<Claim>,

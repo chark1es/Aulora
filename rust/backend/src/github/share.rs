@@ -18,7 +18,7 @@ use aulora_api::{
     github::{GetPreview, MAX_LINKS, Preview, Resolve, Resolved, Shared},
 };
 
-const PREVIEW: &str = "github.preview";
+pub(super) const PREVIEW: &str = "github.preview";
 const PREVIEW_MS: i64 = 10 * 60 * 1000;
 
 /// The current state of a link, for this reader.

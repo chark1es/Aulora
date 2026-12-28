@@ -50,8 +50,26 @@ impl Edit {
         [place.to_string(), self.original.clone(), self.text.clone()]
     }
 
+    /// Finds the edit again. The app keeps only so much history, so the message itself
+    /// can be gone. What was typed then goes after the draft, because losing it would be
+    /// worse than finding it there.
+    pub fn restore(chat: &mut Chat, saved: [String; 3]) -> Option<Self> {
+        let [_, original, text] = saved.clone();
+        let edit = Self::from_saved(chat, saved);
+        if edit.is_none() && text != original && !text.trim().is_empty() {
+            let draft = chat.draft();
+            let draft = if draft.trim().is_empty() {
+                text
+            } else {
+                format!("{draft}\n\n{text}")
+            };
+            chat.edit(draft);
+        }
+        edit
+    }
+
     /// Nothing if the open conversation no longer has the message.
-    pub fn from_saved(chat: &Chat, [place, original, text]: [String; 3]) -> Option<Self> {
+    fn from_saved(chat: &Chat, [place, original, text]: [String; 3]) -> Option<Self> {
         let message = chat.messages().len().checked_sub(place.parse().ok()?)?;
         let edit = Self::start(chat, message)?;
         (edit.original == original).then_some(Self { text, ..edit })
@@ -142,5 +160,31 @@ mod tests {
 
         restored.open(1);
         assert_eq!(Edit::from_saved(&restored, saved), None);
+    }
+
+    #[test]
+    fn what_was_typed_outlives_the_message_that_it_was_for() {
+        let mut chat = Chat::default();
+        chat.open(2);
+        let message = send(&mut chat, "old");
+        for _ in 0..60 {
+            send(&mut chat, &"x".repeat(4000));
+        }
+        let mut edit = Edit::start(&chat, message).unwrap();
+        let unchanged = edit.to_saved(&chat);
+        edit.text = "hours of work".into();
+        let saved = edit.to_saved(&chat);
+        for (draft, expected) in [("", "hours of work"), ("draft", "draft\n\nhours of work")] {
+            chat.edit(draft.into());
+            let mut restored = Saved::capture(&chat).restore();
+            assert_eq!(Edit::restore(&mut restored, saved.clone()), None);
+            assert_eq!(restored.draft(), expected);
+        }
+        let mut restored = Saved::capture(&chat).restore();
+        assert_eq!(Edit::restore(&mut restored, unchanged), None);
+        assert_eq!(restored.draft(), "draft");
+        // With its message still there, the draft stays as it is.
+        assert!(Edit::restore(&mut chat, saved).is_some());
+        assert_eq!(chat.draft(), "draft");
     }
 }

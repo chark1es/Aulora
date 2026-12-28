@@ -1,0 +1,410 @@
+// Boards, with two people who work on them at the same time.
+import { expect, heading, phone, stage, test, view } from "./people.mjs";
+
+const column = (page, name) => view(page).getByRole("region", { name: new RegExp(`^${name}`) });
+const titles = (page, name) =>
+  column(page, name)
+    .locator("[data-card] > a")
+    .allTextContents()
+    .then((all) => all.map((text) => text.trim()));
+const card = (page, title) =>
+  view(page)
+    .locator("[data-card]")
+    .filter({ has: page.getByRole("link", { name: title, exact: true }) });
+const move = (page, title) =>
+  view(page).getByRole("button", { name: `Move ${title}`, exact: true });
+
+/** A board with three cards in its first column, "To do". */
+const withBoard = test.extend({
+  trail: async ({ owner }, use) => {
+    await owner.run("access.set_addon", { addon: "kanban", enabled: true });
+    const id = await owner.run("board.create", { name: "Trail work" });
+    const cards = {};
+    for (const title of ["Buy tar", "Repair the roof", "Paint the signs"]) {
+      cards[title] = await owner.run("board.create_card", { board: id, column: "todo", title });
+    }
+    await use({ id, cards });
+    await owner.run("board.delete", { board: id });
+  },
+});
+
+/** Someone who may see boards and change cards. */
+async function worker(owner, member, name = "Theo Park") {
+  const theo = await member(name);
+  const permissions = String((1n << 30n) | (1n << 31n) | (1n << 32n));
+  const role = await owner.run("access.create_role", { name: "Trail crew", permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  return theo;
+}
+
+withBoard("a board is made, found and filled", async ({ owner, trail }) => {
+  expect(trail.id).toBeTruthy();
+  const page = await owner.open("/board");
+  await expect(heading(page)).toHaveText("Boards");
+  await expect(view(page).getByRole("link", { name: "Trail work" })).toBeVisible();
+  await view(page).getByRole("button", { name: "New board" }).click();
+  await page.getByRole("dialog").getByRole("textbox", { name: "Name" }).fill("Winter");
+  await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
+  await expect(heading(page)).toHaveText("Winter");
+  await column(page, "Backlog").getByRole("button", { name: "Add a card" }).click();
+  await page.keyboard.type("Order salt");
+  await page.keyboard.press("Enter");
+  await expect(card(page, "Order salt")).toBeVisible();
+  // The field is ready for the next one.
+  await page.keyboard.type("Check the plough");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => titles(page, "Backlog")).toEqual(["Order salt", "Check the plough"]);
+});
+
+withBoard("a new card stays in sight until the server has it", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}`);
+  const own = column(page, "Backlog");
+  const field = own.getByRole("textbox", { name: "Title of the new card" });
+  const coming = own.getByRole("list", { name: "Cards on their way" });
+  await own.getByRole("button", { name: "Add a card" }).click();
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  for (const title of ["Sweep the hut", "Oil the hinges"]) {
+    await field.fill(title);
+    await field.press("Enter");
+    // It leaves the field at once, so the next one can't be glued to it.
+    await expect(field).toHaveValue("");
+    await expect(coming).toContainText(title);
+  }
+  await expect(coming.getByText("Adding…")).toHaveCount(2);
+  await stage(owner.context, "outage", { on: false });
+  await expect.poll(() => titles(page, "Backlog")).toEqual(["Sweep the hut", "Oil the hinges"]);
+  await expect(coming).toHaveCount(0);
+  // One that is refused comes back with the reason.
+  const long = "x".repeat(201);
+  await field.fill(long);
+  await field.press("Enter");
+  await expect(own.getByRole("alert")).toContainText("title");
+  await expect(field).toHaveValue(long);
+  expect(await titles(page, "Backlog")).toEqual(["Sweep the hut", "Oil the hinges"]);
+});
+
+withBoard("two people move cards at the same time", async ({ owner, member, trail }) => {
+  const theo = await worker(owner, member);
+  const [mine, theirs] = [
+    await owner.open(`/board/${trail.id}`),
+    await theo.open(`/board/${trail.id}`),
+  ];
+  const all = ["Buy tar", "Repair the roof", "Paint the signs"];
+  for (const page of [mine, theirs]) await expect.poll(() => titles(page, "To do")).toEqual(all);
+  // With keys, and the focus stays on the card.
+  await move(mine, "Buy tar").focus();
+  await mine.keyboard.press("ArrowRight");
+  await expect(move(mine, "Buy tar")).toBeFocused();
+  await expect(mine.getByText("Buy tar: In progress, 1 of 1")).toHaveCount(1);
+  await expect.poll(() => titles(theirs, "In progress")).toEqual(["Buy tar"]);
+  // With the menu.
+  await move(theirs, "Paint the signs").click();
+  const dialog = theirs.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Up", exact: true }).click();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(move(theirs, "Paint the signs")).toBeFocused();
+  for (const page of [mine, theirs]) {
+    await expect.poll(() => titles(page, "To do")).toEqual(["Paint the signs", "Repair the roof"]);
+  }
+});
+
+withBoard("a card is dragged, and a click opens it", async ({ owner, trail }) => {
+  test.skip(phone(), "One column fills the page there.");
+  const page = await owner.open(`/board/${trail.id}`);
+  const from = await card(page, "Paint the signs").boundingBox();
+  const to = await card(page, "Buy tar").boundingBox();
+  const middle = ({ x, y, width, height }) => [x + width / 3, y + height / 2];
+  await page.mouse.move(...middle(from));
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 3, to.y + 2, { steps: 8 });
+  await expect(card(page, "Buy tar")).toHaveClass(/drop-before/);
+  await page.mouse.up();
+  const sorted = ["Paint the signs", "Buy tar", "Repair the roof"];
+  await expect.poll(() => titles(page, "To do")).toEqual(sorted);
+  // Escape gives it up.
+  const again = await card(page, "Repair the roof").boundingBox();
+  await page.mouse.move(...middle(again));
+  await page.mouse.down();
+  const done = await column(page, "Done").boundingBox();
+  await page.mouse.move(done.x + 40, done.y + 80, { steps: 8 });
+  await expect(column(page, "Done")).toHaveClass(/drop-end/);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  expect(await titles(page, "Done")).toEqual([]);
+  // Nothing of that was a click. This is one.
+  await expect(page).toHaveURL(new RegExp(`/board/${trail.id}$`));
+  await card(page, "Repair the roof").getByRole("link").click();
+  await expect(page).toHaveURL(new RegExp(`/card/${trail.cards["Repair the roof"]}$`));
+  await page.reload();
+  await expect.poll(() => titles(page, "To do")).toEqual(sorted);
+});
+
+withBoard("a full column says so, and a lost right takes the moves away", async ({
+  owner,
+  member,
+  trail,
+}) => {
+  const columns = [
+    { id: "todo", name: "To do" },
+    { id: "progress", name: "In progress", wipLimit: 1 },
+    { id: "done", name: "Done" },
+  ];
+  await owner.run("board.update", { board: trail.id, revision: 0, columns });
+  const theo = await worker(owner, member);
+  const page = await theo.open(`/board/${trail.id}`);
+  await expect(column(page, "In progress")).toContainText("0 of at most 1");
+  await move(page, "Buy tar").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "In progress" }).click();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect.poll(() => titles(page, "In progress")).toEqual(["Buy tar"]);
+  await move(page, "Repair the roof").click();
+  await expect(dialog.getByRole("button", { name: "In progress (full)" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await owner.run("access.set_addon", { addon: "kanban", enabled: false });
+  await expect(heading(page)).toHaveText("Not available");
+  await expect(page.getByText("Repair the roof")).toHaveCount(0);
+  await owner.run("access.set_addon", { addon: "kanban", enabled: true });
+});
+
+withBoard("a refused move goes back", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}`);
+  await expect(move(page, "Buy tar")).toBeVisible();
+  // The page doesn't hear that the card is gone.
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  await owner.run("board.archive_card", { card: trail.cards["Buy tar"], archived: true });
+  await move(page, "Buy tar").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect
+    .poll(() => titles(page, "To do"))
+    .toEqual(["Repair the roof", "Buy tar", "Paint the signs"]);
+  await stage(owner.context, "outage", { on: false });
+  await expect.poll(() => titles(page, "To do")).toEqual(["Repair the roof", "Paint the signs"]);
+});
+
+const sheet = (page, title) => view(page).getByRole("region", { name: title, exact: true });
+const press = (within, name) => within.getByRole("button", { name, exact: true }).click();
+const ask = async (person, card) => person.ask("board.card", { card });
+
+withBoard("a card is filled in, and everyone sees it at once", async ({ owner, member, trail }) => {
+  const theo = await worker(owner, member);
+  const [mine, theirs] = [
+    await owner.open(`/board/${trail.id}`),
+    await theo.open(`/board/${trail.id}/card/${trail.cards["Repair the roof"]}`),
+  ];
+  await card(mine, "Repair the roof").getByRole("link").click();
+  const [own, other] = [mine, theirs].map((page) => sheet(page, "Repair the roof"));
+  await expect(own.getByRole("heading", { level: 2 })).toBeFocused();
+
+  await press(own, "Edit the description");
+  const words = own.getByRole("textbox", { name: "Description, with Markdown" });
+  await expect(words).toBeFocused();
+  await words.fill("# Before\n\nBring **tar** and:\n\n- [ ] gloves\n- [x] a ladder");
+  await press(own, "Save");
+  await expect(other.getByRole("heading", { name: "Before", level: 4 })).toBeVisible();
+  await expect(other.locator("strong", { hasText: "tar" })).toBeVisible();
+  // A box in the text is ticked without editing it.
+  await other.getByRole("checkbox", { name: "gloves" }).click();
+  await expect(own.getByRole("checkbox", { name: "gloves" })).toBeChecked();
+  expect((await ask(owner, trail.cards["Repair the roof"])).notes).toContain("- [x] gloves");
+
+  const item = own.getByRole("textbox", { name: "Add to the checklist" });
+  for (const text of ["Clear the gutter", "Measure"]) {
+    await item.fill(text);
+    await item.press("Enter");
+  }
+  await expect(other.getByRole("checkbox", { name: "Measure" })).toBeVisible();
+  // Two at once: neither takes the other's back.
+  await Promise.all([
+    own.getByRole("checkbox", { name: "Clear the gutter" }).click(),
+    other.getByRole("checkbox", { name: "Measure" }).click(),
+  ]);
+  for (const one of [own, other]) await expect(one.getByText("2 of 2 done")).toBeVisible();
+  await own.getByRole("button", { name: "Actions for Measure" }).click();
+  await press(mine.getByRole("dialog"), "Up");
+  await press(mine.getByRole("dialog"), "Close");
+  await expect
+    .poll(async () => (await ask(owner, trail.cards["Repair the roof"])).checklist.map((i) => i.text))
+    .toEqual(["Measure", "Clear the gutter"]);
+
+  await own.getByLabel("Priority").selectOption("high");
+  // The same day for everyone, wherever they are.
+  await own.getByLabel("Due").fill("2030-03-31");
+  await own.getByLabel("Estimate in minutes").fill("90");
+  await own.getByLabel("Estimate in minutes").press("Tab");
+  await press(other, "Take this card");
+  await expect(own.getByRole("link", { name: "Theo Park" })).toBeVisible();
+  await expect
+    .poll(async () => {
+      const { summary } = await ask(owner, trail.cards["Repair the roof"]);
+      return [summary.priority, summary.dueAt, summary.estimateMinutes, summary.assignees];
+    })
+    .toEqual(["high", Date.parse("2030-03-31T23:59:59Z"), 90, [theo.user]]);
+
+  await press(own, "Rename");
+  await own.getByRole("textbox", { name: "Title" }).fill("Mend the roof");
+  await press(own, "Save");
+  await expect(sheet(theirs, "Mend the roof")).toBeVisible();
+  await sheet(mine, "Mend the roof").getByRole("button", { name: "Close card" }).click();
+  await expect(mine).toHaveURL(new RegExp(`/board/${trail.id}$`));
+  await expect(card(mine, "Mend the roof").getByRole("link")).toBeFocused();
+  await expect(card(mine, "Mend the roof")).toContainText("Theo Park");
+});
+
+withBoard("two people write the same description, and nothing is lost", async ({
+  owner,
+  member,
+  trail,
+}) => {
+  const theo = await worker(owner, member);
+  const id = trail.cards["Buy tar"];
+  const [mine, theirs] = [
+    await owner.open(`/board/${trail.id}/card/${id}`),
+    await theo.open(`/board/${trail.id}/card/${id}`),
+  ];
+  const [own, other] = [mine, theirs].map((page) => sheet(page, "Buy tar"));
+  const words = (one) => one.getByRole("textbox", { name: "Description, with Markdown" });
+  for (const one of [own, other]) await press(one, "Edit the description");
+  await words(own).fill("Two buckets");
+  await words(other).fill("Three buckets");
+  await press(own, "Save");
+  await expect(other.getByText("This is theirs:", { exact: false })).toBeVisible();
+  await expect(other.getByText("Two buckets")).toBeVisible();
+  await expect(words(other)).toHaveValue("Three buckets");
+  // It is still there after the page was closed.
+  await theirs.reload();
+  await expect(words(other)).toHaveValue("Three buckets");
+  await expect(other.getByText("Two buckets")).toBeVisible();
+  expect((await ask(owner, id)).notes).toBe("Two buckets");
+  await press(other, "Replace it with mine");
+  await expect(own.getByText("Three buckets")).toBeVisible();
+  await expect(words(other)).toHaveCount(0);
+  expect((await ask(owner, id)).notes).toBe("Three buckets");
+  await theirs.reload();
+  await expect(other.getByText("Three buckets")).toBeVisible();
+  await expect(words(other)).toHaveCount(0);
+});
+
+withBoard("comments call people, and are changed and deleted", async ({ owner, member, trail }) => {
+  const ines = await worker(owner, member, "Ines Falk");
+  // Two accounts with one name, and nothing public tells them apart.
+  for (let i = 0; i < 2; i++) await member("Kim Ray");
+  const id = trail.cards["Paint the signs"];
+  const [mine, theirs] = [
+    await owner.open(`/board/${trail.id}/card/${id}`),
+    await ines.open(`/board/${trail.id}/card/${id}`),
+  ];
+  const [own, other] = [mine, theirs].map((page) => sheet(page, "Paint the signs"));
+  const field = own.getByRole("textbox", { name: "Comment on this card" });
+  const offered = own.getByRole("listbox", { name: "Suggestions" }).getByRole("option");
+  await field.pressSequentially("@Kim");
+  await expect(offered).toHaveText("Kim Ray 2 people with this name");
+  await field.fill("");
+  await field.pressSequentially("Which color, @Ines");
+  await expect(offered).toHaveText("Ines Falk person");
+  await field.press("Enter");
+  await expect(field).toHaveValue("Which color, @Ines Falk ");
+  await field.press("Enter");
+  await expect(other.getByRole("list", { name: "Comments" })).toContainText("Which color, @Ines Falk");
+  await expect(field).toHaveValue("");
+  // Only one's own can be changed.
+  await expect(other.getByRole("button", { name: /^Edit the comment/ })).toHaveCount(0);
+  await own.getByRole("button", { name: /^Edit the comment/ }).click();
+  const dialog = mine.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Comment" }).fill("Which green?");
+  await press(dialog, "Save");
+  await expect(other.getByText("Which green?")).toBeVisible();
+  await expect(other.getByText("edited", { exact: true })).toBeVisible();
+  await own.getByRole("button", { name: /^Delete the comment/ }).click();
+  await press(dialog, "Delete");
+  await expect(other.getByText("Which green?")).toHaveCount(0);
+  await expect(other.getByText("No comments yet.")).toBeVisible();
+
+  // Whoever chooses one of them for the card sees which is which.
+  await press(own, "Choose people");
+  await dialog.getByRole("textbox", { name: "Find by name" }).fill("Kim");
+  await expect(dialog.getByRole("checkbox", { name: /^Kim Ray \(here since / })).toHaveCount(2);
+  await press(dialog, "Close");
+
+  // A deleted card says so, and takes what was written about it along.
+  await field.fill("half a thought");
+  await other.getByRole("textbox", { name: "Comment on this card" }).fill("mine too");
+  await press(own, "Delete");
+  await press(dialog, "Delete the card");
+  await expect(mine).toHaveURL(new RegExp(`/board/${trail.id}$`));
+  await expect(view(theirs).getByText(/^This card was deleted/)).toBeVisible();
+  await expect(card(theirs, "Paint the signs")).toHaveCount(0);
+});
+
+withBoard("a board gets its columns, labels and members", async ({ owner, member, trail }) => {
+  const theo = await worker(owner, member);
+  const [page, theirs] = [
+    await owner.open(`/board/${trail.id}`),
+    await theo.open(`/board/${trail.id}`),
+  ];
+  await expect(view(theirs).getByRole("button", { name: "Board settings" })).toHaveCount(0);
+  await press(view(page), "Board settings");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Name of the board" }).fill("Winter trails");
+  await press(dialog, "Save");
+  await expect(heading(theirs)).toHaveText("Winter trails");
+  // One after the other, faster than the page can hear of each.
+  const added = dialog.getByRole("textbox", { name: "New column" });
+  await added.fill("Waiting");
+  await added.press("Enter");
+  await expect(added).toHaveValue("");
+  const label = dialog.getByRole("textbox", { name: "New label", exact: true });
+  await label.fill("wet");
+  await label.press("Enter");
+  await expect(label).toHaveValue("");
+  await expect(column(theirs, "Waiting")).toBeVisible();
+  const own = dialog.getByRole("listitem").filter({ hasText: "To do" });
+  await own.locator("summary").click();
+  await own.getByRole("spinbutton", { name: /^Cards at most/ }).fill("3");
+  await press(own, "Save column");
+  await expect(column(theirs, "To do")).toContainText("3 of at most 3");
+  await dialog.getByRole("checkbox", { name: /^Private/ }).check();
+  await press(dialog, "Save who can see it");
+  await expect(heading(theirs)).toHaveText("Not available");
+  await expect(theirs.getByText("Buy tar")).toHaveCount(0);
+  await press(dialog, "Close");
+
+  await card(page, "Buy tar").getByRole("link").click();
+  await press(sheet(page, "Buy tar"), "Choose labels");
+  await page.getByRole("dialog").getByRole("checkbox", { name: "wet" }).check();
+  await press(page.getByRole("dialog"), "Close");
+  await expect(sheet(page, "Buy tar").getByRole("list", { name: "Labels" })).toContainText("wet");
+});
+
+withBoard("cards are found on every board, also archived ones", async ({ owner, trail }) => {
+  const id = trail.cards["Buy tar"];
+  await owner.run("board.update_card", { card: id, revision: 0, notes: "From the harbor" });
+  await owner.run("board.archive_card", { card: trail.cards["Paint the signs"], archived: true });
+  const page = await owner.open("/board");
+  const found = view(page).getByRole("list", { name: "Cards that were found" });
+  const words = view(page).getByRole("textbox", { name: "In titles and descriptions" });
+  await words.fill("HARBOR");
+  await words.press("Enter");
+  await expect(found.getByRole("link")).toHaveText(["Buy tar"]);
+  await expect(found).toContainText("Trail work");
+  await words.fill("signs");
+  await words.press("Enter");
+  await expect(view(page).getByText(/^No card was found|haven't been searched/)).toBeVisible();
+  await expect(found.getByRole("link")).toHaveCount(0);
+  await view(page).getByRole("checkbox", { name: "Archived ones" }).check();
+  await press(view(page), "Search all boards");
+  await found.getByRole("link", { name: "Paint the signs" }).click();
+  const own = sheet(page, "Paint the signs");
+  await expect(own.getByText("Archived", { exact: true })).toBeVisible();
+  await expect(own.getByRole("button", { name: "Rename" })).toHaveCount(0);
+  await press(own, "Restore");
+  await expect(own.getByRole("button", { name: "Rename" })).toBeVisible();
+  // On a phone the card takes the place of the board.
+  await press(own, "Close card");
+  await expect(card(page, "Paint the signs")).toBeVisible();
+});

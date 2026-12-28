@@ -52,8 +52,11 @@ the call: whoever made one of its links and is in it, or holds `ManageGuestAcces
 
 - **The server never gets the sound.** Each client sends its own microphone to the transcriber, with a
   ticket for that one voice. The transcriber sends text back.
-- **Everyone in the call is told.** `Call.transcript` is set for as long as it runs. Clients show the notice
-  for [`NOTICE_MS`](../../../crates/api/src/transcripts.rs) before they send anything.
+- **Everyone in the call is told.** `Call.transcript` is set for as long as it runs, and clients show a notice
+  all that time. They send the transcriber nothing before it has stood for three seconds
+  ([`NOTICE_MS`](../../../crates/api/src/transcripts.rs)). If a transcript starts in the middle of a call, the
+  call's own sound goes on. Whoever joins a call that is being transcribed already is heard only after these
+  three seconds.
 - **Keeping your voice out** holds on the server too: no more tickets, and later lines are dropped.
 - **Last words** count for 30 seconds after a stop, or after someone has left, if they were said before.
   Someone whom a moderator put out has no such time.

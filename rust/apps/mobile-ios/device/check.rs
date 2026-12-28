@@ -1,0 +1,141 @@
+//! The checks, and how the runner finds them.
+
+use std::{
+    any::Any,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+
+use objc2::{
+    class, msg_send,
+    rc::{Allocated, Retained},
+    runtime::{AnyClass, AnyObject, ClassBuilder, Sel},
+    sel,
+};
+use objc2_foundation::{NSInteger, NSString};
+
+use crate::phone::{App, Held, Kind, hold};
+
+/// Runs when the runner loads this library, before it looks for tests.
+#[used]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static REGISTER: extern "C" fn() = register;
+
+/// Makes a test case without any Objective-C. The runner also finds one that no compiler has
+/// listed.
+extern "C" fn register() {
+    let Some(case) = AnyClass::get(c"XCTestCase") else {
+        eprintln!("checks: there is no XCTestCase");
+        return;
+    };
+    let Some(mut builder) = ClassBuilder::new(c"AuloraChecks", case) else {
+        return;
+    };
+    macro_rules! checks {
+        ($($name:ident: $check:path),* $(,)?) => {
+            $({
+                extern "C-unwind" fn test(case: &AnyObject, _: Sel) {
+                    run(case, $check);
+                }
+                // SAFETY: a test takes nothing beside itself and returns nothing.
+                unsafe { builder.add_method(sel!($name), test as extern "C-unwind" fn(_, _)) };
+            })*
+        };
+    }
+    // prove.sh counts them.
+    checks! {
+        testShows: shows,
+        testKeyboard: an_address_has_its_own_keyboard,
+        testTurning: typing_goes_on_when_the_phone_is_turned,
+        testServerAway: a_server_that_is_away_is_explained,
+        testAudit: everyone_can_use_the_first_screen,
+    }
+    builder.register();
+}
+
+/// A panic is a failed check, and must not go on through Objective-C.
+fn run(case: &AnyObject, check: fn()) {
+    if let Err(why) = catch_unwind(AssertUnwindSafe(check)) {
+        fail(case, &words(&*why));
+    }
+}
+
+fn words(why: &(dyn Any + Send)) -> String {
+    let text = why.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| why.downcast_ref::<&str>().copied());
+    text.unwrap_or("a check failed without saying why").into()
+}
+
+fn fail(case: &AnyObject, why: &str) {
+    const ASSERTION: NSInteger = 0;
+    let why = NSString::from_str(why);
+    // SAFETY: XCTIssue's initializer and XCTestCase's method, with what they expect.
+    unsafe {
+        let issue: Allocated<AnyObject> = msg_send![class!(XCTIssue), alloc];
+        let issue: Retained<AnyObject> =
+            msg_send![issue, initWithType: ASSERTION, compactDescription: &*why];
+        let () = msg_send![case, recordIssue: &*issue];
+    }
+}
+
+/// What `prove.sh` gave.
+fn given(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("{name} is missing"))
+}
+
+fn open() -> App {
+    App::open(&given("AULORA_APP"))
+}
+
+/// The only one that also runs on the probe, where it once looks for what isn't there.
+fn shows() {
+    open().shows(&given("AULORA_LOOK_FOR"));
+}
+
+const ADDRESS: &str = "Server address";
+
+/// Only the keyboard for addresses has this key beside the letters.
+fn an_address_has_its_own_keyboard() {
+    let app = open();
+    app.element(Kind::Field, ADDRESS).tap();
+    app.element(Kind::Key, "/").wait();
+}
+
+/// Someone turns the phone while they type.
+fn typing_goes_on_when_the_phone_is_turned() {
+    let app = open();
+    let field = app.element(Kind::Field, ADDRESS);
+    field.tap();
+    app.types("chat.exam");
+    for (held, more, all) in [
+        (Held::Sideways, "ple.or", "chat.example.or"),
+        (Held::Upright, "g", "chat.example.org"),
+    ] {
+        hold(held);
+        // Without another tap, so the focus and the cursor have to be where they were.
+        app.types(more);
+        assert_eq!(field.text(), all);
+    }
+}
+
+/// Goes through the network's thread and back.
+fn a_server_that_is_away_is_explained() {
+    let app = open();
+    app.element(Kind::Field, ADDRESS).tap();
+    // Nobody listens there.
+    app.types("http://127.0.0.1:9");
+    app.element(Kind::Button, "Continue").tap();
+    app.shows("Can’t reach that server. Check the address and your connection.");
+    assert_eq!(
+        app.element(Kind::Field, ADDRESS).text(),
+        "http://127.0.0.1:9"
+    );
+}
+
+fn everyone_can_use_the_first_screen() {
+    let app = open();
+    app.element(Kind::Field, ADDRESS).wait();
+    for held in [Held::Sideways, Held::Upright] {
+        hold(held);
+        app.audit();
+    }
+}

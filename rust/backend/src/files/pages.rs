@@ -1,0 +1,737 @@
+//! Pages of a PDF as pictures and text, for clients without a renderer of their own.
+//!
+//! PDFium draws them. It is C++ and reads files from strangers, so it never runs in this
+//! process: each open version has a process of its own, which gives up everything but its
+//! two pipes before it gets the file. See [`rust/pdf-pages`](aulora_pdf_pages). The
+//! server believes nothing that comes back, and makes the pictures from bare pixels.
+use super::{
+    act::{Act, version},
+    busy,
+    engines::{self, WorkerHealth},
+    from_log, hold,
+    host::actor,
+    log,
+};
+use crate::{
+    Caller, Error, Result, State,
+    attachments::{link, serve},
+    hub::Wake,
+};
+use aulora_api::{
+    Code, Id,
+    files::{self as api, MOST_WIDE, PageText, Pages},
+};
+use aulora_files::Actor;
+use aulora_pdf_pages::{Area, Fault, Limits, MOST_SIDE, Pages as Open, Setup, Size};
+use axum::{
+    body::{Body, Bytes},
+    extract::{Path, State as Shared},
+    http::HeaderMap,
+    response::Response,
+};
+use image::{
+    ExtendedColorType, ImageEncoder, ImageResult,
+    codecs::{jpeg::JpegEncoder, webp::WebPEncoder},
+};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+use tokio::sync::{
+    Mutex as Turn, OwnedMutexGuard,
+    broadcast::{Receiver, error::RecvError},
+};
+
+/// The argument that makes this program the process that draws.
+pub const PAGE_WORKER: &str = "page-worker";
+/// Where the server's image has PDFium, unless `PDFIUM_LIBRARY` says otherwise.
+const LIBRARY: &str = "/usr/lib/aulora/libpdfium.so";
+/// Pictures come in these widths, so that the same few are asked for again and again.
+const WIDTHS: [u32; 7] = [160, 320, 640, 960, 1280, 1600, MOST_WIDE];
+/// Of one picture.
+const MOST_PIXELS: f32 = 16.0 * 1024.0 * 1024.0;
+/// WebP has no room for more than 16,383.
+const MOST_HIGH: f32 = 16_000.0;
+/// Text without any loss takes far fewer bytes for each pixel than this. Whatever takes
+/// more is a scan or a photograph, and much smaller as a JPEG.
+const PLAIN: f64 = 0.5;
+const QUALITY: u8 = 85;
+/// For all pictures that are kept in memory together, and how long.
+const KEPT: usize = 32 * 1024 * 1024;
+const KEPT_MS: i64 = 5 * 60 * 1000;
+/// How long a process waits for the next page of its file.
+const IDLE: Duration = Duration::from_secs(60);
+/// How long a request waits for a process that draws something else.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// What a process may use on top of its file, in MiB.
+const MEMORY: u64 = 256;
+
+/// Runs this process as one that draws, until the server closes the pipe.
+pub fn page_worker() -> ExitCode {
+    match aulora_pdf_pages::run_worker() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// A version of a file.
+type Version = (Id, i64);
+
+/// A place for one process, and the version that it has open.
+struct Slot<P = Open> {
+    open: Option<(Version, P)>,
+    /// Counts every use, to tell later whether there was another.
+    used: u64,
+}
+
+impl<P> Default for Slot<P> {
+    fn default() -> Self {
+        Self {
+            open: None,
+            used: 0,
+        }
+    }
+}
+
+struct Kept {
+    of: (Version, u32, u32),
+    until: i64,
+    picture: Picture,
+}
+
+#[derive(Clone)]
+struct Picture {
+    bytes: Bytes,
+    mime: &'static str,
+}
+
+/// All processes that draw, and the latest pictures.
+pub(super) struct Desk {
+    program: PathBuf,
+    library: PathBuf,
+    slots: Vec<Arc<Turn<Slot>>>,
+    /// The operator doesn't want any pages drawn.
+    off: bool,
+    /// Counts every time that somebody's access may have ended. What was drawn before is
+    /// neither kept nor given out again.
+    ends: AtomicU64,
+    /// What each slot had open last, and when, with the oldest first. Only to choose one.
+    order: Mutex<Vec<(usize, Option<Version>)>>,
+    kept: Mutex<VecDeque<Kept>>,
+}
+
+impl Desk {
+    fn of(state: &State) -> &Arc<Self> {
+        state.files().pages.get_or_init(|| {
+            let env = state.env();
+            let path = |name: &str| env.get(name).map(PathBuf::from);
+            let program = path("DOCUMENT_WORKER").or_else(|| std::env::current_exe().ok());
+            // Two on any machine with 2 GB, and one on a smaller one.
+            let slots = if engines::half() >= 1000 { 2 } else { 1 };
+            let desk = Arc::new(Self {
+                off: env.get("PDF_PREVIEWS") == Some("false"),
+                ends: AtomicU64::new(0),
+                program: program.unwrap_or_else(|| "aulora".into()),
+                library: path("PDFIUM_LIBRARY").unwrap_or_else(|| LIBRARY.into()),
+                slots: (0..slots).map(|_| Arc::default()).collect(),
+                order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
+                kept: Mutex::default(),
+            });
+            desk.listen(state.hub().subscribe());
+            desk
+        })
+    }
+
+    /// Lets go of everything as soon as anybody's access changes, on whichever server that
+    /// happened, or a file is deleted. That is rare, and a page is drawn again quickly.
+    fn listen(self: &Arc<Self>, mut news: Receiver<Arc<Wake>>) {
+        let desk = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                match news.recv().await {
+                    Ok(wake) if !matches!(*wake, Wake::Access(_) | Wake::Resync) => continue,
+                    Err(RecvError::Closed) => return,
+                    // Also if something was missed.
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                }
+                let Some(desk) = desk.upgrade() else { return };
+                desk.forget();
+            }
+        });
+    }
+
+    fn forget(&self) {
+        {
+            let mut kept = hold(&self.kept);
+            self.ends.fetch_add(1, Relaxed);
+            kept.clear();
+        }
+        for slot in &self.slots {
+            // One that draws right now sees the new number when it is done.
+            if let Ok(mut slot) = slot.clone().try_lock_owned()
+                && let Some(open) = slot.open.take()
+            {
+                // This waits for the process to end.
+                tokio::task::spawn_blocking(move || drop(open));
+            }
+        }
+    }
+
+    /// The process that has this version open, or else the one that was used longest ago.
+    /// If all are drawing, whichever is done first.
+    async fn slot(&self, version: &Version) -> Result<OwnedMutexGuard<Slot>> {
+        let order = hold(&self.order).clone();
+        let known = order
+            .iter()
+            .find(|(_, last)| last.as_ref() == Some(version));
+        let choice: Vec<usize> = match known {
+            Some((at, _)) => vec![*at],
+            None => order.iter().map(|(at, _)| *at).collect(),
+        };
+        let each = choice.into_iter().map(|at| {
+            let slot = self.slots[at].clone();
+            Box::pin(async move { (at, slot.lock_owned().await) })
+        });
+        let first = futures_util::future::select_all(each);
+        let waited = tokio::time::timeout(PATIENCE, first).await;
+        let ((at, slot), ..) = waited.map_err(|_| busy())?;
+        let mut order = hold(&self.order);
+        order.retain(|(other, _)| *other != at);
+        order.push((at, Some(version.clone())));
+        Ok(slot)
+    }
+
+    fn setup(&self, bytes: usize) -> Setup {
+        // The file, and room for it to grow while it arrives.
+        let file = 2 * (bytes as u64 >> 20);
+        Setup {
+            worker: self.program.clone(),
+            argument: Some(PAGE_WORKER),
+            library: self.library.clone(),
+            limits: Limits {
+                memory: MEMORY + file,
+                ..Limits::default()
+            },
+        }
+    }
+
+    fn known(&self, of: &(Version, u32, u32), now: i64) -> Option<Picture> {
+        let mut kept = hold(&self.kept);
+        kept.retain(|one| one.until > now);
+        let found = kept.iter().find(|one| one.of == *of);
+        found.map(|one| one.picture.clone())
+    }
+
+    /// `ends` is the number from before access was checked.
+    fn keep(&self, of: (Version, u32, u32), ends: u64, now: i64, picture: Picture) {
+        let mut kept = hold(&self.kept);
+        if self.ends.load(Relaxed) != ends {
+            return;
+        }
+        kept.push_back(Kept {
+            of,
+            until: now + KEPT_MS,
+            picture,
+        });
+        // The oldest go first.
+        while kept
+            .iter()
+            .map(|one| one.picture.bytes.len())
+            .sum::<usize>()
+            > KEPT
+        {
+            kept.pop_front();
+        }
+    }
+}
+
+/// Ends the process if nobody asks for another page.
+fn rest<P: Send + 'static>(slot: &Arc<Turn<Slot<P>>>, used: u64, idle: Duration) {
+    let slot = Arc::downgrade(slot);
+    tokio::spawn(async move {
+        tokio::time::sleep(idle).await;
+        let Some(slot) = slot.upgrade() else { return };
+        // Whoever holds it now will see to it.
+        let Ok(mut slot) = slot.try_lock_owned() else {
+            return;
+        };
+        if slot.used == used {
+            let open = slot.open.take();
+            // This waits for the process to end.
+            let _ = tokio::task::spawn_blocking(move || drop(open)).await;
+        }
+    });
+}
+
+/// Draws an empty page and says how that went, for `aulora doctor`.
+pub async fn examine_pages(state: &State) -> (WorkerHealth, String) {
+    let desk = Desk::of(state);
+    if desk.off {
+        let why = "PDF_PREVIEWS is false, so the web and phones show no pages of a PDF";
+        return (WorkerHealth::Ok, why.into());
+    }
+    if !desk.library.is_file() {
+        let why = "PDFium isn't there, so the web and phones can't show pages of a PDF. Check \
+                   PDFIUM_LIBRARY if it is set";
+        return (WorkerHealth::Warning, why.into());
+    }
+    let setup = desk.setup(0);
+    let drawn = tokio::task::spawn_blocking(move || {
+        let mut open = Open::open(&setup, &aulora_pdf::blank(), None)?;
+        draw(&mut open, 0, WIDTHS[0]).map(|_| open.guard())
+    });
+    match drawn.await {
+        Ok(Ok(guard)) if guard.closed && guard.ends => {
+            let held = "the process that draws pages works, and can open nothing";
+            (WorkerHealth::Ok, held.into())
+        }
+        Ok(Ok(guard)) if guard.closed => {
+            let held = "the process that draws pages works, but this system has only a part of \
+                        what keeps it in";
+            (WorkerHealth::Warning, held.into())
+        }
+        Ok(Ok(_)) => {
+            let why = "this system can't close the process that draws pages, so none are drawn. \
+                       Use Linux 6.7 or later, and a container runtime that allows both Landlock \
+                       and seccomp";
+            (WorkerHealth::Warning, why.into())
+        }
+        Ok(Err(fault)) => (
+            WorkerHealth::Broken,
+            format!("no page can be drawn: {fault}"),
+        ),
+        Err(_) => (WorkerHealth::Broken, "no page can be drawn".into()),
+    }
+}
+
+fn faulty(fault: &Fault) -> Error {
+    match fault {
+        // The reasons are fixed sentences without anything from the file.
+        Fault::No(why) => Error::invalid(format!("That doesn't work: {why}.")),
+        Fault::TooSlow | Fault::TooMuchMemory | Fault::Ended | Fault::Nonsense => {
+            Error::invalid("This page can't be shown. Save the file to open it.")
+        }
+        Fault::Forbidden | Fault::Broken(_) | Fault::Io(_) => {
+            // The kind of failure only: nothing of the file.
+            eprintln!("a page couldn't be drawn: {fault}");
+            missing()
+        }
+    }
+}
+
+fn missing() -> Error {
+    let why = "This server can't draw pages. Save the file to open it.";
+    Error::new(Code::Unavailable, why)
+}
+
+/// Whether they may read this version right now, and whether it has pages at all.
+async fn check(state: &State, actor: &Actor, (file, revision): &Version) -> Result<()> {
+    let known = log(state).await?.revision(actor, file.as_str(), *revision);
+    known.await.map_err(from_log)?;
+    let format: String = sqlx::query_scalar("SELECT format FROM files WHERE id = $1")
+        .bind(file.as_str())
+        .fetch_one(state.pool())
+        .await?;
+    match super::format_of(&format)? {
+        api::Format::Pdf => Ok(()),
+        _ => Err(Error::invalid("Only a PDF has pages here.")),
+    }
+}
+
+/// The same after the work, which can take a while. If access has ended in the meantime,
+/// nothing of the file stays behind.
+async fn again(state: &State, actor: &Actor, of: &Version) -> Result<()> {
+    let still = check(state, actor, of).await;
+    if still.is_err() {
+        Desk::of(state).forget();
+    }
+    still
+}
+
+/// Does something with an open version, on a thread where that may take its time. The
+/// caller has checked access.
+async fn with<T: Send + 'static>(
+    state: &State,
+    actor: &Actor,
+    of: &Version,
+    work: impl FnOnce(&mut Open) -> Result<T, Fault> + Send + 'static,
+) -> Result<T> {
+    let desk = Desk::of(state);
+    if desk.off || !desk.library.is_file() {
+        return Err(missing());
+    }
+    let (own, ends) = (desk.clone(), desk.ends.load(Relaxed));
+    let mut slot = desk.slot(of).await?;
+    if slot.open.as_ref().is_none_or(|(open, _)| open != of) {
+        // First, so that two files are never in memory for one slot.
+        let old = slot.open.take();
+        let _ = tokio::task::spawn_blocking(move || drop(old)).await;
+        let bytes = {
+            let _room = state.files().room().await?;
+            version(state, actor, &of.0, of.1).await?
+        };
+        let setup = desk.setup(bytes.len());
+        let made = tokio::task::spawn_blocking(move || Open::open(&setup, &bytes, None)).await;
+        let made = made.map_err(anyhow::Error::from)?;
+        let open = made.map_err(|fault| faulty(&fault))?;
+        // In a container with less than that, a file from a stranger would have more
+        // to work with than anybody promised.
+        if cfg!(target_os = "linux") && !open.guard().closed {
+            eprintln!("this system can't close a process, so no pages are drawn");
+            return Err(missing());
+        }
+        slot.open = Some((of.clone(), open));
+    }
+    slot.used += 1;
+    let (used, place) = (slot.used, OwnedMutexGuard::mutex(&slot).clone());
+    let done = tokio::task::spawn_blocking(move || {
+        let Some((_, open)) = &mut slot.open else {
+            return Err(Fault::Ended);
+        };
+        let done = work(open);
+        let gone = done.as_ref().is_err_and(|e| !matches!(e, Fault::No(_)));
+        // Its process is gone, or somebody may not read the file any more. The next request
+        // gets a new one.
+        if gone || own.ends.load(Relaxed) != ends {
+            slot.open = None;
+        }
+        done
+    });
+    let done = done.await.map_err(anyhow::Error::from)?;
+    rest(&place, used, IDLE);
+    done.map_err(|fault| faulty(&fault))
+}
+
+/// How large a page is drawn: as wide as asked for, unless that is too high.
+fn fitted(size: Size, width: u32) -> Option<(f32, u32, u32)> {
+    if !(size.width > 0.0 && size.height > 0.0) {
+        return None;
+    }
+    let scale = width as f32 / size.width;
+    let most = (MOST_PIXELS / (size.width * size.height)).sqrt();
+    let scale = scale.min(most).min(MOST_HIGH / size.height);
+    let side = |points: f32| (points * scale).round().max(1.0) as u32;
+    let (width, height) = (side(size.width), side(size.height));
+    // A line of a page that is all width still is one pixel high, and the other way round.
+    (width <= MOST_SIDE).then_some((scale, width, height))
+}
+
+struct Pixels {
+    width: u32,
+    height: u32,
+    /// Red, green and blue.
+    rgb: Vec<u8>,
+}
+
+fn draw(open: &mut Open, page: u32, width: u32) -> Result<Pixels, Fault> {
+    let size = open.sizes().get(page as usize).copied();
+    let size = size.ok_or(Fault::No(aulora_pdf_pages::Refusal::NoSuchPage))?;
+    let fitted = fitted(size, width);
+    let (scale, width, height) = fitted.ok_or(Fault::No(aulora_pdf_pages::Refusal::Damaged))?;
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for top in (0..height).step_by(MOST_SIDE as usize) {
+        let area = Area {
+            x: 0,
+            y: top as i32,
+            width,
+            height: MOST_SIDE.min(height - top),
+        };
+        let tile = open.tile(page, scale, area)?;
+        let (pixels, _) = tile.pixels.as_chunks::<4>();
+        rgb.extend(
+            pixels
+                .iter()
+                .flat_map(|[blue, green, red, _]| [*red, *green, *blue]),
+        );
+    }
+    Ok(Pixels { width, height, rgb })
+}
+
+fn encode(pixels: &Pixels) -> ImageResult<Picture> {
+    let (width, height) = (pixels.width, pixels.height);
+    let mut bytes = Vec::new();
+    WebPEncoder::new_lossless(&mut bytes).write_image(
+        &pixels.rgb,
+        width,
+        height,
+        ExtendedColorType::Rgb8,
+    )?;
+    let plain = f64::from(width) * f64::from(height) * PLAIN;
+    if bytes.len() as f64 <= plain {
+        return Ok(Picture {
+            bytes: bytes.into(),
+            mime: "image/webp",
+        });
+    }
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, QUALITY).write_image(
+        &pixels.rgb,
+        width,
+        height,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok(Picture {
+        bytes: bytes.into(),
+        mime: "image/jpeg",
+    })
+}
+
+impl Act for api::GetPages {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Pages> {
+        let (actor, of) = (actor(caller, 0), (self.file, self.revision));
+        check(state, &actor, &of).await?;
+        let sizes = with(state, &actor, &of, |open| Ok(open.sizes().to_vec())).await?;
+        again(state, &actor, &of).await?;
+        let what = format!("pages:{}:{}", of.0, of.1);
+        let token = link::issue(state, caller, what, state.now())?;
+        let sizes = sizes.iter().map(|size| (size.width, size.height));
+        Ok(Pages {
+            sizes: sizes.collect(),
+            url: format!("{}/{token}", api::CONTENT),
+        })
+    }
+}
+
+impl Act for api::GetPageText {
+    async fn act(self, state: &State, caller: &Caller) -> Result<PageText> {
+        let (actor, of, page) = (actor(caller, 0), (self.file, self.revision), self.page);
+        check(state, &actor, &of).await?;
+        let found = with(state, &actor, &of, move |open| open.text(page)).await?;
+        again(state, &actor, &of).await?;
+        // A tenth of a point is far less than anybody sees, and half as long to send.
+        let short = |place: &[f32; 4]| place.map(|side| (side * 10.0).round() / 10.0);
+        Ok(PageText {
+            boxes: found.boxes.iter().map(short).collect(),
+            text: found.text,
+            complete: found.complete,
+        })
+    }
+}
+
+/// One page for a token from [`api::Pages`].
+pub(super) async fn picture(
+    Shared(state): Shared<State>,
+    Path((token, page, width)): Path<(String, u32, u32)>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ticket = link::redeem(&state, &token)?;
+    let mut parts = ticket.what.split(':');
+    let (Some("pages"), Some(file), Some(revision)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(Error::not_found());
+    };
+    let file = Id::new(file).ok_or_else(Error::not_found)?;
+    let revision: i64 = revision.parse().map_err(|_| Error::not_found())?;
+    let of = (file, revision);
+    // The next one that is wide enough.
+    let width = WIDTHS.into_iter().find(|wide| *wide >= width.max(1));
+    let width = width.ok_or_else(|| Error::invalid("A page is at most 2,048 pixels wide."))?;
+    // The log proves the session, for every picture anew.
+    let session = ticket.session().as_str().as_bytes().to_vec();
+    let actor = Actor::new(ticket.user.as_str(), session, 0);
+    let desk = Desk::of(&state).clone();
+    let ends = desk.ends.load(Relaxed);
+    check(&state, &actor, &of).await?;
+    let key = (of.clone(), page, width);
+    let picture = match desk.known(&key, state.now()) {
+        Some(picture) => picture,
+        None => {
+            let drawn = with(&state, &actor, &of, move |open| {
+                let pixels = draw(open, page, width)?;
+                // Still in its slot, so that only so many are made at once.
+                encode(&pixels).map_err(|e| Fault::Io(std::io::Error::other(e)))
+            });
+            let picture = drawn.await?;
+            again(&state, &actor, &of).await?;
+            desk.keep(key, ends, state.now(), picture.clone());
+            picture
+        }
+    };
+    let size = picture.bytes.len() as u64;
+    let Ok(range) = serve::range(&headers, size) else {
+        return serve::unsatisfiable(size);
+    };
+    let sending = serve::Sending {
+        name: None,
+        mime: picture.mime,
+        size,
+        range: range.clone(),
+        inline: true,
+    };
+    let bytes = match range {
+        Some(range) => picture
+            .bytes
+            .slice(range.start as usize..range.end as usize),
+        None => picture.bytes,
+    };
+    sending.response(Body::from(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size(width: f32, height: f32) -> Size {
+        Size { width, height }
+    }
+
+    #[test]
+    fn a_page_is_as_wide_as_asked_for_unless_it_is_too_high() {
+        assert_eq!(
+            fitted(size(595.0, 842.0), 1280).map(|it| (it.1, it.2)),
+            Some((1280, 1811))
+        );
+        // A receipt of ten metres.
+        let found = fitted(size(200.0, 28_000.0), 2048);
+        assert_eq!(found.map(|it| (it.1, it.2)), Some((114, 16_000)));
+        // A poster.
+        let (_, width, height) = fitted(size(2000.0, 8000.0), 2048).unwrap();
+        assert_eq!(width, MOST_WIDE);
+        assert!(u64::from(width) * u64::from(height) <= 17 << 20, "{height}");
+        // A page of nothing but width still has a line.
+        assert_eq!(fitted(size(10_000.0, 0.01), 320).map(|it| it.2), Some(1));
+        for odd in [size(0.0, 0.0), size(100.0, 0.0), size(f32::NAN, 10.0)] {
+            assert_eq!(fitted(odd, 320), None);
+        }
+    }
+
+    #[test]
+    fn text_loses_nothing_and_a_photograph_becomes_a_jpeg() {
+        let (width, height) = (200, 200);
+        let picture = |light: fn(u32) -> u8| Pixels {
+            width,
+            height,
+            rgb: (0..width * height).flat_map(|at| [light(at); 3]).collect(),
+        };
+        let lines = encode(&picture(|at| if at / 200 % 9 == 0 { 0 } else { 255 })).unwrap();
+        assert_eq!(
+            (lines.mime, &lines.bytes[8..12]),
+            ("image/webp", &b"WEBP"[..])
+        );
+        let noise = encode(&picture(|at| {
+            let mixed = at.wrapping_mul(2_654_435_761);
+            ((mixed ^ (mixed >> 15)).wrapping_mul(2_246_822_519) >> 24) as u8
+        }))
+        .unwrap();
+        assert_eq!(
+            (noise.mime, &noise.bytes[..2]),
+            ("image/jpeg", &b"\xff\xd8"[..])
+        );
+    }
+
+    fn desk(slots: usize) -> Desk {
+        Desk {
+            off: false,
+            ends: AtomicU64::new(0),
+            program: PathBuf::new(),
+            library: PathBuf::new(),
+            slots: (0..slots).map(|_| Arc::default()).collect(),
+            order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
+            kept: Mutex::default(),
+        }
+    }
+
+    fn version_of(name: &str) -> Version {
+        (Id::new(name).unwrap(), 1)
+    }
+
+    /// Which of the slots this is.
+    fn place(desk: &Desk, slot: &OwnedMutexGuard<Slot>) -> Option<usize> {
+        let own = OwnedMutexGuard::mutex(slot);
+        desk.slots.iter().position(|slot| Arc::ptr_eq(slot, own))
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_back_to_its_process_and_a_new_one_to_the_oldest() {
+        let desk = desk(2);
+        let (a, b, c) = (version_of("a"), version_of("b"), version_of("c"));
+        let mut places = Vec::new();
+        for version in [&a, &b, &a, &c, &a, &b] {
+            let slot = desk.slot(version).await.unwrap();
+            places.push(place(&desk, &slot).unwrap());
+        }
+        assert_eq!(places, [0, 1, 0, 1, 0, 1]);
+        // Two that draw at once are in two places, and a third waits for either.
+        let first = desk.slot(&a).await.unwrap();
+        let second = desk.slot(&c).await.unwrap();
+        let freed = place(&desk, &second);
+        let (third, ()) = tokio::join!(desk.slot(&b), async { drop(second) });
+        assert_eq!(place(&desk, &third.unwrap()), freed);
+        drop(first);
+    }
+
+    #[tokio::test]
+    async fn a_process_ends_when_nobody_asks_for_more() {
+        let short = Duration::from_millis(20);
+        let process = Arc::new(());
+        let slot = Arc::new(Turn::new(Slot {
+            open: Some((version_of("a"), process.clone())),
+            used: 1,
+        }));
+        rest(&slot, 1, short);
+        slot.lock().await.used += 1;
+        tokio::time::sleep(short * 10).await;
+        assert!(slot.lock().await.open.is_some(), "there was another page");
+        rest(&slot, 2, short);
+        let gone = async {
+            while Arc::strong_count(&process) > 1 {
+                tokio::time::sleep(short).await;
+            }
+        };
+        let gone = tokio::time::timeout(Duration::from_secs(20), gone);
+        gone.await.expect("it is still there");
+        assert!(slot.lock().await.open.is_none());
+    }
+
+    #[test]
+    fn pictures_are_kept_for_a_while_and_not_without_end() {
+        let desk = desk(1);
+        let key = |page| (version_of("a"), page, 640);
+        let picture = |size: usize| Picture {
+            bytes: vec![0; size].into(),
+            mime: "image/webp",
+        };
+        desk.keep(key(0), 0, 0, picture(KEPT / 2));
+        desk.keep(key(1), 0, 0, picture(KEPT / 2));
+        assert!(desk.known(&key(0), 1).is_some() && desk.known(&key(2), 1).is_none());
+        desk.keep(key(2), 0, 0, picture(1));
+        assert!(desk.known(&key(0), 1).is_none() && desk.known(&key(1), 1).is_some());
+        assert!(desk.known(&key(1), KEPT_MS).is_none());
+        assert!(hold(&desk.kept).is_empty());
+    }
+
+    #[tokio::test]
+    async fn everything_goes_as_soon_as_somebody_s_access_ends() {
+        let desk = Arc::new(desk(1));
+        let key = |page| (version_of("a"), page, 640);
+        let picture = || Picture {
+            bytes: vec![0; 10].into(),
+            mime: "image/webp",
+        };
+        let (news, listener) = tokio::sync::broadcast::channel(8);
+        desk.listen(listener);
+        desk.keep(key(0), 0, 0, picture());
+        // News of something else changes nothing.
+        news.send(Arc::new(Wake::Stream("chat:a".into()))).unwrap();
+        news.send(Arc::new(Wake::Access(None))).unwrap();
+        let gone = async {
+            while desk.known(&key(0), 1).is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let gone = tokio::time::timeout(Duration::from_secs(20), gone);
+        gone.await.expect("it is still there");
+        assert_eq!(desk.ends.load(Relaxed), 1);
+        // Drawn before that and done after it.
+        desk.keep(key(1), 0, 0, picture());
+        assert!(desk.known(&key(1), 1).is_none());
+        desk.keep(key(1), 1, 0, picture());
+        assert!(desk.known(&key(1), 1).is_some());
+    }
+}

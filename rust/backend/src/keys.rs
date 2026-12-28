@@ -1,6 +1,6 @@
 //! The server's encryption keys, from the version registry in Postgres.
 use crate::{
-    Outbound, Request, Settings, State,
+    Inner, Outbound, Request, Settings, State,
     waiting::{FIRST, longer},
 };
 use anyhow::{Context, anyhow, bail};
@@ -9,11 +9,18 @@ use aulora_crypto::{
     Keyring, NewVersion, ProviderError, ProviderKind, Providers, Registry, Remote, RotationError,
     Secret, Status, StoreError, TransportFailed, VersionRecord, rotate,
 };
-use sqlx::PgPool;
-use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
+use sqlx::{PgConnection, PgPool};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 /// For one request to a key manager, with its redirects.
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// How often a running server looks whether another key is active.
+const FOLLOW: Duration = Duration::from_secs(60);
 
 /// Where the operator's variables say that each key comes from.
 pub(crate) fn providers(settings: &Settings) -> Result<Providers, ConfigError> {
@@ -31,7 +38,8 @@ pub(crate) async fn inspect(pool: &PgPool, settings: &Settings) -> anyhow::Resul
 }
 
 /// Makes the configured version the active one. Every server process must have
-/// been started with it before, or it can't read what the others write.
+/// been started with it before, or it can't read what the others write. Within
+/// [`FOLLOW`] each of them seals with it too.
 pub(crate) async fn rotate_now(pool: &PgPool, settings: &Settings) -> anyhow::Result<String> {
     let providers = providers(settings)?;
     let registry = PgRegistry(pool.clone());
@@ -222,6 +230,52 @@ pub(crate) async fn open_missing(state: State, settings: Settings) {
     }
 }
 
+/// Whether an older key is only away for now. What it sealed can wait for it.
+pub(crate) fn some_away(ring: &Keyring) -> bool {
+    !missing(ring).is_empty()
+}
+
+/// Follows a rotation, which another process makes. Until then this one goes on with
+/// the old key, and everything stays readable. A server that was started without the
+/// new key keeps the old one, because it could seal nothing otherwise.
+pub(crate) async fn follow(server: Weak<Inner>, settings: Settings) {
+    let mut told = None;
+    loop {
+        tokio::time::sleep(FOLLOW).await;
+        let Some(state) = server.upgrade().map(State) else {
+            return;
+        };
+        if state.pool().is_closed() {
+            return;
+        }
+        let Ok(records) = PgRegistry(state.pool().clone()).list().await else {
+            continue;
+        };
+        let active = records.iter().find(|key| key.status == Status::Active);
+        let Some(active) = active.map(|key| key.version.clone()) else {
+            continue;
+        };
+        if state.keys().active_version().as_ref() == Some(&active) {
+            continue;
+        }
+        let Ok(providers) = providers(&settings) else {
+            continue;
+        };
+        let fresh = Keyring::load(&providers, &records).await.readiness();
+        let mut fresh = fresh.into_iter();
+        if fresh.any(|key| key.version == active && key.state == KeyState::Ready) {
+            state.keys().refresh(&providers, &records).await;
+            eprintln!("new data is sealed with encryption key version {active} now");
+        } else if told.as_ref() != Some(&active) {
+            eprintln!(
+                "encryption key version {active} is active, and this server was started without \
+                 it. Restart it with the new settings. Until then it seals with the old key"
+            );
+            told = Some(active);
+        }
+    }
+}
+
 /// Sends the requests of key managers like every other outbound request.
 struct Bridge(Outbound);
 
@@ -249,6 +303,14 @@ impl HttpClient for Bridge {
 
 pub(crate) struct PgRegistry(pub PgPool);
 
+/// Until the end of the transaction nobody else changes which keys there are.
+pub(crate) async fn lock(db: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('encryption_keys', 0))")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 impl PgRegistry {
     async fn changed(&self, sql: &str, values: &[&str]) -> Result<bool, StoreError> {
         let mut statement = sqlx::query(sql);
@@ -264,7 +326,8 @@ type Row = (String, String, String, String, Option<String>);
 impl Registry for PgRegistry {
     async fn list(&self) -> Result<Vec<VersionRecord>, StoreError> {
         let rows = sqlx::query_as::<_, Row>(
-            "SELECT version, provider, kek_id, status, key_check FROM encryption_keys",
+            "SELECT version, provider, kek_id, status, key_check FROM encryption_keys
+             WHERE removed_at IS NULL",
         )
         .fetch_all(&self.0)
         .await?;
@@ -304,9 +367,7 @@ impl Registry for PgRegistry {
         expected: Option<&str>,
     ) -> Result<bool, StoreError> {
         let mut tx = self.0.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('encryption_keys', 0))")
-            .execute(&mut *tx)
-            .await?;
+        lock(&mut tx).await?;
         let active: Option<String> =
             sqlx::query_scalar("SELECT version FROM encryption_keys WHERE status = 'active'")
                 .fetch_optional(&mut *tx)
@@ -322,8 +383,9 @@ impl Registry for PgRegistry {
         .execute(&mut *tx)
         .await?;
         let done = sqlx::query(
-            "UPDATE encryption_keys SET status = 'active', retired_at = NULL
-             WHERE version = $1 AND key_check = $2",
+            "UPDATE encryption_keys SET status = 'active', retired_at = NULL,
+                checked_at = NULL, used_by = '[]', unused_since = NULL
+             WHERE version = $1 AND key_check = $2 AND removed_at IS NULL",
         )
         .bind(version)
         .bind(check)
@@ -332,6 +394,13 @@ impl Registry for PgRegistry {
         if done.rows_affected() != 1 {
             return Ok(false);
         }
+        // It may have been the active one before. Since then others have sealed too. And
+        // a move to another version that was cut short begins anew if it ever goes on.
+        sqlx::query(
+            "UPDATE reseal_cursors SET last_id = '', moved = 0, failed = 0, finished_at = NULL",
+        )
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(true)
     }

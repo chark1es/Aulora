@@ -15,7 +15,8 @@
 //! - Each frame counts the rows it touched, which the tests hold to a limit
 //!   that doesn't depend on the length of the list.
 use super::*;
-use aulora_text_layout::{HeightCache, RowKey, RowLayout};
+pub use aulora_text_layout::RowKey;
+use aulora_text_layout::{HeightCache, RowLayout};
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 use sum_tree::{Bias, SumTree};
 
@@ -26,7 +27,7 @@ const UNNAMED: u64 = 1 << 63;
 
 type RenderRow = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement;
 
-pub(super) fn list(
+pub fn list(
     state: ListState,
     render: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> List {
@@ -37,7 +38,7 @@ pub(super) fn list(
     }
 }
 
-pub(super) struct List {
+pub struct List {
     state: ListState,
     render: Box<RenderRow>,
     style: StyleRefinement,
@@ -45,7 +46,7 @@ pub(super) struct List {
 
 /// The rows and scroll position, kept by the view that draws the list.
 #[derive(Clone)]
-pub(super) struct ListState(Rc<RefCell<Inner>>);
+pub struct ListState(Rc<RefCell<Inner>>);
 
 struct Inner {
     bounds: Option<Bounds<Pixels>>,
@@ -289,6 +290,16 @@ impl ListState {
         state.items = replace(&state.items, index..index + 1, [item]);
     }
 
+    /// The same for a row whose owner counts its revisions.
+    pub fn change(&self, index: usize, key: RowKey) {
+        self.revise(index);
+        let state = &mut *self.0.borrow_mut();
+        if let Some(mut item) = state.item(index).cloned() {
+            item.key = key;
+            state.items = replace(&state.items, index..index + 1, [item]);
+        }
+    }
+
     /// Any row may have changed. Keeps the same part of the top row in view.
     pub fn remeasure(&self) {
         let state = &mut *self.0.borrow_mut();
@@ -403,6 +414,26 @@ impl ListState {
         ))
     }
 
+    /// The rows that someone sees at least a part of, since the last layout. Also while the
+    /// list follows its end, when no row is the top one and [`Self::bounds_for_item`] knows
+    /// of none.
+    pub fn in_view(&self) -> Range<usize> {
+        let state = self.0.borrow();
+        if state.bounds.is_none() {
+            return 0..0;
+        }
+        let from = match state.anchor {
+            Some(anchor) => state.scroll_top(anchor.position),
+            None => state.most(),
+        };
+        let mut cursor = state.items.cursor::<Summary>(());
+        cursor.seek(&Height(from), Bias::Right);
+        let first = cursor.start().count;
+        cursor.seek(&Height(from + state.view_height()), Bias::Left);
+        let last = cursor.start().count;
+        first..(last + 1).min(state.items.summary().count).max(first)
+    }
+
     /// How far the content could scroll by the heights known so far.
     pub fn max_offset_for_scrollbar(&self) -> Point<Pixels> {
         point(px(0.), px(self.0.borrow().most() as f32))
@@ -447,7 +478,7 @@ impl ListState {
     }
 
     #[cfg(test)]
-    pub fn take_work(&self) -> Work {
+    pub(super) fn take_work(&self) -> Work {
         std::mem::take(&mut self.0.borrow_mut().work)
     }
 }
@@ -463,7 +494,7 @@ struct Rows {
     laid: VecDeque<Laid>,
 }
 
-pub(super) struct Prepainted {
+pub struct Prepainted {
     hitbox: Hitbox,
     rows: Rows,
 }

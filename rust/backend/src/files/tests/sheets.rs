@@ -1,0 +1,734 @@
+//! Reading and editing Google Sheets, against a stand-in for the Sheets API. As at Google,
+//! whoever writes last wins there and nobody is told.
+use super::{
+    drive::{OneConnection, connected, google, picks},
+    live::alone,
+    *,
+};
+use crate::attachments::tests::world_with;
+use aulora_api::{
+    documents::{Cell, CellContent, CellFormat, CellResult, Horizontal, SheetEdit, Workbook},
+    files::{
+        AddGoogle, EditGoogle, EditedGoogle, GoogleChange, GoogleContent, GoogleFile, Place,
+        ReadGoogle,
+    },
+};
+use google::{Does, Google, sheets::Sheet};
+use serde_json::{Value, json};
+
+const MINUTE: i64 = 60 * 1000;
+
+struct Rig {
+    google: Google,
+    world: World,
+    book: GoogleFile,
+}
+
+impl Rig {
+    async fn new(sheets: Vec<Sheet>) -> Option<Self> {
+        let google = Google::start().await;
+        google.create_book("budget", "Budget", sheets);
+        let world = world_with(&[("AULORA_DRIVE_ENDPOINT", google.origin.as_str())]).await?;
+        use_grants(&world.server.state, std::sync::Arc::new(OneConnection));
+        connected(&world).await;
+        picks(&world, &["budget"]).await;
+        let add = AddGoogle {
+            connection: id("connection"),
+            drive_file: "budget".into(),
+        };
+        let book = world.act("mira", &add).await.unwrap();
+        Some(Self {
+            google,
+            world,
+            book,
+        })
+    }
+
+    /// One sheet with `a`, `b` and `c` below each other.
+    async fn letters() -> Option<Self> {
+        let mut sheet = Sheet::new(0, "Plan", 50, 10);
+        for (row, letter) in ["a", "b", "c"].into_iter().enumerate() {
+            sheet.set(row, 0, json!({"stringValue": letter}));
+        }
+        Self::new(vec![sheet]).await
+    }
+
+    fn asked(&self, tab: Option<&str>, range: Option<&str>) -> ReadGoogle {
+        ReadGoogle {
+            google: self.book.id.clone(),
+            tab: tab.map(str::to_owned),
+            range: range.map(str::to_owned),
+            revision: None,
+            part: 0,
+        }
+    }
+
+    async fn read(&self) -> GoogleContent {
+        let read = self.asked(None, None);
+        self.world.act("mira", &read).await.unwrap()
+    }
+
+    fn edit(&self, save: &str, revision: &str, steps: Vec<SheetEdit>) -> EditGoogle {
+        EditGoogle {
+            google: self.book.id.clone(),
+            once: once(&self.world, save),
+            revision: Some(revision.into()),
+            change: GoogleChange::Edit {
+                tab: None,
+                edits: Edits::Workbook(steps),
+            },
+        }
+    }
+
+    async fn send(&self, edit: &EditGoogle) -> Result<EditedGoogle, Failure> {
+        self.world.act("mira", edit).await
+    }
+
+    /// What the first sheet holds there, as Google has it.
+    fn value(&self, row: usize, column: usize) -> Value {
+        let state = self.google.state();
+        let cell = state.books["budget"].sheets[0].cells.get(&(row, column));
+        cell.map_or(Value::Null, |cell| cell.value.clone())
+    }
+
+    fn rows(&self) -> usize {
+        self.google.state().books["budget"].sheets[0].rows
+    }
+
+    /// Somebody else in Google.
+    fn theirs(&self, request: Value) {
+        let body = json!({"requests": [request]});
+        let done = self.google.in_book("budget", |book| book.change(&body));
+        done.unwrap();
+    }
+
+    fn writes(&self) -> usize {
+        self.google.seen(":batchUpdate").len()
+    }
+
+    async fn close(self) {
+        let odd = self.google.state().violations.clone();
+        assert!(odd.is_empty(), "{odd:?}");
+        self.world.server.close().await;
+    }
+}
+
+fn text(text: &str) -> CellContent {
+    CellContent::Text(text.into())
+}
+
+fn set(sheet: &str, cell: &str, seen: CellContent, content: CellContent) -> SheetEdit {
+    SheetEdit::Set {
+        sheet: sheet.into(),
+        cell: cell.into(),
+        seen,
+        content,
+    }
+}
+
+fn insert_rows(rows: &str) -> SheetEdit {
+    SheetEdit::InsertRows {
+        sheet: "Plan".into(),
+        rows: rows.into(),
+    }
+}
+
+/// Google's request that puts a text into a cell of the first sheet.
+fn put(row: usize, column: usize, text: &str) -> Value {
+    json!({"updateCells": {
+        "start": {"sheetId": 0, "rowIndex": row, "columnIndex": column},
+        "rows": [{"values": [{"userEnteredValue": {"stringValue": text}}]}],
+        "fields": "userEnteredValue",
+    }})
+}
+
+fn workbook(content: &GoogleContent) -> &Workbook {
+    match &content.content {
+        Content::Workbook(book) => book,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn cell<'a>(book: &'a Workbook, at: &str) -> Option<&'a Cell> {
+    book.cells[0].cells.iter().find(|cell| cell.at == at)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_google_sheet_reads_like_a_workbook() {
+    let mut plan = Sheet::new(0, "Plan", 50, 10);
+    plan.set(0, 0, json!({"stringValue": "Posten"}));
+    plan.set(1, 0, json!({"stringValue": "Miete"}));
+    plan.set(1, 1, json!({"numberValue": 900}));
+    plan.set(2, 1, json!({"formulaValue": "=SUM(B2:B2)"}));
+    plan.set(3, 1, json!({"formulaValue": "=NA()"}));
+    let mut second = Sheet::new(7, "It's", 5, 3);
+    second.set(1, 2, json!({"boolValue": true}));
+    let big = Sheet::new(8, "Big", 100_000, 26);
+    let Some(rig) = Rig::new(vec![plan, second, big]).await else {
+        return;
+    };
+    let first = rig.read().await;
+    assert!(first.can_edit);
+    assert_eq!((first.tab.as_str(), first.parts), ("Plan", 1));
+    let tabs: Vec<_> = first
+        .tabs
+        .iter()
+        .map(|tab| (tab.id.as_str(), tab.size))
+        .collect();
+    let expected = [
+        ("Plan", Some((50, 10))),
+        ("It's", Some((5, 3))),
+        ("Big", Some((100_000, 26))),
+    ];
+    assert_eq!(tabs, expected);
+    let book = workbook(&first);
+    assert_eq!(cell(book, "A1").unwrap().holds, text("Posten"));
+    assert_eq!(cell(book, "B2").unwrap().holds, CellContent::Number(900.0));
+    let known = |value| {
+        Some(CellResult::Known {
+            value,
+            differs: Vec::new(),
+        })
+    };
+    let sum = cell(book, "B3").unwrap();
+    assert_eq!(sum.holds, CellContent::Formula("SUM(B2:B2)".into()));
+    assert_eq!(sum.result, known(CellContent::Number(11.0)));
+    let odd = cell(book, "B4").unwrap();
+    assert_eq!(odd.result, known(CellContent::Error("#N/A".into())));
+    assert_eq!(book.cells[0].cells.len(), 5);
+
+    // Another sheet, and only what was asked for.
+    let part = rig.asked(Some("It's"), Some("B2:C3"));
+    let part = rig.world.act("mira", &part).await.unwrap();
+    assert_eq!(part.tab, "It's");
+    let shown = &workbook(&part).cells[0];
+    assert_eq!((shown.sheet, shown.cells.len()), (1, 1));
+    assert_eq!(shown.cells[0].at, "C2");
+    assert_eq!(shown.cells[0].holds, CellContent::Bool(true));
+    for (tab, range) in [
+        ("Plan", "A51"),
+        ("Plan", "B2:A1"),
+        ("Plan", "A1:"),
+        ("Big", "A1:Z100000"),
+        ("Gone", "A1"),
+    ] {
+        let read = rig.asked(Some(tab), Some(range));
+        let refused = rig.world.act("mira", &read).await.unwrap_err();
+        assert_eq!(refused.code, Code::Invalid, "{tab} {range}");
+    }
+
+    // Whoever may only read in Google reads here too, and nobody else does.
+    let edit = rig.edit("a", &first.revision, vec![insert_rows("1")]);
+    for other in ["theo", "owner"] {
+        let read = rig.world.act(other, &rig.asked(None, None)).await;
+        assert_eq!(read.unwrap_err().code, Code::NotFound);
+        let refused = rig.world.act(other, &edit).await;
+        assert_eq!(refused.unwrap_err().code, Code::NotFound);
+    }
+    rig.google.in_book("budget", |book| book.read_only = true);
+    let now = rig.read().await;
+    assert!(!now.can_edit);
+    let edit = rig.edit("b", &now.revision, vec![insert_rows("1")]);
+    let refused = rig.send(&edit).await;
+    assert_eq!(refused.unwrap_err().code, Code::Denied);
+    assert_eq!(rig.rows(), 50);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cells_formats_and_sheets_are_changed_in_one_step() {
+    let mut plan = Sheet::new(0, "Plan", 50, 10);
+    plan.set(1, 0, json!({"stringValue": "Miete"}));
+    plan.set(1, 1, json!({"numberValue": 900}));
+    plan.set(20, 1, json!({"stringValue": "covered"}));
+    let Some(rig) = Rig::new(vec![plan, Sheet::new(7, "It's", 5, 3)]).await else {
+        return;
+    };
+    let format = CellFormat {
+        number: Some("0.00".into()),
+        bold: Some(true),
+        size: Some(12.0),
+        color: Some("0a7bff".into()),
+        font: Some("DM Sans".into()),
+        fill: Some("fff0c8".into()),
+        align: Some(Horizontal::Center),
+        wrap: Some(true),
+        ..CellFormat::default()
+    };
+    let plan = || "Plan".to_owned();
+    let steps = vec![
+        SheetEdit::FormatCells {
+            sheet: plan(),
+            range: "A2:B2".into(),
+            format: format.clone(),
+        },
+        SheetEdit::SetColumnWidth {
+            sheet: plan(),
+            columns: "B".into(),
+            width: Some(20.0),
+        },
+        SheetEdit::SetRowHeight {
+            sheet: plan(),
+            rows: "1".into(),
+            height: Some(30.0),
+        },
+        SheetEdit::MergeCells {
+            sheet: plan(),
+            range: "A10:B11".into(),
+        },
+        insert_rows("2:3"),
+        // In a row that is new, and in one that has moved.
+        set("Plan", "A2", CellContent::Empty, text("=1+1")),
+        set("Plan", "A3", CellContent::Empty, text("2027-01-02")),
+        set(
+            "Plan",
+            "B4",
+            CellContent::Number(900.0),
+            CellContent::Formula("9*100".into()),
+        ),
+    ];
+    let seen = rig.read().await.revision;
+    let answer = rig.send(&rig.edit("a", &seen, steps)).await;
+    let revision = alone(&answer.unwrap());
+    // Exactly as typed: no formula and no date is made of a text.
+    assert_eq!(rig.value(1, 0), json!({"stringValue": "=1+1"}));
+    assert_eq!(rig.value(2, 0), json!({"stringValue": "2027-01-02"}));
+    assert_eq!(rig.value(3, 1), json!({"formulaValue": "=9*100"}));
+    let now = rig.read().await;
+    assert_eq!(now.revision, revision);
+    let book = workbook(&now);
+    for place in ["A4", "B4"] {
+        let look = cell(book, place).unwrap().format as usize;
+        assert_eq!(book.formats[look], format, "{place}");
+    }
+    let sheet = &book.sheets[0];
+    assert_eq!(sheet.columns.len(), 1);
+    assert_eq!(
+        (sheet.columns[0].first, sheet.columns[0].width),
+        (2, Some(20.0))
+    );
+    assert_eq!((sheet.rows[0].row, sheet.rows[0].height), (1, Some(30.0)));
+    assert_eq!(sheet.merged, ["A12:B13"]);
+
+    // The answer's revision is enough for the next edit.
+    let steps = vec![
+        SheetEdit::AddSheet {
+            name: "Neu".into(),
+            at: 1,
+        },
+        set("Neu", "C3", CellContent::Empty, CellContent::Bool(true)),
+        SheetEdit::RenameSheet {
+            sheet: "It's".into(),
+            name: "Its".into(),
+        },
+        SheetEdit::MoveSheet {
+            sheet: "Its".into(),
+            to: 0,
+        },
+        SheetEdit::MoveSheet {
+            sheet: "Its".into(),
+            to: 1,
+        },
+    ];
+    let answer = rig.send(&rig.edit("b", &revision, steps)).await;
+    let revision = alone(&answer.unwrap());
+    let titles = async || {
+        let tabs = rig.read().await.tabs.into_iter();
+        tabs.map(|tab| tab.title).collect::<Vec<_>>()
+    };
+    assert_eq!(titles().await, ["Plan", "Its", "Neu"]);
+    let gone = |name: &str| SheetEdit::RemoveSheet { sheet: name.into() };
+    let edit = rig.edit("c", &revision, vec![gone("Its"), gone("Neu")]);
+    let revision = alone(&rig.send(&edit).await.unwrap());
+    assert_eq!(titles().await, ["Plan"]);
+
+    // Refused before Google hears of it, and as a whole.
+    let writes = rig.writes();
+    let merge = SheetEdit::MergeCells {
+        sheet: plan(),
+        range: "A23:B23".into(),
+    };
+    let wrong = [
+        gone("Plan"),
+        merge,
+        set("Plan", "A51", CellContent::Empty, CellContent::Unreadable),
+        set("Plan", "K1", CellContent::Empty, text("x")),
+        set("Plan", "B12", CellContent::Empty, text("x")),
+        SheetEdit::AddSheet {
+            name: "Plan".into(),
+            at: 0,
+        },
+        SheetEdit::FormatCells {
+            sheet: plan(),
+            range: "A1".into(),
+            format: CellFormat {
+                size: Some(9.5),
+                ..CellFormat::default()
+            },
+        },
+    ];
+    for (at, step) in wrong.into_iter().enumerate() {
+        let steps = vec![insert_rows("50"), step.clone()];
+        let steps = if matches!(step, SheetEdit::Set { .. } | SheetEdit::MergeCells { .. }) {
+            vec![step.clone()]
+        } else {
+            steps
+        };
+        let edit = rig.edit(&format!("w{at}"), &revision, steps);
+        let refused = rig.send(&edit).await.unwrap_err();
+        assert_eq!(refused.code, Code::Invalid, "{step:?}");
+    }
+    assert_eq!((rig.writes(), rig.rows()), (writes, 52));
+    let odd = rig.google.state().refusals.clone();
+    assert!(odd.is_empty(), "{odd:?}");
+    rig.close().await;
+}
+
+/// What a sheet should hold, kept in the simplest way there is.
+struct Model(Vec<Vec<CellContent>>);
+
+fn letter(column: usize) -> char {
+    char::from(b'A' + column as u8)
+}
+
+impl Model {
+    /// A step that fits, made here as well.
+    fn step(&mut self, dice: &mut impl FnMut(usize) -> usize) -> SheetEdit {
+        let sheet = || "Plan".to_owned();
+        let (rows, columns) = (self.0.len(), self.0[0].len());
+        let count = 1 + dice(3);
+        match dice(10) {
+            0 if rows < 30 => {
+                let at = dice(rows + 1);
+                let new = vec![vec![CellContent::Empty; columns]; count];
+                self.0.splice(at..at, new);
+                insert_rows(&format!("{}:{}", at + 1, at + count))
+            }
+            1 if rows > count => {
+                let at = dice(rows - count + 1);
+                self.0.drain(at..at + count);
+                SheetEdit::RemoveRows {
+                    sheet: sheet(),
+                    rows: format!("{}:{}", at + 1, at + count),
+                }
+            }
+            2 if columns < 12 => {
+                let at = dice(columns + 1);
+                for row in &mut self.0 {
+                    row.splice(at..at, vec![CellContent::Empty; count]);
+                }
+                SheetEdit::InsertColumns {
+                    sheet: sheet(),
+                    columns: format!("{}:{}", letter(at), letter(at + count - 1)),
+                }
+            }
+            3 if columns > count => {
+                let at = dice(columns - count + 1);
+                for row in &mut self.0 {
+                    row.drain(at..at + count);
+                }
+                SheetEdit::RemoveColumns {
+                    sheet: sheet(),
+                    columns: format!("{}:{}", letter(at), letter(at + count - 1)),
+                }
+            }
+            _ => {
+                let (row, column) = (dice(rows), dice(columns));
+                let new = match dice(5) {
+                    0 => CellContent::Empty,
+                    1 => CellContent::Number(dice(1000) as f64 / 8.0),
+                    2 => CellContent::Bool(dice(2) == 0),
+                    3 => CellContent::Formula(format!("A1+{}", dice(9))),
+                    _ => text(["x", "=x", "🌊", " ", "1"][dice(5)]),
+                };
+                let seen = std::mem::replace(&mut self.0[row][column], new.clone());
+                let place = format!("{}{}", letter(column), row + 1);
+                set("Plan", &place, seen, new)
+            }
+        }
+    }
+}
+
+/// As the stand-in has it, read without the server's own code.
+fn held(value: &Value) -> CellContent {
+    if let Some(number) = value["numberValue"].as_f64() {
+        CellContent::Number(number)
+    } else if let Some(words) = value["stringValue"].as_str() {
+        text(words)
+    } else if let Some(value) = value["boolValue"].as_bool() {
+        CellContent::Bool(value)
+    } else if let Some(formula) = value["formulaValue"].as_str() {
+        CellContent::Formula(formula.trim_start_matches('=').into())
+    } else {
+        CellContent::Empty
+    }
+}
+
+/// Steps that move rows and columns around, and cells that are set in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_step_names_places_as_the_one_before_left_them() {
+    let Some(rig) = Rig::new(vec![Sheet::new(0, "Plan", 8, 5)]).await else {
+        return;
+    };
+    let mut number = 0x5eed_u64;
+    let mut dice = move |most: usize| {
+        number ^= number << 13;
+        number ^= number >> 7;
+        number ^= number << 17;
+        (number % most as u64) as usize
+    };
+    let mut model = Model(vec![vec![CellContent::Empty; 5]; 8]);
+    for round in 0..150 {
+        // So that nobody asks too often.
+        rig.world.server.advance(5_000);
+        let revision = rig.read().await.revision;
+        let count = 1 + dice(6);
+        let steps: Vec<_> = (0..count).map(|_| model.step(&mut dice)).collect();
+        let edit = rig.edit(&format!("r{round}"), &revision, steps.clone());
+        let answer = rig.send(&edit).await;
+        let refusals = rig.google.state().refusals.clone();
+        let answer =
+            answer.unwrap_or_else(|why| panic!("{round}: {steps:?}: {why:?} {refusals:?}"));
+        alone(&answer);
+        let sheet = rig.google.state().books["budget"].sheets[0].clone();
+        assert_eq!(
+            (sheet.rows, sheet.columns),
+            (model.0.len(), model.0[0].len())
+        );
+        for (row, line) in model.0.iter().enumerate() {
+            for (column, expected) in line.iter().enumerate() {
+                let found = sheet.cells.get(&(row, column));
+                let found = found.map_or(CellContent::Empty, |cell| held(&cell.value));
+                assert_eq!(found, *expected, "{round}: {row} {column}: {steps:?}");
+            }
+        }
+    }
+    // Numbers of edits go after ten minutes.
+    let marks = rig.google.state().books["budget"].metadata.len();
+    assert!((1..130).contains(&marks), "{marks}");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_others_wrote_in_a_sheet_is_never_overwritten_unseen() {
+    let Some(rig) = Rig::letters().await else {
+        return;
+    };
+    // Elsewhere: both are in.
+    let seen = rig.read().await.revision;
+    rig.theirs(put(2, 0, "cc"));
+    let edit = rig.edit("a", &seen, vec![set("Plan", "A1", text("a"), text("A"))]);
+    let answer = rig.send(&edit).await.unwrap();
+    let EditedGoogle::Saved {
+        merged: true,
+        checked: true,
+        review,
+        ..
+    } = &answer
+    else {
+        panic!("{answer:?}");
+    };
+    assert!(review.is_empty(), "{review:?}");
+    assert_eq!(rig.value(0, 0), json!({"stringValue": "A"}));
+    assert_eq!(rig.value(2, 0), json!({"stringValue": "cc"}));
+
+    // The same cell, before this edit: nothing is written, and the person can go on.
+    let seen = rig.read().await.revision;
+    rig.theirs(put(0, 0, "theirs"));
+    let writes = rig.writes();
+    let edit = rig.edit("b", &seen, vec![set("Plan", "A1", text("A"), text("mine"))]);
+    let answer = rig.send(&edit).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    assert_eq!(rig.value(0, 0), json!({"stringValue": "theirs"}));
+    assert_eq!(rig.writes(), writes);
+    let seen = rig.read().await.revision;
+    let again = set("Plan", "A1", text("theirs"), text("mine"));
+    alone(&rig.send(&rig.edit("b", &seen, vec![again])).await.unwrap());
+
+    // The same cell, right after this edit: theirs stays, and what was typed comes back.
+    let seen = rig.read().await.revision;
+    rig.google
+        .in_book("budget", |book| book.after = vec![put(1, 0, "later")]);
+    let seen = {
+        let now = rig.read().await;
+        assert_eq!(workbook(&now).cells[0].cells.len(), 3);
+        assert_ne!(now.revision, seen);
+        now.revision
+    };
+    let edit = rig.edit(
+        "c",
+        &seen,
+        vec![set("Plan", "A2", text("b"), text("typed"))],
+    );
+    let answer = rig.send(&edit).await.unwrap();
+    let EditedGoogle::Saved {
+        merged: true,
+        checked: true,
+        review,
+        ..
+    } = &answer
+    else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0].yours, "typed");
+    let place = Place::Cell {
+        sheet: "Plan".into(),
+        cell: "A2".into(),
+    };
+    assert_eq!(review[0].at, Some(place));
+    assert_eq!(review[0].now.as_deref(), Some("later"));
+    assert_eq!(rig.value(1, 0), json!({"stringValue": "later"}));
+    // A repeat hears the same, and what was typed isn't readable in the database.
+    assert_eq!(rig.send(&edit).await.unwrap(), answer);
+    let plain = "SELECT count(*) FROM google_edits WHERE answer LIKE '%typed%'";
+    assert_eq!(rig.world.count(plain).await, 0);
+
+    // Rows that moved: a format says nothing of what was seen, and doesn't go elsewhere.
+    let seen = rig.read().await.revision;
+    let range = json!({"sheetId": 0, "dimension": "ROWS", "startIndex": 0, "endIndex": 1});
+    rig.theirs(json!({"insertDimension": {"range": range, "inheritFromBefore": false}}));
+    let writes = rig.writes();
+    let steps = [
+        SheetEdit::FormatCells {
+            sheet: "Plan".into(),
+            range: "A3".into(),
+            format: CellFormat {
+                bold: Some(true),
+                ..CellFormat::default()
+            },
+        },
+        SheetEdit::RemoveRows {
+            sheet: "Plan".into(),
+            rows: "2".into(),
+        },
+        set("Plan", "B3", CellContent::Empty, text("x")),
+    ];
+    for (at, step) in steps.into_iter().enumerate() {
+        let edit = rig.edit(&format!("d{at}"), &seen, vec![step]);
+        let answer = rig.send(&edit).await.unwrap();
+        assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    }
+    assert_eq!(rig.writes(), writes);
+
+    // Half an hour later the server has forgotten what they saw. Then the time decides.
+    let seen = rig.read().await.revision;
+    rig.world.server.advance(31 * MINUTE);
+    let late = rig.edit("e", &seen, vec![insert_rows("1")]);
+    alone(&rig.send(&late).await.unwrap());
+    let seen = rig.read().await.revision;
+    rig.theirs(put(9, 9, "far away"));
+    rig.world.server.advance(31 * MINUTE);
+    let late = rig.edit("f", &seen, vec![insert_rows("1")]);
+    let answer = rig.send(&late).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    assert_eq!(rig.rows(), 52);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_are_added_once_also_when_google_s_answer_is_lost() {
+    let Some(rig) = Rig::letters().await else {
+        return;
+    };
+    // It arrived, and nobody said so.
+    let seen = rig.read().await.revision;
+    let edit = rig.edit("a", &seen, vec![insert_rows("2")]);
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    let answer = rig.send(&edit).await.unwrap();
+    alone(&answer);
+    assert_eq!(rig.send(&edit).await.unwrap(), answer);
+    assert_eq!((rig.rows(), rig.writes()), (51, 1));
+    // The server stopped before it could note that.
+    let forget = "UPDATE google_edits SET answer = NULL";
+    let pool = rig.world.server.state.pool();
+    sqlx::query(forget).execute(pool).await.unwrap();
+    let answer = rig.send(&edit).await.unwrap();
+    assert!(
+        matches!(answer, EditedGoogle::Saved { checked: false, .. }),
+        "{answer:?}"
+    );
+    assert_eq!((rig.rows(), rig.writes()), (51, 1));
+
+    // It didn't arrive. That is certain only after a while, and then it is sent again, here
+    // on two servers.
+    let seen = rig.read().await.revision;
+    let edit = rig.edit("b", &seen, vec![insert_rows("2")]);
+    rig.google
+        .fault("POST", ":batchUpdate", Does::Fail(503, "backendError"));
+    let waiting = rig.send(&edit).await.unwrap_err();
+    assert_eq!(waiting.code, Code::Unavailable);
+    let waiting = rig.send(&edit).await.unwrap_err();
+    assert_eq!(waiting.code, Code::Unavailable);
+    assert_eq!((rig.rows(), rig.writes()), (51, 2));
+    rig.world.server.advance(3 * MINUTE);
+    let (pool, settings) = (
+        rig.world.server.state.pool().clone(),
+        rig.world.server.state.settings().clone(),
+    );
+    let (_, second) = crate::start(pool, settings, crate::modules())
+        .await
+        .unwrap();
+    use_grants(&second, std::sync::Arc::new(OneConnection));
+    let (caller, _) = rig.world.server.sign_in("mira").await;
+    let there = super::super::act::Act::act(edit.clone(), &second, &caller);
+    let (one, two, three) = tokio::join!(rig.send(&edit), rig.send(&edit), there);
+    let done = [one.is_ok(), two.is_ok(), three.is_ok()];
+    assert!(done.contains(&true), "{one:?} {two:?}");
+    assert_eq!(rig.rows(), 52);
+    // The first request arrives after all. Google has its number already.
+    let late: Value = serde_json::from_slice(&rig.google.seen(":batchUpdate")[1].body).unwrap();
+    let late = rig.google.in_book("budget", |book| book.change(&late));
+    assert_eq!(late.unwrap_err(), "the ID is taken");
+    assert_eq!(rig.rows(), 52);
+
+    // Nobody hears "nothing was changed" while the first request can still arrive.
+    let seen = rig.read().await.revision;
+    let edit = rig.edit("c", &seen, vec![set("Plan", "A1", text("a"), text("A"))]);
+    rig.google
+        .fault("POST", ":batchUpdate", Does::Fail(500, "internalError"));
+    assert_eq!(rig.send(&edit).await.unwrap_err().code, Code::Unavailable);
+    rig.theirs(put(0, 0, "theirs"));
+    assert_eq!(rig.send(&edit).await.unwrap_err().code, Code::Unavailable);
+    rig.world.server.advance(3 * MINUTE);
+    let answer = rig.send(&edit).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+
+    // So long ago that a later edit has cleared the number away: nobody can say.
+    let seen = rig.read().await.revision;
+    let edit = rig.edit("d", &seen, vec![insert_rows("2")]);
+    let revision = alone(&rig.send(&edit).await.unwrap());
+    let forget = "UPDATE google_edits SET answer = NULL WHERE save_id = 'd'";
+    let pool = rig.world.server.state.pool();
+    sqlx::query(forget).execute(pool).await.unwrap();
+    rig.world.server.advance(11 * MINUTE);
+    let other = rig.edit("e", &revision, vec![insert_rows("2")]);
+    alone(&rig.send(&other).await.unwrap());
+    assert_eq!(rig.rows(), 54);
+    let answer = rig.send(&edit).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Unsure { .. }), "{answer:?}");
+    assert_eq!(rig.send(&edit).await.unwrap(), answer);
+    assert_eq!(rig.rows(), 54);
+
+    // Refused for certain: nothing was done, and the next try is a new one.
+    let seen = rig.read().await.revision;
+    let edit = rig.edit("f", &seen, vec![insert_rows("2")]);
+    let slow = Does::Limit(429, "rateLimitExceeded", 1);
+    rig.google.fault("POST", ":batchUpdate", slow);
+    assert_eq!(rig.send(&edit).await.unwrap_err().code, Code::Unavailable);
+    alone(&rig.send(&edit).await.unwrap());
+    assert_eq!(rig.rows(), 55);
+    // Another change under the same name is a mistake.
+    let other = rig.edit("f", &seen, vec![insert_rows("3")]);
+    assert_eq!(rig.send(&other).await.unwrap_err().code, Code::Conflict);
+
+    // A month later nothing old is sent again.
+    rig.world.server.advance(31 * DAY);
+    rig.world.job("files.keep").await;
+    let left = "SELECT count(*) FROM google_edits";
+    assert_eq!(rig.world.count(left).await, 0);
+    let expired = rig.send(&edit).await.unwrap_err();
+    assert_eq!(expired.code, Code::Expired);
+    assert_eq!(rig.rows(), 55);
+    rig.close().await;
+}

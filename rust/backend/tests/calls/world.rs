@@ -293,6 +293,7 @@ pub fn voice(person: &Person, channel: &str) -> StartCall {
         ring: None,
         client: person.client.clone(),
         takeover: false,
+        decodes: vec![],
     }
 }
 
@@ -301,6 +302,7 @@ pub fn enter(person: &Person, call: &Id) -> JoinCall {
         call: call.clone(),
         client: person.client.clone(),
         takeover: false,
+        decodes: vec![],
     }
 }
 

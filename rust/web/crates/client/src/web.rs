@@ -84,7 +84,13 @@ impl Http {
     /// A read that needs no stream.
     pub async fn ask<Q: Query>(&self, query: &Q) -> Result<Q::Output, Failure> {
         let body = serde_json::to_string(query).map_err(|_| unreadable())?;
-        let path = format!("{QUERY}/{}", Q::NAME);
+        let output = self.ask_as(Q::NAME, body).await?;
+        Q::Output::deserialize(&output).map_err(|_| unreadable())
+    }
+
+    /// The part that is the same for every query.
+    async fn ask_as(&self, name: &str, body: String) -> Result<Value, Failure> {
+        let path = format!("{QUERY}/{name}");
         answered(self.post(&path, &body).await)
     }
 

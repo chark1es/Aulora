@@ -309,6 +309,7 @@ impl Answer for Open {
         };
         Ok(Opened {
             url,
+            copy_of: super::native::copy_of(view.db(), &caller.user, &file.id).await?,
             links: links.into_iter().map(stored_id).collect::<Result<_>>()?,
             file,
             way,

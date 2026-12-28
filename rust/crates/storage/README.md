@@ -22,7 +22,7 @@ a UI thread or an async worker.
 | Event | Call |
 | --- | --- |
 | Open | Check `persistence()` and `denied()` |
-| Connection ready | `authorize`, then `retain` with the streams the server lists |
+| Connection ready | `authorize`, then `retain` for each kind of stream, with those the server lists |
 | Snapshot, events, older page | `snapshot`, `apply`, `history` |
 | Send | `enqueue`, and `confirm_save` until it succeeds after `Uncertain` |
 | Every tick on a ready connection | `due`, then `sent` for each completed write |
@@ -165,6 +165,16 @@ draft in the same transaction that saves the operation, unless another view
 changed it. A window stores its layout and tab descriptors. Descriptors accept
 IDs only, not URLs, paths or text with spaces. Check access before opening one.
 
+A draft can have 1 MiB. Messages need far less, but the unsaved changes of an
+open document are a draft too: with no connection, a day's work on a long
+spreadsheet or text has to survive a crash. 256 KiB, the first limit, would cut
+that off. A larger one would cost too much, because each save writes the whole
+draft and a browser keeps all of them in memory.
+
+An operation in the outbox stays at 256 KiB, because the server takes no larger
+request, neither on the socket nor over HTTP. Changes to a document that need
+more are sent as an upload, and the operation names it.
+
 ## Search
 
 Encrypted segments of up to 1,024 messages each hold a small inverted index.
@@ -191,6 +201,10 @@ need measuring on phones.
   its cursor commit together.
 - Editing or deleting a message rewrites its segment in the same transaction.
 - Damaged segments are dropped and the archive starts again.
+- A client can pass its own `Unicode`, as the web client does with the browser's.
+  The store keeps the version that an index was built with. If that changes, with
+  a new browser or a new Aulora, every archive starts again. Until it is
+  complete, `search_progress` says so.
 
 ## Offline lease
 

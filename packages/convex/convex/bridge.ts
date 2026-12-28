@@ -4,7 +4,12 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 // The freeze controls must work while everything else is refused, so this is the
 // one module that uses the unguarded builders.
-import { internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
+import {
+  internalAction,
+  internalMutation,
+  internalQuery,
+  type QueryCtx,
+} from "./_generated/server";
 import { endCall } from "./lib/calls";
 import { getEkmSettings } from "./lib/ekm";
 import { API_VERSION, AULORA_VERSION } from "./lib/env";
@@ -197,20 +202,19 @@ export const jobs = internalQuery({
 
 /**
  * Many pages of `jobs` in one run. Every message leaves a finished job for a week,
- * and starting the operator's tool anew for each page takes half a second. A busy
- * server would need an hour for its freeze.
+ * and starting the operator's tool anew for each page takes about half a second.
  */
 export const scanJobs = internalAction({
   args: { cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, args): Promise<JobsPage> => {
-    const jobs: FoundJob[] = [];
+    const found: FoundJob[] = [];
     let cursor = args.cursor;
     for (let pages = 1; ; pages++) {
       const page: JobsPage = await ctx.runQuery(internal.bridge.jobs, { cursor });
-      jobs.push(...page.jobs);
+      found.push(...page.jobs);
       cursor = page.cursor;
-      if (page.isDone || pages >= PAGES_PER_SCAN || jobs.length >= JOBS_PER_SCAN) {
-        return { jobs, cursor, isDone: page.isDone };
+      if (page.isDone || pages >= PAGES_PER_SCAN || found.length >= JOBS_PER_SCAN) {
+        return { jobs: found, cursor, isDone: page.isDone };
       }
     }
   },

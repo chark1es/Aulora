@@ -179,6 +179,8 @@ struct Stream {
     cursor: Option<i64>,
     /// Something was missing and is asked for.
     repairing: bool,
+    /// Everything is here, and a reader that comes now has to hear so.
+    caught_up: bool,
     /// How often in a row the server couldn't serve it.
     tries: u32,
     /// Ask for it again at this time.
@@ -617,12 +619,16 @@ impl Connection {
         let covered = |from: i64| held.cursor.is_none_or(|at| at <= from);
         if open && from.is_some_and(covered) {
             if !rested {
-                // Everything after it is on its way already.
-                return (reader, vec![]);
+                // Everything after it is on its way already, or was here before.
+                let ready = held.caught_up && self.link == Link::Online;
+                let stream = stream.to_owned();
+                let ready = ready.then_some(Effect::Tell(News::Ready { stream }));
+                return (reader, ready.into_iter().collect());
             }
         } else {
             held.cursor = from;
         }
+        held.caught_up = false;
         let mut out = vec![];
         // Otherwise it is asked for with everyone else's.
         if !held.has_to_wait() {
@@ -892,6 +898,7 @@ impl Connection {
                     stream.after = None;
                     stream.firm = false;
                     stream.repairing = false;
+                    stream.caught_up = false;
                     if !stream.resting {
                         out.push(subscribe(name, stream.cursor));
                     }
@@ -936,6 +943,7 @@ impl Connection {
                         // Something is missing. Ask again from what is held.
                         at => {
                             held.repairing = true;
+                            held.caught_up = false;
                             out.push(subscribe(&stream, at));
                         }
                     }
@@ -949,6 +957,7 @@ impl Connection {
                 {
                     held.tries = 0;
                     held.repairing = false;
+                    held.caught_up = true;
                     out.push(Effect::Tell(News::Ready { stream }));
                 }
             }
@@ -1222,6 +1231,33 @@ mod tests {
         };
         assert_eq!(sent(&out), [again]);
         assert_eq!(told(&c.received(event(6), 4)).len(), 1);
+    }
+
+    /// It would otherwise wait for something that has happened already.
+    #[test]
+    fn a_reader_that_comes_back_hears_that_everything_is_here() {
+        let caught_up = News::Ready {
+            stream: "chat:a".into(),
+        };
+        let ready = Server::Ready {
+            stream: "chat:a".into(),
+            cursor: 4,
+        };
+        let mut c = online();
+        let (first, _) = c.subscribe("chat:a", None);
+        c.received(snapshot(4), 1);
+        // The server is about to say so.
+        let (second, out) = c.subscribe("chat:a", Some(4));
+        assert!(out.is_empty());
+        c.received(ready, 2);
+        c.unsubscribe(first, 3);
+        c.unsubscribe(second, 3);
+        let (_, out) = c.subscribe("chat:a", Some(4));
+        assert!(sent(&out).is_empty());
+        assert_eq!(told(&out), [caught_up]);
+        // Not while there is no connection.
+        c.closed(5);
+        assert!(told(&c.subscribe("chat:a", Some(4)).1).is_empty());
     }
 
     #[test]

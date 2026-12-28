@@ -33,6 +33,12 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 | A token works | for 10 minutes. LiveKit accepts it for one minute longer |
 | An ended call is forgotten | after 5 minutes |
 
+**Codecs.** Each client says what it can show when it enters, in `decodes`. Every [`Call`](../../../crates/api/src/calls.rs)
+has the `codecs` that all of them share, and it changes as people come and go. VP8 is always in it, also for a
+client that says nothing. Nothing is in it that `LIVEKIT_VIDEO_CODECS` leaves out, because LiveKit would refuse it. With
+a LiveKit of your own, name the video codecs of its `enabled_codecs` there. H.264 is never in the list, whatever a client
+or the setting says, because not every app can show it.
+
 ## When this server can't reach LiveKit
 
 Media can still flow, because the apps have connections of their own. So the server asks them:
@@ -63,6 +69,25 @@ webhook:
   api_key: aulora # the name of the shared key
   urls: ["http://server:38200/v2/calls/livekit"]
 ```
+
+`rust/deploy` sets both, and this too:
+
+- **`room.enabled_codecs`** without H.264 and H.265, because not every app can show them. VP8 and
+  `video/rtx` have to be there. `LIVEKIT_VIDEO_CODECS` is the part that an operator may change.
+- **`rtc.stun_servers`** names the app's own machine, where nobody answers. An empty list makes LiveKit send
+  every app to Twilio and Google, and it has no way to name none. `LIVEKIT_STUN_SERVERS` changes that. With
+  `rtc.use_external_ip` LiveKit asks these servers itself, so that is on only without `NODE_IP` and with
+  a server that the operator chose.
+- **An address that apps can reach.** Otherwise calls connect and stay silent, so [address.rs](address.rs) turns
+  them off as if there were no LiveKit: when the bundled one has neither `NODE_IP` nor `LIVEKIT_STUN_SERVERS`,
+  and as long as LiveKit names its own container. The server asks it before it lets anyone in.
+- **One network interface.** LiveKit opens its UDP port on each one, names all of them with the same address, and
+  then uses one by chance. If it's another than the one where that address leads, calls are silent until the
+  next start. Ours takes the one with the default route, because Docker forwards ports there. A LiveKit of
+  your own on a machine that also has Docker needs `rtc.interfaces.includes` with the name of its real one.
+- **The relay is coturn.** LiveKit's own stays off, so its `turn.allow_restricted_peer_cidrs` changes
+  nothing there. If the server's address is private, `NODE_IP` opens coturn for that one address. A
+  LiveKit of your own with its own relay needs that option, with exactly its address and `/32`.
 
 - **Without webhooks** everything still works, but crashes and old tokens are noticed only by the
   sweep, up to 30 seconds later.
