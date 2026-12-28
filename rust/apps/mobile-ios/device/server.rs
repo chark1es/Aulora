@@ -22,9 +22,18 @@ const CHANNEL: &str = "north-ridge";
 const FIRST: &str = "The hut is open until October.";
 const ANSWER: &str = "We come on Friday";
 
+/// Whether this run leaves out this step, so that the check has to fail.
+pub fn leaves_out(step: &str) -> bool {
+    given("AULORA_LOOK_FOR") == step
+}
+
 /// Somebody else does something on the server while the app is open: `act.mjs` says who there
-/// is and what `args` are, as JSON. Returns what the server did, and fails if it refused.
+/// is and what `args` are, as JSON. Returns what the server returned, as JSON too, and fails
+/// if it refused. A run can leave the command out.
 pub fn does(who: &str, command: &str, args: &str) -> String {
+    if leaves_out(command) {
+        return "null".into();
+    }
     let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
     let length = body.len();
     let mut answer = String::new();

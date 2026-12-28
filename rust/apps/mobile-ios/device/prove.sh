@@ -81,7 +81,7 @@ package_checks() {
   codesign --force --sign - "$runner"
 }
 
-# <folder> <app> <text to look for>
+# <folder> <app> <text to look for, or what a check with the server leaves out>
 describe_run() {
   cat > "$1/checks.xctestrun" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -184,9 +184,10 @@ passes() {
   [[ "$passed/$failed" == "$count/0" ]]
 }
 
-# <folder> <simulator> <app> <check> <passed/failed>. One check with the server.
+# <folder> <simulator> <app> <check> <passed/failed> [<step>]. One check with the server. It
+# leaves out that step, such as what somebody else does meanwhile, and has to notice.
 with_server() {
-  run_checks "$1" "$2" "$3" "" "AuloraServerChecks/$4"
+  run_checks "$1" "$2" "$3" "${6:-}" "AuloraServerChecks/$4"
   [[ "$passed/$failed" == "$5" ]]
 }
 
@@ -201,11 +202,11 @@ check_server() {
   step "no reason to refuse it is made up" "${run[@]}" testServerRefused 0/1 || true
   step "nobody is signed in before they do it" "${run[@]}" testServerStays 0/1 || true
   step "there is nowhere to write before that" "${run[@]}" testServerMessage 0/1 || true
-  step "there is nobody to hear from either" "${run[@]}" testServerNews 0/1 || true
   # The others need it.
   step "someone signs in and sees the lists" "${run[@]}" testServerSignIn 1/0 || return 0
   step "they are still signed in after a restart" "${run[@]}" testServerStays 1/0 || true
   step "they read and answer a message" "${run[@]}" testServerMessage 1/0 || true
+  step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "what somebody else writes comes in" "${run[@]}" testServerNews 1/0 || true
 }
 
