@@ -79,7 +79,8 @@ struct Parts {
 impl Parts {
     /// Everything that is there now, from the top down.
     fn in_view(&self) -> Vec<&UIView> {
-        let mut all: Vec<&UIView> = vec![&self.status.frame];
+        let status: &UIView = &self.status.frame;
+        let mut all = vec![status];
         for field in &self.fields {
             let own: [&UIView; 4] = [&field.text, &field.names, &field.state, &field.theirs.frame];
             all.extend(own);
