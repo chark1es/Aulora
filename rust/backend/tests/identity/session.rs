@@ -3,7 +3,7 @@ use crate::{
     world::{Answer, DAY, MINUTE, OWNER, PASSWORD, World, pair},
 };
 use aulora_api::{
-    Id, SYNC, Server,
+    Client, Id, SYNC, Server,
     access::UpdateWorkspace,
     identity::{Confirm, DeleteAccount, RevokeOthers, RevokeSession, Sessions, path},
 };
@@ -510,5 +510,44 @@ async fn signing_out_answers_at_once_and_ends_every_socket_soon() {
         panic!("the phone missed the change");
     };
     assert_eq!(data.unwrap()["name"], "Renamed after it");
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_that_ends_its_own_session_hears_of_that_and_nothing_else() {
+    let Some((world, laptop)) = World::new(&[]).await else {
+        return;
+    };
+    let phone = world.sign_in(OWNER, PASSWORD).await.ok().token();
+    let list = world.query(&laptop, &Sessions {}).await.ok().body;
+    let mut list = list.as_array().unwrap().iter();
+    let own = list.find(|session| session["current"] == true).unwrap();
+    let revoke = RevokeSession {
+        session: Id::new(own["id"].as_str().unwrap()).unwrap(),
+    };
+    let mut socket = world.server.connect(&laptop).await;
+    let mut other = world.server.connect(&phone).await;
+    for socket in [&mut socket, &mut other] {
+        follow(socket).await;
+    }
+    let started = Instant::now();
+    let call = crate::support::call("own", socket.epoch, &revoke);
+    let op = call.op.clone();
+    socket.send(&Client::Command(call)).await;
+    while world.works(&laptop).await {
+        assert!(started.elapsed() < SETTLE);
+    }
+    let rename = UpdateWorkspace {
+        name: Some("Renamed after it".into()),
+        description: None,
+        icon_seed: None,
+    };
+    world.command(&phone, &rename).await.ok();
+    while !matches!(other.next().await, Some(Server::Event { .. })) {}
+    let output = Value::Null;
+    assert_eq!(socket.next().await, Some(Server::Done { op, output }));
+    assert!(started.elapsed() >= SETTLE);
+    assert_eq!(socket.next().await, Some(Server::SignInRequired));
+    assert_eq!(socket.next().await, None);
     world.server.close().await;
 }

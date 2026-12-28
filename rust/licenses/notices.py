@@ -59,7 +59,7 @@ COMPONENTS = {
     "Space Grotesk": ("crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt", EVERYWHERE),
     "Unicode emoji data": ("crates/client-emoji/licenses/UNICODE.txt", EVERYWHERE),
     "gemoji": ("crates/client-emoji/licenses/GEMOJI.txt", EVERYWHERE),
-    "Blobatar": ("crates/client-avatars/LICENSE-blobatar.txt", DESKTOP),
+    "Blobatar": ("crates/client-avatars/LICENSE-blobatar.txt", EVERYWHERE),
     "GPUI input example": ("crates/ui-gpui/GPUI-LICENSE-APACHE", DESKTOP),
 }
 BROUGHT_BY = {
@@ -68,8 +68,10 @@ BROUGHT_BY = {
     "FreeType": "freetype-sys",
     "Wayland logging shim": "wayland-backend",
 }
-# These are ours, only build an app, are in maven.json, or are only in the server's image.
+# These are ours, only build an app, are in maven.json, or are only in the server's image. No
+# app has crates/person yet: the first one that does gives its weights a line above.
 ELSEWHERE = {
+    "Selfie Segmenter weights",
     "Ember Loam", "libFuzzer", "alloca shim", "Visual Studio discovery", "rav1e SIMD",
     "av-scenechange SIMD", "Windows import libraries", "winapi GNU import libraries",
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",

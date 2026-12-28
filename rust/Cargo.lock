@@ -856,6 +856,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
  "aulora-storage",
@@ -929,6 +930,7 @@ dependencies = [
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-pdf-view",
  "aulora-people",
  "aulora-player",
  "aulora-preferences",
@@ -1055,6 +1057,7 @@ dependencies = [
  "aulora-drive",
  "aulora-feature",
  "aulora-local-files",
+ "aulora-pdf-view",
  "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
@@ -1367,6 +1370,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-pdf-view"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-files",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-ui-gpui",
+ "gpui",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-people"
 version = "0.1.0"
 dependencies = [
@@ -1377,6 +1395,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "aulora-person"
+version = "0.1.0"
 
 [[package]]
 name = "aulora-plain"
@@ -1442,6 +1464,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-calls",
+ "aulora-client-avatars",
  "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-clean",
@@ -1451,7 +1474,10 @@ dependencies = [
  "aulora-conversation",
  "aulora-media",
  "aulora-notices",
+ "aulora-people",
+ "aulora-settings",
  "aulora-storage",
+ "aulora-tokens",
  "serde",
  "serde_json",
 ]
@@ -1556,8 +1582,10 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
+ "aulora-client-files",
  "aulora-connections",
  "aulora-feature",
  "aulora-storage",
