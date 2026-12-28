@@ -344,7 +344,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
-| When chosen: what covers a room | 7 kB (now 6 kB) |
+| When chosen: what covers a room | 7.5 kB (now 7.4 kB) |
 | Later: signing in | 32.5 kB (now 31.4 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
