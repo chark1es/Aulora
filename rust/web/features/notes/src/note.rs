@@ -55,6 +55,9 @@ impl Page {
                 page.note.set(None);
                 return;
             }
+            if listed.is_some() {
+                page.gone.set(false);
+            }
             let newest = listed.map(|summary| summary.revision);
             let held = page
                 .note

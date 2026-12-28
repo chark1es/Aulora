@@ -41,7 +41,6 @@ pub struct Writer {
     page: Page,
     editing: RwSignal<Option<Editing>>,
     state: RwSignal<State>,
-    draft: Draft,
     /// One save at a time.
     saving: StoredValue<bool>,
     /// Grows with each change, so that only the last one's pause counts.
@@ -63,7 +62,6 @@ impl Writer {
                 State::Saved
             }),
             editing: RwSignal::new(kept),
-            draft,
             saving: StoredValue::new(false),
             typed: StoredValue::new(0),
             node: NodeRef::new(),
