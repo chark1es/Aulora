@@ -74,6 +74,7 @@ pub fn written(servers: &[Server]) -> String {
 
 /// Whether somebody can have meant this as an address. Chromium takes white space in
 /// a host and writes it as `%20`, where others refuse it.
+#[cfg(any(target_family = "wasm", test))]
 fn can_be_address(typed: &str) -> bool {
     !typed.is_empty()
         && !typed.contains(|letter: char| letter.is_whitespace() || letter.is_control())
@@ -81,6 +82,7 @@ fn can_be_address(typed: &str) -> bool {
 
 /// Whether what a browser made of an address names a server. No host has a `%`: that
 /// stands for a letter that can't be in one.
+#[cfg(any(target_family = "wasm", test))]
 fn is_host(name: &str) -> bool {
     !name.is_empty() && !name.contains('%')
 }
