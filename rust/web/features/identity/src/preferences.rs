@@ -1,5 +1,6 @@
 use crate::{
     elsewhere::OtherServers,
+    error_log::ErrorLog,
     profile::{Address, ProfileForm},
     security::{LeaveForGood, PasswordForm, SecondFactor},
     sessions::SessionList,
@@ -25,10 +26,11 @@ pub struct Preferences {
 }
 
 /// The section and the title. The first one has no section.
-const OWN: [(&str, &str); 3] = [
+const OWN: [(&str, &str); 4] = [
     ("", "Your account"),
     ("appearance", "Appearance"),
     ("servers", "Other servers"),
+    ("log", "Error log"),
 ];
 
 fn address(section: &str) -> String {
@@ -77,6 +79,7 @@ impl View for Preferences {
             "" => account(shell),
             "appearance" => view! { <ThemePicker /> }.into_any(),
             "servers" => view! { <OtherServers shell /> }.into_any(),
+            "log" => view! { <ErrorLog shell /> }.into_any(),
             other => match self.groups.iter().find(|group| group.section == other) {
                 Some(group) => piece(shell, group.part, "group"),
                 None => view! { <p>"There are no such settings."</p> }.into_any(),

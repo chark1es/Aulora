@@ -6,6 +6,8 @@
 mod crash;
 mod decode;
 mod feature;
+#[cfg(any(target_family = "wasm", test))]
+pub mod log;
 #[cfg(target_family = "wasm")]
 mod web;
 pub use aulora_api_client::{

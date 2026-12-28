@@ -1,7 +1,11 @@
 use crate::{Kept, Servers, Shared, View, worker::Worker};
 use aulora_api::{Config, Id};
 use aulora_storage::{Account, Purged, Store, Window};
-use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
+use aulora_web_client::{
+    Gate, Http, Link, Live, News, Owner, Restore, Route, check,
+    log::{self, Level},
+    owner,
+};
 use aulora_web_storage::{Local, Saving};
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
@@ -450,6 +454,7 @@ impl Shell {
                 return;
             }
             let Ok(local) = opened else {
+                log::record(Level::Error, "storage", "what is stored can't be read");
                 shell.storage.set(Storage::Unreadable);
                 return;
             };
@@ -457,6 +462,7 @@ impl Shell {
             let saving = shell.saving;
             local.on_saving(move |now| saving.set(now.clone()));
             let state = if local.memory_only().is_some() {
+                log::record(Level::Warning, "storage", "nothing is kept after a reload");
                 Storage::MemoryOnly
             } else {
                 Storage::Ready

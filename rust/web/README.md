@@ -372,6 +372,12 @@ page then says that it has stopped, and offers to reload: see [`crash.rs`](crate
 place in the code is in the browser's console. Every browser test fails if this happens, or if an error or a
 promise is left without anyone to catch it.
 
+**The error log** is in the settings and on the page for signing in. [`log`](crates/client/src/log.rs) keeps the last
+200 things that went wrong in memory: requests and commands that failed, the state of the connection, parts that
+couldn't be loaded, and errors that nobody caught. After a crash, the next page knows the place in the code. The page
+takes out addresses, links, IDs and passwords by [the rules of all clients](../crates/client-log/README.md), and shows
+the whole report before anybody copies or saves it. Nothing is sent, and signing out empties it.
+
 The usual cause is a value that is read after its view is gone. After an `await`, use `try_get_untracked` and
 its like, and read what you need before it. State that lives as long as the page is a
 [`Shared`](crates/shell/src/shared.rs), whose signal nobody can lose.

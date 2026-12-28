@@ -17,6 +17,7 @@ aulora-client-board = { path = "../crates/client-board" }
 aulora-client-calls = { path = "../crates/client-calls" }
 aulora-client-clean = { path = "../crates/client-clean" }
 aulora-client-files = { path = "../crates/client-files" }
+aulora-client-log = { path = "../crates/client-log" }
 aulora-client-notes = { path = "../crates/client-notes" }
 aulora-client-chat = { path = "../crates/client-chat" }
 aulora-client-emoji = { path = "../crates/client-emoji" }

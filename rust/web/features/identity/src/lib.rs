@@ -5,6 +5,7 @@
 mod account;
 mod act;
 mod elsewhere;
+mod error_log;
 mod preferences;
 mod profile;
 mod security;
