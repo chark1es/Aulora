@@ -8,6 +8,8 @@ use std::{collections::HashSet, fmt::Write};
 /// The most tabs a file holds, over all servers.
 const MAX_TABS: usize = 64;
 pub(super) const MAX_HISTORY: usize = 16;
+/// The most servers a file has a line for.
+const MAX_SERVERS: usize = 64;
 /// The longest layout [`Shell::snapshot`] returns, in bytes.
 pub const MAX_LAYOUT: usize = 64 * 1024;
 
@@ -50,12 +52,15 @@ impl Reader {
     }
     fn history(self, list: &[Tab]) -> String {
         let kept = |route: &&Tab| self.policy(**route) == Restore::Reopen;
-        let kept: Vec<_> = list.iter().filter(kept).map(|it| token(*it)).collect();
         let depth = match self {
             Self::Restart(depth) => depth,
             Self::Window => MAX_HISTORY,
         };
-        kept[kept.len().saturating_sub(depth)..].join(",")
+        // From the end, as a tab can have been to thousands of places.
+        let last = list.iter().rev().filter(kept).take(depth);
+        let mut last: Vec<_> = last.map(|it| token(*it)).collect();
+        last.reverse();
+        last.join(",")
     }
 }
 
@@ -278,7 +283,14 @@ impl Shell {
         };
         let keep = |tab: Tab| kept.as_ref().is_none_or(|kept| kept.contains(&tab));
         let mut out = format!("v1 {} {}", servers[self.server].id, self.server_list);
-        for (server, workspace, ratio, empty) in self.trees() {
+        let mut trees = self.trees();
+        if reader != Reader::Window && trees.len() > MAX_SERVERS {
+            // The one on screen, and those with something open.
+            trees.sort_by_key(|(server, _, _, empty)| (*server != self.server, *empty));
+            trees.truncate(MAX_SERVERS);
+        }
+        let mut lines = trees.len();
+        for (server, workspace, ratio, empty) in trees {
             let mut leaves = workspace.root().leaves().into_iter();
             if !empty && !leaves.all(|leaf| keep(leaf.active())) {
                 continue;
@@ -289,6 +301,16 @@ impl Shell {
             } else {
                 let tab = |tab| self.saved_tab(tab, reader, cx);
                 out.push_str(&workspace.snapshot_of(keep, tab)?);
+            }
+        }
+        // Servers that this start didn't know may be back at the next one.
+        for line in &self.absent {
+            let code = line.split(' ').next().unwrap_or_default();
+            let fits = lines < MAX_SERVERS && out.len() + line.len() < MAX_LAYOUT;
+            if fits && self.server_index(code, cx).is_none() {
+                out.push('\n');
+                out.push_str(line);
+                lines += 1;
             }
         }
         Some(out)
@@ -398,6 +420,7 @@ impl Shell {
         }
         self.server = saved.current;
         self.server_list = saved.server_list;
+        self.absent = saved.absent;
         let selected = saved.sessions.remove(&self.server).unwrap();
         self.sessions = saved.sessions;
         self.workspace = selected.workspace;
@@ -415,6 +438,8 @@ struct WindowLayout {
     server_list: bool,
     sessions: HashMap<usize, Session>,
     tabs: Vec<(usize, Tab, SavedTab)>,
+    /// The lines of servers that aren't there now.
+    absent: Vec<String>,
 }
 
 impl WindowLayout {
@@ -435,7 +460,7 @@ impl WindowLayout {
         if header.next()? != "v1" {
             return None;
         }
-        let current = server(header.next()?)?;
+        let current = server(header.next()?);
         let server_list = header.next()?.parse().ok()?;
         if header.next().is_some() {
             return None;
@@ -443,12 +468,20 @@ impl WindowLayout {
         let mut tabs = Vec::new();
         let mut open_tabs = 0;
         let mut sessions = HashMap::new();
+        let mut absent = Vec::new();
         // The initial shell has one view of each of these routes on server
         // zero. Keep its Design and Roadmap connector endpoints intact.
         let mut used = [false; INBOX.0 as usize + 1];
         for line in lines {
             let mut fields = line.splitn(3, ' ');
-            let index = server(fields.next()?)?;
+            let code = fields.next()?;
+            let Some(index) = server(code) else {
+                // Signed out, or not signed in yet. The others still return.
+                if valid_id(code) && absent.len() < MAX_SERVERS {
+                    absent.push(line.to_owned());
+                }
+                continue;
+            };
             let ratio = fields.next()?.parse::<f32>().ok()?;
             if sessions.contains_key(&index) || !(0.0..=1.0).contains(&ratio) {
                 return None;
@@ -499,11 +532,14 @@ impl WindowLayout {
                 },
             );
         }
+        // Without the one that was on screen, the first one takes its place.
+        let current = current.or_else(|| sessions.keys().min().copied())?;
         sessions.contains_key(&current).then_some(Self {
             current,
             server_list,
             sessions,
             tabs,
+            absent,
         })
     }
 }
@@ -599,6 +635,52 @@ mod tests {
                 s.finish_move(&request, true, w, cx);
                 assert!(s.workspace.root().owner(DESIGN).is_none());
                 assert!(s.views.closed[0].is_empty());
+            })
+        });
+    }
+
+    #[test]
+    fn a_server_that_is_gone_costs_only_its_own_tabs() {
+        let known = "RS 0.5 0 L 0 0 1 4:false:::";
+        let gone = "srv-9 0.4 1 L 1 0 2 2:false::: board/card/7:false:::";
+        let (mut v, s) = shell();
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                assert!(s.restore_layout(&format!("v1 srv-9 true\n{gone}\n{known}"), w, cx));
+                assert_eq!(s.server, 0);
+                assert_eq!(s.open_tabs().len(), 1);
+                // Its tabs are still in the file when it comes back.
+                let saved = s.snapshot(cx).unwrap();
+                assert_eq!(saved, format!("v1 RS true\n{known}\n{gone}"));
+                assert!(!s.restore_layout(&format!("v1 srv-9 true\n{gone}"), w, cx));
+            })
+        });
+    }
+
+    #[test]
+    fn a_layout_has_a_bounded_number_of_servers() {
+        let (mut v, s) = shell();
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                let mut profile = profile::Profile::default();
+                for n in 0..600 {
+                    profile.servers.push(profile::Server {
+                        id: format!("{n:0>100}").into(),
+                        ..profile.servers[0].clone()
+                    });
+                }
+                s.set_profile(profile, cx).unwrap();
+                for server in (4..604).chain([300]) {
+                    s.switch_server(server, w, cx);
+                    if server != 300 {
+                        let tab = s.workspace.current().active();
+                        s.command(Command::Close(tab), w, cx);
+                    }
+                }
+                s.visit(GENERAL, false, true, false, w, cx);
+                let saved = s.snapshot(cx).unwrap();
+                assert_eq!(saved.lines().count(), 1 + MAX_SERVERS);
+                assert!(saved.contains(" 6:false:::"), "the one on screen stays");
             })
         });
     }

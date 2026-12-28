@@ -5,6 +5,11 @@ use crate::tests::{focused, press, shell, tree};
 use core::prelude::v1::test;
 use std::cell::Cell;
 
+thread_local! {
+    /// How often a route's restart policy was asked for.
+    static ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
 /// Stands in for a feature with live data. It replaces the sample Board.
 struct Boards {
     id: &'static str,
@@ -27,6 +32,7 @@ impl Feature for Boards {
         }
     }
     fn restore(&self, route: &Route) -> Restore {
+        ASKED.set(ASKED.get() + 1);
         match route.kind() {
             Some("preview") => Restore::Home,
             Some("scratch") => Restore::Discard,
@@ -363,6 +369,25 @@ fn a_window_with_too_much_for_a_file_keeps_what_was_used_last() {
             assert!(!open.contains(&card(0)), "this one");
             // One tab each in the other pane and on the other server.
             assert_eq!(open.len(), 62);
+        })
+    });
+}
+
+#[test]
+fn a_long_history_costs_no_more_to_save_than_a_short_one() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let (s, tab) = (rig.s.clone(), rig.active());
+    rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let route = s.views.routes[&tab];
+            s.views
+                .history
+                .insert(tab, (vec![route; 50_000], vec![route; 50_000]));
+            ASKED.set(0);
+            let saved = s.snapshot(cx).unwrap();
+            assert_eq!(saved.matches("board/card/7").count(), 33);
+            assert!(ASKED.get() < 50, "{}", ASKED.get());
         })
     });
 }

@@ -265,6 +265,8 @@ pub struct Shell {
     context: Opener,
     server: usize,
     sessions: HashMap<usize, Session>,
+    /// The saved lines of servers that weren't there when it was restored.
+    absent: Vec<String>,
     directory_overlay: Option<Tab>,
     /// Shared by every window, like the profile. There is one call at a time.
     call: Entity<CallState>,
@@ -399,6 +401,7 @@ impl Shell {
             context: Opener::new(cx),
             server: 0,
             sessions: HashMap::new(),
+            absent: Vec::new(),
             directory_overlay: None,
             // The sample starts in one.
             call: cx.new(|_| CallState {
