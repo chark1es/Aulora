@@ -34,6 +34,8 @@ struct Server {
     /// A join is answered after a second.
     slow: Mutex<bool>,
     transcript: Mutex<Option<TranscriptId>>,
+    /// The call is one with pictures.
+    video: Mutex<bool>,
     /// The server knows that our voice stays out.
     out: Mutex<bool>,
     /// How many choices about that still fail.
@@ -71,7 +73,10 @@ impl Server {
         CallSnapshot {
             id: "c1".into(),
             channel: Some("general".into()),
-            kind: CallKind::Voice,
+            kind: match *self.video.lock().unwrap() {
+                true => CallKind::Video,
+                false => CallKind::Voice,
+            },
             status: CallStatus::Active,
             version,
             room_generation: 1,
@@ -779,6 +784,48 @@ fn a_background_that_cannot_run_keeps_the_camera_off() {
         assert_eq!(view.problems, [Problem::BackgroundUnavailable]);
         assert!(!view.media.camera);
         assert_eq!(*rig.room.pictures.lock().unwrap(), 0);
+    });
+}
+
+#[test]
+fn whoever_hid_their_room_shows_it_only_after_a_yes() {
+    limited(Clock::Real, || async {
+        let left = Settings {
+            join_with_camera: true,
+            ..plain()
+        };
+        // Without an effect, the camera goes on by itself.
+        let mut rig = Rig::new(left.clone());
+        *rig.server.video.lock().unwrap() = true;
+        rig.join().await;
+        rig.until("the camera", |view| view.media.camera).await;
+
+        let hidden = Settings {
+            background_effect: BackgroundEffect::Blur,
+            ..left
+        };
+        let agreed = Settings {
+            background_shown: true,
+            ..hidden.clone()
+        };
+        for settings in [hidden, agreed.clone()] {
+            let mut rig = Rig::new(settings);
+            *rig.server.video.lock().unwrap() = true;
+            rig.join().await;
+            rig.engine.send(Command::Mute(true));
+            let view = rig.until("muting", |view| view.media.muted).await;
+            assert!(!view.media.camera, "not by itself, also after a yes");
+            assert_eq!(view.problems, []);
+        }
+
+        let mut rig = Rig::new(plain());
+        let room = Arc::clone(&rig.room);
+        rig.join().await;
+        rig.engine.send(Command::Settings(Box::new(agreed)));
+        rig.engine.send(Command::Camera(true));
+        rig.seen("pictures", || *room.pictures.lock().unwrap() > 0)
+            .await;
+        assert_eq!(rig.view.borrow().problems, []);
     });
 }
 
