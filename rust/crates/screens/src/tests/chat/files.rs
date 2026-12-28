@@ -48,7 +48,7 @@ impl Phone {
     }
 
     /// The only part that has to be read now.
-    fn to_read(&mut self) -> Read {
+    fn reading(&mut self) -> Read {
         let chores = self.client.chores();
         let mut reads = chores.into_iter().filter_map(|chore| match chore {
             Chore::Read { read, .. } => Some(read),
@@ -64,7 +64,7 @@ impl Phone {
         let start = self.left("attachments.start").pop().unwrap();
         let started = json!({"id": id, "partSize": 4 * 1024 * 1024, "parts": 1});
         self.done(&start, started);
-        let (account, read) = (self.account, self.to_read());
+        let (account, read) = (self.account, self.reading());
         assert_eq!((read.source.as_str(), read.bytes.clone()), ("copy1", 0..5));
         assert_eq!(read.variant, Variant::Original);
         self.call(|client, now| client.read(account, &read, Some(Bytes(CONTENT.to_vec())), now));
