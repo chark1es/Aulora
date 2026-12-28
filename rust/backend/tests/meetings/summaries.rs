@@ -410,3 +410,47 @@ async fn a_corrected_summary_keeps_its_title_and_language() {
     );
     hall.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_without_a_summary_replaces_nothing() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    set_up(&hall).await;
+    hall.outside.say(PLAN);
+    let transcript = finished(&hall, &[(1, 0, 10, "Hello.")]).await;
+    let edit = EditSummary {
+        transcript: transcript.clone(),
+        summary: Summary {
+            overview: "Corrected.".into(),
+            ..Summary::default()
+        },
+    };
+    hall.run(&mira, &edit).await.unwrap();
+    let corrected = hall.now();
+    // Each of these is a good answer of HTTP, and none says anything about the call.
+    for nothing in [
+        "",
+        "{}",
+        "[]",
+        r#"{"title":"Plan","keyPoints":[" "],"notes":"a"}"#,
+    ] {
+        hall.outside.say(nothing);
+        hall.run(&mira, &summarize(&transcript)).await.unwrap();
+        hall.both().await;
+        let read = detail(&hall, &transcript).await;
+        assert_eq!(read.transcript.summary, SummaryStatus::Failed, "{nothing}");
+        assert_eq!(read.summary.unwrap().overview, "Corrected.", "{nothing}");
+        assert_eq!(read.summary_edited_at, Some(corrected), "{nothing}");
+        let error = read.summary_error.unwrap();
+        assert!(error.contains("without a summary"), "{error}");
+    }
+    hall.outside.say(PLAN);
+    hall.run(&mira, &summarize(&transcript)).await.unwrap();
+    hall.both().await;
+    let read = detail(&hall, &transcript).await;
+    assert_eq!(read.summary.unwrap().overview, "We met.");
+    assert_eq!(read.summary_edited_at, None);
+    hall.close().await;
+}

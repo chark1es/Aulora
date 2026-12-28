@@ -810,6 +810,34 @@ fn a_comment_is_never_lost_and_never_called_sent_too_early() {
 }
 
 #[test]
+fn whoever_wrote_a_comment_decides_when_nobody_knows_whether_it_arrived() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.open_thread(accounts, &subject(), false, now));
+    let page = |all: &[u64]| {
+        let items: Vec<_> = all.iter().map(|number| comment(*number)).collect();
+        json!({"items": items, "more": false})
+    };
+    app.answer("/github/comments", page(&[1]));
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    app.call(|services, accounts, now| services.comment(accounts, &subject(), now));
+    app.deliver(json!("m1"));
+    app.answer("github.sent", json!({"state": "unsure"}));
+    let told = app.told();
+    assert!(told[0].contains("may be there already"), "{told:?}");
+    assert!(!told[0].contains("didn’t work"), "{told:?}");
+    // What is on GitHub is loaded again, so that they can look.
+    app.answer("/github/comments", page(&[1, 2]));
+    let letter = &app.services.letters()[0];
+    assert!(matches!(&letter.standing, Standing::Refused(why) if why.contains("Look there")));
+    let op = letter.op.clone();
+    app.call(|services, accounts, now| services.give_up(accounts, &op, now));
+    assert!(app.services.letters().is_empty());
+    assert!(app.outbox.is_empty());
+}
+
+#[test]
 fn a_refusal_of_the_outbox_can_be_given_up() {
     let mut app = App::connected();
     let draft = Draft {
@@ -1184,6 +1212,81 @@ fn a_meeting_that_the_server_has_leaves_no_draft_to_send_again() {
     // Nobody has the form open any more.
     app.done("meetings.create", json!("m1"));
     assert_eq!(app.services.draft("meeting"), Some(""));
+}
+
+#[test]
+fn a_link_to_an_old_meeting_finds_it_or_says_that_it_is_gone() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    let (old, gone) = (id("old"), id("gone"));
+    app.call(|services, accounts, now| services.open_meeting(accounts, &old, false, now));
+    assert!(app.services.meetings().search(&old).unwrap().is_loading());
+    app.answer("meetings.get", meeting("old", START - 90 * DAY, true));
+    assert_eq!(app.services.meetings().get(&old).unwrap().title, "old");
+    // It is known now, so nobody asks again.
+    app.asked.clear();
+    app.call(|services, accounts, now| services.open_meeting(accounts, &old, false, now));
+    assert!(!app.is_asked("meetings.get"));
+
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, false, now));
+    app.refuse("meetings.get", &failure(Code::NotFound, "Not here."));
+    let search = app.services.meetings().search(&gone).unwrap();
+    assert_eq!(search.problem().unwrap().code, Code::NotFound);
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, false, now));
+    assert!(!app.is_asked("meetings.get"));
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, true, now));
+    assert!(app.is_asked("meetings.get"));
+
+    // The person may no longer see the old one.
+    app.event("meetings", "meeting", json!({"id": "old", "meeting": null}));
+    assert!(app.services.meetings().get(&old).is_none());
+}
+
+#[test]
+fn older_meetings_come_after_a_page_of_which_none_is_over() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    app.call(|services, accounts, now| services.open_past(accounts, false, now));
+    let live: Vec<_> = (0..50)
+        .map(|n| meeting(&format!("live{n}"), START - MINUTE, true))
+        .collect();
+    app.answer("meetings.list", json!(live));
+    let (ticket, body) = app.request("meetings.list");
+    assert_eq!(
+        (&body["after"], &body["until"]),
+        (&json!("live49"), &json!(START - MINUTE))
+    );
+    let old = json!([meeting("old", START - DAY, true)]);
+    app.reply(ticket, 200, old.to_string());
+    let past = app.services.meetings().past();
+    assert_eq!(
+        past.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(),
+        ["old"]
+    );
+    assert!(!app.services.meetings().has_older());
+}
+
+#[test]
+fn an_old_meeting_gets_a_note_and_stays_in_its_list() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    app.call(|services, accounts, now| services.open_past(accounts, false, now));
+    let mut old = meeting("old", START - DAY, true);
+    app.answer("meetings.list", json!([old]));
+    let mut sent = None;
+    app.call(|services, accounts, now| {
+        let (op, step) = services.note_of_meeting(accounts, id("old"), now);
+        sent = op;
+        step
+    });
+    app.done("meetings.note", json!("n1"));
+    let made = app.services.ended(&sent.unwrap());
+    assert_eq!(made, Some(Ok(json!("n1"))));
+    old["note"] = json!("n1");
+    app.event("meetings", "meeting", json!({"id": "old", "meeting": old}));
+    let past = app.services.meetings().past();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].note, Some(id("n1")));
 }
 
 fn lobby(call: &str, names: &[&str]) -> Value {

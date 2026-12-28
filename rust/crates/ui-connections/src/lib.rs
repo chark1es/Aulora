@@ -33,7 +33,11 @@ use self::{
     thread::ThreadView,
     transcript::TranscriptView,
 };
-pub use self::{guests::GuestsView, linked::Linked, meetings::Join};
+pub use self::{
+    guests::{GuestsView, Waiting},
+    linked::Linked,
+    meetings::Join,
+};
 pub use aulora_connections::Hosted;
 
 /// Adds the four sections. Call it before the first window opens. Without [`Join`] nobody can

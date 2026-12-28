@@ -9,7 +9,7 @@ use aulora_api::{
     identity::Return,
     meetings::{
         AdmitEarly, AdmitWaiting, CancelMeeting, CopyMeeting, CreateMeeting, DeclineWaiting,
-        LockMeeting, UpdateMeeting,
+        LockMeeting, NoteOfMeeting, UpdateMeeting,
     },
 };
 use aulora_api_client::{Link, News};
@@ -366,7 +366,7 @@ impl Services {
             return;
         }
         if let Some(end) = self.letters.answered(ctx, ticket, answer) {
-            if let End::Done(wish) = end {
+            if let End::Look(wish) = end {
                 match *wish {
                     Wish::Comment {
                         repository, number, ..
@@ -749,6 +749,19 @@ impl Services {
         self.fill_in(accounts, now, meeting, Part::Meetings, draft)
     }
 
+    /// Makes the note of a meeting, or finds the one that somebody has made meanwhile. What
+    /// [`Services::ended`] says is its ID. Show
+    /// [`NOTE_FOR_ALL`](aulora_client_connections::meeting::NOTE_FOR_ALL) before.
+    pub fn note_of_meeting(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: Id,
+        now: Now,
+    ) -> (Option<Id>, Step) {
+        let command = NoteOfMeeting { meeting };
+        self.fill_in(accounts, now, &command, Part::Meetings, "")
+    }
+
     pub fn cancel_meeting(&mut self, accounts: &mut Accounts, meeting: Id, now: Now) -> Step {
         let command = CancelMeeting { meeting };
         self.simple(accounts, now, &command, Part::Meetings, Then::Nothing)
@@ -814,6 +827,20 @@ impl Services {
 
     pub fn stop_waiting(&mut self, accounts: &mut Accounts, meeting: &Id, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| this.meetings.stop(ctx, meeting))
+    }
+
+    /// Someone looks at this meeting, for example after a link. If no list here has it, it is
+    /// asked for by itself. `again` is for another try after a failure.
+    pub fn open_meeting(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: &Id,
+        again: bool,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.meetings.open_one(ctx, meeting, again)
+        })
     }
 
     /// Reads the meetings that are over, or with `more` those before the ones that are here.

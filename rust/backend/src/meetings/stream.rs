@@ -171,7 +171,7 @@ impl Answer for ListMeetings {
         let until = self.until.unwrap_or(now + WINDOW_MS);
         let limit = self.limit.unwrap_or(50).clamp(1, MAX_LIST) as usize;
         let mut found = Vec::new();
-        let mut before: Option<(i64, Id)> = None;
+        let mut before = self.after.map(|id| (until, id));
         // In 1.x, meetings that one couldn't see used up the places of others.
         while found.len() < limit {
             let after = before.as_ref().map(|(at, id)| (*at, id.as_str()));
