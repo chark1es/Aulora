@@ -6,7 +6,7 @@ use crate::{Refusal, history::History};
 use image::{
     DynamicImage, ImageDecoder, ImageEncoder, ImageError, Limits,
     codecs::{
-        jpeg::{JpegDecoder, JpegEncoder},
+        jpeg::{JpegDecoder, JpegEncoder, PixelDensity, PixelDensityUnit},
         png::{PngDecoder, PngEncoder},
         webp::{WebPDecoder, WebPEncoder},
     },
@@ -286,6 +286,84 @@ fn noted(kind: ImageKind, bytes: &[u8]) -> bool {
     }
 }
 
+/// What a PNG says about its colours and its size on paper, by the length of what is in it.
+/// Without the first six its colours would be read as others.
+const SAID: [(&[u8; 4], usize); 7] = [
+    (b"gAMA", 4),
+    (b"cHRM", 32),
+    (b"sRGB", 1),
+    (b"cICP", 4),
+    (b"mDCV", 24),
+    (b"cLLI", 8),
+    (b"pHYs", 9),
+];
+/// The signature and the header, which comes first in every PNG.
+const HEAD: usize = 33;
+
+fn crc(data: &[u8]) -> u32 {
+    let step = |sum: u32, &byte: &u8| {
+        (0..8).fold(sum ^ u32::from(byte), |sum, _| {
+            (sum >> 1) ^ (0xedb8_8320 & (sum & 1).wrapping_neg())
+        })
+    };
+    !data.iter().fold(u32::MAX, step)
+}
+
+/// Those chunks of a PNG, to put behind the header of the edited one. `aside` says that it lies
+/// on its side now.
+fn said(bytes: &[u8], aside: bool) -> Vec<u8> {
+    let (mut made, mut seen, mut at) = (Vec::new(), Vec::new(), HEAD);
+    while let Some(length) = bytes.get(at..at + 4) {
+        let length = u32::from_be_bytes([length[0], length[1], length[2], length[3]]) as usize;
+        // Its name, what is in it, and a sum over both.
+        let Some((body, rest)) = bytes[at + 4..].split_at_checked(length.saturating_add(4)) else {
+            break;
+        };
+        let (name, data) = body.split_at(4);
+        if name == b"IDAT" {
+            break;
+        }
+        let known = SAID
+            .iter()
+            .any(|(own, long)| name == *own && data.len() == *long);
+        // Nobody follows one whose sum is wrong, or a second one.
+        if known && rest.starts_with(&crc(body).to_be_bytes()) && !seen.contains(&name) {
+            seen.push(name);
+            let mut body = body.to_vec();
+            if name == b"pHYs" && aside {
+                body[4..12].rotate_left(4);
+            }
+            made.extend(&bytes[at..at + 4]);
+            made.extend(&body);
+            made.extend(crc(&body).to_be_bytes());
+        }
+        at += length + 12;
+    }
+    made
+}
+
+/// How large a JPEG is on paper, if it says so.
+fn density(bytes: &[u8], aside: bool) -> Option<PixelDensity> {
+    let head = bytes.get(..18)?;
+    let unit = match head[13] {
+        0 => PixelDensityUnit::PixelAspectRatio,
+        1 => PixelDensityUnit::Inches,
+        2 => PixelDensityUnit::Centimeters,
+        _ => return None,
+    };
+    let across = u16::from_be_bytes([head[14], head[15]]);
+    let down = u16::from_be_bytes([head[16], head[17]]);
+    let whole = head[2..4] == [0xff, 0xe0] && head[6..11] == *b"JFIF\0";
+    (whole && across > 0 && down > 0).then_some(PixelDensity {
+        density: if aside {
+            (down, across)
+        } else {
+            (across, down)
+        },
+        unit,
+    })
+}
+
 /// How much of a JPEG's detail a save keeps, of 100.
 const QUALITY: u8 = 95;
 
@@ -422,11 +500,18 @@ impl<'a> Picture<'a> {
             });
         }
         let (image, profile) = (self.edited(), self.profile.as_ref());
+        let aside = self.view().turns % 2 == 1;
         let mut bytes = Vec::new();
         match self.kind {
-            ImageKind::Png => encoded(PngEncoder::new(&mut bytes), &image, profile)?,
+            ImageKind::Png => {
+                encoded(PngEncoder::new(&mut bytes), &image, profile)?;
+                bytes.splice(HEAD..HEAD, said(self.bytes, aside));
+            }
             ImageKind::Jpeg => {
-                let encoder = JpegEncoder::new_with_quality(&mut bytes, QUALITY);
+                let mut encoder = JpegEncoder::new_with_quality(&mut bytes, QUALITY);
+                if let Some(density) = density(self.bytes, aside) {
+                    encoder.set_pixel_density(density);
+                }
                 encoded(encoder, &image, profile)?;
             }
             ImageKind::Webp => encoded(WebPEncoder::new_lossless(&mut bytes), &image, profile)?,

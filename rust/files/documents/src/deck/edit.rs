@@ -1,7 +1,9 @@
 //! Works out a structural edit twice: as changes to the package, and as what
 //! the model must then be.
 
-use super::model::{self, DeckModel, Line, Paint, ShapeModel, SlideModel, SlideParagraph};
+use super::model::{
+    self, DeckModel, Line, Paint, ShapeKind, ShapeModel, SlideModel, SlideParagraph,
+};
 use super::text::{self, Look};
 use super::{SlideEdit, order, props, shapes};
 use crate::{Expected, ListKind, Plan, Refusal, draft::Draft, parts::Parts, shown::Shown, slides};
@@ -185,6 +187,7 @@ fn reshown<T>(found: &mut SlideParagraph, change: impl FnOnce(&mut Shown) -> T) 
         text: std::mem::take(&mut found.text),
         locked: std::mem::take(&mut found.locked),
         runs: std::mem::take(&mut found.runs),
+        ..Shown::default()
     };
     let made = change(&mut shown);
     (found.text, found.locked, found.runs) = (shown.text, shown.locked, shown.runs);
@@ -225,6 +228,7 @@ fn expect(model: &mut DeckModel, edit: &SlideEdit) -> Result<Option<usize>, Refu
                 hidden: false,
                 layout: Some(*layout),
                 notes: false,
+                background: None,
                 shapes: Vec::new(),
             };
             model.slides.insert(*at, made);
@@ -259,6 +263,11 @@ fn expect(model: &mut DeckModel, edit: &SlideEdit) -> Result<Option<usize>, Refu
             let found = shape(model, *slide, *id)?;
             if let Some(fill) = fill {
                 found.fill = Some(painted(fill)?);
+                // It takes the place of whatever the shape was filled with.
+                found.shade = None;
+                if found.kind != ShapeKind::Picture {
+                    found.image = None;
+                }
             }
             if let Some(line) = line {
                 let paint = line.paint.as_ref().map(painted).transpose()?;
@@ -341,6 +350,7 @@ fn expect_text(model: &mut DeckModel, edit: &SlideEdit) -> Result<(), Refusal> {
                 text: next.text,
                 locked: next.locked,
                 runs: next.runs,
+                ..Shown::default()
             };
             reshown(&mut all[*paragraph], |shown| shown.join(next));
         }

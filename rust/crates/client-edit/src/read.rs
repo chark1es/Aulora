@@ -4,8 +4,8 @@
 //! more than everything that draws one, because the tag of [`Content`] stands beside what it
 //! holds, and each decoder was there twice. This reads the answer by hand instead. Whatever
 //! [`look`](crate::look) and a client that only reads don't need stays empty: where a shape
-//! is, how wide a column is, and why something can't be edited. So nothing that edits may
-//! use it.
+//! is, how wide a column is, where a link leads, what a picture shows, and why something can't be
+//! edited. So nothing that edits may use it.
 use aulora_api::documents::{
     Block, Cell, CellContent, CellFormat, CellResult, Cells, Content, Deck, Grid, Line, ListItem,
     ListKind, Paragraph, Run, Shape, ShapeKind, Sheet, Slide, SlideParagraph, Style, Table,
@@ -122,6 +122,7 @@ fn block(of: &Value) -> Block {
             text: text(of, "text"),
             locked: vec![],
             runs: all(of, "runs", run),
+            links: vec![],
             style: maybe(of, "style"),
             align: None,
             list: list_kind(&of["list"]["kind"]).map(|kind| ListItem {
@@ -153,6 +154,7 @@ fn slide(of: &Value) -> Slide {
         hidden: is(of, "hidden"),
         layout: None,
         notes: false,
+        background: None,
         shapes: all(of, "shapes", shape),
     }
 }
@@ -174,6 +176,8 @@ fn shape(of: &Value) -> Shape {
         inherited: false,
         grouped: false,
         fill: None,
+        shade: None,
+        image: None,
         line: Line::default(),
         text: number(of, "text"),
         paragraphs: all(of, "paragraphs", |own| SlideParagraph {
@@ -225,6 +229,7 @@ fn cells(of: &Value) -> Cells {
                 .and_then(|format| u32::try_from(format).ok())
                 .unwrap_or_default(),
         }),
+        parted: vec![],
     }
 }
 
@@ -292,6 +297,7 @@ mod tests {
             text: text.into(),
             locked: vec![],
             runs: runs(),
+            links: vec![],
             style: Some("Heading2".into()),
             align: None,
             list,
@@ -346,6 +352,8 @@ mod tests {
             inherited: false,
             grouped: false,
             fill: None,
+            shade: None,
+            image: None,
             line: Line::default(),
             text,
             paragraphs: vec![SlideParagraph {
@@ -372,6 +380,7 @@ mod tests {
                 hidden: true,
                 layout: None,
                 notes: false,
+                background: None,
                 shapes: shapes.map(|(kind, text)| shape(kind, text)).collect(),
             }],
             ..Deck::default()
@@ -427,6 +436,7 @@ mod tests {
                     ),
                     cell("J1", CellContent::Formula("WEB()".into()), unknown),
                 ],
+                parted: vec![],
             }],
             from_1904: true,
         }));

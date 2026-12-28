@@ -224,6 +224,7 @@ impl<'a> Plan<'a> {
             letter,
             size: letter.len_utf16() as u32,
             look,
+            link: None,
             lock: None,
         });
         let (from, to) = (spot.start + par.offset(start), spot.start + par.offset(end));

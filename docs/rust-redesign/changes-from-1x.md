@@ -323,6 +323,10 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 - An animated GIF is only shown, because an edit would lose its animation.
 - Formulas are worked out as Excel does. The app says where LibreOffice shows something else, and
   where a result can't be told.
+- **Numbers in a workbook are shown as they have to be typed,** by the region of the device: `1.234,50` in
+  Germany and `1,234.50` in the United States. Everywhere else the app writes numbers and days in one way for
+  everybody. Both are on purpose: with one way for workbooks too, a cell would show a number that means
+  another one when somebody types it.
 - Each file is read by a process of its own. Together these use at most half of the server's memory, and
   never more than 2 GiB. On a small server large files wait for each other. `DOCUMENT_MEMORY_MB` sets
   another limit.

@@ -5,7 +5,7 @@
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use aulora_api::{
-    documents::{Content, Mark, Page, Pdf as About, Point as Place, Rect},
+    documents::{Annotation, Content, Mark, Page, Pdf as About, Point as Place, Rect},
     files::PageSource,
 };
 use aulora_client_edit::marks::{
@@ -974,6 +974,18 @@ impl FileView {
                 (is_behind && marks.has_work(cx))
                     .then(|| kit::status(colors, self.id("marks-newer"), NEWER, true)),
             )
+    }
+
+    /// Whether all marks are saved, or nothing if the file has none that can be drawn into its pages.
+    pub(super) fn is_marked(&self, cx: &Context<Self>) -> Option<bool> {
+        let marks = self.pdf.as_ref()?.marks.read(cx);
+        let pages = marks.about.as_ref()?.pages.iter();
+        let is_drawn = |own: &Annotation| {
+            let stays = ["Text", "Link", "Popup", "Widget"].contains(&own.kind.as_str());
+            !own.hidden && !stays
+        };
+        let has = pages.flat_map(|page| &page.annotations).any(is_drawn);
+        has.then(|| !marks.has_work(cx) && marks.sent.is_empty())
     }
 
     /// Every mark and comment of the file, and the comments that aren't saved yet.

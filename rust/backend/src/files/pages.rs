@@ -723,7 +723,7 @@ impl Act for api::GetPageText {
 
 /// Gives a picture out. It is let go of with the place, also if somebody has stopped reading and the
 /// connection hasn't noticed yet: only copies of two pieces are on their way.
-fn hand_out(bytes: Bytes, seat: Seat) -> Body {
+pub(super) fn hand_out(bytes: Bytes, seat: Seat) -> Body {
     let (tap, body) = tap();
     tokio::spawn(async move {
         tap.pour(&bytes).await;

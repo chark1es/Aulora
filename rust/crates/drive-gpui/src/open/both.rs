@@ -191,7 +191,7 @@ impl FileView {
         if base.is_none() && !base_is_gone {
             return;
         }
-        let words = Comparison::new(current, other, base).map(Rc::new);
+        let words = Comparison::in_region(current, other, base, region(cx)).map(Rc::new);
         let Some(both) = &mut self.both else { return };
         let Some(words) = words else {
             both.sides = Sides::Apart;

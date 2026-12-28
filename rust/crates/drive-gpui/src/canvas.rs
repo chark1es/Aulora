@@ -2,32 +2,39 @@
 //! resizes, turns and paints them, with the pointer or with the keyboard, and its lines below.
 //! What comes of it, `aulora_client_edit::canvas` decides.
 //!
-//! It shows where things are and not what a slide looks like in the end: backgrounds, the
-//! design's own letters and what is in a picture or a chart aren't told by the server.
+//! It shows where things are and not what a slide looks like in the end: the design's own letters
+//! and what is in a chart aren't told by the server.
 
 use std::{
     cell::{Cell, OnceCell},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
 use aulora_api::documents::{
-    Align, Content, Edits, Geometry, Paint, Shape, ShapeKind, Slide, SlideParagraph,
+    Align, Content, Edits, Geometry, Image, Paint, Shape, ShapeKind, Slide, SlideParagraph,
 };
 use aulora_client_edit::{
     canvas::{self as rules, Grip, Look, Nudge},
     look::{Line, Look as Kinds, Spot},
 };
-use aulora_ui_gpui::kit::{self, Kind, Row};
+use aulora_ui_gpui::kit::{self, Kind, Row, Walk};
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Div, FocusHandle,
-    FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PathBuilder, Pixels, Point, Rgba, Role, SharedString, Stateful, StrikethroughStyle, Task,
-    TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px,
-    size as sized,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Corners, CursorStyle, Div,
+    FocusHandle, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PathBuilder, Pixels, Point, RenderImage, Rgba, Role, ScrollHandle,
+    SharedString, Stateful, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window,
+    canvas, div, fill, outline, point, prelude::*, px, size as sized,
 };
 
-use crate::paper::{Held, Shows};
+use crate::{
+    album::Album,
+    model::Picture,
+    paper::{Held, Shows},
+};
+
+type Colors = &'static aulora_tokens::Palette;
 
 /// Room around the slide for what is taken hold of, in pixels.
 const EDGE: f32 = 28.;
@@ -48,8 +55,10 @@ const SETTLES: Duration = Duration::from_millis(400);
 
 const HELP: &str = "Page Up and Page Down choose a shape. The arrow keys move it, and with Control or Command they \
                     make it larger or smaller. [ and ] turn it. Shift goes in small steps. Escape lets go of it.";
-const PLAINLY: &str = "This shows where everything is. Backgrounds and the design’s own letters aren’t shown, and the \
-                       words of a turned shape stay level.";
+const PLAINLY: &str = "This shows where everything is, and not exactly how it looks in the end. The design’s own letters \
+                       aren’t shown, and the words of a turned shape stay level.";
+const BOXED: &str = "A picture that is only a box with its name can’t be shown here. Open the presentation in another \
+                     app to see it.";
 
 /// Where the slide is in the window, and how many pixels its unit has.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +123,14 @@ pub struct Stage {
     view: Rc<Cell<Option<View>>>,
     focus: OnceCell<FocusHandle>,
     settles: Option<Task<()>>,
+    /// Each of these is one stop for Tab: the slides, the shapes, and the two lines of buttons for
+    /// a shape.
+    slides: Walk,
+    shapes: Walk,
+    nudges: Walk,
+    looks: Walk,
+    /// The list of slides.
+    list: ScrollHandle,
 }
 
 impl Stage {
@@ -141,7 +158,7 @@ impl Stage {
     }
 }
 
-fn shade(color: &str) -> Option<Hsla> {
+pub fn shade(color: &str) -> Option<Hsla> {
     let number = u32::from_str_radix(color, 16).ok()?;
     let part = |shift: u32| ((number >> shift) & 0xff) as f32 / 255.;
     let (r, g, b) = (part(16), part(8), part(0));
@@ -163,10 +180,81 @@ const INK: Hsla = Hsla {
 
 /// Black or white if the letters could hardly be read on what is behind them: a file can count
 /// on a background that isn't shown here.
-fn legible(own: Option<Hsla>, behind: Hsla) -> Hsla {
+///
+/// Nobody knows what a picture looks like behind them, so there they keep their own colour.
+pub fn legible(own: Option<Hsla>, behind: Option<Hsla>) -> Hsla {
+    let Some(behind) = behind else {
+        return own.unwrap_or(INK);
+    };
     let plain = if behind.l > 0.5 { INK } else { WHITE };
     own.filter(|own| (own.l - behind.l).abs() > 0.25)
         .unwrap_or(plain)
+}
+
+/// A button with a colour on it, as a full square or as a ring.
+pub fn swatch(colors: Colors, id: SharedString, look: &Look, is_ring: bool) -> Stateful<Div> {
+    let color = look.color.and_then(shade);
+    let inside = div()
+        .size(kit::space(5))
+        .rounded(kit::space(1))
+        .border_color(color.unwrap_or(kit::color(colors.control).into()))
+        .map(|x| match (is_ring, color) {
+            (true, _) => x.border_3(),
+            (false, Some(color)) => x.border_1().bg(color),
+            (false, None) => x.border_1(),
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(color.is_none(), |x| x.child("×"));
+    kit::frame(colors, id, look.words.clone())
+        .size(kit::space(9))
+        .when(look.on, |x| x.border_color(kit::color(colors.focus)))
+        .child(inside)
+}
+
+/// A picture that fills a shape or the slide, and what is cut off at its four sides.
+#[derive(Clone)]
+struct Filled {
+    picture: Arc<RenderImage>,
+    crop: [f64; 4],
+}
+
+/// The picture, if it is here.
+fn filled(image: Option<&Image>, album: Option<&Album>) -> Option<Filled> {
+    let image = image?;
+    let Picture::Here(picture) = album?.picture(image)? else {
+        return None;
+    };
+    let crop = image.crop.unwrap_or_default();
+    Some(Filled {
+        picture: picture.clone(),
+        crop: crop.map(|side| f64::from(side) / 100_000.),
+    })
+}
+
+/// Where all of a picture is, if the part that isn't cut off fills `area`. Nothing if nothing is
+/// left of it.
+fn uncut(area: Bounds<Pixels>, [left, top, right, bottom]: [f64; 4]) -> Option<Bounds<Pixels>> {
+    let (across, down) = (1. - left - right, 1. - top - bottom);
+    if across < 0.001 || down < 0.001 {
+        return None;
+    }
+    let (wide, high) = (
+        f64::from(area.size.width.as_f32()) / across,
+        f64::from(area.size.height.as_f32()) / down,
+    );
+    Some(Bounds {
+        origin: area.origin - point(px((wide * left) as f32), px((high * top) as f32)),
+        size: sized(px(wide as f32), px(high as f32)),
+    })
+}
+
+/// What is behind the shapes of a slide.
+#[derive(Clone)]
+struct Ground {
+    color: Hsla,
+    picture: Option<Filled>,
 }
 
 /// What is drawn of a shape.
@@ -176,12 +264,13 @@ struct Drawn {
     /// For what isn't shown as it is, such as a picture.
     words: Option<SharedString>,
     fill: Option<Hsla>,
+    picture: Option<Filled>,
     line: Option<(Hsla, f64)>,
     text: Vec<SlideParagraph>,
     size: f32,
 }
 
-fn drawn(shape: &Shape, place: Geometry) -> Drawn {
+fn drawn(shape: &Shape, place: Geometry, album: Option<&Album>) -> Drawn {
     let color = |paint: &Option<Paint>| match paint {
         Some(Paint::Solid { color }) => shade(color),
         _ => None,
@@ -191,11 +280,14 @@ fn drawn(shape: &Shape, place: Geometry) -> Drawn {
         shape.kind,
         ShapeKind::Shape | ShapeKind::Connector | ShapeKind::Group
     );
+    let picture = filled(shape.image.as_ref(), album).filter(|_| is_level(&place));
+    let is_boxed = !shows && picture.is_none();
     Drawn {
         place,
         kind: shape.kind,
-        words: (!shows).then(|| rules::name(shape).into()),
-        fill: color(&shape.fill),
+        words: is_boxed.then(|| rules::name(shape).into()),
+        fill: color(&shape.fill).or_else(|| shade(shape.shade.as_deref()?)),
+        picture,
         line: color(&shape.line.paint).map(|color| {
             let width = shape.line.width.unwrap_or(POINT as u32);
             (color, f64::from(width))
@@ -206,7 +298,7 @@ fn drawn(shape: &Shape, place: Geometry) -> Drawn {
 }
 
 /// The letters of a paragraph with their looks. All have the size of the largest.
-fn runs(own: &SlideParagraph, usual: f32, behind: Hsla, w: &Window) -> (f32, Vec<TextRun>) {
+fn runs(own: &SlideParagraph, usual: f32, behind: Option<Hsla>, w: &Window) -> (f32, Vec<TextRun>) {
     let font = w.text_style().font();
     let run = |len: usize| TextRun {
         len,
@@ -255,8 +347,12 @@ fn runs(own: &SlideParagraph, usual: f32, behind: Hsla, w: &Window) -> (f32, Vec
     (size, all)
 }
 
-fn text(own: &Drawn, view: &View, w: &mut Window, cx: &mut App) {
-    let behind = own.fill.unwrap_or(WHITE);
+fn text(own: &Drawn, view: &View, ground: &Ground, w: &mut Window, cx: &mut App) {
+    let below = ground.picture.is_none().then_some(ground.color);
+    let behind = match own.picture {
+        Some(_) => None,
+        None => own.fill.or(below),
+    };
     let wide = view.long((own.place.width as f64 - 2. * INSET.0).max(POINT));
     let (x, y) = (own.place.x as f64 + INSET.0, own.place.y as f64 + INSET.1);
     let mut at = view.on_screen((x, y));
@@ -316,7 +412,15 @@ fn outlined(corners: &[(f64, f64); 4], view: &View, width: Pixels, color: Hsla, 
     }
 }
 
-fn paint(own: &Drawn, view: &View, faint: Hsla, w: &mut Window, cx: &mut App) {
+/// Fills an area with a picture. One that can't be drawn leaves it as it was.
+fn hang(own: &Filled, area: Bounds<Pixels>, w: &mut Window) {
+    if let Some(whole) = uncut(area, own.crop) {
+        let none = Corners::default();
+        let _ = w.paint_image(area, whole, none, own.picture.clone(), 0, false);
+    }
+}
+
+fn paint(own: &Drawn, view: &View, ground: &Ground, faint: Hsla, w: &mut Window, cx: &mut App) {
     let corners = rules::corners(&own.place);
     if own.kind == ShapeKind::Connector {
         let (color, width) = own.line.unwrap_or((INK, POINT));
@@ -343,18 +447,28 @@ fn paint(own: &Drawn, view: &View, faint: Hsla, w: &mut Window, cx: &mut App) {
             w.paint_path(path, color);
         }
     }
+    if let Some(picture) = &own.picture {
+        let place = (own.place.x as f64, own.place.y as f64);
+        let size = (own.place.width as f64, own.place.height as f64);
+        let area = Bounds {
+            origin: view.on_screen(place),
+            size: sized(view.long(size.0), view.long(size.1)),
+        };
+        hang(picture, area, w);
+    }
     match own.line {
         Some((color, width)) => {
             outlined(&corners, view, view.long(width).max(px(1.)), color, w);
         }
         // Or nobody would see where it is.
-        None => outlined(&corners, view, px(1.), faint, w),
+        None if own.picture.is_none() => outlined(&corners, view, px(1.), faint, w),
+        None => {}
     }
     if let Some(words) = &own.words {
         let run = TextRun {
             len: words.len(),
             font: w.text_style().font(),
-            color: INK,
+            color: legible(None, Some(ground.color)),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -372,7 +486,7 @@ fn paint(own: &Drawn, view: &View, faint: Hsla, w: &mut Window, cx: &mut App) {
             cx,
         );
     }
-    text(own, view, w, cx);
+    text(own, view, ground, w, cx);
 }
 
 /// What somebody can take hold of around the chosen shape.
@@ -398,6 +512,22 @@ fn nudges() -> [(&'static str, &'static str, Nudge); 10] {
         ("turn-left", "Turn left", Nudge::Turn(-1)),
         ("turn-right", "Turn right", Nudge::Turn(1)),
     ]
+}
+
+/// Whether a picture stays a box with its name, and isn't only on its way.
+fn is_boxed(shape: &Shape, album: Option<&Album>) -> bool {
+    let turned = shape.geometry.is_some_and(|own| !is_level(&own));
+    let failed = match (album, &shape.image) {
+        (Some(album), Some(image)) => matches!(album.picture(image), Some(Picture::Failed)),
+        // Nobody loads any here, or the server didn't say which one it is.
+        _ => true,
+    };
+    shape.kind == ShapeKind::Picture && (turned || failed)
+}
+
+/// Nothing here can turn a picture.
+fn is_level(own: &Geometry) -> bool {
+    rules::degrees(own) == 0 && !own.flip_horizontal && !own.flip_vertical
 }
 
 /// Whether a line is a text of this slide.
@@ -727,7 +857,7 @@ pub trait Slides: Shows {
             .aria_label(self.title(cx))
             .flex()
             .size_full()
-            .children(self.slide_list(held, cx))
+            .children(self.slide_list(held, w, cx))
             .child(
                 div()
                     .flex()
@@ -741,9 +871,10 @@ pub trait Slides: Shows {
             .into_any_element()
     }
 
-    fn slide_list(&self, held: &Held, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    fn slide_list(&self, held: &Held, w: &Window, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let colors = self.at().colors(cx);
-        let shown = self.paper().stage.slide;
+        let stage = &self.paper().stage;
+        let shown = stage.slide;
         let Content::Deck(deck) = &held.content else {
             return None;
         };
@@ -760,7 +891,13 @@ pub trait Slides: Shows {
             kit::row(colors, id, format!("{words}  {title}"), spoken, look)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_slide(at, cx)))
         });
-        let list = kit::side_list(colors, self.part("slides"), "Slides");
+        let reveal = |at| stage.list.scroll_to_item(at);
+        let rows = stage.slides.all(rows, Some(shown), reveal, w, cx);
+        let list = kit::side_list(colors, self.part("slides"), "Slides")
+            .track_scroll(&stage.list)
+            .on_key_down(cx.listener(|this, event, w, cx| {
+                this.paper().stage.slides.key(event, w, cx);
+            }));
         Some(list.children(rows))
     }
 
@@ -773,11 +910,19 @@ pub trait Slides: Shows {
             Some(pull) => rules::preview(slide, pull.shape, pull.now),
             None => slide.shapes.iter().map(|own| own.geometry).collect(),
         };
+        let album = self.album().map(|album| album.read(cx));
+        let below = slide.background.as_ref();
+        let ground = Ground {
+            color: below
+                .and_then(|own| shade(own.color.as_deref()?))
+                .unwrap_or(WHITE),
+            picture: filled(below.and_then(|own| own.image.as_ref()), album),
+        };
         let all: Vec<Drawn> = slide
             .shapes
             .iter()
             .zip(&places)
-            .filter_map(|(shape, place)| Some(drawn(shape, (*place)?)))
+            .filter_map(|(shape, place)| Some(drawn(shape, (*place)?, album)))
             .collect();
         let chosen = self.shape_chosen().and_then(|shape| {
             let at = slide.shapes.iter().position(|own| own.id == shape.id)?;
@@ -801,9 +946,12 @@ pub trait Slides: Shows {
                     size: sized(view.long(size.0 as f64), view.long(size.1 as f64)),
                 };
                 w.with_content_mask(Some(ContentMask { bounds }), |w| {
-                    w.paint_quad(fill(sheet, WHITE));
+                    w.paint_quad(fill(sheet, ground.color));
+                    if let Some(picture) = &ground.picture {
+                        hang(picture, sheet, w);
+                    }
                     for own in &all {
-                        paint(own, &view, faint, w, cx);
+                        paint(own, &view, &ground, faint, w, cx);
                     }
                     w.paint_quad(outline(sheet, border, BorderStyle::Solid));
                     let Some((shape, place)) = &chosen else {
@@ -902,29 +1050,44 @@ pub trait Slides: Shows {
                 },
             ))
         });
+        let place = chosen.and_then(|own| slide.shapes.iter().position(|shape| shape.id == own.id));
+        let scroll = self.paper().scroll();
+        // Behind what is said of the chosen one, the slide's own line and the heading.
+        let front = usize::from(chosen.is_some()) + usize::from(head.is_some()) + 1;
+        let reveal = |at| scroll.scroll_to_item(front + at);
+        let stage = &self.paper().stage;
+        let rows = stage.shapes.all(rows, place, reveal, w, cx);
+        let album = self.album().map(|album| album.read(cx));
+        let note = match slide.shapes.iter().any(|shape| is_boxed(shape, album)) {
+            true => format!("{PLAINLY} {BOXED}"),
+            false => PLAINLY.to_owned(),
+        };
         let id = self.part("slide");
         div()
             .id(id)
-            .track_scroll(self.paper().scroll())
+            .track_scroll(scroll)
+            .on_key_down(cx.listener(|this, event, w, cx| {
+                this.paper().stage.shapes.key(event, w, cx);
+            }))
             .flex_none()
             .h(gpui::relative(0.45))
             .overflow_y_scroll()
             .border_t_1()
             .border_color(kit::color(colors.border))
             .p_4()
-            .children(chosen.map(|shape| self.about(shape, may, cx)))
+            .children(chosen.map(|shape| self.about(shape, may, w, cx)))
             .children(head)
             .child(kit::section(
                 self.part("shapes"),
                 "Shapes, from back to front",
             ))
             .children(rows)
-            .child(kit::note(colors, self.part("shapes.note"), PLAINLY))
+            .child(kit::note(colors, self.part("shapes.note"), note))
             .children(lines)
     }
 
     /// The chosen shape: where it is, and what can be done with it.
-    fn about(&self, shape: &Shape, may: bool, cx: &Context<Self>) -> Div {
+    fn about(&self, shape: &Shape, may: bool, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.at().colors(cx);
         let can = rules::can(shape);
         let words = [Some(rules::name(shape)), self.place_of(shape)]
@@ -955,7 +1118,21 @@ pub trait Slides: Shows {
             .filter(|_| may)
             .map(|look| self.drawn_look(look, cx))
             .collect();
-        let line = |all: Vec<Stateful<Div>>| div().flex().flex_wrap().gap_1().py_1().children(all);
+        let stage = &self.paper().stage;
+        let steps = stage.nudges.all(steps, None, |_| {}, w, cx);
+        let looks = stage.looks.all(looks, None, |_| {}, w, cx);
+        let line = |name: &str, words: &'static str, all: Vec<Stateful<Div>>| {
+            let id = self.part(name);
+            let line = div().id(id.clone()).accessibility_id(id);
+            let line = line.role(Role::Toolbar).aria_label(words);
+            line.flex().flex_wrap().gap_1().py_1().children(all)
+        };
+        let nudges = cx.listener(|this, event: &KeyDownEvent, w, cx| {
+            this.paper().stage.nudges.key(event, w, cx);
+        });
+        let paints = cx.listener(|this, event: &KeyDownEvent, w, cx| {
+            this.paper().stage.looks.key(event, w, cx);
+        });
         div()
             .w_full()
             .pb_3()
@@ -965,8 +1142,10 @@ pub trait Slides: Shows {
                     .filter(|_| may)
                     .map(|why| kit::note(colors, self.part("chosen.why"), why)),
             )
-            .child(line(steps))
-            .child(line(looks))
+            .when(may, |x| {
+                x.child(line("nudges", "Place and size", steps).on_key_down(nudges))
+                    .child(line("looks", "Fill and line", looks).on_key_down(paints))
+            })
     }
 
     /// A colour as a small square, or words for how thick a line is.
@@ -978,24 +1157,7 @@ pub trait Slides: Shows {
             kit::button(colors, id, look.words, kind, true)
         } else {
             let is_line = look.key.starts_with("line.");
-            let color = look.color.and_then(shade);
-            let inside = div()
-                .size(kit::space(5))
-                .rounded(kit::space(1))
-                .border_color(color.unwrap_or(kit::color(colors.control).into()))
-                .map(|x| match (is_line, color) {
-                    (true, _) => x.border_3(),
-                    (false, Some(color)) => x.border_1().bg(color),
-                    (false, None) => x.border_1(),
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(color.is_none(), |x| x.child("×"));
-            kit::frame(colors, id, look.words)
-                .size(kit::space(9))
-                .when(look.on, |x| x.border_color(kit::color(colors.focus)))
-                .child(inside)
+            swatch(colors, id, &look, is_line)
         };
         let edits = look.edits;
         button
@@ -1036,14 +1198,69 @@ mod tests {
         assert_eq!(View::fit(bounds(56., 400.), size), None);
     }
 
+    /// What the plan asks of the canvas: 100 of 100 shapes within 2 pixels at 100% zoom.
+    #[test]
+    fn a_hundred_shapes_are_where_the_file_says() {
+        // EMU in a pixel, at 96 to the inch.
+        const PIXEL: i64 = 9_525;
+        let size = (960 * PIXEL, 720 * PIXEL);
+        let bounds = Bounds {
+            origin: point(px(300.), px(40.)),
+            size: sized(px(960. + 2. * EDGE), px(720. + 2. * EDGE)),
+        };
+        let view = View::fit(bounds, size).unwrap();
+        for at in 0..100_i64 {
+            let place = Geometry {
+                x: (at % 10) * 91 * PIXEL + at * 7,
+                y: (at / 10) * 68 * PIXEL + at * 11,
+                width: (20 + at % 50) * PIXEL,
+                height: (15 + at % 40) * PIXEL,
+                ..Geometry::default()
+            };
+            let ends = (place.x + place.width, place.y + place.height);
+            let wanted = [(place.x, place.y), ends].map(|(x, y)| {
+                let pixels = |own: i64| (own as f64 / PIXEL as f64) as f32 + EDGE;
+                bounds.origin + point(px(pixels(x)), px(pixels(y)))
+            });
+            let corners = rules::corners(&place);
+            for (corner, wanted) in [corners[0], corners[2]].into_iter().zip(wanted) {
+                let off = view.on_screen(corner) - wanted;
+                assert!(
+                    off.x.abs() < px(0.5) && off.y.abs() < px(0.5),
+                    "{at}: {off:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_cut_off_a_picture_lies_beside_its_shape() {
+        let area = Bounds {
+            origin: point(px(100.), px(50.)),
+            size: sized(px(200.), px(100.)),
+        };
+        assert_eq!(uncut(area, [0.; 4]), Some(area));
+        // The left half is cut off, and there is room below.
+        let whole = uncut(area, [0.5, 0., 0., -1.]).unwrap();
+        assert_eq!(whole.origin, point(px(-100.), px(50.)));
+        assert_eq!(whole.size, sized(px(400.), px(50.)));
+        assert_eq!(uncut(area, [0.5, 0., 0.5, 0.]), None);
+        assert_eq!(uncut(area, [2., 0., 0., 0.]), None);
+    }
+
     #[test]
     fn letters_can_always_be_read() {
         let dark = shade("202124").unwrap();
-        assert_eq!(legible(Some(WHITE), WHITE), INK);
-        assert_eq!(legible(Some(WHITE), dark), WHITE);
-        assert_eq!(legible(None, dark), WHITE);
+        assert_eq!(legible(Some(WHITE), Some(WHITE)), INK);
+        assert_eq!(legible(Some(WHITE), Some(dark)), WHITE);
+        assert_eq!(legible(None, Some(dark)), WHITE);
         let blue = shade("1a73e8").unwrap();
-        assert_eq!(legible(Some(blue), WHITE), blue);
+        assert_eq!(legible(Some(blue), Some(WHITE)), blue);
+        // Over a picture.
+        assert_eq!(
+            (legible(Some(WHITE), None), legible(None, None)),
+            (WHITE, INK)
+        );
         assert_eq!(shade("no colour"), None);
     }
 }

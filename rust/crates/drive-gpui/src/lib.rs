@@ -2,8 +2,10 @@
 //! open one. `aulora-drive` decides what is there and what may be done. See the README.
 
 mod adding;
+mod album;
 mod browser;
 mod canvas;
+mod cells;
 mod doc;
 mod find;
 #[cfg(feature = "fixtures")]
@@ -25,6 +27,7 @@ use aulora_api::{
     Id,
     files::{File, Shelf},
 };
+use aulora_client_edit::region::Region;
 use aulora_client_files::words::clean;
 use aulora_feature::{Access, HostAccount as _, account, numbered};
 use aulora_ui_gpui::{
@@ -33,8 +36,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::{Restore, Route};
 use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, SharedString, Window,
-    div, prelude::*,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global, SharedString,
+    Window, div, prelude::*,
 };
 
 pub use names::{Name, Names};
@@ -47,6 +50,22 @@ use crate::{
     paper::Works,
     section::Section,
 };
+
+/// How people write numbers and days where this device is.
+struct Here(Region);
+
+impl Global for Here {}
+
+/// Tell this once as the app begins: the names that the system gives to the region, for numbers
+/// and for days. Without them only what can't be misread is taken for a number or a day.
+pub fn set_region(numbers: &str, days: &str, cx: &mut App) {
+    cx.set_global(Here(Region::of(numbers).with_days_of(Region::of(days))));
+}
+
+fn region(cx: &App) -> Region {
+    cx.try_global::<Here>()
+        .map_or_else(Region::default, |own| own.0)
+}
 
 /// The first part of every route here.
 const ID: &str = "drive";
