@@ -23,7 +23,9 @@ pub mod kit;
 mod layout;
 mod lookup;
 mod menus;
-pub use menus::{CallState, MenuState, RunCommand, bind_menu_keys, dock_menu, menu_bar};
+pub use menus::{
+    Call, CallRequest, CallState, MenuState, RunCommand, bind_menu_keys, dock_menu, menu_bar,
+};
 mod navigation;
 mod notes;
 mod overlay;
@@ -292,7 +294,7 @@ pub struct Shell {
     absent: Vec<String>,
     directory_overlay: Option<Tab>,
     /// Shared by every window, like the profile. There is one call at a time.
-    call: Entity<CallState>,
+    call: Entity<menus::CallNow>,
     feedback: Feedback,
     divider: FocusHandle,
     tick: thread::Endpoint,
@@ -436,9 +438,12 @@ impl Shell {
             absent: Vec::new(),
             directory_overlay: None,
             // The sample starts in one.
-            call: cx.new(|_| CallState {
-                active: true,
-                ..Default::default()
+            call: cx.new(|_| menus::CallNow {
+                state: CallState {
+                    active: true,
+                    ..Default::default()
+                },
+                real: None,
             }),
             feedback: Feedback::default(),
             input,
