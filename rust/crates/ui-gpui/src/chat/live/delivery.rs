@@ -154,6 +154,8 @@ impl Shell {
         };
         let tail = live.entries.len() - 1;
         live.ours_from_this_device.insert(id.clone());
+        // Its echo must find this entry, or the message shows twice.
+        live.known.insert(id.clone());
         live.entries[index].id = id;
         live.entries[index].state = Some(State::Queued);
         self.move_live(index, tail);
@@ -204,6 +206,12 @@ impl Shell {
             live.link = before;
             return;
         }
+        let level = match link {
+            Link::Connecting | Link::Online => diagnostics::Level::Info,
+            Link::Offline => diagnostics::Level::Warning,
+            Link::Denied | Link::PurgeFailed | Link::SignInRequired => diagnostics::Level::Error,
+        };
+        diagnostics::record(level, "sync", format!("{before:?} to {link:?}"));
         live.stalled = false;
         live.blocked = false;
         live.stall_epoch += 1;

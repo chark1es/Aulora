@@ -4,6 +4,8 @@
 //! and its own index lookups assume that x grows with the byte offset. This reads
 //! the order the platform shaper chose back from those positions. It never
 //! reorders text itself.
+mod heights;
+pub use heights::{HeightCache, RowKey, RowLayout};
 use std::ops::Range;
 use unicode_bidi::{BidiClass, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;

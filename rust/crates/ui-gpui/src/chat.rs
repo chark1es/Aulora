@@ -23,9 +23,13 @@ pub(super) use timeline::Timeline;
 
 /// A message row's top and bottom padding (01g `py-3`). Landing keeps this
 /// and one line of the previous message above the target row.
-const ROW_PADDING: Pixels = px(12.);
+fn row_padding() -> Pixels {
+    d(12.)
+}
 /// The height of the New line and the date rule.
-const RULE_HEIGHT: Pixels = px(t::space(4));
+fn rule_height() -> Pixels {
+    s(4)
+}
 pub(super) const PEOPLE: [(&str, &str); 5] = [
     ("mira", "Mira Solen"),
     ("theo", "Theo Park"),
@@ -48,6 +52,12 @@ pub(super) struct Message {
     pub(super) body: SharedString,
     pub(super) attachment: bool,
     reactions: bool,
+}
+impl Message {
+    /// Names the row's height. An edit raises the revision in the list.
+    fn key(&self) -> aulora_text_layout::RowKey {
+        (self.id as u64).into()
+    }
 }
 pub(super) fn fixture() -> Vec<Message> {
     let mut seed = 0xA010_2026u32;
@@ -84,7 +94,7 @@ fn rule(colors: Colors, new: bool) -> Div {
             .bg(c(if new { colors.accent } else { colors.border }))
     };
     row()
-        .h(RULE_HEIGHT)
+        .h(rule_height())
         .when(!new, |x| x.mt_4().mb_1())
         .px_6()
         .gap_3()
@@ -136,7 +146,7 @@ fn attachment(colors: Colors, info: &Row, name: StyledText) -> Control {
         .hover(|x| x.bg(c(colors.shade)))
         .h(s(16))
         .w_full()
-        .max_w(px(344.))
+        .max_w(d(344.))
         .mt_2()
         .px_2()
         .gap_3()
@@ -316,7 +326,7 @@ impl Shell {
         let i = msg.id;
         div()
             .text_size(fs(FontSize::Copy))
-            .line_height(px(t::COPY_LINE))
+            .line_height(d(t::COPY_LINE))
             .when_some(self.visible_marker(tab, index), |x, marker| {
                 x.relative().child(marker)
             })
@@ -358,7 +368,7 @@ impl Shell {
         div()
             .flex()
             .px_6()
-            .py(ROW_PADDING)
+            .py(row_padding())
             .when(i == 999, |x| x.pb_5())
             .gap_3()
             .child(
@@ -473,6 +483,9 @@ impl Shell {
         )
     }
 }
+
+#[cfg(test)]
+mod long;
 
 #[cfg(test)]
 #[core::prelude::v1::test]

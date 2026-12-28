@@ -99,6 +99,8 @@ jobs:
           M0B_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
           AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
         run: |
+          # Docker Hub answers with an error now and then.
+          for wait in 5 20 60 0; do docker pull -q postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f && break; sleep "$wait"; done
           docker run -d --name m0b-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
           trap 'docker rm -f m0b-pg' EXIT
           python -m pip install -r m0b/requirements.txt
@@ -107,7 +109,7 @@ jobs:
             sleep 1
           done
           cargo build --workspace --all-targets --locked
-          cargo test --workspace --all-targets --locked
+          cargo test --workspace --all-targets --locked --no-fail-fast
           docker exec m0b-pg createdb -U postgres recovery
           DATABASE_URL="${DATABASE_URL%/*}/recovery" python -B m0b/recovery.py
           docker exec m0b-pg createdb -U postgres faults
@@ -210,7 +212,7 @@ jobs:
           mapfile -d '' -t sources < <(find "$out/java" -name '*.java' -print0)
           javac --release 17 -Xlint:all -classpath "$platform" -d "$out/classes" "${sources[@]}"
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --all-targets --locked
+      - run: cargo test --workspace --all-targets --locked --no-fail-fast
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -275,6 +277,8 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
         run: |
+          # Docker Hub answers with an error now and then.
+          for wait in 5 20 60 0; do docker pull -q postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f && break; sleep "$wait"; done
           docker run -d --name m0b-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
           trap 'docker rm -f m0b-pg' EXIT
           python -m pip install -r m0b/requirements.txt

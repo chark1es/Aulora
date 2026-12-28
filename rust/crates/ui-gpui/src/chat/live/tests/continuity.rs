@@ -402,3 +402,46 @@ fn one_pixel_of_last_row_or_its_body_does_not_pin_or_mark_read() {
     let (_, _, first, count) = rig.read(position);
     assert_eq!((first, count), (Some(2024), 0));
 }
+
+#[test]
+fn a_burst_of_messages_is_drawn_in_one_frame() {
+    let mut rig = Rig::new();
+    rig.push(Update::Online(true));
+    rig.push(Update::Reset(history()));
+    rig.paint();
+    // The most that the queue can hold for one turn, less a little.
+    let burst = BATCH as i64 + 50;
+    for seq in 0..burst {
+        rig.script
+            .push(Update::Insert(row(100 + seq, "theo", "Trail note")));
+    }
+    let before = rig.read(|s| (s.frames, s.messages.len()));
+    let mut turns = vec![];
+    for _ in 0..4 {
+        rig.shell.update(&mut rig.cx, |s, cx| s.poll_live(cx));
+        rig.cx.run_until_parked();
+        let now = rig.read(|s| (s.frames, s.messages.len()));
+        turns.push((now.0 - before.0, now.1 - before.1));
+    }
+    // A turn takes a bounded batch, however many messages wait, and draws at
+    // most once for it. Nothing is lost or reordered.
+    let batch = BATCH;
+    assert_eq!(
+        turns.iter().map(|turn| turn.1).collect::<Vec<_>>(),
+        [batch, batch + 50, batch + 50, batch + 50]
+    );
+    for (turn, (frames, _)) in turns.iter().enumerate() {
+        assert!(*frames <= turn + 1, "{turns:?}");
+    }
+    rig.read(|s| {
+        let seqs: Vec<_> = s
+            .live
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.seq)
+            .collect();
+        assert!(seqs.is_sorted());
+    });
+}

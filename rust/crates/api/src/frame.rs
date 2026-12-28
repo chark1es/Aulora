@@ -24,6 +24,10 @@ pub enum Client {
         kind: String,
         data: Value,
     },
+    /// Asks for a `Pong`. A page can't see the pings that its browser answers,
+    /// so this is how it learns that a quiet connection still works. Any frame
+    /// from the server proves the same, so send it only after a silence.
+    Ping,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,6 +80,7 @@ pub enum Server {
         stream: String,
         error: Failure,
     },
+    Pong,
     /// The frame couldn't be read.
     Invalid,
     /// The session is over. The server closes the socket after this.
