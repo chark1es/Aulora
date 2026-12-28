@@ -111,7 +111,7 @@ mod tests {
     /// Whatever the system says to it, this is no certificate.
     #[test]
     fn nobody_is_trusted_without_a_certificate_and_the_reason_is_told_once() {
-        let trust = SystemTrust::new(&rustls::crypto::ring::default_provider());
+        let trust = SystemTrust::new(rustls::ClientConfig::builder().crypto_provider());
         let certificate = CertificateDer::from(vec![1, 2, 3]);
         let name = ServerName::try_from("chat.example.org").unwrap();
         let verdict = trust.verify_server_cert(&certificate, &[], &name, &[], UnixTime::now());
