@@ -1,7 +1,10 @@
 //! The screen of the call that someone is in: what is happening, who is there, and the buttons.
 use std::cell::{OnceCell, RefCell};
 
+use aulora_media::engine::TileKey;
+use aulora_media::video::{PlaneSink, Planes};
 use aulora_screens::calling::{Act, Call, Person};
+use aulora_screens::seeing::lay_out;
 use aulora_screens::view::{Action, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::action;
@@ -10,14 +13,17 @@ use aulora_ui_uikit::theme::{Role, color, label, letter, string};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIFontTextStyle,
     UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
-    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment, UIView,
+    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment,
+    UIStackViewDistribution, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
     UIViewController,
 };
 
+use crate::picture::Picture;
 use crate::screen::{self, Place};
 use crate::{app, sound};
 
@@ -25,6 +31,11 @@ use crate::{app, sound};
 const TARGET: f64 = 44.;
 
 struct Parts {
+    /// Everything that scrolls.
+    scroll: Retained<UIScrollView>,
+    /// The pictures of others, and how high it is.
+    stage: Retained<UIView>,
+    height: Retained<NSLayoutConstraint>,
     state: Retained<UILabel>,
     /// The sentences about a transcript.
     notice: Retained<UILabel>,
@@ -37,6 +48,8 @@ pub struct CallIvars {
     /// Never borrowed across a call to UIKit, like the next one.
     view: RefCell<View>,
     shown: RefCell<Option<Call>>,
+    /// In the order of the stage.
+    pictures: RefCell<Vec<(TileKey, Picture)>>,
     place: Place,
     parts: OnceCell<Parts>,
 }
@@ -58,11 +71,20 @@ define_class!(
             self.refresh();
         }
 
+        #[unsafe(method(viewDidLayoutSubviews))]
+        fn view_did_layout_subviews(&self) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
+            self.turn();
+            self.arrange();
+        }
+
         #[unsafe(method(viewDidAppear:))]
         fn view_did_appear(&self, animated: bool) {
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
             self.say_notice();
+            self.look();
         }
 
         #[unsafe(method(viewDidDisappear:))]
@@ -70,11 +92,24 @@ define_class!(
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidDisappear: animated] };
             app::notice_shown(false);
+            app::see(&[], |_| nothing());
         }
     }
 
     unsafe impl NSObjectProtocol for CallScreen {}
 );
+
+/// For a picture that isn't there any more.
+fn nothing() -> PlaneSink {
+    Box::new(|_: Planes<'_>| {})
+}
+
+/// A picture stands differently than before, such as after somebody turned their phone.
+fn turned() {
+    if let Some(screen) = app::call_screen() {
+        screen.arrange();
+    }
+}
 
 /// One person: their name, which stands out while they speak, and what they do.
 fn row(person: &Person, mtm: MainThreadMarker) -> Retained<UIStackView> {
@@ -111,6 +146,7 @@ impl CallScreen {
         let this = Self::alloc(mtm).set_ivars(CallIvars {
             view: RefCell::new(view.clone()),
             shown: RefCell::new(None),
+            pictures: RefCell::default(),
             place,
             parts: OnceCell::new(),
         });
@@ -163,7 +199,11 @@ impl CallScreen {
         let (people, buttons) = (column(gap), column(f64::from(tokens::space(2))));
         let all = column(f64::from(tokens::space(4)));
         // The buttons stay where a thumb is, and everything else scrolls.
-        let above: [&UIView; 3] = [&notice, &state, &people];
+        let stage = UIView::new(mtm);
+        let height = stage.heightAnchor().constraintEqualToConstant(0.);
+        height.setActive(true);
+        stage.setHidden(true);
+        let above: [&UIView; 4] = [&notice, &state, &stage, &people];
         for part in above {
             all.addArrangedSubview(part);
         }
@@ -222,7 +262,11 @@ impl CallScreen {
                 .constraintEqualToAnchor_constant(&safe.bottomAnchor(), -gap),
         ];
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
+        buttons.setDistribution(UIStackViewDistribution::FillEqually);
         let parts = Parts {
+            scroll,
+            stage,
+            height,
             state,
             notice,
             people,
@@ -277,6 +321,7 @@ impl CallScreen {
                 parts.people.addArrangedSubview(&row(person, self.mtm()));
             }
         }
+        self.show_pictures(parts, &call);
         if let Some(output) = &parts.output {
             output.setHidden(!call.is_on());
         }
@@ -284,6 +329,109 @@ impl CallScreen {
             self.show_buttons(parts, &call);
         }
         self.say_notice();
+    }
+
+    /// Everyone with a picture has a place. The list of people below has the others too.
+    fn show_pictures(&self, parts: &Parts, call: &Call) {
+        let mtm = self.mtm();
+        let mut old = self.ivars().pictures.take();
+        let mut new: Vec<(TileKey, Picture)> = Vec::new();
+        for shown in &call.stage {
+            let Some(tile) = &shown.picture else { continue };
+            let known = old.iter().position(|(own, _)| own == tile);
+            let picture = if let Some(at) = known {
+                let (_, mut picture) = old.swap_remove(at);
+                picture.show(shown);
+                picture
+            } else {
+                let picture = Picture::new(call.account, shown, turned, mtm);
+                parts.stage.addSubview(&picture.frame);
+                picture
+            };
+            new.push((tile.clone(), picture));
+        }
+        for (_, gone) in old {
+            gone.close();
+        }
+        parts.stage.setHidden(new.is_empty());
+        self.ivars().pictures.replace(new);
+        self.arrange();
+    }
+
+    /// On a phone that is held sideways, the buttons stand beside each other. One below the other
+    /// they would leave no room for a picture.
+    fn turn(&self) {
+        let parts = self.ivars().parts.get().zip(self.view());
+        let Some((parts, root)) = parts else { return };
+        let CGSize { width, height } = root.bounds().size;
+        let axis = if width > height {
+            UILayoutConstraintAxis::Horizontal
+        } else {
+            UILayoutConstraintAxis::Vertical
+        };
+        if parts.buttons.axis() != axis {
+            parts.buttons.setAxis(axis);
+        }
+    }
+
+    /// Puts each picture where it belongs, and asks for them in that size.
+    fn arrange(&self) {
+        let Some(parts) = self.ivars().parts.get() else {
+            return;
+        };
+        // A stage that was empty until now has no width yet. This can lead back here, before
+        // anything is borrowed.
+        parts.scroll.layoutIfNeeded();
+        let width = parts.stage.bounds().size.width;
+        // Without the space above it and below.
+        let tallest = parts.scroll.bounds().size.height - 2. * f64::from(tokens::space(4));
+        let direction = parts.stage.effectiveUserInterfaceLayoutDirection();
+        let is_mirrored = direction == UIUserInterfaceLayoutDirection::RightToLeft;
+        let height = {
+            let pictures = self.ivars().pictures.borrow();
+            let stage: Vec<_> = pictures.iter().map(|(_, own)| own.shown.clone()).collect();
+            let (areas, height) = lay_out(
+                &stage,
+                width as f32,
+                tallest as f32,
+                f32::from(tokens::space(2)),
+            );
+            for ((_, picture), area) in pictures.iter().zip(areas) {
+                let (x, wide) = (f64::from(area.x), f64::from(area.width));
+                let x = if is_mirrored { width - x - wide } else { x };
+                picture.place(CGRect::new(
+                    CGPoint::new(x, f64::from(area.y)),
+                    CGSize::new(wide, f64::from(area.height)),
+                ));
+            }
+            f64::from(height)
+        };
+        // Another height leads to another layout, and that comes back here.
+        if parts.height.constant() != height {
+            parts.height.setConstant(height);
+        }
+        self.look();
+    }
+
+    /// Tells the engine what is on the screen. Before the first layout nothing has a size.
+    fn look(&self) {
+        if !self.is_seen() {
+            return;
+        }
+        // SAFETY: a plain number of the traits that this screen has.
+        let scale = unsafe { self.traitCollection().displayScale() }.max(1.);
+        let pictures = self.ivars().pictures.borrow();
+        let wanted = pictures.iter().filter_map(|(tile, picture)| {
+            let CGSize { width, height } = picture.frame.bounds().size;
+            let pixels = |points: f64| (points * scale).ceil() as u32;
+            (width > 0.).then(|| (tile.clone(), (pixels(width), pixels(height))))
+        });
+        let wanted: Vec<_> = wanted.collect();
+        app::see(&wanted, |tile| {
+            let mut pictures = pictures.iter();
+            let found = pictures.find(|(own, _)| own == tile);
+            found.map_or_else(nothing, |(_, own)| own.sink())
+        });
     }
 
     /// Nobody hears this person before the sentences have stood on the screen for a while.

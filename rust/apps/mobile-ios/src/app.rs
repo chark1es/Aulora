@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
     Client, Place, TURN,
     calling::{Call, Sound},
@@ -40,6 +41,8 @@ use objc2_ui_kit::{
 
 use crate::scene::{self, Window};
 use crate::{
+    call::CallScreen,
+    camera,
     emojis::Grid,
     face,
     files::{Done, Files, Purpose},
@@ -266,6 +269,9 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     client.use_call_settings(kept.map(Option::unwrap_or_default).as_deref());
     if let Some(own) = installation(&folder) {
         client.with_calls(own, engine(), || turn::wake(calls_work));
+        if cfg!(feature = "calls") {
+            client.with_camera();
+        }
     }
     sound::prepare();
     let app = Rc::new(App {
@@ -747,13 +753,20 @@ fn probe() {
 /// can't make calls.
 #[cfg(feature = "calls")]
 fn engine() -> Option<aulora_calls::MakeHosts> {
+    use aulora_media::phone::{Devices, hosts_with};
     // LiveKit's own way looks for certificate authorities in files, which iOS doesn't have. iOS
     // judges its certificate instead, like the server's. A refusal there isn't one of the
     // server, so it has a judge of its own.
     if !aulora_media::livekit::trust::trust(AppleTrust::new) {
         return None;
     }
-    Some(Box::new(aulora_media::phone::hosts))
+    Some(Box::new(|control| {
+        let devices = Devices {
+            camera: Some(camera::cameras()),
+            share: None,
+        };
+        hosts_with(control, devices)
+    }))
 }
 #[cfg(not(feature = "calls"))]
 fn engine() -> Option<aulora_calls::MakeHosts> {
@@ -786,6 +799,19 @@ pub fn call() -> Option<Call> {
     running()?.client.borrow().call()
 }
 
+/// The screen of that call, if it is in front.
+pub fn call_screen() -> Option<Retained<CallScreen>> {
+    let window = running()?.window.borrow().clone();
+    window?.call()
+}
+
+/// These pictures of the call are on the screen now, in these sizes in pixels.
+pub fn see(wanted: &[(TileKey, (u32, u32))], sink: impl FnMut(&TileKey) -> PlaneSink) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().see(wanted, sink);
+    }
+}
+
 /// Something else has the phone's sound, or doesn't any more.
 pub fn sound(sound: Sound) {
     if let Some(app) = running() {
@@ -804,6 +830,12 @@ pub fn notice_shown(shown: bool) {
 fn microphone(allowed: bool) {
     if let Some(app) = running() {
         app.run(|client, now| client.microphone(allowed, now));
+    }
+}
+
+fn filming(allowed: bool) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.camera(allowed, now));
     }
 }
 
@@ -1285,7 +1317,9 @@ impl App {
                     let _ = self.tuning.write(&text);
                 }
                 Hint::Rested => self.rest.end(),
-                Hint::Microphone | Hint::Cue(..) | Hint::Tick => after.push(hint),
+                Hint::Microphone | Hint::Camera | Hint::Cue(..) | Hint::Tick => {
+                    after.push(hint);
+                }
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -1293,8 +1327,10 @@ impl App {
         self.moves.borrow_mut().retain(|hint| is_open(&open, hint));
         window.draw(open, |account| self.client.borrow().has(account));
         let call = self.client.borrow().call();
+        let films = call.as_ref().and_then(|call| call.camera);
+        camera::follow(films.is_some_and(|own| own.is_on), window.window().mtm());
         let line = call.map(|call| (call.account, call.line()));
-        window.show_line(line.filter(|_| !window.shows_call()));
+        window.show_line(line.filter(|_| window.call().is_none()));
         let ringing = self.client.borrow().ringing();
         window.show_ringing(ringing.as_ref());
         for hint in after {
@@ -1326,6 +1362,10 @@ impl App {
                 }
                 Hint::Microphone => {
                     sound::ask(microphone);
+                    continue;
+                }
+                Hint::Camera => {
+                    camera::ask(filming);
                     continue;
                 }
                 Hint::Cue(cue, volume) => {

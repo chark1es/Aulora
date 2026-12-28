@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const SITE = "https://localhost:38443";
+export const SITE = "https://localhost:38443";
 export const PASSWORD = "a-long-Fixture-passphrase-1";
 
 export async function post(path, data, token) {
