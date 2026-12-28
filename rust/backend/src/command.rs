@@ -60,7 +60,8 @@ impl Ctx {
     }
 
     /// Call after changing what someone may see. Their sockets check every
-    /// subscription again. With no user, everyone's do.
+    /// subscription again, and features end what is no longer allowed, see
+    /// [`Cleanup::access`](crate::Cleanup::access). With no user, everyone's do.
     pub fn access_changed(&mut self, user: Option<&Id>) {
         self.wakes.push(hub::Wake::Access(user.cloned()));
     }
@@ -87,28 +88,21 @@ impl Ctx {
         Ok(())
     }
 
-    /// Queues a job in this transaction. With a key, a second request while
-    /// one waits is dropped, and while one runs makes it run once more.
-    pub async fn enqueue<J: Job>(&mut self, job: &J, key: Option<&str>, run_at: i64) -> Result<()> {
-        let now = self.now;
-        jobs::enqueue(&mut self.tx, now, job, key, run_at).await
-    }
-
-    /// Lets every feature follow a change of access before it is committed.
-    async fn follow_access(&mut self) -> Result<()> {
-        let mut changed: Vec<Option<Id>> = Vec::new();
+    /// Lets every feature end what the changes of access no longer allow.
+    async fn access_ended(&mut self) -> Result<()> {
+        let mut users: Vec<Option<Id>> = Vec::new();
         for wake in &self.wakes {
             if let hub::Wake::Access(user) = wake
-                && !changed.contains(user)
+                && !users.contains(user)
             {
-                changed.push(user.clone());
+                users.push(user.clone());
             }
         }
-        if changed.contains(&None) {
-            changed = vec![None];
+        if users.contains(&None) {
+            users = vec![None];
         }
         let state = self.state.clone();
-        for user in &changed {
+        for user in &users {
             for entry in &state.registry().cleanups {
                 (entry.access)(self, user.as_ref()).await?;
             }
@@ -116,10 +110,18 @@ impl Ctx {
         Ok(())
     }
 
+    /// Queues a job in this transaction. With a key, a second request while
+    /// one waits is dropped, and while one runs makes it run once more.
+    pub async fn enqueue<J: Job>(&mut self, job: &J, key: Option<&str>, run_at: i64) -> Result<()> {
+        let now = self.now;
+        jobs::enqueue(&mut self.tx, now, job, key, run_at).await
+    }
+
     /// Writes the events and wakes, then commits. Jobs call this. A command is
     /// committed for you, with its receipt.
     pub async fn commit(mut self) -> Result<()> {
-        self.follow_access().await?;
+        // Before the streams are locked, because this can lock other rows.
+        self.access_ended().await?;
         // A BTreeMap: every transaction locks its streams in the same order.
         for (stream, events) in std::mem::take(&mut self.events) {
             let count = events.len() as i64;

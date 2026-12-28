@@ -32,13 +32,14 @@ pub(crate) use account::{
 #[allow(unused_imports)]
 pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 #[allow(unused_imports)]
-pub(crate) use settings::{require_addon, set_logo};
+pub(crate) use settings::{load as settings, require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
     Member, allowed, change, effective, members_among, readable_channels, readers_of, require,
     require_owner, viewers_of, visible_channels,
 };
 pub(crate) use stream::superseded;
+pub(crate) use views::browse;
 
 use crate::{Ctx, Error, Module, Result, new_id};
 use aulora_api::{Id, access as api};

@@ -70,8 +70,12 @@ mail with `mail::enqueue` inside the transaction.
 their rows.
 
 **Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
-tokens. It runs when a session ends and when an account is deleted. Its `access` runs in every
-transaction that calls `ctx.access_changed`, for what must end together with someone's access.
+tokens. It runs when a session ends and when an account is deleted. `Cleanup::access` runs before
+every commit that called `ctx.access_changed`. Use it for what stays open outside the database, such
+as a seat in a call. Streams and queries check access themselves and don't need it.
+
+**Optional features.** `Module::capability_if` announces a feature only on a server that has its
+settings.
 
 **Errors.** `Error::not_found` covers both missing and hidden. A failure's message is shown to
 people, so never put internal detail or private text in it.

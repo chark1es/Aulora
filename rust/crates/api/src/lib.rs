@@ -8,6 +8,7 @@ use serde_json::Value;
 #[macro_use]
 pub mod access;
 pub mod board;
+pub mod calls;
 mod frame;
 mod id;
 pub mod identity;

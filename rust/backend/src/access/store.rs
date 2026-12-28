@@ -324,6 +324,10 @@ impl Member {
     pub(crate) fn may(&self, permission: Permission, now: i64) -> bool {
         self.has(permission) && (policy::reads(permission) || !self.person.timed_out(now))
     }
+    /// Whether this member may moderate the other one.
+    pub(crate) fn outranks(&self, other: &Self) -> bool {
+        self.person.outranks(&other.person)
+    }
     pub(crate) fn channel_kind(&self) -> Option<ChannelKind> {
         self.place.as_ref().map(|place| place.kind)
     }

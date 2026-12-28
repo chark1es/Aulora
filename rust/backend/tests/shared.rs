@@ -88,6 +88,14 @@ impl Cleanup for Tokens {
     async fn account(ctx: &mut Ctx, user: &Id) -> Result<()> {
         Self::note(ctx, format!("{user} gone")).await
     }
+    async fn access(ctx: &mut Ctx, user: Option<&Id>) -> Result<()> {
+        let who = user.map_or("anyone", Id::as_str);
+        Self::note(ctx, format!("{who} changed")).await?;
+        if who == "theo" {
+            return Err(Error::denied());
+        }
+        Ok(())
+    }
 }
 /// Uses the defaults, which do nothing.
 struct Nothing;
@@ -117,6 +125,55 @@ async fn endings_reach_every_feature_and_roll_back_together() {
     let done = call("b", server.now(), &End { refuse: false });
     execute(&server.state, &mira, &done).await.unwrap();
     assert_eq!(endings().await, ["mira 1", "mira gone"]);
+    server.close().await;
+}
+
+/// Changes the access of these people. An empty name stands for everyone.
+#[derive(Serialize, Deserialize)]
+struct Change {
+    users: Vec<String>,
+}
+impl Command for Change {
+    const NAME: &'static str = "test.change";
+    type Output = ();
+}
+impl Handle for Change {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        for user in self.users {
+            ctx.access_changed(Id::new(user).as_ref());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_access_reaches_every_feature_before_it_commits() {
+    let feature = Module::new()
+        .migration(90_001, "endings", "CREATE TABLE endings (what text)")
+        .command::<Change>()
+        .cleanup::<Nothing>()
+        .cleanup::<Tokens>();
+    let Some(server) = server(vec![feature]).await else {
+        return;
+    };
+    let (mira, _) = server.sign_in("mira").await;
+    let changed = async |op: &str, users: &[&str]| -> Result<Vec<String>> {
+        let users = users.iter().map(|user| user.to_string()).collect();
+        let change = call(op, server.now(), &Change { users });
+        execute(&server.state, &mira, &change).await?;
+        let told = sqlx::query_scalar("DELETE FROM endings RETURNING what");
+        Ok(told.fetch_all(server.state.pool()).await?)
+    };
+    assert!(changed("a", &[]).await.unwrap().is_empty());
+    // Each person once, and everyone includes them.
+    let told = changed("b", &["sam", "sam"]).await.unwrap();
+    assert_eq!(told, ["sam changed"]);
+    let told = changed("c", &["sam", ""]).await.unwrap();
+    assert_eq!(told, ["anyone changed"]);
+    // A feature that can't follow stops the change, with everything it wrote.
+    let refused = changed("d", &["theo"]).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Denied);
+    assert!(changed("e", &[]).await.unwrap().is_empty());
     server.close().await;
 }
 

@@ -7,6 +7,7 @@ mod access;
 mod address;
 mod base;
 mod board;
+mod calls;
 mod command;
 mod content;
 mod env;
@@ -27,6 +28,7 @@ mod socket;
 mod view;
 
 pub use address::{Address, Proxies};
+pub use calls::{CallInfo, CallMoment, CallWatch, Silencer, Unheard, without_speak};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
@@ -63,6 +65,7 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 pub fn modules() -> Vec<Module> {
     vec![
         access::module(),
+        calls::module(),
         identity::module(),
         mail::module(),
         board::module(),
@@ -250,7 +253,7 @@ pub async fn start(
         roles::check(&pool).await?;
     }
     let keys = keys::load(&pool, &settings).await?;
-    let registry = Registry::new(&mut modules);
+    let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
