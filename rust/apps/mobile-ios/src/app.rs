@@ -373,6 +373,9 @@ fn news() {
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Holds(account, load, can_clean) => {
+                    client.ask_before_handing(account, load, can_clean, now)
+                }
                 Done::Copied(account, what) => client.copied(account, what, now),
                 Done::Portrait(account, picture) => client.portrait(account, picture, now),
                 Done::Unsaved(why) => {

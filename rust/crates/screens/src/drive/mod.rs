@@ -6,6 +6,7 @@ mod about;
 mod adding;
 mod changing;
 mod desks;
+mod handing;
 mod loads;
 mod moving;
 mod paging;
@@ -75,6 +76,8 @@ pub enum Pane {
     Question(u64),
     /// The same about files that someone adds.
     Telling(u64),
+    /// Whether a picture may leave Aulora with its place, by the number of its load.
+    Handing(u64),
     /// Everything that is on its way to Drive, and one of it.
     Moving,
     Transfer(u64),
@@ -122,6 +125,8 @@ pub enum Act {
     AddFrom(Goes, Way),
     /// The answer about files that someone adds.
     Tell(u64, Take),
+    /// The answer about a loaded picture that leaves Aulora.
+    Hand(u64, Take),
     Pause(u64, bool),
     UploadAgain(u64),
     /// Nobody wants this file to go to Drive any more.
@@ -133,7 +138,7 @@ impl Pane {
     pub(crate) fn lasts(&self) -> bool {
         !matches!(
             self,
-            Self::Question(_) | Self::Telling(_) | Self::Transfer(_)
+            Self::Question(_) | Self::Telling(_) | Self::Handing(_) | Self::Transfer(_)
         )
     }
 
@@ -165,6 +170,7 @@ impl Pane {
             | Self::List(_)
             | Self::Question(_)
             | Self::Telling(_)
+            | Self::Handing(_)
             | Self::Moving
             | Self::Transfer(_) => None,
         }
@@ -740,7 +746,7 @@ impl Client {
         pane: &Pane,
         notice: Option<String>,
     ) -> Option<View> {
-        let now = self.now;
+        let (now, is_iphone) = (self.now, self.is_iphone);
         let own = self.accounts.account(account)?;
         let desk = self.sections.drive.of(account)?;
         let numbers = &mut self.numbers;
@@ -761,6 +767,7 @@ impl Client {
             Pane::Version(file, version) => changing::version(own, numbers, desk, (file, *version)),
             Pane::Question(change) => changing::question(own, desk, *change),
             Pane::Telling(group) => moving::question(own, desk, *group),
+            Pane::Handing(load) => handing::question(account, desk, *load, is_iphone),
             Pane::Moving => moving::view(own, numbers, desk),
             Pane::Transfer(file) => moving::one(own, numbers, desk, *file),
         };
@@ -859,6 +866,7 @@ impl Client {
             | Act::Undelete(_)
             | Act::Restore(..)
             | Act::Answer(..) => self.change_act(account, act, now),
+            Act::Hand(load, take) => self.hand(account, *load, *take),
             Act::Add(_)
             | Act::AddFrom(..)
             | Act::Tell(..)

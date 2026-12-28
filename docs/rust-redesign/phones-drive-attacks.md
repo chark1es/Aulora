@@ -27,6 +27,7 @@ matters more here than on a computer.
 | **All styles of a Word file were copied again for each of its tables** | A file with thousands of both | Once for the document. By reading |
 | **Markdown of any length went through the reader for notes** | A stranger's file | Longer than a note may be, it is shown as it is written. By reading |
 | **Android had no limit for the pixels of a picture.** The iPhone had one | A small file that says it is huge. Pictures in messages too | More than 256 million aren't drawn. The largest cameras of phones have 200 million. By reading |
+| **A photo of Drive told another app where it was taken, and nobody had said so.** Drive keeps files as they are, and asked only before others in Aulora could read them | Whoever gets the photo from the other app | The phone looks at a loaded picture before it saves it or opens the sheet. If it has a place, somebody chooses: without the place, as it is, or not at all. The file in Drive stays as it is. `chores`, `a_picture_leaves_with_its_place_only_after_someone_said_so` ◦. Pictures inside of documents aren't looked at |
 | **A picked file could stay on the phone after signing out**, if it was still being copied then. It went at the next start | Whoever has the phone later. Files for messages too | The copy goes as soon as it is done. `chores`, `a_copy_that_is_done_after_signing_out_goes_too` ◦ |
 
 ## Open
@@ -34,7 +35,6 @@ matters more here than on a computer.
 | What | Who could use it | What to do |
 | --- | --- | --- |
 | **A small table can still need much memory.** Until #377, a table fills each row up to its last cell. 20,000 cells far to the right need more than 400 MB for each sheet | A stranger's file. The desktop too | #377 keeps only cells that are filled. The phones' part has to be adapted to it, see below |
-| **A photo in Drive says where it was taken when somebody saves or shares it.** Drive keeps files as they are, and asks only before others in Aulora can read them. Another app then gets the place and nobody has been told | Whoever gets the photo from the other app | **To be decided.** Suggestion: say it before the sheet opens, and offer a copy without the place |
 | **A file that is kept for reading offline** is checked at a new connection, at most every ten minutes. Whoever loses access, has a connection for a moment and goes offline can go on reading it | Whoever had access before | Nothing, or check each time. Without any connection nobody can take it back |
 | **The picture in the app switcher** shows the file that was open, also after access has ended meanwhile, until the app is opened again. That is so for messages too | Whoever holds the phone unlocked | **To be decided** for the whole app: cover the screen when it goes to the background, always or as a setting |
 | **A file that ends the app** by a way that nobody has found yet does it at every start | A stranger's file | Remember that a file is being opened, and go to the list if that never came to an end |

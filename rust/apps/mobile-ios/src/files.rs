@@ -51,6 +51,9 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// Someone has to be asked before this one leaves the app, and whether its place can be
+    /// taken out.
+    Holds(u64, u64, bool),
     /// Something about a copy for Drive.
     Copied(u64, Copied),
     /// For the profile of this account, or why there is none.
@@ -425,7 +428,8 @@ impl Files {
     pub fn collect(&self, number: Number, owner: String, purpose: Purpose) {
         let goal = match purpose {
             Purpose::Small(_) => Goal::Memory,
-            Purpose::Large(_) | Purpose::Save(_) => Goal::File,
+            Purpose::Large(_) => Goal::File,
+            Purpose::Save(_) => Goal::Hand,
         };
         self.loads.borrow_mut().insert(number, purpose);
         self.helper.collect(number, owner, goal);
@@ -517,6 +521,11 @@ impl Files {
                     copy,
                 } => self.picked((account, file), copy),
                 Helped::Wrote { account, load } => Some(Done::Wrote(account, load)),
+                Helped::Holds {
+                    account,
+                    load,
+                    can_clean,
+                } => Some(Done::Holds(account, load, can_clean)),
                 Helped::Copied { account, what } => Some(Done::Copied(account, what)),
                 Helped::Loaded {
                     account,
