@@ -1518,26 +1518,68 @@ fn open_as(name: &str, format: &str, content: &Value, cx: &mut TestAppContext) -
     stage
 }
 
+/// The middle of the window, which a file fills. `debug_bounds` knows no places in a release
+/// build, and with its debug assertions gpui would take longer than in the app.
+fn middle(view: &mut VisualTestContext) -> Point<Pixels> {
+    let size = view.update(|w, _| w.viewport_size());
+    point(size.width / 2., size.height / 2.)
+}
+
 /// Goes down and to the right through a table, and back.
 fn scrolls(what: &str, stage: &Stage, cx: &mut TestAppContext) {
     const FRAMES: usize = 600;
     let mut view = VisualTestContext::from_window(stage.window.into(), cx);
-    let position = view.debug_bounds("grid").unwrap().center();
-    let first = cells(stage, cx);
-    let step = |back: bool| {
+    let position = middle(&mut view);
+    let mut step = |back: bool| {
         let way = if back { 1. } else { -1. };
-        ScrollDelta::Pixels(point(px(35. * way), px(900. * way)))
-    };
-    times(what, FRAMES, |at| {
         view.simulate_event(ScrollEvent {
             position,
-            delta: step(at > FRAMES / 2),
+            delta: ScrollDelta::Pixels(point(px(35. * way), px(900. * way))),
             ..ScrollEvent::default()
         });
-    });
-    // Or all of that was the same picture.
-    let last = cells(stage, cx);
-    assert!(!last.is_empty() && first != last);
+    };
+    // Or all of it would be the same picture.
+    let first = cells(stage, cx);
+    step(false);
+    let next = cells(stage, cx);
+    assert!(!next.is_empty() && first != next, "nothing moves");
+    times(what, FRAMES, |at| step(at > FRAMES / 2));
+}
+
+/// Where the pointer takes hold of a shape, which is chosen then. The slide is in the upper part of
+/// the window, and what stands beside it can push it to one side.
+fn on_a_shape(stage: &Stage, cx: &mut TestAppContext) -> Point<Pixels> {
+    // The place and the size of every shape.
+    let said = |cx: &mut TestAppContext| -> Vec<(String, String)> {
+        let page = stage.page(cx);
+        let all = page.lines();
+        let all = all.filter_map(|line| line.split_once(" from the top, "));
+        all.map(|(place, size)| (place.into(), size.into()))
+            .collect()
+    };
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let middle = middle(&mut view);
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    let beside = [0., 50., 100., 150., 200., -50., -100.];
+    let places = (0..18).flat_map(|up| beside.map(|across| (across, up as f32 * -11.)));
+    for (across, up) in places {
+        let from = middle + point(px(across), px(up));
+        // The slide can get another size once a shape is chosen.
+        view.simulate_click(from, plain);
+        view.simulate_mouse_down(from, left, plain);
+        let before = said(cx);
+        view.simulate_mouse_move(from + point(px(20.), px(10.)), left, plain);
+        let after = said(cx);
+        stage.press("escape", cx);
+        view.simulate_mouse_up(from, left, plain);
+        // At a corner it would grow.
+        let pairs = before.iter().zip(&after);
+        let mut moved = pairs.filter(|(was, now)| was.0 != now.0).peekable();
+        if moved.peek().is_some() && moved.all(|(was, now)| was.1 == now.1) {
+            return from;
+        }
+    }
+    panic!("the pointer took hold of no shape");
 }
 
 #[gpui::test]
@@ -1639,7 +1681,7 @@ fn how_long_a_frame_takes_in_a_csv_file() {
     let rows: Vec<Vec<String>> = (0..ROWS).map(row).collect();
     let grid = json!({"kind": "grid", "holds": {"rows": rows}});
     let mut cx = with_letters();
-    let stage = open_as("tides.csv", "csv", &grid, &mut cx);
+    let stage = open_as("tides.csv", "text", &grid, &mut cx);
     scrolls("CSV, 10,000 × 100 cells", &stage, &mut cx);
 }
 
@@ -1675,7 +1717,7 @@ fn how_long_a_frame_takes_in_a_presentation() {
     let mut stage = open_as("tides.pptx", "pptx", &deck, &mut cx);
     says(&mut stage, "Slide 1 with 100 shapes", &mut cx);
     let mut view = VisualTestContext::from_window(stage.window.into(), &cx);
-    let middle = view.debug_bounds("slide-canvas").unwrap().center();
+    let middle = on_a_shape(&stage, &mut cx);
     let (left, plain) = (MouseButton::Left, Modifiers::default());
     view.simulate_mouse_down(middle, left, plain);
     let what = "Presentation, a shape is moved among 100";
