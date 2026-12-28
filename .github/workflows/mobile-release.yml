@@ -37,16 +37,17 @@ jobs:
       BUILD_NUMBER: ${{ inputs.build-number }}
       EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-js
+        with: { cache: "false" }
       - name: Configure native OTA updates
         working-directory: apps/mobile
         run: bunx expo-updates configuration:syncnative --platform android --workflow generic
       - name: Prepare bundled license notices
         run: node scripts/legal-notices.mjs --mobile
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17.0.21'
@@ -56,10 +57,8 @@ jobs:
           packages: "platform-tools platforms;android-37.0 build-tools;37.0.0"
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
         with:
-          # Cache downloaded dependencies, never Gradle's build cache. Signing
-          # material lives outside the Gradle home and the build cache is not
-          # enabled for release tasks.
-          gradle-home-cache-excludes: caches/build-cache-1
+          # Nothing that another run has kept is run beside the signing key.
+          cache-disabled: true
       - name: Prepare private Android build files
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -109,7 +108,7 @@ jobs:
           cp apps/mobile/android/app/build/outputs/bundle/release/app-release.aab "dist/release-android/Aulora_${RELEASE_VERSION}_android.aab"
       - name: Record native OTA runtime
         run: node scripts/ci/mobile-ota-manifest.mjs dist/release-android/mobile-ota.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-mobile-android
           path: dist/release-android/*
@@ -141,22 +140,16 @@ jobs:
       EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-js
+        with: { cache: "false" }
       - name: Configure native OTA updates
         working-directory: apps/mobile
         run: bunx expo-updates configuration:syncnative --platform ios --workflow generic
       - name: Prepare bundled license notices
         run: node scripts/legal-notices.mjs --mobile
-      - name: Cache CocoaPods
-        uses: actions/cache@v6
-        with:
-          path: ~/Library/Caches/CocoaPods
-          key: cocoapods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile/ios/Podfile.lock') }}
-          restore-keys: |
-            cocoapods-${{ runner.os }}-${{ runner.arch }}-
       - name: Install CocoaPods dependencies
         working-directory: apps/mobile/ios
         run: pod install
@@ -188,7 +181,7 @@ jobs:
               for filename in ('LICENSE', 'NOTICE', 'THIRD_PARTY_JAVASCRIPT.txt'):
                   assert any(path.endswith('.app/Legal/' + filename) for path in ipa.namelist()), 'Missing bundled notice: ' + filename
           PY
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-mobile-ios
           path: dist/release-ios/*.ipa

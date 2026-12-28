@@ -127,6 +127,92 @@ class Plan(unittest.TestCase):
                 self.assertIn("workflow_call:", (folder / part["workflow"]).read_text())
 
 
+def jobs():
+    """Every job of every workflow: file, name and text. Read as text, because Python brings
+    nothing for YAML, and the form of our workflows is always the same."""
+    for file in sorted((release.ROOT / ".github/workflows").glob("*.yml")):
+        text = file.read_text().partition("\njobs:\n")[2]
+        for job in re.split(r"^(?=  [\w-]+:$)", text, flags=re.M)[1:]:
+            yield file.name, re.match(r"  ([\w-]+):", job)[1], job
+
+
+def steps(text):
+    return [step for step in re.split(r"^ +- (?=\w+:|\{)", text, flags=re.M)[1:]]
+
+
+# Actions that keep something for other runs by themselves, and how each is told not to.
+KEEPS = {
+    "oven-sh/setup-bun": "no-cache: true",
+    "actions/setup-node": "package-manager-cache: false",
+    "gradle/actions/setup-gradle": "cache-disabled: true",
+    "./.github/actions/setup-js": 'cache: "false"',
+}
+
+
+def untrusted(text):
+    """What of these steps could run something that another run or another person has changed."""
+    for step in steps(text):
+        used = re.search(r"^ *(?:- )?uses: (\S+)", step, re.M)
+        if not used:
+            continue
+        name, _, version = used[1].partition("@")
+        if name.startswith("./"):
+            inside = (release.ROOT / name / "action.yml").read_text()
+            # Its step with the cache is off, as the caller says.
+            inside = "".join(
+                f"- {part}" for part in steps(inside) if "if: inputs.cache == 'true'" not in part
+            ).replace("no-cache: ${{ inputs.cache != 'true' }}", "no-cache: true")
+            yield from untrusted(re.sub(r"^- ", "    - ", inside, flags=re.M))
+        elif not re.fullmatch(r"[0-9a-f]{40}", version):
+            yield f"{used[1]} isn't pinned"
+        if "cache" in name:
+            yield f"{name} is a cache"
+        if name in KEEPS and KEEPS[name] not in step:
+            yield f"{name} lacks {KEEPS[name]}"
+
+
+class Keys(unittest.TestCase):
+    def test_nothing_from_a_cache_runs_beside_a_key(self):
+        guarded = {}
+        for file, name, job in jobs():
+            # In one line, so that nothing here is overlooked.
+            self.assertNotRegex(job, r"(?m)^    environment:\s*$", file)
+            where = re.search(r"^    environment: (.+)$", job, re.M)
+            if where and re.search("release-signing|rust-release", where[1]):
+                guarded[file, name] = job
+                self.assertEqual(list(untrusted(job)), [], f"{file}: {name}")
+            else:
+                # A secret of these environments is empty anywhere else, or it is handed on.
+                self.assertNotRegex(job, r"(?m)^          (TAURI_SIGNING|AULORA_RELEASE)_PRIVATE_KEY: ", file)
+        # The apps of 1.x trust the same key as those of 2.x.
+        for one in [("rust-release-desktop.yml", "signed"), ("rust-release-desktop.yml", "mac-signed"),
+                    ("rust-release-android.yml", "sign"), ("rust-release-ios.yml", "sign"),
+                    ("rust-release.yml", "publish"), ("desktop-release.yml", "build"),
+                    ("mobile-release.yml", "android"), ("mobile-release.yml", "ios")]:
+            self.assertIn(one, guarded)
+
+    def test_a_cache_or_a_moving_action_is_found(self):
+        pinned = "a" * 40
+        for step, said in [
+            ("uses: actions/checkout@v7", "actions/checkout@v7 isn't pinned"),
+            (f"uses: actions/cache/restore@{pinned}", "actions/cache/restore is a cache"),
+            (f"name: Rust\n        uses: Swatinem/rust-cache@{pinned}", "Swatinem/rust-cache is a cache"),
+            (f"uses: oven-sh/setup-bun@{pinned}", "oven-sh/setup-bun lacks no-cache: true"),
+            ("uses: ./.github/actions/setup-js", './.github/actions/setup-js lacks cache: "false"'),
+        ]:
+            self.assertEqual(list(untrusted(f"    steps:\n      - {step}\n      - run: true\n")), [said])
+
+    def test_the_signer_comes_from_the_lock_before_the_key(self):
+        job = next(job for file, name, job in jobs() if (file, name) == ("rust-release-desktop.yml", "signed"))
+        install = [step for step in steps(job) if "bun install" in step]
+        self.assertEqual(len(install), 1)
+        self.assertIn("--frozen-lockfile --ignore-scripts", install[0])
+        self.assertNotIn("secrets.", install[0])
+        # Anything fetched later would run with the key.
+        script = (release.RUST / "apps/desktop/packaging/signatures.sh").read_text()
+        self.assertNotRegex(re.sub("(?m)^ *#.*", "", script), r"\b(bunx|npx|curl)\b")
+
+
 def blob(content):
     return {"digest": "sha256:" + hashlib.sha256(content).hexdigest(), "size": len(content)}
 
