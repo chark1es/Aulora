@@ -1,7 +1,7 @@
 //! What a file holds, as lines and tables that can be drawn, and what a change on screen is for
 //! the server. Nothing here draws.
 
-use std::ops::Range;
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 use crate::format::{Marks, of_cell, of_paragraph, of_text};
 
@@ -9,10 +9,6 @@ use aulora_api::documents::{
     Block, CellContent, CellResult, Content, Edits, GridEdit, ListKind, Paragraph, SheetEdit,
     SlideEdit, TextEdit, Word, WordEdit,
 };
-
-/// More rows and columns of a sheet than these aren't drawn.
-pub const MOST_ROWS: usize = 20_000;
-pub const MOST_COLUMNS: usize = 200;
 
 /// Where a line is, in the words of an edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -159,10 +155,45 @@ fn block_lines(
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
     pub name: String,
+    /// So many of both reach to its last filled cell.
+    pub rows: usize,
     pub columns: usize,
-    pub rows: Vec<Vec<TableCell>>,
-    /// Not all of it is drawn.
-    pub cut: bool,
+    /// Those that are filled or look in some way. A large sheet can be almost empty.
+    cells: HashMap<(usize, usize), TableCell>,
+    /// What stands in all others of a CSV file, which can have millions of them.
+    texts: Texts,
+}
+
+/// The texts of many cells one behind the other, since each of them alone would need far more
+/// memory than its few letters.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Texts {
+    all: String,
+    /// Where each cell ends in it.
+    ends: Vec<usize>,
+    /// How many cells there are up to the end of each row.
+    rows: Vec<usize>,
+}
+
+impl Texts {
+    fn add(&mut self, row: &[String]) {
+        for text in row {
+            self.all.push_str(text);
+            self.ends.push(self.all.len());
+        }
+        self.rows.push(self.ends.len());
+    }
+
+    fn get(&self, row: usize, column: usize) -> Option<&str> {
+        let before = |at: usize| at.checked_sub(1);
+        let first = before(row).map_or(Some(0), |row| self.rows.get(row).copied())?;
+        let own = first + column;
+        if own >= *self.rows.get(row)? {
+            return None;
+        }
+        let from = before(own).map_or(0, |own| self.ends[own]);
+        Some(&self.all[from..self.ends[own]])
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -250,21 +281,12 @@ pub fn tables(content: &Content) -> Vec<Table> {
             let sheets = book.sheets.iter().enumerate();
             let shown = sheets.filter(|(_, sheet)| sheet.cells && !sheet.hidden);
             let table = |(at, sheet): (usize, &aulora_api::documents::Sheet)| {
-                let mut table = Table {
-                    name: sheet.name.clone(),
-                    columns: 0,
-                    rows: vec![],
-                    cut: false,
-                };
+                let mut table = Table::new(sheet.name.clone());
                 let cells = book.cells.iter().filter(|cells| cells.sheet == at);
                 for own in cells.flat_map(|cells| &cells.cells) {
                     let Some((row, column)) = place(&own.at) else {
                         continue;
                     };
-                    if row >= MOST_ROWS || column >= MOST_COLUMNS {
-                        table.cut = true;
-                        continue;
-                    }
                     let format = book.formats.get(own.format as usize);
                     let cell = TableCell {
                         marks: of_cell(format),
@@ -277,22 +299,12 @@ pub fn tables(content: &Content) -> Vec<Table> {
             shown.map(table).collect()
         }
         Content::Grid(grid) => {
-            let mut table = Table {
-                name: String::new(),
-                columns: 0,
-                rows: vec![],
-                cut: grid.rows.len() > MOST_ROWS,
-            };
-            for (row, cells) in grid.rows.iter().take(MOST_ROWS).enumerate() {
-                table.cut |= cells.len() > MOST_COLUMNS;
-                for (column, text) in cells.iter().take(MOST_COLUMNS).enumerate() {
-                    let cell = TableCell {
-                        shown: text.clone(),
-                        typed: text.clone(),
-                        ..TableCell::default()
-                    };
-                    table.put(row, column, cell);
-                }
+            let mut table = Table::new(String::new());
+            // One without any cells is a row all the same.
+            table.rows = grid.rows.len();
+            table.columns = grid.rows.iter().map(Vec::len).max().unwrap_or(0);
+            for row in &grid.rows {
+                table.texts.add(row);
             }
             vec![table]
         }
@@ -301,20 +313,35 @@ pub fn tables(content: &Content) -> Vec<Table> {
 }
 
 impl Table {
-    pub fn put(&mut self, row: usize, column: usize, cell: TableCell) {
-        if self.rows.len() <= row {
-            self.rows.resize_with(row + 1, Vec::new);
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            rows: 0,
+            columns: 0,
+            cells: HashMap::new(),
+            texts: Texts::default(),
         }
-        let cells = &mut self.rows[row];
-        if cells.len() <= column {
-            cells.resize_with(column + 1, TableCell::default);
-        }
-        cells[column] = cell;
-        self.columns = self.columns.max(column + 1);
     }
 
-    pub fn get(&self, row: usize, column: usize) -> Option<&TableCell> {
-        self.rows.get(row)?.get(column)
+    pub fn put(&mut self, row: usize, column: usize, cell: TableCell) {
+        // A sheet can be coloured down to its last row. It doesn't get longer by that.
+        if cell.holds != Some(CellContent::Empty) {
+            self.rows = self.rows.max(row + 1);
+            self.columns = self.columns.max(column + 1);
+        }
+        self.cells.insert((row, column), cell);
+    }
+
+    pub fn get(&self, row: usize, column: usize) -> Option<Cow<'_, TableCell>> {
+        if let Some(cell) = self.cells.get(&(row, column)) {
+            return Some(Cow::Borrowed(cell));
+        }
+        let text = self.texts.get(row, column)?;
+        Some(Cow::Owned(TableCell {
+            shown: text.to_owned(),
+            typed: text.to_owned(),
+            ..TableCell::default()
+        }))
     }
 }
 
@@ -356,6 +383,7 @@ pub fn cell_change(
     new: &str,
 ) -> Option<Edits> {
     let old = table.get(row, column);
+    let old = old.as_deref();
     let typed = old.map(|cell| cell.typed.as_str()).unwrap_or_default();
     if typed == new || old.is_some_and(|cell| cell.locked) {
         return None;
@@ -574,17 +602,76 @@ mod tests {
     }
 
     #[test]
+    fn a_large_sheet_is_here_to_its_last_cell() {
+        let cell = |at: &str, holds| Cell {
+            at: at.into(),
+            holds,
+            result: None,
+            format: 0,
+        };
+        let sheet = Sheet {
+            name: "Tides".into(),
+            hidden: false,
+            cells: true,
+            columns: vec![],
+            rows: vec![],
+            merged: vec![],
+            frozen: (0, 0),
+        };
+        let cells = vec![
+            cell("A1", CellContent::Number(1.)),
+            cell("XEZ900000", CellContent::Text("last".into())),
+            // Only coloured.
+            cell("XFD1048576", CellContent::Empty),
+        ];
+        let book = Content::Workbook(Workbook {
+            sheets: vec![sheet],
+            formats: vec![],
+            cells: vec![Cells { sheet: 0, cells }],
+        });
+        let table = tables(&book).remove(0);
+        assert_eq!((table.rows, table.columns), (900_000, 16_380));
+        assert_eq!(table.get(899_999, 16_379).unwrap().shown, "last");
+        assert_eq!(table.get(5, 5), None);
+    }
+
+    #[test]
     fn a_table_of_text_stays_text() {
         let grid = Content::Grid(Grid {
-            rows: vec![vec!["=1+1".into(), "b".into()], vec!["c".into()]],
+            rows: vec![
+                vec!["=1+1".into(), "b".into()],
+                vec![],
+                vec!["".into(), "ç".into()],
+                vec!["c".into()],
+            ],
         });
-        let table = tables(&grid).remove(0);
-        assert_eq!((table.columns, table.rows.len()), (2, 2));
-        assert_eq!(table.get(0, 0).unwrap().shown, "=1+1");
+        let mut table = tables(&grid).remove(0);
+        assert_eq!((table.columns, table.rows), (2, 4));
+        let shown = |table: &Table, row, column| table.get(row, column).map(|it| it.shown.clone());
+        for (row, column, text) in [
+            (0, 0, "=1+1"),
+            (0, 1, "b"),
+            (2, 0, ""),
+            (2, 1, "ç"),
+            (3, 0, "c"),
+        ] {
+            assert_eq!(shown(&table, row, column).as_deref(), Some(text));
+        }
+        for (row, column) in [(0, 2), (1, 0), (3, 1), (4, 0)] {
+            assert_eq!(shown(&table, row, column), None);
+        }
         let edit = cell_change(&grid, &table, (0, 1), "x");
         assert!(matches!(edit, Some(Edits::Grid(_))));
         // There is no cell there, and the server would refuse to set one.
-        assert_eq!(cell_change(&grid, &table, (1, 1), "x"), None);
+        assert_eq!(cell_change(&grid, &table, (3, 1), "x"), None);
+        // What somebody has typed stands over what the file had.
+        let new = TableCell {
+            shown: "x".into(),
+            ..TableCell::default()
+        };
+        table.put(0, 1, new);
+        assert_eq!(shown(&table, 0, 1).as_deref(), Some("x"));
+        assert_eq!(shown(&table, 0, 0).as_deref(), Some("=1+1"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod adding;
 mod browser;
 mod canvas;
 mod doc;
+mod grid;
 mod managing;
 mod model;
 mod names;

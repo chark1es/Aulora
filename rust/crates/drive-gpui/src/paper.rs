@@ -2,16 +2,14 @@
 //! file and an open Google document share it.
 
 use std::{
+    borrow::Cow,
     hash::{DefaultHasher, Hash as _, Hasher as _},
-    ops::Range,
 };
 
 use aulora_api::documents::{Content, Edits};
 use aulora_client_edit::{
     format::{self, Marks, Toggle},
-    look::{
-        Line, Look, Spot, Table, cell_change, letters, line_change, lines, meant, name_of, tables,
-    },
+    look::{Line, Look, Spot, Table, cell_change, line_change, lines, meant, name_of, tables},
     structure::{Offer, add_sheet, at_cell, at_line, at_sheet, at_slide, rename_sheet},
 };
 use aulora_ui_gpui::{
@@ -22,10 +20,12 @@ use aulora_ui_gpui::{
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, Focusable as _, KeyDownEvent, Modifiers, Role,
     ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
 };
 
-use crate::canvas::{Slides as _, Stage};
+use crate::{
+    canvas::{Slides as _, Stage},
+    grid::{Grid, Grids as _, Part},
+};
 
 const FINISH: &str = "Finish the line that you are changing first.";
 
@@ -69,13 +69,6 @@ impl Editing {
     }
 }
 
-/// The cells of a large table that are drawn.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Part {
-    pub rows: Range<usize>,
-    pub columns: Range<usize>,
-}
-
 /// What a view has of a document.
 pub struct Paper {
     pub held: Option<Held>,
@@ -90,12 +83,13 @@ pub struct Paper {
     pub table: usize,
     /// Nothing for a table that is here as a whole.
     pub part: Option<Part>,
+    pub grid: Grid,
     /// What is saved reads differently than what is held.
     is_old: bool,
     /// Somebody changes how the line looks that they are at, so it stays open.
     stays: bool,
     scroll: ScrollHandle,
-    /// Of a table, or of the lines of a text.
+    /// Of the lines of a text.
     rows: UniformListScrollHandle,
 }
 
@@ -109,6 +103,7 @@ impl Paper {
             stage: Stage::default(),
             table: 0,
             part: None,
+            grid: Grid::default(),
             is_old: false,
             stays: false,
             scroll: ScrollHandle::new(),
@@ -161,7 +156,7 @@ impl Paper {
             }
             Editing::Cell(row, column, _) => {
                 let cell = table.and_then(|table| table.get(*row, *column));
-                cell.map_or("", |cell| cell.typed.as_str()) == self.before
+                cell.map_or(self.before.is_empty(), |cell| cell.typed == self.before)
             }
             Editing::Sheet(..) => false,
         };
@@ -177,12 +172,8 @@ impl Paper {
 
     /// Goes on by a page with Page Up and Page Down, and with the arrow keys by some lines.
     fn turn(&self, key: &str) -> bool {
-        let in_rows = self.held.as_ref().is_some_and(|held| {
-            matches!(
-                held.content,
-                Content::Text(_) | Content::Grid(_) | Content::Workbook(_)
-            )
-        });
+        let held = self.held.as_ref();
+        let in_rows = held.is_some_and(|held| matches!(held.content, Content::Text(_)));
         let scroll = if in_rows {
             self.rows.0.borrow().base_handle.clone()
         } else {
@@ -207,6 +198,11 @@ impl Paper {
     pub fn is_changing(&self, cx: &App) -> bool {
         let types = self.editing.is_some() && !(self.stays && self.typed(cx).is_none());
         types || self.stage.is_held()
+    }
+
+    fn is_table(&self) -> bool {
+        let held = self.held.as_ref();
+        held.is_some_and(|held| matches!(held.content, Content::Grid(_) | Content::Workbook(_)))
     }
 
     fn shown(&self) -> Option<&Table> {
@@ -240,7 +236,7 @@ pub trait Works {
     }
 }
 
-fn marked<T: Styled>(text: T, marks: Marks) -> T {
+pub fn marked<T: Styled>(text: T, marks: Marks) -> T {
     let text = if marks.bold {
         text.font_weight(gpui::FontWeight::BOLD)
     } else {
@@ -277,6 +273,9 @@ pub trait Shows: Sized + 'static {
     fn complain(&mut self, why: String);
     /// Takes a newer version if there is one.
     fn caught_up(&mut self, cx: &mut Context<Self>);
+    /// Asks for other cells of a large sheet that isn't here as a whole: the first row and column,
+    /// and how many of both.
+    fn read_cells(&mut self, _at: (u32, u32), _count: (u32, u32), _cx: &mut Context<Self>) {}
     /// What has the keyboard while nothing in the document has it.
     fn rest(&self) -> FocusHandle;
 
@@ -375,13 +374,19 @@ pub trait Shows: Sized + 'static {
 
     /// Nobody types into a line any more, so a newer version can be shown.
     fn put_down(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let rest = self.rest();
+        // Whoever has changed a cell goes on to the next one from there.
+        let paper = self.paper();
+        let rest = match paper.is_table() {
+            true => paper.grid.focus(cx).clone(),
+            false => self.rest(),
+        };
         w.focus(&rest, cx);
         let paper = self.paper_mut();
         if paper.is_old {
             paper.clear();
         }
         self.caught_up(cx);
+        self.rest_at(cx);
         cx.notify();
     }
 
@@ -457,7 +462,11 @@ pub trait Shows: Sized + 'static {
             // Page keys work from everywhere on the page, and the others only from itself.
             let key = stroke.key.as_str();
             let turns = key.starts_with("page") || self.rest().is_focused(w);
-            let turned = turns && self.paper().turn(key);
+            let turned = turns
+                && match self.paper().is_table() {
+                    true => self.turn_grid(key, cx),
+                    false => self.paper().turn(key),
+                };
             if turned {
                 cx.notify();
             }
@@ -693,6 +702,7 @@ pub trait Shows: Sized + 'static {
                         }
                         let paper = this.paper_mut();
                         (paper.table, paper.editing) = (at, None);
+                        paper.grid.begin();
                         cx.notify();
                     },
                 )
@@ -716,42 +726,16 @@ pub trait Shows: Sized + 'static {
             Some(Editing::Sheet(_, field)) => Some(self.field_row(field, w, cx)),
             _ => None,
         };
-        let part = paper.part.clone().unwrap_or_else(|| {
-            // An empty row at the end takes something new.
-            let grows = matches!(held.content, Content::Workbook(_)) && self.may_change(cx);
-            Part {
-                rows: 0..table.rows.len() + usize::from(grows),
-                columns: 0..table.columns.max(1),
-            }
-        });
-        let cut = (table.cut && paper.part.is_none()).then(|| {
-            kit::note(
-                colors,
-                self.part("cut"),
-                "This table is larger than what is shown here. Save it to see all.",
-            )
-        });
-        let Part { rows, columns } = part;
-        let (from, wide) = (rows.start, columns.clone());
-        let list = uniform_list(
-            self.part("cells"),
-            rows.len(),
-            cx.processor(move |this: &mut Self, range: Range<usize>, _, cx| {
-                range
-                    .map(|row| this.table_row(from + row, wide.clone(), cx))
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&paper.rows);
-        let heads = columns.clone().map(|column| {
-            div()
-                .flex_none()
-                .w(kit::space(30))
-                .px_2()
-                .text_size(kit::small())
-                .child(letters(column))
-        });
-        let id = self.part("grid");
+        let extent = self.extent(held, cx);
+        let body = if extent.0 == 0 || extent.1 == 0 {
+            let words = "There is nothing in it.";
+            vec![kit::status(colors, self.part("body"), words, false).into_any_element()]
+        } else {
+            vec![
+                self.drawn_chosen(held, table, cx).into_any_element(),
+                self.drawn_grid(held, table, w, cx).into_any_element(),
+            ]
+        };
         div()
             .flex()
             .flex_col()
@@ -762,64 +746,9 @@ pub trait Shows: Sized + 'static {
                 x.child(div().flex().flex_wrap().gap_1().children(sheets))
             })
             .children(self.drawn_sheet(held, table, cx))
-            .children(cut)
             .children(field)
-            .child(
-                div()
-                    .id(id.clone())
-                    .accessibility_id(id)
-                    .role(Role::Table)
-                    .aria_label(format!("Table {}", table.name))
-                    .aria_row_count(rows.len())
-                    .aria_column_count(columns.len())
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_x_scroll()
-                    .child(div().flex().flex_none().pl(kit::space(12)).children(heads))
-                    .child(list.flex_1()),
-            )
+            .children(body)
             .into_any_element()
-    }
-
-    fn table_row(&self, row: usize, columns: Range<usize>, cx: &Context<Self>) -> Div {
-        let colors = self.at().colors(cx);
-        let line = div().flex().h(kit::space(8));
-        let number = div()
-            .flex_none()
-            .w(kit::space(12))
-            .text_size(kit::small())
-            .child((row + 1).to_string());
-        let may = self.may_change(cx);
-        let Some(table) = self.paper().shown() else {
-            return line;
-        };
-        let cells = columns.map(|column| {
-            let cell = table.get(row, column).cloned().unwrap_or_default();
-            let name = name_of(row, column);
-            let note = cell.note.as_ref().map(|note| format!(". {note}"));
-            let spoken = format!("{name}: {}{}", cell.shown, note.unwrap_or_default());
-            let has_note = cell.note.is_some();
-            let own = kit::frame(colors, self.part(&format!("cell.{name}")), spoken)
-                .role(if may { Role::GridCell } else { Role::Cell })
-                .aria_row_index(row + 1)
-                .aria_column_index(column + 1)
-                .flex_none()
-                .w(kit::space(30))
-                .h_full()
-                .px_2()
-                .justify_start()
-                .border_1()
-                .border_color(kit::color(colors.border))
-                .overflow_hidden()
-                .child(marked(div().truncate(), cell.marks).child(cell.shown.clone()))
-                .when(has_note, |x| x.child("*"));
-            own.when(may && !cell.locked, |x| {
-                x.on_click(cx.listener(move |this, _, w, cx| this.enter_cell(row, column, w, cx)))
-            })
-        });
-        line.child(number).children(cells)
     }
 }
 
@@ -840,7 +769,8 @@ impl Paper {
                 let Some(table) = held.tables.get_mut(self.table) else {
                     return;
                 };
-                let mut cell = table.get(*row, *column).cloned().unwrap_or_default();
+                let cell = table.get(*row, *column);
+                let mut cell = cell.map(Cow::into_owned).unwrap_or_default();
                 cell.shown.clone_from(&value);
                 let is_book = matches!(held.content, Content::Workbook(_));
                 cell.holds = is_book.then(|| meant(&value));

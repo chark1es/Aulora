@@ -17,6 +17,8 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`open`](src/open.rs), [`open/link`](src/open/link.rs) | An open file: saving, versions, conflicts, its content, and how it stands with Google Drive |
 | [`doc`](src/doc.rs) | An open Google Doc, Sheet or presentation, all of it at once to look at, and copies of it |
 | [`paper`](src/paper.rs) | Lines and tables on screen, and changing one of them. Files and Google documents share it |
+| [`canvas`](src/canvas.rs) | A presentation, one slide at a time: choosing, moving, resizing, turning and painting its shapes |
+| [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
 | [`open/marks`](src/open/marks.rs) | Highlights, comments and drawings in a PDF, over the pages of [`aulora-pdf-view`](../pdf-view/README.md) |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
@@ -28,7 +30,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | `drive/google/<id>` | An open Google document |
 
 **What can be changed here:** text and code; cells, rows, columns and sheets of Excel and CSV files; lines, paragraphs and
-tables of Word files; text and slides of PowerPoint files; and pictures, which can be turned and cut. The rules are in
+tables of Word files; text, slides and shapes of PowerPoint files; and pictures, which can be turned and cut. The rules are in
 [`aulora-client-edit`](../client-edit/README.md). Everything else is shown, saved to the computer, or replaced by an upload.
 
 **A model tells its views only when something has changed.** A view that is told can ask for more, such as pages that come
@@ -38,6 +40,13 @@ into view, so telling it of nothing would go on for ever.
 that they can read, the screen asks once for all files. Nothing leaves until every question is answered. Escape adds
 nothing. PDFs and Office files aren't looked at. For a picture that is here already the server looks, also at its older
 versions, and the others can get a copy that says nothing.
+
+**A slide shows where things are, not how they look in the end.** The server doesn't tell its background, the design's own
+letters or what is in a picture or a chart, and the screen says so. A shape is saved when somebody lets go of it. With the
+keyboard that is a moment after the last key, so that ten presses are one step.
+
+**A Google Sheet comes in pieces.** The cells in view are asked for once nobody scrolls any more. Until they are here they
+say so, and nobody can type over them.
 
 **Connecting to Google, picking files and disconnecting** are on the page `connections` of `aulora-ui-connections`. Drive
 only leads there, and looks at the picks when somebody comes back.

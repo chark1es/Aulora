@@ -4,9 +4,12 @@ use crate::{chat::tests::Stage, desktop::tests::type_in};
 use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
     Server,
-    documents::{Block, Content, Paragraph, Text, TextKind, Word},
+    documents::{Block, CellContent, Content, Paragraph, Text, TextKind, Word},
 };
-use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px,
+};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
 
@@ -257,6 +260,138 @@ fn all_of_a_google_document_is_shown_and_nothing_changed_in_it(cx: &mut TestAppC
     stage.press("enter", cx);
     says(&mut stage, "Change: Tiles", cx);
     assert!(!stage.page(cx).contains("Harbour"));
+}
+
+/// A workbook with one sheet and these cells.
+fn costs(cells: &[(&str, &str)]) -> Value {
+    let cell = |(at, text): &(&str, &str)| json!({"at": at, "holds": CellContent::Text((*text).into()), "result": null, "format": 0});
+    json!({"kind": "workbook", "holds": {
+        "sheets": [{"name": "Costs", "hidden": false, "cells": true, "columns": [], "rows": [],
+            "merged": [], "frozen": [0, 0]}],
+        "formats": [],
+        "cells": [{"sheet": 0, "cells": cells.iter().map(cell).collect::<Vec<_>>()}]}})
+}
+
+/// What the cells say that are drawn, in their order.
+fn cells(stage: &Stage, cx: &mut TestAppContext) -> Vec<String> {
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let nodes = page["nodes"].as_object().unwrap().values();
+    let own = nodes.filter(|node| node["aria"]["role"] == "GridCell");
+    own.map(|node| node["aria"]["label"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[gpui::test]
+fn a_large_sheet_is_changed_at_its_far_end(cx: &mut TestAppContext) {
+    let mut file = file(1);
+    (file["name"], file["format"]) = (json!("costs.xlsx"), json!("xlsx"));
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    let content = costs(&[("A1", "first"), ("XEZ900000", "last")]);
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened, cx);
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "A1: first", cx);
+
+    // The wheel, and then the bars, go as far as there is something, and a little farther.
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let bounds = view.debug_bounds("grid").unwrap();
+    let scroll = |view: &mut VisualTestContext, x: f32, y: f32| {
+        view.simulate_event(ScrollEvent {
+            position: bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            ..ScrollEvent::default()
+        });
+    };
+    let has = |all: &[String], name: &str| all.iter().any(|cell| cell == name);
+    scroll(&mut view, -1e9, -1e9);
+    let all = cells(&stage, cx);
+    assert!(has(&all, "XFD900020: ") && !has(&all, "A1: first"));
+    // Of all these cells only those in view are there.
+    assert!(all.len() < 1_000, "{}", all.len());
+    scroll(&mut view, 1e9, 1e9);
+    assert!(has(&cells(&stage, cx), "A1: first"));
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    let end = point(bounds.right() - px(6.), bounds.bottom() - px(18.));
+    view.simulate_mouse_down(end, left, plain);
+    view.simulate_mouse_up(end, left, plain);
+    assert!(has(&cells(&stage, cx), "A900020: "));
+
+    tab_until(&stage, "Table Costs", cx);
+    stage.press("ctrl-end", cx);
+    for _ in 0..20 {
+        stage.press("up", cx);
+    }
+    stage.press("left left left left", cx);
+    assert!(has(&cells(&stage, cx), "XEZ900000: last"));
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Content of XEZ900000");
+    let all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    stage.press(all, cx);
+    type_in(stage.window, "last of all", cx);
+    stage.press("enter", cx);
+    // The next cell is one key away.
+    assert_eq!(stage.focused(cx), "Table Costs");
+    settles(cx);
+    stage.wait("an edit", cx, |this, _| {
+        this.question("files/edit").is_some()
+    });
+    let step = &stage.question("files/edit").unwrap()["edits"]["steps"][0];
+    assert_eq!(
+        (&step["sheet"], &step["cell"]),
+        (&json!("Costs"), &json!("XEZ900000"))
+    );
+    assert_eq!(step["seen"], json!(CellContent::Text("last".into())));
+    assert_eq!(
+        step["content"],
+        json!(CellContent::Text("last of all".into()))
+    );
+}
+
+#[gpui::test]
+fn cells_of_a_google_sheet_come_once_somebody_is_there(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/google/plan", cx);
+    let opened = json!({
+        "file": {"id": "plan", "name": "Plan", "kind": "spreadsheet", "modifiedAt": 1,
+            "addedAt": 1, "connected": true},
+        "trashed": false, "formats": [], "copies": [],
+    });
+    stage.answer("google/open", &opened, cx);
+    let read = |cells: &[(&str, &str)]| {
+        json!({"revision": "r1", "canEdit": true, "tab": "Costs", "parts": 1,
+            "tabs": [{"id": "Costs", "title": "Costs", "level": 0, "size": [1_000, 40]}],
+            "content": costs(cells)})
+    };
+    stage.answer("google/read", &read(&[("A1", "first")]), cx);
+    says(&mut stage, "A1: first", cx);
+
+    tab_until(&stage, "Table Costs", cx);
+    stage.press("ctrl-end", cx);
+    // Nobody types over something that they don't see yet.
+    assert!(
+        stage
+            .page(cx)
+            .contains("AN1000: These cells aren’t here yet.")
+    );
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Table Costs");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    stage.wait("the last cells", cx, |this, _| {
+        this.question("google/read").is_some()
+    });
+    let range = stage.question("google/read").unwrap()["range"].clone();
+    assert!(range.as_str().unwrap().ends_with(":AN1000"), "{range}");
+    stage.answer("google/read", &read(&[("AN1000", "end")]), cx);
+    says(&mut stage, "AN1000: end", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Content of AN1000");
 }
 
 /// The server says how this version of the picture is, and sends its bytes.
@@ -569,16 +704,25 @@ fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
     let first = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
     let mut stage = open_boats(&first, cx);
     let mut view = VisualTestContext::from_window(stage.window.into(), cx);
-    let bounds = view.debug_bounds("slide-canvas").unwrap();
-    // The slide is as large as it fits, with 28 pixels around it and 2 for the frame.
-    let room = |own: Pixels| f64::from(own.as_f32()) - 60.;
-    let (wide, high) = (room(bounds.size.width), room(bounds.size.height));
-    let scale = (wide / SLIDE.0 as f64).min(high / SLIDE.1 as f64);
-    let there = |x: i64, y: i64| -> Point<Pixels> {
+    // Where a place of the slide is. What stands above the canvas can have grown meanwhile. The
+    // slide is as large as it fits, with 28 pixels around it and 2 for the frame.
+    let there = |x: i64, y: i64, view: &mut VisualTestContext| {
+        let bounds = view.debug_bounds("slide-canvas").unwrap();
+        let room = |own: Pixels| f64::from(own.as_f32()) - 60.;
+        let (wide, high) = (room(bounds.size.width), room(bounds.size.height));
+        let scale = (wide / SLIDE.0 as f64).min(high / SLIDE.1 as f64);
         let off = |own: i64, size: i64| px(((own - size / 2) as f64 * scale) as f32);
-        bounds.center() + point(off(x, SLIDE.0), off(y, SLIDE.1))
+        (
+            bounds.center() + point(off(x, SLIDE.0), off(y, SLIDE.1)),
+            scale,
+        )
     };
-    let mut pull = |from: Point<Pixels>, to: Point<Pixels>| {
+    let scale = there(0, 0, &mut view).1;
+    let mut pull = |from: (i64, i64), to: (i64, i64)| {
+        let (from, to): (Point<Pixels>, Point<Pixels>) = (
+            there(from.0, from.1, &mut view).0,
+            there(to.0, to.1, &mut view).0,
+        );
         let (left, plain) = (MouseButton::Left, Modifiers::default());
         view.simulate_mouse_down(from, left, plain);
         let half = from + (to - from) * 0.5_f32;
@@ -593,7 +737,7 @@ fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
     };
 
     // From its middle, to the right and down.
-    pull(there(3_500_000, 2_750_000), there(4_500_000, 3_250_000));
+    pull((3_500_000, 2_750_000), (4_500_000, 3_250_000));
     let second = placed(3_000_000, 2_500_000, 3_000_000, 1_500_000);
     let step = takes(&mut stage, &boats(2, &second, &Value::Null), cx);
     assert_eq!(
@@ -605,7 +749,7 @@ fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
     assert_eq!(step["geometry"]["width"], 3_000_000);
 
     // Its lower right corner. The upper left one stays.
-    pull(there(6_000_000, 4_000_000), there(7_000_000, 4_500_000));
+    pull((6_000_000, 4_000_000), (7_000_000, 4_500_000));
     let third = placed(3_000_000, 2_500_000, 4_000_000, 2_000_000);
     let step = takes(&mut stage, &boats(3, &third, &Value::Null), cx);
     let now = &step["geometry"];
@@ -615,7 +759,7 @@ fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
     close(&now["y"], 2_500_000);
 
     // Beside everything, which lets go of it. Nothing is saved by that.
-    pull(there(500_000, 500_000), there(900_000, 900_000));
+    pull((500_000, 500_000), (900_000, 900_000));
     assert!(!stage.page(cx).contains("Fill: blue"));
     settles(cx);
     assert!(stage.question("files/edit").is_none());
