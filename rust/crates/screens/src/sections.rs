@@ -16,6 +16,8 @@ use crate::{
     files::Chore,
     input::Held,
     paper::{At, Page, Paper, Typing},
+    people,
+    setting::Desks,
     view::{Action, Row},
 };
 
@@ -115,24 +117,33 @@ pub(crate) trait Part {
 
 /// The state of all of them.
 #[derive(Default)]
-pub(crate) struct Sections {}
+pub(crate) struct Sections {
+    pub setting: Desks,
+    pub people: people::Desks,
+}
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 0] {
-        []
+    fn all(&self) -> [&dyn Part; 2] {
+        [&self.setting, &self.people]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 0] {
-        []
+    fn all_mut(&mut self) -> [&mut dyn Part; 2] {
+        [&mut self.setting, &mut self.people]
     }
 
     /// The section that this text belongs to.
     pub fn on(&self, paper: &Paper) -> &dyn Part {
-        match *paper {}
+        match paper {
+            Paper::Setting(..) => &self.setting,
+            Paper::People(_) => &self.people,
+        }
     }
 
     pub fn on_mut(&mut self, paper: &Paper) -> &mut dyn Part {
-        match *paper {}
+        match paper {
+            Paper::Setting(..) => &mut self.setting,
+            Paper::People(_) => &mut self.people,
+        }
     }
 
     fn each(&mut self, mut call: impl FnMut(&mut dyn Part) -> Outcome) -> Outcome {

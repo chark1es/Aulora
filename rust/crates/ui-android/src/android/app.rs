@@ -112,6 +112,7 @@ bind! { ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
 
 bind! { ClipData => "android.content.ClipData",
     methods {
+        fn get_description() -> ClipDescription,
         fn get_item_at(place: jint) -> ClipDataItem,
         fn get_item_count() -> jint,
         static fn new_raw_uri(label: JCharSequence, address: Uri) -> ClipData,
@@ -121,6 +122,15 @@ bind! { ClipData => "android.content.ClipData",
 
 bind! { ClipDataItem => "android.content.ClipData$Item",
     methods { fn get_uri() -> Uri },
+}
+
+bind! { ClipDescription => "android.content.ClipDescription",
+    methods { fn set_extras(extras: PersistableBundle) },
+}
+
+bind! { PersistableBundle => "android.os.PersistableBundle",
+    constructors { fn new() },
+    methods { fn put_boolean(key: JString, value: jboolean) },
 }
 
 bind! { ClipboardManager => "android.content.ClipboardManager",

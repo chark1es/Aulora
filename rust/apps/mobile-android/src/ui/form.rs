@@ -36,10 +36,10 @@ fn input(kind: Kind) -> (jint, &'static str) {
     match kind {
         Kind::Address | Kind::Invite => (TEXT | 0x10, ""),
         // It stands above a list instead.
-        Kind::Search => (TEXT, ""),
+        Kind::Search | Kind::Find => (TEXT, ""),
         Kind::Email => (TEXT | 0x20, "username"),
-        Kind::Password => (TEXT | 0x80, "password"),
-        Kind::NewPassword => (TEXT | 0x80, "newPassword"),
+        Kind::Password | Kind::CurrentPassword => (TEXT | 0x80, "password"),
+        Kind::NewPassword | Kind::ChangedPassword => (TEXT | 0x80, "newPassword"),
         Kind::Name => (TEXT | 0x60 | CAPITAL_WORDS, "personName"),
         // A backup code has letters too.
         Kind::Code => (TEXT | NO_SUGGESTIONS, "2faAppOTPCode"),

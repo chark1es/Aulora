@@ -104,6 +104,11 @@ impl Space {
         (x as f32, y as f32)
     }
 
+    /// So many units of the file in points of the page, such as the width of a line.
+    pub fn points(&self, units: f64) -> f32 {
+        (units / self.unit.0) as f32
+    }
+
     /// A line of text, named as it reads.
     fn quad(&self, [left, top, right, bottom]: [f32; 4]) -> Quad {
         Quad {
@@ -334,6 +339,7 @@ mod tests {
         };
         // The second point says nothing, and the last one always stays.
         assert_eq!((strokes.len(), strokes[0].len(), width), (1, 3, 2.));
+        assert_eq!(twice.points(width), 4.);
         // Somebody drew on over the edge of the page.
         assert_eq!(twice.to_file((900., -9.)), point(210., 120.));
         assert_eq!(Space::new(&page(0), (0., 0.)), None);
