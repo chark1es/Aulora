@@ -220,6 +220,12 @@ Besides its words, a `Row` can have:
 What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
 another screen, and takes the keyboard away. Only the buttons may change.
 
+## A server that never stops sending
+
+An app hands everything of the network to `hear_some`, and never all of `Net::events` at once. If that says that there is
+more, the app comes back after `TURN` milliseconds, and its main thread does everything else before that. Otherwise one
+broken or hostile server would freeze the app for all, and nobody could sign out of it.
+
 ## Search
 
 `Kind::Search` among a list's fields asks for a field above its rows. An app reports every change of it with
