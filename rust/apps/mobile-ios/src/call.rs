@@ -18,8 +18,9 @@ use objc2_foundation::{NSArray, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIFontTextStyle,
     UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
-    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment, UITraitEnvironment,
-    UIUserInterfaceLayoutDirection, UIView, UIViewController,
+    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment,
+    UIStackViewDistribution, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
+    UIViewController,
 };
 
 use crate::picture::Picture;
@@ -30,6 +31,8 @@ use crate::{app, sound};
 const TARGET: f64 = 44.;
 
 struct Parts {
+    /// Everything that scrolls.
+    scroll: Retained<UIScrollView>,
     /// The pictures of others, and how high it is.
     stage: Retained<UIView>,
     height: Retained<NSLayoutConstraint>,
@@ -72,6 +75,7 @@ define_class!(
         fn view_did_layout_subviews(&self) {
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
+            self.turn();
             self.arrange();
         }
 
@@ -258,7 +262,9 @@ impl CallScreen {
                 .constraintEqualToAnchor_constant(&safe.bottomAnchor(), -gap),
         ];
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
+        buttons.setDistribution(UIStackViewDistribution::FillEqually);
         let parts = Parts {
+            scroll,
             stage,
             height,
             state,
@@ -352,18 +358,44 @@ impl CallScreen {
         self.arrange();
     }
 
+    /// On a phone that is held sideways, the buttons stand beside each other. One below the other
+    /// they would leave no room for a picture.
+    fn turn(&self) {
+        let parts = self.ivars().parts.get().zip(self.view());
+        let Some((parts, root)) = parts else { return };
+        let CGSize { width, height } = root.bounds().size;
+        let axis = if width > height {
+            UILayoutConstraintAxis::Horizontal
+        } else {
+            UILayoutConstraintAxis::Vertical
+        };
+        if parts.buttons.axis() != axis {
+            parts.buttons.setAxis(axis);
+        }
+    }
+
     /// Puts each picture where it belongs, and asks for them in that size.
     fn arrange(&self) {
         let Some(parts) = self.ivars().parts.get() else {
             return;
         };
+        // A stage that was empty until now has no width yet. This can lead back here, before
+        // anything is borrowed.
+        parts.scroll.layoutIfNeeded();
         let width = parts.stage.bounds().size.width;
+        // Without the space above it and below.
+        let tallest = parts.scroll.bounds().size.height - 2. * f64::from(tokens::space(4));
         let direction = parts.stage.effectiveUserInterfaceLayoutDirection();
         let is_mirrored = direction == UIUserInterfaceLayoutDirection::RightToLeft;
         let height = {
             let pictures = self.ivars().pictures.borrow();
             let stage: Vec<_> = pictures.iter().map(|(_, own)| own.shown.clone()).collect();
-            let (areas, height) = lay_out(&stage, width as f32, f32::from(tokens::space(2)));
+            let (areas, height) = lay_out(
+                &stage,
+                width as f32,
+                tallest as f32,
+                f32::from(tokens::space(2)),
+            );
             for ((_, picture), area) in pictures.iter().zip(areas) {
                 let (x, wide) = (f64::from(area.x), f64::from(area.width));
                 let x = if is_mirrored { width - x - wide } else { x };

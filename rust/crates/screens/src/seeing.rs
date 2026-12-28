@@ -32,6 +32,8 @@ pub struct Area {
 
 /// The least width of a picture beside another one.
 const NARROW: f32 = 150.;
+/// With less than that, nobody would recognise anything. Then they scroll.
+const LOWEST: f32 = 112.;
 /// The height of a picture for its width. What is in front is as wide as a screen.
 const PERSON: f32 = 3. / 4.;
 const FRONT: f32 = 9. / 16.;
@@ -41,20 +43,24 @@ const STEP: u32 = 32;
 
 /// Where each picture stands in a column of this width, and how high all of them are together.
 /// What is in front goes over the whole width, and the others stand below it in their order.
-pub fn lay_out(stage: &[Shown], width: f32, gap: f32) -> (Vec<Area>, f32) {
+/// None is higher than `tallest`, which is as much as someone sees at once: on a phone that is
+/// held sideways, a shared screen would otherwise never be there in full.
+pub fn lay_out(stage: &[Shown], width: f32, tallest: f32, gap: f32) -> (Vec<Area>, f32) {
+    let tallest = tallest.max(LOWEST);
     let small = stage.iter().filter(|one| !one.is_front).count();
     let fits = ((width + gap) / (NARROW + gap)).floor().max(1.) as usize;
     // One alone gets everything, and nobody stands beside an empty place.
     let columns = fits.min(small.max(1)).min(4);
     let each = (width - gap * (columns - 1) as f32) / columns as f32;
     let front = stage.iter().any(|one| one.is_front);
-    let top = if front { width * FRONT + gap } else { 0. };
+    let (large, height) = ((width * FRONT).min(tallest), (each * PERSON).min(tallest));
+    let top = if front { large + gap } else { 0. };
     let mut at = 0;
     let areas = stage.iter().map(|one| {
         if one.is_front {
             return Area {
                 width,
-                height: width * FRONT,
+                height: large,
                 ..Area::default()
             };
         }
@@ -62,9 +68,9 @@ pub fn lay_out(stage: &[Shown], width: f32, gap: f32) -> (Vec<Area>, f32) {
         at += 1;
         Area {
             x: column as f32 * (each + gap),
-            y: top + row as f32 * (each * PERSON + gap),
+            y: top + row as f32 * (height + gap),
             width: each,
-            height: each * PERSON,
+            height,
         }
     });
     let areas: Vec<Area> = areas.collect();
@@ -181,19 +187,24 @@ enum Change {
 /// What it has heard so far.
 #[derive(Default)]
 pub(crate) struct Seen {
-    /// Each call has tiles of its own, and takes them with it.
-    call: Option<String>,
+    /// The call, and who this person is in it, which is new each time they come in. The engine
+    /// has tiles of its own for that, and forgets them when somebody leaves.
+    seat: Option<(String, Option<String>)>,
     told: Vec<(TileKey, (u32, u32))>,
 }
 
 impl Seen {
-    fn follow(&mut self, call: Option<String>, wanted: &[(TileKey, (u32, u32))]) -> Vec<Change> {
-        if self.call != call {
+    fn follow(
+        &mut self,
+        seat: Option<(String, Option<String>)>,
+        wanted: &[(TileKey, (u32, u32))],
+    ) -> Vec<Change> {
+        if self.seat != seat {
             self.told.clear();
-            self.call = call;
+            self.seat = seat;
         }
         let step = |size: u32| size.max(1).next_multiple_of(STEP);
-        let wanted = wanted.iter().filter(|_| self.call.is_some());
+        let wanted = wanted.iter().filter(|_| self.seat.is_some());
         let wanted = wanted.map(|(tile, (width, height))| {
             // The same picture never stands there twice.
             (tile.clone(), (step(*width), step(*height)))
@@ -218,10 +229,12 @@ impl Seen {
 impl Client {
     /// Which pictures are on the screen now, each with its size there in pixels. Call it
     /// whenever that may have changed, and with none of them once nobody sees the call's
-    /// screen. Behind another app nothing is loaded, whatever this says.
+    /// screen. Behind another app nothing is loaded, whatever this says, and [`Client::shown`]
+    /// ends what there was. So call it again when the app is back.
     ///
-    /// `sink` makes what draws a picture that wasn't there before. See [`Turned`] for what it
-    /// may do.
+    /// `sink` makes what draws a picture that wasn't there before. A tile keeps its first one for
+    /// as long as it is wanted, also if the app makes new views meanwhile. See [`Turned`] for
+    /// what a sink may do.
     pub fn see(
         &mut self,
         wanted: &[(TileKey, (u32, u32))],
@@ -229,12 +242,14 @@ impl Client {
     ) {
         let calls = self.calling.calls.as_ref();
         let view = calls.and_then(|calls| calls.view());
-        let (account, call) = match view {
-            Some((account, view)) => (Some(account), view.call.map(|call| call.id.0.to_string())),
-            None => (None, None),
-        };
+        let account = view.as_ref().map(|(account, _)| *account);
+        let seat = view.and_then(|(_, view)| {
+            let own = view.participants.iter().find(|one| one.is_self);
+            let own = own.map(|own| own.row.identity.0.to_string());
+            Some((view.call.as_ref()?.id.0.to_string(), own))
+        });
         let wanted = if self.is_shown { wanted } else { &[] };
-        let changes = self.calling.seen.follow(call, wanted);
+        let changes = self.calling.seen.follow(seat, wanted);
         let Some(account) = account else { return };
         for change in changes {
             let (tile, size) = match change {
@@ -255,6 +270,13 @@ impl Client {
             };
             self.order(account, Command::Show(tile, size));
         }
+    }
+}
+
+impl Client {
+    /// Nobody sees the app any more, so nothing is loaded for them.
+    pub(crate) fn unsee(&mut self) {
+        self.see(&[], |_| Box::new(|_: Planes<'_>| {}));
     }
 }
 
@@ -288,30 +310,46 @@ mod tests {
     #[test]
     fn everyone_has_a_place_and_what_is_in_front_is_large() {
         let person = |name| shown(name, Kind::Person, false);
-        let (alone, height) = lay_out(&[person("theo")], 320., 8.);
+        let (alone, height) = lay_out(&[person("theo")], 320., 600., 8.);
         assert_eq!((alone[0].width, height), (320., 240.));
         // Two beside each other, and the third below them.
         let three = [person("theo"), person("ana"), person("noor")];
-        let (places, _) = lay_out(&three, 320., 8.);
+        let (places, _) = lay_out(&three, 320., 600., 8.);
         assert_eq!((places[0].width, places[1].x), (156., 164.));
         assert_eq!((places[2].x, places[2].y), (0., 125.));
 
         let screen = shown("Theo’s screen", Kind::Share, true);
         assert!(screen.is_whole());
-        let (places, height) = lay_out(&[screen, person("theo"), person("ana")], 320., 8.);
+        let (places, height) = lay_out(&[screen, person("theo"), person("ana")], 320., 600., 8.);
         assert_eq!((places[0].width, places[0].height), (320., 180.));
         assert_eq!((places[1].y, places[2].y), (188., 188.));
         assert_eq!(height, 188. + 156. * 0.75);
         // Neither nothing nor a screen without any width ends the app.
-        assert_eq!(lay_out(&[], 320., 8.), (vec![], 0.));
-        assert_eq!(lay_out(&three, 0., 8.).0.len(), 3);
+        assert_eq!(lay_out(&[], 320., 600., 8.), (vec![], 0.));
+        assert_eq!(lay_out(&three, 0., 0., 8.).0.len(), 3);
+    }
+
+    #[test]
+    fn everything_large_can_be_seen_in_full_on_a_phone_held_sideways() {
+        let stage = [
+            shown("Theo’s screen", Kind::Share, true),
+            shown("theo", Kind::Person, false),
+        ];
+        let (places, height) = lay_out(&stage, 900., 400., 8.);
+        assert_eq!((places[0].width, places[0].height), (900., 400.));
+        assert_eq!((places[1].y, height), (408., 808.));
+        let (alone, _) = lay_out(&stage[1..], 900., 400., 8.);
+        assert_eq!(alone[0].height, 400.);
+        // With hardly any room left, it is better to scroll.
+        assert_eq!(lay_out(&stage, 900., 20., 8.).0[0].height, LOWEST);
     }
 
     #[test]
     fn the_engine_hears_only_what_has_changed() {
         let (own, share) = (TileKey::OwnCamera, TileKey::OwnShare);
         let mut seen = Seen::default();
-        let call = Some("c1".to_owned());
+        let seat = |call: &str, own: &str| Some((call.to_owned(), Some(own.to_owned())));
+        let call = seat("c1", "mira-1");
         // Without a call there is nothing to load.
         assert!(seen.follow(None, &[(own.clone(), (10, 10))]).is_empty());
         let first = [(own.clone(), (300, 200))];
@@ -330,7 +368,9 @@ mod tests {
         assert_eq!(seen.follow(call.clone(), &[]), ends);
         // The next call has none of the old tiles, so everything begins again.
         assert_eq!(seen.follow(call, &first), [begins.clone()]);
-        assert_eq!(seen.follow(Some("c2".into()), &first), [begins]);
+        assert_eq!(seen.follow(seat("c2", "mira-1"), &first), [begins.clone()]);
+        // So does the same one, for whoever left it and came back before anyone looked.
+        assert_eq!(seen.follow(seat("c2", "mira-2"), &first), [begins]);
     }
 
     fn pose(degrees: i32) -> Pose {
