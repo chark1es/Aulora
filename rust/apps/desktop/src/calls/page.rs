@@ -1,5 +1,7 @@
 //! One tab about calls: the call that someone is in, the way into one, or those that go on.
-use super::{Calling, before::Before, elapsed, name, pictures::Pictures, place, share::Picker};
+use super::{
+    Calling, above, before::Before, elapsed, name, pictures::Pictures, place, share::Picker,
+};
 use crate::people::People;
 use aulora_account::Account;
 use aulora_api::{
@@ -825,6 +827,14 @@ impl CallsView {
                 .aria_expanded(open)
             })
         };
+        let is_above = calling.above.is_some();
+        let on_top = above::is_offered().then(|| {
+            self.toggle("above", "Keep on top", is_above, cx, |this, _, cx| {
+                let (calling, host) = (this.calling.clone(), this.host.clone());
+                // It draws itself at once, and reads what this page is part of.
+                cx.defer(move |cx| above::toggle(&calling, &host, cx));
+            })
+        });
         let beside = |name: &str, words: &'static str, which: Beside| {
             let open = self.beside == Some(which);
             self.act(name, words, Kind::Other, cx, move |this, _, cx| {
@@ -867,6 +877,7 @@ impl CallsView {
             .child(beside("people", "People", Beside::People))
             .child(beside("devices", "Devices", Beside::Devices))
             .children(self.transcript_button(view, account, cx))
+            .children(on_top)
             .child(
                 self.act("leave", "Leave call", Kind::Other, cx, |this, _, cx| {
                     this.command(Command::Leave, cx);

@@ -3,7 +3,7 @@
 use crate::{
     Event,
     account::AccountFeature,
-    calls::{self, Calling, CallsFeature, Float},
+    calls::{self, BackToCall, Calling, CallsFeature, Float},
     instance::Handed,
     motion, open,
     people::{Heard, People, id_of},
@@ -298,6 +298,13 @@ impl Desktop {
     /// and otherwise lets it end, unless a window is still opening (`waits`).
     fn park(&self, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
         let goes_on = self.keep(view, cx);
+        // Only the call's own window can be left. The app ends once the call has been left.
+        let calling = self.calling.get();
+        let in_call = calling.is_some_and(|calling| calling.read(cx).is_busy());
+        if !goes_on && in_call && self.windows.count() == 0 {
+            self.end(cx);
+            return true;
+        }
         if !goes_on && !waits {
             session::agree();
         }
@@ -505,6 +512,14 @@ impl Desktop {
             if let Some(peer) = desktop.upgrade().and_then(|desktop| desktop.peer()) {
                 let call = calling.read(cx).shown(cx);
                 peer.update(cx, |shell, cx| shell.show_call(call, cx));
+            }
+        })
+        .detach();
+        let desktop = Rc::downgrade(self);
+        cx.subscribe(&calling, move |_, BackToCall(server), cx| {
+            let link = calls::home().and_then(|home| Link::new(server, home, None).ok());
+            if let Some((desktop, link)) = desktop.upgrade().zip(link) {
+                desktop.follow(&link.to_string(), cx);
             }
         })
         .detach();

@@ -581,6 +581,30 @@ fn someone_chooses_what_to_share(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_window_on_top_goes_with_the_call_and_never_ends_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    let above =
+        |stage: &Stage, cx: &mut TestAppContext| cx.update(|cx| stage.calling.read(cx).above);
+    stage.choose("Keep on top", cx);
+    stage.wait("the window", cx, move |stage, cx| {
+        above(stage, cx).is_some()
+    });
+    let window = above(&stage, cx).unwrap();
+    window.update(cx, |_, w, _| w.remove_window()).unwrap();
+    stage.wait("its end", cx, move |stage, cx| above(stage, cx).is_none());
+    assert!(cx.update(|cx| stage.calling.read(cx).is_busy()));
+    stage.choose("Keep on top", cx);
+    stage.wait("another", cx, move |stage, cx| above(stage, cx).is_some());
+    let window = above(&stage, cx).unwrap();
+    stage.choose("Leave call", cx);
+    stage.command("calls.leave", cx);
+    stage.wait("its end too", cx, move |_, cx| {
+        window.update(cx, |_, _, _| ()).is_err()
+    });
+}
+
+#[gpui::test]
 fn the_app_leaves_the_call_before_it_ends(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     let left = cx.update(|cx| {

@@ -19,8 +19,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, SharedString, Subscription,
-    Task,
+    AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, SharedString,
+    Subscription, Task, WindowHandle,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -30,6 +30,7 @@ use std::{
     time::Duration,
 };
 
+mod above;
 mod before;
 mod float;
 mod page;
@@ -39,6 +40,8 @@ mod share;
 mod tests;
 mod tuning;
 
+use above::Above;
+pub use above::BackToCall;
 pub use float::Float;
 use page::CallsView;
 use pictures::Pictures;
@@ -118,9 +121,13 @@ pub struct Calling {
     meeting: Option<(Id, SharedString)>,
     /// A meeting to go to, once they agree to leave the call that they are in.
     asks: Option<Asks>,
+    /// The small window that stays on top.
+    above: Option<WindowHandle<Above>>,
     file: Option<PathBuf>,
     _follows: Subscription,
 }
+
+impl EventEmitter<BackToCall> for Calling {}
 
 impl Calling {
     pub fn new(people: Entity<People>, cx: &mut App) -> Entity<Self> {
@@ -154,6 +161,7 @@ impl Calling {
                 refused: None,
                 meeting: None,
                 asks: None,
+                above: None,
                 file,
             };
             if let Some(Ok(kept)) = kept {
@@ -174,6 +182,7 @@ impl Calling {
         if !self.is_busy() {
             self.asks = None;
         }
+        self.follow_window(cx);
         self.follow_notice(cx);
         self.look_for_refusal(cx);
         self.meet(cx);
@@ -221,6 +230,19 @@ impl Calling {
         {
             let device = calls.settings().output_device_id.clone();
             self.ringing = Some(Ringing::start(speakers, device));
+        }
+    }
+
+    /// The window on top goes with the call.
+    fn follow_window(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        if let Some(window) = self.above.take() {
+            // It tells this one that it has gone, which is busy now.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, w, _| w.remove_window());
+            });
         }
     }
 
@@ -369,7 +391,7 @@ impl Calling {
     }
 
     /// Whether someone is in a call, or comes into one.
-    fn is_busy(&self) -> bool {
+    pub fn is_busy(&self) -> bool {
         self.view().is_some_and(|view| view.phase != Phase::Idle)
     }
 
