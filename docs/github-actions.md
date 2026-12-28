@@ -20,8 +20,9 @@ jobs are skipped when nothing they cover changed:
 
 Pushes to `main`, merge groups, manual runs and workflow calls (releases, mobile
 OTA) ignore the filters and run every check except the image build, the backup
-runner and the two update checks, so `main` and every release commit are fully verified. The native builds for Windows, macOS,
-Linux, Android and the iOS simulator are slow, so they run on a PR only when it
+runner and the two update checks, so `main` and every release commit are
+otherwise fully verified. The native builds for Windows, macOS, Linux, Android
+and the iOS simulator are slow, so they run on a PR only when it
 has the `build-native` label or touches the matching native paths, when you start
 CI manually from the Actions tab (`native` input), or when another workflow calls
 CI with `native: true`. Release automation calls CI with `native: false`: its
