@@ -8,6 +8,9 @@ package=$1
 crate=${package//-/_}
 out=dist/$2
 target=wasm32-unknown-unknown
+# Leptos then has one type for all views instead of one for each.
+flags="--cfg erase_components"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$flags
 
 # bind <crate> <file.wasm>: writes what a page needs to run it
 bind() {
@@ -18,15 +21,16 @@ bind() {
 if [[ ${3:-} == parts ]]; then
   # The names and relocations say what belongs to which part. The bundler
   # leaves them out.
-  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-args=--emit-relocs" \
+  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="$flags -C link-args=--emit-relocs" \
     cargo build --locked --profile web --target $target -p "$package" \
     --config 'profile.web.strip=false'
   rm -rf target/parts
   mkdir -p target/parts
   wasm-split-cli --target web --out-name app "target/$target/web/$crate.wasm" target/parts
   bind "$crate" target/parts/app.wasm
-  rm target/parts/app.wasm
-  cp target/parts/*.wasm target/parts/__wasm_split.js "target/bindings/$crate/"
+  for file in target/parts/*; do
+    [[ $file == */app.wasm ]] || cp "$file" "target/bindings/$crate/"
+  done
 else
   cargo build --locked --profile web --target $target -p "$package"
   bind "$crate" "target/$target/web/$crate.wasm"

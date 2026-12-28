@@ -134,7 +134,6 @@ jobs:
           list() { (cd "$1" && "$OLDPWD/node_modules/.bin/playwright" test --list --reporter=list) || status=1; }
           CLIENT=harness list tests
           CLIENT=demo list tests
-          CLIENT=plain SPEC=speed list tests
           list tests/real
           list trial/tests
           exit "$status"
@@ -486,19 +485,4 @@ jobs:
         run: cargo install --locked wasm_split_cli_support --version 0.2.5 --features build-binary
       - name: Measure
         shell: bash
-        run: tests/weigh.sh | tee "$RUNNER_TEMP/weights.md" && cat "$RUNNER_TEMP/weights.md" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 22.23.4
-          package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      - name: Compare the speed
-        shell: bash
-        run: |
-          (cd ../.. && bun install --frozen-lockfile --filter @aulora/web)
-          ln -s ../../apps/web/node_modules node_modules
-          node_modules/.bin/playwright install --with-deps chromium
-          tests/speed.sh | tee "$RUNNER_TEMP/speed.md"
-          cat "$RUNNER_TEMP/speed.md" >> "$GITHUB_STEP_SUMMARY"
+        run: ./build.sh aulora-web web parts && tests/weigh.sh | tee "$RUNNER_TEMP/weights.md" && cat "$RUNNER_TEMP/weights.md" >> "$GITHUB_STEP_SUMMARY"

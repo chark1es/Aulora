@@ -166,6 +166,11 @@ administration. `wasm-split-cli` cuts the client apart at those functions. A par
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. If it can't be loaded, its page says so and offers another try.
 
+Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
+four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a
+change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
+52231624439](https://github.com/chark1es/Aulora/actions/runs/52231624439)).
+
 The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
 names, because the browser has written such a name in ASCII before the client sees it.
 
