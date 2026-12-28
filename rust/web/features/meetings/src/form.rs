@@ -1,6 +1,6 @@
-//! Planning a meeting, and changing one.
+//! Planning a meeting, and changing one. It is a part of its own, for whoever opens it.
 use crate::{
-    model::{Book, book, on_change},
+    model::{Book, Draft},
     time::{offset, zone},
 };
 use aulora_api::{
@@ -14,7 +14,7 @@ use aulora_client_connections::{
     words::length,
 };
 use aulora_web_shell::Route;
-use aulora_web_ui::{Choice, Dialog, For, Show, TextArea, TextField, Toggle};
+use aulora_web_ui::{Choice, For, Show, TextArea, TextField, Toggle};
 use aulora_web_workspace::{PeoplePicker, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
@@ -22,18 +22,8 @@ use std::collections::BTreeSet;
 const LENGTHS: [i64; 7] = [15, 30, 45, 60, 90, 120, 240];
 const LEADS: [i64; 7] = [0, 5, 10, 15, 30, 60, 120];
 
-/// What the dialog begins with.
-#[derive(Clone, PartialEq)]
-pub struct Draft {
-    form: Form,
-    /// The one that is changed.
-    meeting: Option<Meeting>,
-}
-
-/// Opens the form for a new meeting, over every view. Without a start, it begins at
-/// the next half hour. For the calendar too, which knows the start and the length.
-pub fn plan(starts_at: Option<i64>, minutes: Option<i64>) {
-    let book = book();
+/// Without a start, a new one begins at the next half hour.
+fn new(book: Book, starts_at: Option<i64>, minutes: Option<i64>) -> Form {
     let half = 30 * MINUTE;
     let at = starts_at.unwrap_or_else(|| {
         let now = book.shell.live().server_time();
@@ -44,42 +34,7 @@ pub fn plan(starts_at: Option<i64>, minutes: Option<i64>) {
     if minutes.is_some() {
         form.minutes = minutes;
     }
-    let meeting = None;
-    book.draft.set(Some(Draft { form, meeting }));
-}
-
-pub fn change(book: Book, meeting: Meeting) {
-    let form = Form::of(&meeting, &offset);
-    let meeting = Some(meeting);
-    book.draft.set(Some(Draft { form, meeting }));
-}
-
-pub fn dialog(book: Book) -> AnyView {
-    let open = RwSignal::new(false);
-    on_change(move || open.set(book.draft.with(Option::is_some)));
-    on_change(move || {
-        // Closed by Escape or its own button.
-        if !open.get() && book.draft.with_untracked(Option::is_some) {
-            book.draft.set(None);
-        }
-    });
-    let changes = move || {
-        book.draft
-            .with(|draft| draft.as_ref().is_some_and(|draft| draft.meeting.is_some()))
-    };
-    let title = Signal::derive(move || {
-        String::from(if changes() {
-            "Change the meeting"
-        } else {
-            "Plan a meeting"
-        })
-    });
-    view! {
-        <Dialog open title>
-            {book.draft.get_untracked().map(|draft| fields(book, draft))}
-        </Dialog>
-    }
-    .into_any()
+    form
 }
 
 /// Whether a meeting can take place there, for this person.
@@ -170,8 +125,16 @@ impl Fields {
     }
 }
 
-fn fields(book: Book, draft: Draft) -> AnyView {
-    let Draft { form, meeting } = draft;
+/// The form for what [`Book::draft`] asks for, inside the dialog.
+pub fn form(book: Book) -> AnyView {
+    // It can be closed again before this part is here.
+    let Some(draft) = book.draft.get_untracked() else {
+        return ().into_any();
+    };
+    let (form, meeting) = match draft {
+        Draft::New(starts_at, minutes) => (new(book, starts_at, minutes), None),
+        Draft::Change(meeting) => (Form::of(&meeting, &offset), Some(*meeting)),
+    };
     let fields = Fields::new(&form);
     let changes = meeting.is_some();
     let open_end = !changes || form.minutes.is_none();

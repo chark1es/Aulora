@@ -71,9 +71,15 @@ pub const MEETINGS_PAGE: aulora_web_meetings::Meetings = aulora_web_meetings::Me
     transcript: TRANSCRIPT,
 };
 part!(meetings, draw_meetings, MEETINGS, feature!(MEETINGS_PAGE));
-part!(transcripts, draw_library, TRANSCRIPTS, |shell, _| {
-    aulora_web_meetings::library(shell)
+part!(library, draw_library, TRANSCRIPTS, |shell, _| {
+    aulora_web_meetings::library(shell, TRANSCRIPTION)
 });
+part!(
+    transcription,
+    draw_transcription,
+    TRANSCRIPTION,
+    |shell, _| { aulora_web_meetings::transcription(shell) }
+);
 part!(transcripts, draw_transcript, TRANSCRIPT, |shell, place| {
     place.map_or_else(
         || ().into_any(),
@@ -83,9 +89,17 @@ part!(transcripts, draw_transcript, TRANSCRIPT, |shell, place| {
 part!(transcripts, draw_text, TEXT, |shell, _| {
     aulora_web_meetings::text(shell)
 });
-part!(meetings, draw_doors, DOORS, |shell, _| {
-    aulora_web_meetings::everywhere(shell)
+part!(doors, draw_doors, DOORS, |_, _| {
+    aulora_web_meetings::everywhere(aulora_web_meetings::Dialogs {
+        form: PLANNING,
+        links: LINKS,
+    })
 });
+part!(planning, draw_planning, PLANNING, |_, _| {
+    aulora_web_meetings::form()
+});
+part!(links, draw_links, LINKS, |_, _| aulora_web_meetings::links(
+));
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell, DEVICES, SMALL)
 });

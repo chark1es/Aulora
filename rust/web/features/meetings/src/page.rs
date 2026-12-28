@@ -4,7 +4,7 @@ use crate::{
     door::{door, waiting},
     form, guests, has,
     list::place as takes_place,
-    model::{Book, book, on_change},
+    model::{Book, Draft, book, on_change},
     time::{moment, zone},
 };
 use aulora_api::{
@@ -246,7 +246,7 @@ fn host(book: Book, id: StoredValue<Id>, meeting: Memo<Option<Meeting>>) -> AnyV
                 type="button"
                 on:click=move |_| {
                     if let Some(meeting) = meeting.get_untracked() {
-                        form::change(book, meeting);
+                        book.draft.set(Some(Draft::Change(Box::new(meeting))));
                     }
                 }
             >

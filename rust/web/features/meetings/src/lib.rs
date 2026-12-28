@@ -5,10 +5,12 @@
 //! All of it is a part of the client that comes after the first screen. Only what is
 //! in this file belongs to the first screen, so nothing here may reach the rest.
 #![cfg(target_family = "wasm")]
+mod dialogs;
 mod door;
 mod form;
 mod guests;
 mod library;
+mod links;
 mod list;
 mod model;
 mod page;
@@ -17,11 +19,10 @@ mod summary;
 mod time;
 mod transcript;
 
-pub use form::plan;
-
 use aulora_api::{
     Id,
     access::{Addon, Permission, Section, SectionState},
+    transcripts::Service,
 };
 use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, later, overhead, piece};
 use aulora_web_workspace::{for_members, workspace};
@@ -148,6 +149,13 @@ pub fn along(transcript: Id, part: Part) -> AnyView {
     piece(root().0, part, "along")
 }
 
+/// Opens the form for a new meeting, over every view. Without a start, it begins at the
+/// next half hour. For the calendar too, which knows the start and the length.
+pub fn plan(starts_at: Option<i64>, minutes: Option<i64>) {
+    let draft = model::Draft::New(starts_at, minutes);
+    model::book().draft.set(Some(draft));
+}
+
 /// Fewer people read transcripts, so they are a part of their own.
 #[derive(Clone, Copy)]
 pub struct Meetings {
@@ -203,9 +211,10 @@ impl View for Meetings {
     }
 }
 
-/// The list of transcripts. Reach it only from its part.
-pub fn library(shell: Shell) -> AnyView {
-    library::library(shell)
+/// The list of transcripts. Reach it only from its part. `settings` draws
+/// [`transcription`].
+pub fn library(shell: Shell, settings: Part) -> AnyView {
+    library::library(shell, settings)
 }
 
 /// One transcript. Reach it only from its part.
@@ -218,6 +227,41 @@ pub fn text(shell: Shell) -> AnyView {
     use_context::<Beside>().map_or_else(|| ().into_any(), |Beside(id)| transcript::along(shell, id))
 }
 
+/// What the settings for transcripts get from the list, through the context.
+#[derive(Clone, Copy)]
+pub(crate) struct Listener {
+    pub service: Memo<Option<Service>>,
+    /// Their dialog.
+    pub open: RwSignal<bool>,
+}
+
+/// The settings for transcripts. Reach it only from its part.
+pub fn transcription(shell: Shell) -> AnyView {
+    use_context::<Listener>().map_or_else(
+        || ().into_any(),
+        |listener| settings::settings(shell, listener),
+    )
+}
+
+/// What the dialogs of [`everywhere`] load when they are opened.
+#[derive(Clone, Copy)]
+pub struct Dialogs {
+    /// It draws [`form`](form()).
+    pub form: Part,
+    /// It draws [`links`](links()).
+    pub links: Part,
+}
+
+/// The form for a meeting. Reach it only from its part.
+pub fn form() -> AnyView {
+    form::form(model::book())
+}
+
+/// The links for guests. Reach it only from its part.
+pub fn links() -> AnyView {
+    links::links(model::book())
+}
+
 /// Above every view: who waits to be let in, and the dialogs that other features open.
 pub fn above(shell: Shell, part: Part) -> AnyView {
     overhead(shell, part, |place| {
@@ -226,13 +270,12 @@ pub fn above(shell: Shell, part: Part) -> AnyView {
 }
 
 /// What [`above`] draws. Reach it only from its part.
-pub fn everywhere(_: Shell) -> AnyView {
+pub fn everywhere(parts: Dialogs) -> AnyView {
     let book = model::book();
     view! {
         {door::strip(book)}
         {guests::strip(book)}
-        {guests::dialog(book)}
-        {form::dialog(book)}
+        {dialogs::dialogs(book, parts)}
     }
     .into_any()
 }
