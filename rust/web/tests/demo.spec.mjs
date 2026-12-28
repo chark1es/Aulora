@@ -1,6 +1,6 @@
 // The shell around small features: gate, session, addresses, views that stay
 // alive, live data, drafts and notices.
-import { expect, phone, start, test } from "./support.mjs";
+import { expect, phone, pusher, start, test } from "./support.mjs";
 
 const heading = (page) =>
   page.locator("[data-view]:not([inert])").getByRole("heading", { level: 1 });
@@ -172,13 +172,13 @@ test("a draft and the last place survive a restart", async ({ page, server }) =>
   await expect(page).toHaveURL(/\/chat$/);
 });
 
-test("a lost connection is said, and mended by itself", async ({ page, server, context }) => {
+test("a lost connection is said, and mended by itself", async ({ page, server }) => {
   await enter(page, server, "/chat");
-  await context.setOffline(true);
-  await server("drop");
+  // At the server, because WebKit still opens sockets while it is "offline".
+  await server("outage", { on: true });
   await expect(page.getByText(/^Reconnecting/)).toBeVisible();
   await server("post", { body: "while away" });
-  await context.setOffline(false);
+  await server("outage", { on: false });
   await expect(rows(page).last()).toContainText("while away");
   await expect(page.getByText(/^Reconnecting/)).toHaveCount(0);
 });
@@ -245,6 +245,38 @@ for (const theme of ["dark", "light"]) {
     });
   });
 }
+
+test("a refused notification is said in the client", async ({
+  page,
+  server,
+  context,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Only Chromium lets a test deliver a push.");
+  const origin = "http://localhost:38300";
+  // Without the permission, every browser refuses.
+  await context.clearPermissions();
+  await server("sign-in");
+  await start(page, `${origin}/`);
+  const push = await pusher(page, origin);
+  await page.goto(`${origin}/call/guest`);
+  await push();
+  await expect
+    .poll(async () => {
+      await start(page, `${origin}/`);
+      // The worker answers a moment after the page has asked.
+      const notice = page.getByText(/refused to show a notification/);
+      return notice.waitFor({ timeout: 2_000 }).then(
+        () => true,
+        () => false,
+      );
+    })
+    .toBe(true);
+  await page.getByRole("button", { name: "OK" }).click();
+  await page.reload();
+  await expect(heading(page)).toBeVisible();
+  await expect(page.getByText(/refused to show a notification/)).toHaveCount(0);
+});
 
 test("a new release waits for a click", async ({ page, server, browserName }) => {
   test.skip(

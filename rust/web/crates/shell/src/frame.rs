@@ -257,6 +257,7 @@ fn notices(shell: Shell) -> impl IntoView {
         }
     });
     let update = shell.worker().update_ready();
+    let unshown = shell.worker().unshown();
     let storage = shell.storage();
     view! {
         <div role="status">
@@ -278,6 +279,18 @@ fn notices(shell: Shell) -> impl IntoView {
                     "Aulora can't read what it stored on this device, which may include unsent messages. "
                     <button class="button" type="button" on:click=move |_| shell.discard()>
                         "Delete it and continue"
+                    </button>
+                </p>
+            </Show>
+            <Show when=move || unshown.get()>
+                <p class="notice">
+                    "This browser refused to show a notification. Allow them for this site in its settings. "
+                    <button
+                        class="button"
+                        type="button"
+                        on:click=move |_| shell.worker().unshown_seen()
+                    >
+                        "OK"
                     </button>
                 </p>
             </Show>

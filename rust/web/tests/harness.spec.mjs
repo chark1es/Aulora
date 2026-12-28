@@ -1,6 +1,6 @@
 // The parts under the views: storage, the connection, the gate, the worker
 // and the guest page's separation.
-import { expect, measure, phone, start, test } from "./support.mjs";
+import { expect, measure, phone, pusher, start, test } from "./support.mjs";
 
 test.describe("version gate", () => {
   test("opens, blocks an old client and names a 1.x server", async ({ page, server, rust }) => {
@@ -301,43 +301,54 @@ test.describe("service worker", () => {
     expect(guest).toBe("failed");
   });
 
-  test("a wake shows nothing of what the push carried", async ({ page, context, browserName }) => {
+  // Runs in both of Chromium's builds. The headless shell that the other checks
+  // use isn't the browser that people have. Full Chromium is.
+  test("a wake shows nothing of what the push carried @notifications", async ({
+    page,
+    context,
+    browserName,
+  }) => {
     test.skip(browserName !== "chromium", "Only Chromium lets a test deliver a push.");
-    await context.grantPermissions(["notifications"], { origin: "http://localhost:38300" });
+    const origin = "http://localhost:38300";
+    await context.grantPermissions(["notifications"], { origin });
     await start(page, plain);
-    const session = await context.newCDPSession(page);
-    const registrations = [];
-    session.on("ServiceWorker.workerRegistrationUpdated", (event) =>
-      registrations.push(...event.registrations),
-    );
-    await session.send("ServiceWorker.enable");
+    measure("notification permission", await page.evaluate(() => Notification.permission));
     await register(page);
+    const push = await pusher(page, origin);
     await page.evaluate(() => {
       window.wakes = [];
       navigator.serviceWorker.addEventListener("message", (event) => window.wakes.push(event.data));
     });
-    await expect.poll(() => registrations.length).toBeGreaterThan(0);
     // The page learns that something happened, and nothing more.
-    const other = await context.newPage();
-    await other.bringToFront();
-    const push = () =>
-      session.send("ServiceWorker.deliverPushMessage", {
-        origin: "http://localhost:38300",
-        registrationId: registrations.at(-1).registrationId,
-        data: JSON.stringify({ title: "Mira", body: "private words" }),
-      });
     await push();
-    await expect.poll(() => page.evaluate(() => window.wakes)).toEqual([{ type: "wake" }]);
+    await expect
+      .poll(() => page.evaluate(() => window.wakes.filter(({ type }) => type === "wake")))
+      .toEqual([{ type: "wake" }]);
     // Now without a page of the client, so that the notification has to show.
-    await other.close();
     await page.goto(`${plain}call/guest`);
     await push();
-    const shown = () =>
+    const outcome = () =>
       page.evaluate(async () => {
         const registration = await navigator.serviceWorker.getRegistration("/");
         const all = await registration.getNotifications();
-        return all.map(({ title, body, data }) => ({ title, body, data }));
+        const note = await caches.match("/unshown-notification", { cacheName: "aulora-notes" });
+        return {
+          shown: all.map(({ title, body, data }) => ({ title, body, data })),
+          refused: note ? await note.text() : null,
+        };
       });
-    await expect.poll(shown).toEqual([{ title: "Aulora", body: "New activity", data: null }]);
+    if (test.info().project.name === "chromium-full") {
+      const shown = [{ title: "Aulora", body: "New activity", data: null }];
+      await expect.poll(outcome).toEqual({ shown, refused: null });
+    } else {
+      // Whatever this build does, it isn't silent.
+      await expect
+        .poll(async () => {
+          const { shown, refused } = await outcome();
+          return shown.length + Number(refused !== null);
+        })
+        .toBe(1);
+      measure("notification in the headless shell", (await outcome()).refused ?? "shown");
+    }
   });
 });

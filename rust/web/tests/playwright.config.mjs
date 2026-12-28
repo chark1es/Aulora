@@ -29,6 +29,12 @@ export default defineConfig({
   projects: [
     ...projects("chromium", {}),
     { name: "chromium-phone", use: { ...devices["Pixel 7"] } },
+    // Chrome itself without a window. The other two use a smaller build.
+    {
+      name: "chromium-full",
+      grep: /@notifications/,
+      use: { browserName: "chromium", channel: "chromium", viewport: desktop },
+    },
     ...projects("firefox", {}),
     ...projects("webkit", {}),
     { name: "webkit-phone", use: { ...devices["iPhone 15"] } },

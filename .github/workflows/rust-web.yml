@@ -283,6 +283,7 @@ jobs:
           export NODE_EXTRA_CA_CERTS="$PWD/../results/ca.pem"
           projects=(--project "$BROWSER-desktop")
           if [[ $BROWSER != firefox ]]; then projects+=(--project "$BROWSER-phone"); fi
+          if [[ $BROWSER == chromium ]]; then projects+=(--project chromium-full); fi
           status=0
           for client in harness demo web; do
             CLIENT=$client ../node_modules/.bin/playwright test "${projects[@]}" || status=1

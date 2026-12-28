@@ -3,6 +3,9 @@
 const VERSION = "__VERSION__";
 const CACHE = `aulora-${VERSION}`;
 const ASSETS = __ASSETS__;
+// Outlives a release. It holds only the name of an error.
+const NOTES = "aulora-notes";
+const UNSHOWN = "/unshown-notification";
 
 self.addEventListener("install", (event) => {
   // Waits for the page's `take-over`, so that an open client keeps its files.
@@ -13,7 +16,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       const names = await caches.keys();
-      await Promise.all(names.filter((name) => name !== CACHE).map((name) => caches.delete(name)));
+      await Promise.all(names.filter((name) => name !== CACHE && name !== NOTES).map((name) => caches.delete(name)));
       await self.clients.claim();
     })(),
   );
@@ -21,7 +24,17 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data?.type === "take-over") self.skipWaiting();
+  // A page of the client asks whether anything failed while it was away.
+  if (event.data?.type === "any-unshown") event.waitUntil(tellUnshown([event.source]));
+  if (event.data?.type === "unshown-seen") event.waitUntil(caches.delete(NOTES));
 });
+
+async function tellUnshown(pages) {
+  const note = await caches.match(UNSHOWN, { cacheName: NOTES });
+  if (!note) return;
+  const reason = await note.text();
+  for (const page of pages) page.postMessage({ type: "unshown", reason });
+}
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
@@ -51,11 +64,20 @@ self.addEventListener("push", (event) => {
       const own = pages.filter((page) => !new URL(page.url).pathname.startsWith("/call/guest"));
       for (const page of own) page.postMessage({ type: "wake" });
       if (own.some((page) => page.focused)) return;
-      await self.registration.showNotification("Aulora", {
-        body: "New activity",
-        icon: "/icon.svg",
-        tag: "aulora-activity",
-      });
+      try {
+        await self.registration.showNotification("Aulora", {
+          body: "New activity",
+          icon: "/icon.svg",
+          tag: "aulora-activity",
+        });
+        await caches.delete(NOTES);
+      } catch (error) {
+        // Nobody sees a worker's errors, so the client says it when it can.
+        console.error("Aulora couldn't show a notification:", error.name, error.message);
+        const notes = await caches.open(NOTES);
+        await notes.put(UNSHOWN, new Response(`${error.name}: ${error.message}`));
+        await tellUnshown(own);
+      }
     })(),
   );
 });

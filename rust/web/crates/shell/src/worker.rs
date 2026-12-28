@@ -13,6 +13,7 @@ use web_sys::{
 pub struct Worker {
     registration: StoredValue<Option<ServiceWorkerRegistration>, LocalStorage>,
     ready: RwSignal<bool>,
+    unshown: RwSignal<bool>,
 }
 
 fn container() -> Option<ServiceWorkerContainer> {
@@ -21,6 +22,12 @@ fn container() -> Option<ServiceWorkerContainer> {
         .ok()?
         .dyn_into()
         .ok()
+}
+
+fn tell(worker: &ServiceWorker, kind: &str) {
+    let message = Object::new();
+    let _ = Reflect::set(&message, &"type".into(), &kind.into());
+    let _ = worker.post_message(&JsValue::from(message));
 }
 
 fn forever(work: impl FnMut() + 'static) -> js_sys::Function {
@@ -34,7 +41,22 @@ impl Worker {
         Self {
             registration: StoredValue::new_local(None),
             ready: RwSignal::new(false),
+            unshown: RwSignal::new(false),
         }
+    }
+
+    /// The browser refused a notification while the client wasn't in view.
+    pub fn unshown(&self) -> Signal<bool> {
+        self.unshown.into()
+    }
+
+    pub fn unshown_seen(&self) {
+        self.unshown.set(false);
+        self.registration.with_value(|r| {
+            if let Some(active) = r.as_ref().and_then(ServiceWorkerRegistration::active) {
+                tell(&active, "unshown-seen");
+            }
+        });
     }
 
     /// A newer client is downloaded and waits.
@@ -46,16 +68,18 @@ impl Worker {
         let Some(container) = container() else {
             return;
         };
-        let wake = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+        let worker = *self;
+        let heard = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let kind = Reflect::get(&event.data(), &"type".into()).ok();
-            if kind.and_then(|k| k.as_string()).as_deref() == Some("wake") {
-                shell.live().retry();
+            match kind.and_then(|k| k.as_string()).as_deref() {
+                Some("wake") => shell.live().retry(),
+                Some("unshown") => worker.unshown.set(true),
+                _ => {}
             }
         });
         let _ =
-            container.add_event_listener_with_callback("message", wake.as_ref().unchecked_ref());
-        wake.forget();
-        let worker = *self;
+            container.add_event_listener_with_callback("message", heard.as_ref().unchecked_ref());
+        heard.forget();
         spawn_local(async move {
             // This also replaces the 1.x worker, which had the same scope.
             let Ok(registration) = JsFuture::from(container.register("/sw.js")).await else {
@@ -66,6 +90,9 @@ impl Worker {
             // A first visit has no controller, and its worker isn't an update.
             if container.controller().is_some() {
                 worker.ready.set(registration.waiting().is_some());
+            }
+            if let Some(active) = registration.active() {
+                tell(&active, "any-unshown");
             }
             let found = registration.clone();
             registration.set_onupdatefound(Some(&forever(move || {
@@ -103,9 +130,7 @@ impl Worker {
                     container.set_oncontrollerchange(Some(&forever(|| {
                         let _ = window().location().reload();
                     })));
-                    let message = Object::new();
-                    let _ = Reflect::set(&message, &"type".into(), &"take-over".into());
-                    let _ = waiting.post_message(&JsValue::from(message));
+                    tell(&waiting, "take-over");
                 }
                 _ => {
                     let _ = window().location().reload();

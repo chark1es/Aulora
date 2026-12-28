@@ -60,6 +60,8 @@ struct World {
     next_session: u64,
     /// Makes the service worker differ, as a new release would.
     release: u32,
+    /// Refuses questions and sockets, like a proxy without its server.
+    outage: bool,
 }
 
 impl World {
@@ -74,6 +76,7 @@ impl World {
             log: vec![],
             next_session: 1,
             release: 0,
+            outage: false,
         }
     }
     fn head(&self) -> i64 {
@@ -192,6 +195,9 @@ async fn query(
     headers: HeaderMap,
     Json(args): Json<Value>,
 ) -> Response {
+    if shared.world().outage {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     let cookie = session(&headers).is_some();
     shared
         .world()
@@ -211,6 +217,9 @@ async fn query(
 }
 
 async fn sync(State(shared): App, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    if shared.world().outage {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     if !signed_in(&shared, &headers) {
         return sign_in_first();
     }
@@ -309,6 +318,7 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                         send(&mut socket, &Server::Closed { stream, error }).await?;
                     }
                     Client::Unsubscribe { .. } => cursor = None,
+                    Client::Ping => send(&mut socket, &Server::Pong).await?,
                     Client::Signal { .. } => {}
                     Client::Check(call) => {
                         send(&mut socket, &Server::Absent { op: call.op }).await?;
@@ -398,6 +408,10 @@ async fn control(
         }
         "lose-next-answer" => world.lose_next_answer = true,
         "release" => world.release += 1,
+        "outage" => {
+            world.outage = args["on"] == json!(true);
+            let _ = shared.wakes.send(Wake::Drop);
+        }
         "log" => {
             let messages = world.messages.len();
             let log = std::mem::take(&mut world.log);

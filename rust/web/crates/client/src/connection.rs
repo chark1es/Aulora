@@ -10,8 +10,7 @@ const LONGEST_DELAY: u64 = 30_000;
 /// A connection that lasted this long starts the delays over.
 const STABLE: u64 = 10_000;
 /// The server's pings are invisible to a page, and a browser can take minutes
-/// to notice that a socket is dead. After this silence, ask for something that
-/// has an answer.
+/// to notice that a socket is dead. After this silence, send one of our own.
 const QUIET: u64 = 25_000;
 /// Without any frame for this long after a question or a command, the
 /// connection counts as lost. Sending a command again is safe.
@@ -295,16 +294,9 @@ impl Connection {
         out
     }
 
-    /// Subscribing again from the same cursor only confirms it, and `Ready`
-    /// proves that the server is there.
     fn ask(&mut self, now: u64, out: &mut Effects) {
-        if let Some((stream, cursor)) = self.streams.iter().next() {
-            out.push(subscribe(stream, *cursor));
-            self.asked = Some(now);
-        } else {
-            // Without a stream there is nothing to miss.
-            self.heard = now;
-        }
+        out.push(Effect::Send(Client::Ping));
+        self.asked = Some(now);
     }
 
     /// Asks for a new snapshot too when the stream is already open, for a
@@ -486,6 +478,8 @@ impl Connection {
                 }
             }
             Server::Failed { op, error } => self.failed(op, error, now, &mut out),
+            // Hearing it was the point.
+            Server::Pong => {}
             Server::Absent { .. } | Server::Invalid => {}
             Server::SignInRequired => return self.sign_out(),
         }
@@ -795,14 +789,8 @@ mod tests {
     #[test]
     fn a_silent_server_is_asked_and_then_dropped() {
         let mut c = online();
-        c.subscribe("chat:a");
-        c.received(snapshot(4), 0);
-        assert_eq!(sent(&c.tick(QUIET)).len(), 1);
-        let ready = Server::Ready {
-            stream: "chat:a".into(),
-            cursor: 4,
-        };
-        c.received(ready, QUIET + 10);
+        assert_eq!(sent(&c.tick(QUIET)), [Client::Ping]);
+        assert!(told(&c.received(Server::Pong, QUIET + 10)).is_empty());
         assert_eq!(c.link(), Link::Online);
         let asked = 2 * QUIET + 10;
         assert_eq!(sent(&c.tick(asked)).len(), 1);

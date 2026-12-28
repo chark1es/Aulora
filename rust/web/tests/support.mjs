@@ -44,3 +44,21 @@ export async function start(page, path = "/") {
   await page.goto(path);
   await expect(page.locator("#starting")).toHaveCount(0, { timeout: 30_000 });
 }
+
+/** Returns a function that delivers a push to this origin's worker. */
+export async function pusher(page, origin) {
+  const session = await page.context().newCDPSession(page);
+  const registrations = [];
+  session.on("ServiceWorker.workerRegistrationUpdated", (event) =>
+    registrations.push(...event.registrations),
+  );
+  await session.send("ServiceWorker.enable");
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(() => registrations.length).toBeGreaterThan(0);
+  return () =>
+    session.send("ServiceWorker.deliverPushMessage", {
+      origin,
+      registrationId: registrations.at(-1).registrationId,
+      data: JSON.stringify({ title: "Mira", body: "private words" }),
+    });
+}
