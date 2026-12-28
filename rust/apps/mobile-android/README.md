@@ -11,6 +11,13 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 | Chat, drafts and the outbox | Next |
 | Joining a workspace with an invite link or code, or without one where that is allowed | The same |
 
+### Before a release
+
+- An app icon. There is none yet.
+- Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
+- The licences of everything in the app, on a screen under "About".
+- The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
+
 ## Servers and certificates
 
 A typed address means HTTPS, except on the phone itself. Before anything else goes to a server, the
@@ -226,6 +233,9 @@ such as `io.netty` and `io.grpc`, belong to Android's Gradle plugin and only bui
 | `com.google.android.gms` | How Firebase reaches Google's services on the phone. It isn't those services | Android's SDK terms, not open source |
 | `androidx.datastore`, Okio, `androidx.fragment`, `lifecycle` and others | Firebase and the row above need them | Apache-2.0, and BSD-3-Clause for a copy of protobuf |
 | Kotlin and its coroutines | The libraries are written in it | Apache-2.0 |
+
+The Android plugin would add a list of these libraries that only Google can read. That is switched off, and
+the checks refuse a package that has it.
 
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.
