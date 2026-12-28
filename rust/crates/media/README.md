@@ -133,6 +133,8 @@ only draws `transcriber`, and offers these:
   So whoever joins muted is never asked for it, and can listen without it. Ask the system
   before the first `Mute(false)`, and don't send that if the person refuses. Once open it
   stays open for the call, and muting stops the track.
+  It plays by itself too, and LiveKit's SDK has no way to make one person louder or quieter. So there `Volume` 0 stops
+  the sound of a person, and any other number lets it through as it is.
 - **Pictures on phones.** `Engine::draw(tile, sink)` gives each new picture of a visible tile to the app, as three
   planes in memory that is only there for that call. Copy them once: with `Planes::write_nv12` into a `CVPixelBuffer`,
   or into three textures on Android. Turn by `rotation` first, and mirror after that. Set the sink again in each call.

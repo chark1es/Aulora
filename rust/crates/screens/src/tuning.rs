@@ -2,15 +2,15 @@
 //! and what the app keeps of it.
 //!
 //! The page has only what does something on a phone in this version. The system itself takes
-//! care of noise, echo and levels, and nobody can turn their camera on yet. What 1.x said about
-//! the camera is kept all the same, above all that someone hides what is behind them.
+//! care of noise, echo and levels. What 1.x said about the camera is kept all the same, above all
+//! that someone hides what is behind them.
 
-use aulora_media::settings::Settings;
+use aulora_media::settings::{CameraResolution, Settings};
 use serde_json::{Value, json};
 
 use crate::{
     Client,
-    calling::Act,
+    calling::{Act, Calling},
     chat::Hint,
     rows::List,
     view::{Action, Shape, Sign, View},
@@ -84,6 +84,36 @@ impl Tuning {
     }
 }
 
+/// The sizes of a camera's picture, with the names of the desktop.
+const QUALITY: [(CameraResolution, &str, &str); 3] = [
+    (CameraResolution::P360, "360p", "Uses the least data"),
+    (CameraResolution::P720, "720p", ""),
+    (CameraResolution::P1080, "1080p", "Uses the most data"),
+];
+
+impl Calling {
+    /// What can also be changed in the middle of a call. It counts at once.
+    pub(crate) fn choices(&self, account: u64, list: &mut List<'_>) {
+        let settings = &self.tuning.settings;
+        list.heading("Your voice");
+        let turn = Action::Call(account, Act::PushToTalk(!settings.push_to_talk));
+        let detail = "You’re only heard while you hold the button in the call";
+        let row = list.tap("push to talk", "Push to talk", detail, turn, "Change");
+        row.check = Some(settings.push_to_talk);
+        row.sign = Sign::Switch;
+        if !self.camera.is_there() {
+            return;
+        }
+        list.heading("Camera quality");
+        for (size, name, detail) in QUALITY {
+            let choose = Action::Call(account, Act::Quality(size));
+            let row = list.tap(name, name, detail, choose, "Choose");
+            row.check = Some(settings.video_resolution == size);
+            row.sign = Sign::One;
+        }
+    }
+}
+
 /// How someone comes into a call, here and right before one. `microphone` is what the system said
 /// about it, if it was asked.
 pub(crate) fn joining(
@@ -152,6 +182,22 @@ impl Client {
         self.keep_tuning();
     }
 
+    pub(crate) fn push_to_talk(&mut self, on: bool) {
+        // The engine lets go of the button too.
+        self.talk(false);
+        self.calling.tuning.settings.push_to_talk = on;
+        self.calling.tuning.is_own = true;
+        self.keep_tuning();
+        self.follow_tuning();
+    }
+
+    pub(crate) fn choose_quality(&mut self, size: CameraResolution) {
+        self.calling.tuning.settings.video_resolution = size;
+        self.calling.tuning.is_own = true;
+        self.keep_tuning();
+        self.follow_tuning();
+    }
+
     fn keep_tuning(&mut self) {
         let text = self.calling.tuning.text();
         // Only the last one matters.
@@ -165,7 +211,8 @@ impl Client {
         let mut list = List::new(own, &mut self.numbers, "tuning".into());
         let joins_muted = self.calling.tuning.settings.join_muted;
         joining(account, joins_muted, self.calling.microphone, &mut list);
-        list.heading("Your voice");
+        self.calling.choices(account, &mut list);
+        list.heading("What this phone does");
         let detail = "This phone reduces noise and echo, and keeps your level steady";
         list.row("sound", "Noise and echo", detail);
         Some(View {

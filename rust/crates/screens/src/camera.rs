@@ -70,6 +70,10 @@ pub(crate) struct Own {
 }
 
 impl Own {
+    pub fn is_there(&self) -> bool {
+        self.is_there
+    }
+
     pub fn describe(&self, view: &CallView) -> Option<Camera> {
         self.is_there.then_some(Camera {
             is_on: view.media.camera,

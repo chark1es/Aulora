@@ -21,7 +21,9 @@ pub use aulora_media::audio::Cue;
 use aulora_media::{
     control::{CallKind, JoinTarget, Refusal},
     engine::{CallView, Command, Engine, ParticipantView, Phase, TileKey},
+    quality::Stage as Reduction,
     session::TranscriptNotice,
+    settings::CameraResolution,
     transport::Source,
 };
 
@@ -31,9 +33,10 @@ use crate::{
     camera::{Camera, Own, trouble},
     chat::Hint,
     own_screen::{self, OwnScreen},
+    rows::List,
     seeing::{Seen, main},
     tuning::Tuning,
-    view::{Action, Button, Face, Shape, View},
+    view::{Action, Button, Face, Shape, Sign, View},
 };
 
 const NO_MICROPHONE: &str =
@@ -54,6 +57,21 @@ pub enum Act {
     Mute(bool),
     /// Turns the sound of the others off or on.
     Deafen(bool),
+    /// For push-to-talk: the button is held down, or was let go. A screen reader can't hold one,
+    /// so there each press turns it around: see [`Call::is_talking`].
+    Talk(bool),
+    /// Undoes what a poor connection did to the camera.
+    UndoReduction,
+    /// They have read that, and it may stay so.
+    AcceptReduction,
+    /// Shows whom they hear, and what else can be changed in a call.
+    Adjust,
+    /// Whether this person alone hears someone, by the ID of that person.
+    Hear(String, bool),
+    /// To be heard only while the button is held.
+    PushToTalk(bool),
+    /// How large the picture of their camera is at most.
+    Quality(CameraResolution),
     /// Yes to moving the call here from another device.
     TakeOver,
     /// Yes to putting everyone out who isn’t invited to the meeting.
@@ -183,6 +201,13 @@ pub struct Call {
     pub stage: Vec<Shown>,
     pub is_muted: bool,
     pub is_deafened: bool,
+    /// They are heard only while they hold a button, and could be heard now.
+    pub holds: bool,
+    /// They hold it.
+    pub is_talking: bool,
+    /// A poor connection has made their camera smaller or turned it off. It is in `state` too,
+    /// and there are buttons for it.
+    pub is_reduced: bool,
     /// Nothing if this app has none.
     pub camera: Option<Camera>,
     /// Whether there is a picture for a small window, this app can show one, and the workspace
@@ -258,10 +283,13 @@ impl Call {
         } else {
             "Turn sound off"
         };
-        let mut all = vec![
+        // Its words stay while someone holds it, or an app would make a new one under the finger.
+        let talk = self.holds.then_some((Act::Talk(true), "Hold to talk"));
+        let mut all: Vec<_> = talk.into_iter().collect();
+        all.extend([
             (Act::Mute(!self.is_muted), mute),
             (Act::Deafen(!self.is_deafened), deafen),
-        ];
+        ]);
         // Not before others could see it.
         let camera = self
             .camera
@@ -274,6 +302,10 @@ impl Call {
             .screen
             .filter(|_| self.state.is_none() || self.since.is_some());
         all.extend(screen.map(own_screen::button));
+        if self.is_reduced {
+            all.push((Act::UndoReduction, "Undo"));
+            all.push((Act::AcceptReduction, "Dismiss"));
+        }
         all.push((Act::Leave, "Leave call"));
         all
     }
@@ -300,6 +332,13 @@ pub(crate) struct Calling {
     notice_drawn: bool,
     /// Why the last thing that they did went nowhere.
     unsent: Option<&'static str>,
+    /// They hold the button of push-to-talk.
+    talks: bool,
+    /// What they have read about their camera, and don't want to undo.
+    accepted: Option<Reduction>,
+    /// Whom they don't want to hear, as long as the app runs, and of whom the engine knows it.
+    hushed: BTreeSet<String>,
+    told_hushed: BTreeSet<String>,
     /// The meeting that they joined last, by its account. Any other call takes its place.
     pub meeting: Option<(u64, Id)>,
     outputs: Vec<Output>,
@@ -460,6 +499,7 @@ impl Client {
         };
         self.look_at_stage();
         self.follow_seats();
+        self.follow_hushed();
         self.follow_notice();
         self.settled(&mut out, now);
         out
@@ -497,6 +537,8 @@ impl Client {
         {
             return None;
         }
+        let reduced = words::reduced(&view);
+        let reduced = reduced.filter(|_| calling.accepted != Some(view.reduction));
         // The engine knows it from the answer already. The stream can say it later.
         let channel = snapshot.and_then(|call| Id::new(call.channel.as_ref()?.0.as_str()));
         let stage = self.stage(account, &view);
@@ -508,7 +550,7 @@ impl Client {
             },
             state: match view.phase {
                 // What is wrong now comes first, because it passes.
-                Phase::Connected => trouble(&view).or_else(|| {
+                Phase::Connected => trouble(&view).or(reduced).or_else(|| {
                     let is_unrung = live.is_some_and(|live| live.unrung);
                     is_unrung.then_some(words::UNRUNG)
                 }),
@@ -520,6 +562,12 @@ impl Client {
             stage,
             is_muted: view.media.muted,
             is_deafened: view.media.deafened,
+            holds: goes_on
+                && calling.tuning.settings.push_to_talk
+                && !view.media.muted
+                && !view.media.deafened,
+            is_talking: calling.talks,
+            is_reduced: goes_on && reduced.is_some(),
             camera: calling.camera.describe(&view),
             screen: calling.screen.describe(&view),
             is_interrupted: view.interrupted,
@@ -649,12 +697,29 @@ impl Client {
             Act::Float => self.hints.push(Hint::Float),
             Act::Mute(true) => {
                 self.calling.wants = false;
+                // Its button goes, and nobody may be heard later because a finger was on it.
+                self.talk(false);
                 self.order(account, Command::Mute(true));
             }
             Act::Mute(false) => self.speak(account),
             Act::Deafen(deafened) => {
+                self.talk(false);
                 self.order(account, Command::Deafen(*deafened));
             }
+            Act::Talk(on) => self.talk(*on),
+            Act::UndoReduction => {
+                self.order(account, Command::UndoReduction);
+            }
+            Act::AcceptReduction => {
+                let view = self.calling.calls.as_ref().and_then(Calls::view);
+                self.calling.accepted = view.map(|(_, view)| view.reduction);
+            }
+            Act::Adjust => {
+                self.panes.push(account, Pane::Adjust);
+            }
+            Act::Hear(user, on) => self.hear(account, user, *on),
+            Act::PushToTalk(on) => self.push_to_talk(*on),
+            Act::Quality(size) => self.choose_quality(*size),
             Act::Leave => {
                 self.calling.wants = false;
                 self.calling.camera.forget();
@@ -757,6 +822,99 @@ impl Client {
         }
     }
 
+    /// The button of push-to-talk went down or up.
+    pub(crate) fn talk(&mut self, on: bool) {
+        if self.calling.talks == on {
+            return;
+        }
+        let view = self.calling.calls.as_ref().and_then(Calls::view);
+        let view = view.filter(|(_, view)| view.phase != Phase::Idle);
+        // Whoever lets go is quiet, whatever has become of the call or of the choice.
+        self.calling.talks = on && view.is_some() && self.calling.tuning.settings.push_to_talk;
+        if let Some((account, _)) = view {
+            self.order(account, Command::Talk(self.calling.talks));
+        }
+    }
+
+    /// Whether this person alone hears someone. The others go on hearing them.
+    fn hear(&mut self, account: u64, user: &str, on: bool) {
+        if on {
+            self.calling.hushed.remove(user);
+            self.calling.told_hushed.remove(user);
+            self.order(account, Command::Volume(user.into(), 1.));
+        } else {
+            self.calling.hushed.insert(user.to_owned());
+            self.follow_hushed();
+        }
+    }
+
+    /// Tells the engine of this call whom they don't want to hear, also of those who come later.
+    fn follow_hushed(&mut self) {
+        let view = self.calling.calls.as_ref().and_then(Calls::view);
+        let Some((account, view)) = view.filter(|(_, view)| view.phase != Phase::Idle) else {
+            // The next call can have another engine.
+            self.calling.told_hushed.clear();
+            return;
+        };
+        let others = view.participants.iter().filter(|one| !one.is_self);
+        let others = others.map(|one| one.row.user.0.clone());
+        let calling = &self.calling;
+        let is_new =
+            |user: &String| calling.hushed.contains(user) && !calling.told_hushed.contains(user);
+        let new: Vec<String> = others.filter(is_new).collect();
+        for user in new {
+            self.order(account, Command::Volume(user.as_str().into(), 0.));
+            self.calling.told_hushed.insert(user);
+        }
+    }
+
+    /// Whom they hear in this call, and what else can be changed in it.
+    pub(crate) fn adjust_view(&mut self, account: u64, notice: Option<String>) -> Option<View> {
+        let (number, view) = self.calling.calls.as_ref()?.view()?;
+        let own = self
+            .accounts
+            .account(account)
+            .filter(|_| number == account)?;
+        let mut list = List::new(own, &mut self.numbers, "adjust".into());
+        list.heading("Who you hear");
+        let others = view.participants.iter().filter(|one| !one.is_self);
+        let mut is_alone = true;
+        for person in others {
+            is_alone = false;
+            let user = &person.row.user.0;
+            let is_heard = !self.calling.hushed.contains(user);
+            let turn = Action::Call(account, Act::Hear(user.clone(), !is_heard));
+            let detail = if is_heard {
+                ""
+            } else {
+                "Only you don’t hear them"
+            };
+            let row = list.tap(
+                &format!("hear {user}"),
+                name(own, person),
+                detail,
+                turn,
+                "Change",
+            );
+            row.check = Some(is_heard);
+            row.sign = Sign::Switch;
+        }
+        if is_alone {
+            list.row("alone", "Nobody else is here", "");
+        }
+        self.calling.choices(account, &mut list);
+        Some(View {
+            shape: Shape {
+                title: "Sound and people".into(),
+                goes_back: true,
+                ..Shape::default()
+            },
+            status: notice,
+            busy: false,
+            rows: list.rows,
+        })
+    }
+
     /// The system's answer to [`Hint::Microphone`], or what it already knows.
     pub fn microphone(&mut self, allowed: bool, now: Now) -> Vec<Do> {
         self.calling.microphone = Some(allowed);
@@ -840,10 +998,17 @@ impl Client {
     /// The screen of the call. The app draws it from [`Client::call`].
     pub(crate) fn call_view(&self, notice: Option<String>) -> View {
         let call = self.call();
+        let is_on = call.as_ref().is_some_and(Call::is_on);
+        let adjust = call.as_ref().filter(|_| is_on).map(|call| {
+            let adjust = Action::Call(call.account, Act::Adjust);
+            Button::other(adjust, "Sound and people")
+        });
         let title = call.map_or_else(|| "Call".into(), |call| call.title);
         View {
             shape: Shape {
                 title,
+                // It stands in the bar above the call.
+                buttons: adjust.into_iter().collect(),
                 goes_back: true,
                 call: true,
                 ..Shape::default()
@@ -869,7 +1034,10 @@ impl Client {
             self.calling.wants = false;
             self.calling.camera.forget();
             self.calling.screen.forget();
-            self.panes.cut(|pane| *pane == Pane::Reveal);
+            self.calling.accepted = None;
+            self.talk(false);
+            self.panes
+                .cut(|pane| matches!(pane, Pane::Reveal | Pane::Adjust));
         }
     }
 }

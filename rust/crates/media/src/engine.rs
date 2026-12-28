@@ -120,7 +120,8 @@ pub enum Command {
     ReduceVideo(bool),
     /// How large a tile is drawn, or `None` when it isn't.
     Show(TileKey, Option<(u32, u32)>),
-    /// 0 to 2, for one person.
+    /// 0 to 2, for one person. A phone plays the sound itself and can't make one person louder or
+    /// quieter, so there they are heard at any number but 0.
     Volume(UserId, f32),
     Settings(Box<Settings>),
     /// Runs the microphone's meter outside a call, for the settings page.
@@ -1390,6 +1391,13 @@ impl Driver {
                 };
                 self.shared.mixer.set_line_volume(track, *volume);
             }
+        }
+        if self.hosts.transport.records()
+            && let Some(connection) = &self.connection
+        {
+            let is_hushed = |user: &UserId| self.volumes.get(user) == Some(&0.0);
+            let hushed = self.session.others().filter(|row| is_hushed(&row.user));
+            connection.hush(hushed.map(|row| row.identity.clone()).collect());
         }
     }
 

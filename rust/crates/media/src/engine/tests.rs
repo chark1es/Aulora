@@ -375,6 +375,9 @@ impl Connection for Joining {
     fn admit(&self, seats: HashSet<SeatIdentity>) {
         *self.0.admitted.lock().unwrap() = seats;
     }
+    fn hush(&self, seats: HashSet<SeatIdentity>) {
+        self.0.note(format!("hush {}", seats.len()));
+    }
     fn show(&self, _: &TrackKey, size: Option<(u32, u32)>) {
         self.0.note(format!("show {size:?}"));
     }
@@ -1557,6 +1560,35 @@ fn a_phone_is_silent_until_the_notice_has_stood_and_the_key_is_down() {
         // They chose nothing, so others see them as they were.
         assert!(!rig.view.borrow().media.muted);
     });
+}
+
+#[test]
+fn a_phone_leaves_out_whom_one_person_does_not_want_to_hear() {
+    for records in [true, false] {
+        limited(Clock::Paused, move || async move {
+            let mut rig = Rig::new(plain());
+            *rig.room.records.lock().unwrap() = records;
+            rig.join().await;
+            let room = Arc::clone(&rig.room);
+            let last = || {
+                let log = room.log.lock().unwrap();
+                let mut lines = log.iter().filter(|line| line.starts_with("hush"));
+                lines.next_back().cloned()
+            };
+            rig.engine.send(Command::Volume("ana".into(), 0.));
+            if !records {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(last(), None, "the engine mixes the sound itself");
+                return;
+            }
+            rig.seen("silence", || last().as_deref() == Some("hush 1"))
+                .await;
+            // Nothing between is possible there, so whoever is quieter elsewhere is heard.
+            rig.engine.send(Command::Volume("ana".into(), 0.5));
+            rig.seen("their voice", || last().as_deref() == Some("hush 0"))
+                .await;
+        });
+    }
 }
 
 #[test]

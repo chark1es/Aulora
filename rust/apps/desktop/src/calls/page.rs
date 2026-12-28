@@ -545,6 +545,21 @@ impl CallsView {
                 .child(div().flex().child(stay));
             all.push(notice.into_any_element());
         }
+        if let Some(words) = self.calling.read(cx).reduced() {
+            let undo = Command::UndoReduction;
+            let undo = self.tells("reduced.undo", "Undo", Kind::Other, undo, cx);
+            let read = self.act("reduced.read", "Dismiss", Kind::Other, cx, |this, _, cx| {
+                this.calling
+                    .update(cx, |calling, cx| calling.accept_reduction(cx));
+            });
+            let notice = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(kit::status(colors, self.id("reduced"), words, true))
+                .child(div().flex().gap_2().child(undo).child(read));
+            all.push(notice.into_any_element());
+        }
         let waits = self.calling.read(cx).guests_wait(cx);
         // The panel says it too, with the answers.
         if let Some(words) = waits.filter(|_| self.beside != Some(Beside::Guests)) {

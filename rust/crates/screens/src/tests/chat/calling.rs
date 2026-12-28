@@ -3,7 +3,7 @@
 use super::*;
 use crate::calling::{Act, Call, Person, Question};
 use aulora_calls::{MakeHosts, fixtures};
-use aulora_media::settings::BackgroundEffect;
+use aulora_media::settings::{BackgroundEffect, CameraResolution};
 use std::{
     thread::sleep,
     time::{Duration, Instant},
@@ -152,6 +152,9 @@ fn call() -> Call {
         stage: vec![],
         is_muted: true,
         is_deafened: false,
+        holds: false,
+        is_talking: false,
+        is_reduced: false,
         camera: None,
         can_float: false,
         screen: None,
@@ -203,6 +206,58 @@ fn a_call_says_how_it_is_and_what_can_be_done() {
     };
     assert!(refused.is_on());
     assert_eq!(ended.buttons(), [(Act::Dismiss, "Close")]);
+}
+
+#[test]
+fn a_poor_connection_has_a_way_back_and_the_button_to_talk_stays_first() {
+    let holds = Call {
+        holds: true,
+        is_muted: false,
+        ..call()
+    };
+    let names = |call: &Call| {
+        call.buttons()
+            .iter()
+            .map(|(_, name)| *name)
+            .collect::<Vec<_>>()
+    };
+    let usual = ["Hold to talk", "Mute", "Turn sound off", "Leave call"];
+    assert_eq!(names(&holds), usual);
+    // An app draws new buttons for new words, and a finger is on this one.
+    let talks = Call {
+        is_talking: true,
+        ..holds.clone()
+    };
+    assert_eq!(talks.buttons(), holds.buttons());
+    let reduced = Call {
+        is_reduced: true,
+        ..call()
+    };
+    let last = ["Undo", "Dismiss", "Leave call"];
+    assert_eq!(names(&reduced)[2..], last);
+    assert!(!reduced.keeps_buttons(&call()));
+}
+
+#[test]
+fn what_counts_in_calls_is_chosen_once_for_all() {
+    let mut phone = phone(true, &[]);
+    phone.client.with_camera();
+    joins_muted(&mut phone);
+    let talk = phone.row("Push to talk");
+    assert_eq!((talk.check, talk.sign), (Some(false), Sign::Switch));
+    phone.act(&talk.tap.unwrap().0);
+    let small = phone.row("360p");
+    assert_eq!((small.check, small.sign), (Some(false), Sign::One));
+    phone.act(&small.tap.unwrap().0);
+    assert_eq!(phone.row("360p").check, Some(true));
+    assert_eq!(phone.row("720p").check, Some(false));
+    let text = kept(&mut phone).unwrap();
+    // Another start.
+    let mut phone = Phone::new();
+    phone.client.use_call_settings(Some(&text));
+    let settings = phone.client.call_settings();
+    assert!(settings.push_to_talk);
+    assert_eq!(settings.video_resolution, CameraResolution::P360);
 }
 
 #[test]

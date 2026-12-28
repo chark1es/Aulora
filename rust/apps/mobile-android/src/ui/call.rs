@@ -1,7 +1,11 @@
 //! The screen of the call that someone is in: what is happening, the pictures of others, who is
 //! there, and the buttons.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use aulora_screens::{
     calling::{Act, Call, Person},
@@ -11,14 +15,71 @@ use aulora_tokens::{Size, space};
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
-use super::{FIRST_BUTTON, parts::Line, stage::Stage};
+use super::{
+    FIRST_BUTTON,
+    parts::{Buttons, Line},
+    stage::Stage,
+};
 use crate::{android::*, app::App, call, small};
 
-/// As many buttons as there ever are, except for the one of the output: two for one's own camera
-/// and one for one's own screen are among them. The last one leaves the call, so one too few would
-/// keep people in it.
-const BUTTONS: jint = 6;
+/// As many buttons as there ever are, except for the one of the output: one to talk, two for one's
+/// own camera, one for one's own screen and two about a poor connection are among them. The last
+/// one leaves the call, so one too few would keep people in it.
+const BUTTONS: jint = 9;
 const OUTPUT_BUTTON: jint = 110;
+/// The first of those beside the title.
+const HEADER_BUTTON: jint = 120;
+
+// Values of `MotionEvent`.
+const ACTION_DOWN: jint = 0;
+const ACTION_UP: jint = 1;
+const ACTION_CANCEL: jint = 3;
+/// Android turns a finger that goes up into a click, a moment later. That is no second press.
+const CLICK_COMES: Duration = Duration::from_millis(500);
+
+/// The button of push-to-talk that is on the screen, and the finger on it.
+#[derive(Default)]
+struct Talk {
+    button: RefCell<Option<Global<Button<'static>>>>,
+    is_held: Cell<bool>,
+    let_go: Cell<Option<Instant>>,
+}
+
+thread_local! {
+    static TALK: Talk = Talk::default();
+}
+
+/// A touch of the window, which goes on to the views afterwards. Android has no click for a finger
+/// that stays, so whoever holds the button to talk is found by its place.
+pub fn touched(env: &mut Env, app: &Rc<App>, touch: &MotionEvent) -> Result<()> {
+    match touch.get_action_masked(env)? {
+        ACTION_DOWN => {
+            let button = TALK.with(|talk| {
+                let button = talk.button.borrow();
+                button
+                    .as_ref()
+                    .map(|own| env.new_local_ref(own))
+                    .transpose()
+            })?;
+            let Some(button) = button else { return Ok(()) };
+            let view: &View = button.as_ref();
+            let (left, top) = place_of(env, view)?;
+            let (wide, high) = (view.get_width(env)?, view.get_height(env)?);
+            let (x, y) = (touch.get_x(env)? as jint, touch.get_y(env)? as jint);
+            let is_on = (left..left + wide).contains(&x) && (top..top + high).contains(&y);
+            if !is_on {
+                return Ok(());
+            }
+            TALK.with(|talk| talk.is_held.set(true));
+            app.act_in_call(env, Act::Talk(true))
+        }
+        ACTION_UP | ACTION_CANCEL if TALK.with(|talk| talk.is_held.replace(false)) => {
+            TALK.with(|talk| talk.let_go.set(Some(Instant::now())));
+            app.act_in_call(env, Act::Talk(false))
+        }
+        _ => Ok(()),
+    }
+}
 
 const INTERRUPTED: &str = "Something else has the sound now.";
 
@@ -42,6 +103,10 @@ pub struct CallScreen {
     /// The first one stands out. What they do changes, and they stay.
     buttons: Vec<Global<Button<'static>>>,
     acts: RefCell<Vec<(Act, &'static str)>>,
+    /// What a screen reader has heard about the button to talk.
+    talks: Cell<Option<bool>>,
+    /// Beside the title.
+    more: Buttons,
     output: Line,
     /// What scrolls. Its height is as much as someone sees at once.
     scroll: Global<ScrollView<'static>>,
@@ -72,6 +137,8 @@ impl CallScreen {
         };
         let frame = Frame::new(env, host, number, &heading, palette.bg)?;
         show_if(env, frame.header.as_ref(), !is_small)?;
+        let more = Buttons::in_header(env, host, number, (&frame, &heading), HEADER_BUTTON)?;
+        more.show(env, host, &view.shape.buttons)?;
         let notice = style.text(env, context, Size::Copy, palette.text, &style.body)?;
         let view: &View = notice.as_ref();
         view.set_background_color(env, argb(palette.accent_soft))?;
@@ -138,6 +205,8 @@ impl CallScreen {
             state: Line::new(env, &state)?,
             buttons,
             acts: RefCell::default(),
+            talks: Cell::new(None),
+            more,
             output: Line::new(env, output.as_ref())?,
             scroll: env.new_global_ref(&scroll)?,
             stage,
@@ -238,8 +307,35 @@ impl CallScreen {
                 text.set_text_color(env, argb(color))?;
             }
         }
+        // The small window has none, and the screen below it may still be there.
+        if !self.is_small {
+            let first = new.first().map(|(act, _)| act.clone());
+            let holds = matches!(first, Some(Act::Talk(_)));
+            let button = self.buttons.first().filter(|_| holds);
+            let button = button.map(|own| env.new_global_ref(own)).transpose()?;
+            TALK.with(|talk| talk.button.replace(button));
+        }
         self.acts.replace(new);
         Ok(())
+    }
+
+    /// A screen reader says whether they are heard now. Nobody else needs the words, because the
+    /// button is under their finger.
+    fn show_talking(&self, env: &mut Env, call: &Call) -> Result<()> {
+        let now = call.holds.then_some(call.is_talking);
+        if self.talks.replace(now) == now {
+            return Ok(());
+        }
+        let Some(button) = self.buttons.first() else {
+            return Ok(());
+        };
+        let words = match now {
+            Some(true) => "Hold to talk, on",
+            Some(false) => "Hold to talk, off",
+            // It is another button now, and called what stands on it.
+            None => "",
+        };
+        name(env, button.as_ref(), words)
     }
 
     /// Whether all of the notice is on the screen. Large letters on a small phone can take more
@@ -284,6 +380,9 @@ impl Screen for CallScreen {
 
     fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
         self.app.notice_shown(false);
+        if !self.is_small {
+            TALK.with(|talk| talk.button.take());
+        }
         self.base
             .root
             .get_view_tree_observer(env)?
@@ -300,10 +399,22 @@ impl Screen for CallScreen {
         if id == OUTPUT_BUTTON {
             return call::switch_output(env);
         }
+        if let Some(action) = self.more.action(id) {
+            return self.app.act(env, &action, &Typed::default());
+        }
         let at = usize::try_from(id - FIRST_BUTTON).ok();
         let act = at.and_then(|at| self.acts.borrow().get(at).map(|(act, _)| act.clone()));
         let act = act.or_else(|| self.stage.act(id));
         match act {
+            // From a screen reader or a keyboard, which can't hold it. A finger has been here.
+            Some(Act::Talk(_)) => {
+                let let_go = TALK.with(|talk| talk.let_go.take());
+                if let_go.is_some_and(|then| then.elapsed() < CLICK_COMES) {
+                    return Ok(());
+                }
+                let talks = self.app.call().is_some_and(|call| call.is_talking);
+                self.app.act_in_call(env, Act::Talk(!talks))
+            }
             Some(act) => self.app.act_in_call(env, act),
             None => Ok(()),
         }
@@ -320,7 +431,11 @@ impl Screen for CallScreen {
         let Some(call) = self.app.call() else {
             return Ok(());
         };
-        let status = self.app.view().and_then(|view| view.status);
+        let view = self.app.view();
+        if let Some(view) = view.as_ref().filter(|view| view.shape.call) {
+            self.more.show(env, host, &view.shape.buttons)?;
+        }
+        let status = view.and_then(|view| view.status);
         // Nobody is left to be seen in the small window, so it says at least where they are.
         let is_empty = self.is_small && small::one(&call.stage).is_none();
         let said = state(&call, status).or_else(|| is_empty.then(|| call.title.clone()));
@@ -335,6 +450,7 @@ impl Screen for CallScreen {
         });
         let is_new = self.notice.say(env, notice.as_deref())?;
         self.show_buttons(env, host, call.buttons())?;
+        self.show_talking(env, &call)?;
         // One is no choice.
         let output = call
             .outputs
@@ -370,6 +486,9 @@ mod tests {
             stage: vec![],
             is_muted: true,
             is_deafened: false,
+            holds: false,
+            is_talking: false,
+            is_reduced: false,
             camera: None,
             can_float: false,
             screen: None,
