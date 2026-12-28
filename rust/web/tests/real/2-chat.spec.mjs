@@ -13,6 +13,7 @@ import {
   row,
   stage,
   test,
+  titled,
   view,
   write,
 } from "./people.mjs";
@@ -35,7 +36,7 @@ test("two people talk, and the client says nothing to the console", async ({
   owner.context.on("weberror", (error) => errors.push(String(error.error())));
   const [mine, theirs] = [await owner.open(`/chat/${id}`), await theo.open(`/chat/${id}`)];
   await expect(heading(mine)).toHaveText(/^field-guide/);
-  await expect(mine).toHaveTitle(/^field-guide.* · Aulora$/);
+  await expect(mine).toHaveTitle(titled("field-guide.*"));
   await write(theirs, "The trail is **open** again");
   await expect(row(mine, "The trail is open again")).toHaveCount(1);
   await expect(row(mine, "The trail").locator("strong")).toHaveText("open");

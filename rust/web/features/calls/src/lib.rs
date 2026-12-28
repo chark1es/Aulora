@@ -18,7 +18,6 @@ mod ring;
 mod rooms;
 mod stage;
 mod text;
-mod tone;
 
 pub use aulora_client_calls::moderate::Powers;
 pub use aulora_web_call::Filter;

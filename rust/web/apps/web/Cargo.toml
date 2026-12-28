@@ -21,6 +21,7 @@ aulora-web-github.workspace = true
 aulora-web-identity.workspace = true
 aulora-web-meetings.workspace = true
 aulora-web-notes.workspace = true
+aulora-web-notices.workspace = true
 aulora-web-server.workspace = true
 aulora-web-shell.workspace = true
 aulora-web-workspace.workspace = true

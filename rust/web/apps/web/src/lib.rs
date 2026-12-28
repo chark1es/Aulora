@@ -12,6 +12,7 @@ use wasm_bindgen::prelude::*;
 /// Each package adds its lines, in the order of the rail.
 fn features() -> Vec<Box<dyn View>> {
     vec![
+        Box::new(parts::WAITING),
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::CALL_PAGE, parts::CALL)),
         Box::new(Later(parts::MEETINGS_PAGE, parts::MEETINGS)),
@@ -34,6 +35,7 @@ fn begin(shell: Shell) {
     aulora_web_workspace::begin(shell, parts::DIALOGS, parts::JOIN, parts::EMOJIS);
     aulora_web_attachments::begin(shell, parts::ATTACHMENTS);
     aulora_web_connections::begin(shell);
+    aulora_web_notices::begin(shell, parts::NOTICES);
     aulora_web_chat::begin(shell, parts::CHAT);
     aulora_web_chat::under_channels(aulora_web_calls::occupants);
     aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE, parts::CALL_VOICE);
@@ -63,6 +65,8 @@ fn facts() -> Facts {
         powers,
         transcribes: aulora_web_meetings::transcribes,
         reads: aulora_web_meetings::reads,
+        silence: aulora_web_notices::silence,
+        declined: aulora_web_notices::declined,
     }
 }
 
@@ -88,6 +92,7 @@ fn above(shell: Shell) -> AnyView {
     view! {
         {aulora_web_identity::above(shell)}
         {aulora_web_workspace::above(shell)}
+        {aulora_web_notices::above(shell)}
         {aulora_web_chat::above(shell)}
         {aulora_web_calls::above(shell, parts::CALLS)}
         {aulora_web_meetings::above(shell, parts::DOORS)}
@@ -137,6 +142,7 @@ pub fn start() {
             parts::PLANNING,
             parts::MEETINGS,
             parts::BOARD,
+            parts::FOR_YOU,
             parts::TRAY,
             parts::ATTACHED,
             parts::DIALOGS,

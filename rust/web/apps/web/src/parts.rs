@@ -131,11 +131,18 @@ pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
 };
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
-    groups: &[aulora_web_identity::Group {
-        section: "connections",
-        title: "Connected accounts",
-        part: CONNECTIONS,
-    }],
+    groups: &[
+        aulora_web_identity::Group {
+            section: "connections",
+            title: "Connected accounts",
+            part: CONNECTIONS,
+        },
+        aulora_web_identity::Group {
+            section: "notifications",
+            title: "Notifications",
+            part: NOTICE_SETTINGS,
+        },
+    ],
 };
 part!(dialogs, draw_dialog, DIALOGS, |_, _| {
     aulora_web_workspace::dialog()
@@ -246,6 +253,29 @@ part!(
 );
 pub const LIBRARY: aulora_web_notes::Notes = aulora_web_notes::Notes { note: NOTE };
 part!(notes, draw_notes, NOTES, feature!(LIBRARY));
+pub const NOTICES: aulora_web_notices::Parts = aulora_web_notices::Parts {
+    engine: NOTICE_ENGINE,
+    channel: NOTICE_CHANNEL,
+};
+part!(notices, run_notices, NOTICE_ENGINE, |shell, place| {
+    aulora_web_notices::engine(shell, place)
+});
+part!(
+    notice_settings,
+    draw_channel,
+    NOTICE_CHANNEL,
+    |shell, place| { aulora_web_notices::channel(shell, place) }
+);
+part!(
+    notice_settings,
+    draw_notices,
+    NOTICE_SETTINGS,
+    |shell, place| { aulora_web_notices::settings(shell, place) }
+);
+pub const WAITING: aulora_web_notices::ForYou = aulora_web_notices::ForYou(FOR_YOU);
+part!(for_you, draw_for_you, FOR_YOU, |shell, place| {
+    aulora_web_notices::for_you(shell, place)
+});
 part!(attached, draw_attached, ATTACHED, |shell, _| {
     aulora_web_attachments::draw_shown(shell)
 });

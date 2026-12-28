@@ -7,7 +7,7 @@
 // PG_CONTAINER names the Docker container with Postgres. Where there is no Docker, PSQL is
 // the program itself, for a Postgres on PG_PORT that asks nobody for a password.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createECDH, createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -39,6 +39,19 @@ const sql = (text, base = "postgres") =>
     ],
     { input: `\\set ON_ERROR_STOP on\n${text}`, stdio: ["pipe", "inherit", "inherit"] },
   );
+const answer = (text, base) =>
+  execFileSync(
+    process.env.PSQL ?? "docker",
+    [
+      ...(process.env.PSQL
+        ? ["-h", "127.0.0.1", "-p", process.env.PG_PORT ?? "55432"]
+        : ["exec", "-i", process.env.PG_CONTAINER ?? "web-pg", "psql"]),
+      ...["-qAtU", "postgres", "-d", base],
+    ],
+    { input: `\\set ON_ERROR_STOP on\n${text}`, stdio: ["pipe", "pipe", "inherit"] },
+  )
+    .toString()
+    .trim();
 sql(`
   DO $$ BEGIN
     CREATE ROLE web_owner LOGIN PASSWORD 'fixture';
@@ -48,6 +61,10 @@ sql(`
 sql(`CREATE DATABASE ${database} OWNER web_owner;`);
 const url = (role) =>
   `postgres://${role}:fixture@127.0.0.1:${process.env.PG_PORT ?? 55432}/${database}`;
+
+/** For pushes. They are of this run only. */
+const vapid = createECDH("prime256v1");
+vapid.generateKeys();
 
 let server;
 /** The tests send more than a person does, so the limit is only there for one
@@ -72,6 +89,9 @@ function launch() {
       S3_ACCESS_KEY: "fixture",
       S3_SECRET_KEY: "fixture-secret",
       AUTH_RATE_LIMIT_MAX: "100000",
+      VAPID_PUBLIC_KEY: vapid.getPublicKey("base64url"),
+      VAPID_PRIVATE_KEY: vapid.getPrivateKey("base64url"),
+      VAPID_SUBJECT: "mailto:operator@example.test",
       AULORA_HOSTED_BOTS: "true",
       BOT_RUNNER_TOKEN: "fixture-runner-token",
       // It draws the pages of a PDF. Without it, only the tests about them fail.
@@ -300,6 +320,7 @@ const kinds = {
   ".css": "text/css; charset=utf-8",
   ".wasm": "application/wasm",
   ".svg": "image/svg+xml",
+  ".png": "image/png",
   ".ttf": "font/ttf",
   ".webmanifest": "application/manifest+json",
 };
@@ -415,6 +436,13 @@ async function control(name, request, response) {
        ON CONFLICT (key) DO UPDATE SET tokens = 0, at = ${until};`,
       database,
     );
+  }
+  // There is no push service here, so this takes its place: it takes every wake that the
+  // server has written down. The browser's half of a push comes from the test.
+  if (name === "pushed") {
+    sql("UPDATE wakes SET state = 'sent' WHERE state = 'waiting';", database);
+    const count = Number(answer("SELECT count(*) FROM wakes WHERE state = 'sent';", database));
+    return json(response, { count });
   }
   if (name === "asked") {
     const list = asked;

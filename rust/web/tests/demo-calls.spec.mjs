@@ -563,7 +563,10 @@ test("it rings above every view, and stops for a no", async ({ page, server, rus
     });
   await calls.change(ringing("first"));
   const card = page.getByRole("region", { name: "Incoming call" });
+  // The sound comes from the notices, which the demo doesn't have.
   await expect(card).toContainText("Mira Solen is calling.");
+  await expect(card.getByRole("button", { name: "Answer" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Decline" })).toBeVisible();
   await expect(heading(page)).toBeFocused();
   await card.getByRole("button", { name: "Decline" }).click();
   await expect(card).toHaveCount(0);

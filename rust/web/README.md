@@ -305,6 +305,30 @@ The words, who may do what, and the checks before a request are in
 says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
 else changes the same text meanwhile, both stand there, and the person chooses.
 
+## Notices
+
+[`aulora-client-notices`](../crates/notices/README.md) decides for every client what is announced.
+[`features/notices`](features/notices/src/lib.rs) adds what a browser needs:
+
+- **The rules.** They are a part that is loaded two seconds after the first screen. [`page.rs`](features/notices/src/page.rs)
+  shows them this page's connection and lists, and [`engine.rs`](features/notices/src/engine.rs) carries out
+  what they decide. The chat's number then leaves out what someone doesn't want to hear of.
+- **The settings.** Few people open them, so they and the menu of a channel are another part. They reach the
+  engine only through [`rules.rs`](features/notices/src/rules.rs). A direct call would tie both parts together.
+  They show and change what is stored in this browser before the engine is there. The rest follows with it.
+- **For you.** [`list.rs`](features/notices/src/list.rs) draws what waits, as a part of its own that also goes
+  through `rules.rs`. The rules have the list, which is the server's, so it is the same on every device.
+- **Several tabs.** Each decides for itself, but [one of them](features/notices/src/stage.rs) shows and plays
+  for all. A notice is a card in the page that has the focus, and otherwise the system shows it.
+- **Sounds.** All are made in [`sound.rs`](features/notices/src/sound.rs), also those of a call. The calls feature
+  says when with `call_sound`, `silence` and `declined`, and somebody's switches and volume decide.
+- **Closed pages.** [`device.rs`](features/notices/src/device.rs) turns push on after a click, and registers this
+  browser again at every visit. A push is empty. The service worker asks the server for its kind and says only
+  that there is something, or that someone calls. A page that is open decides instead, with words.
+- **Quiet times.** The service worker gets the times for four weeks ahead, and not the rule for them. A browser
+  can insist on showing something for a push, and then it comes without a sound.
+- **One channel.** `<ChannelNotices shell channel />` has the choices of a channel, for any dialog.
+
 ## Budget
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
@@ -513,6 +537,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
 | [`features/calls`](features/calls/src/lib.rs) | Being in a call: joining, ringing, the bar and the stage |
 | [`features/meetings`](features/meetings/src/lib.rs) | Planned meetings with their doors, guests with their links, and transcripts |
+| [`features/notices`](features/notices/src/lib.rs) | What someone is told about, sounds, push and devices |
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |

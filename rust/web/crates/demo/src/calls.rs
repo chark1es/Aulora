@@ -225,6 +225,9 @@ pub fn begin(shell: Shell) {
         powers: |_, _| MODERATES.get(),
         transcribes: || true,
         reads: || true,
+        // The demo has no notices, and so nothing that plays a ringtone.
+        silence: |_| {},
+        declined: |_| {},
     };
     aulora_web_calls::begin(shell, facts, ENGINE, VOICE);
 }

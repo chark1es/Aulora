@@ -86,6 +86,9 @@ const limits = [
   ["Later: uploading", /^part-attach\./, 20_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
+  ["Later: notices", /^part-notices\./, 110_000],
+  ["Later: For you", /^part-for_you\./, 20_000],
+  ["Later: settings of notices", /^part-notice_settings\./, 40_000],
   ["Later: lists of files", /^part-files\./, 30_000],
   ["Later: the pages of a PDF", /^part-pages\./, 26_000],
   ["Later: documents and slides", /^part-paper\./, 22_000],
@@ -135,6 +138,12 @@ const waits = {
     ["meetings", "doors", "library", "transcription"],
     750_000,
   ],
+  // It needs the rules, which otherwise come after the first screen.
+  for_you: ["For you, by its link", ["notices", "for_you"], 750_000],
+  // Without the rules (`notices`), because this page doesn't wait for them: it shows and changes
+  // everything that is stored in this browser before they come, and "the settings of this browser
+  // can be changed already" in 14-notices.spec.mjs holds that.
+  notice_settings: ["Settings of notices", ["settings", "notice_settings"], 750_000],
 };
 
 // The script that loads the parts says which shared files each of them needs.

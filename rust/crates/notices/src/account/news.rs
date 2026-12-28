@@ -193,8 +193,8 @@ impl One {
         }
         self.threads_looked = Some(newest);
         let all = self.threads.iter().chain(self.older.iter().flatten());
-        let there: BTreeSet<&Id> = all.map(|one| &one.root.id).collect();
-        self.said.retain(|thread, _| there.contains(thread));
+        let there: Vec<&Id> = all.map(|one| &one.root.id).collect();
+        self.said.retain(|thread, _| there.contains(&thread));
         for question in asks {
             self.want(question);
         }
@@ -209,11 +209,17 @@ impl One {
 
     /// Each thread is there once, and as it was said last.
     fn sort_older(&mut self) {
-        let first = self.threads.iter().map(|one| one.root.id.clone());
-        let mut known: BTreeSet<Id> = first.collect();
+        let mut known: Table<Id, ()> = Table::default();
+        for one in &self.threads {
+            known.insert(one.root.id.clone(), ());
+        }
         if let Some(older) = &mut self.older {
             older.reverse();
-            older.retain(|one| known.insert(one.root.id.clone()));
+            older.retain(|one| {
+                let is_new = !known.contains_key(&one.root.id);
+                known.insert(one.root.id.clone(), ());
+                is_new
+            });
             older.reverse();
         }
     }
@@ -260,7 +266,7 @@ impl One {
             return;
         };
         *looked = Some(looked.unwrap_or(0).max(replies.seq));
-        let mut newest: BTreeMap<Id, Message> = BTreeMap::new();
+        let mut newest: Table<Id, Message> = Table::default();
         for message in replies.messages {
             if let Some(thread) = message
                 .thread
@@ -271,7 +277,7 @@ impl One {
             }
         }
         let mut newest: Vec<(Id, Message)> = newest.into_iter().collect();
-        newest.sort_by_key(|(_, message)| message.seq);
+        sort(&mut newest, |(_, a), (_, b)| a.seq < b.seq);
         let first = newest.len().saturating_sub(GROUP);
         for (thread, message) in newest.drain(first..) {
             self.reply(channel, &thread, Reason::Message, message, cx);
@@ -306,7 +312,7 @@ impl One {
     pub(super) fn all_calls(&mut self, calls: Option<Calls>, cx: &mut Cx<'_>) {
         let Some(calls) = calls else { return };
         // Whoever can't see a call any more didn't miss it.
-        let there: BTreeSet<Id> = calls.calls.iter().map(|call| call.id.clone()).collect();
+        let there: Vec<Id> = calls.calls.iter().map(|call| call.id.clone()).collect();
         self.calls.retain(|id, _| there.contains(id));
         self.rung.retain(|id, _| there.contains(id));
         self.hide(cx, |one| match &one.place {
@@ -347,12 +353,12 @@ impl One {
             self.rung.remove(id);
         } else if over {
             let rung = self.rung.remove(id).is_some();
-            let declined = self.declined.remove(id);
+            let declined = self.declined.remove(id).is_some();
             if let Some(call) = call.as_ref().or(old.as_ref()).filter(|_| rung && !declined) {
                 self.missed(call, cx);
             }
         } else if let Some(call) = call.as_ref().filter(|_| rings) {
-            self.rung.entry(id.clone()).or_insert(server);
+            self.rung.get_or(id.clone(), || server);
             self.ring(call, cx);
         } else if self
             .rung
@@ -402,14 +408,14 @@ impl One {
     }
 
     pub fn decline(&mut self, call: &Id, cx: &mut Cx<'_>) {
-        self.declined.insert(call.clone());
+        self.declined.insert(call.clone(), ());
         let id = format!("ring:{call}");
         self.hide(cx, |one| one.id == id);
     }
 
     pub(super) fn all_meetings(&mut self, all: Option<Meetings>, cx: &mut Cx<'_>) {
         let Some(all) = all else { return };
-        let there: BTreeSet<Id> = all.meetings.iter().map(|one| one.id.clone()).collect();
+        let there: Vec<Id> = all.meetings.iter().map(|one| one.id.clone()).collect();
         let known: Vec<Id> = self.meetings.keys().cloned().collect();
         for id in known.iter().filter(|id| !there.contains(*id)) {
             self.meeting(id, None, false, cx);
@@ -418,12 +424,12 @@ impl One {
             let id = meeting.id.clone();
             self.meeting(&id, Some(meeting), false, cx);
         }
-        let mut doors: BTreeMap<Id, Vec<Waiting>> = BTreeMap::new();
+        let mut doors: Table<Id, Vec<Waiting>> = Table::default();
         for one in all.waiting {
-            doors.entry(one.meeting.clone()).or_default().push(one);
+            doors.get_or(one.meeting.clone(), Vec::new).push(one);
         }
-        for id in self.knocks.keys().cloned().collect::<Vec<_>>() {
-            doors.entry(id).or_default();
+        for id in self.knocks.keys() {
+            doors.get_or(id.clone(), Vec::new);
         }
         for (id, waiting) in doors {
             self.knocks(&id, waiting, cx);
@@ -532,7 +538,7 @@ impl One {
         }
     }
 
-    pub(super) fn card(&mut self, deed: Deed, notice: Option<board::Notice>, cx: &mut Cx<'_>) {
+    pub(super) fn card(&mut self, deed: Deed, notice: Option<OnCard>, cx: &mut Cx<'_>) {
         let Some(notice) = notice else { return };
         cx.step.changed = true;
         let id = format!("card:{}", notice.card);
@@ -561,7 +567,7 @@ impl One {
         self.hide(cx, |one| one.id == id);
     }
 
-    pub(super) fn all_reviews(&mut self, items: Vec<github::Waiting>, cx: &mut Cx<'_>) {
+    pub(super) fn all_reviews(&mut self, items: Vec<Queued>, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let first = self.queue.is_none();
         let there: Vec<String> = items.iter().map(|one| review(&one.item)).collect();

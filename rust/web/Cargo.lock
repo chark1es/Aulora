@@ -236,6 +236,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-account"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-api"
 version = "0.1.0"
 dependencies = [
@@ -335,6 +346,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-notices"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-client-settings"
 version = "0.1.0"
 dependencies = [
@@ -391,6 +415,7 @@ dependencies = [
  "aulora-web-identity",
  "aulora-web-meetings",
  "aulora-web-notes",
+ "aulora-web-notices",
  "aulora-web-server",
  "aulora-web-shell",
  "aulora-web-workspace",
@@ -534,6 +559,7 @@ dependencies = [
  "aulora-web-attachments",
  "aulora-web-client",
  "aulora-web-identity",
+ "aulora-web-notices",
  "aulora-web-shell",
  "aulora-web-storage",
  "aulora-web-ui",
@@ -741,6 +767,29 @@ dependencies = [
  "leptos",
  "serde",
  "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "aulora-web-notices"
+version = "2.0.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-notices",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-storage",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "js-sys",
+ "leptos",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

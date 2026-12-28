@@ -36,10 +36,12 @@ on:
       - "rust/crates/client-log/**"
       - "rust/crates/client-notes/**"
       - "rust/crates/person/**"
+      - "rust/crates/account/**"
       - "rust/crates/client-settings/**"
       - "rust/crates/client-chat/**"
       - "rust/crates/client-connections/**"
       - "rust/crates/client-emoji/**"
+      - "rust/crates/notices/**"
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
@@ -83,10 +85,12 @@ on:
       - "rust/crates/client-log/**"
       - "rust/crates/client-notes/**"
       - "rust/crates/person/**"
+      - "rust/crates/account/**"
       - "rust/crates/client-settings/**"
       - "rust/crates/client-chat/**"
       - "rust/crates/client-connections/**"
       - "rust/crates/client-emoji/**"
+      - "rust/crates/notices/**"
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
@@ -131,7 +135,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
               rust/web/ rust/backend/src/access/ rust/backend/src/calls/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs rust/backend/src/administration/ rust/backend/src/bots/ rust/backend/src/licensing/ rust/backend/src/operations/ rust/backend/src/webhooks/ rust/backend/src/meetings/ rust/backend/src/files/ \
-              rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-clean/ rust/crates/client-emoji/ rust/crates/client-files/ rust/crates/client-log/ rust/crates/client-notes/ rust/crates/person/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ rust/crates/client-connections/ rust/crates/client-edit/ \
+              rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-clean/ rust/crates/client-emoji/ rust/crates/client-files/ rust/crates/client-log/ rust/crates/client-notes/ rust/crates/person/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ rust/crates/client-connections/ rust/crates/client-edit/ rust/crates/account/ rust/crates/notices/ \
               rust/crates/ui-gpui/assets/ rust/deploy/licenses/web/ rust/deploy/release/release.py rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi

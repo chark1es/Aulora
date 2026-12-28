@@ -1,6 +1,6 @@
 //! The notices of all accounts of an app.
 
-use std::{collections::BTreeMap, mem};
+use std::mem;
 
 use aulora_account::{Do, Now, Told};
 use aulora_api::{
@@ -16,6 +16,7 @@ use crate::{
     Back, Choices, Cue, Edit, Host, Inbox, Outcome, Place, Settings, Step, View,
     account::{Cx, One, Shared},
     choices::{One as Single, split},
+    table::Table,
 };
 
 /// For the icon of the app: over all accounts.
@@ -30,7 +31,7 @@ pub struct Badge {
 /// One for the whole app, whatever windows it has. So each thing is announced once.
 #[derive(Default)]
 pub struct Notices {
-    ones: BTreeMap<u64, One>,
+    ones: Table<u64, One>,
     shared: Shared,
 }
 
@@ -38,7 +39,7 @@ impl Notices {
     /// `zone` is how many minutes the local time is ahead of UTC.
     pub fn new(settings: Settings, zone: i32) -> Self {
         Self {
-            ones: BTreeMap::new(),
+            ones: Table::default(),
             shared: Shared {
                 settings,
                 zone,
@@ -445,7 +446,7 @@ impl Notices {
             let Some(account) = accounts.account(number) else {
                 continue;
             };
-            self.ones.entry(number).or_insert_with(|| {
+            self.ones.get_or(number, || {
                 step.changed = true;
                 One::new(number, account, step)
             });

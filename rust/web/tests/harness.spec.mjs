@@ -431,7 +431,9 @@ test.describe("service worker", () => {
         };
       });
     if (test.info().project.name === "chromium-full") {
-      const shown = [{ title: "Aulora", body: "New activity", data: null }];
+      // The server of this test knows of no wake, so it can only say that there is something.
+      const body = "Something new is waiting for you.";
+      const shown = [{ title: "Aulora", body, data: { open: null } }];
       await expect.poll(outcome).toEqual({ shown, refused: null });
     } else {
       const refused = expect.stringMatching(/^TypeError: .*No notification permission/);

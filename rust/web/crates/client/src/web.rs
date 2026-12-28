@@ -134,6 +134,11 @@ impl Http {
         Q::Output::deserialize(&output).map_err(|_| unreadable())
     }
 
+    /// The same for a caller that has the query only as its name and its JSON.
+    pub async fn ask_by_name(&self, name: &str, args: &Value) -> Result<Value, Failure> {
+        self.ask_as(name, args.to_string()).await
+    }
+
     /// The part that is the same for every query, for a caller that has it once
     /// for all of its own.
     pub async fn ask_as(&self, name: &str, body: String) -> Result<Value, Failure> {
@@ -486,6 +491,22 @@ impl Live {
             id,
             reader,
         }
+    }
+
+    /// Follows a stream for someone who hears it through [`Live::watch`], with everything
+    /// else. Give the reader back to [`Live::unfollow`].
+    pub fn follow(&self, stream: &str, from: Option<i64>) -> Option<Reader> {
+        let mut reader = None;
+        self.act(|c, _| {
+            let (new, effects) = c.subscribe(stream, from);
+            reader = Some(new);
+            effects
+        });
+        reader
+    }
+
+    pub fn unfollow(&self, reader: Reader) {
+        self.act(|c, now| c.unsubscribe(reader, now));
     }
 
     pub fn signal(&self, stream: &str, kind: &str, data: Value) {

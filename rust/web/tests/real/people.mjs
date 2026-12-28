@@ -187,6 +187,8 @@ export const test = base.extend({
 
 export const view = (page) => page.locator("[data-view]:not([inert])");
 export const heading = (page) => view(page).getByRole("heading", { level: 1 });
+/** The page's title. A number before it says what waits, which other tests can have left. */
+export const titled = (name) => new RegExp(`^(\\(\\d+\\) )?${name} · Aulora$`);
 export const messages = (page) => view(page).getByRole("list", { name: "Messages" });
 /** The row with this text. */
 export const row = (page, text) => messages(page).getByRole("listitem").filter({ hasText: text });

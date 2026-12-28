@@ -83,6 +83,10 @@ pub struct Facts {
     pub transcribes: fn() -> bool,
     /// Whether this person may read them.
     pub reads: fn() -> bool,
+    /// This person answers the call, so nothing rings for it any more, in any tab.
+    pub silence: fn(&Id),
+    /// The same for one that they don't want, and that they didn't miss either.
+    pub declined: fn(&Id),
 }
 
 struct Connection {
@@ -496,11 +500,29 @@ impl Desk {
             }
             self.loading.set(false);
             if self.kit.get_value().is_some() {
+                self.hush(&target);
                 self.act(|session, _| session.join(target));
             } else {
                 self.missing.set(true);
             }
         });
+    }
+
+    /// Ends the ringing of the call that this leads to. A call can be answered from its own
+    /// page and from its channel, too.
+    fn hush(self, target: &Target) {
+        let now = self.clock.get_untracked();
+        let rings = self.read(|session| {
+            let mut all = session.incoming(now);
+            let found = all.find(|call| match target {
+                Target::Call(id) => call.id == *id,
+                Target::Channel { id, .. } => call.channel.as_ref() == Some(id),
+            });
+            found.map(|call| call.id.clone())
+        });
+        if let Some(call) = rings.flatten() {
+            (self.facts.silence)(&call);
+        }
     }
 
     pub fn mute(self, muted: bool) {

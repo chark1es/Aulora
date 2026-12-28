@@ -613,6 +613,7 @@ fn mime(path: &Path) -> &'static str {
         Some("css") => "text/css; charset=utf-8",
         Some("wasm") => "application/wasm",
         Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
         Some("ttf") => "font/ttf",
         Some("webmanifest") => "application/manifest+json",
         _ => "application/octet-stream",
