@@ -1,12 +1,10 @@
 //! Roles: their order, their looks and what they allow.
-use crate::{
-    permissions::{RightsEditor, describe},
-    workspace,
-};
+use crate::{permissions::RightsEditor, workspace};
 use aulora_api::access::{
     ArrangeRoles, CreateRole, DeleteRole, EVERYONE, Permission, Permissions, Role,
     SetRolePermissions, UpdateRole,
 };
+use aulora_client_settings::words::right;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Confirm, Dialog, Show, TextField, Toggle};
@@ -160,7 +158,7 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
         all.then(|| {
             format!(
                 "{} includes every other right.",
-                describe(Permission::Administrator)
+                right(Permission::Administrator)
             )
         })
     };

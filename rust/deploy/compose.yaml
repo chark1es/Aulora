@@ -306,7 +306,8 @@ services:
       # Only for the policy that lets browsers reach it.
       LIVEKIT_URL: ${LIVEKIT_URL:-}
     tmpfs: ["/tmp:mode=1777"]
-    volumes: ["certificates:/certs:ro"]
+    # web: the client of the versions before, for pages that are still open.
+    volumes: ["certificates:/certs:ro", "web:/kept"]
     # Only this machine, until the installer is told otherwise.
     ports:
       - "${AULORA_HTTP_BIND:-127.0.0.1:8080}:8080"
@@ -556,6 +557,7 @@ volumes:
   certificates:
   vault:
   transcriber:
+  web:
 
 networks:
   # Nothing in it reaches the Internet or can be reached from there.

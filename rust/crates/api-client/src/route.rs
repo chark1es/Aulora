@@ -111,6 +111,8 @@ pub enum Route {
     File(Id),
     Settings(Option<Section>),
     Admin(Option<Section>),
+    /// Its page in the administration.
+    Bot(Id),
     Invite(Id),
     /// Where the mail for a new password leads. The token is in the fragment,
     /// which no route keeps.
@@ -192,6 +194,7 @@ impl Route {
             ["settings", section] => Self::Settings(Some(Section::new(section)?)),
             ["admin"] => Self::Admin(None),
             ["admin", section] => Self::Admin(Some(Section::new(section)?)),
+            ["admin", "bots", bot] => Self::Bot(id(bot)?),
             ["invite", code] => Self::Invite(id(code)?),
             ["reset"] => Self::Reset,
             _ => return None,
@@ -231,7 +234,7 @@ impl Route {
             Self::Calendar | Self::CalendarDay(_) | Self::Event(_) => "calendar",
             Self::Drive | Self::File(_) => "drive",
             Self::Settings(_) => "settings",
-            Self::Admin(_) => "admin",
+            Self::Admin(_) | Self::Bot(_) => "admin",
             Self::Invite(_) => "invite",
             Self::Reset => "reset",
         }
@@ -253,7 +256,9 @@ impl Route {
 
     pub fn restore(&self) -> Restore {
         match self {
-            Self::Call(_) | Self::Invite(_) | Self::Reset | Self::Admin(_) => Restore::Never,
+            Self::Call(_) | Self::Invite(_) | Self::Reset | Self::Admin(_) | Self::Bot(_) => {
+                Restore::Never
+            }
             _ => Restore::Reopen,
         }
     }
@@ -307,6 +312,7 @@ impl fmt::Display for Route {
             Self::Settings(Some(section)) => write!(f, "/settings/{section}"),
             Self::Admin(None) => f.write_str("/admin"),
             Self::Admin(Some(section)) => write!(f, "/admin/{section}"),
+            Self::Bot(bot) => write!(f, "/admin/bots/{bot}"),
             Self::Invite(code) => write!(f, "/invite/{code}"),
             Self::Reset => f.write_str("/reset"),
         }
@@ -319,7 +325,7 @@ mod tests {
 
     /// One of each. `feature` has no wildcard, so a new route fails to build
     /// there first. Add it here too.
-    const PATHS: [&str; 33] = [
+    const PATHS: [&str; 35] = [
         "/",
         "/for-you",
         "/chat",
@@ -351,6 +357,8 @@ mod tests {
         "/settings/two-factor",
         "/admin",
         "/admin/members",
+        "/admin/bots",
+        "/admin/bots/b1",
         "/invite/Abc-123",
         "/reset",
     ];
@@ -428,7 +436,13 @@ mod tests {
 
     #[test]
     fn nothing_that_acts_reopens_by_itself() {
-        for path in ["/calls/c1", "/invite/x", "/admin/members", "/reset"] {
+        for path in [
+            "/calls/c1",
+            "/invite/x",
+            "/admin/members",
+            "/admin/bots/b1",
+            "/reset",
+        ] {
             assert_eq!(Route::parse(path).unwrap().restore(), Restore::Never);
         }
         let channel = Route::parse("/chat/c1").unwrap();

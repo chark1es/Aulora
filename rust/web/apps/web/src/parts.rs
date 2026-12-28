@@ -1,9 +1,11 @@
 //! What is loaded after the first screen. `build.sh` cuts the client apart at
 //! these functions: whatever only they reach goes into the part, which has the
 //! name of the attribute. Reach it from anywhere else, and it moves back.
+use aulora_web_calls::{Engine, Open};
 use aulora_web_shell::{Draw, Loading, Part, View};
 use leptos::{
     prelude::*,
+    task::spawn_local,
     wasm_split::{SplitLoaderError, wasm_split},
 };
 
@@ -53,12 +55,6 @@ part!(
     INVITATION,
     feature!(aulora_web_workspace::Invitation)
 );
-part!(
-    admin,
-    draw_admin,
-    ADMIN,
-    feature!(aulora_web_workspace::Admin)
-);
 part!(jump, draw_jump, JUMP, |shell, _| {
     aulora_web_chat::jump(shell)
 });
@@ -82,6 +78,63 @@ pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences =
     aulora_web_identity::Preferences { groups: &[] };
+part!(calls, draw_calls, CALLS, |shell, _| {
+    aulora_web_calls::everywhere(shell)
+});
+pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls { stage: STAGE };
+part!(calls, draw_call, CALL, feature!(CALL_PAGE));
+part!(stage, draw_stage, STAGE, |_, _| aulora_web_calls::stage());
+
+/// Sound and pictures, for whoever joins a call. It draws nothing.
+#[wasm_split(call, wasm_split_path = leptos::wasm_split, fallible)]
+fn call_engine() -> Result<Open, SplitLoaderError> {
+    Ok(aulora_web_calls::engine())
+}
+/// The stage follows it, and is there when somebody opens the page of the call.
+pub const CALL_ENGINE: Engine = || {
+    Box::pin(async {
+        let open = call_engine().await.ok();
+        spawn_local(async {
+            // If it fails, the page asks again and says so.
+            let _ = STAGE().await;
+        });
+        open
+    })
+};
+pub const ADMINISTRATION: aulora_web_workspace::Admin = aulora_web_workspace::Admin {
+    pages: ADMIN,
+    server: SERVER,
+    bots: BOTS,
+    bot: BOT,
+    comings: COMINGS,
+};
+part!(admin, draw_admin, ADMIN, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_workspace::pages(shell, place),
+    )
+});
+part!(comings, draw_comings, COMINGS, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_workspace::comings(shell, place),
+    )
+});
+part!(server, draw_server, SERVER, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_server::page(shell, place),
+    )
+});
+part!(bots, draw_bots, BOTS, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_bots::page(shell, place),
+    )
+});
+part!(bot, draw_bot, BOT, |shell, place| {
+    place.map_or_else(|| ().into_any(), |place| aulora_web_bots::one(shell, place))
+});
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
     card: CARD,
     settings: BOARD_SETTINGS,
