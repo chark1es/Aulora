@@ -262,3 +262,10 @@ since d7bc9fa5. With an image that has that check, or with a relay in Rust:
 - change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
 - let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
 - change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
+
+## Phones have no backgrounds in calls
+
+1.x has a blur and pictures behind the person only in the browser and on computers, and so has 2.0. On a phone the
+camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
+`crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
+picture as computers do.

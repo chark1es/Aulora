@@ -29,13 +29,15 @@ pub trait Segmenter: Send {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Backdrop {
     Blur(BlurStrength),
-    /// Stretched to fill the picture; crop it to the camera's shape before.
+    /// It fills the picture, and what is too wide or too high for that is left out.
     Image(I420Frame),
 }
 
 pub struct BackgroundEffect {
     segmenter: Box<dyn Segmenter>,
     backdrop: Backdrop,
+    /// Of an image, the part with the shape of the camera's picture, and that picture's size.
+    fitted: Option<((u32, u32), I420Frame)>,
     mask: Box<[u8; MASK_SIZE]>,
     fresh: Box<[u8; MASK_SIZE]>,
     has_mask: bool,
@@ -51,6 +53,7 @@ impl BackgroundEffect {
         Self {
             segmenter,
             backdrop,
+            fitted: None,
             mask: Box::new([255; MASK_SIZE]),
             fresh: Box::new([0; MASK_SIZE]),
             has_mask: false,
@@ -64,6 +67,7 @@ impl BackgroundEffect {
 
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
         self.backdrop = backdrop;
+        self.fitted = None;
     }
 
     /// This computer can't keep up, and that stays so. The camera has to go off.
@@ -112,6 +116,12 @@ impl BackgroundEffect {
     }
 
     fn composite(&mut self, frame: &mut I420Frame) {
+        if let Backdrop::Image(image) = &self.backdrop {
+            let camera = (frame.width, frame.height);
+            if self.fitted.as_ref().is_none_or(|(size, _)| *size != camera) {
+                self.fitted = Some((camera, fit(image, camera)));
+            }
+        }
         let size = (frame.width as usize, frame.height as usize);
         let chroma = (frame.chroma_width(), frame.chroma_height());
         let mask = self.has_mask.then_some(&*self.mask);
@@ -135,6 +145,7 @@ impl BackgroundEffect {
                     blend(plane, size, mask, small, reduced);
                 }
                 Backdrop::Image(image) => {
+                    let image = self.fitted.as_ref().map_or(image, |(_, image)| image);
                     let (source, reduced) = match index {
                         0 => (&image.y, (image.width as usize, image.height as usize)),
                         1 => (&image.u, (image.chroma_width(), image.chroma_height())),
@@ -144,6 +155,37 @@ impl BackgroundEffect {
                 }
             }
         }
+    }
+}
+
+/// The largest part around the middle of `image` that has the shape of `to`.
+fn fit(image: &I420Frame, to: (u32, u32)) -> I420Frame {
+    if image.width < 2 || image.height < 2 || to.0 == 0 || to.1 == 0 {
+        return image.clone();
+    }
+    // Even, so that the colours stay where they are.
+    let side = |own: u32, other: u32, shape: (u32, u32)| {
+        let wanted = u64::from(other) * u64::from(shape.0) / u64::from(shape.1);
+        (wanted.min(u64::from(own)).max(2) as usize) & !1
+    };
+    let wide = side(image.width, image.height, to);
+    let high = side(image.height, image.width, (to.1, to.0));
+    let left = ((image.width as usize - wide) / 2) & !1;
+    let top = ((image.height as usize - high) / 2) & !1;
+    let cut = |plane: &[u8], stride: usize, scale: usize| {
+        let rows = plane.chunks_exact(stride).skip(top / scale);
+        rows.take(high / scale)
+            .flat_map(|row| &row[left / scale..(left + wide) / scale])
+            .copied()
+            .collect::<Vec<u8>>()
+    };
+    I420Frame {
+        width: wide as u32,
+        height: high as u32,
+        y: cut(&image.y, image.width as usize, 1),
+        u: cut(&image.u, image.chroma_width(), 2),
+        v: cut(&image.v, image.chroma_width(), 2),
+        rotation: image.rotation,
     }
 }
 
@@ -350,6 +392,34 @@ mod tests {
         assert_eq!(frame.y[100 * 640 + 600], 77);
         assert_eq!(frame.u[50 * 320 + 300], 33);
         assert_eq!(frame.u[50 * 320 + 10], 128);
+    }
+
+    #[test]
+    fn an_image_of_another_shape_loses_its_edges_and_is_never_squeezed() {
+        // Its outer columns are dark, and only the middle has the camera's shape.
+        let mut wide = I420Frame::new(64, 18);
+        for (index, y) in wide.y.iter_mut().enumerate() {
+            *y = if (16..48).contains(&(index % 64)) {
+                200
+            } else {
+                20
+            };
+        }
+        let part = fit(&wide, (1280, 720));
+        assert_eq!((part.width, part.height), (32, 18));
+        assert!(part.y.iter().all(|value| *value == 200));
+        assert_eq!(
+            (part.y.len(), part.u.len(), part.v.len()),
+            (32 * 18, 16 * 9, 16 * 9)
+        );
+        let high = fit(&I420Frame::new(37, 91), (640, 480));
+        assert_eq!((high.width, high.height), (36, 26));
+        assert_eq!(high.u.len(), 18 * 13);
+        // Too small to cut, and it is stretched as it is.
+        assert_eq!(fit(&I420Frame::new(1, 9), (640, 480)).height, 9);
+        let mut frame = stripes();
+        effect(true, Backdrop::Image(wide)).apply(&mut frame);
+        assert_eq!(frame.y[100 * 640 + 639], 200);
     }
 
     #[test]

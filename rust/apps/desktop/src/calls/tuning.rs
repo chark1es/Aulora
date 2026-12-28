@@ -3,7 +3,7 @@
 use super::page::CallsView;
 use aulora_media::{
     settings::{BackgroundEffect, BlurStrength, CameraResolution, Settings, Suppression},
-    video::covers::COVERS,
+    video::covers::{COVERS, OWN},
 };
 use aulora_ui_gpui::kit;
 use gpui::{AnyElement, Context, Div, div, prelude::*};
@@ -96,12 +96,21 @@ enum Behind {
     Blur(BlurStrength),
     /// By its place in [`COVERS`].
     Cover(usize),
+    Own,
 }
 
 const BEHIND: [(&str, &str, Behind); 7] = [
-    ("room", "Your room", Behind::Room),
-    ("light", "Light blur", Behind::Blur(BlurStrength::Light)),
-    ("strong", "Strong blur", Behind::Blur(BlurStrength::Strong)),
+    ("room", "My room, as it is", Behind::Room),
+    (
+        "light",
+        "My room, a little blurred",
+        Behind::Blur(BlurStrength::Light),
+    ),
+    (
+        "strong",
+        "My room, blurred",
+        Behind::Blur(BlurStrength::Strong),
+    ),
     (COVERS[0].id, COVERS[0].name, Behind::Cover(0)),
     (COVERS[1].id, COVERS[1].name, Behind::Cover(1)),
     (COVERS[2].id, COVERS[2].name, Behind::Cover(2)),
@@ -109,11 +118,13 @@ const BEHIND: [(&str, &str, Behind); 7] = [
 ];
 
 impl Behind {
-    fn of(settings: &Settings) -> Self {
+    /// `has_own` says whether the person's own picture is there.
+    fn of(settings: &Settings, has_own: bool) -> Self {
         let blur = Self::Blur(settings.background_blur);
         match settings.background_effect {
             BackgroundEffect::None => Self::Room,
             BackgroundEffect::Blur => blur,
+            BackgroundEffect::Image if settings.background_image == OWN && has_own => Self::Own,
             BackgroundEffect::Image => COVERS
                 .iter()
                 .position(|cover| cover.id == settings.background_image)
@@ -131,6 +142,10 @@ impl Behind {
             }
             Self::Cover(at) => {
                 settings.background_image = COVERS[at].id.into();
+                BackgroundEffect::Image
+            }
+            Self::Own => {
+                settings.background_image = OWN.into();
                 BackgroundEffect::Image
             }
         };
@@ -153,7 +168,9 @@ impl CallsView {
             level => level,
         };
         let quality = now.video_resolution;
-        let behind = Behind::of(&now);
+        let calling = self.calling.read(cx);
+        let (has_own, problem) = (calling.has_cover(), calling.cover_problem());
+        let behind = Behind::of(&now, has_own);
         let lacks =
             now.background_effect == BackgroundEffect::Image && matches!(behind, Behind::Blur(_));
         let mut all = vec![self.heading("sound", "Sound", cx)];
@@ -183,20 +200,51 @@ impl CallsView {
             })
         });
         all.push(self.pick("quality", "Camera quality", choices, cx));
-        let choices = BEHIND.map(|(key, words, choice)| {
+        let own = has_own.then_some(("own", "My own picture", Behind::Own));
+        let choices = BEHIND.into_iter().chain(own).map(|(key, words, choice)| {
             let id = format!("tuning.behind.{key}");
             self.toggle(&id, words, choice == behind, cx, move |this, _, cx| {
                 this.tune(|all| choice.choose(all), cx);
             })
         });
-        all.push(self.pick("behind", "Behind you", choices, cx));
+        all.push(self.pick("behind", "Background", choices, cx));
         let note = if lacks {
-            "Your own picture from before can’t be used here yet, so your room is blurred."
+            "That picture isn’t on this computer any more, so your room is blurred."
         } else {
-            "This computer does it. Nothing of your camera is sent anywhere else for that."
+            "It is made on this computer. Nobody else gets your picture without it, and if it stops working, your \
+             camera goes off."
         };
         let id = self.id("tuning.behind.note");
         all.push(kit::note(self.host.colors(cx), id, note).into_any_element());
+        let add = "Use a picture of mine…";
+        let add = self.act(
+            "tuning.behind.add",
+            add,
+            kit::Kind::Other,
+            cx,
+            |this, _, cx| {
+                this.choose_cover(cx);
+            },
+        );
+        let forget = has_own.then(|| {
+            let words = "Forget my picture";
+            self.act(
+                "tuning.behind.forget",
+                words,
+                kit::Kind::Other,
+                cx,
+                |this, _, cx| {
+                    this.calling
+                        .update(cx, |calling, cx| calling.forget_cover(cx));
+                },
+            )
+        });
+        let own = div().flex().flex_wrap().gap_2().child(add).children(forget);
+        all.push(own.into_any_element());
+        if let Some(why) = problem {
+            let id = self.id("tuning.behind.problem");
+            all.push(kit::status(self.host.colors(cx), id, why, true).into_any_element());
+        }
         all.extend(JOINING.map(|switch| {
             let on = *(switch.3)(&mut now);
             self.switch(switch, on, cx)
@@ -209,11 +257,11 @@ impl CallsView {
     }
 
     /// One of a few.
-    fn pick<E: IntoElement, const N: usize>(
+    fn pick<E: IntoElement>(
         &self,
         key: &str,
         name: &'static str,
-        choices: [E; N],
+        choices: impl IntoIterator<Item = E>,
         cx: &Context<Self>,
     ) -> AnyElement {
         self.group(&format!("tuning.{key}.group"), name)

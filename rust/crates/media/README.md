@@ -142,7 +142,7 @@ only draws `transcriber`, and offers these:
 - **Microphones and speakers** are in `devices` during a call, or while
   `TestMicrophone(true)` runs a meter for the settings page, and `TestCamera(true)` shows people
   themselves before a call.
-- **Backgrounds** run on computers. One that can't keep up, at more than 100 ms for a picture, turns the camera off with
+- **Backgrounds** run on computers. The app keeps a person's own picture, and gives it to `video::covers::Own`. One that can't keep up, at more than 100 ms for a picture, turns the camera off with
   `Problem::BackgroundTooSlow`. No picture leaves without its cover, not even then, and turning the camera on tries again.
 - **Whoever hid their background in 1.x** must not show their room without a word, and phones have no effects yet. The
   camera there never goes on by itself, whatever `join_with_camera` says. Turned on, it stays off with

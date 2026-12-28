@@ -18,7 +18,8 @@ use crate::{
     pip::Surface, transcriber::Direct, video::covers::Covers,
 };
 
-/// Everything the engine needs on a desktop but the server's call control.
+/// Everything the engine needs on a desktop but the server's call control. For people's own
+/// pictures behind them, give `effects` a [`Covers`] with the one that the app keeps.
 pub fn hosts(control: Arc<dyn CallControl>) -> Hosts {
     Hosts {
         control,
@@ -26,7 +27,7 @@ pub fn hosts(control: Arc<dyn CallControl>) -> Hosts {
         audio: Arc::new(SystemAudioDevices),
         camera: Arc::new(SystemCameras),
         share: Arc::new(SystemScreens),
-        effects: Arc::new(Covers),
+        effects: Arc::new(Covers::default()),
         processor: Arc::new(|| Box::new(WebRtcProcessor::default())),
         transcriber: Some(Arc::new(Direct)),
     }

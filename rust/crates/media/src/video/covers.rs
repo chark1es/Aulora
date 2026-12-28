@@ -1,7 +1,10 @@
 //! What goes behind the person: the pictures of 1.x, drawn from three colours each, and the
 //! model that finds the person.
 
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::{Arc, OnceLock, RwLock},
+    time::Duration,
+};
 
 use aulora_person::Finder;
 
@@ -95,15 +98,45 @@ impl Segmenter for Person {
     }
 }
 
-/// Everything that background effects need, on any computer. A picture that isn't in
-/// [`COVERS`] isn't here yet, and the room is blurred instead.
-pub struct Covers;
+/// What [`crate::settings::Settings::background_image`] says for a person's own picture.
+pub const OWN: &str = "custom";
+
+/// A person's own picture, which stays on this computer. All of these are the same one. After
+/// a change, send the settings again, so that a camera that is on takes it.
+#[derive(Clone, Default)]
+pub struct Own(Arc<RwLock<Option<I420Frame>>>);
+
+impl Own {
+    pub fn set(&self, picture: Option<I420Frame>) {
+        *self.0.write().unwrap_or_else(|error| error.into_inner()) = picture;
+    }
+
+    #[must_use]
+    pub fn get(&self) -> Option<I420Frame> {
+        let kept = self.0.read().unwrap_or_else(|error| error.into_inner());
+        kept.clone()
+    }
+
+    #[must_use]
+    pub fn is_there(&self) -> bool {
+        let kept = self.0.read().unwrap_or_else(|error| error.into_inner());
+        kept.is_some()
+    }
+}
+
+/// Everything that background effects need, on any computer. If a picture isn't there, the
+/// room is blurred instead.
+#[derive(Default)]
+pub struct Covers(pub Own);
 
 impl EffectProvider for Covers {
     fn segmenter(&self) -> Option<Box<dyn Segmenter>> {
         Some(Box::new(Person))
     }
     fn image(&self, id: &str) -> Option<I420Frame> {
+        if id == OWN {
+            return self.0.get();
+        }
         COVERS.iter().find(|cover| cover.id == id).map(Cover::draw)
     }
 }
@@ -144,7 +177,7 @@ mod tests {
             (blur::MASK_WIDTH, blur::MASK_HEIGHT)
         );
         let mut mask = [255; MASK_SIZE];
-        let mut finder = Covers.segmenter().unwrap();
+        let mut finder = Covers::default().segmenter().unwrap();
         // Nobody is in an empty room, so nothing of it may pass as a person.
         assert!(finder.segment(&vec![90; MASK_SIZE * 3], Duration::ZERO, &mut mask));
         let sure = mask.iter().filter(|value| **value > 127).count();
@@ -153,7 +186,14 @@ mod tests {
 
     #[test]
     fn a_picture_that_is_not_here_has_no_cover() {
-        assert!(Covers.image("dusk").is_some());
-        assert!(Covers.image("custom").is_none());
+        let covers = Covers::default();
+        assert!(covers.image("dusk").is_some());
+        assert!(covers.image("later").is_none() && covers.image(OWN).is_none());
+        let own = I420Frame::new(8, 4);
+        // Whoever has a copy changes the one that the engine has.
+        covers.0.clone().set(Some(own.clone()));
+        assert_eq!(covers.image(OWN), Some(own));
+        covers.0.set(None);
+        assert!(!covers.0.is_there() && covers.image(OWN).is_none());
     }
 }
