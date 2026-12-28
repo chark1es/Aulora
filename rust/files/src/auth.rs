@@ -14,7 +14,7 @@ pub struct Actor {
 }
 
 /// A background job's authority for a grant holder, such as a sync worker's.
-/// It has no session, and only the import and read paths take it: membership
+/// It has no session, and only the import, capture and read paths take it: membership
 /// and the file grant are checked, and locked, as for a session.
 ///
 /// It cannot save, or create, resolve or stage. The same call compiles for an
