@@ -17,9 +17,9 @@ use objc2::{
 use objc2_foundation::{NSArray, NSError, NSInteger, NSRect, NSString, NSUInteger};
 
 /// How long something may take to appear, in seconds.
-const PATIENCE: f64 = 20.;
+pub const PATIENCE: f64 = 20.;
 /// Between two looks at something that moves.
-const PAUSE: Duration = Duration::from_millis(250);
+pub const PAUSE: Duration = Duration::from_millis(250);
 
 pub struct App(Retained<AnyObject>);
 
@@ -60,6 +60,32 @@ impl App {
                 msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)];
             let () = msg_send![&*app, launch];
             Self(app)
+        }
+    }
+
+    /// From a check that has failed: what is on the screen now, as a picture, and as the app
+    /// describes it, beside the other evidence. Says where, or what went wrong.
+    pub fn keep(id: &str, pictures: &str) -> String {
+        /// `XCUIApplicationStateRunningForeground`.
+        const IN_FRONT: NSUInteger = 4;
+        let picture = photographed(&format!("{pictures}-failed.png"));
+        // SAFETY: XCUIApplication's initializer, and a property. Neither starts the app.
+        let (app, state): (Retained<AnyObject>, NSUInteger) = unsafe {
+            let new: Allocated<AnyObject> = msg_send![class!(XCUIApplication), alloc];
+            let app: Retained<AnyObject> =
+                msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)];
+            let state = msg_send![&*app, state];
+            (app, state)
+        };
+        if state != IN_FRONT {
+            return format!("{picture}. The app isn't in front, its state is {state}");
+        }
+        // SAFETY: a property that every object has. This one has every element in it.
+        let tree: Retained<NSString> = unsafe { msg_send![&*app, debugDescription] };
+        let path = format!("{pictures}-failed.txt");
+        match std::fs::write(&path, tree.to_string()) {
+            Ok(()) => format!("{picture}, and described in {path}"),
+            Err(why) => format!("{picture}. No description could be written to {path}: {why}"),
         }
     }
 
@@ -263,9 +289,8 @@ impl Element {
 
     /// Its type, as a number of `XCUIElementType`, its name and its place.
     fn described(&self) -> String {
-        // SAFETY: a property that every element has. The others fail the check without one.
-        let is_there: bool = unsafe { msg_send![&*self.object, exists] };
-        if !is_there {
+        // The other properties fail the check without one.
+        if !self.is_there() {
             return "an element that isn't there any more".into();
         }
         // SAFETY: properties that every element has.
@@ -293,6 +318,12 @@ impl Element {
         self.wait();
         // SAFETY: takes nothing.
         let () = unsafe { msg_send![&*self.object, tap] };
+    }
+
+    /// Without waiting for it.
+    pub fn is_there(&self) -> bool {
+        // SAFETY: a property that every element has.
+        unsafe { msg_send![&*self.object, exists] }
     }
 
     /// What a field holds.
