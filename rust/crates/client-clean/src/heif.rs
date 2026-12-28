@@ -2,7 +2,7 @@
 //! orientation is a property of the picture, so it stays without any notes.
 use crate::{
     Why,
-    boxes::{Part, blank, list, unname, within},
+    boxes::{Part, hide, list, unname, within},
     edits::Edits,
     exif,
     gain::Gain,
@@ -62,7 +62,7 @@ pub async fn items(
             b"iinf" => infos = Some(part),
             b"iloc" => places = Some(part),
             b"idat" => own = Some(part.body..part.end),
-            _ => blank(&part, edits)?,
+            _ => hide(source, &part, edits).await?,
         }
     }
     let (Some(infos), Some(places)) = (infos, places) else {
@@ -85,6 +85,9 @@ pub async fn items(
         return Err(Why::Damaged);
     }
 
+    for (role, ranges) in &hidden {
+        told(source, *role, ranges).await?;
+    }
     // Notes that say nothing are better than zeros: some programs complain about those.
     for (role, ranges) in &hidden {
         let [range] = &ranges[..] else {
@@ -109,6 +112,32 @@ pub async fn items(
         for range in data.iter().chain(&own) {
             zero_between(range, &kept, edits)?;
         }
+    }
+    Ok(())
+}
+
+/// Looks at an item that goes.
+async fn told(source: &mut Source, role: Role, ranges: &[Range<u64>]) -> Result<(), Why> {
+    for range in ranges {
+        if source
+            .is_blank(range.start, range.end - range.start)
+            .await?
+        {
+            continue;
+        }
+        if role != Role::Exif {
+            source.listen(range.clone()).await?;
+            continue;
+        }
+        if range.end - range.start > MOST_NOTES || ranges.len() > 1 {
+            source.tells.unsure();
+            continue;
+        }
+        let bytes = source.load(range.clone()).await?;
+        // First they say how much is before them.
+        let start = be32(&bytes, 0).map_or(usize::MAX, |start| start as usize);
+        let notes = bytes.get(start.saturating_add(4)..);
+        source.tells.exif(notes.unwrap_or_default());
     }
     Ok(())
 }
@@ -165,7 +194,9 @@ async fn properties(source: &mut Source, part: &Part, edits: &mut Edits) -> Resu
         // Pictures name them by their number, so none may go away.
         for property in list(source, list_of.body..list_of.end, edits).await? {
             if PRIVATE.contains(&&property.kind) {
-                blank(&property, edits)?;
+                // A name, a description or a time.
+                source.tells.camera = true;
+                hide(source, &property, edits).await?;
             }
         }
     }
@@ -179,7 +210,7 @@ async fn roles(source: &mut Source, part: &Part, edits: &mut Edits) -> Result<Ve
     let mut all = Vec::new();
     for entry in list(source, first..part.end, edits).await? {
         if &entry.kind != b"infe" {
-            blank(&entry, edits)?;
+            hide(source, &entry, edits).await?;
             continue;
         }
         if all.len() >= MOST_PARTS {

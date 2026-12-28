@@ -55,6 +55,25 @@ pub fn notes(way: u8) -> Vec<u8> {
     all
 }
 
+/// Notes with a list for the place, as phones write it with and without one.
+pub fn telling(place: bool, camera: bool) -> Vec<u8> {
+    let list = |fields: &[(u16, u32)]| {
+        let mut all = (fields.len() as u16).to_be_bytes().to_vec();
+        for (tag, value) in fields {
+            all.extend(tag.to_be_bytes());
+            all.extend([0, 4, 0, 0, 0, 1]);
+            all.extend(value.to_be_bytes());
+        }
+        all.extend([0; 4]);
+        all
+    };
+    // The first list has 42 bytes, and the other two begin behind it.
+    let more = list(&[(if camera { 0x9003 } else { 0xa002 }, 1)]);
+    let place = list(&[(0, 0x0203_0000), (if place { 2 } else { 29 }, 1)]);
+    let first = [(0x011a, 72), (0x8769, 50), (0x8825, 50 + more.len() as u32)];
+    joined(&[b"MM\0*\0\0\0\x08", &list(&first), &more, &place])
+}
+
 /// Notes that say only which way up it was held.
 pub fn fresh(way: u8) -> Vec<u8> {
     let start = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0";

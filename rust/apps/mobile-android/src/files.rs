@@ -11,7 +11,6 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, Read as _},
-    os::fd::FromRawFd as _,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -655,8 +654,21 @@ fn open(env: &mut Env, resolver: &ContentResolver, at: &Uri, mode: &str) -> Resu
     if descriptor < 0 {
         return Ok(None);
     }
-    // SAFETY: `detachFd` gives an open descriptor away for good. Nothing else closes it.
-    Ok(Some(unsafe { File::from_raw_fd(descriptor) }))
+    Ok(owned(descriptor))
+}
+
+/// The file behind what `detachFd` gave away for good.
+#[cfg(unix)]
+fn owned(descriptor: jint) -> Option<File> {
+    use std::os::fd::FromRawFd as _;
+    // SAFETY: the descriptor is open, and nothing else closes it.
+    Some(unsafe { File::from_raw_fd(descriptor) })
+}
+
+/// The tests of this crate are compiled on Windows too, which has no descriptors.
+#[cfg(not(unix))]
+fn owned(_descriptor: jint) -> Option<File> {
+    None
 }
 
 /// What another app hands over. It says now and then how far it is.

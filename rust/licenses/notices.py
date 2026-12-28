@@ -59,6 +59,8 @@ COMPONENTS = {
     "Space Grotesk": ("crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt", EVERYWHERE),
     "Unicode emoji data": ("crates/client-emoji/licenses/UNICODE.txt", EVERYWHERE),
     "gemoji": ("crates/client-emoji/licenses/GEMOJI.txt", EVERYWHERE),
+    # No desktop draws them yet.
+    "Blobatar": ("crates/client-avatars/LICENSE-blobatar.txt", PHONES),
     "GPUI input example": ("crates/ui-gpui/GPUI-LICENSE-APACHE", DESKTOP),
 }
 BROUGHT_BY = {

@@ -918,7 +918,7 @@ impl App {
     ) -> Result<()> {
         match at {
             Some((account, paper)) => self.run(env, |client, now| {
-                client.wrote((*account, paper, field), typing, now)
+                client.wrote_page((*account, paper, field), typing, now)
             }),
             None => Ok(()),
         }

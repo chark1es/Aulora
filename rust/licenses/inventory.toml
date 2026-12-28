@@ -1252,3 +1252,12 @@ license = "MIT"
 notices = "crates/client-emoji/licenses/GEMOJI.txt"
 obligations = "Ship the copyright and permission notice with every client that contains the codes."
 review = "reviewed"
+
+[[component]]
+name = "Blobatar"
+source = "https://www.npmjs.com/package/blobatar (its rules and numbers, written again in Rust)"
+version = "2.7.0"
+license = "MIT"
+notices = "crates/client-avatars/LICENSE-blobatar.txt"
+obligations = "Ship the copyright and permission notice with every client that draws the generated pictures."
+review = "reviewed"

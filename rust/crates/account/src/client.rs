@@ -716,7 +716,11 @@ impl Accounts {
         let args = serde_json::to_value(command).ok()?;
         let own = op.clone();
         let out = self.live(number, now, |live, now| {
-            live.command(own, C::NAME, args, now)
+            if C::LARGE {
+                live.large_command(own, C::NAME, args, now)
+            } else {
+                live.command(own, C::NAME, args, now)
+            }
         });
         Some((op, out))
     }

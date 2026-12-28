@@ -6,7 +6,7 @@ use aulora_api::{
 };
 use aulora_client_board::{Step, day::days_left};
 use aulora_web_shell::Route;
-use aulora_web_ui::Show;
+use aulora_web_ui::{Show, once_drawn};
 use aulora_web_workspace::workspace;
 use js_sys::{Date, Object, Reflect};
 use leptos::{ev::KeyboardEvent, prelude::*};
@@ -35,7 +35,7 @@ pub fn date(at: i64) -> String {
 
 fn focus(id: &Id, part: &'static str) {
     let id = id.clone();
-    request_animation_frame(move || {
+    once_drawn(move || {
         // An ID has only letters, digits, dashes and underscores.
         let place = format!("[data-view]:not([inert]) [data-card=\"{id}\"] {part}");
         let found = document().query_selector(&place).ok().flatten();
