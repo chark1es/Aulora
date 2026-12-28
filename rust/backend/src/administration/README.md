@@ -19,7 +19,7 @@ Everything here is for owners. Changing a variable also needs a recent confirmat
 
 | Who | What |
 | --- | --- |
-| files | `limits(state, db)` for the quota and the largest upload. Check both on the server for each upload. Add `files` with its size column to `COUNTED`. |
+| files | They ask `limits(state, db)` for the largest upload and `hold_quota(db)` for the quota. |
 | people | `push_relay(&environment(state, db).await?, origin)` for every wake, and tell clients its `server`. Add `devices` to `COUNTED`. |
 | calls | They read `TURN_URLS`, `TURN_TTL_SECONDS` and `AULORA_CALL_ALONE_TIMEOUT_SECONDS` from `environment(state, db)`. |
 | any | `changed(ctx, "overview")` after something that the overview shows. |
@@ -37,8 +37,12 @@ server process.
   list of rooms. The call relay is really tried, through an empty room, when an owner asks or with
   `auloractl check`, and that result stays until its settings change.
 - **One checkup for all servers.** The job has one row, and one worker holds it.
-- **No more than the proxy takes.** An owner can't save an upload limit above `AULORA_MAX_UPLOAD`, and `limits`
-  never returns a larger one. A proxy of your own has its own limit, which the server can't know.
+- **The largest file is no matter of the proxy.** Files arrive in parts of 4 MiB, so `AULORA_MAX_UPLOAD`, the
+  limit for one request, doesn't bound them. Only a proxy that refuses even one part is an error, and the
+  checkup says so. The most that an owner can allow is 16 GiB.
+- **One quota for everything.** Whoever reserves bytes, an upload or a version of a file, first changes the row
+  of `storage_limits` ([`room.rs`](../attachments/room.rs)). So two at once can't pass it together. Without a
+  quota nobody waits.
 - **Jobs of a newer version aren't late.** After a rollback they wait for the next update, so they get a line of
   their own. `operations::Queue` reads the queue, also for `doctor`.
 - **Counting stops at 5,000 rows.** Larger tables show the checkup's last number, and jobs stop at 10,000.

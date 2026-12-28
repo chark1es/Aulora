@@ -10,6 +10,7 @@ use aulora_api::{
     administration::{
         ChangeOverrides, Environment, GetEnvironment, Place, SetStorage, Variable as Wire,
     },
+    attachments::PART,
     identity::Source,
 };
 use aulora_crypto::{Context, scope};
@@ -24,6 +25,9 @@ const MAX_CHANGES: usize = 16;
 /// What fits into a number of every client.
 const MAX_BYTES: i64 = (1 << 53) - 1;
 const MIN_UPLOAD: i64 = 1024;
+/// A file's parts are counted in 32 bits, and a larger one would keep a backup busy
+/// for hours.
+const MOST_UPLOAD: i64 = 16 * 1024 * 1024 * 1024;
 /// 25 MiB, as in 1.x.
 const DEFAULT_UPLOAD: i64 = 25 * 1024 * 1024;
 
@@ -155,8 +159,8 @@ fn proxy_limit(env: &Env) -> Option<i64> {
     (bytes > 0).then_some(bytes)
 }
 
-/// The limits in force. Uploads must respect them. What the proxy would refuse
-/// is never promised, also if its limit was lowered later.
+/// The limits in force. Uploads must respect them. They have nothing to do with
+/// the proxy's limit for a request, because files arrive in parts.
 pub(crate) async fn limits(state: &State, db: &mut PgConnection) -> Result<Limits> {
     let saved = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
         "SELECT quota_bytes, max_upload_bytes FROM storage_limits",
@@ -167,20 +171,41 @@ pub(crate) async fn limits(state: &State, db: &mut PgConnection) -> Result<Limit
         let bytes = state.env().get("UPLOAD_MAX_BYTES")?.parse::<i64>().ok()?;
         (bytes > 0).then_some(bytes)
     };
-    let mut limits = match saved {
+    Ok(match saved {
         (Some(quota_bytes), Some(max_upload_bytes)) => Limits {
             quota_bytes,
-            max_upload_bytes,
+            max_upload_bytes: max_upload_bytes.min(MOST_UPLOAD),
         },
         _ => Limits {
             quota_bytes: 0,
-            max_upload_bytes: deployment().unwrap_or(DEFAULT_UPLOAD),
+            max_upload_bytes: deployment().unwrap_or(DEFAULT_UPLOAD).min(MOST_UPLOAD),
         },
-    };
-    if let Some(most) = proxy_limit(state.env()) {
-        limits.max_upload_bytes = limits.max_upload_bytes.min(most);
-    }
-    Ok(limits)
+    })
+}
+
+/// The quota, and nobody else reserves room until this transaction ends. `None`
+/// without one, and then nobody waits. A transaction whose snapshot is older than
+/// the last reservation fails here and has to start again.
+pub(crate) async fn hold_quota(db: &mut PgConnection) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "UPDATE storage_limits SET reservations = reservations + 1 WHERE quota_bytes > 0
+         RETURNING quota_bytes",
+    )
+    .fetch_optional(db)
+    .await?)
+}
+
+/// What is wrong if the proxy refuses even one part of a file.
+pub(crate) fn proxy_refuses_parts(env: &Env) -> Option<String> {
+    let most = proxy_limit(env)?;
+    let set = env.get("AULORA_MAX_UPLOAD").unwrap_or_default();
+    (most.unsigned_abs() < PART).then(|| {
+        format!(
+            "files arrive in parts of {} MiB, and the proxy refuses them because \
+             AULORA_MAX_UPLOAD is {set}. Raise it",
+            PART >> 20
+        )
+    })
 }
 
 impl Handle for SetStorage {
@@ -193,23 +218,15 @@ impl Handle for SetStorage {
                 "The storage quota can't be negative. 0 means no limit.",
             ));
         }
-        if !(MIN_UPLOAD..=MAX_BYTES).contains(&upload) {
-            return Err(Error::invalid("The largest upload must be at least 1 KiB."));
+        if !(MIN_UPLOAD..=MOST_UPLOAD).contains(&upload) {
+            return Err(Error::invalid(
+                "The largest upload must be between 1 KiB and 16 GiB.",
+            ));
         }
         if quota > 0 && upload > quota {
             return Err(Error::invalid(
                 "The largest upload can't exceed the storage quota.",
             ));
-        }
-        if let Some(most) = proxy_limit(state.env())
-            && upload > most
-        {
-            let set = state.env().get("AULORA_MAX_UPLOAD").unwrap_or_default();
-            return Err(Error::invalid(format!(
-                "The proxy in front of this server refuses requests over {most} bytes, because \
-                 AULORA_MAX_UPLOAD is {set}. Choose a smaller upload, or ask whoever runs the \
-                 server to raise it."
-            )));
         }
         sqlx::query("SELECT 1 FROM storage_limits FOR UPDATE")
             .execute(ctx.db())
@@ -498,6 +515,15 @@ mod tests {
         for variable in &CATALOG {
             let setting = aulora_operator::settings::find(variable.key).unwrap();
             assert!(setting.to.contains(&To::Server), "{}", variable.key);
+        }
+    }
+
+    #[test]
+    fn the_proxy_has_to_let_one_part_through() {
+        let of = |text: &str| proxy_refuses_parts(&Env::new([("AULORA_MAX_UPLOAD", text)]));
+        assert!(of("3m").unwrap().contains("AULORA_MAX_UPLOAD is 3m"));
+        for enough in ["4m", "100m", "2g", "0", ""] {
+            assert_eq!(of(enough), None, "{enough}");
         }
     }
 

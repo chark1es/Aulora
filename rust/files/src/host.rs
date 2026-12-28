@@ -88,6 +88,14 @@ pub trait Host: Send + Sync + 'static {
         member: &'a str,
     ) -> Step<'a, bool>;
 
+    /// This many bytes are about to be reserved, in this transaction. Answer
+    /// [`Error::Full`] if there is no room for them. For a limit, update a row that
+    /// every other reservation updates too, or two at once can pass it together.
+    fn reserve<'a>(&'a self, db: &'a mut PgConnection, bytes: i64) -> Step<'a, ()> {
+        let _ = (db, bytes);
+        Box::pin(async { Ok(()) })
+    }
+
     /// Seal a file's name that the log or sync stores outside `files`.
     fn seal(&self, name: &str) -> Result<String, Error> {
         Ok(name.to_owned())

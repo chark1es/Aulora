@@ -79,10 +79,11 @@ the library that draws them.
 
 ## Seams for other packages
 
-**Connections** implement [`Grants`](grants.rs) and connect with `use_grants`: `owns` says whether a
+**Connections** are joined. They implement [`Grants`](grants.rs) and call `use_grants` if the server has a
+client for Drive: `owns` says whether a
 connection to Drive is the caller's own, and `token` gives an access token, which is their
 `seams::drive_token`. The engine's grant refers to the connection's ID. Without this nothing can be
-linked, and everything else works. Their seams are filled in with
+linked, and everything else works. Their seams call
 
 | Theirs | Here |
 | --- | --- |

@@ -125,7 +125,9 @@ async fn the_overview_counts_and_says_what_is_missing() {
         (new.counts.members, new.counts.channels),
         (exact(5), exact(1))
     );
-    assert_eq!((new.counts.devices, new.counts.files), (None, None));
+    assert_eq!(new.counts.devices, None);
+    assert_eq!(new.counts.files, Some(exact(0)));
+    assert_eq!(new.storage.used_bytes.map(|used| used.value), Some(0));
     assert_eq!(new.api_version, aulora_api::API_VERSION);
     assert!(!new.database_version.is_empty() && new.schema >= 1601);
     assert_eq!(new.checked_at, None);
@@ -892,27 +894,25 @@ async fn no_route_repeats_what_it_could_not_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn nobody_promises_more_than_the_proxy_lets_through() {
-    let Some(office) = office(&[("AULORA_MAX_UPLOAD", "1m")]).await else {
+async fn a_file_may_be_larger_than_one_request_through_the_proxy() {
+    let Some(office) = office(&[("AULORA_MAX_UPLOAD", "8m")]).await else {
         return;
     };
     const MIB: i64 = 1024 * 1024;
-    // The default is larger than what the proxy takes.
-    assert_eq!(overview(&office).await.storage.max_upload_bytes, MIB);
+    assert_eq!(
+        overview(&office).await.storage.max_upload_bytes,
+        25 * MIB,
+        "files arrive in parts"
+    );
     let set = |max_upload_bytes| SetStorage {
         quota_bytes: 0,
         max_upload_bytes,
     };
-    let refused = office.run("mira", &set(MIB + 1)).await.unwrap_err();
+    let most = 16 * 1024 * MIB;
+    office.run("mira", &set(most)).await.unwrap();
+    assert_eq!(overview(&office).await.storage.max_upload_bytes, most);
+    let refused = office.run("mira", &set(most + 1)).await.unwrap_err();
     assert_eq!(refused.code(), Code::Invalid);
-    let why = refused.into_failure().message;
-    assert!(why.contains("AULORA_MAX_UPLOAD is 1m"), "{why}");
-    office.run("mira", &set(MIB)).await.unwrap();
-    // Somebody lowered the proxy's limit after a larger one was saved.
-    office
-        .sql("UPDATE storage_limits SET max_upload_bytes = 5000000")
-        .await;
-    assert_eq!(overview(&office).await.storage.max_upload_bytes, MIB);
     office.server.close().await;
 }
 

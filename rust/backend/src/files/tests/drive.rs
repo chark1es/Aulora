@@ -296,6 +296,27 @@ async fn a_connection_ends_after_a_look_and_comes_back_file_by_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_full_server_waits_with_what_comes_from_drive() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    settle(&world).await;
+    let more = pdf(&"x".repeat(1000));
+    leave_room(&world, more.len() - 1).await;
+    google.write("drive-file", &more, "account-theo");
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, pdf("one"));
+    // It isn't Drive's fault, so the link stands and waits.
+    assert_ne!(status(&world, &link).await.state, LinkState::Stopped);
+    leave_room(&world, more.len()).await;
+    world.server.advance(HOUR);
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, more);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restored_copy_leaves_drive_to_the_real_server() {
     let google = Google::start().await;
     let Some((world, _)) = linked(&google).await else {

@@ -12,6 +12,9 @@ Files with a history are in [`files`](../files/README.md), and use this for thei
    arrived, so an upload goes on after an interruption.
 3. `attachments.finish` checks that every part is there and settles the type from the first bytes.
 
+An owner's quota counts an upload with its whole size and its preview from the start, together with every
+version of a file that is kept. See [`room.rs`](room.rs).
+
 Nobody but the uploader sees it until a feature attaches it. The limits are `UPLOAD_MAX_BYTES` (25 MB
 without it), `UPLOAD_RATE_LIMIT` and `UPLOAD_RATE_WINDOW_MS`, as in 1.x. The storage is `S3_ENDPOINT_URL`,
 `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`.

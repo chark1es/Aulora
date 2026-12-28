@@ -225,6 +225,66 @@ async fn a_file_keeps_every_version_and_nothing_readable() {
     world.server.close().await;
 }
 
+/// Sets the quota to what is used now and this much more.
+async fn leave_room(world: &World, bytes: usize) {
+    let used = {
+        let mut db = world.server.state.pool().acquire().await.unwrap();
+        crate::attachments::room::used(&mut db).await.unwrap()
+    };
+    let quota = used + bytes as i64;
+    world
+        .sql(&format!(
+            "UPDATE storage_limits SET quota_bytes = {quota}, max_upload_bytes = 1024"
+        ))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn versions_stop_at_the_same_quota_and_a_repeat_needs_no_room() {
+    let Some(world) = world().await else { return };
+    // So that the limit of an upload fits under each quota below.
+    let large = pdf(&"x".repeat(1000));
+    let made = world.make("mira", 1, FilePlace::Private, vec![]).await;
+    let other = world.make("theo", 2, FilePlace::Private, vec![]).await;
+    let third = world.make("vera", 3, FilePlace::Private, vec![]).await;
+    let big = async |user: &str, n: u32, base: i64, save: &str| Save {
+        file: file(n),
+        once: once(&world, save),
+        base,
+        upload: world
+            .upload(user, Place::Own, "application/pdf", &large)
+            .await,
+    };
+    let first = big("mira", 1, made.head, "first").await;
+    let saved = world.act("mira", &first).await.unwrap();
+    let mine = big("mira", 1, saved.head, "second").await;
+    let theirs = big("theo", 2, other.head, "second").await;
+    let hers = big("vera", 3, third.head, "second").await;
+
+    leave_room(&world, large.len() - 1).await;
+    let refused = world.act("mira", &mine).await.unwrap_err();
+    assert_eq!(refused.code, Code::Conflict);
+    assert!(refused.message.contains("reached the limit"));
+    // What was saved is found again, however full it is.
+    assert_eq!(world.act("mira", &first).await.unwrap(), saved);
+
+    // There is room for one of these. The log starts again if the other was first.
+    leave_room(&world, large.len()).await;
+    let (one, two) = tokio::join!(world.act("mira", &mine), world.act("theo", &theirs));
+    assert_ne!(one.is_ok(), two.is_ok(), "{one:?} {two:?}");
+    let refused = one.err().or(two.err()).unwrap();
+    assert_eq!(refused.code, Code::Conflict);
+
+    // An upload and a version meet at the same limit too.
+    leave_room(&world, large.len()).await;
+    let (upload, version) = tokio::join!(
+        world.start("theo", Place::Own, "application/pdf", &large),
+        world.act("vera", &hers)
+    );
+    assert_ne!(upload.is_ok(), version.is_ok(), "{upload:?} {version:?}");
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_save_counts_once_however_often_it_comes() {
     let Some(world) = world().await else { return };

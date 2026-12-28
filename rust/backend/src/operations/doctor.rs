@@ -6,7 +6,7 @@ use super::{
     store::Store,
 };
 use crate::{
-    Env, Outbound, Request, State, administration, connections,
+    Env, Outbound, Request, State, WorkerHealth, administration, connections, examine_workers,
     keys::{explain, may_pass},
     mail,
 };
@@ -64,8 +64,9 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
         None => state.outbound().clone(),
     };
     let env = environment(state).await;
-    let (stored, relayed, livekit, turn) = tokio::join!(
+    let (stored, documents, relayed, livekit, turn) = tokio::join!(
         storage(state),
+        documents(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
         relays(state, &env, effort == Effort::Full),
@@ -75,6 +76,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.extend(encryption(state));
     findings.push(queue(state).await);
     findings.push(stored);
+    findings.push(documents);
     let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
     findings.push(smtp(state, sign_in).await);
     findings.extend([relayed, livekit]);
@@ -234,6 +236,9 @@ async fn storage(state: &State) -> Finding {
         }
         Err(e) => return finding("object storage", Level::Broken, format!("{e:#}")),
     };
+    if let Some(why) = administration::proxy_refuses_parts(state.env()) {
+        return finding("object storage", Level::Broken, why);
+    }
     match store.probe(backup::PROBES).await {
         Ok(()) => finding(
             "object storage",
@@ -242,6 +247,17 @@ async fn storage(state: &State) -> Finding {
         ),
         Err(e) => finding("object storage", Level::Broken, format!("{e:#}")),
     }
+}
+
+/// Starts the process that reads documents once, and says what it could still open.
+async fn documents(state: &State) -> Finding {
+    let (health, said) = examine_workers(state).await;
+    let level = match health {
+        WorkerHealth::Ok => Level::Ok,
+        WorkerHealth::Warning => Level::Warning,
+        WorkerHealth::Broken => Level::Broken,
+    };
+    finding("documents", level, said)
 }
 
 async fn smtp(state: &State, sign_in: bool) -> Finding {

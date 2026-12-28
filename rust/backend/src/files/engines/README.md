@@ -44,9 +44,8 @@ Before it reads the first byte, a worker on Linux closes itself for good:
 
 A kernel that lacks one of them doesn't stop the worker. It goes on with the rest, and the server says so
 once when it starts. `examine_workers` starts a worker for that and says what holds. Each worker has tried
-to open a file and a connection, so the answer isn't what was set up but what works. `aulora doctor` shows
-it too once the installer (#198) is merged: `operations::examine` has to call it. The three settings below
-then also go into the operator's list, `SETTINGS.md` and both Compose files.
+to open a file and a connection, so the answer isn't what was set up but what works. `aulora doctor`
+and the owners' overview show it too.
 
 With Landlock alone, an attempt to open something fails and the worker goes on. The engines have no code
 that opens anything, and the tests with the filter would end if a library of theirs tried.

@@ -141,6 +141,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 let why = "the grant holder lost access to the file";
                 self.give_up(claim, why).await?
             }
+            // Somebody can make room, and then it goes on.
+            Err(Error::Files(error @ aulora_files::Error::Full)) => {
+                Outcome::Paused(error.to_string())
+            }
             Err(Error::Files(aulora_files::Error::Lost)) => {
                 self.give_up(claim, super::access::LOST_VERSION).await?
             }

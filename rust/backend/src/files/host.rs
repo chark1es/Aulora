@@ -1,6 +1,6 @@
 //! The log's view of this server: sessions, members, roles and channels.
 use super::rights::{self, Hold};
-use crate::{Error, Inner, Result, State, command::publish, stored_id};
+use crate::{Error, Inner, Result, State, attachments::room, command::publish, stored_id};
 use aulora_api::{
     Id,
     files::{FilePlace, Person},
@@ -283,6 +283,16 @@ impl Host for Desk {
                 rights::sends(db, &user, file, now).await
             };
             edits.await.map_err(to_log)
+        })
+    }
+
+    fn reserve<'a>(&'a self, db: &'a mut PgConnection, bytes: i64) -> Step<'a, ()> {
+        Box::pin(async move {
+            match room::fits(db, bytes).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(aulora_files::Error::Full),
+                Err(e) => Err(to_log(e)),
+            }
         })
     }
 

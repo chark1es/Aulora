@@ -15,9 +15,17 @@ pub(super) struct Counted {
     bytes: Option<&'static str>,
 }
 
-/// A feature with a table that belongs here adds a line. `devices` and `files`
-/// appear in the overview once they are in this list.
-static COUNTED: [Counted; 2] = [
+/// A feature with a table that belongs here adds a line. `devices` appear in the
+/// overview once they are in this list.
+static COUNTED: &[Counted] = &[
+    // Uploads that are complete, and every version of a file that is kept.
+    Counted {
+        name: "files",
+        rows: "(SELECT size + coalesce(thumbnail_size, 0) AS size FROM attachments
+                WHERE state = 'ready'
+             UNION ALL SELECT length FROM file_objects WHERE state = 'live') kept",
+        bytes: Some("size"),
+    },
     Counted {
         name: "members",
         rows: "members",
@@ -75,7 +83,7 @@ pub(super) async fn read(db: &mut PgConnection, name: &str) -> Result<Option<(Co
 
 /// Counts everything, for the checkup.
 pub(super) async fn measure(db: &mut PgConnection, now: i64) -> Result<()> {
-    for counted in &COUNTED {
+    for counted in COUNTED {
         let (value, bytes) = counted.count(&mut *db, None).await?;
         sqlx::query(
             "INSERT INTO instance_counts VALUES ($1, $2, $3, $4) ON CONFLICT (name)
