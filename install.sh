@@ -35,6 +35,9 @@ ENV_EXAMPLE="$DOCKER_DIR/.env.example"
 # shellcheck source=infra/docker/helpers.sh
 . "$DOCKER_DIR/helpers.sh"
 
+# Without this, Bash would go on after Ctrl+C whenever Compose ends by itself.
+trap 'exit 130' INT
+
 log() { printf '[install] %s\n' "$*"; }
 die() { printf '[install] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -295,8 +298,10 @@ fi
 BUILD_FLAG=(--no-build)
 if at_release_tag; then
   log "pulling the release images (this can take a few minutes)…"
-  if ! compose pull web setup smtp-gateway bot-runner transcriber; then
-    log "WARNING: could not pull the published images; building locally instead"
+  if ! try_download compose pull web setup smtp-gateway bot-runner transcriber; then
+    log "WARNING: could not pull the published images in three attempts; see Docker's message above."
+    log "WARNING: building them from source now instead. This takes much longer and needs more memory."
+    log "         To wait for the download instead, press Ctrl+C and run the installer again later."
     export AULORA_IMAGE_TAG=local
     BUILD_FLAG=(--build)
   fi
@@ -328,7 +333,7 @@ compose up -d --no-deps --force-recreate transcriber
 if [ "$WITH_BACKUPS" = "1" ]; then
   log "starting the nightly backup runner…"
   if [ "${BUILD_FLAG[0]}" = "--no-build" ]; then
-    compose --profile backups pull backup
+    try_download compose --profile backups pull backup
   fi
   compose --profile backups up -d "${BUILD_FLAG[@]}"
 fi

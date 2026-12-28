@@ -1,12 +1,13 @@
 // Prepare images in a separate checkout. Running containers change only on restart.
 //
 // A staged release tag pulls its published ghcr.io images; any other commit (or
-// a failed pull) builds locally tagged `local`. The choice is recorded in the
+// a pull that failed three times) builds locally tagged `local`. The choice is recorded in the
 // ready marker (`imageTag`) so the later restart resolves the same image names.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isReleaseTag, readDeclaredVersion } from "../../../packages/core/src/updates.ts";
 import { checkWorkspace } from "./cli.mjs";
@@ -47,6 +48,7 @@ export function createStagedUpdater({
   execute = run,
   check = checkWorkspace,
   report = (text) => process.stderr.write(`${text}\n`),
+  pause = delay,
 } = {}) {
   const stage = resolve(dockerDir, ".update-stage");
   const readyFile = resolve(dockerDir, ".update-ready.json");
@@ -93,6 +95,20 @@ export function createStagedUpdater({
     if ((await compose(dockerDir, ...optional, "ps", "-q", service)).trim() === "") return;
     if (build) await compose(dockerDir, ...optional, "build", service);
     await compose(dockerDir, ...optional, "up", "-d", "--no-deps", service);
+  }
+  // Like try_download in ../helpers.sh. Ctrl+C ends this program by itself; 130
+  // is what Compose returns if only Compose was interrupted.
+  async function tryDownload(cwd, ...args) {
+    for (const seconds of [5, 15]) {
+      try {
+        return await compose(cwd, ...args);
+      } catch (cause) {
+        if (cause?.code === 130) throw cause;
+        report(`The download failed. Trying again in ${seconds} seconds.`);
+        await pause(seconds * 1000);
+      }
+    }
+    return compose(cwd, ...args);
   }
   // `run` keeps what a command prints, and setup prints there why it failed.
   async function runSetup() {
@@ -208,16 +224,23 @@ export function createStagedUpdater({
       ).catch(() => "");
       if (tag === `v${version}`) {
         imageEnv = {};
-        pulled = await compose(stageDocker, ...profile, "pull", ...services).then(
+        pulled = await tryDownload(stageDocker, ...profile, "pull", ...services).then(
           () => true,
-          () => false,
+          (cause) => {
+            if (cause?.code === 130) throw cause;
+            report(
+              "Could not pull the published images in three attempts; see Docker's message above.\n" +
+                "Building them from source now instead. This takes much longer and needs more memory.",
+            );
+            return false;
+          },
         );
       }
       if (!pulled) {
         imageEnv = { AULORA_IMAGE_TAG: "local" };
         await compose(stageDocker, ...profile, "build", ...services);
       }
-      await compose(stageDocker, "pull", "convex-backend");
+      await tryDownload(stageDocker, "pull", "convex-backend");
       const images = JSON.parse(
         await compose(stageDocker, ...profile, "config", "--format", "json"),
       );
@@ -317,7 +340,9 @@ export function createStagedUpdater({
       if (stoppedBackups) {
         // The updater of release 1.9.1 or older prepared no image for the runner.
         if (!prepared.imageIds.backup)
-          await compose(dockerDir, ...backups, prepared.imageTag ? "build" : "pull", "backup");
+          await (prepared.imageTag
+            ? compose(dockerDir, ...backups, "build", "backup")
+            : tryDownload(dockerDir, ...backups, "pull", "backup"));
         await recreate("backup", backups);
         stoppedBackups = false;
       }

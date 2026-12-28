@@ -13,7 +13,7 @@
 # Where the images come from:
 #   - HEAD is exactly the tag v<AULORA_VERSION> (a release checkout), or
 #     --pull-images: pull ghcr.io/chark1es/aulora-*:<AULORA_VERSION>. If the
-#     pull fails, warn and build locally instead.
+#     pull fails three times, warn and build locally instead.
 #   - Anything else (a development checkout, or --build): build from source and
 #     tag the images `local` (AULORA_IMAGE_TAG=local), so a checkout of `main`
 #     never silently runs an older published release.
@@ -32,6 +32,8 @@ self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 cd "$(dirname "$self")"
 # shellcheck source=helpers.sh
 . ./helpers.sh
+# Without this, Bash would go on after Ctrl+C whenever Compose ends by itself.
+trap 'exit 130' INT
 
 compose=(docker compose)
 pull=0
@@ -99,7 +101,7 @@ fi
 
 if [ "${pull}" = 1 ]; then
   echo "==> Pulling pinned upstream images"
-  "${compose[@]}" pull --ignore-buildable
+  try_download "${compose[@]}" pull --ignore-buildable
 fi
 
 version="$(sed -n 's/^export const AULORA_VERSION = "\([^"]*\)";.*/\1/p' ../../packages/convex/convex/lib/env.ts)"
@@ -142,8 +144,10 @@ fi
 
 if [ "${use_registry}" = 1 ]; then
   echo "==> Pulling Aulora images for release ${version}"
-  if ! "${compose[@]}" pull "${services[@]}"; then
-    echo "warning: could not pull the published images; building locally instead" >&2
+  if ! try_download "${compose[@]}" pull "${services[@]}"; then
+    echo "warning: could not pull the published images in three attempts; see Docker's message above." >&2
+    echo "warning: building them from source now instead. This takes much longer and needs more memory." >&2
+    echo "         Nothing has changed yet. To wait for the download, press Ctrl+C and run this again later." >&2
     use_registry=0
     export AULORA_IMAGE_TAG=local
   fi
@@ -157,7 +161,7 @@ fi
 echo "==> Checking the Convex engine image"
 engine_image="$(./update/service-image.sh convex-backend)"
 if ! engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"; then
-  "${compose[@]}" pull convex-backend
+  try_download "${compose[@]}" pull convex-backend
   engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"
 fi
 # Compose only names the step that failed. `setup` below prints its own log.

@@ -380,6 +380,8 @@ function runFrom(clone, dir, args, extraEnv = {}, docker = dockerStub()) {
   const bin = join(dir, "docker-stub");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "docker"), docker, { mode: 0o755 });
+  // The pause between two downloads, noted instead of waited.
+  writeFileSync(join(bin, "sleep"), '#!/bin/sh\necho "$1" >> "$0.log"\n', { mode: 0o755 });
   const env = {
     ...process.env,
     AULORA_ENV_FILE: join(dir, ".env"),
@@ -551,6 +553,14 @@ const RECORDING_DOCKER = `#!/usr/bin/env bash
 ${VERSION_CASE}
 printf '%s | %s\\n' "$*" "\${AULORA_IMAGE_TAG:-release}" >> "$CALLS"
 case "$*" in
+  *" pull web "*)
+    if [ "\${INTERRUPT:-}" = 1 ]; then
+      # Ctrl+C reaches the whole group, and Compose ends by itself.
+      trap '' INT
+      kill -INT 0
+      exit 1
+    fi
+    [ "$(grep -c ' pull web ' "$CALLS")" -gt "\${FAILED_PULLS:-0}" ] || exit 1 ;;
   *" up -d --no-build") [ "\${FAIL_UP:-}" != 1 ] || exit 1 ;;
   *" wait setup") [ "\${FAIL_WAIT:-}" != 1 ] || exit 1 ;;
   *" logs "*) cat "$SETUP_LOG" ;;
@@ -588,5 +598,82 @@ postgres-init-1  | failed to fetch anonymous token
     } finally {
       rmSync(f.dir, { recursive: true, force: true });
     }
+  }
+});
+
+/** Installs a release whose first `failedPulls` downloads fail. */
+function installWithPulls(failedPulls, use) {
+  const f = releaseFixture();
+  try {
+    atRelease(f);
+    const file = join(f.dir, "calls");
+    const env = { CALLS: file, SETUP_LOG: "/dev/null", FAILED_PULLS: String(failedPulls) };
+    const result = runFrom(f.clone, f.dir, OWNER, env, RECORDING_DOCKER);
+    const calls = readFileSync(file, "utf8").trim().split("\n");
+    const pauses = join(f.dir, "docker-stub/sleep.log");
+    use({
+      result,
+      calls,
+      pulls: calls.filter((call) => call.includes(" pull web ")),
+      pauses: existsSync(pauses) ? readFileSync(pauses, "utf8").trim().split("\n") : [],
+    });
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+}
+
+test("a download that fails twice is repeated, and nothing is built", { skip }, () => {
+  installWithPulls(2, ({ result, calls, pulls, pauses }) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(pulls.length, 3);
+    assert.deepEqual(pauses, ["5", "15"]);
+    assert.match(result.stderr, /attempt 2 of 3\)\. Trying again in 15 seconds/);
+    assert.ok(calls.some((call) => call.endsWith(" up -d --no-build | release")));
+    assert.ok(!calls.some((call) => call.includes("--build")));
+    assert.doesNotMatch(result.stdout, /WARNING/);
+  });
+});
+
+test("after three failed downloads it says that it builds, and why", { skip }, () => {
+  installWithPulls(3, ({ result, calls, pulls }) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(pulls.length, 3);
+    assert.match(result.stdout, /could not pull the published images in three attempts/);
+    assert.match(result.stdout, /building them from source now instead/);
+    assert.ok(calls.some((call) => call.endsWith(" up -d --build | local")));
+  });
+});
+
+test("Ctrl+C during a download ends the installer at once", {
+  skip: skip || (process.platform === "linux" ? false : "setsid is a Linux command"),
+}, () => {
+  const f = releaseFixture();
+  try {
+    atRelease(f);
+    const calls = join(f.dir, "calls");
+    const bin = join(f.dir, "docker-stub");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "docker"), RECORDING_DOCKER, { mode: 0o755 });
+    // A group of its own, as in a terminal, so the signal doesn't reach this test.
+    const args = ["--wait", "bash", join(f.clone, "install.sh"), ...OWNER];
+    const result = spawnSync("setsid", args, {
+      encoding: "utf8",
+      input: "",
+      env: {
+        ...process.env,
+        AULORA_ALLOW_ANY_BRANCH: "",
+        AULORA_ENV_FILE: join(f.dir, ".env"),
+        PATH: `${bin}:${process.env.PATH}`,
+        CALLS: calls,
+        INTERRUPT: "1",
+      },
+    });
+    assert.equal(result.status, 130, result.stderr);
+    const lines = readFileSync(calls, "utf8").trim().split("\n");
+    assert.equal(lines.filter((line) => line.includes(" pull web ")).length, 1);
+    assert.ok(!lines.some((line) => line.includes(" up ")), "nothing is started or built");
+    assert.doesNotMatch(result.stdout + result.stderr, /Trying again|from source/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
   }
 });

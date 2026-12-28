@@ -1,7 +1,7 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- Paths are the repository checkout, build output or a temp fixture, joined from fixed names or this script's own arguments, never request data. */
 import { afterEach, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { file as bunFile, write as bunWrite } from "bun";
@@ -42,6 +42,8 @@ async function scratchCheckout() {
   const bin = mkdtempSync(resolve(root, "bin-"));
   copyFileSync(fixture("docker-stub.sh"), resolve(bin, "docker"));
   copyFileSync(fixture("bun-stub.sh"), resolve(bin, "bun"));
+  // The pause between two downloads, noted with the calls instead of waited.
+  writeFileSync(resolve(bin, "sleep"), '#!/bin/sh\necho "sleep $1" >> "$CALLS"\n', { mode: 0o755 });
   return { root, dockerDir, bin };
 }
 
@@ -52,7 +54,8 @@ async function deploy({
   composeVersion = "",
   noEngine = false,
   noCompose = false,
-  failPull = false,
+  failedPulls = 0,
+  pullStatus = 1,
   releaseTag = false,
   backups = false,
   relays = false,
@@ -82,7 +85,8 @@ async function deploy({
       FAIL_HEALTH: fail,
       MISSING_ENGINE: String(missing),
       NO_COMPOSE: String(noCompose),
-      FAIL_PULL: String(failPull),
+      FAILED_PULLS: String(failedPulls),
+      PULL_STATUS: String(pullStatus),
       BACKUPS: String(backups),
       RELAYS: String(relays),
       COMPOSE_CONFIG: config,
@@ -238,10 +242,30 @@ it("--pull-images pulls on a development checkout", async () => {
   expect(f.calls.some((call) => call.includes(" build "))).toBe(false);
 });
 
-it("falls back to a local build with a warning when the pull fails", async () => {
-  const f = await deploy({ releaseTag: true, failPull: true });
+it("repeats a pull that fails twice and does not build", async () => {
+  const f = await deploy({ releaseTag: true, failedPulls: 2 });
   expect(f.result.status).toBe(0);
-  expect(f.result.stderr).toContain("could not pull the published images");
+  const pull = `compose pull ${IMAGE_SERVICES}`;
+  const first = f.calls.indexOf(pull);
+  expect(f.calls.slice(first, first + 5)).toEqual([pull, "sleep 5", pull, "sleep 15", pull]);
+  expect(f.calls.some((call) => call.includes(" build "))).toBe(false);
+  expect(f.result.stderr).not.toContain("from source");
+  expect(f.stamp).toBe("0.2.0\n");
+});
+
+it("stops at once when the pull was interrupted", async () => {
+  const f = await deploy({ releaseTag: true, failedPulls: 3, pullStatus: 130 });
+  expect(f.result.status).toBe(130);
+  expect(f.calls.at(-1)).toBe(`compose pull ${IMAGE_SERVICES}`);
+  expect(f.stamp).toBe("0.1.0\n");
+});
+
+it("falls back to a local build and says why when the pull fails three times", async () => {
+  const f = await deploy({ releaseTag: true, failedPulls: 3 });
+  expect(f.result.status).toBe(0);
+  expect(f.calls.filter((call) => call === `compose pull ${IMAGE_SERVICES}`)).toHaveLength(3);
+  expect(f.result.stderr).toContain("could not pull the published images in three attempts");
+  expect(f.result.stderr).toContain("building them from source now instead");
   expect(f.tags).toContain(`compose build ${IMAGE_SERVICES} | local`);
   expect(f.stamp).toBe("0.2.0\n");
 });
