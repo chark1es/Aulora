@@ -24,14 +24,21 @@ pub fn redact(text: &str) -> String {
         // Keep the punctuation around a word, so the line still reads.
         let (before, inner, mut after) = parts(word);
         out.push_str(before);
+        let mut quoted = false;
         if is_path(inner) && after.is_empty() {
             // `C:\Users\Jane Doe\a.txt` has a space inside.
-            let more = rest_of_path(piece, &pieces[next..]);
+            let words = &pieces[next - 1..];
+            let end = up_to_quote(before, words);
+            quoted = end.is_some();
+            let more = end.map_or_else(|| rest_of_path(piece, &words[1..]), |(more, _)| more);
             if more > 0 {
-                piece = pieces[next + more - 1];
+                piece = words[more];
                 word = piece.trim_end_matches(char::is_whitespace);
                 after = parts(word).2;
                 next += more;
+            }
+            if let Some((_, rest)) = end {
+                after = rest;
             }
         }
         let space = &piece[word.len()..];
@@ -39,6 +46,8 @@ pub fn redact(text: &str) -> String {
             out.push_str("[secret]");
             // `Bearer` comes before the secret itself.
             secret = is_scheme(inner);
+        } else if quoted {
+            out.push_str("[path]");
         } else {
             out.push_str(&replacement(inner));
             secret = introduces_secret(inner);
@@ -54,6 +63,30 @@ fn parts(word: &str) -> (&str, &str, &str) {
     let inner = word.trim_matches(|c: char| "()[]{}<>\"'`,;".contains(c));
     let start = word.find(inner).unwrap_or(0);
     (&word[..start], inner, &word[start + inner.len()..])
+}
+
+/// The word that ends a path which began with a quote, and that word's end from
+/// the closing quote on. The path is the first word, and both quotes are in one
+/// line. With them nothing has to be guessed.
+fn up_to_quote<'a>(before: &str, words: &[&'a str]) -> Option<(usize, &'a str)> {
+    let open = before.chars().next_back()?;
+    if !"\"'`".contains(open) {
+        return None;
+    }
+    for (i, piece) in words.iter().enumerate() {
+        let word = piece.trim_end_matches(char::is_whitespace);
+        // An apostrophe inside a name isn't the end.
+        if let Some(at) = word.rfind(open)
+            && at >= if i == 0 { before.len() } else { 0 }
+            && !word[at..].contains(char::is_alphanumeric)
+        {
+            return Some((i, &word[at..]));
+        }
+        if piece.ends_with('\n') {
+            return None;
+        }
+    }
+    None
 }
 
 /// How many of the words after a path still belong to it: those up to the last
@@ -254,6 +287,18 @@ mod tests {
                 "'/Users/Jane van Dyk/My Files/x.log' is gone",
                 "'[path]' is gone",
             ),
+            // The last words of a name have no separator to tell them by.
+            ("'/home/eli/Case Jane Doe' is gone", "'[path]' is gone"),
+            (
+                "open \"/home/eli/Case Jane van der Doe’s last will.txt\": denied",
+                "open \"[path]\": denied",
+            ),
+            ("no '/home/eli/a': gone", "no '[path]': gone"),
+            (
+                "in '/home/eli/a' or '/home/eli/O'Neil b', not \"here\"",
+                "in '[path]' or '[path]', not \"here\"",
+            ),
+            ("'/home/eli/a b\nis the user's", "'[path] b\nis the user's"),
             (
                 "copy /home/eli/a to /home/eli/b, then n/a",
                 "copy [path] to [path], then n/a",

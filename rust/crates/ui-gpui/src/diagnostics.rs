@@ -67,7 +67,7 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Log {
     entries: VecDeque<Entry>,
     /// Entries pushed out by newer ones.
@@ -211,12 +211,6 @@ impl Shell {
         state.push_str(&self.sync_state());
         state.push('\n');
         state
-    }
-
-    /// What Copy and Export hand over, for this window.
-    pub(super) fn diagnostic_report(&self, w: &Window, cx: &App) -> String {
-        let state = self.diagnostic_state(w, cx);
-        log(|log| log.report(&state))
     }
 }
 
