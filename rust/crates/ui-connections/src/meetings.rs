@@ -29,7 +29,7 @@ use crate::{
     calendar::copy,
     github::{clock, page},
     model::{Model, press},
-    parts::{Look, OfAccount, find_account, line, place_of, stack},
+    parts::{Look, OfAccount, find_account, line, paragraphs, place_of, stack},
 };
 
 const DRAFT: &str = "meeting";
@@ -402,7 +402,7 @@ impl MeetingsView {
                 .children(look.notice(model, cx)),
             look.body("list")
                 .gap_1()
-                .when(empty, |x| x.child(kit::text(nothing)))
+                .when(empty, |x| x.child(look.text("nothing", nothing)))
                 .children(rows)
                 .children(
                     problem.map(|failure| look.problem("past.problem", failure.message.clone())),
@@ -520,10 +520,13 @@ impl MeetingsView {
                 .children(door.map(|door| self.door(look, model, one, door, now, cx)))
                 .children(look.notice(model, cx)),
             look.body("meeting")
-                .children(about.into_iter().map(kit::text))
-                .children((!one.description.is_empty()).then(|| kit::text(one.description.clone())))
+                .children(paragraphs(look, "about", about))
+                .children(
+                    (!one.description.is_empty())
+                        .then(|| look.text("description", one.description.clone())),
+                )
                 .child(kit::section(look.id("invited"), "Invited"))
-                .child(kit::text(invited))
+                .child(look.text("invited.who", invited))
                 .when(!waits.is_empty(), |x| {
                     x.child(kit::section(look.id("waits"), "At the door"))
                         .children(waits)
@@ -720,12 +723,15 @@ impl MeetingsView {
             stack()
                 .child(plan.find.show(colors, w, cx))
                 .child(line().children(people))
-                .child(look.muted("Or everyone with one of these roles"))
+                .child(look.note("plan.roles", "Or everyone with one of these roles"))
                 .child(line().children(roles))
         });
         let offset = model.read(cx).offset();
         let shifted = form.is_shifted(&offset).then(|| {
-            look.muted("The clocks skip that time on this day, so it will be a bit later.")
+            look.note(
+                "plan.shifted",
+                "The clocks skip that time on this day, so it will be a bit later.",
+            )
         });
         let sent = plan.sent.is_some();
         let save = cx.listener(|this: &mut Self, _, _, cx| this.save(cx));
@@ -922,7 +928,7 @@ impl Render for MeetingsView {
         let alone = |words: SharedString| -> AnyElement {
             kit::page(look.id("page"), "Meetings")
                 .track_focus(&self.focus)
-                .child(kit::column().child(kit::text(words)))
+                .child(kit::column().child(look.text("alone", words)))
                 .into_any_element()
         };
         let model = self.model.clone();

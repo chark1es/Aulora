@@ -28,7 +28,7 @@ use crate::{
     form::{DRAFT, EventForm, delete},
     github::clock,
     model::{Model, press},
-    parts::{Age, Look, OfAccount, find_account, line, place_of, stack},
+    parts::{Age, Look, OfAccount, find_account, line, paragraphs, place_of, stack},
 };
 
 /// Weeks begin on Monday.
@@ -428,9 +428,10 @@ impl CalendarView {
                 settings,
             )))
             .child(line().children(age).children(sync))
-            .children(missing.map(|words| look.muted(words)))
+            .children(missing.map(|words| look.note("missing", words)))
             .when(odd, |x| {
-                x.child(look.muted(
+                x.child(look.note(
+                    "odd",
                     "Some repeating events have rules that Aulora doesn’t know, so other times \
                      are missing here.",
                 ))
@@ -720,7 +721,7 @@ impl CalendarView {
         let days: Vec<_> = days.collect();
         let empty = days.is_empty();
         look.body("agenda").children(days).when(empty, |x| {
-            x.child(kit::text("Nothing is planned in these days."))
+            x.child(look.text("nothing", "Nothing is planned in these days."))
         })
     }
 
@@ -796,9 +797,9 @@ impl CalendarView {
             .map(|guest| {
                 let name = guest.name.as_ref().unwrap_or(&guest.email);
                 let organizer = if guest.organizer { ", organizer" } else { "" };
-                look.muted(format!("{name}{organizer}: {}", answer(guest.answer)))
+                format!("{name}{organizer}: {}", answer(guest.answer))
             });
-        let guests: Vec<_> = guests.collect();
+        let guests: Vec<String> = guests.collect();
         let description = match (&entry.meeting, event) {
             (Some(meeting), _) => Some(meeting.description.clone()),
             (None, Some(event)) => event.description.clone(),
@@ -813,11 +814,11 @@ impl CalendarView {
         };
         stack()
             .child(kit::title(look.id("entry"), entry.title.clone()))
-            .children(about.into_iter().map(kit::text))
-            .children(description.map(kit::text))
+            .children(paragraphs(look, "about", about))
+            .children(description.map(|words| look.text("description", words)))
             .when(!guests.is_empty(), |x| {
                 x.child(kit::section(look.id("guests"), "Guests"))
-                    .children(guests)
+                    .children(paragraphs(look, "guest", guests))
             })
             .child(actions)
     }
@@ -851,7 +852,7 @@ impl CalendarView {
             )
         });
         stack()
-            .children(change.why_not().map(|why| look.muted(why)))
+            .children(change.why_not().map(|why| look.note("why", why)))
             .when(change == Change::Allow, |x| x.child(allow(look, model)))
             .children(buttons)
             .child(line().children(there))
@@ -944,7 +945,7 @@ impl CalendarView {
                         .aria_toggled(on.into())
                         .justify_start(),
                 )
-                .children(note.map(|note| look.muted(note)))
+                .children(note.map(|note| look.note(&format!("calendar.{}.note", one.id), note)))
         });
         let all: Vec<_> = all.collect();
         let choices = REMINDERS.into_iter().map(Some).chain([None]);
@@ -976,7 +977,8 @@ impl CalendarView {
             .child(kit::section(look.id("calendars"), "Calendars"))
             .children(all)
             .child(kit::section(look.id("reminders"), "Remind me of events"))
-            .child(look.muted(
+            .child(look.note(
+                "reminders.where",
                 "On this computer, while Aulora is open. Aulora tells you about its own meetings \
                  on all of your devices.",
             ))
@@ -1034,7 +1036,10 @@ impl CalendarView {
         });
         let offset = model.read(cx).offset();
         let shifted = form.is_shifted(&offset).then(|| {
-            look.muted("The clocks skip that time on this day, so it will be a bit later.")
+            look.note(
+                "event.shifted",
+                "The clocks skip that time on this day, so it will be a bit later.",
+            )
         });
         let [first, from, last, to] = &form.times;
         let pair = |day: &aulora_ui_gpui::Field, time: &aulora_ui_gpui::Field| {
@@ -1072,11 +1077,10 @@ impl CalendarView {
                     .map(|words| look.problem("event.problem", words)),
             )
             .when(!online, |x| {
-                x.child(
-                    look.muted(
-                        "You’re offline. It is saved in Google Calendar once you’re connected.",
-                    ),
-                )
+                x.child(look.note(
+                    "event.offline",
+                    "You’re offline. It is saved in Google Calendar once you’re connected.",
+                ))
             })
             .child(
                 line()
@@ -1142,7 +1146,10 @@ pub fn copy(
     if access(services) != Some(Access::Write) {
         return Some(
             stack()
-                .child(look.muted("To put meetings into your own calendar, allow changes first."))
+                .child(look.note(
+                    "copy.allow",
+                    "To put meetings into your own calendar, allow changes first.",
+                ))
                 .child(allow(look, model)),
         );
     }
@@ -1160,7 +1167,7 @@ pub fn copy(
     Some(
         stack()
             .child(line().child(look.choice("copy", "In my Google Calendar", on, turn)))
-            .child(look.muted(COPY_NOTICE)),
+            .child(look.note("copy.notice", COPY_NOTICE)),
     )
 }
 
@@ -1208,7 +1215,7 @@ impl Render for CalendarView {
         let model = self.model.clone();
         let services = model.as_ref().and_then(|model| model.read(cx).services(cx));
         let (Some(model), Some(services)) = (&model, services) else {
-            return alone(kit::column().child(kit::text(missing)));
+            return alone(kit::column().child(look.text("missing.account", missing)));
         };
         let (offset, now) = clock(model, cx);
         let (today, minutes) = local(now, &offset);
@@ -1249,8 +1256,11 @@ impl Render for CalendarView {
             let host = self.host.clone();
             line()
                 .child(
-                    look.muted("Connect Google Calendar to see your events beside the meetings.")
-                        .flex_1(),
+                    look.note(
+                        "unconnected",
+                        "Connect Google Calendar to see your events beside the meetings.",
+                    )
+                    .flex_1(),
                 )
                 .child(look.button(
                     "connect",

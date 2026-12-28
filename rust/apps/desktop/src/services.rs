@@ -20,7 +20,10 @@ fn an_account_is_connected_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.go("connections", cx);
     stage.answer("connections.list", &connection("notConnected"), cx);
-    assert!(stage.page(cx).contains("Not connected"));
+    let page = stage.page(cx);
+    assert!(page.contains("Not connected"));
+    // What they agree to can be read, and not only seen.
+    assert!(page.contains("Aulora sees only the repositories"), "{page}");
     stage.tab_to("Connect", cx);
     stage.press("enter", cx);
     let page = json!({"url": format!("https://{HERE}/v2/connections/go?k=1")});
@@ -51,6 +54,8 @@ fn a_comment_is_written_and_sent_with_the_keyboard_alone(cx: &mut TestAppContext
     stage.answer("github/comments", &nothing, cx);
     let page = stage.page(cx);
     assert!(page.contains("Faster maps #7"), "{page}");
+    assert!(page.contains("Tiles load in half the time."), "{page}");
+    assert!(page.contains("Everyone who can see this on GitHub"), "{page}");
     stage.tab_to("Write a comment", cx);
     type_in(stage.window, "Looks good", cx);
     stage.tab_to("Comment", cx);

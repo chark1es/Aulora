@@ -101,7 +101,7 @@ impl ConnectView {
                 let some = count(unsent as u64, "file has", "files have");
                 words.push_str(&format!(" {some} changes that Drive may not have yet."));
             }
-            kit::text(words)
+            look.text("leave.links", words)
         });
         let id = key(service);
         let disconnect = if ready {
@@ -131,7 +131,7 @@ impl ConnectView {
             }),
         );
         stack()
-            .child(kit::text(goes(service)))
+            .child(look.text("leave.goes", goes(service)))
             .children(more)
             .when(!ready, |x| {
                 x.child(look.status(
@@ -185,7 +185,7 @@ impl ConnectView {
         stack()
             .child(kit::section(look.id(&format!("{id}.title")), name(service)))
             .child(look.status(&format!("{id}.stand"), stand(one, now, &offset)))
-            .children(wants.map(|access| kit::text(about(service, access))))
+            .children(wants.map(|access| look.text(&format!("{id}.about"), about(service, access))))
             .when(ending, |x| {
                 x.child(look.status(&format!("{id}.ending"), "Disconnecting…"))
             })
@@ -236,8 +236,12 @@ impl ConnectView {
             SetupLevel::Incomplete => "Incomplete",
             SetupLevel::Off => "Not set up",
         };
-        let missing = (!one.missing.is_empty())
-            .then(|| look.muted(format!("Not set: {}", one.missing.join(", "))));
+        let missing = (!one.missing.is_empty()).then(|| {
+            look.note(
+                &format!("{id}.setup.missing"),
+                format!("Not set: {}", one.missing.join(", ")),
+            )
+        });
         let manage = one.manage_url.clone().map(|url| {
             let host = self.host.clone();
             look.button(
@@ -258,12 +262,19 @@ impl ConnectView {
             )
         });
         stack()
-            .child(kit::text(format!("{}: {words}", name(one.service))))
-            .child(look.muted(one.detail.clone()))
+            .child(look.text(
+                &format!("{id}.setup"),
+                format!("{}: {words}", name(one.service)),
+            ))
+            .child(look.note(&format!("{id}.setup.detail"), one.detail.clone()))
             .children(missing)
-            .child(look.muted(format!("Address for the service: {}", one.callback)))
+            .child(look.note(
+                &format!("{id}.setup.address"),
+                format!("Address for the service: {}", one.callback),
+            ))
             .children(registered.then(|| {
-                look.muted(
+                look.note(
+                    "setup.forget",
                     "If Aulora forgets it, everyone has to connect GitHub again. Delete the \
                          app at GitHub too.",
                 )
@@ -283,7 +294,8 @@ impl ConnectView {
             });
         };
         stack()
-            .child(kit::text(
+            .child(look.text(
+                "register.about",
                 "GitHub needs an app of this server. You can register one with two presses, one \
                  here and one at GitHub.",
             ))
@@ -334,11 +346,11 @@ impl Render for ConnectView {
         let column = kit::column().child(kit::title(look.id("title"), "Connected accounts"));
         let model = self.model.clone();
         let Some(model) = model else {
-            return page.child(column.child(kit::text(missing)));
+            return page.child(column.child(look.text("missing.account", missing)));
         };
         let read = model.read(cx);
         let Some(services) = read.services(cx) else {
-            return page.child(column.child(kit::text(missing)));
+            return page.child(column.child(look.text("missing.account", missing)));
         };
         let (offset, now) = (read.offset(), read.access().server_time(cx));
         let links = services.links();
@@ -383,7 +395,8 @@ impl Render for ConnectView {
                 .children(self.stage(&look, &model, links.stage()))
                 .children(all)
                 .when(nothing, |x| {
-                    x.child(kit::text(
+                    x.child(look.text(
+                        "nothing",
                         "This server isn’t set up for GitHub, Google Calendar or Google Drive.",
                     ))
                 })

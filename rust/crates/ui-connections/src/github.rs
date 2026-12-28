@@ -109,7 +109,7 @@ pub fn to(look: &Look, page: &Page) -> impl Fn(&ClickEvent, &mut Window, &mut Ap
 pub fn unconnected(look: &Look, about: &'static str) -> Div {
     let host = look.host.clone();
     kit::column()
-        .child(kit::text(about))
+        .child(look.text("about", about))
         .child(line().child(look.button(
             "connect",
             "Connected accounts",
@@ -302,7 +302,7 @@ impl HubView {
                         look.id(&format!("owner.{id}")),
                         owner.account.clone(),
                     ))
-                    .children(note.map(|note| look.muted(note)))
+                    .children(note.map(|note| look.note(&format!("owner.{id}.note"), note)))
                     .children(rows)
                     .children(more)
             })
@@ -334,7 +334,8 @@ impl HubView {
             .child(self.find.show_bare(look.colors, w, cx))
             .children(groups)
             .when(none, |x| {
-                x.child(look.muted(
+                x.child(look.note(
+                    "none",
                     "Aulora can’t see any repository yet. Install its GitHub App where yours are.",
                 ))
             })
@@ -377,7 +378,8 @@ impl HubView {
                 .children(look.notice(model, cx)),
             look.body("queue")
                 .when(empty, |x| {
-                    x.child(kit::text(
+                    x.child(look.text(
+                        "nothing",
                         "Nothing waits for you. Reviews, changes and issues that need you show \
                          up here.",
                     ))
@@ -455,7 +457,7 @@ impl HubView {
                 .children(look.notice(model, cx)),
             look.body("items")
                 .when(empty, |x| {
-                    x.child(kit::text("There is nothing like that here."))
+                    x.child(look.text("nothing", "There is nothing like that here."))
                 })
                 .children(rows)
                 .children(more),
@@ -536,7 +538,7 @@ impl Render for HubView {
         let model = self.model.clone();
         let services = model.as_ref().and_then(|model| model.read(cx).services(cx));
         let (Some(model), Some(services)) = (&model, services) else {
-            return alone(kit::column().child(kit::text(missing)));
+            return alone(kit::column().child(look.text("missing.account", missing)));
         };
         if services.links().all().get().is_none() {
             let (offset, now) = clock(model, cx);

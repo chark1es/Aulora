@@ -142,13 +142,17 @@ impl ThreadView {
         }
         about.extend(when(&one.updated_at).map(|when| format!("changed {when}")));
         let people = |what: &str, names: &[String]| {
-            (!names.is_empty()).then(|| look.muted(format!("{what}: {}", names.join(", "))))
+            let name = format!("people.{what}");
+            (!names.is_empty()).then(|| look.note(&name, format!("{what}: {}", names.join(", "))))
         };
         let pull = detail.pull.as_ref().map(|pull| {
             stack()
                 .gap_1()
-                .child(look.muted(format!("{} into {}. {}.", pull.head, pull.base, size(pull))))
-                .children(mergeable(one, pull).map(|words| look.muted(words)))
+                .child(look.note(
+                    "branches",
+                    format!("{} into {}. {}.", pull.head, pull.base, size(pull)),
+                ))
+                .children(mergeable(one, pull).map(|words| look.note("mergeable", words)))
                 .children(people("Reviewers", &pull.reviewers))
         });
         let host = self.host.clone();
@@ -159,7 +163,7 @@ impl ThreadView {
                 look.id("title"),
                 format!("{} #{}", one.title, one.number),
             ))
-            .child(look.muted(about.join(" · ")))
+            .child(look.note("about", about.join(" · ")))
             .children(pull)
             .children(people("Assigned to", &detail.assignees))
             .children(people("Labels", &one.labels))
@@ -191,10 +195,13 @@ impl ThreadView {
         let (offset, now) = clock(model, cx);
         let body = thread.detail.get().map(|detail| {
             let body = detail.body.trim();
-            kit::text(match body {
-                "" => "No description.".to_owned(),
-                body => body.to_owned(),
-            })
+            look.text(
+                "body",
+                match body {
+                    "" => "No description.".to_owned(),
+                    body => body.to_owned(),
+                },
+            )
         });
         let said = talk(thread.comments.items(), thread.reviews.items());
         let said: Vec<_> = said
@@ -282,8 +289,10 @@ impl ThreadView {
             .rounded(kit::space(1))
             .border_1()
             .border_color(kit::color(look.colors.border))
-            .child(look.muted(head))
-            .when(!body.is_empty(), |x| x.child(kit::text(body.to_owned())))
+            .child(look.note(&format!("{name}.head"), head))
+            .when(!body.is_empty(), |x| {
+                x.child(look.text(&format!("{name}.body"), body.to_owned()))
+            })
     }
 
     fn on_line(&self, look: &Look, thread: &[&ReviewComment], now: i64, offset: Offset) -> Div {
@@ -299,7 +308,9 @@ impl ThreadView {
             self.entry(look, &format!("line.{}", one.id), head, one.body.trim())
         });
         let all: Vec<_> = all.collect();
-        stack().child(look.muted(place)).children(all)
+        stack()
+            .child(look.note(&format!("line.{}.place", first.id), place))
+            .children(all)
     }
 
     /// The changed files.
@@ -370,7 +381,7 @@ impl ThreadView {
             }),
         );
         let body = open.then(|| match no_lines(file) {
-            Some(why) => stack().child(look.muted(why)),
+            Some(why) => stack().child(look.note(&format!("file.{at}.why"), why)),
             None => self.patch(look, at, file, cx),
         });
         stack().child(head).children(body)
@@ -405,6 +416,7 @@ impl ThreadView {
             );
             div()
                 .id(look.id(&format!("file.{at}.{row}")))
+                .role(gpui::Role::ListItem)
                 .aria_label(name)
                 .flex()
                 .w_full()
@@ -473,11 +485,14 @@ impl ThreadView {
             .child(
                 line()
                     .child(
-                        look.muted(if online {
-                            "Everyone who can see this on GitHub sees your comment."
-                        } else {
-                            "You’re offline. Your comment is sent once you’re connected."
-                        })
+                        look.note(
+                            "comment.about",
+                            if online {
+                                "Everyone who can see this on GitHub sees your comment."
+                            } else {
+                                "You’re offline. Your comment is sent once you’re connected."
+                            },
+                        )
                         .flex_1(),
                     )
                     .child(send),
@@ -525,7 +540,7 @@ impl Render for ThreadView {
         let model = self.model.clone();
         let services = model.as_ref().and_then(|model| model.read(cx).services(cx));
         let (Some(model), Some(services)) = (&model, services) else {
-            return alone(kit::column().child(kit::text(missing)));
+            return alone(kit::column().child(look.text("missing.account", missing)));
         };
         if services.links().all().get().is_some() && !is_connected(services) {
             return alone(unconnected(

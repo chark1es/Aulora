@@ -104,6 +104,17 @@ impl Look {
             .on_click(press)
     }
 
+    /// A paragraph that everybody can read, also with a screen reader.
+    pub fn text(&self, name: &str, words: impl Into<SharedString>) -> Div {
+        kit::paragraph(self.id(name), words)
+    }
+
+    /// The same for a line that matters less.
+    pub fn note(&self, name: &str, words: impl Into<SharedString>) -> Div {
+        kit::note(self.colors, self.id(name), words)
+    }
+
+    /// Only for the eye. Whatever it is in has to say the same.
     pub fn muted(&self, words: impl Into<SharedString>) -> Div {
         kit::muted(self.colors, words)
     }
@@ -193,6 +204,13 @@ impl Look {
             })
             .collect()
     }
+}
+
+/// Several of them, one below the other.
+pub fn paragraphs(look: &Look, name: &str, all: Vec<String>) -> Vec<Div> {
+    let all = all.into_iter().enumerate();
+    all.map(|(at, words)| look.text(&format!("{name}.{at}"), words))
+        .collect()
 }
 
 /// Things beside each other, on more lines if they don't fit.
