@@ -129,17 +129,17 @@ pub(super) async fn end_account(ctx: &mut Ctx, user: &Id) -> Result<()> {
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
-struct Row {
-    id: String,
-    kind: String,
-    subject: String,
-    channel_id: Option<String>,
-    deed: String,
-    actor: Option<String>,
-    at: i64,
-    seen_at: Option<i64>,
-}
+/// The columns in the order of [`load`]'s query.
+type Row = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    i64,
+    Option<i64>,
+);
 
 /// The newest entries of the caller that they may see now, or those of them with these IDs.
 async fn load(view: &mut View, wanted: Option<&[String]>) -> Result<Vec<Waits>> {
@@ -156,16 +156,16 @@ async fn load(view: &mut View, wanted: Option<&[String]>) -> Result<Vec<Waits>> 
     .fetch_all(view.db())
     .await?;
     let mut entries = Vec::with_capacity(rows.len());
-    for row in rows {
+    for (id, kind, subject, channel, deed, actor, at, seen_at) in rows {
         entries.push(Waits {
-            id: stored_id(row.id)?,
-            kind: parse_kind(&row.kind)?,
-            subject: stored_id(row.subject)?,
-            channel: row.channel_id.map(stored_id).transpose()?,
-            deed: serde_json::from_value(Value::String(row.deed))?,
-            by: row.actor.map(stored_id).transpose()?,
-            at: row.at,
-            seen: row.seen_at.is_some(),
+            id: stored_id(id)?,
+            kind: parse_kind(&kind)?,
+            subject: stored_id(subject)?,
+            channel: channel.map(stored_id).transpose()?,
+            deed: serde_json::from_value(Value::String(deed))?,
+            by: actor.map(stored_id).transpose()?,
+            at,
+            seen: seen_at.is_some(),
         });
     }
     let open = Open::of(view, &entries).await?;
