@@ -178,6 +178,7 @@ fn word(own: &[u8], theirs: &[u8], edits: &[Edit]) -> Result<Vec<Edit>, Refusal>
             Edit::Word { paragraph, .. } => *paragraph = place(*paragraph)?,
             Edit::WordStructure(change) => match change {
                 WordEdit::FormatText { paragraph, .. }
+                | WordEdit::Link { paragraph, .. }
                 | WordEdit::FormatParagraph { paragraph, .. }
                 | WordEdit::SplitParagraph { paragraph, .. }
                 | WordEdit::RemoveParagraph { paragraph, .. }

@@ -11,7 +11,7 @@ mod tables;
 
 pub use model::{
     Align, Block, CellModel, ListItem, ListKind, ParagraphModel, RowModel, Style, TableModel,
-    TextFormat, TextRun, WordModel,
+    TextFormat, TextLink, TextRun, WordModel,
 };
 
 pub(crate) use edit::{gone, plan};
@@ -36,6 +36,16 @@ pub enum WordEdit {
         /// as its style says.
         #[serde(default)]
         clear: bool,
+    },
+    /// Let part of a paragraph's text lead to an address: `https`, `http` or `mailto`. One link in
+    /// which that part is gets the new address as a whole. "" takes away every link that the part
+    /// touches, also as a whole.
+    Link {
+        paragraph: usize,
+        seen: String,
+        start: usize,
+        end: usize,
+        target: String,
     },
     /// Set what is stated and leave the rest.
     FormatParagraph {

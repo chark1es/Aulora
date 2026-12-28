@@ -132,6 +132,8 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
   app. Sending the cells of a file in parts, as those of a Google Sheet come, would solve it.
 - **Fonts, styles and rules for colours** can't be chosen or made in Aulora. What a file has of them stays, and rules for
   colours aren't drawn. The engine can set a font already.
+- **Links in presentations** are neither shown nor made. In Word files and Google Docs both work, but a link that was made
+  as a field in an old Word file reads as something that can't be edited.
 - **Widths and heights** change by a step with a button. Pulling the edge of a column would be quicker, and so would choosing
   a whole column by its letter.
 - **What is typed into a cell with a format** is taken as it is: `25%` and `2026-05-31` are text. Excel makes a number of

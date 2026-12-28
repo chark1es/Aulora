@@ -75,6 +75,13 @@ fn every_change_of_a_document_reaches_the_engine_whole() {
             format: look(),
             clear: true,
         },
+        WordEdit::Link {
+            paragraph,
+            seen: seen.clone(),
+            start: 1,
+            end: 2,
+            target: "https://example.org".into(),
+        },
         WordEdit::FormatParagraph {
             paragraph,
             seen: seen.clone(),

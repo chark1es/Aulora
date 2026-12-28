@@ -118,6 +118,8 @@ pub struct Paper {
     letters: Option<Range<usize>>,
     /// Follows what is selected there.
     hears: Option<Subscription>,
+    /// The address that somebody types for the selected letters.
+    linking: Option<Field>,
     /// Which of the ways are open in which a line can look.
     pub group: Option<Group>,
     scroll: ScrollHandle,
@@ -143,6 +145,7 @@ impl Paper {
             stays: false,
             letters: None,
             hears: None,
+            linking: None,
             group: None,
             scroll: ScrollHandle::new(),
             rows: UniformListScrollHandle::new(),
@@ -151,7 +154,7 @@ impl Paper {
 
     pub fn clear(&mut self) {
         (self.held, self.editing, self.is_old) = (None, None, false);
-        (self.stays, self.past) = (false, None);
+        (self.stays, self.past, self.linking) = (false, None, None);
         self.stage.drop_it();
         self.mark_found(vec![], None);
     }
@@ -257,6 +260,9 @@ impl Paper {
         };
         let stays = std::mem::take(&mut self.stays);
         self.editing = self.editing.take().filter(|own| stays && same(own));
+        if self.editing.is_none() {
+            self.linking = None;
+        }
         self.stage.take(&held.content);
         (self.held, self.is_old, self.slide) = (Some(held), false, None);
         self.lay_out();
@@ -481,7 +487,7 @@ pub trait Shows: Sized + 'static {
         });
         let paper = self.paper_mut();
         (paper.editing, paper.before) = (Some(editing), text);
-        (paper.letters, paper.hears) = (None, Some(hears));
+        (paper.letters, paper.hears, paper.linking) = (None, Some(hears), None);
         cx.notify();
     }
 
@@ -667,6 +673,16 @@ pub trait Shows: Sized + 'static {
             }
             return turned;
         };
+        let linking = self.paper().linking.clone();
+        if let Some(address) = linking.filter(|it| it.focus_handle(cx).is_focused(w)) {
+            match stroke.key.as_str() {
+                _ if address.is_composing(cx) => return false,
+                "enter" if !event.is_held => self.set_link(false, w, cx),
+                "escape" => self.close_link(w, cx),
+                _ => return false,
+            }
+            return true;
+        }
         if !field.focus_handle(cx).is_focused(w) || field.is_composing(cx) {
             return false;
         }
@@ -676,6 +692,53 @@ pub trait Shows: Sized + 'static {
             _ => return false,
         }
         true
+    }
+
+    /// Asks for the address that the selected letters are to lead to, or the whole line.
+    fn open_link(&mut self, known: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        let field = Field::line(self.part("address"), "Where it leads to", cx);
+        let field = field.placeholder("https://example.org", cx);
+        field.set_value(known, cx);
+        w.focus(&field.focus_handle(cx), cx);
+        self.paper_mut().linking = Some(field);
+        cx.notify();
+    }
+
+    fn close_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.paper_mut().linking = None;
+        if let Some(editing) = &self.paper().editing {
+            w.focus(&editing.field().focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Takes over the address, or takes the link away.
+    fn set_link(&mut self, away: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let paper = self.paper();
+        let (Some(Editing::Line(spot, _)), Some(held)) = (&paper.editing, &paper.held) else {
+            return;
+        };
+        let typed = paper.linking.as_ref().map(|field| field.value(cx));
+        let typed = typed.filter(|_| !away).unwrap_or_default();
+        if typed.trim().is_empty() && !away {
+            return self.close_link(w, cx);
+        }
+        let part = paper.letters.as_ref();
+        match format::lead(&held.content, *spot, part, &typed) {
+            Ok(edits) => {
+                if let Some(edits) = edits {
+                    self.restyle(edits, cx);
+                }
+                self.close_link(w, cx);
+            }
+            Err(why) => {
+                self.complain(why.into());
+                cx.notify();
+            }
+        }
     }
 
     /// Makes the selected letters bold and the like, or the whole line, with the usual keys.
@@ -768,7 +831,7 @@ pub trait Shows: Sized + 'static {
     }
 
     /// How the open line looks, or the letters that are selected in it.
-    fn drawn_letters(&self, held: &Held, spot: Spot, cx: &Context<Self>) -> Div {
+    fn drawn_letters(&self, held: &Held, spot: Spot, w: &Window, cx: &Context<Self>) -> Div {
         let paper = self.paper();
         let part = paper.letters.as_ref();
         let colors = self.at().colors(cx);
@@ -794,6 +857,45 @@ pub trait Shows: Sized + 'static {
             .into_iter()
             .map(|look| self.drawn_choice(look, cx, Self::restyle))
             .collect();
+        let leads = format::leads(&held.content, spot, part);
+        let known = leads.as_ref().and_then(|all| all.first().cloned());
+        let link = leads.is_some().then(|| {
+            let known = known.clone().unwrap_or_default();
+            self.press("line.link", "Link", true, cx, move |this, w, cx| {
+                this.open_link(known.clone(), w, cx);
+            })
+        });
+        let away = known.is_some().then(|| {
+            let may = self.may_restructure(cx);
+            self.press("link.away", "Take the link away", may, cx, |this, w, cx| {
+                this.set_link(true, w, cx);
+            })
+        });
+        let there = known.map(|target| {
+            let words = match target.strip_prefix('#') {
+                Some(_) => "It leads to another place in this document.".to_owned(),
+                None if target.is_empty() => {
+                    "It leads somewhere that can’t be shown here.".to_owned()
+                }
+                None => format!("It leads to {target}"),
+            };
+            kit::note(colors, self.part("link.there"), words)
+        });
+        let address = paper.linking.as_ref().map(|field| {
+            let may = self.may_restructure(cx);
+            div()
+                .flex()
+                .items_end()
+                .gap_2()
+                .w_full()
+                .child(div().flex_1().child(field.show(colors, w, cx)))
+                .child(
+                    self.press("link.set", "Set the link", may, cx, |this, w, cx| {
+                        this.set_link(false, w, cx);
+                    }),
+                )
+                .child(self.press("link.leave", "Leave it", true, cx, Self::close_link))
+        });
         let whose = match part {
             Some(_) => {
                 "These are for the selected letters. Lists and sides are for the whole line."
@@ -806,7 +908,9 @@ pub trait Shows: Sized + 'static {
             .child(self.styles(format::at_line(&held.content, spot, part), cx))
             // Nothing in an empty line could have a colour.
             .when(!is_empty, |x| {
-                x.child(line().children(groups))
+                x.child(line().children(groups).children(link).children(away))
+                    .children(address)
+                    .children(there)
                     .child(line().py_2().children(looks))
                     .child(kit::note(colors, self.part("line.whose"), whose))
             })
@@ -850,7 +954,7 @@ pub trait Shows: Sized + 'static {
             return div()
                 .w_full()
                 .child(self.field_row(field, w, cx))
-                .children(held.map(|held| self.drawn_letters(held, own, cx)))
+                .children(held.map(|held| self.drawn_letters(held, own, w, cx)))
                 .child(self.offers(all.unwrap_or_default(), cx))
                 .into_any_element();
         }

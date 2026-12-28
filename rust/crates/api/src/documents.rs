@@ -54,6 +54,26 @@ pub struct Run {
     pub format: TextFormat,
 }
 
+/// Part of a text that leads somewhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Link {
+    pub start: usize,
+    pub end: usize,
+    /// An address. For a place in the document itself it begins with `#`, and it is "" if nobody
+    /// can say where it leads.
+    pub target: String,
+}
+
+/// Whether a link may lead there: to a page or to a person. Anything else could start a program.
+pub fn is_address(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    let mut kinds = ["https://", "http://", "mailto:"].into_iter();
+    let rest = kinds.find_map(|kind| lower.strip_prefix(kind));
+    let odd = |c: char| c.is_control() || c.is_whitespace();
+    rest.is_some_and(|rest| !rest.is_empty()) && target.len() <= 2048 && !target.contains(odd)
+}
+
 /// Part of a text that can't be typed over, and why. A picture and the like reads as
 /// U+FFFC.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +130,8 @@ pub struct Paragraph {
     pub text: String,
     pub locked: Vec<Locked>,
     pub runs: Vec<Run>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
     pub style: Option<String>,
     pub align: Option<Align>,
     pub list: Option<ListItem>,
@@ -164,6 +186,16 @@ pub enum WordEdit {
         /// First take away what the text says of itself.
         #[serde(default)]
         clear: bool,
+    },
+    /// Let part of a text lead to an address that [`is_address`] takes. A link in which that part
+    /// is gets the new address as a whole. "" takes away every link that the part touches, also as
+    /// a whole.
+    Link {
+        paragraph: usize,
+        seen: String,
+        start: usize,
+        end: usize,
+        target: String,
     },
     /// Set what is stated and leave the rest.
     FormatParagraph {

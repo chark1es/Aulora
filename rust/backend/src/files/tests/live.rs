@@ -258,6 +258,52 @@ async fn a_google_doc_reads_like_a_word_file() {
     rig.world.server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_in_a_google_doc_is_made_changed_and_taken_away() {
+    let Some(rig) = Rig::new(&["🌊 one two three"]).await else {
+        return;
+    };
+    let text = "🌊 one two three";
+    let link = |start, end, target: &str| {
+        vec![WordEdit::Link {
+            paragraph: 0,
+            seen: text.into(),
+            start,
+            end,
+            target: target.into(),
+        }]
+    };
+    let leads = |content: &GoogleContent| -> Vec<(usize, usize, String)> {
+        let links = parts(content).0[0].links.clone().into_iter();
+        links.map(|it| (it.start, it.end, it.target)).collect()
+    };
+    let address = "https://example.org/a";
+    let mut now = rig.read(None).await;
+    let other = "mailto:mira@example.org";
+    for (id, steps, wanted) in [
+        ("a", link(6, 9, address), vec![(6, 9, address.to_owned())]),
+        // A letter of it is enough to change all of it.
+        ("b", link(7, 8, other), vec![(6, 9, other.to_owned())]),
+        ("c", link(0, 15, ""), vec![]),
+    ] {
+        let answer = rig.send(&rig.steps(id, &now.revision, steps)).await;
+        alone(&answer.unwrap());
+        now = rig.read(None).await;
+        assert_eq!(leads(&now), wanted, "{id}");
+    }
+    // It looks as before.
+    let runs = &parts(&now).0[0].runs;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    for (at, wrong) in [link(0, 3, "javascript:alert(1)"), link(0, 3, "")]
+        .into_iter()
+        .enumerate()
+    {
+        let edit = rig.steps(&format!("w{at}"), &now.revision, wrong);
+        assert_eq!(rig.send(&edit).await.unwrap_err().code, Code::Invalid);
+    }
+    rig.world.server.close().await;
+}
+
 /// A step that fits, on a document with this content.
 fn any_step(dice: &mut impl FnMut(usize) -> usize, content: &GoogleContent) -> WordEdit {
     let (paragraphs, tables) = parts(content);

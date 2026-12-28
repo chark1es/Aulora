@@ -119,6 +119,26 @@ impl<'p, 'a> Draft<'p, 'a> {
     /// Adds a relationship of a known kind and returns its ID. The target is as
     /// the relationship writes it.
     pub fn link(&mut self, source: &str, kind: &str, target: &str) -> Result<String, Refusal> {
+        self.link_to(source, kind, target, "")
+    }
+
+    /// The same to an address outside the package.
+    pub fn link_outside(
+        &mut self,
+        source: &str,
+        kind: &str,
+        address: &str,
+    ) -> Result<String, Refusal> {
+        self.link_to(source, kind, address, " TargetMode=\"External\"")
+    }
+
+    fn link_to(
+        &mut self,
+        source: &str,
+        kind: &str,
+        target: &str,
+        mode: &str,
+    ) -> Result<String, Refusal> {
         let links = self.links(source)?;
         // The part can name one that isn't there, which the new one must not become.
         let text = self.text(source).unwrap_or_default();
@@ -144,7 +164,7 @@ impl<'p, 'a> Draft<'p, 'a> {
         };
         self.change(&name, |xml, splices| {
             let made = format!(
-                "<{}Relationship Id=\"{id}\" Type=\"{base}{kind}\" Target=\"{}\"/>",
+                "<{}Relationship Id=\"{id}\" Type=\"{base}{kind}\" Target=\"{}\"{mode}/>",
                 xml.nodes[0].prefix(),
                 escape(target)
             );

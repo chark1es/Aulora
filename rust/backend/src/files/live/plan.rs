@@ -5,9 +5,10 @@
 //! its places from there. What Google would do in a way that can't be told beforehand is
 //! refused.
 use super::super::edit::Refusal;
-use super::doc::{BREAK, Cell, Grid, NORMAL, Node, Par, Tab, Unit};
-use aulora_api::documents::{Align, ListItem, ListKind, TextFormat, WordEdit};
+use super::doc::{BREAK, Cell, Grid, NORMAL, Node, Par, Tab, Unit, linked};
+use aulora_api::documents::{Align, ListItem, ListKind, TextFormat, WordEdit, is_address};
 use serde_json::{Map, Value, json};
+use std::ops::Range;
 
 /// As in the server's own editors.
 pub(super) const STEPS: usize = 100;
@@ -265,6 +266,13 @@ impl<'a> Plan<'a> {
                 format,
                 clear,
             } => self.format_text(*paragraph, seen, (*start, *end), format, *clear),
+            WordEdit::Link {
+                paragraph,
+                seen,
+                start,
+                end,
+                target,
+            } => self.link(*paragraph, seen, (*start, *end), target),
             WordEdit::FormatParagraph {
                 paragraph,
                 seen,
@@ -329,10 +337,14 @@ impl<'a> Plan<'a> {
         let near = end.checked_sub(1).or(Some(end));
         let near = near.and_then(|at| par.units.get(at));
         let look = near.map_or(0, |unit| unit.look);
+        // Only what is typed inside of a link belongs to it.
+        let link = |at: Option<usize>| par.units.get(at?).and_then(|unit| unit.link);
+        let link = link(start.checked_sub(1)).filter(|own| link(Some(end)) == Some(*own));
         let units = new.chars().map(|letter| Unit {
             letter,
             size: letter.len_utf16() as u32,
             look,
+            link,
             lock: None,
         });
         let (from, to) = (spot.start + par.offset(start), spot.start + par.offset(end));
@@ -399,6 +411,94 @@ impl<'a> Plan<'a> {
         }
         if !fields.is_empty() {
             let request = json!({"range": range, "textStyle": style, "fields": fields.join(",")});
+            self.ask("updateTextStyle", request);
+        }
+        Ok(())
+    }
+
+    /// As in a Word file: a link in which the part is changes as a whole, and those that go do so
+    /// as a whole too.
+    fn link(
+        &mut self,
+        paragraph: usize,
+        seen: &str,
+        (start, end): (usize, usize),
+        target: &str,
+    ) -> Result<(), Refusal> {
+        let gone = target.is_empty();
+        if !gone && !is_address(target) {
+            return no("a link leads to https://, http:// or mailto:");
+        }
+        let (_, par) = self.paragraph(paragraph, seen)?;
+        if start >= end || end > par.units.len() {
+            return no(PLACE);
+        }
+        let link = |at: usize| par.units[at].link;
+        // Each link that the part touches, from its beginning to its end.
+        let mut parts: Vec<Range<usize>> = Vec::new();
+        for at in 0..par.units.len() {
+            match parts.last_mut() {
+                _ if link(at).is_none() => {}
+                Some(last) if last.end == at && link(last.start) == link(at) => last.end = at + 1,
+                _ => parts.push(at..at + 1),
+            }
+        }
+        parts.retain(|part| part.start < end && start < part.end);
+        let is_new = parts.is_empty();
+        let inside = matches!(parts.as_slice(), [one] if one.start <= start && end <= one.end);
+        match (is_new, gone) {
+            (true, true) => return no("no link is there"),
+            (true, false) => parts.push(start..end),
+            (false, false) if !inside => return no("a part of that text is a link already"),
+            (false, _) => {}
+        }
+        let look = TextFormat {
+            underline: Some(true),
+            color: Some("0563c1".into()),
+            ..TextFormat::default()
+        };
+        let (mut style, mut fields) = match (is_new, gone) {
+            (true, _) => style_json(&look)?,
+            // Naming a field without a value takes it away.
+            (_, true) => (json!({}), vec!["underline", "foregroundColor"]),
+            _ => (json!({}), vec![]),
+        };
+        if !gone {
+            style["link"] = json!({"url": target});
+        }
+        fields.push("link");
+        let fields = fields.join(",");
+        let link = (!gone).then(|| linked(&mut self.tab.links, target));
+        for part in parts {
+            let (spot, par) = self.paragraph(paragraph, seen)?;
+            let units = &par.units[part.clone()];
+            if let Some(why) = units.iter().find_map(|unit| unit.lock) {
+                return no(why);
+            }
+            let looks: Vec<u32> = units.iter().map(|unit| unit.look).collect();
+            let from = spot.start + par.offset(part.start);
+            let to = spot.start + par.offset(part.end);
+            let looks = looks.into_iter().map(|old| {
+                let old = self.tab.looks.get(old as usize).cloned();
+                let old = old.unwrap_or_default();
+                self.look(match (is_new, gone) {
+                    (true, _) => with(old, &look, false),
+                    (_, true) => TextFormat {
+                        underline: None,
+                        color: None,
+                        ..old
+                    },
+                    _ => old,
+                })
+            });
+            let looks: Vec<u32> = looks.collect();
+            let (_, par) = self.paragraph(paragraph, seen)?;
+            par.touched = true;
+            for (unit, look) in par.units[part].iter_mut().zip(looks) {
+                (unit.look, unit.link) = (look, link);
+            }
+            let range = self.range(from, to);
+            let request = json!({"range": range, "textStyle": &style, "fields": &fields});
             self.ask("updateTextStyle", request);
         }
         Ok(())

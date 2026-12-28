@@ -11,8 +11,8 @@ use crate::{
 };
 
 use aulora_api::documents::{
-    Block, CellContent, CellFormat, CellResult, Content, Edits, GridEdit, Horizontal, ListKind,
-    Paragraph, Run, SheetEdit, SlideEdit, TextEdit, TextFormat, Word, WordEdit,
+    Block, CellContent, CellFormat, CellResult, Content, Edits, GridEdit, Horizontal, Link,
+    ListKind, Paragraph, Run, SheetEdit, SlideEdit, TextEdit, TextFormat, Word, WordEdit,
 };
 
 /// Where a line is, in the words of an edit.
@@ -63,8 +63,37 @@ pub struct Part {
     pub format: TextFormat,
 }
 
+/// The runs with a line under each link, which can have that from a style that isn't told.
+fn underlined(runs: &[Run], links: &[Link]) -> Vec<Run> {
+    let mut all = vec![];
+    for run in runs {
+        let piece = |start: usize, end: usize, format: TextFormat| Run { start, end, format };
+        let mut at = run.start;
+        for link in links {
+            let (start, end) = (link.start.max(at), link.end.min(run.end));
+            if start >= end {
+                continue;
+            }
+            all.push(piece(at, start, run.format.clone()));
+            let underline = run.format.underline.or(Some(true));
+            all.push(piece(
+                start,
+                end,
+                TextFormat {
+                    underline,
+                    ..run.format.clone()
+                },
+            ));
+            at = end;
+        }
+        all.push(piece(at, run.end, run.format.clone()));
+    }
+    all
+}
+
 /// The server counts letters, and what is drawn counts bytes.
-fn parts(text: &str, runs: &[Run]) -> Vec<Part> {
+fn parts(text: &str, runs: &[Run], links: &[Link]) -> Vec<Part> {
+    let runs = underlined(runs, links);
     let own = |run: &&Run| run.start < run.end && run.format != TextFormat::default();
     let mut own = runs.iter().filter(own).peekable();
     if own.peek().is_none() {
@@ -109,7 +138,7 @@ fn paragraph(of: &Paragraph, heading: Option<u8>, cell: bool, marks: Marks) -> L
         look,
         locked: of.locked.first().map(|locked| locked.reason.clone()),
         marks,
-        parts: parts(&of.text, &of.runs),
+        parts: parts(&of.text, &of.runs, &of.links),
     }
 }
 
@@ -157,7 +186,7 @@ pub fn lines(content: &Content) -> Vec<Line> {
                             look,
                             locked: own.locked.first().map(|locked| locked.reason.clone()),
                             marks: Marks::default(),
-                            parts: parts(&own.text, &own.runs),
+                            parts: parts(&own.text, &own.runs, &[]),
                         });
                     }
                 }
@@ -678,6 +707,7 @@ mod tests {
             text: text.into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: style.map(Into::into),
             align: None,
             list: None,

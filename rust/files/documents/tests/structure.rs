@@ -241,6 +241,120 @@ fn text_formatting_is_refused_where_it_would_do_harm() {
     );
 }
 
+fn link(seen: &str, start: usize, end: usize, target: &str) -> WordEdit {
+    WordEdit::Link {
+        paragraph: 0,
+        seen: seen.into(),
+        start,
+        end,
+        target: target.into(),
+    }
+}
+
+/// The links of the first paragraph.
+fn links(bytes: &[u8]) -> Vec<(usize, usize, String)> {
+    let found = listed(&model(bytes).blocks).remove(0).links.into_iter();
+    found.map(|l| (l.start, l.end, l.target)).collect()
+}
+
+const RELATIONSHIPS: &str = "word/_rels/document.xml.rels";
+
+#[test]
+fn a_link_is_made_changed_and_taken_away() {
+    let text = "one two three";
+    let before = document(&paragraph(&(run("one t") + &run("wo three"))));
+    let address = "https://example.org/?a=1&b=\"2\"";
+    let after = done(&before, link(text, 4, 7, address)).unwrap();
+    assert_eq!(links(&after), [(4, 7, address.to_owned())]);
+    let made = body(&after);
+    let uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let open = format!("<w:hyperlink xmlns:r=\"{uri}\" r:id=\"rId6\"><w:r>");
+    assert!(made.contains(&open), "{made}");
+    let known = part(&after, RELATIONSHIPS);
+    let new = "Target=\"https://example.org/?a=1&amp;b=&quot;2&quot;\" TargetMode=\"External\"";
+    assert!(known.contains(new), "{known}");
+    let look = &listed(&model(&after).blocks)[0].runs[1];
+    assert_eq!((look.start, look.end), (4, 7));
+    assert_eq!(look.format.color.as_deref(), Some("0563C1"));
+
+    // A letter of it is enough to change all of it, and the old address is gone.
+    let other = "mailto:mira@example.org";
+    let changed = done(&after, link(text, 5, 6, other)).unwrap();
+    assert_eq!(links(&changed), [(4, 7, other.to_owned())]);
+    assert!(!part(&changed, RELATIONSHIPS).contains("example.org/?a"));
+    let already = "a part of that text is a link already";
+    assert_eq!(done(&changed, link(text, 0, 5, address)), Err(already));
+
+    let gone = done(&changed, link(text, 0, 13, "")).unwrap();
+    assert!(links(&gone).is_empty());
+    let kept = body(&gone);
+    assert!(
+        !kept.contains("hyperlink") && !kept.contains("0563C1"),
+        "{kept}"
+    );
+    assert!(!part(&gone, RELATIONSHIPS).contains("example.org"));
+    assert_eq!(texts(&gone)[0], text);
+    assert_eq!(done(&gone, link(text, 0, 13, "")), Err("no link is there"));
+}
+
+#[test]
+fn a_link_leads_only_to_a_page_or_a_person() {
+    let before = document(&paragraph(&run("text")));
+    let wrong = "a link leads to https://, http:// or mailto:";
+    for target in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://",
+        "https://a b",
+        "example.org",
+        "https://a\n",
+    ] {
+        assert_eq!(
+            done(&before, link("text", 0, 4, target)),
+            Err(wrong),
+            "{target}"
+        );
+    }
+    let long = format!("https://example.org/{}", "a".repeat(2048));
+    let refused = done(&before, link("text", 0, 4, &long));
+    assert_eq!(refused, Err("the address is too long"));
+    let nowhere = "the range isn't in the paragraph";
+    let address = "https://example.org";
+    assert_eq!(done(&before, link("text", 2, 2, address)), Err(nowhere));
+    let control = format!(
+        "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>{}",
+        run("in"),
+        run("out")
+    );
+    let through = "a link can't begin, end or go through a control or a change";
+    let refused = done(
+        &document(&paragraph(&control)),
+        link("inout", 1, 4, address),
+    );
+    assert_eq!(refused, Err(through));
+}
+
+#[test]
+fn links_go_along_when_a_paragraph_is_split_and_joined() {
+    let inside = format!(
+        "<w:hyperlink w:anchor=\"there\">{}</w:hyperlink>",
+        run("link")
+    );
+    let before = document(&(paragraph(&(run("a ") + &inside)) + &paragraph(&run("b"))));
+    assert_eq!(links(&before), [(2, 6, "#there".to_owned())]);
+    let apart = done(&before, split(0, "a link", 2)).unwrap();
+    assert!(links(&apart).is_empty());
+    let second = listed(&model(&apart).blocks).remove(1);
+    assert_eq!((second.links[0].start, second.links[0].end), (0, 4));
+    let again = done(&apart, join(0, "a ")).unwrap();
+    assert_eq!(links(&again), [(2, 6, "#there".to_owned())]);
+    // A place in the document is no address, and the new one stands in its stead.
+    let address = "https://example.org";
+    let after = done(&again, link("a link", 2, 6, address)).unwrap();
+    assert_eq!(links(&after), [(2, 6, address.to_owned())]);
+    assert!(!body(&after).contains("anchor"));
+}
+
 #[test]
 fn a_paragraph_is_split_and_joined_again() {
     let props = "<w:pPr><w:pStyle w:val=\"Quote\"/><w:jc w:val=\"center\"/></w:pPr>";

@@ -33,7 +33,7 @@ fn edit(kind: u8, at: usize, index: usize, seen: String, rows: usize) -> Edit {
         level: 1,
     };
     let length = seen.chars().count();
-    Edit::WordStructure(match kind % 11 {
+    Edit::WordStructure(match kind % 12 {
         0 => WordEdit::FormatText {
             paragraph,
             start: at.min(length),
@@ -82,6 +82,17 @@ fn edit(kind: u8, at: usize, index: usize, seen: String, rows: usize) -> Edit {
             table: 0,
             seen: at,
             column: 0,
+        },
+        10 => WordEdit::Link {
+            paragraph,
+            start: at.min(length),
+            end: length.min(at + 3),
+            seen,
+            target: if rows.is_multiple_of(2) {
+                "https://example.org/?a&b".into()
+            } else {
+                String::new()
+            },
         },
         _ => {
             let start = at.min(length);

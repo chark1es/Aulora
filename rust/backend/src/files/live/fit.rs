@@ -51,6 +51,7 @@ fn place(own: &Tab, theirs: &Tab, edit: &WordEdit) -> Result<WordEdit, Refusal> 
         }
         WordEdit::Type { paragraph, .. }
         | WordEdit::FormatText { paragraph, .. }
+        | WordEdit::Link { paragraph, .. }
         | WordEdit::FormatParagraph { paragraph, .. }
         | WordEdit::SplitParagraph { paragraph, .. }
         | WordEdit::RemoveParagraph { paragraph, .. }

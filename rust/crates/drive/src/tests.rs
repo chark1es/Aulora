@@ -1413,6 +1413,7 @@ fn page(text: &str) -> Content {
             text: text.into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: None,
             align: None,
             list: None,

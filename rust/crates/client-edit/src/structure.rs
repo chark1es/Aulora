@@ -434,6 +434,7 @@ pub fn is_structure(edits: &Edits) -> bool {
                 edit,
                 WordEdit::Type { .. }
                     | WordEdit::FormatText { .. }
+                    | WordEdit::Link { .. }
                     | WordEdit::FormatParagraph { .. }
             )
         }),
@@ -473,6 +474,7 @@ mod tests {
             text: text.into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: None,
             align: None,
             list: None,

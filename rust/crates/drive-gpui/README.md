@@ -63,6 +63,10 @@ keyboard that is a moment after the last key, so that ten presses are one step.
 changed about them. Before cells become one, the screen says how many others hold something, since only the first is kept.
 Nobody can choose a font or make a rule for colours: what the file has of those stays.
 
+**A part of a line** gets its own look, colour, size or link while it is selected in the field. Without a selection it is the
+whole line. A link is changed and taken away as a whole. It leads to a page or to an address for mail, and the screen says
+where, but nothing here opens it. Lines show their parts, but not that some letters are larger than others.
+
 **A Google Sheet comes in pieces.** The cells in view are asked for once nobody scrolls any more. Until they are here they
 say so, and nobody can type over them.
 
@@ -90,8 +94,6 @@ done
 ```
 
 ## Not here yet
-
-- Formats for a part of a line, and of a cell. A whole one can be bold, and a line a heading, a list and so on.
 
 Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc, and two versions
 side by side.

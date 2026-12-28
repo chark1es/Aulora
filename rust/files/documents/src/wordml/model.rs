@@ -56,6 +56,15 @@ pub struct TextRun {
     pub format: TextFormat,
 }
 
+/// Part of a text that leads somewhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TextLink {
+    pub start: usize,
+    pub end: usize,
+    /// An address, or `#` and the name of a place in the document. "" if it can't be told.
+    pub target: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ParagraphModel {
     /// Its address in every edit.
@@ -63,6 +72,7 @@ pub struct ParagraphModel {
     pub text: String,
     pub locked: Vec<Locked>,
     pub runs: Vec<TextRun>,
+    pub links: Vec<TextLink>,
     pub style: Option<String>,
     pub align: Option<Align>,
     pub list: Option<ListItem>,
@@ -207,8 +217,38 @@ pub(crate) fn text_runs(xml: &Xml, runs: &Runs) -> Vec<TextRun> {
     found
 }
 
+/// The addresses outside the package, by the ID of their relationship.
+pub(crate) type Addresses = HashMap<String, String>;
+
+/// Each link in a paragraph that something is shown of, with its element.
+pub(crate) fn links(
+    xml: &Xml,
+    paragraph: usize,
+    runs: &Runs,
+    known: &Addresses,
+) -> Vec<(usize, TextLink)> {
+    let all = xml.descendants(paragraph);
+    let all = all.filter(|&n| xml.is(n, Ns::Word, "hyperlink"));
+    let found = all.filter_map(|node| {
+        let span = &xml.nodes[node].span;
+        let own = |n: usize| span.contains(&xml.nodes[n].span.start);
+        let items = runs.0.iter().zip(runs.spans());
+        let mut items = items.filter(|(item, _)| item.element.is_some_and(own));
+        let (_, (start, end)) = items.next()?;
+        let end = items.last().map_or(end, |(_, last)| last.1);
+        let target = match xml.linked(node).next() {
+            Some(id) => known.get(id).cloned(),
+            None => xml.own(node, "anchor").map(|name| format!("#{name}")),
+        };
+        let target = target.unwrap_or_default();
+        (start < end).then_some((node, TextLink { start, end, target }))
+    });
+    found.collect()
+}
+
 struct Reading<'a, 'x> {
     xml: &'a Xml<'x>,
+    known: &'a Addresses,
     body: &'a Body,
     lists: &'a Lists,
     /// Each paragraph's and table's address, by element.
@@ -243,6 +283,10 @@ impl Reading<'_, '_> {
             text: shown.text,
             locked: shown.locked,
             runs: text_runs(xml, runs),
+            links: links(xml, node, runs, self.known)
+                .into_iter()
+                .map(|(_, link)| link)
+                .collect(),
             style: value("pStyle").map(str::to_owned),
             align,
             list,
@@ -346,13 +390,14 @@ fn styles(parts: &Parts, main: &str) -> Result<Vec<Style>, Refusal> {
     Ok(read.collect())
 }
 
-pub(crate) fn blocks(xml: &Xml, body: &Body, lists: &Lists) -> Vec<Block> {
+pub(crate) fn blocks(xml: &Xml, body: &Body, lists: &Lists, known: &Addresses) -> Vec<Block> {
     let by_node = |list: &[(usize, word::Lock)]| {
         let each = list.iter().enumerate();
         each.map(|(index, (node, _))| (*node, index)).collect()
     };
     let reading = Reading {
         xml,
+        known,
         body,
         lists,
         paragraphs: by_node(&body.paragraphs),
@@ -374,8 +419,10 @@ pub(crate) fn read(parts: &Parts, main: usize) -> Result<WordModel, Refusal> {
         }
         None => Lists::new(),
     };
+    let known = parts.links(&name)?.into_iter();
+    let known = known.filter_map(|link| Some((link.id, link.outside?)));
     Ok(WordModel {
-        blocks: blocks(&xml, &body, &lists),
+        blocks: blocks(&xml, &body, &lists, &known.collect()),
         styles: styles(parts, &name)?,
     })
 }

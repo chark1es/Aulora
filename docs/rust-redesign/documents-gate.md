@@ -70,7 +70,8 @@ Where the tests are:
 | Lists on other sheets, small charts and newer rules follow a renamed or shifted sheet | Proved: `what_stands_beside_the_cells_of_another_sheet_goes_along` ◦ |
 | An unsafe edit is refused with a reason | Proved: signed, protected, tracked, locked, merged, and markup that reads two ways |
 | Number formats, colours, sizes, widths, heights and showing cells as one, in Excel and Google Sheets | Proved: `rules`, `formats_are_for_all_that_is_chosen_and_said_of_the_first` ◦, `lines_grow_from_what_is_on_screen` ◦, `nothing_goes_unasked_when_cells_become_one` ◦; `window`, `cells_get_a_format_and_become_one_with_the_keyboard_alone` ◦, `cells_are_chosen_with_the_pointer` ◦; for Google `cells_are_emptied_and_shown_as_one_in_one_step` ◦ |
-| What the app offers less than the engine can | **Missing in the app:** bold and the like for a part of a line. Fonts can't be chosen in 2.0 |
+| Bold and the like, colours, sizes and links for a part of a line, in Word files and Google Docs | Proved: `engines`, `a_link_is_made_changed_and_taken_away` ◦, `a_link_leads_only_to_a_page_or_a_person` ◦; `server`, `a_link_in_a_google_doc_is_made_changed_and_taken_away` ◦; `rules`, `a_part_of_a_line_gets_its_own_look` ◦, `letters_lead_to_a_page_or_to_a_person` ◦; `window`, `a_part_of_a_line_is_changed_with_the_keyboard_alone` ◦ |
+| What the app offers less than the engine can | Fonts can't be chosen in 2.0 |
 | Undo, and making it again | Proved for Word, Excel, PowerPoint and CSV files: `rules`, `several_steps_go_back_and_forth_again` ◦, `nothing_of_somebody_else_is_taken_away` ◦; `window`, `a_change_is_taken_back_and_nothing_of_others_with_it` ◦. A step is what was saved at once. Not for Google documents, which have their own history |
 | **Opened in Word, Excel and PowerPoint without a repair** | **Nothing.** Owner evidence. LibreOffice is the only program that has opened an edited file |
 
@@ -273,7 +274,6 @@ and the steps in [the checks with real accounts](google-account-checks.md).
 | What | How much |
 | --- | --- |
 | **Missing in the app** | |
-| Formats for a part of a line in Word files and Google Docs, and links | Medium. The server can do all but links |
 | A PDF with its marks drawn into the pages | Small: the engine has it, and the server doesn't ask it |
 | **Without a test** | |
 | The large set of public Office files and PDFs, as a run by hand | Small: the program is there, and the list of files isn't in the repository |

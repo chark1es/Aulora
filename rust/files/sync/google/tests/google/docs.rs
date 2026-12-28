@@ -74,7 +74,7 @@ const STYLES: [&str; 9] = [
     "HEADING_5",
     "HEADING_6",
 ];
-const TEXT: [&str; 7] = [
+const TEXT: [&str; 8] = [
     "bold",
     "italic",
     "underline",
@@ -82,6 +82,7 @@ const TEXT: [&str; 7] = [
     "fontSize",
     "foregroundColor",
     "weightedFontFamily",
+    "link",
 ];
 const PARAGRAPH: [&str; 4] = [
     "namedStyleType",

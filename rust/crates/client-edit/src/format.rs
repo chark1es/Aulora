@@ -1,13 +1,17 @@
-//! How a line or a cell looks, and changing that: bold and the like, colours and sizes, headings,
-//! lists and which side a text is on. In a line it can be for a part of the letters, and in a
-//! table for several cells.
+//! How a line or a cell looks, and changing that: bold and the like, colours and sizes, links,
+//! headings, lists and which side a text is on. In a line it can be for a part of the letters, and
+//! in a table for several cells.
+
+use std::ops::Range;
 
 use aulora_api::documents::{
-    Align, CellFormat, Content, Edits, Horizontal, ListItem, ListKind, Run, SheetEdit, SlideEdit,
-    Style, TextFormat, Word, WordEdit,
+    Align, CellFormat, Content, Deck, Edits, Horizontal, Link, ListItem, ListKind, Run, SheetEdit,
+    SlideEdit, SlideParagraph, Style, TextFormat, Word, WordEdit, is_address,
 };
 
 use crate::{
+    canvas::{COLORS, Look},
+    cells::SIZES,
     grid::Area,
     look::{Spot, Table},
     structure::{Offer, find},
@@ -238,6 +242,92 @@ impl<'a> Letters<'a> {
         let marks = marks(self.runs, &self.given, &self.range);
         each(marks).map(|(key, words, on, format)| toggle(key, words, on, self.set(format)))
     }
+}
+
+/// The links of a line of a Word file or a Google Doc.
+fn links(content: &Content, spot: Spot) -> Option<&[Link]> {
+    let (Content::Word(word), Spot::Paragraph(paragraph)) = (content, spot) else {
+        return None;
+    };
+    let (own, _) = find(&word.blocks, paragraph, None)?;
+    Some(&own.links)
+}
+
+fn touched<'a>(
+    links: &'a [Link],
+    range: &Range<usize>,
+) -> impl Iterator<Item = &'a Link> + use<'a> {
+    let Range { start, end } = *range;
+    let all = links.iter();
+    all.filter(move |link| link.start < end && start < link.end)
+}
+
+/// Whether the letters of a line can lead somewhere, and where they do already. A presentation
+/// has no links here.
+pub fn leads(content: &Content, spot: Spot, part: Option<&Range<usize>>) -> Option<Vec<String>> {
+    let letters = Letters::find(content, spot, part)?;
+    let all = touched(links(content, spot)?, &letters.range);
+    Some(all.map(|link| link.target.clone()).collect())
+}
+
+/// What somebody means by an address that they type.
+fn meant(typed: &str) -> String {
+    let typed = typed.trim();
+    let has_kind = typed.contains("://") || typed.to_ascii_lowercase().starts_with("mailto:");
+    if has_kind || typed.is_empty() {
+        typed.to_owned()
+    } else if typed.contains('@') && !typed.contains('/') {
+        format!("mailto:{typed}")
+    } else {
+        format!("https://{typed}")
+    }
+}
+
+/// The step that lets the letters lead there, or with an empty address nowhere any more. Nothing
+/// if they do already.
+///
+/// # Errors
+///
+/// Words for the person.
+pub fn lead(
+    content: &Content,
+    spot: Spot,
+    part: Option<&Range<usize>>,
+    typed: &str,
+) -> Result<Option<Edits>, &'static str> {
+    const NONE: &str = "Only words of a document can lead somewhere.";
+    let letters = Letters::find(content, spot, part).ok_or(NONE)?;
+    let (links, Spot::Paragraph(paragraph)) = (links(content, spot).ok_or(NONE)?, spot) else {
+        return Err(NONE);
+    };
+    let (target, range) = (meant(typed), letters.range.clone());
+    let all: Vec<&Link> = touched(links, &range).collect();
+    if target.is_empty() && all.is_empty() {
+        return Ok(None);
+    }
+    if !target.is_empty() {
+        if !is_address(&target) {
+            return Err(
+                "A link leads to a page, such as https://example.org, or to an address for mail.",
+            );
+        }
+        match all.as_slice() {
+            [] => {}
+            [one] if one.start <= range.start && range.end <= one.end => {
+                if one.target == target {
+                    return Ok(None);
+                }
+            }
+            _ => return Err("A part of these letters is a link already. Take that away first."),
+        }
+    }
+    Ok(Some(Edits::Word(vec![WordEdit::Link {
+        paragraph,
+        seen: letters.text.to_owned(),
+        start: range.start,
+        end: range.end,
+        target,
+    }])))
 }
 
 /// Colours for the letters of a line, or for a part of them.
@@ -520,6 +610,7 @@ mod tests {
             text: "Öl".into(),
             locked: vec![],
             runs: vec![run(0, 2, None)],
+            links: vec![],
             style: Some("H1".into()),
             align: None,
             list: Some(ListItem {
@@ -574,6 +665,7 @@ mod tests {
             text: "Öl für alle".into(),
             locked: vec![],
             runs: vec![run(0, 2, Some(true)), red, run(6, 11, None)],
+            links: vec![],
             style: None,
             align: None,
             list: None,
@@ -610,5 +702,57 @@ mod tests {
         assert_eq!(ink(1..6), None);
         let size = on(sizes(&content, spot, Some(&(3..5))));
         assert_eq!(size.as_deref(), Some("size.14"));
+    }
+
+    #[test]
+    fn letters_lead_to_a_page_or_to_a_person() {
+        let own = Paragraph {
+            index: 0,
+            text: "one two three".into(),
+            locked: vec![],
+            runs: vec![run(0, 13, None)],
+            links: vec![Link {
+                start: 4,
+                end: 7,
+                target: "https://example.org".into(),
+            }],
+            style: None,
+            align: None,
+            list: None,
+        };
+        let content = word(own);
+        let spot = Spot::Paragraph(0);
+        let to = |part: Range<usize>, typed: &str| {
+            let edits = lead(&content, spot, Some(&part), typed)?;
+            let Some(Edits::Word(steps)) = edits else {
+                return Ok(None);
+            };
+            let WordEdit::Link { target, .. } = &steps[0] else {
+                unreachable!()
+            };
+            Ok::<_, &str>(Some(target.clone()))
+        };
+        assert_eq!(
+            to(0..3, " example.org/a "),
+            Ok(Some("https://example.org/a".into()))
+        );
+        assert_eq!(
+            to(0..3, "mira@example.org"),
+            Ok(Some("mailto:mira@example.org".into()))
+        );
+        assert_eq!(
+            to(5..6, "http://example.org"),
+            Ok(Some("http://example.org".into()))
+        );
+        // It leads there already, or nowhere.
+        assert_eq!(to(5..6, "example.org"), Ok(None));
+        assert_eq!(to(0..3, ""), Ok(None));
+        assert_eq!(to(0..13, ""), Ok(Some(String::new())));
+        assert!(to(0..5, "example.org").is_err());
+        assert!(to(0..3, "javascript://alert").is_err());
+        assert!(to(0..3, "not an address").is_err());
+        let there = |part: Range<usize>| leads(&content, spot, Some(&part)).unwrap();
+        assert_eq!(there(6..9), ["https://example.org"]);
+        assert!(there(8..9).is_empty());
     }
 }

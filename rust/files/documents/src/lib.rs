@@ -42,7 +42,7 @@ pub use slides::{Shape, Slide};
 pub use text::{Locked, Paragraph, TextChange};
 pub use wordml::{
     Align, Block, CellModel, ListItem, ListKind, ParagraphModel, RowModel, Style, TableModel,
-    TextFormat, TextRun, WordEdit, WordModel,
+    TextFormat, TextLink, TextRun, WordEdit, WordModel,
 };
 
 use parts::Parts;

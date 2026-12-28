@@ -15,7 +15,7 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | [`dates`](src/dates.rs) | Which numbers of a workbook are a day or a time, by the format of their cell, and how they are shown |
 | [`numbers`](src/numbers.rs) | How the format of a cell shows a number: decimals, thousands, percent and currency |
 | [`cells`](src/cells.rs) | Several cells at once: number formats, colours, sizes, widths and heights, showing them as one, and what would go by that |
-| [`format`](src/format.rs) | How a whole line or cell looks: bold and the like, headings, lists, and which side it is on |
+| [`format`](src/format.rs) | How a line looks, or a part of it, or a cell: bold and the like, colours, sizes, links, headings, lists, and which side it is on |
 | [`marks`](src/marks.rs) | Highlights, comments and drawings in a PDF: from a place on the shown page to that in the file and back, for all four turns, and the list of comments |
 | [`picture`](src/picture.rs) | Turning a picture and keeping a part of it, and what to say before that is saved |
 | [`structure`](src/structure.rs) | Paragraphs, rows, columns, slides and sheets: what can be added, moved and deleted where somebody is |

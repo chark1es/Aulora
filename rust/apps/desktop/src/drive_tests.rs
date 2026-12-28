@@ -249,6 +249,7 @@ fn lines_of(lines: &[&str]) -> Content {
             text: (*text).into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: None,
             align: None,
             list: None,
@@ -1482,6 +1483,36 @@ fn a_part_of_a_line_is_changed_with_the_keyboard_alone(cx: &mut TestAppContext) 
         ..TextFormat::default()
     };
     step(&edits, format);
+
+    // An address without a kind is that of a page, and one that isn't an address says so.
+    press_on(&stage, "Link", cx);
+    assert_eq!(stage.focused(cx), "Where it leads to");
+    type_in(stage.window, "the boat house", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "A link leads to a page, such as", cx);
+    assert_eq!(stage.focused(cx), "Where it leads to");
+    stage.press(if mac { "cmd-a" } else { "ctrl-a" }, cx);
+    type_in(stage.window, "example.org", cx);
+    stage.press("enter", cx);
+    let mut now = has(4, &bold);
+    now["content"]["holds"]["blocks"][0]["links"] =
+        json!([{"start": 9, "end": 14, "target": "https://example.org"}]);
+    let link = |target: &str| {
+        let wanted = WordEdit::Link {
+            paragraph: 0,
+            seen: "The boat house".into(),
+            start: 9,
+            end: 14,
+            target: target.into(),
+        };
+        json!([wanted])
+    };
+    let edits = saves(&mut stage, &now, cx);
+    assert_eq!(edits["steps"], link("https://example.org"));
+    says(&mut stage, "It leads to https://example.org", cx);
+    press_on(&stage, "Take the link away", cx);
+    let edits = saves(&mut stage, &has(5, &bold), cx);
+    assert_eq!(edits["steps"], link(""));
 }
 
 /// The slide that is shown, as the list of slides names it.
