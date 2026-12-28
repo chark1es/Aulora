@@ -1,6 +1,11 @@
 //! Reconcile independently of cargo-deny, including inactive target packages.
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+};
 use toml::Value;
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -35,22 +40,29 @@ fn main() {
     };
     let inventory = read("licenses/inventory.toml");
     let lock = read("Cargo.lock");
-    let output = Command::new("cargo")
-        .current_dir(root)
-        .args(["metadata", "--locked", "--format-version=1"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let package_count = verify_packages(&inventory, &lock, &metadata);
+    let metadata = |features: &[&str]| -> serde_json::Value {
+        let output = Command::new("cargo")
+            .current_dir(root)
+            .args(["metadata", "--locked", "--format-version=1"])
+            .args(features)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let (usual, with_calls) = split(&lock, &metadata(&[]));
+    let package_count = verify_packages(&inventory, &usual, &metadata(&[]), true);
+    // Only the feature `calls` of the desktop brings these. The engine has reviewed them.
+    let engine = read("crates/media/licenses/inventory.toml");
+    let call_count = verify_packages(&engine, &with_calls, &metadata(&["--all-features"]), false);
     let component_count = verify_components(&inventory);
     let asset_count = verify_assets(root, &inventory);
     println!(
-        "{package_count} third-party packages, {component_count} component records, {asset_count} asset files. No drift."
+        "{package_count} third-party packages, {call_count} more with calls, {component_count} component records, {asset_count} asset files. No drift."
     );
 }
 
@@ -175,7 +187,29 @@ fn require_reviewed(components: &BTreeMap<&str, &Value>) {
     }
 }
 
-fn verify_packages(inventory: &Value, lock: &Value, metadata: &serde_json::Value) -> usize {
+/// The locked packages of the usual build, and the others.
+fn split(lock: &Value, usual: &serde_json::Value) -> (Value, Value) {
+    let built: BTreeSet<_> = usual["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| Some((p["name"].as_str()?, p["version"].as_str()?)))
+        .collect();
+    let rows = lock["package"].as_array().unwrap().iter().cloned();
+    let (usual, others) =
+        rows.partition(|p| built.contains(&(text(p, "name"), text(p, "version"))));
+    let table =
+        |rows: Vec<Value>| Value::Table([("package".into(), rows.into())].into_iter().collect());
+    (table(usual), table(others))
+}
+
+/// `exact` if the inventory may have nothing else.
+fn verify_packages(
+    inventory: &Value,
+    lock: &Value,
+    metadata: &serde_json::Value,
+    exact: bool,
+) -> usize {
     let mut entries = packages(inventory, "crates");
     let locked = packages(lock, "package");
     let licenses: BTreeMap<_, _> = metadata["packages"]
@@ -203,7 +237,11 @@ fn verify_packages(inventory: &Value, lock: &Value, metadata: &serde_json::Value
         let _ = text(entry, "notices");
         let _ = text(entry, "obligations");
     }
-    assert!(entries.is_empty(), "stale entries {:?}", entries.keys());
+    assert!(
+        !exact || entries.is_empty(),
+        "stale entries {:?}",
+        entries.keys()
+    );
     locked.len()
 }
 
@@ -256,7 +294,20 @@ mod tests {
         ))
         .unwrap();
         let metadata = serde_json::json!({"packages":[{"name":"demo","version":"1.0.0","source":"registry+demo","license":"MIT"}]});
-        assert_eq!(verify_packages(&inventory, &lock, &metadata), 1);
+        assert_eq!(verify_packages(&inventory, &lock, &metadata, true), 1);
+    }
+    #[test]
+    fn what_only_a_feature_brings_is_told_apart() {
+        let lock: Value = toml::from_str(
+            "[[package]]\nname='a'\nversion='1'\nsource='s'\n\
+             [[package]]\nname='a'\nversion='2'\nsource='s'",
+        )
+        .unwrap();
+        let usual = serde_json::json!({"packages": [{"name": "a", "version": "1"}]});
+        let (usual, others) = split(&lock, &usual);
+        assert!(packages(&usual, "package").contains_key(&("a", "1", "s")));
+        assert!(packages(&others, "package").contains_key(&("a", "2", "s")));
+        assert_eq!(packages(&usual, "package").len(), 1);
     }
     #[test]
     fn accepts_exact_match() {

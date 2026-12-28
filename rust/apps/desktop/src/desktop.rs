@@ -3,6 +3,7 @@
 use crate::{
     Event,
     account::AccountFeature,
+    calls::{Calling, CallsFeature},
     instance::Handed,
     motion, open,
     people::{Heard, People},
@@ -42,6 +43,8 @@ pub struct Desktop {
     diagnostic: bool,
     /// Who is signed in. Without it, windows show the sample.
     people: OnceCell<Entity<People>>,
+    /// The call that someone is in. The shell's own is only the sample's.
+    calling: OnceCell<Entity<Calling>>,
     /// The servers that the windows show.
     servers: RefCell<Option<Profile>>,
     /// The last window's shell after it closed to the background. It keeps
@@ -243,6 +246,7 @@ impl Desktop {
             windows,
             diagnostic,
             people: OnceCell::new(),
+            calling: OnceCell::new(),
             servers: RefCell::default(),
             parked: RefCell::default(),
             refused: RefCell::default(),
@@ -345,6 +349,9 @@ impl Desktop {
 
     /// The state of the call, which every window shares.
     fn call(&self, cx: &App) -> CallState {
+        if let Some(calling) = self.calling.get() {
+            return calling.read(cx).state();
+        }
         self.peer()
             .map(|shell| shell.read(cx).call_state(cx))
             .unwrap_or_default()
@@ -443,6 +450,16 @@ impl Desktop {
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
+        let calling = cx.new(|cx| Calling::new(people.clone(), cx));
+        features::register(CallsFeature(people.clone(), calling.clone()));
+        let desktop = Rc::downgrade(self);
+        cx.observe(&calling, move |_, cx| {
+            if let Some(desktop) = desktop.upgrade() {
+                desktop.refresh(cx);
+            }
+        })
+        .detach();
+        let _ = self.calling.set(calling);
         let desktop = Rc::downgrade(self);
         cx.observe(&people, move |_, cx| {
             if let Some(desktop) = desktop.upgrade() {
@@ -1140,7 +1157,9 @@ impl Desktop {
     }
 
     fn call_command(&self, id: &str, cx: &mut App) {
-        if let Some(shell) = self.peer() {
+        if let Some(calling) = self.calling.get().cloned() {
+            calling.update(cx, |calling, cx| calling.run(id, cx));
+        } else if let Some(shell) = self.peer() {
             shell.update(cx, |shell, cx| shell.call_command(id, cx));
         }
         self.refresh(cx);
@@ -1200,6 +1219,9 @@ impl Desktop {
             "hide-others" => cx.hide_other_apps(),
             "show-all" => cx.unhide_other_apps(),
             "quit" => self.request_quit(cx),
+            "mute" | "deafen" | "leave-call" if self.calling.get().is_some() => {
+                self.call_command(id, cx);
+            }
             _ => match self.front(cx) {
                 Some(window) => {
                     let _ = window.update(cx, |shell, window, cx| {

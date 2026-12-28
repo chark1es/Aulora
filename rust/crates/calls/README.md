@@ -30,5 +30,18 @@ calls.send(number, Command::Join(target))?;
 - **An installation has an ID,** `client`, that stays the same between starts. The server knows by it which seat is
   this app's.
 
+## The build with LiveKit
+
+`aulora-desktop` has the feature `calls`, which adds LiveKit and the devices. Without it everything is there but
+the engine, and the app says that it can't make calls. The usual build and `quick` leave it out, because it links a
+libwebrtc of 110 to 270 MB. The job `with-calls` in
+[rust-shell.yml](../../../.github/workflows/rust-shell.yml) builds and tests it, and has what it takes: clang 21 on
+Linux, two link arguments, and `LK_CUSTOM_WEBRTC` from [webrtc.py](../media/webrtc.py).
+
+Its 141 packages are in [the engine's inventory](../media/licenses/inventory.toml) and not in the desktop's, and
+`cargo xtask license-drift` reads both. The licences that the app shows have them. **Still missing there** are the
+texts for the parts of libwebrtc, which are in the archive's `LICENSE.md`. They come once it is decided which
+libwebrtc is distributed.
+
 The library compiles the engine without its features, so it needs neither libwebrtc nor devices, and neither do its
 tests.

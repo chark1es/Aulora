@@ -8,4 +8,4 @@ mod exchange;
 mod tests;
 
 pub use calls::{Calls, MakeHosts, Unsent};
-pub use exchange::Exchange;
+pub use exchange::{Exchange, concerns};

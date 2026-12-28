@@ -19,6 +19,22 @@ use crate::{
 
 const STREAM: &str = "calls";
 
+/// Whether this can be about calls. Most of what an account is told isn't.
+#[must_use]
+pub fn concerns(told: &Told) -> bool {
+    match told {
+        Told::Answer { .. } => true,
+        Told::News { news, .. } => match news {
+            News::Welcome { .. } | News::Done { .. } | News::Failed { .. } => true,
+            News::Snapshot { stream, .. }
+            | News::Event { stream, .. }
+            | News::Closed { stream, .. } => stream == STREAM,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub struct Exchange {
     number: u64,
     reader: Option<Reader>,
