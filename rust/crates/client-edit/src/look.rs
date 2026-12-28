@@ -804,7 +804,7 @@ mod tests {
         };
         let shown = |book: &Workbook, column| {
             let table = tables(&Content::Workbook(book.clone())).remove(0);
-            table.get(0, column).unwrap().clone()
+            table.get(0, column).unwrap().into_owned()
         };
         let first = shown(&book, 0);
         assert_eq!(first.shown, "2026-12-28");
