@@ -60,15 +60,26 @@ proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without
 everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
 
 **Secrets.** Seal them with `state.keys()` under a `Context` that names what they belong to. Never
-put a password, code or token into a command: its receipt keeps a digest of the arguments and a
-copy of the output for 31 days. Use a route instead.
+put a password, code or token into a command: its receipt keeps a copy of the output for 31 days.
+Use a route instead. Never store a plain hash of something that a person could guess, such as text, a
+short code or an address. `state.keys().fingerprint` makes one that needs the server's key.
 
 **People.** Check `access` for what someone may do. For a sensitive change also call
 `identity::confirmed`, which wants a password or second factor from the last ten minutes. Send
 mail with `mail::enqueue` inside the transaction.
 
+**Notices.** To wake people's devices, call `notifications::notify` in the transaction of what
+happened, see [its guide](src/notifications/README.md#send-a-notice).
+
+**Addresses from people.** Mark a request with `Request::public` when a person chose its address, and
+check the address with `outbound::public_url` when it is saved. It then can't reach the server's own
+network. `Outbound::deliver` also says after a failure whether the request may have arrived.
+
 **Append-only tables.** List them with `Module::append_only`, and the serving role can't change
 their rows.
+
+**Data from 1.x.** Implement `Import` for your parts of the old tables. [The import
+guide](../../docs/rust-redesign/import.md#add-an-importer-for-a-feature) shows how, and lists what is missing.
 
 **Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
 tokens. It runs when a session ends and when an account is deleted. `Cleanup::access` runs before
@@ -89,6 +100,10 @@ people, so never put internal detail or private text in it.
   client has read `Absent`.
 - **Retry epochs** are the server's time when the connection opened. They accept new operations
   for 14 days. Receipts are kept for 31 days, so an operation never outlives its receipt.
+- **Receipts recognize a command by a keyed digest** of its content, its ID and who sent it. A plain
+  digest would let anyone with a copy of the database confirm a guess of a short message. The digest
+  names its key version, so a retry is recognized after a rotation, a restart and on another server.
+  If that key is gone, the retry is refused. So keep an old key for at least 31 days.
 - **Revocation** (replaces the M0b delivery leases). A batch must be written within two seconds
   of the moment before its access check. A revoking command answers three seconds after its commit.
   Nothing that was allowed before can still be written then, and no write needs a row in the

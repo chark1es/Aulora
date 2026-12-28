@@ -27,6 +27,7 @@ subtle = "2"
 tokio = { workspace = true, features = ["signal"] }
 unicode-normalization = "0.1"
 url = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }

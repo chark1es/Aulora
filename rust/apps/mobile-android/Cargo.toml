@@ -7,6 +7,12 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
+# The device tests, which build.sh puts in an APK of their own.
+[[example]]
+name = "device_tests"
+path = "device/lib.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 aulora-chat = { path = "../../crates/chat" }
 aulora-tokens = { path = "../../crates/tokens" }

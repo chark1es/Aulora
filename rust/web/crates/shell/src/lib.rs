@@ -1,0 +1,56 @@
+//! Everything around the features: which server this is, who is signed in,
+//! what address is open, which views stay alive, and what is wrong right now.
+//!
+//! A feature implements [`Feature`] and [`View`] in a crate of its own. The
+//! client registers it with one line: see `apps/web/src/lib.rs`.
+mod kept;
+pub use kept::{KEPT_VIEWS, Kept};
+
+#[cfg(target_family = "wasm")]
+mod frame;
+#[cfg(target_family = "wasm")]
+pub mod push;
+#[cfg(target_family = "wasm")]
+mod shell;
+#[cfg(target_family = "wasm")]
+mod theme;
+#[cfg(target_family = "wasm")]
+mod worker;
+#[cfg(target_family = "wasm")]
+pub use {
+    frame::{Options, run},
+    shell::{Phase, Shell, Storage},
+    theme::ThemePicker,
+};
+
+pub use aulora_web_client::{Badge, Feature, Owner, Route, mistakes};
+
+#[cfg(target_family = "wasm")]
+mod view {
+    use super::{Badge, Feature, Route, Shell};
+    use leptos::prelude::*;
+
+    /// Where a view is and whether anyone sees it.
+    #[derive(Clone, Copy)]
+    pub struct Place {
+        /// Changes when a link leads to another place in the same view: see
+        /// [`Route::view`].
+        pub route: Signal<Route>,
+        /// A view stays mounted while another one is shown, so that scrolling
+        /// and drafts survive. Stop live work that nobody sees after a while.
+        pub visible: Signal<bool>,
+    }
+
+    /// The half of a feature that draws it.
+    pub trait View: Feature {
+        fn badge(&self, _shell: Shell) -> Signal<Badge> {
+            Signal::derive(Badge::default)
+        }
+
+        /// Draws one view, with exactly one `<h1>`. The shell moves focus there
+        /// and uses its text as the page's title.
+        fn view(&self, shell: Shell, place: Place) -> AnyView;
+    }
+}
+#[cfg(target_family = "wasm")]
+pub use view::{Place, View};

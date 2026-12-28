@@ -1,6 +1,7 @@
 use crate::{
     Error,
     rules::pull::{Content, Pair},
+    store::{self, Divergence},
 };
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
@@ -41,9 +42,27 @@ pub(crate) struct Link {
     pub pair_version: i64,
     pub generation: i64,
     pub lease_until: i64,
+    /// For a conflicted copy: the link of its original.
+    pub copy_of: Option<String>,
+    /// The holder's address in Drive.
+    pub address: String,
+    /// Open while the sides differ and nobody's resolution has reached Drive.
+    pub divergence: Option<Divergence>,
 }
 
 impl Link {
+    /// Drive's side as Aulora last had it, and the version that confirmed it: the
+    /// common pair, or while the sides differ the tip of Drive's own branch.
+    pub fn against(&self) -> (&Pair, i64) {
+        match &self.divergence {
+            None => (&self.pair, self.pair_version),
+            Some(d) => match &d.delivered {
+                Some((pair, version)) => (pair, *version),
+                None => (&d.side, d.version),
+            },
+        }
+    }
+
     /// The log its changes come through: the grant's own, or the shared drive's.
     pub fn log(&self) -> &str {
         self.drive_id.as_deref().unwrap_or("user")
@@ -83,15 +102,22 @@ fn link(row: &PgRow) -> Result<Link, sqlx::Error> {
         pair_version: row.try_get("pair_version")?,
         generation: row.try_get("generation")?,
         lease_until: row.try_get("lease_until")?,
+        copy_of: row.try_get("copy_of")?,
+        address: row.try_get("address")?,
+        divergence: None,
     })
 }
 
-const LINK: &str = "SELECT l.*, drive_state(l.id) AS state, g.reference, g.member, g.revoked
+const LINK: &str =
+    "SELECT l.*, drive_state(l.id) AS state, g.reference, g.member, g.revoked, g.address
     FROM drive_links l JOIN drive_grants g ON g.id=l.grant_id WHERE l.id=$1";
 
 pub(crate) async fn find_link(db: &mut PgConnection, id: &str) -> Result<Option<Link>, Error> {
-    let row = sqlx::query(LINK).bind(id).fetch_optional(db).await?;
-    Ok(row.as_ref().map(link).transpose()?)
+    let row = sqlx::query(LINK).bind(id).fetch_optional(&mut *db).await?;
+    let Some(row) = row else { return Ok(None) };
+    let divergence = store::divergence(db, id).await?;
+    let link = link(&row)?;
+    Ok(Some(Link { divergence, ..link }))
 }
 
 pub(crate) async fn load_link(db: &mut PgConnection, id: &str) -> Result<Link, Error> {

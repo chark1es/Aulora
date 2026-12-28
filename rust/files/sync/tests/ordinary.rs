@@ -1,7 +1,8 @@
 //! Everyday two-way use: saves on both sides, a passing Drive error, a write
 //! that takes a moment to show, and now and then two people at once. A rule
 //! that is safe because nothing ever syncs is no use, so this counts how often
-//! a link ends blocked or stopped.
+//! a link ends blocked or stopped. It also counts what that costs for good: the
+//! revisions pinned in Drive.
 //!
 //! `SIM_ORDINARY` sets how many; `SIM_PROMPT=1` has Drive show everything at
 //! once.
@@ -20,6 +21,60 @@ static ENDS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 
 fn count(what: String) {
     *ENDS.lock().unwrap().entry(what).or_default() += 1;
+}
+
+/// What each history spent: pins after its day and after nine, revisions pinned
+/// that a write of Aulora's had displaced, and other users' writes.
+static COSTS: Mutex<Vec<[u64; 4]>> = Mutex::new(Vec::new());
+
+/// Pins on the file so far, those that went to what Aulora itself displaced, and
+/// other users' writes. The rest were displaced by those users' own next save.
+fn cost(world: &World) -> [u64; 3] {
+    let state = world.fake.state();
+    let revisions = &state.files[&world.drive_file].revisions;
+    let ours = |id: &String| {
+        let over = |w: &&Write| w.displaced.as_ref() == Some(id);
+        let next = state.history.iter().find(over);
+        next.is_some_and(|w| matches!(w.writer, Writer::Aulora(_)))
+    };
+    let pinned: Vec<&String> = revisions
+        .iter()
+        .filter(|r| r.pinned)
+        .map(|r| &r.id)
+        .collect();
+    let others = state.history.iter().filter(|w| w.file == world.drive_file);
+    let others = others.filter(|w| matches!(w.writer, Writer::Other(_)));
+    [
+        pinned.len() as u64,
+        pinned.iter().filter(|id| ours(id)).count() as u64,
+        others.count() as u64 - 1,
+    ]
+}
+
+/// The pins a file costs, over all histories.
+fn report_costs() {
+    let costs = COSTS.lock().unwrap();
+    let total = |nth: usize| costs.iter().map(|c| c[nth]).sum::<u64>();
+    let mut days: Vec<u64> = costs.iter().map(|c| c[0]).collect();
+    days.sort_unstable();
+    let at = |percent: usize| days[(days.len() - 1) * percent / 100];
+    let histories = costs.len() as f64;
+    println!(
+        "  pins: {:.2} a file on its busy day, median {}, p95 {}, most {}; {:.2} after nine days",
+        total(0) as f64 / histories,
+        at(50),
+        at(95),
+        at(100),
+        total(1) as f64 / histories,
+    );
+    println!(
+        "  pins: {} of {} went to a revision that Aulora had displaced; {} writes by others",
+        total(2),
+        total(1),
+        total(3)
+    );
+    let most = at(95).max(1);
+    println!("  pins: 180 last {} such days at the p95", 180 / most);
 }
 
 async fn linked(base: Base, seed: u64, rng: &mut ChaCha8Rng) -> World {
@@ -90,8 +145,11 @@ async fn week(base: Base, seed: u64) -> Result<(), String> {
         "{kind}: {:?} after a day",
         world.status().await.state
     ));
+    let [day, ..] = cost(&world);
     world.clock.advance(8 * DAY);
     world.sync().await;
+    let [nine, ours, others] = cost(&world);
+    COSTS.lock().unwrap().push([day, nine, ours, others]);
     let status = world.status().await;
     count(format!("{kind}: {:?} after nine", status.state));
     for reason in status.reasons {
@@ -111,6 +169,7 @@ fn everyday_use_keeps_syncing() {
     for (what, n) in ends.iter() {
         println!("  {n:5} {what}");
     }
+    report_costs();
     assert!(
         failures.is_empty(),
         "{:?}",

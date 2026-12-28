@@ -136,7 +136,7 @@ type MemberRow = (
 );
 
 /// Those of `users` who are members, in the order they joined.
-pub(super) async fn members(db: &mut PgConnection, users: &[String]) -> Result<Vec<MemberView>> {
+pub(crate) async fn members(db: &mut PgConnection, users: &[String]) -> Result<Vec<MemberView>> {
     sqlx::query_as::<_, MemberRow>(
         "SELECT m.user_id, m.owner, m.bot_grants IS NOT NULL, m.nickname,
             ARRAY(SELECT r.id FROM member_roles h JOIN roles r ON r.id = h.role_id

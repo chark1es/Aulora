@@ -6,7 +6,8 @@ pub mod faults;
 pub mod tally;
 
 use crate::common::*;
-use aulora_sync::{LinkState, Planted};
+use aulora_files::Choice;
+use aulora_sync::{Grantee, LinkState, Planted, Role};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -53,6 +54,14 @@ pub fn lag(state: &mut State, rng: &mut ChaCha8Rng) {
     state.stale_reads = *pick(rng, &[0, 0, 1, 4, 9]);
     state.listing_lag_ms = *pick(rng, &[0, 0, 0, MINUTE, 9 * DAY]);
     state.ties = rng.random_bool(0.1);
+    // What replies about one revision and its pin may not show yet, and what an
+    // upload may take away.
+    state.pin_lag_ms = *pick(rng, &[0, 0, 2_000, 90_000]);
+    state.unknown_reads = *pick(rng, &[0, 0, 1, 4]);
+    state.old_copies = *pick(rng, &[0, 0, 1, 3]);
+    state.stale_downloads = rng.random_bool(0.3);
+    state.pins_touch = rng.random_bool(0.3);
+    state.purge_at = *pick(rng, &[100, 100, 100, 7]);
 }
 
 pub fn pick<'a, T>(rng: &mut ChaCha8Rng, of: &'a [T]) -> &'a T {
@@ -74,6 +83,21 @@ async fn edit(world: &World, rng: &mut ChaCha8Rng) {
         _ => pdf(&text(rng)),
     };
     world.fake.edit(&world.drive_file, &bytes);
+}
+
+/// Someone in Drive pins a revision, or deletes one that is not the head.
+fn keep_or_purge(world: &World, rng: &mut ChaCha8Rng) {
+    let file = &world.drive_file;
+    let head = world.fake.head_of(file);
+    let revision = pick(rng, &world.fake.revisions_of(file)).clone();
+    if world.fake.state().files[file].rev(&revision).gone {
+        return;
+    }
+    if rng.random_bool(0.6) {
+        world.fake.pin(file, &revision);
+    } else if revision != head {
+        world.fake.purge(file, &revision);
+    }
 }
 
 /// The bytes a stale worker of an inert session would still hold (L5).
@@ -152,7 +176,70 @@ async fn lose_access_mid_push(world: &mut World, rng: &mut ChaCha8Rng) {
     }
 }
 
+/// A person reviews a G8 or resolves the newest conflict, if there is any.
+async fn decide(world: &World, rng: &mut ChaCha8Rng) {
+    let gaps = world.status().await.gaps;
+    let doubt = gaps.iter().find(|g| g.reason == "G8" && !g.reviewed);
+    if let Some(gap) = doubt.filter(|_| rng.random_bool(0.6)) {
+        let engine = &world.engine;
+        // Refused while something is still being recovered.
+        let _ = engine.review(&world.mira, &world.link, gap.id).await;
+        return;
+    }
+    let files = &world.base.files;
+    let open = files.conflicts(&world.mira, &world.file).await.unwrap();
+    if !open.is_empty() {
+        let choice = match rng.random_range(0..3) {
+            0 => Choice::Head,
+            1 => Choice::Branch,
+            _ => Choice::Merged,
+        };
+        world.resolve(choice).await;
+    }
+}
+
+/// Somebody in Drive changes who may see the original.
+fn share(world: &World, rng: &mut ChaCha8Rng) {
+    let name = *pick(rng, &["theo", "vera", "nadia"]);
+    let who = Grantee::User(format!("{name}@example.test"));
+    let file = &world.drive_file;
+    match rng.random_range(0..4) {
+        0 | 1 => {
+            let role = *pick(rng, &[Role::Reader, Role::Commenter, Role::Writer]);
+            world.fake.allow(file, who, role);
+        }
+        2 => {
+            let end = rfc3339(world.clock.now() + rng.random_range(MINUTE..DAY));
+            let _ = world.fake.allow_until(file, who, Role::Reader, Some(&end));
+        }
+        _ => world.fake.disallow(file, &who),
+    }
+}
+
+/// A copy that is said to be delivered is seen by exactly those who may see the
+/// original, each as there.
+async fn copies_match(world: &World) -> Result<(), String> {
+    let Some(copy) = world.status().await.copy.filter(|c| c.delivered) else {
+        return Ok(());
+    };
+    let now = rfc3339(world.clock.now());
+    let wanted = world.fake.seen_until(&world.drive_file, &now);
+    let has = world.fake.seen_until(&copy.drive_file, &now);
+    if wanted == has {
+        return Ok(());
+    }
+    Err(format!(
+        "the copy is seen by {has:?}, the original by {wanted:?}"
+    ))
+}
+
 async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
+    if rng.random_bool(0.12) {
+        return decide(world, rng).await;
+    }
+    if rng.random_bool(0.06) {
+        return share(world, rng);
+    }
     match rng.random_range(0..100) {
         0..18 => save(world, rng).await,
         18..24 => edit(world, rng).await,
@@ -175,7 +262,8 @@ async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
             world.fake.hide(pick(rng, &revisions));
         }
         93..94 => world.fake.state().hidden.clear(),
-        94..96 => stale_send(world, rng).await,
+        94 => keep_or_purge(world, rng),
+        95 => stale_send(world, rng).await,
         96..97 => world.fake.release_held(),
         97 => lose_access(world, rng).await,
         98 => lose_access_mid_push(world, rng).await,
@@ -219,6 +307,12 @@ pub async fn after_the_watches(world: &World) -> Result<(), String> {
     world.clock.advance(61 * MINUTE);
     world.sync().await;
     check::invariants(world).await?;
+    // What is only put off, such as by a head that could not be pulled, has its
+    // turn again within the hour.
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    copies_match(world).await?;
+    check::recovered(world).await?;
     check::matched(world).await
 }
 

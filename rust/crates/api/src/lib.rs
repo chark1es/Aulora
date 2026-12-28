@@ -9,10 +9,13 @@ use serde_json::Value;
 pub mod access;
 pub mod board;
 pub mod calls;
+pub mod chat;
 mod frame;
 mod id;
 pub mod identity;
 pub mod notes;
+pub mod notifications;
+pub mod people;
 pub use frame::{Client, Server};
 pub use id::Id;
 

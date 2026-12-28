@@ -129,6 +129,7 @@ const REVIEWED: &[&str] = &[
     "Windows import libraries",
     "winapi GNU import libraries",
     "SQLite",
+    "AndroidX RecyclerView",
 ];
 const PLANNED: &[&str] = &["PDFium", "LibreOffice", "LiveKit"];
 const REQUIREMENTS: &str = include_str!("../../m0b/requirements.txt");

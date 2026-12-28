@@ -8,6 +8,7 @@ mod address;
 mod base;
 mod board;
 mod calls;
+mod chat;
 mod command;
 mod content;
 mod env;
@@ -15,13 +16,16 @@ mod error;
 mod http;
 mod hub;
 mod identity;
+pub mod import;
 mod jobs;
 mod keys;
 pub mod limit;
 mod mail;
 mod module;
 mod notes;
+mod notifications;
 mod outbound;
+mod people;
 mod roles;
 mod session;
 mod socket;
@@ -33,6 +37,7 @@ mod view;
 
 pub use address::{Address, Proxies};
 pub use calls::{Admission, CallInfo, CallMoment, CallWatch, Silencer, Unheard, without_speak};
+pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
@@ -40,7 +45,9 @@ pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
-pub use outbound::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
+pub use outbound::{
+    Delivering, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
+};
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 
@@ -69,9 +76,13 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 pub fn modules() -> Vec<Module> {
     vec![
         access::module(),
-        calls::module(),
         identity::module(),
+        import::module(),
         mail::module(),
+        calls::module(),
+        chat::module(),
+        notifications::module(),
+        people::module(),
         board::module(),
         notes::module(),
     ]
@@ -170,6 +181,7 @@ struct Inner {
     settings: Settings,
     keys: Keyring,
     providers: identity::Cache,
+    connections: people::Connections,
 }
 
 /// Shared by every request, socket and job.
@@ -198,6 +210,10 @@ impl State {
     }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
+    }
+    /// The sockets of this process, for presence.
+    pub(crate) fn connections(&self) -> &people::Connections {
+        &self.0.connections
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
@@ -234,16 +250,15 @@ async fn migrate(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Brings the database up to date and builds the server. Workers are separate,
-/// see [`spawn_workers`].
-pub async fn start(
-    pool: PgPool,
-    settings: Settings,
+/// Brings the database up to date and gives the server's role its rights.
+async fn prepare(
+    pool: &PgPool,
+    settings: &Settings,
     features: Vec<Module>,
-) -> anyhow::Result<(Router, State)> {
+) -> anyhow::Result<Vec<Module>> {
     let mut modules = vec![base::module()];
     modules.extend(features);
-    let owner = settings.migrations.as_ref().unwrap_or(&pool);
+    let owner = settings.migrations.as_ref().unwrap_or(pool);
     migrate(owner, &modules).await?;
     if settings.migrations.is_some() {
         let append_only: Vec<_> = modules
@@ -251,11 +266,20 @@ pub async fn start(
             .flat_map(|m| &m.append_only)
             .copied()
             .collect();
-        roles::grant(owner, &pool, &append_only).await?;
+        roles::grant(owner, pool, &append_only).await?;
     }
     if settings.separate_roles {
-        roles::check(&pool).await?;
+        roles::check(pool).await?;
     }
+    Ok(modules)
+}
+
+/// Builds the server on a prepared database. Nothing runs by itself yet.
+async fn build(
+    pool: PgPool,
+    settings: Settings,
+    mut modules: Vec<Module>,
+) -> anyhow::Result<(Router, State)> {
     let keys = keys::load(&pool, &settings).await?;
     let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)
@@ -268,14 +292,29 @@ pub async fn start(
         settings,
         keys,
         providers: identity::Cache::default(),
+        connections: people::Connections::default(),
     }));
-    jobs::schedule(&state)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let router = modules
         .into_iter()
         .filter_map(|m| m.routes)
         .fold(http::router(), Router::merge)
         .with_state(state.clone());
+    Ok((router, state))
+}
+
+/// Brings the database up to date and builds the server. Workers are separate,
+/// see [`spawn_workers`]. It refuses while an import from 1.x is unfinished or
+/// unverified.
+pub async fn start(
+    pool: PgPool,
+    settings: Settings,
+    features: Vec<Module>,
+) -> anyhow::Result<(Router, State)> {
+    let modules = prepare(&pool, &settings, features).await?;
+    import::may_start(&pool, &settings).await?;
+    let (router, state) = build(pool, settings, modules).await?;
+    jobs::schedule(&state)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     Ok((router, state))
 }
