@@ -6,6 +6,7 @@
 //! for a new grant, so the token that LiveKit refreshed is never used to get
 //! back in.
 
+mod streams;
 pub mod trust;
 
 use std::{
@@ -40,7 +41,7 @@ use livekit::{
     rtc_engine::EngineError,
 };
 use livekit_signaling::SignalError;
-use tokio::{sync::mpsc::UnboundedSender, task::AbortHandle};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     audio::{AudioSink, Processing, RATE, VoiceProcessor},
@@ -53,6 +54,7 @@ use crate::{
         VideoSink, even, fit_within, turn,
     },
 };
+use streams::Streams;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 1.x's voice bitrate for calls through LiveKit.
@@ -243,25 +245,11 @@ fn lost(_: RoomError) -> TransportError {
     TransportError::Unreachable("the media server didn't accept the stream".into())
 }
 
-struct Remote {
-    publication: RemoteTrackPublication,
-    /// Moves decoded media out. `None` until the track arrives.
-    pump: Option<AbortHandle>,
-}
-
-impl Drop for Remote {
-    fn drop(&mut self) {
-        if let Some(pump) = &self.pump {
-            pump.abort();
-        }
-    }
-}
-
 #[derive(Default)]
 struct State {
     admitted: HashSet<SeatIdentity>,
     shown: HashMap<TrackKey, (u32, u32)>,
-    remote: HashMap<TrackKey, Remote>,
+    remote: Streams<RemoteTrackPublication>,
     local: HashMap<Source, LocalTrackPublication>,
     muted: bool,
     deafened: bool,
@@ -298,21 +286,9 @@ fn key(participant: &RemoteParticipant, publication: &RemoteTrackPublication) ->
 }
 
 impl State {
-    /// What there is of this stream, unless another one has taken its place. Someone who changes
-    /// their camera can have the new one here before the old one says goodbye, and that must not
-    /// stop the new one.
-    fn current(
-        &mut self,
-        key: &TrackKey,
-        publication: &RemoteTrackPublication,
-    ) -> Option<&mut Remote> {
-        let remote = self.remote.get_mut(key)?;
-        (remote.publication.sid() == publication.sid()).then_some(remote)
-    }
-
     /// Brings one stream in line with the roster, the tiles and deafen.
     fn apply(&self, key: &TrackKey) {
-        let Some(Remote { publication, .. }) = self.remote.get(key) else {
+        let Some(publication) = self.remote.get(key) else {
             return;
         };
         if !self.admitted.contains(&key.seat) {
@@ -345,14 +321,14 @@ impl Joined {
         let Some(key) = key(participant, &publication) else {
             return;
         };
+        let number = publication.sid().to_string();
         let mut state = self.state();
-        state.remote.insert(
-            key.clone(),
-            Remote {
-                publication,
-                pump: None,
-            },
-        );
+        if state.remote.announced(key.clone(), number, publication) {
+            // The last picture would stay until the new stream brings one, if it ever does.
+            drop(state);
+            self.media.ended(&key);
+            state = self.state();
+        }
         state.apply(&key);
     }
 
@@ -370,7 +346,8 @@ impl Joined {
             publication.set_subscribed(false);
             return;
         }
-        if state.remote.contains_key(&key) && state.current(&key, &publication).is_none() {
+        let number = publication.sid().to_string();
+        if state.remote.is_replaced(&key, &number) {
             // It comes late, and is on its way out.
             return;
         }
@@ -391,13 +368,8 @@ impl Joined {
                 }))
             }
         };
-        state.remote.insert(
-            key.clone(),
-            Remote {
-                publication,
-                pump: Some(pump.abort_handle()),
-            },
-        );
+        let remote = &mut state.remote;
+        remote.arrived(key.clone(), number, publication, pump.abort_handle());
         state.apply(&key);
     }
 
@@ -405,25 +377,25 @@ impl Joined {
         let Some(key) = key(participant, publication) else {
             return;
         };
-        let mut state = self.state();
-        let Some(remote) = state.current(&key, publication) else {
-            return;
+        let is_current = {
+            let mut state = self.state();
+            state.remote.paused(&key, publication.sid().as_str())
         };
-        if let Some(pump) = remote.pump.take() {
-            pump.abort();
+        if is_current {
+            self.media.ended(&key);
         }
-        drop(state);
-        self.media.ended(&key);
     }
 
     fn unpublished(&self, participant: &RemoteParticipant, publication: &RemoteTrackPublication) {
-        if let Some(key) = key(participant, publication) {
+        let Some(key) = key(participant, publication) else {
+            return;
+        };
+        let is_current = {
             let mut state = self.state();
-            if state.current(&key, publication).is_some() {
-                state.remote.remove(&key);
-                drop(state);
-                self.media.ended(&key);
-            }
+            state.remote.gone(&key, publication.sid().as_str())
+        };
+        if is_current {
+            self.media.ended(&key);
         }
     }
 
