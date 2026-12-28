@@ -243,7 +243,7 @@ impl Phone {
             chosen: end..end,
             is_composing,
         };
-        self.call(|client, now| client.wrote((account, &paper, 0), typing, now));
+        self.call(|client, now| client.wrote_page((account, &paper, 0), typing, now));
     }
 
     fn page(&self, text: &Text) -> Page {
@@ -718,10 +718,8 @@ fn a_search_waits_until_someone_stops_typing() {
     // Closed, and nothing of it is left for the next time.
     phone.client.back();
     phone.opens(Pane::Search);
-    assert_eq!(
-        (phone.client.searched(), titles(&mut phone.client).len()),
-        ("", 0)
-    );
+    assert_eq!(phone.client.searched(), "");
+    assert!(titles(&mut phone.client).is_empty());
 }
 
 #[test]

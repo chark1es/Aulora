@@ -7,8 +7,10 @@
 
 #[cfg(target_os = "ios")]
 pub mod app;
+mod call;
 #[cfg(target_os = "ios")]
 mod day;
+mod emojis;
 #[cfg(target_os = "ios")]
 mod entry;
 #[cfg(target_os = "ios")]
@@ -35,6 +37,8 @@ mod pick;
 mod scene;
 #[cfg(target_os = "ios")]
 mod screen;
+#[cfg(target_os = "ios")]
+mod sound;
 #[cfg(target_os = "ios")]
 mod talk;
 #[cfg(target_os = "ios")]

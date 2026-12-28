@@ -30,7 +30,7 @@ pub use self::{
 };
 use crate::{
     Numbers, rows,
-    view::{Action, Button, Kind, Row, Shape, View},
+    view::{Action, Button, Kind, Row, Shape, Sign, View},
 };
 pub use aulora_client_board::day::{day_of, start_of};
 
@@ -292,6 +292,12 @@ impl<'a> List<'a> {
     fn rows(self) -> Vec<Row> {
         self.all.rows
     }
+}
+
+/// Marks a row as one out of several, of which one is chosen.
+fn one(row: &mut Row, is_chosen: bool) {
+    row.check = Some(is_chosen);
+    row.sign = Sign::One;
 }
 
 /// Everything that a screen needs to know of one account's boards.
@@ -563,7 +569,7 @@ impl Seen<'_> {
                 title,
                 text: Some(text.into()),
                 buttons: vec![
-                    Button::main(action(self.account, Act::Sure(ask.clone())), sure),
+                    Button::danger(action(self.account, Act::Sure(ask.clone())), sure),
                     Button::other(Action::Back, "Cancel"),
                 ],
                 goes_back: true,

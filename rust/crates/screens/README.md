@@ -16,7 +16,10 @@ desktop has its own screens.
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
 | [`board`](src/board/mod.rs) | The boards: their list, one with its columns, a card, and what someone can change there |
+| [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
+| [`reacting`](src/reacting.rs) | All emojis, to react with one |
+| [`calling`](src/calling.rs) | The call that someone is in |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`finding`](src/finding.rs) | The search for messages |
@@ -60,6 +63,39 @@ After each call that returns something to do, an app also takes:
 
 While someone types `@` or `#`, `Field::offers` has names that fit. An app tells where the caret is with `caret`, and
 `complete` takes one of them.
+
+## Emojis
+
+The menu of a message offers the six that someone used last, and `Does::PickEmoji` opens all of them. That screen has
+`Shape::emojis`: a field with the label `reacting::SEARCH`, and below it what `picker()` describes. Its rows are a
+virtual list, whose cells are drawn as they are, with the skin tone in them.
+
+- Once after a start, call `draws_emojis` with `Support::probe`. Say `emoji_columns` whenever the width changes.
+- `find_emoji` takes each change of the field, and what a screen reader has to say about it comes as `Hint::Say`.
+- `pick_emoji` takes a cell's text, or one of `Picker::choices` after a long press, and closes the screen.
+- `emoji_tone` changes the skin tone of all of them, and it is remembered.
+- `press_emoji` moves with a keyboard.
+
+While someone writes, `:smi` offers emojis in the same line as names, and a finished `:smile:` becomes one.
+
+## Calls
+
+`with_calls` gives the client what it needs for them: an ID of this installation, a way to make the engine, and `wake`,
+after which the app calls `calls_work` soon. A channel or conversation where someone can call has a button in
+`Shape::buttons`, and a list says which channels have a call.
+
+`call()` describes the call that someone is in: who is there, the pictures on its stage, what is happening and which
+buttons there are. It is the same for its screen, which has `Shape::call`, for the line above other screens, and for a
+notice of the system. It stays valid while no screen is open.
+
+- **Microphone.** `Hint::Microphone` comes when someone wants to be heard for the first time, and never before. Answer
+  with `microphone`. Whoever says no goes on listening.
+- **Sound.** Say with `call_sound` whether the call has the phone's sound. While something else has it, nobody hears
+  this person, and what they chose stays.
+- **Pictures.** Each `Shown` can name a picture. Say with `show_picture` how large it is drawn, in pixels, and that it
+  isn't any more. `engine()` has the newest frame and the levels.
+- **Transcripts.** As long as there is a `Call::transcript`, all its sentences have to be on the screen. Say so with
+  `notice_shown`: whoever comes into such a call isn't heard before they have stood for three seconds.
 
 ## Files in messages
 
@@ -116,15 +152,37 @@ meanwhile.
 | --- | --- |
 | `page_is_new(account, paper)` | The app has built the screen, so its fields are empty. Also after a rotation |
 | `page(account, paper, now)` | The fields, and the buttons. Ask again after every call. `View::rows` stand below them |
-| `wrote((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
+| `wrote_page((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
 | `chose((account, paper, field), chosen)` | Only the caret or the selection moved |
 | `take_offer((account, paper, field), name, now)` | Someone took one of the names on offer |
 
 `Field::fill` is only there if the field needs another text, and never while the keyboard composes: what others wrote
-then waits, and both become one text afterwards. After a fill, the app calls `wrote` as if someone had typed it.
+then waits, and both become one text afterwards. After a fill, the app calls `wrote_page` as if someone had typed it.
 
 The buttons of such a screen are in the `Page` and not in the `Shape`. They change while someone types, and another
 shape is another screen, which would take the field away.
+
+## Rows, questions and choices
+
+Most screens are a list or a form, and need nothing drawn for them. Put a list together with [`rows`](src/rows.rs).
+Besides its words, a `Row` can have:
+
+| Field | What it is |
+| --- | --- |
+| `check` and `sign` | A tick, a switch, or one out of several. A tap changes it, and the row comes back with the new value |
+| `face` | A person or a workspace: an uploaded picture, or letters on a color, and whether they are there |
+| `color`, `depth` | A dot, and how far it is indented |
+| `more` | What a long press does, and a button at its end |
+| `is_danger` | It takes something away. Say that in its words too |
+| `prose` | It is a piece of a longer text |
+
+- **Before something happens** that can't be undone: `Action::Ask`, with the words and with what happens then.
+- **One out of several:** `Action::Pick`. It opens a list, and a tap there closes it and does what was chosen. For three
+  or fewer, rows with `Sign::One` under a heading are quicker.
+- **Something to write:** `Shape::paper`.
+
+What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
+another screen, and takes the keyboard away. Only the buttons may change.
 
 ## Search
 

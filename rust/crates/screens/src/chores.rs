@@ -20,7 +20,7 @@ use aulora_conversation::Part;
 
 use crate::{
     copies::{Copies, Kept},
-    files::{Chore, Lost},
+    files::{Chore, Lost, Read},
     stores::Desk,
 };
 

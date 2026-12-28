@@ -607,6 +607,7 @@ impl Talk {
                 | Hint::Save { .. }
                 | Hint::Shared(_)
                 | Hint::Choose(..)
+                | Hint::Microphone
                 | Hint::Rested => {}
             }
         }

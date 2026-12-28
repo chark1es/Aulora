@@ -5,7 +5,7 @@ use aulora_api::Id;
 use aulora_client_board::day::{day_of, due_on, start_of};
 
 use super::{
-    Act, List, Pane, Pick, Seen, Text, When,
+    Act, List, Pane, Pick, Seen, Text, When, one,
     words::{PRIORITIES, day, duration, priority},
 };
 use crate::{Client, view::Typed};
@@ -74,15 +74,15 @@ impl Seen<'_> {
                         let act = Act::MoveTo(id.clone(), column.id.clone());
                         list.tap(&key, column.name.as_str(), "", act, "Move")
                     };
-                    row.check = Some(here);
+                    one(row, here);
                 }
             }
             Pick::Priority => {
-                for one in PRIORITIES {
-                    let act = Act::Priority(id.clone(), one);
-                    let words = priority(one);
+                for each in PRIORITIES {
+                    let act = Act::Priority(id.clone(), each);
+                    let words = priority(each);
                     let row = list.tap(words, words, "", act, "Choose");
-                    row.check = Some(card.priority == one);
+                    one(row, card.priority == each);
                 }
             }
             Pick::People => {
@@ -121,6 +121,8 @@ impl Seen<'_> {
                     When::Due => card.due_at,
                 };
                 let now = self.now.server;
+                let is_set = |at: Option<i64>| at.is_some() && set.map(day_of) == at.map(day_of);
+                let mut is_other = set.is_some();
                 for (key, words, days) in [
                     ("today", "Today", 0),
                     ("tomorrow", "Tomorrow", 1),
@@ -128,16 +130,23 @@ impl Seen<'_> {
                 ] {
                     let own = day_of(now + days * DAY);
                     let at = when.at(&own);
+                    is_other &= !is_set(at);
                     let detail = at.map(|at| day(at, now)).unwrap_or_default();
                     let act = Act::Day(id.clone(), when, Some(own));
-                    list.tap(key, words, detail, act, "Choose").check =
-                        Some(at.is_some() && set.map(day_of) == at.map(day_of));
+                    one(list.tap(key, words, detail, act, "Choose"), is_set(at));
                 }
                 let act = Act::Open(Pane::Pick(id.clone(), Pick::OtherDay(when)));
-                let detail = set.map(|at| day(at, now)).unwrap_or_default();
-                list.tap("other", "Another day…", detail, act, "Choose");
+                let detail = set.filter(|_| is_other).map(|at| day(at, now));
+                let detail = detail.unwrap_or_default();
+                one(
+                    list.tap("other", "Another day…", detail, act, "Choose"),
+                    is_other,
+                );
                 let act = Act::Day(id.clone(), when, None);
-                list.tap("none", "No date", "", act, "Choose").check = Some(set.is_none());
+                one(
+                    list.tap("none", "No date", "", act, "Choose"),
+                    set.is_none(),
+                );
             }
             // The app shows the calendar of the phone for this.
             Pick::OtherDay(_) => {}
@@ -147,12 +156,19 @@ impl Seen<'_> {
                     let act = Act::Estimate(id.clone(), Some(minutes));
                     let words = duration(i64::from(minutes) * 60_000);
                     let row = list.tap(&format!("{minutes}"), words, "", act, "Choose");
-                    row.check = Some(set == Some(minutes));
+                    one(row, set == Some(minutes));
                 }
                 let act = Act::Open(Pane::Write(Text::Estimate(id.clone())));
-                list.tap("other", "Another estimate…", "", act, "Write");
+                let is_other = set.is_some_and(|set| !ESTIMATES.contains(&set));
+                let detail = set.filter(|_| is_other);
+                let detail = detail.map(|set| duration(i64::from(set) * 60_000));
+                let detail = detail.unwrap_or_default();
+                one(
+                    list.tap("other", "Another estimate…", detail, act, "Write"),
+                    is_other,
+                );
                 let act = Act::Estimate(id.clone(), None);
-                list.tap("none", "None", "", act, "Choose").check = Some(set.is_none());
+                one(list.tap("none", "None", "", act, "Choose"), set.is_none());
             }
         }
     }

@@ -9,7 +9,7 @@ use aulora_boards::{BoardSpot, COLORS, Open};
 use aulora_client_board::Filter;
 
 use super::{
-    Act, Ask, List, Pane, Seen, Text, tile,
+    Act, Ask, List, Pane, Seen, Text, one, tile,
     words::{PRIORITIES, freshness, many, priority, state},
 };
 
@@ -184,7 +184,8 @@ impl Seen<'_> {
             let act = Act::ArchiveBoard(id.clone(), !board.archived);
             list.tap("archive", words, "", act, words);
             let ask = Pane::Ask(Ask::DeleteBoard(id.clone()));
-            list.tap("delete", "Delete…", "", Act::Open(ask), "Delete");
+            list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
+                .is_danger = true;
         }
     }
 
@@ -330,7 +331,7 @@ impl Seen<'_> {
             let act = Act::ColorLabel(id.clone(), label.into(), (*color).into());
             let row = list.tap(name, name, "", act, "Choose");
             row.color = Some((*color).into());
-            row.check = Some(own.color.eq_ignore_ascii_case(color));
+            one(row, own.color.eq_ignore_ascii_case(color));
         }
         list.heading("Label");
         let act = Act::RemoveLabel(id.clone(), label.into());
@@ -362,7 +363,7 @@ impl Seen<'_> {
             } else {
                 list.row(key, words, detail)
             };
-            row.check = Some(board.private == private);
+            one(row, board.private == private);
         }
         if !board.private {
             return;
@@ -422,11 +423,11 @@ impl Seen<'_> {
         }
         let sift = |sift| Act::Filter(id.clone(), sift);
         list.heading("Priority");
-        for one in PRIORITIES {
-            let words = priority(one);
-            let act = sift(Sift::Priority(one));
+        for each in PRIORITIES {
+            let words = priority(each);
+            let act = sift(Sift::Priority(each));
             list.tap(words, words, "", act, "Change").check =
-                Some(filter.priorities.contains(&one));
+                Some(filter.priorities.contains(&each));
         }
         if !board.labels.is_empty() {
             list.heading("Labels");

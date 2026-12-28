@@ -2,6 +2,7 @@ mod account;
 #[cfg(test)]
 mod board_tests;
 mod body;
+mod calls;
 mod chat;
 mod desktop;
 mod disk;

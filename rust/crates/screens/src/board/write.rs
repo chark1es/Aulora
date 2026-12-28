@@ -11,7 +11,7 @@ use aulora_client_chat::{
 };
 use aulora_conversation::nameable;
 
-use super::{Act, List, Pane, Seen, Text, action, desks::Desk, listed, words};
+use super::{Act, List, Pane, Seen, Text, action, desks::Desk, listed, one, words};
 use crate::{
     Numbers,
     input::Held,
@@ -180,7 +180,7 @@ impl Seen<'_> {
             ),
         ] {
             let row = list.tap(key, words, detail, Act::NewPrivate(private), "Choose");
-            row.check = Some(desk.is_private == private);
+            one(row, desk.is_private == private);
         }
         view.rows = list.rows();
         view

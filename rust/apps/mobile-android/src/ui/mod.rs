@@ -2,6 +2,7 @@
 //! messages of a conversation, a board, and a calendar.
 
 mod day;
+mod emoji;
 mod form;
 mod list;
 mod talk;
@@ -38,6 +39,8 @@ pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Res
             )?)
         } else if let Some(first) = &view.shape.day {
             Rc::new(day::Day::new(env, host, app, view, first, number)?)
+        } else if view.shape.emojis {
+            Rc::new(emoji::Emojis::new(env, host, app, view, number)?)
         } else if view.shape.is_list {
             Rc::new(list::Rows::new(env, host, app, view, number)?)
         } else {

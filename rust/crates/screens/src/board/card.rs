@@ -453,7 +453,8 @@ impl Seen<'_> {
         }
         if manages {
             let ask = Pane::Ask(Ask::DeleteCard(id.clone()));
-            list.tap("delete", "Delete…", "", Act::Open(ask), "Delete");
+            list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
+                .is_danger = true;
         }
     }
 
@@ -531,7 +532,8 @@ impl Seen<'_> {
         }
         if self.may(&board.id, |rights| rights.manage()) {
             let ask = Pane::Ask(Ask::DeleteCard(id.clone()));
-            list.tap("delete", "Delete…", "", Act::Open(ask), "Delete");
+            list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
+                .is_danger = true;
         }
     }
 
@@ -591,7 +593,8 @@ impl Seen<'_> {
                 list.tap("edit", "Edit", "", Act::Open(Pane::Write(write)), "Edit");
             }
             let ask = Pane::Ask(Ask::DeleteComment(card.clone(), comment.clone()));
-            list.tap("delete", "Delete…", "", Act::Open(ask), "Delete");
+            list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
+                .is_danger = true;
         }
     }
 }

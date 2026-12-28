@@ -8,7 +8,9 @@ use objc2_foundation::NSArray;
 use objc2_ui_kit::{UIBarButtonItem, UINavigationItem, UIViewController};
 
 use crate::app;
+use crate::call::CallScreen;
 use crate::day::Day;
+use crate::emojis::Emojis;
 use crate::form::Form;
 use crate::list::List;
 use crate::look::Look;
@@ -35,6 +37,10 @@ pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewC
         Retained::into_super(Wall::new(view, *account, board, mtm))
     } else if let Some(first) = &view.shape.day {
         Retained::into_super(Day::new(view, first, mtm))
+    } else if view.shape.call {
+        Retained::into_super(CallScreen::new(view, place, mtm))
+    } else if view.shape.emojis {
+        Retained::into_super(Emojis::new(view, place, mtm))
     } else if view.shape.is_list {
         Retained::into_super(Retained::into_super(List::new(view, place, mtm)))
     } else {
@@ -56,6 +62,10 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
         wall.show(view)
     } else if let Some(day) = screen.downcast_ref::<Day>() {
         day.show(view)
+    } else if let Some(call) = screen.downcast_ref::<CallScreen>() {
+        call.show(view)
+    } else if let Some(emojis) = screen.downcast_ref::<Emojis>() {
+        emojis.show(view)
     } else {
         false
     }
@@ -71,6 +81,8 @@ pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
         && old.picture == new.picture
         && old.wall == new.wall
         && old.day == new.day
+        && old.call == new.call
+        && old.emojis == new.emojis
         && old.fields == new.fields
         && (!title_counts || old.title == new.title)
 }

@@ -1,4 +1,5 @@
 //! Ember Loam tokens as UIKit colors, and text that follows Dynamic Type.
+use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use aulora_tokens::{Color, Palette, Scheme};
@@ -11,10 +12,10 @@ use objc2_foundation::{
     NSAttributedStringKey, NSDictionary, NSInteger, NSMutableDictionary, NSString, ns_string,
 };
 use objc2_ui_kit::{
-    NSFontAttributeName, UIButtonConfiguration, UIColor, UIContentSizeCategoryAdjusting,
-    UIContentSizeCategoryLarge, UIFont, UIFontMetrics, UIFontTextStyle, UIFontTextStyleHeadline,
-    UILabel, UIListContentTextProperties, UINavigationBar, UINavigationBarAppearance,
-    UITraitCollection, UIUserInterfaceStyle,
+    NSFontAttributeName, NSStringDrawing, UIButtonConfiguration, UIColor,
+    UIContentSizeCategoryAdjusting, UIContentSizeCategoryLarge, UIFont, UIFontMetrics,
+    UIFontTextStyle, UIFontTextStyleHeadline, UILabel, UIListContentTextProperties,
+    UINavigationBar, UINavigationBarAppearance, UITraitCollection, UIUserInterfaceStyle,
 };
 
 /// Picks one color role, such as `|p| p.text`.
@@ -114,6 +115,52 @@ fn made(
         // Without the files. Text in another font is better than none.
         None => UIFont::preferredFontForTextStyle(style),
     }
+}
+
+// The way from a character to its picture. `UIFont` is a `CTFont` too.
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C-unwind" {
+    fn CTFontGetGlyphsForCharacters(
+        font: NonNull<c_void>,
+        characters: NonNull<u16>,
+        glyphs: NonNull<u16>,
+        count: isize,
+    ) -> bool;
+}
+
+/// Whether this phone has one picture for all of this emoji. Without one, it shows an empty box,
+/// or the parts next to each other.
+pub fn draws_emoji(emoji: &str) -> bool {
+    let Some(font) = UIFont::fontWithName_size(ns_string!("AppleColorEmoji"), 32.) else {
+        return true;
+    };
+    let has = |c: char| {
+        // Joiners and tags have no picture of their own.
+        if matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{e0020}'..='\u{e007f}') {
+            return true;
+        }
+        let mut units = [0; 2];
+        let count = c.encode_utf16(&mut units).len() as isize;
+        let mut glyphs = [0_u16; 2];
+        // SAFETY: both have place for as many as `count` says.
+        unsafe {
+            CTFontGetGlyphsForCharacters(
+                NonNull::from(&*font).cast(),
+                NonNull::from(&mut units).cast(),
+                NonNull::from(&mut glyphs).cast(),
+                count,
+            )
+        }
+    };
+    let width = |text: &str| {
+        let ink: &AnyObject = &font;
+        // SAFETY: a constant on every iOS, with the kind of value that it expects.
+        unsafe {
+            let look = NSDictionary::from_slices(&[NSFontAttributeName], &[ink]);
+            string(text).sizeWithAttributes(Some(&look)).width
+        }
+    };
+    emoji.chars().all(has) && (width(emoji) - width("😀")).abs() < 1.
 }
 
 /// What text looks like, by the names of the attributes.

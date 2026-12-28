@@ -1,7 +1,9 @@
 //! Conversations, with a store in memory that answers at once.
 
 mod board;
+mod calling;
 mod files;
+mod reacting;
 mod sharing;
 
 use aulora_api::{
