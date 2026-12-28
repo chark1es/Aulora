@@ -209,8 +209,12 @@ impl World {
     }
 
     async fn upload(&self, user: &str, bytes: &[u8]) -> Id {
+        self.upload_to(user, Place::Own, bytes).await
+    }
+
+    async fn upload_to(&self, user: &str, place: Place, bytes: &[u8]) -> Id {
         let start = Start {
-            place: Place::Own,
+            place,
             name: "upload".into(),
             mime: "application/octet-stream".into(),
             size: bytes.len() as u64,

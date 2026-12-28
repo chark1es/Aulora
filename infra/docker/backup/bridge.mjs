@@ -26,7 +26,6 @@ const POLL_MS = Number(env.BRIDGE_POLL_MS ?? 5000);
 const TIMEOUT_MS = Number(env.BRIDGE_DRAIN_TIMEOUT ?? 900) * 1000;
 /** Jobs due sooner than this may finish first; later ones are held by the freeze. */
 const DUE_SOON_MS = 5 * 60_000;
-const HOLD_BATCH = 100;
 /** A page can be refused because somebody writes to the same rows at that moment. */
 const MOST_REFUSALS = 5;
 /** What the operator reads about each backfill. */
@@ -70,16 +69,30 @@ function call(name, args = {}) {
   return output.length === 0 ? null : JSON.parse(output);
 }
 
-/** Every unfinished job and, once frozen, every refused one. */
-function scanJobs() {
+/**
+ * Every unfinished job and, once frozen, every refused one, from the newest to those made at
+ * `since`. The engine keeps finished jobs for a week, and has to look through those too.
+ */
+function scanJobs({ hold = false, since } = {}) {
   const jobs = [];
   let cursor = null;
+  let held = 0;
+  let seen = 0;
   for (;;) {
-    const page = call("bridge:scanJobs", { cursor });
+    const page = call("bridge:scanJobs", { cursor, hold, since });
     jobs.push(...page.jobs);
-    if (page.isDone) return jobs;
+    held += page.held;
+    seen += page.seen;
+    if (page.isDone) return { jobs, held };
+    const kept = hold ? `, ${held} are kept` : "";
+    log(`${seen.toLocaleString("en-US")} jobs of the last week looked through${kept}`);
     cursor = page.cursor;
   }
+}
+
+/** When the oldest of these was made. Whatever follows one of them is newer. */
+function oldest(jobs, before) {
+  return jobs.reduce((at, job) => Math.min(at, job.createdAt), before);
 }
 
 function unfinished(readiness) {
@@ -106,14 +119,27 @@ function drive(key, begun) {
   return moved;
 }
 
+/** Whether the server is frozen with all backfills finished. It refuses the rest of an open one. */
+function isFrozen(readiness) {
+  if (readiness.freeze.phase !== "frozen") return false;
+  const open = unfinished(readiness);
+  if (open.length === 0) return true;
+  throw new Error(
+    `the server is frozen, so this can't be finished now: ${open.map(described).join(", ")}. ` +
+      'Run "bridge unfreeze", and then "bridge prepare" again',
+  );
+}
+
 /** Waits for every backfill, and gives up only if nothing has moved for a long time. */
 async function finishBackfills() {
   const begun = new Map([...PAGED].map((key) => [key, { at: Date.now(), share: null }]));
   let movedAt = Date.now();
   let refusals = 0;
   for (;;) {
-    const waiting = unfinished(call("bridge:readiness"));
-    if (waiting.length === 0) return;
+    const readiness = call("bridge:readiness");
+    const waiting = unfinished(readiness);
+    // Somebody can freeze it meanwhile.
+    if (waiting.length === 0 || isFrozen(readiness)) return;
     let moved = false;
     for (const key of waiting.filter((name) => PAGED.has(name))) {
       try {
@@ -167,17 +193,21 @@ function names(jobs) {
  * message starts one. A deletion continues in further jobs, so those count too,
  * but only until the time is up. New deliveries never count.
  */
-async function finishDueJobs() {
-  const due = () =>
-    scanJobs().filter(
+async function finishDueJobs(drainingAt) {
+  const due = (found) =>
+    found.jobs.filter(
       (job) =>
         job.state === "inProgress" ||
         (job.state === "pending" && job.scheduledTime < Date.now() + DUE_SOON_MS),
     );
-  const first = new Set(due().map((job) => job.id));
+  const begun = due(scanJobs());
+  const first = new Set(begun.map((job) => job.id));
+  const since = oldest(begun, drainingAt);
   const deadline = Date.now() + TIMEOUT_MS;
   for (;;) {
-    const jobs = due().filter((job) => first.has(job.id) || !DELIVERY.test(job.name));
+    const jobs = due(scanJobs({ since })).filter(
+      (job) => first.has(job.id) || !DELIVERY.test(job.name),
+    );
     if (jobs.length === 0) return;
     if (Date.now() >= deadline) {
       const stuck = jobs.filter((job) => first.has(job.id));
@@ -185,39 +215,61 @@ async function finishDueJobs() {
       log(`WARNING: new jobs keep coming, so these will be held unfinished: ${names(jobs)}`);
       return;
     }
-    log(`waiting for jobs: ${names(jobs)}`);
+    log(`waiting for ${jobs.length} jobs: ${names(jobs)}`);
     await sleep(POLL_MS);
   }
 }
 
+const isRunning = (job) => job.state === "inProgress";
+
 /** Stops scheduled actions from starting, then waits for the ones already running. */
 async function finishRunningJobs() {
   call("bridge:pauseJobs");
-  const inProgress = () => scanJobs().filter((job) => job.state === "inProgress");
-  const running = new Set(inProgress().map((job) => job.id));
+  const begun = scanJobs().jobs.filter(isRunning);
+  if (begun.length === 0) return;
+  const first = new Set(begun.map((job) => job.id));
+  const since = oldest(begun, Date.now());
   await waitFor("running jobs", () =>
-    inProgress()
-      .filter((job) => running.has(job.id))
+    scanJobs({ since })
+      .jobs.filter((job) => isRunning(job) && first.has(job.id))
       .map((job) => job.name),
   );
 }
 
-/** Keeps every remaining job of a frozen server for a rollback. */
+/**
+ * Keeps every remaining job of a frozen server for a rollback. After one way through all of
+ * them, only entries from after the pause can still hold one: a job that was due meanwhile
+ * has moved to a new entry. One that was running stays where it was, so then all are looked
+ * at again. A job can move behind one scan's back, but not behind two.
+ */
 async function holdJobs() {
-  await waitFor("jobs to hold", () => {
-    // A waiting job can move to a new entry behind one scan's back, not behind two.
-    const jobs = new Map([...scanJobs(), ...scanJobs()].map((job) => [job.id, job]));
-    const ids = [...jobs.values()].flatMap((job) => (job.state === "inProgress" ? [] : [job.id]));
-    for (let at = 0; at < ids.length; at += HOLD_BATCH) {
-      call("bridge:holdJobs", { ids: ids.slice(at, at + HOLD_BATCH) });
+  const pausedAt = call("bridge:readiness").freeze.jobsPausedAt ?? undefined;
+  let since;
+  let held = 0;
+  let quiet = 0;
+  let movedAt = Date.now();
+  while (quiet < 2) {
+    const found = scanJobs({ hold: true, since });
+    const running = found.jobs.filter(isRunning);
+    held += found.held;
+    if (found.held > 0) movedAt = Date.now();
+    if (running.length === 0) since = pausedAt;
+    quiet = found.held + running.length === 0 ? quiet + 1 : 0;
+    if (quiet > 0) continue;
+    if (Date.now() - movedAt >= TIMEOUT_MS) {
+      throw new Error(
+        `jobs did not finish in time: ${names(running)}; run the command again to go on waiting`,
+      );
     }
-    return [...jobs.values()].map((job) => job.name);
-  });
+    const rest = running.length === 0 ? "" : `. Still running: ${names(running)}`;
+    log(`${held} waiting jobs are kept${rest}`);
+    await sleep(POLL_MS);
+  }
 }
 
 function status() {
   const readiness = call("bridge:readiness");
-  const jobs = scanJobs().filter((job) => job.state !== "failed");
+  const jobs = scanJobs().jobs.filter((job) => job.state !== "failed");
   log(`server ${readiness.version}, phase ${readiness.freeze.phase}`);
   const rows = new Map(readiness.migrations.progress.map((row) => [row.key, row.processed]));
   for (const [key, complete] of Object.entries(readiness.backfills)) {
@@ -228,6 +280,10 @@ function status() {
 }
 
 async function prepare() {
+  if (isFrozen(call("bridge:readiness"))) {
+    log("the server is frozen, and every backfill had finished before. Nothing is left to do");
+    return;
+  }
   call("maintenance:backfillMemberCount");
   call("maintenance:backfillInstanceCounters");
   await finishBackfills();
@@ -239,7 +295,9 @@ function drain() {
   if (open.length > 0) {
     throw new Error(`run "bridge prepare" first; unfinished: ${open.join(", ")}`);
   }
-  log(`phase ${call("bridge:drain").phase}; queued messages are still accepted, calls are not`);
+  const { phase } = call("bridge:drain");
+  if (phase === "frozen") log("the server is frozen already. Nothing was changed");
+  else log(`phase ${phase}; queued messages are still accepted, calls are not`);
 }
 
 async function freeze() {
@@ -247,11 +305,13 @@ async function freeze() {
   if (state.phase === "open") throw new Error('run "bridge drain" first');
   if (state.phase === "draining") {
     while (call("bridge:endCalls").remaining) log("ending calls");
+    log("people can still write. Work that has begun may finish first");
     // After a pause that was cut short, due jobs are only waiting for the freeze.
-    if ((state.jobsPausedAt ?? null) === null) await finishDueJobs();
+    if ((state.jobsPausedAt ?? null) === null) await finishDueJobs(state.drainingAt);
     await finishRunningJobs();
     call("bridge:freeze");
   }
+  log("nobody can write any more. The jobs that wait are kept, in case you go back");
   await holdJobs();
   log("the server is frozen: reads continue, and changes are refused");
   log("this includes changes from requests that were already running");
@@ -378,7 +438,7 @@ async function exportFinal() {
       readiness: call("bridge:readiness"),
       source: await sourceFacts(readiness),
       providers: call("server:publicConfig").auth.providers,
-      jobs: scanJobs(),
+      jobs: scanJobs().jobs,
       objectStore: objectStore(),
       acceptMissing: env.BRIDGE_ACCEPT_MISSING === "1",
     });

@@ -164,6 +164,7 @@ other, and the cron may go on beside it.
 
 | If not | Do this |
 | --- | --- |
+| "the server is frozen, so this can't be finished now" | Run `bridge unfreeze`, then `bridge prepare` again |
 | "nothing has moved" with `memberRoles` or `attachmentScopes` | Read the engine's log, then run it again. It goes on where it was |
 | `setupMigrations` or `encryptionKey` is unfinished | Run `docker compose run --rm setup` and repeat |
 
@@ -184,7 +185,7 @@ bridge gate 2.0.0
 
 | If not | Do this |
 | --- | --- |
-| "jobs did not finish in time" | One of the named jobs was already due when `freeze` began and is stuck. Read the engine's log for it. New jobs can't cause this |
+| "jobs did not finish in time" | One of the named jobs was already due when `freeze` began and is stuck. Read the engine's log for it. New jobs can't cause this. After "nobody can write any more" it names a job that still runs. Then run it again |
 | "running jobs did not finish in time" | An action, such as a transcript summary, is still running. Repeat `bridge freeze`: it goes on waiting |
 | "WARNING: new jobs keep coming" | The freeze went on. The named cleanup is held, so the export may contain rows that were being deleted. Note the names and report them |
 | It takes much longer than a minute | It reads the list of finished jobs, which grows with each message of the last week. Note how many messages there were. See "A busy server" in the [export guide](bridge-export.md) |

@@ -684,6 +684,7 @@ What has to be in it, beside what `main` has already:
 | Change | Why only 1.9.2 can bring it |
 | --- | --- |
 | Freezing a large server (#265, in `main` since #272) | The last step of the old server. Without it, a large one can't be exported |
+| Finishing the backfills before the freeze (#330) | A server that came from 1.4.1 or older only recently would have to wait hours before it can be frozen |
 | Offering 2.0 only where it runs, and finding a server that has moved (#288) | The old app decides both, on the day of the move |
 | Leaving the choices for a device to 2.0: sound, voice, theme (#309) | They are in the web view of 1.x, which 2.0 can't read. Without it, people set them again |
 | The push relay understands `"v": 2` (#286) | Its image comes only with a release of 1.x. Without it, phones with 2.0 still get their notifications, but Android shows only "New message" |
@@ -692,7 +693,7 @@ What has to be in it, beside what `main` has already:
 What has to have passed:
 
 - [ ] The large rehearsal, with 50,000 messages in one channel, into the 2.0 that people will get
-- [ ] The checks of #286, #288, #309 and #310, and those of `main` after all of them
+- [ ] The checks of #286, #288, #309, #310 and #330, and those of `main` after all of them
 - [ ] An app that says that its system is too old, seen once on a real one: macOS 10.15 or 11, or an iPhone before
       iOS 18. After the move, **Open in browser** has to work there. The web client needs Safari 16, Chrome or Edge
       108, or Firefox 102, so on macOS 10.15 it needs Firefox
@@ -702,9 +703,11 @@ What has to have passed:
 - [ ] Fixes for phones without a store work ([mobile OTA](github-actions.md#faster-desktop-and-mobile-updates)):
       `EAS_PROJECT_ID` is set when 1.9.2 is built, and one was tried. Desktop has nothing like it
 - [ ] Every desktop package of 2.0 has replaced a 1.x app once, with the updater that 1.9.2 contains
-- [ ] The release notes name what operators have to do: the [list for UnifiedPush](#push-endpoints), the
-      [two commands for the relays](#bundled-call-relay) after an update from 1.9.1, and the nightly backups that
-      may be off by now
+- [ ] Every operator we can reach has a backup made by hand. On most Linux servers 1.1.0 to 1.9.1 never made the
+      nightly one, and their list shows **Requested** for each night as if they had
+- [ ] The [release notes](release-notes-v1.9.2.md) are still right. They name the backups, the second **Restart**
+      after the first one stops ("Expected one engine image"), the [list for UnifiedPush](#push-endpoints) and the
+      [two commands for the relays](#bundled-call-relay)
 
 Not solved by 1.9.2, and why:
 

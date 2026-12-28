@@ -4,6 +4,7 @@
 //! because all of it is here.
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,14 +13,17 @@ use aulora_account::{Chance, Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_screens::{
     Client, Place,
+    calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
+    paper::{At, Page, Paper, Typing},
     pictures::Key,
+    reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
-    view::{Action, Kind, Open, Typed},
+    view::{Action, Face, Kind, Open, Typed},
 };
 use aulora_storage::VaultKeys;
-use aulora_ui_uikit::{saved::File, speech, turn};
+use aulora_ui_uikit::{saved::File, speech, theme, turn};
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool};
@@ -36,11 +40,14 @@ use objc2_ui_kit::{
 
 use crate::scene::{self, Window};
 use crate::{
+    emojis::Grid,
+    face,
     files::{Done, Files, Purpose},
     keychain::{Keychain, StoreSecrets},
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
     pick::{self, Sheet},
+    sound::{self, Interruptions},
     trust::AppleTrust,
     vault::Vault,
     visit::Visit,
@@ -85,6 +92,8 @@ pub struct App {
     written: RefCell<Option<Place>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
+    /// The same when something else needs the sound.
+    _interruptions: Interruptions,
     /// The same for Low Power Mode.
     _power: Power,
     /// Whether the network costs something. It does until iOS has said otherwise.
@@ -272,6 +281,10 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     if let Some(place) = file.read() {
         client.resume(place);
     }
+    if let Some(own) = installation(&folder) {
+        client.with_calls(own, engine(), || turn::wake(calls_work));
+    }
+    sound::prepare();
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
@@ -293,11 +306,13 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         file,
         written: RefCell::new(None),
         _network: Network::watch(network),
+        _interruptions: Interruptions::watch(),
         _power: Power::watch(power),
         metered: Cell::new(true),
     });
     APP.set(Some(app.clone()));
     app.carry_out(first);
+    turn::wake(probe);
     app
 }
 
@@ -592,6 +607,189 @@ fn later() {
     }
 }
 
+// Emojis.
+
+/// What the picker shows, if one is open.
+pub fn emojis() -> Option<Grid> {
+    let app = running()?;
+    let client = app.client.borrow();
+    let picker = client.picker()?;
+    Some(Grid {
+        rows: picker.rows().to_vec(),
+        emojis: picker.cells().to_vec(),
+        sections: picker.sections(),
+        columns: picker.columns(),
+        tone: picker.tone(),
+        query: picker.query().to_owned(),
+    })
+}
+
+/// This emoji in each skin tone that it can have here.
+pub fn emoji_choices(emoji: &Emoji) -> Vec<Emoji> {
+    let Some(app) = running() else { return vec![] };
+    let client = app.client.borrow();
+    client
+        .picker()
+        .map_or_else(Vec::new, |picker| picker.choices(emoji))
+}
+
+/// The same emoji without a skin tone and with each.
+pub fn hands(hand: &str) -> Vec<(Option<Tone>, String)> {
+    let Some(found) = reacting::find(hand) else {
+        return vec![];
+    };
+    let tones = Tone::ALL.into_iter().map(Some);
+    let all = std::iter::once(None).chain(tones);
+    all.map(|tone| (tone, found.emoji.with(tone))).collect()
+}
+
+pub fn find_emoji(words: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| {
+            client.find_emoji(words, now);
+            vec![]
+        });
+    }
+}
+
+pub fn pick_emoji(emoji: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.pick_emoji(emoji, now));
+    }
+}
+
+pub fn emoji_tone(tone: Option<Tone>) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.emoji_tone(tone, now));
+    }
+}
+
+/// So many fit next to each other. UIKit says so while it lays out the screen, and may not
+/// change it then.
+pub fn emoji_columns(columns: usize) {
+    fn say(columns: u64) {
+        if let Some(app) = running() {
+            app.run(|client, _| {
+                client.emoji_columns(columns as usize);
+                vec![]
+            });
+        }
+    }
+    turn::pause(0, columns as u64, say);
+}
+
+/// Finds out which emojis this phone can draw. It takes a moment, so it isn't done before the
+/// first screen is there.
+fn probe() {
+    if let Some(app) = running() {
+        let support = Support::probe(theme::draws_emoji);
+        app.client.borrow_mut().draws_emojis(support);
+    }
+}
+
+// Calls.
+
+/// Gives the engine its way to LiveKit and to the phone's sound. A build without it says that it
+/// can't make calls.
+#[cfg(feature = "calls")]
+fn engine() -> Option<aulora_calls::MakeHosts> {
+    Some(Box::new(aulora_media::phone::hosts))
+}
+#[cfg(not(feature = "calls"))]
+fn engine() -> Option<aulora_calls::MakeHosts> {
+    None
+}
+
+/// Names this installation, by which a server knows which seat in a call is this phone's. It goes
+/// with the app.
+fn installation(folder: &Path) -> Option<Id> {
+    let file = folder.join("installation");
+    let known = fs::read_to_string(&file).ok().and_then(Id::new);
+    known.or_else(|| {
+        let new: [u8; 16] = random()?;
+        let new: String = new.iter().map(|byte| format!("{byte:02x}")).collect();
+        // Without a place for it, it lasts as long as the app runs.
+        let _ = fs::write(&file, &new);
+        Id::new(new)
+    })
+}
+
+/// The engine has something to do or to show.
+fn calls_work() {
+    if let Some(app) = running() {
+        app.run(|client, now| client.calls_work(now));
+    }
+}
+
+/// The call that someone is in.
+pub fn call() -> Option<Call> {
+    running()?.client.borrow().call()
+}
+
+/// Something else has the phone's sound, or doesn't any more.
+pub fn sound(sound: Sound) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.call_sound(sound, now));
+    }
+}
+
+/// Whether the sentences about a transcript can be read now. Nothing is drawn, because that is
+/// going on.
+pub fn notice_shown(shown: bool) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().notice_shown(shown);
+    }
+}
+
+fn microphone(allowed: bool) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.microphone(allowed, now));
+    }
+}
+
+// Texts that stay, on a screen of their own.
+
+/// What the screen shows now. Nothing if there is no such text any more.
+pub fn page(account: u64, paper: &Paper) -> Option<Page> {
+    let app = running()?;
+    let client = app.client.borrow();
+    client.page(account, paper, now())
+}
+
+/// Its fields have just been built, and are empty.
+pub fn page_is_new(account: u64, paper: &Paper) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().page_is_new(account, paper);
+    }
+}
+
+pub fn wrote_page(at: At<'_>, typing: Typing) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.wrote_page(at, typing, now));
+    }
+}
+
+/// The field has what the client wanted there. Nothing is drawn, because that is going on.
+pub fn filled_page(at: At<'_>, typing: Typing) {
+    if let Some(app) = running() {
+        let todo = app.client.borrow_mut().wrote_page(at, typing, now());
+        app.carry_out(todo);
+    }
+}
+
+/// Nothing is drawn, because that can be going on.
+pub fn chose(at: At<'_>, chosen: Range<usize>) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().chose(at, chosen);
+    }
+}
+
+pub fn take_offer(at: At<'_>, name: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.take_offer(at, name, now));
+    }
+}
+
 // Files in messages.
 
 /// Someone wants to add files to what they write here. `has` is how many it has already.
@@ -715,10 +913,31 @@ pub fn preview(account: u64, file: &Shown) -> Preview {
         variant,
         side: SMALL,
     };
-    if let Some(image) = app.files.picture(&key) {
+    picture(&app, &key)
+}
+
+/// So many pixels has a point on the sharpest phones.
+const SHARP: f64 = 3.;
+
+/// Someone or something with this many points on each side, and whether their own picture is
+/// still coming.
+pub fn face(face: &Face, side: f64) -> (Retained<UIImage>, bool) {
+    let key = face.key((side * SHARP) as i32);
+    let found = running().zip(key).map(|(app, key)| picture(&app, &key));
+    let is_coming = matches!(found, Some(Preview::Coming));
+    let own = match found {
+        Some(Preview::Here(own)) => Some(own),
+        _ => None,
+    };
+    (face::draw(face, own, side), is_coming)
+}
+
+/// Asks for one that isn't there yet.
+fn picture(app: &App, key: &Key) -> Preview {
+    if let Some(image) = app.files.picture(key) {
         return Preview::Here(image);
     }
-    if app.files.small().borrow().has_failed(&key) {
+    if app.files.small().borrow().has_failed(key) {
         return Preview::Nothing;
     }
     // The list asks while it lays out its rows, and may not change then.
@@ -977,12 +1196,16 @@ impl App {
                     after.push(hint);
                 }
                 Hint::Rested => self.rest.end(),
+                Hint::Microphone => after.push(hint),
                 to => self.moves.borrow_mut().push(to),
             }
         }
         // Nobody goes anywhere in a room that has closed meanwhile.
         self.moves.borrow_mut().retain(|hint| is_open(&open, hint));
         window.draw(open, |account| self.client.borrow().has(account));
+        let call = self.client.borrow().call();
+        let line = call.map(|call| (call.account, call.line()));
+        window.show_line(line.filter(|_| !window.shows_call()));
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -991,6 +1214,10 @@ impl App {
                 }
                 Hint::Open(address) => {
                     open_page(&address, window.window().mtm());
+                    continue;
+                }
+                Hint::Microphone => {
+                    sound::ask(microphone);
                     continue;
                 }
                 Hint::Save {

@@ -43,6 +43,11 @@ test("v1.6.2 includes client fixes and transcriber upgrade notes", () => {
   );
 });
 
+test("v1.9.2 tells operators about backups, the second Restart and their relays", () => {
+  const notes = releaseNotes({ ...release, version: "1.9.2" }, unexpectedCall);
+  expect(notes).toBe(readFileSync("docs/release-notes-v1.9.2.md", "utf8"));
+});
+
 test("later releases generate notes for the exact version and built commit", () => {
   const generated = "## What's Changed\n\n- Fix reconnects by @contributor\n";
   let calls = 0;

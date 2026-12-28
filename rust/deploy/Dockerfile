@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/src/target --mount=type=cache,target=/usr/local/c
   && cp target/release/aulora /aulora
 
 # PDFium draws pages for the web and phones, in a process that can reach nothing. The version
-# and both checksums are those of pdf-pages/fetch.sh and pdf-pages/pdfium.sha256.
+# and the checksums are those of pdf-pages/fetch.sh and pdf-pages/pdfium.sha256.
 FROM scratch AS pdfium-amd64
 ADD --checksum=sha256:c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8 \
   https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-linux-x64.tgz /pdfium.tgz
@@ -31,9 +31,24 @@ ADD --checksum=sha256:2aa7b6864f8640a3d529ccbb9658c57c43a95eb311e0e6eafcf663dd44
 FROM pdfium-${TARGETARCH} AS pdfium-archive
 FROM rust AS pdfium
 COPY --from=pdfium-archive /pdfium.tgz /pdfium.tgz
+# For Chinese, Japanese and Korean whose own font isn't in a PDF.
+ADD --checksum=sha256:56d3edfb377a8bc3c4b77f4476405c770173c0e31221ad7c77d0a8e1f3039a3e \
+  https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/5fdb80059e6cb1ffb3590ac3415c9072c1a8b17c/data/fonts/DroidSansFallback.ttf /DroidSansFallback.ttf
+COPY pdf-pages/DroidSansFallback-NOTICE.txt /DroidSansFallback-NOTICE.txt
+# For Greek, Cyrillic and Hebrew.
+ADD --checksum=sha256:7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0 \
+  https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz /liberation.tgz
+# Parts of PDFium whose licence isn't in the archive, or not in full.
+COPY pdf-pages/OpenJPEG-LICENSE.txt pdf-pages/libcxx-LICENSE.txt pdf-pages/libcxxabi-LICENSE.txt /pdfium-licenses/
 RUN mkdir /pdfium && tar -xzf /pdfium.tgz -C /pdfium --no-same-owner \
+  && install -Dm 0644 /DroidSansFallback.ttf /out/usr/lib/aulora/DroidSansFallback.ttf \
+  && install -Dm 0644 /DroidSansFallback-NOTICE.txt /out/licenses/DroidSansFallback-NOTICE.txt \
+  && mkdir /liberation && tar -xzf /liberation.tgz -C /liberation --strip-components=1 --no-same-owner \
+  && install -Dm 0644 /liberation/LiberationSans-Regular.ttf /out/usr/lib/aulora/LiberationSans-Regular.ttf \
+  && install -Dm 0644 /liberation/LICENSE /out/licenses/LiberationSans-LICENSE.txt \
   && install -Dm 0644 /pdfium/lib/libpdfium.so /out/usr/lib/aulora/libpdfium.so \
   && mkdir -p /out/licenses && cp -R /pdfium/licenses /out/licenses/pdfium \
+  && cp /pdfium-licenses/* /out/licenses/pdfium/ \
   && cp /pdfium/LICENSE /out/licenses/pdfium/LICENSE && chmod -R a+rX /out
 
 # No shell, no package manager, and an account without rights.

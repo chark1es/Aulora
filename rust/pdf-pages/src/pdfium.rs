@@ -4,17 +4,23 @@
 //!
 //! PDFium gets no fonts of the system. It would read them from disk while it draws, which
 //! the sandbox forbids, and a file would look different on each computer. Fonts that a file
-//! brings along are drawn, and PDFium has its own ones for the fourteen standard names.
+//! brings along are drawn, and PDFium has its own ones for Latin letters. For other letters
+//! there can be two more, which are opened before the sandbox closes.
 use crate::{
     MOST_LETTERS, MOST_PAGE, MOST_PAGES, MOST_SIDE,
     wire::{Area, Refusal, Size, Text},
 };
+use fonts::Fonts;
 use libloading::Library;
 use std::{
-    ffi::{CString, c_char, c_int, c_uint, c_ulong, c_void},
+    collections::HashMap,
+    ffi::{CString, c_char, c_int, c_uint, c_ulong, c_ushort, c_void},
     path::Path,
     ptr::{NonNull, null, null_mut},
 };
+
+mod fields;
+mod fonts;
 
 /// `FPDF_LIBRARY_CONFIG` in its second version.
 #[repr(C)]
@@ -41,63 +47,52 @@ struct RawBox {
     bottom: f32,
 }
 
-/// `FPDF_SYSFONTINFO` in its first version.
+/// `FPDF_SYSTEMTIME`.
 #[repr(C)]
-struct Fonts {
+#[derive(Default)]
+struct Time([c_ushort; 8]);
+
+/// `FPDF_FORMFILLINFO` in its first version. PDFium draws fields only with one of these. It is
+/// meant for filling them in, and what it could do for that does nothing here: no scripts,
+/// no addresses, no other pages, no clock.
+#[repr(C)]
+struct Forms {
     version: c_int,
-    release: extern "C" fn(*mut Fonts),
-    list: extern "C" fn(*mut Fonts, *mut c_void),
-    map: extern "C" fn(
-        *mut Fonts,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        *const c_char,
-        *mut c_int,
-    ) -> *mut c_void,
-    get: extern "C" fn(*mut Fonts, *const c_char) -> *mut c_void,
-    data: extern "C" fn(*mut Fonts, *mut c_void, c_uint, *mut u8, c_ulong) -> c_ulong,
-    name: extern "C" fn(*mut Fonts, *mut c_void, *mut c_char, c_ulong) -> c_ulong,
-    charset: extern "C" fn(*mut Fonts, *mut c_void) -> c_int,
-    delete: extern "C" fn(*mut Fonts, *mut c_void),
+    release: Option<extern "C" fn(*mut Forms)>,
+    invalidate: extern "C" fn(*mut Forms, Raw, f64, f64, f64, f64),
+    selected: Option<extern "C" fn(*mut Forms, Raw, f64, f64, f64, f64)>,
+    cursor: extern "C" fn(*mut Forms, c_int),
+    timer: extern "C" fn(*mut Forms, c_int, *mut c_void) -> c_int,
+    no_timer: extern "C" fn(*mut Forms, c_int),
+    time: extern "C" fn(*mut Forms) -> Time,
+    changed: Option<extern "C" fn(*mut Forms)>,
+    page: extern "C" fn(*mut Forms, Raw, c_int) -> Raw,
+    this_page: extern "C" fn(*mut Forms, Raw) -> Raw,
+    turned: extern "C" fn(*mut Forms, Raw) -> c_int,
+    /// Everything after that isn't required, and there are fewer than this.
+    rest: [usize; 32],
 }
 
-/// Answers that there is no font, whatever is asked.
-mod none {
+mod forms {
     use super::*;
-    pub extern "C" fn release(_: *mut Fonts) {}
-    pub extern "C" fn list(_: *mut Fonts, _: *mut c_void) {}
-    pub extern "C" fn map(
-        _: *mut Fonts,
-        _: c_int,
-        _: c_int,
-        _: c_int,
-        _: c_int,
-        _: *const c_char,
-        _: *mut c_int,
-    ) -> *mut c_void {
+    pub extern "C" fn invalidate(_: *mut Forms, _: Raw, _: f64, _: f64, _: f64, _: f64) {}
+    pub extern "C" fn cursor(_: *mut Forms, _: c_int) {}
+    pub extern "C" fn timer(_: *mut Forms, _: c_int, _: *mut c_void) -> c_int {
+        0
+    }
+    pub extern "C" fn no_timer(_: *mut Forms, _: c_int) {}
+    pub extern "C" fn time(_: *mut Forms) -> Time {
+        Time::default()
+    }
+    pub extern "C" fn page(_: *mut Forms, _: Raw, _: c_int) -> Raw {
         null_mut()
     }
-    pub extern "C" fn get(_: *mut Fonts, _: *const c_char) -> *mut c_void {
+    pub extern "C" fn this_page(_: *mut Forms, _: Raw) -> Raw {
         null_mut()
     }
-    pub extern "C" fn data(
-        _: *mut Fonts,
-        _: *mut c_void,
-        _: c_uint,
-        _: *mut u8,
-        _: c_ulong,
-    ) -> c_ulong {
+    pub extern "C" fn turned(_: *mut Forms, _: Raw) -> c_int {
         0
     }
-    pub extern "C" fn name(_: *mut Fonts, _: *mut c_void, _: *mut c_char, _: c_ulong) -> c_ulong {
-        0
-    }
-    pub extern "C" fn charset(_: *mut Fonts, _: *mut c_void) -> c_int {
-        0
-    }
-    pub extern "C" fn delete(_: *mut Fonts, _: *mut c_void) {}
 }
 
 /// Documents, pages, bitmaps and text pages are pointers that only PDFium looks into.
@@ -140,15 +135,46 @@ api! {
     FPDFBitmap_Destroy: fn(Raw);
     FPDF_RenderPageBitmap: fn(Raw, Raw, c_int, c_int, c_int, c_int, c_int, c_int);
     FPDF_PageToDevice: fn(Raw, c_int, c_int, c_int, c_int, c_int, f64, f64, *mut c_int, *mut c_int) -> c_int;
+    FPDF_GetFormType: fn(Raw) -> c_int;
+    FPDFDOC_InitFormFillEnvironment: fn(Raw, *mut Forms) -> Raw;
+    FPDFDOC_ExitFormFillEnvironment: fn(Raw);
+    FORM_OnAfterLoadPage: fn(Raw, Raw);
+    FORM_OnBeforeClosePage: fn(Raw, Raw);
+    FPDF_FFLDraw: fn(Raw, Raw, Raw, c_int, c_int, c_int, c_int, c_int, c_int);
     FPDFText_LoadPage: fn(Raw) -> Raw;
     FPDFText_ClosePage: fn(Raw);
     FPDFText_CountChars: fn(Raw) -> c_int;
     FPDFText_GetUnicode: fn(Raw, c_int) -> c_uint;
     FPDFText_GetLooseCharBox: fn(Raw, c_int, *mut RawBox) -> c_int;
+    FPDFText_GetTextObject: fn(Raw, c_int) -> Raw;
+    FPDFTextObj_GetTextRenderMode: fn(Raw) -> c_int;
+    FPDFTextObj_GetFont: fn(Raw) -> Raw;
+    FPDFFont_GetIsEmbedded: fn(Raw) -> c_int;
+    FPDFFont_GetGlyphPath: fn(Raw, c_uint, f32) -> Raw;
+    FPDFGlyphPath_CountGlyphSegments: fn(Raw) -> c_int;
+    FPDFPage_GetAnnotCount: fn(Raw) -> c_int;
+    FPDFPage_GetAnnot: fn(Raw, c_int) -> Raw;
+    FPDFPage_CloseAnnot: fn(Raw);
+    FPDFAnnot_GetSubtype: fn(Raw) -> c_int;
+    FPDFAnnot_GetFlags: fn(Raw) -> c_int;
+    FPDFAnnot_GetRect: fn(Raw, *mut RawBox) -> c_int;
+    FPDFAnnot_GetStringValue: fn(Raw, *const c_char, *mut c_ushort, c_ulong) -> c_ulong;
+    FPDFAnnot_GetFormFieldType: fn(Raw, Raw) -> c_int;
+    FPDFAnnot_GetFormFieldFlags: fn(Raw, Raw) -> c_int;
+    FPDFAnnot_GetFormFieldValue: fn(Raw, Raw, *mut c_ushort, c_ulong) -> c_ulong;
+    FPDFAnnot_GetOptionCount: fn(Raw, Raw) -> c_int;
+    FPDFAnnot_IsOptionSelected: fn(Raw, Raw, c_int) -> c_int;
+    FPDFAnnot_GetOptionLabel: fn(Raw, Raw, c_int, *mut c_ushort, c_ulong) -> c_ulong;
+    FPDFAnnot_IsChecked: fn(Raw, Raw) -> c_int;
 }
 
 const ERROR_PASSWORD: c_ulong = 4;
 const ERROR_SECURITY: c_ulong = 5;
+/// `FPDF_TEXTRENDERMODE_INVISIBLE` and `FPDF_TEXTRENDERMODE_CLIP`.
+const INVISIBLE: c_int = 3;
+const ONLY_CLIPS: c_int = 7;
+/// `FORMTYPE_NONE`.
+const NO_FORM: c_int = 0;
 /// `FPDFBitmap_BGRA`.
 const BGRA: c_int = 4;
 /// `FPDF_ANNOT`: with the notes and marks that are on the page.
@@ -162,12 +188,23 @@ const FINE: f32 = 64.0;
 
 pub(crate) struct Pdfium {
     api: Api,
+    /// PDFium has it too, and it is never freed.
+    fonts: &'static Fonts,
+    /// One for all documents, and never freed.
+    forms: *mut Forms,
     /// Never unloaded: PDFium doesn't promise that it can be.
     _library: std::mem::ManuallyDrop<Library>,
 }
 
 impl Pdfium {
-    pub fn load(path: &Path) -> Result<Self, String> {
+    /// `fallback` is a font for text in Chinese, Japanese and Korean whose own one is missing,
+    /// and `letters` one for other letters that are missing.
+    pub fn load(
+        path: &Path,
+        fallback: Option<&Path>,
+        letters: Option<&Path>,
+    ) -> Result<Self, String> {
+        let fonts = Fonts::open(fallback, letters)?;
         let odd = |e: libloading::Error| format!("PDFium can't be loaded: {e}");
         // SAFETY: the app names the library that it brought along, whose checksum was
         // checked when the app was built. Loading it runs its code, as is the purpose.
@@ -180,17 +217,21 @@ impl Pdfium {
             isolate: null_mut(),
             slot: 0,
         };
-        // PDFium keeps the pointer.
-        let fonts = Box::leak(Box::new(Fonts {
+        let fonts: *mut Fonts = Box::leak(Box::new(fonts));
+        let forms = Box::leak(Box::new(Forms {
             version: 1,
-            release: none::release,
-            list: none::list,
-            map: none::map,
-            get: none::get,
-            data: none::data,
-            name: none::name,
-            charset: none::charset,
-            delete: none::delete,
+            release: None,
+            invalidate: forms::invalidate,
+            selected: None,
+            cursor: forms::cursor,
+            timer: forms::timer,
+            no_timer: forms::no_timer,
+            time: forms::time,
+            changed: None,
+            page: forms::page,
+            this_page: forms::this_page,
+            turned: forms::turned,
+            rest: [0; 32],
         }));
         // SAFETY: both have the layout of PDFium's header. The first is only read during
         // the call, and the second lives as long as the process.
@@ -200,6 +241,9 @@ impl Pdfium {
         }
         Ok(Self {
             api,
+            // SAFETY: it is never freed, and neither side ever borrows it to change it.
+            fonts: unsafe { &*fonts },
+            forms,
             _library: std::mem::ManuallyDrop::new(library),
         })
     }
@@ -208,7 +252,10 @@ impl Pdfium {
 /// An open file, and the page that was used last.
 pub(crate) struct Document<'a> {
     api: &'a Api,
+    fonts: &'static Fonts,
     raw: NonNull<c_void>,
+    /// What draws its fields, if it has any.
+    form: Option<NonNull<c_void>>,
     count: u32,
     page: Option<(u32, NonNull<c_void>)>,
     /// PDFium reads from here until the document is closed.
@@ -218,8 +265,13 @@ pub(crate) struct Document<'a> {
 impl Drop for Document<'_> {
     fn drop(&mut self) {
         self.close_page();
-        // SAFETY: it was opened by `open`, and its page is closed.
-        unsafe { (self.api.FPDF_CloseDocument)(self.raw.as_ptr()) }
+        // SAFETY: both were opened by `open`, and its page is closed.
+        unsafe {
+            if let Some(form) = self.form {
+                (self.api.FPDFDOC_ExitFormFillEnvironment)(form.as_ptr());
+            }
+            (self.api.FPDF_CloseDocument)(self.raw.as_ptr());
+        }
     }
 }
 
@@ -248,11 +300,20 @@ impl<'a> Document<'a> {
                 _ => Refusal::Damaged,
             });
         };
-        // SAFETY: the document is open.
-        let count = unsafe { (api.FPDF_GetPageCount)(raw.as_ptr()) };
+        // SAFETY: the document is open, and what describes the form is never freed.
+        let (count, form) = unsafe {
+            let count = (api.FPDF_GetPageCount)(raw.as_ptr());
+            let form = match (api.FPDF_GetFormType)(raw.as_ptr()) {
+                NO_FORM => null_mut(),
+                _ => (api.FPDFDOC_InitFormFillEnvironment)(raw.as_ptr(), pdfium.forms),
+            };
+            (count, NonNull::new(form))
+        };
         Ok(Self {
             api,
+            fonts: pdfium.fonts,
             raw,
+            form,
             count: u32::try_from(count).unwrap_or(0).min(MOST_PAGES),
             page: None,
             _bytes: bytes,
@@ -284,7 +345,12 @@ impl<'a> Document<'a> {
     fn close_page(&mut self) {
         if let Some((_, raw)) = self.page.take() {
             // SAFETY: it was opened by `page`, and is taken away here.
-            unsafe { (self.api.FPDF_ClosePage)(raw.as_ptr()) }
+            unsafe {
+                if let Some(form) = self.form {
+                    (self.api.FORM_OnBeforeClosePage)(raw.as_ptr(), form.as_ptr());
+                }
+                (self.api.FPDF_ClosePage)(raw.as_ptr());
+            }
         }
     }
 
@@ -303,9 +369,16 @@ impl<'a> Document<'a> {
             return Ok((raw, size));
         }
         self.close_page();
+        self.fonts.loading.set(true);
         // SAFETY: the document is open.
         let raw = unsafe { (self.api.FPDF_LoadPage)(self.raw.as_ptr(), number(page)) };
-        let raw = NonNull::new(raw).ok_or(Refusal::Damaged)?;
+        let raw = NonNull::new(raw);
+        if let (Some(raw), Some(form)) = (raw, self.form) {
+            // SAFETY: both are open.
+            unsafe { (self.api.FORM_OnAfterLoadPage)(raw.as_ptr(), form.as_ptr()) }
+        }
+        self.fonts.loading.set(false);
+        let raw = raw.ok_or(Refusal::Damaged)?;
         self.page = Some((page, raw));
         Ok((raw, size))
     }
@@ -351,11 +424,26 @@ impl<'a> Document<'a> {
                 0,
                 ANNOTATIONS | OWN_LETTERS,
             );
+            // The call above leaves the fields out.
+            if let Some(form) = self.form {
+                (self.api.FPDF_FFLDraw)(
+                    form.as_ptr(),
+                    bitmap,
+                    raw.as_ptr(),
+                    -x,
+                    -y,
+                    side(width),
+                    side(height),
+                    0,
+                    ANNOTATIONS | OWN_LETTERS,
+                );
+            }
             (self.api.FPDFBitmap_Destroy)(bitmap);
         }
         Ok(pixels)
     }
 
+    /// With what is written in fields and text boxes.
     pub fn text(&mut self, page: u32) -> Result<Text, Refusal> {
         let (raw, size) = self.page(page)?;
         // SAFETY: the page is open, and stays so until this returns.
@@ -369,6 +457,7 @@ impl<'a> Document<'a> {
             ..Text::default()
         };
         let mut half: Option<(u16, [f32; 4])> = None;
+        let mut shapes = HashMap::new();
         for index in 0..count.min(MOST_LETTERS) as c_int {
             // SAFETY: the text page is open and has a letter with this number.
             let code = unsafe { (self.api.FPDFText_GetUnicode)(text.as_ptr(), index) };
@@ -386,6 +475,7 @@ impl<'a> Document<'a> {
             }
             match (char::from_u32(code), u16::try_from(code)) {
                 (Some(letter), _) if letter != '\0' => {
+                    found.missing = found.missing || self.hole(text, index, letter, &mut shapes);
                     found.text.push(letter);
                     found.boxes.push(place);
                 }
@@ -405,10 +495,50 @@ impl<'a> Document<'a> {
         }
         // SAFETY: it was opened above and is closed once.
         unsafe { (self.api.FPDFText_ClosePage)(text.as_ptr()) }
-        Ok(found)
+        let (filled, all) = self.filled(raw, size);
+        found.complete = found.complete && all;
+        Ok(fields::insert(found, filled))
     }
 
-    /// Where a letter is on the page as it is shown, turned and cut as the file says.
+    /// Whether a letter leaves a hole in the page, because its font isn't in the file and no
+    /// other one has it. `known` has the letters of each font that were asked for before.
+    fn hole(
+        &self,
+        text: NonNull<c_void>,
+        index: c_int,
+        letter: char,
+        known: &mut HashMap<(Raw, char), bool>,
+    ) -> bool {
+        if letter.is_whitespace() || letter.is_control() {
+            return false;
+        }
+        // SAFETY: the text page is open, and what it gives out belongs to its page.
+        let font = unsafe {
+            let object = (self.api.FPDFText_GetTextObject)(text.as_ptr(), index);
+            // Behind a scan there is often text that nobody is meant to see.
+            let hidden = |mode: c_int| matches!(mode, INVISIBLE | ONLY_CLIPS);
+            if object.is_null() || hidden((self.api.FPDFTextObj_GetTextRenderMode)(object)) {
+                return false;
+            }
+            (self.api.FPDFTextObj_GetFont)(object)
+        };
+        if font.is_null() {
+            return false;
+        }
+        *known.entry((font, letter)).or_insert_with(|| {
+            // SAFETY: the font belongs to the page too, and the size changes nothing about
+            // whether there is a shape.
+            unsafe {
+                if (self.api.FPDFFont_GetIsEmbedded)(font) != 0 {
+                    return false;
+                }
+                let shape = (self.api.FPDFFont_GetGlyphPath)(font, letter.into(), 10.0);
+                shape.is_null() || (self.api.FPDFGlyphPath_CountGlyphSegments)(shape) <= 0
+            }
+        })
+    }
+
+    /// Where a letter is on the page as it is shown.
     fn place(
         &self,
         page: NonNull<c_void>,
@@ -420,8 +550,16 @@ impl<'a> Document<'a> {
         // SAFETY: the text page is open, and `found` is a place for the answer.
         let known =
             unsafe { (self.api.FPDFText_GetLooseCharBox)(text.as_ptr(), index, &mut found) };
-        let empty = found.left == found.right || found.top == found.bottom;
-        if known == 0 || empty {
+        match known {
+            0 => [0.0; 4],
+            _ => self.shown(page, &found, size),
+        }
+    }
+
+    /// A place on the page as it is shown, turned and cut as the file says. All 0 for one
+    /// without any width or height.
+    fn shown(&self, page: NonNull<c_void>, found: &RawBox, size: Size) -> [f32; 4] {
+        if found.left == found.right || found.top == found.bottom {
             return [0.0; 4];
         }
         let corner = |x: f32, y: f32| {
