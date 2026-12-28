@@ -4,7 +4,11 @@ use aulora_api::notifications::PushTarget;
 use aulora_client_notices::{Notice, Outcome, Place};
 
 use super::*;
-use crate::alerts::{Alert, Allowed};
+use crate::{
+    alerts::{Alert, Allowed},
+    apart::{Apart, Ledgers},
+};
+use std::{cell::RefCell, rc::Rc};
 
 fn target() -> PushTarget {
     PushTarget::Ios {
@@ -282,4 +286,94 @@ fn a_push_waits_for_the_accounts() {
     client.handle(Event::Recalled(Ok(Saved::default())), NOW);
     let done = Alert::Done(Some(id("w5")), Outcome::Nothing);
     assert!(client.alerts().contains(&done));
+}
+
+/// The files that the app and the process for pushes leave each other.
+#[derive(Clone, Default)]
+struct Shared(Rc<RefCell<BTreeMap<String, [String; 2]>>>);
+
+impl Ledgers for Shared {
+    fn read(&self, owner: &str) -> [String; 2] {
+        self.0.borrow().get(owner).cloned().unwrap_or_default()
+    }
+
+    fn write(&self, owner: &str, text: &str) {
+        let mut all = self.0.borrow_mut();
+        text.clone_into(&mut all.entry(owner.to_owned()).or_default()[1]);
+    }
+}
+
+/// iOS starts the process for this push. `there` says whether the server answers.
+fn beside(kept: &str, files: &Shared, wake: &str, there: bool) -> Outcome {
+    let device = Device {
+        name: "iPhone".into(),
+        platform: "ios".into(),
+    };
+    let push = ("ridge", Some(id(wake)));
+    let own = (device, chance());
+    let (mut apart, first) = Apart::new(own, (kept, 0), files.clone(), push, NOW);
+    assert!(matches!(first[..], [Do::Recall]));
+    let saved = Saved {
+        accounts: vec![super::super::kept("mira")],
+        visit: None,
+    };
+    let mut out = apart.handle(Event::Recalled(Ok(saved)), NOW);
+    for _ in 0..20 {
+        if let Some(outcome) = apart.outcome() {
+            return outcome;
+        }
+        let asked = sent(&out).into_iter();
+        let events: Vec<Event> = asked
+            .map(|(ticket, path, body)| match answer(path, &body, true) {
+                Some(answer) if there => reply(ticket, 200, answer),
+                _ => silence(ticket),
+            })
+            .collect();
+        // It has no window, so it opens no connection that stays.
+        assert!(!out.iter().any(|one| matches!(one, Do::Open { .. })));
+        out = events
+            .into_iter()
+            .flat_map(|event| apart.handle(event, NOW))
+            .collect();
+    }
+    panic!("nothing came of the push");
+}
+
+#[test]
+fn a_process_beside_the_app_says_what_a_push_is_about() {
+    let files = Shared::default();
+    let Outcome::Shown(notice) = beside("{}", &files, "w5", true) else {
+        panic!("it wasn’t shown")
+    };
+    // It doesn't know the channel, and the person who wrote it does.
+    assert_eq!(
+        (notice.title.as_str(), notice.body.as_str()),
+        ("Theo Park", "text 5")
+    );
+    assert_eq!(notice.place, place("general", "m5"));
+    // It remembers that, and so does the next one.
+    assert_eq!(beside("{}", &files, "w5", true), Outcome::Nothing);
+    assert_eq!(beside("{}", &files, "w6", false), Outcome::Unreachable);
+    // Nobody finds what somebody wrote in these files.
+    let all = files.0.borrow();
+    let own = all.values().next().expect("a file");
+    assert!(
+        own[1].contains("m5") && !own[1].contains("text 5"),
+        "{own:?}"
+    );
+}
+
+#[test]
+fn a_process_beside_the_app_keeps_to_what_someone_chose() {
+    let kept = |change: &str| format!(r#"{{"settings":{{{change}}}}}"#);
+    let files = Shared::default();
+    let off = kept(r#""on":false"#);
+    assert_eq!(beside(&off, &files, "w5", true), Outcome::Nothing);
+    let paused = kept(&format!(r#""pausedUntil":{}"#, NOW.unix + 60_000));
+    assert_eq!(beside(&paused, &files, "w6", true), Outcome::Nothing);
+    let quiet = kept(r#""content":"nothing""#);
+    let Outcome::Shown(notice) = beside(&quiet, &files, "w7", true) else {
+        panic!("it wasn’t shown")
+    };
+    assert!(!format!("{notice:?}").contains("text 7"));
 }

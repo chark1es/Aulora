@@ -83,6 +83,8 @@ pub(crate) struct Alerts {
     touched: Vec<Touch>,
     /// Pushes from before the accounts were here.
     pushes: Vec<(String, Option<Id>)>,
+    /// How many accounts the last push was for.
+    asked: usize,
     /// Someone touched the text for this push, and waits to get there.
     going: Option<Id>,
 }
@@ -119,6 +121,7 @@ impl Client {
             wake: None,
             touched: vec![],
             pushes: vec![],
+            asked: 0,
             going: None,
         });
     }
@@ -168,6 +171,7 @@ impl Client {
             return vec![];
         }
         let numbers = alerts.reach.whose(&self.accounts, server);
+        alerts.asked = numbers.len();
         if numbers.is_empty() {
             alerts.out.push(Alert::Done(wake, Outcome::Nothing));
             return vec![];
@@ -180,6 +184,11 @@ impl Client {
             }));
         }
         self.after(out, now)
+    }
+
+    /// How many accounts are asked about the last push. Each has an [`Alert::Done`].
+    pub(crate) fn asked(&self) -> usize {
+        self.alerts.as_ref().map_or(0, |own| own.asked)
     }
 
     /// Someone touched one of our notices. `place` is what came with it.

@@ -134,3 +134,6 @@ or Apple hear nothing of this phone.
 **Where this phone is registered** follows by itself: with every server that has a relay, at each start and after each
 sign-in. It ends there when someone switches notices off here or in the system. Signing out ends the session, and with
 it the registration. When nobody is left, `Alert::DropAddress` says so to Apple or Google.
+
+**On an iPhone** a push starts a process beside the app. [`apart`](src/apart.rs) is the client for it: hand it what
+`Alert::Keep` had, the push and the files of `Alert::Ledger`, and carry out what it returns until `outcome` has something.
