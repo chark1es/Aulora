@@ -17,7 +17,7 @@ have been through several rounds with the real server. The web client still has 
 | [`Index`, `Archives`](src/search.rs) | Fill the search on the device: first what each channel had since the last time, then its past, a page at a time |
 | [`Talks`](src/talks.rs) | All open conversations of one account and its search, together with its store and connection. An app talks to this one |
 | [`Drawer`](src/drawer.rs) | Does what `Talks` wants from the store, in the store's thread |
-| [`naming`](src/naming.rs) | Whom and what a message can name, for offering, sending and showing it |
+| [`nameable`, `named`](src/naming.rs) | Whom and what someone can name in a conversation, and what the names in a message stand for |
 | [`Search`](src/search.rs) | One search field. The server is asked about every hit before it is shown |
 
 ## Use it

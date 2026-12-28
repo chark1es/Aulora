@@ -4,7 +4,7 @@
 use aulora_account::Lists;
 use aulora_api::{Id, chat::Mentions};
 use aulora_client_chat::{Block, Names, Span, markup, mentions::Named, text::to_utf16};
-use aulora_conversation::naming::named;
+use aulora_conversation::named;
 
 /// A part of a text, counted in UTF-16 units, as both phones do.
 #[derive(Clone, Debug, PartialEq, Eq)]

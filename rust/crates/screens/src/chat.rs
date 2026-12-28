@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{Rights, Unsent, text::Unsendable, typing};
 use aulora_conversation::{
-    Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks, naming::nameable,
+    Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks, nameable,
 };
 use serde::{Deserialize, Serialize};
 

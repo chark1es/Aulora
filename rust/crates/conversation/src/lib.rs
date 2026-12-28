@@ -8,7 +8,7 @@
 mod conversation;
 mod drawer;
 mod line;
-pub mod naming;
+mod naming;
 mod post;
 mod search;
 mod shelf;
@@ -33,6 +33,7 @@ pub use self::{
     conversation::{Conversation, Pinned, Thread},
     drawer::{Back, Drawer, Job},
     line::{Change, Key, Line, Row},
+    naming::{nameable, named},
     post::{Leave, Post},
     search::{Archives, Fill, Find, Found, Index, Next, Search},
     shelf::{Edge, Keep, Kept, Shelf, Unfinished},

@@ -373,6 +373,12 @@ impl Lists {
         }
     }
 
+    /// What others write to name someone, also this person. Nothing until it is here, and
+    /// for whoever has left.
+    pub fn name_of(&self, person: &Id) -> Option<&str> {
+        self.names.get(person)?.as_deref()
+    }
+
     /// Another number once anyone is called something else.
     pub fn renamed(&self) -> u64 {
         self.renamed

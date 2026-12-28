@@ -1,17 +1,13 @@
-//! Names that are offered while someone types `@` or `#`. Which ones there are is in
-//! `aulora_conversation::naming`, for every client.
+//! Names that are offered while someone types `@` or `#`.
 
 use aulora_account::{Do, Now};
 use aulora_client_chat::{
-    mentions::{Token, complete, suggest, token},
+    mentions::{Token, complete, offers, token},
     text::{from_utf16, to_utf16},
 };
-use aulora_conversation::naming::{choices, nameable};
+use aulora_conversation::nameable;
 
 use crate::{Client, chat::Room};
-
-/// More than fit on a phone beside each other. The best come first.
-const OFFERED: usize = 8;
 
 /// One name that fits what was typed so far.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +15,7 @@ pub struct Offer {
     /// With its mark, as it will stand in the text.
     pub name: String,
     /// What it is, for a screen reader.
-    pub kind: &'static str,
+    pub kind: String,
 }
 
 impl Client {
@@ -41,13 +37,12 @@ impl Client {
         // Until it is known who can read this, a name could be somebody's who can't.
         let readers = Some(talk.readers().unwrap_or_default());
         let names = nameable(lists, readers, self.may_call_everyone(room, now));
-        let all = choices(&names, token.mark);
-        let best = suggest(&token.query, all.iter().map(|one| one.0), OFFERED);
-        let offer = |at: usize| Offer {
-            name: format!("{}{}", token.mark, all[at].0),
-            kind: all[at].1,
-        };
-        best.into_iter().map(offer).collect()
+        let offers = offers(&names, &token).into_iter();
+        let offers = offers.map(|one| Offer {
+            name: format!("{}{}", token.mark, one.name),
+            kind: one.kind,
+        });
+        offers.collect()
     }
 
     /// Where the caret is in the field now, in UTF-16 units, or nothing if the field has
