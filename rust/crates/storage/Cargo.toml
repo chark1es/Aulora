@@ -9,6 +9,10 @@ ring = "0.17"
 unicode-normalization = "0.1"
 zeroize = "1"
 
+# In a browser, randomness comes from crypto.getRandomValues.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"] }
+
 # libsqlite3-sys 0.30 is the version sqlx already pins in this workspace, and
 # Cargo allows one crate to link sqlite3. Move both together.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

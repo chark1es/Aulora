@@ -55,7 +55,7 @@ pub enum Saved {
     /// This session has no durable storage. A restart loses the operation.
     MemoryOnly,
     /// The operation may not survive a restart. Nothing is transmitted until
-    /// `confirm_save` succeeds.
+    /// `confirm_save` succeeds. A [`crate::DeferredBackend`] always starts here.
     Uncertain,
 }
 
@@ -180,9 +180,19 @@ pub(crate) struct Outbox {
     /// Entries whose stored record is behind this copy.
     unsaved: BTreeSet<String>,
     awaiting_save: bool,
+    /// The latest change that has to be durable before the next send.
+    change: u64,
 }
 
 impl Outbox {
+    pub fn is_saved(&self) -> bool {
+        self.unsaved.is_empty()
+    }
+
+    pub fn depends_on(&mut self, change: u64) {
+        self.change = change;
+    }
+
     pub fn saved(&mut self) {
         self.unsaved.clear();
     }
@@ -362,8 +372,12 @@ impl Store {
         });
         let writes: Vec<_> = cleared.into_iter().collect();
         match self.commit(writes.clone()) {
-            Ok(()) if self.backend.durable() => Ok(Saved::Durable),
-            Ok(()) => Ok(Saved::MemoryOnly),
+            Ok(()) if !self.backend.durable() => Ok(Saved::MemoryOnly),
+            Ok(()) if self.outbox_durable() => Ok(Saved::Durable),
+            Ok(()) => {
+                self.outbox.awaiting_save = true;
+                Ok(Saved::Uncertain)
+            }
             Err(CommitError::Rejected(error)) => {
                 (self.outbox.entries, self.outbox.unsaved) = before;
                 Err(error)
@@ -376,21 +390,29 @@ impl Store {
         }
     }
 
-    /// Retries an uncertain save. `false` means that denial superseded it.
-    /// Tell the user that the operation is saved before the next `due`.
+    fn outbox_durable(&self) -> bool {
+        self.backend.confirmed() >= self.outbox.change
+    }
+
+    /// Retries an uncertain save, or fails with `Unconfirmed` until `written`
+    /// covers it. `false` means that denial superseded it. Tell the user that
+    /// the operation is saved before the next `due`.
     pub fn confirm_save(&mut self) -> Result<bool> {
         if self.denied() {
             return Ok(false);
         }
         self.commit(vec![])?;
+        if !self.outbox_durable() {
+            return Err(Error::Unconfirmed);
+        }
         self.outbox.awaiting_save = false;
         Ok(true)
     }
 
     /// What to transmit now, in order, on a connection that `authorize`
     /// accepted. Every new operation is durably bound to `epoch` first. `None`
-    /// means that an uncertain save has to be confirmed. After an error, back
-    /// off and call this again.
+    /// means that something isn't durable yet: a save to confirm, or pending
+    /// writes to store. After an error, back off and call this again.
     pub fn due(&mut self, epoch: i64) -> Result<Option<Vec<Transmission>>> {
         if self.denied() {
             return Err(Error::Denied);
@@ -421,6 +443,9 @@ impl Store {
                 }
                 return Err(error.into());
             }
+        }
+        if !self.outbox_durable() {
+            return Ok(None);
         }
         Ok(Some(self.outbox.batch(epoch, self.clock.monotonic())))
     }

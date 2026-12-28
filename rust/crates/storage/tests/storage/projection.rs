@@ -164,6 +164,45 @@ fn a_purge_that_fails_hides_the_stream_and_can_be_repeated() -> Result<()> {
 }
 
 #[test]
+fn a_stored_revocation_hides_the_stream_after_a_restart() -> Result<()> {
+    let device = Device::new();
+    let mut store = seeded(&device)?;
+    let _ = store.save_draft("design", "main", 0, "draft")?;
+    store.enqueue(&submission("mine", "design"))?;
+    // The revocation is stored, but the deletion isn't.
+    device.fail_after(1, &["commit"]);
+    let purged = store.purge(&["design"]);
+    assert!(!purged.confirmed);
+    assert_eq!(purged.operations, ["mine"]);
+    device.fail(&["commit"]);
+    for _ in 0..2 {
+        drop(store);
+        store = device.open()?;
+        assert_eq!(store.cursor("design"), Err(Error::Denied));
+        let hidden = store.records("design", MESSAGES, Edge::Oldest, 9);
+        assert_eq!(hidden, Err(Error::Denied));
+        assert_eq!(store.draft("design", "main"), Err(Error::Denied));
+        assert!(hits(&mut store, "one", &["design"]).is_empty());
+        assert!(operation_ids(&store).is_empty());
+        let late = store.enqueue(&submission("late", "design"));
+        assert_eq!(late, Err(Error::Denied));
+        // The server's word isn't enough while the old content remains.
+        assert_eq!(store.snapshot("design", 9, &[]), Err(Error::ClearFailed));
+    }
+    // The next start finishes the deletion by itself.
+    device.fail(&[]);
+    drop(store);
+    let mut store = device.open()?;
+    assert_eq!(store.cursor("design")?, None);
+    assert!(bodies(&store, "design").is_empty());
+    assert_eq!(store.draft("design", "main")?, Draft::default());
+    store.snapshot("design", 9, &[message("m9", 9, "nine")])?;
+    drop(store);
+    assert_eq!(bodies(&device.open()?, "design"), ["nine"]);
+    Ok(())
+}
+
+#[test]
 fn reconnecting_purges_every_stream_the_server_no_longer_lists() -> Result<()> {
     let device = Device::new();
     let mut store = seeded(&device)?;

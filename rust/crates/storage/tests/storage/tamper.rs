@@ -113,9 +113,14 @@ fn a_damaged_outbox_stops_the_store_from_opening() -> Result<()> {
     database(&device).execute(sql, [OUTBOX_TABLE]).unwrap();
     assert!(matches!(device.open(), Err(Error::Damaged(_))));
     // The user can give up on it and start again.
-    let backend = SqliteBackend::open_to_clear(&device.root, &account("mira"))?;
-    let cleared = Store::clear(backend, &VaultKeys(device.vault.clone()), &account("mira"));
+    let mut backend = SqliteBackend::open_to_clear(&device.root, &account("mira"))?;
+    let cleared = Store::clear(
+        &mut backend,
+        &VaultKeys(device.vault.clone()),
+        &account("mira"),
+    );
     assert!(cleared.confirmed());
+    drop(backend);
     let store = device.open()?;
     assert!(!store.denied() && operation_ids(&store).is_empty());
     Ok(())

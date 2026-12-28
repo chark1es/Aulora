@@ -11,6 +11,13 @@ pub struct MemoryBackend {
     blocked: bool,
 }
 
+impl MemoryBackend {
+    pub(crate) fn insert(&mut self, at: Address, position: i64, value: Vec<u8>) {
+        let key = (at.scope, at.table, at.key);
+        self.cells.insert(key, (position, value));
+    }
+}
+
 impl Backend for MemoryBackend {
     fn get(&self, at: &Address) -> Result<Option<Cell>, Error> {
         Ok(self
@@ -58,8 +65,7 @@ impl Backend for MemoryBackend {
                     position,
                     value,
                 } => {
-                    let key = (at.scope, at.table, at.key);
-                    self.cells.insert(key, (*position, value.clone()));
+                    self.insert(*at, *position, value.clone());
                 }
                 Write::Delete(at) => {
                     self.cells.remove(&(at.scope, at.table, at.key));

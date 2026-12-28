@@ -90,8 +90,10 @@ impl<'a> Reader<'a> {
         let count = self.u32()? as usize;
         let bytes = self.take(count.checked_mul(4).ok_or(SHORT)?)?;
         Ok(bytes
-            .chunks_exact(4)
-            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_be_bytes(*b))
             .collect())
     }
     pub fn end(self) -> Result<()> {

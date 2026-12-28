@@ -22,11 +22,6 @@ fn due(store: &mut Store, epoch: i64) -> Vec<String> {
         .collect()
 }
 
-fn state(store: &Store, id: &str) -> OperationState {
-    let operations = store.operations().unwrap();
-    operations.into_iter().find(|o| o.id == id).unwrap().state
-}
-
 const QUEUED: Option<Outcome> = Some(Outcome::Changed(OperationState::Queued));
 const CHECKING: Option<Outcome> = Some(Outcome::Changed(OperationState::Checking));
 const FAILED: Option<Outcome> = Some(Outcome::Changed(OperationState::Failed));

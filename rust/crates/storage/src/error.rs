@@ -33,6 +33,8 @@ pub enum Error {
     Full,
     Invalid(&'static str),
     Storage(String),
+    /// The caller hasn't reported the write as stored yet.
+    Unconfirmed,
     /// See [`CLEAR_FAILED`].
     ClearFailed,
 }
@@ -55,6 +57,7 @@ impl fmt::Display for Error {
             Self::Full => f.write_str("too many unsent operations"),
             Self::Invalid(what) => write!(f, "invalid {what}"),
             Self::Storage(why) => write!(f, "local storage failed: {why}"),
+            Self::Unconfirmed => f.write_str("local storage hasn't confirmed the write yet"),
             Self::ClearFailed => f.write_str(CLEAR_FAILED),
         }
     }

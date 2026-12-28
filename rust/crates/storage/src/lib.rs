@@ -5,6 +5,7 @@ pub mod backend;
 mod cipher;
 mod clock;
 mod codec;
+mod deferred;
 mod drafts;
 mod error;
 mod keys;
@@ -21,7 +22,10 @@ mod store;
 mod tokens;
 
 pub use account::Account;
-pub use clock::{Clock, SystemClock};
+pub use clock::Clock;
+#[cfg(not(target_family = "wasm"))]
+pub use clock::SystemClock;
+pub use deferred::DeferredBackend;
 pub use drafts::{Descriptor, Draft, DraftSave, MAX_DRAFT, Window};
 pub use error::{CLEAR_FAILED, Error, Result};
 #[cfg(any(

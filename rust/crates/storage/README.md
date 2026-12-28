@@ -3,7 +3,7 @@
 `aulora-storage` keeps one signed-in account's data on one device: cached
 records and stream cursors, the ordered outbox, drafts, window layouts and the
 message search index. Desktop, iOS and Android use the SQLite backend. The web
-client gets its own backend behind the same trait in M9.
+client uses the [deferred one](#storage-that-answers-later).
 
 Nothing else uses this crate yet. `aulora-sync` still has its M0b journal.
 
@@ -35,14 +35,40 @@ a UI thread or an async worker.
 ## Layers
 
 - `Backend` is a small transactional interface over opaque cells. It has no
-  paths, SQL, names or plaintext. `SqliteBackend` and `MemoryBackend` implement
-  it. A web backend has to be synchronous, for example SQLite or an access
-  handle in a dedicated worker.
+  paths, SQL, names or plaintext. `SqliteBackend`, `MemoryBackend` and
+  `DeferredBackend` implement it.
 - `KeyProvider` wraps the data key. `VaultKeys<SystemVault>` uses the macOS
   Keychain, Windows Credential Manager or Linux Secret Service. Android
   Keystore and iOS Keychain providers come from their app packages. A provider
   never has to reveal its platform key.
 - `Store` does everything else once for all platforms.
+
+Native backends, key providers and clocks have to be `Send`, so that a store can
+move to its own thread. In Wasm they can hold browser handles.
+
+## Storage that answers later
+
+IndexedDB can't tell a synchronous call that a write is durable. A browser
+loads all of the account's cells into `DeferredBackend::load` and opens the
+store with its own clock. Reads and changes then use memory.
+
+1. After each call that changes the store, take `pending_writes`.
+2. Apply the batch in one transaction: clear if it says so, then every write.
+3. When the transaction completes, call `written` with the batch's number. After
+   a failure, call nothing and take `pending_writes` again.
+
+A batch repeats everything that isn't confirmed, so a failed one can be dropped
+and applying one twice does no harm. `enqueue` returns `Uncertain` until its
+write is confirmed, and `due` returns `None` while the operation, its epoch or
+an earlier answer isn't. A reload before the write loses an operation that was
+never sent. A reload after it keeps the same ID. Incoming messages don't hold up
+a send. `Purged::confirmed` and `cleared()` turn true once their writes are
+confirmed.
+
+Hold a Web Lock on the account while its store is open. Key providers are
+synchronous too, so do any WebCrypto work before opening the store and give the
+provider the result. The whole account is in memory, which still needs measuring
+in a browser.
 
 ## Encryption
 
@@ -100,11 +126,16 @@ archive, because deletions during the gap are unknown. Deletion markers and
 revisions keep an older page from restoring a record. `history` refuses a page
 that the server read before the current snapshot.
 
-`purge` hides a stream at once, then deletes its records, index, drafts and the
-user's unsent operations, and empties SQLite's log. If the disk refuses, the
-stream stays hidden in this process and `confirmed` is false. `retain` repeats
-the purge after a restart. Until then that data is on disk, and the store can't
-know that access was revoked.
+`purge` hides a stream at once. It stores that access was revoked, and in a
+second commit deletes the records, index, drafts and the user's unsent
+operations. Then it empties SQLite's log. If only the deletion fails, or the app
+stops in between, the stream stays hidden after a restart. Opening the store
+tries again, and even a new snapshot is refused until the old content is gone.
+
+`confirmed` is false if any of this failed. If the disk refused the revocation
+too, the stream is hidden only in this process. After a restart it can be read
+until `retain` runs on the next connection. The same goes for an earlier store
+that waits for a locked keyring.
 
 ## Outbox
 
@@ -172,7 +203,7 @@ in the app, not in the encryption. The key is still in the keyring.
 Both block the store in memory, write a `denied` marker, destroy the platform
 key and erase the records. If SQLite can't delete, the files are truncated.
 `sign_out` calls the server callback after the marker, and removes the files at
-the end. The directory and its empty lock file
+the end. A browser calls `deny`, stores the writes and then revokes the session. The directory and its empty lock file
 stay. A crash at any point after the
 marker leaves a store that finishes the clear when it's next opened. After a
 denial, `authorize` starts an empty store with a new key.

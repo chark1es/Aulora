@@ -46,7 +46,7 @@ fn denial_blocks_until_the_server_authorizes_again() -> Result<()> {
 #[test]
 fn signing_out_revokes_and_removes_everything() -> Result<()> {
     let device = Device::new();
-    let store = seeded(&device)?;
+    let mut store = seeded(&device)?;
     let dir = device.store_dir();
     let marker = dir.join("denied");
     let result = store.sign_out(|| {
@@ -54,6 +54,7 @@ fn signing_out_revokes_and_removes_everything() -> Result<()> {
         assert!(marker.exists());
         Err::<(), _>("offline")
     });
+    drop(store);
     assert_eq!(result.revoked, Err("offline"));
     assert!(result.cleared.confirmed());
     let left: Vec<_> = fs::read_dir(&dir)
@@ -81,9 +82,10 @@ fn any_failed_step_is_reported_and_the_data_still_stays_hidden() -> Result<()> {
         &["marker", "erase"],
     ] {
         let device = Device::new();
-        let store = seeded(&device)?;
+        let mut store = seeded(&device)?;
         device.fail(steps);
         let result = store.sign_out(|| Ok::<_, ()>(()));
+        drop(store);
         assert!(!result.cleared.confirmed(), "{steps:?}");
         device.fail(&[]);
         let mut store = device.open()?;
@@ -99,14 +101,15 @@ fn any_failed_step_is_reported_and_the_data_still_stays_hidden() -> Result<()> {
 fn a_failed_removal_keeps_the_marker() -> Result<()> {
     for step in ["remove", "unmark"] {
         let device = Device::new();
-        let store = seeded(&device)?;
+        let mut store = seeded(&device)?;
         device.fail(&[step]);
         let result = store.sign_out(|| Ok::<_, ()>(()));
+        drop(store);
         assert!(!result.cleared.confirmed());
         device.fail(&[]);
         let store = device.open()?;
         assert!(store.denied());
-        assert!(store.interrupted_clear().is_some_and(Cleared::confirmed));
+        assert!(store.cleared().is_some_and(|c| c.confirmed()));
     }
     Ok(())
 }
@@ -114,9 +117,10 @@ fn a_failed_removal_keeps_the_marker() -> Result<()> {
 #[test]
 fn if_the_disk_refuses_every_write_the_destroyed_key_still_protects_the_data() -> Result<()> {
     let device = Device::new();
-    let store = seeded(&device)?;
+    let mut store = seeded(&device)?;
     device.fail(&["marker", "erase", "truncate"]);
     assert!(!store.sign_out(|| Ok::<_, ()>(())).cleared.confirmed());
+    drop(store);
     device.fail(&[]);
     assert!(matches!(device.open(), Err(Error::KeyMissing)));
     Ok(())
@@ -148,15 +152,16 @@ fn if_nothing_can_be_changed_the_failure_is_reported_and_the_data_survives() -> 
 #[test]
 fn an_undestroyed_key_is_destroyed_at_the_next_start() -> Result<()> {
     let device = Device::new();
-    let store = seeded(&device)?;
+    let mut store = seeded(&device)?;
     device.vault.lock(true);
     let result = store.sign_out(|| Ok::<_, ()>(()));
+    drop(store);
     assert!(result.cleared.key_destroyed.is_err());
     assert!(result.cleared.erased.is_ok());
     device.vault.lock(false);
     let store = device.open()?;
     assert!(store.denied());
-    assert!(store.interrupted_clear().is_some_and(Cleared::confirmed));
+    assert!(store.cleared().is_some_and(|c| c.confirmed()));
     assert_eq!(
         fs::read_dir(device.root.join("keyring")).unwrap().count(),
         0

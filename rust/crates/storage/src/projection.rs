@@ -96,8 +96,9 @@ pub enum Edge<'a> {
 pub struct Purged {
     /// The user's own unsent operations that went with the streams. Say so.
     pub operations: Vec<String>,
-    /// False when the deletion may not be durable. The streams stay hidden in
-    /// this process. Show [`crate::CLEAR_FAILED`] and call `purge` again.
+    /// False when the deletion may not be durable. The streams stay hidden.
+    /// Show [`crate::CLEAR_FAILED`] and call `purge` again. With a
+    /// [`crate::DeferredBackend`], first store the pending writes.
     pub confirmed: bool,
 }
 
@@ -109,6 +110,8 @@ pub(crate) struct Stream {
     /// that were deleted unseen.
     pub base: i64,
     pub backfill: Backfill,
+    /// Access was revoked. The entry stays until everything else is deleted.
+    pub revoked: bool,
     /// Whether the store holds an entry for it, so that `retain` finds it.
     pub stored: bool,
 }
@@ -148,10 +151,15 @@ impl Store {
                     indexed: input.u64()?,
                     total: input.option(Reader::u64)?,
                 },
+                revoked: input.u8()? != 0,
                 stored: true,
             };
             input.end()?;
-            self.streams.insert(name, stream);
+            if stream.revoked {
+                self.unpurged.insert(name);
+            } else {
+                self.streams.insert(name, stream);
+            }
         }
         Ok(())
     }
@@ -166,6 +174,7 @@ impl Store {
         out.u8(u8::from(stream.backfill.done));
         out.u64(stream.backfill.indexed);
         out.option(stream.backfill.total, Writer::u64);
+        out.u8(u8::from(stream.revoked));
         self.put(at, 0, &out.finish())
     }
 
@@ -248,8 +257,12 @@ impl Store {
     /// between the old cursor and `head` are unknown.
     pub fn snapshot(&mut self, stream: &str, head: i64, changes: &[Change]) -> Result<()> {
         self.readable()?;
-        if self.unpurged.contains(stream) && !self.purge(&[]).confirmed {
-            return Err(Error::ClearFailed);
+        // The server grants access again. The old content still has to go.
+        if self.unpurged.contains(stream) {
+            let _ = self.purge(&[]);
+            if self.unpurged.contains(stream) {
+                return Err(Error::ClearFailed);
+            }
         }
         self.available(stream)?;
         if head < 0 {
@@ -461,10 +474,11 @@ impl Store {
         Ok(records)
     }
 
-    /// Call when access to these streams was revoked. Deletes their records,
-    /// search entries, drafts and unsent operations. The streams are hidden
-    /// at once, even if the deletion fails. An empty list repeats earlier
-    /// purges that weren't confirmed.
+    /// Call when access to these streams was revoked. First stores that they
+    /// are revoked, then deletes their records, search entries, drafts and
+    /// unsent operations. The streams are hidden at once. If only the deletion
+    /// fails, they also stay hidden after a restart, which tries again. An
+    /// empty list repeats earlier purges that weren't confirmed.
     pub fn purge(&mut self, streams: &[&str]) -> Purged {
         if self.denied() {
             // Denial already hid and erased everything.
@@ -480,14 +494,30 @@ impl Store {
             self.search.forget(stream);
             operations.extend(self.outbox.remove_stream(stream));
         }
-        let confirmed = self.purge_stored().is_ok();
-        if confirmed {
+        // A separate, small commit can succeed where deleting everything
+        // fails, and it covers a crash in between.
+        let _ = self.store_revoked(streams);
+        let purged = self.purge_stored().is_ok();
+        if purged {
             self.unpurged.clear();
         }
         Purged {
             operations,
-            confirmed,
+            // A store that waits for its key can still hold the streams.
+            confirmed: purged && self.settled() && !self.waiting(),
         }
+    }
+
+    fn store_revoked(&mut self, streams: &[&str]) -> Result<()> {
+        let revoked = Stream {
+            revoked: true,
+            ..Stream::default()
+        };
+        let writes = streams
+            .iter()
+            .map(|name| self.stream_write(name, &revoked))
+            .collect::<Result<_>>()?;
+        Ok(self.commit(writes)?)
     }
 
     fn purge_stored(&mut self) -> Result<()> {
@@ -507,8 +537,8 @@ impl Store {
     }
 
     /// Purges every stream that isn't in `authorized`. Call after each
-    /// reconnect with the server's current list. This also repeats a purge
-    /// that an earlier process couldn't store.
+    /// reconnect with the server's current list. This also finds a stream
+    /// whose revocation an earlier process couldn't store at all.
     pub fn retain(&mut self, authorized: &BTreeSet<&str>) -> Purged {
         let revoked: BTreeSet<String> = self
             .streams

@@ -495,14 +495,14 @@ impl Store {
             let at = self.address(SEGMENT, scope, &number.to_string())?;
             writes.push(Write::Delete(at));
         }
-        let mut next = channel.segments.keys().last().map_or(1, |last| last + 1);
+        let first = channel.segments.keys().last().map_or(1, |last| last + 1);
         let mut added = vec![];
-        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+        let groups = groups.into_iter().filter(|group| !group.is_empty());
+        for (number, group) in (first..).zip(groups) {
             let segment = Segment::build(group);
-            let at = self.address(SEGMENT, scope, &next.to_string())?;
-            writes.push(self.put(at, next, &segment.encode())?);
-            added.push((next, segment));
-            next += 1;
+            let at = self.address(SEGMENT, scope, &number.to_string())?;
+            writes.push(self.put(at, number, &segment.encode())?);
+            added.push((number, segment));
         }
         let live = |segment: &Segment| segment.metas.iter().filter(|m| !m.deleted).count() as u64;
         let gone: u64 = removed.iter().map(|n| live(&channel.segments[n])).sum();

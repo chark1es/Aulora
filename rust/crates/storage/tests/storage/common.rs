@@ -84,6 +84,8 @@ pub struct Device {
     pub vault: FileVault,
     /// Steps that fail while they are listed here.
     pub faults: Arc<Mutex<Vec<&'static str>>>,
+    /// How many of those steps still succeed first.
+    pub passes: Arc<AtomicU32>,
     owned: bool,
 }
 
@@ -108,6 +110,7 @@ impl Device {
             clock: ManualClock(Arc::new(Mutex::new(start))),
             vault: FileVault::new(root.join("keyring")),
             faults: Arc::default(),
+            passes: Arc::default(),
             owned: false,
         }
     }
@@ -117,14 +120,25 @@ impl Device {
     }
 
     pub fn fail(&self, steps: &[&'static str]) {
+        self.fail_after(0, steps);
+    }
+
+    pub fn fail_after(&self, passes: u32, steps: &[&'static str]) {
         *self.faults.lock().unwrap() = steps.to_vec();
+        self.passes.store(passes, Ordering::Relaxed);
     }
 
     pub fn backend(&self) -> Result<SqliteBackend> {
         let mut backend = SqliteBackend::open(&self.root, &account("mira"))?;
         let faults = self.faults.clone();
+        let passes = self.passes.clone();
         backend.set_step_hook(Box::new(move |step| {
             if faults.lock().unwrap().contains(&step) {
+                let left = passes.load(Ordering::Relaxed);
+                if left > 0 {
+                    passes.store(left - 1, Ordering::Relaxed);
+                    return Ok(());
+                }
                 return Err(io::Error::other("injected"));
             }
             Ok(())

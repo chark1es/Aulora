@@ -72,17 +72,42 @@ impl From<CommitError> for Error {
     }
 }
 
+/// Writes for the caller to store. They cover everything that isn't confirmed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Batch {
+    /// Report this back once the batch is durable.
+    pub number: u64,
+    /// Delete all of the account's cells first.
+    pub clear: bool,
+    pub writes: Vec<Write>,
+}
+
+/// `Send` in native code, where a store moves to its own thread. Browser
+/// handles can't be sent, so nothing is required of them.
+#[cfg(not(target_family = "wasm"))]
+pub trait NativeSend: Send {}
+#[cfg(not(target_family = "wasm"))]
+impl<T: Send> NativeSend for T {}
+
+/// `Send` in native code, where a store moves to its own thread. Browser
+/// handles can't be sent, so nothing is required of them.
+#[cfg(target_family = "wasm")]
+pub trait NativeSend {}
+#[cfg(target_family = "wasm")]
+impl<T> NativeSend for T {}
+
 /// One account's exclusive, transactional storage.
 ///
 /// Sign-out and denial call `block`, then `erase`. A blocked backend stays
 /// blocked across restarts until `release` or `remove` succeeds, so a crash
 /// between any two steps can't bring the old records back.
-pub trait Backend: Send {
+pub trait Backend: NativeSend {
     fn get(&self, at: &Address) -> Result<Option<Cell>, Error>;
 
     fn list(&self, table: Table, scope: &Tag, range: Range) -> Result<Vec<Cell>, Error>;
 
-    /// Applies every write in order, or none. `Ok` means they are durable.
+    /// Applies every write in order, or none. After `Ok` they are readable
+    /// here, and durable once `confirmed` reaches `latest`.
     fn commit(&mut self, writes: &[Write]) -> Result<(), CommitError>;
 
     /// Removes leftovers of deleted cells from the backend's own files.
@@ -90,6 +115,25 @@ pub trait Backend: Send {
 
     /// Whether committed cells outlive the process.
     fn durable(&self) -> bool;
+
+    /// The number of the latest change. A backend whose `Ok` already means
+    /// durable keeps the defaults of these four.
+    fn latest(&self) -> u64 {
+        0
+    }
+
+    /// Every change up to this number is durable.
+    fn confirmed(&self) -> u64 {
+        0
+    }
+
+    /// See [`crate::Store::pending_writes`].
+    fn pending(&self) -> Option<Batch> {
+        None
+    }
+
+    /// See [`crate::Store::written`].
+    fn written(&mut self, _number: u64) {}
 
     /// Whether an earlier `block` is still in force.
     fn blocked(&self) -> bool;

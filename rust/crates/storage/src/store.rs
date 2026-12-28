@@ -1,8 +1,8 @@
 use crate::{
     Account, Error, KeyProvider, MemoryBackend, Result,
-    backend::{Address, Backend, Cell, CommitError, Range, Table, Tag, Write},
+    backend::{Address, Backend, Batch, Cell, CommitError, Range, Table, Tag, Write},
     cipher::Cipher,
-    clock::{Clock, SystemClock},
+    clock::Clock,
     keys::DataKey,
     lease::{Lease, LeaseState},
     outbox::Outbox,
@@ -99,6 +99,15 @@ impl Cleared {
     pub fn confirmed(&self) -> bool {
         self.marked.is_ok() && self.key_destroyed.is_ok() && self.erased.is_ok()
     }
+
+    /// Changes that the caller still has to store aren't done.
+    fn unless_pending(mut self, pending: bool) -> Self {
+        if pending {
+            self.marked = self.marked.and(Err(Error::Unconfirmed));
+            self.erased = self.erased.and(Err(Error::Unconfirmed));
+        }
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -132,17 +141,25 @@ pub struct Store {
     pub(crate) unpurged: BTreeSet<String>,
     /// Writes from an uncertain save that must reach disk before any others.
     pub(crate) carried: Vec<Write>,
-    interrupted: Option<Cleared>,
+    /// The latest denial or sign-out, and the change that completed it.
+    cleared: Option<(Cleared, u64)>,
 }
 
 impl Store {
+    #[cfg(not(target_family = "wasm"))]
     pub fn open(
         backend: impl Backend + 'static,
         keys: impl KeyProvider + 'static,
         account: Account,
         options: Options,
     ) -> Result<Self> {
-        Self::open_with_clock(backend, keys, account, options, SystemClock::default())
+        Self::open_with_clock(
+            backend,
+            keys,
+            account,
+            options,
+            crate::SystemClock::default(),
+        )
     }
 
     /// Opens a store or creates it. If an earlier sign-out or denial didn't
@@ -170,19 +187,26 @@ impl Store {
             search: Search::default(),
             unpurged: BTreeSet::new(),
             carried: vec![],
-            interrupted: None,
+            cleared: None,
         };
         if store.backend.blocked() {
-            store.interrupted = Some(store.wipe());
+            let _ = store.wipe();
             return Ok(store);
         }
         store.unlock(MIGRATIONS)?;
+        // Finish what an earlier process couldn't. Until it works, the
+        // revoked streams stay hidden.
+        let _ = store.purge(&[]);
         Ok(store)
     }
 
     /// Deletes a store that can't be opened, after the user agreed to lose its
     /// unsent work. Open it again to start fresh.
-    pub fn clear(mut backend: impl Backend, keys: &impl KeyProvider, account: &Account) -> Cleared {
+    pub fn clear(
+        backend: &mut impl Backend,
+        keys: &impl KeyProvider,
+        account: &Account,
+    ) -> Cleared {
         let mut cleared = Cleared {
             marked: backend.block(),
             key_destroyed: keys.destroy(account).map_err(Error::from),
@@ -191,7 +215,7 @@ impl Store {
         if cleared.confirmed() {
             cleared.erased = backend.remove();
         }
-        cleared
+        cleared.unless_pending(backend.confirmed() < backend.latest())
     }
 
     fn supported(steps: &[Migration]) -> u32 {
@@ -301,10 +325,53 @@ impl Store {
         self.cipher.is_none()
     }
 
-    /// The result of finishing a sign-out or denial that an earlier process
-    /// started. The server's session may still need to be revoked.
-    pub fn interrupted_clear(&self) -> Option<&Cleared> {
-        self.interrupted.as_ref()
+    /// The latest denial or sign-out. Right after opening, it's one that an
+    /// earlier process started and this one finished. The server's session may
+    /// then still need to be revoked. With a [`crate::DeferredBackend`] it's
+    /// confirmed once its writes are.
+    pub fn cleared(&self) -> Option<Cleared> {
+        let (cleared, change) = self.cleared.clone()?;
+        Some(cleared.unless_pending(self.disk().confirmed() < change))
+    }
+
+    /// Where data for the next start goes, even in a memory-only session.
+    fn disk(&self) -> &dyn Backend {
+        self.dormant.as_deref().unwrap_or(&*self.backend)
+    }
+
+    /// Whether an earlier store is on disk and out of reach.
+    pub(crate) fn waiting(&self) -> bool {
+        matches!(
+            self.persistence,
+            Persistence::MemoryOnly { waiting: true, .. }
+        )
+    }
+
+    /// Whether every change so far is durable.
+    pub(crate) fn settled(&self) -> bool {
+        let disk = self.disk();
+        disk.confirmed() >= disk.latest()
+    }
+
+    /// Writes for the caller to store, if the backend is a
+    /// [`crate::DeferredBackend`]. Ask after every call that changes the store.
+    ///
+    /// Apply a batch in one transaction: clear if it says so, then each write
+    /// in order. A batch repeats everything that isn't confirmed yet, so
+    /// dropping a failed one is safe and applying one twice changes nothing.
+    /// If more than one is on its way, start them in the order they were given
+    /// out.
+    pub fn pending_writes(&self) -> Option<Batch> {
+        self.disk().pending()
+    }
+
+    /// Reports that the batch with this number is durable. Report nothing
+    /// after a failure. Ask for the pending writes again instead.
+    pub fn written(&mut self, number: u64) {
+        match &mut self.dormant {
+            Some(disk) => disk.written(number),
+            None => self.backend.written(number),
+        }
     }
 
     /// Call when the app returns to the foreground and at least hourly, so
@@ -333,7 +400,7 @@ impl Store {
             self.backend.erase().map_err(|_| Error::ClearFailed)?;
             self.backend.release()?;
             self.create()?;
-            self.interrupted = None;
+            self.cleared = None;
         }
         self.outbox.reconnected();
         self.lease.renew(self.clock.unix_ms());
@@ -351,15 +418,20 @@ impl Store {
     /// Signs out. `revoke` ends the session on the server and needs its own
     /// deadline. Its failure doesn't stop the local clear.
     ///
-    /// Everything is blocked before `revoke` runs. If the disk refuses every
-    /// write and the key can't be destroyed either, the records survive and a
-    /// restart can open them. `Cleared::confirmed` is then false.
-    pub fn sign_out<E>(mut self, revoke: impl FnOnce() -> Result<(), E>) -> SignedOut<E> {
+    /// Everything is blocked before `revoke` runs. Drop the store afterwards.
+    /// A browser can't wait here for its server or its storage, so it calls
+    /// `deny`, stores the pending writes and then revokes the session.
+    ///
+    /// If the disk refuses every write and the key can't be destroyed either,
+    /// the records survive and a restart can open them. `Cleared::confirmed`
+    /// is then false.
+    pub fn sign_out<E>(&mut self, revoke: impl FnOnce() -> Result<(), E>) -> SignedOut<E> {
         let marked = self.block();
         let revoked = revoke();
         let mut cleared = self.finish(marked);
         if cleared.confirmed() {
             cleared.erased = self.each_backend(|backend| backend.remove());
+            self.cleared = Some((cleared.clone(), 0));
         }
         SignedOut { revoked, cleared }
     }
@@ -386,11 +458,13 @@ impl Store {
             self.persistence,
             Persistence::MemoryOnly { waiting: false, .. }
         );
-        Cleared {
+        let cleared = Cleared {
             marked,
             key_destroyed: if unused { Ok(()) } else { destroyed },
             erased: self.each_backend(|backend| backend.erase()),
-        }
+        };
+        self.cleared = Some((cleared.clone(), self.disk().latest()));
+        cleared.unless_pending(!self.settled())
     }
 
     /// Runs on both backends, even if the first fails.
@@ -476,6 +550,7 @@ impl Store {
     /// The only path to the backend after opening. Unsaved outbox decisions
     /// and earlier uncertain writes go first, in the same transaction.
     pub(crate) fn commit(&mut self, writes: Vec<Write>) -> Result<(), CommitError> {
+        let sends = !self.outbox.is_saved() || !self.carried.is_empty();
         let mut all = self.carried.clone();
         let extra = self.unsaved().map_err(CommitError::Rejected)?;
         all.extend(extra);
@@ -485,6 +560,9 @@ impl Store {
         }
         self.backend.commit(&all)?;
         self.carried.clear();
+        if sends {
+            self.outbox.depends_on(self.backend.latest());
+        }
         self.outbox.saved();
         self.lease.saved();
         for stream in self.streams.values_mut() {

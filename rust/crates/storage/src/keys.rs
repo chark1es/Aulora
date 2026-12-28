@@ -1,5 +1,5 @@
 //! The random data key and the platform key that wraps it.
-use crate::{Account, Error, Result, cipher::random};
+use crate::{Account, Error, Result, backend::NativeSend, cipher::random};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use std::fmt;
 use zeroize::Zeroizing;
@@ -56,7 +56,7 @@ impl From<KeyError> for Error {
 ///
 /// Calls can block on a system prompt. Don't make them on a UI thread or
 /// inside an async runtime's worker.
-pub trait KeyProvider: Send {
+pub trait KeyProvider: NativeSend {
     /// Creates a new platform key for this account, replacing any earlier one,
     /// and wraps `key` with it. Bind the result to the account.
     fn wrap(&self, account: &Account, key: &DataKey) -> Result<Vec<u8>, KeyError>;
@@ -69,7 +69,7 @@ pub trait KeyProvider: Send {
 }
 
 /// Secure storage that hands secrets back, such as a desktop keyring.
-pub trait SecretVault: Send {
+pub trait SecretVault: NativeSend {
     fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError>;
     fn write(&self, name: &str, secret: &[u8]) -> Result<(), KeyError>;
     /// Succeeds when nothing is stored.

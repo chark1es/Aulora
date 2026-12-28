@@ -53,7 +53,7 @@ fn child_process() -> Result<()> {
         hook();
         Ok(())
     }));
-    let store = device.open_on(backend)?;
+    let mut store = device.open_on(backend)?;
     report("open");
     if mode == "work" {
         work(store)
@@ -189,7 +189,7 @@ fn a_crash_during_sign_out_never_brings_the_data_back() -> Result<()> {
         let (done, finished) = run("sign-out", &device.root, step);
         let mut store = device.open()?;
         if store.denied() {
-            assert!(store.interrupted_clear().is_some_and(Cleared::confirmed));
+            assert!(store.cleared().is_some_and(|c| c.confirmed()));
             store.authorize()?;
         } else if !done.iter().any(|d| d == "blocked") {
             // It stopped before anything was stored about the sign-out.

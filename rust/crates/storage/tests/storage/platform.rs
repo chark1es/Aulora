@@ -86,6 +86,7 @@ fn without_secure_storage_nothing_is_written() -> Result<()> {
     assert!(matches!(device.open(), Err(Error::InUse)));
     // There is no key and no stored data to clear, so this is honest.
     let result = store.sign_out(|| Ok::<_, ()>(()));
+    drop(store);
     assert!(result.cleared.confirmed());
     device.vault.lock(false);
     let store = device.open()?;
@@ -101,13 +102,15 @@ fn a_locked_keyring_leaves_the_stored_outbox_for_later() -> Result<()> {
     store.enqueue(&submission("a", "design"))?;
     drop(store);
     device.vault.lock(true);
-    let store = device.open()?;
+    let mut store = device.open()?;
     let persistence = store.persistence().clone();
     assert!(matches!(
         persistence,
         Persistence::MemoryOnly { waiting: true, .. }
     ));
     assert!(operation_ids(&store).is_empty());
+    // A purge can't reach the stored copy, so it isn't confirmed.
+    assert!(!store.purge(&["design"]).confirmed);
     drop(store);
     device.vault.lock(false);
     assert_eq!(operation_ids(&device.open()?), ["a"]);
@@ -136,9 +139,10 @@ fn the_system_keyring_keeps_a_key_or_reports_that_it_cannot() -> Result<()> {
     }
     store.enqueue(&submission("a", "design"))?;
     drop(store);
-    let store = open()?;
+    let mut store = open()?;
     assert_eq!(operation_ids(&store), ["a"]);
     assert!(store.sign_out(|| Ok::<_, ()>(())).cleared.confirmed());
+    drop(store);
     assert!(operation_ids(&open()?).is_empty());
     let last = open()?.sign_out(|| Ok::<_, ()>(()));
     assert!(last.cleared.confirmed());
