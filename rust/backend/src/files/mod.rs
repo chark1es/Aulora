@@ -19,6 +19,7 @@ mod restore;
 mod rights;
 mod search;
 mod stream;
+mod tells;
 #[cfg(test)]
 mod tests;
 
