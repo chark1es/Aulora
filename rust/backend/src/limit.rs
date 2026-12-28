@@ -1,4 +1,4 @@
-use crate::{Caller, Error, Guesses, Result, State};
+use crate::{Address, Caller, Error, Guesses, Result, State};
 use sqlx::PgConnection;
 
 /// Takes one token from a bucket that holds `burst` and refills at `per_minute`.
@@ -15,6 +15,27 @@ pub async fn take(
     per_minute: u32,
 ) -> Result<()> {
     refill(db, now, key, burst, f64::from(per_minute) / 60_000.0).await
+}
+
+/// [`take`] for a place on the Internet. With IPv6 it also counts for the wider networks
+/// around it, because somebody with one of those has thousands of places. Use this for
+/// every limit by address.
+pub(crate) async fn take_from(
+    db: &mut PgConnection,
+    now: i64,
+    what: &str,
+    from: &Address,
+    burst: u32,
+    per_minute: u32,
+) -> Result<()> {
+    for (network, times) in from.networks() {
+        let (burst, per_minute) = (
+            burst.saturating_mul(times),
+            per_minute.saturating_mul(times),
+        );
+        take(db, now, &format!("{what}:{network}"), burst, per_minute).await?;
+    }
+    Ok(())
 }
 
 /// Counts a try of this account, and gives the connection back.

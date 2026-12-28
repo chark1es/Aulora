@@ -145,12 +145,24 @@ pub(super) enum Which<'a> {
 
 /// Ends sessions and lets other features clean up, such as push devices.
 /// Returns how many ended.
+///
+/// Unless it is about one session, the sign-ins that wait for a second factor end too, and
+/// they end first. One in its last step holds its row until it has started its session. So
+/// this waits for it, and then sees that session. The other way round it would stay.
+///
+/// Don't hold a lock before that such a sign-in still needs: on the user or on the factor.
 pub(super) async fn end(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<usize> {
     let (one, but) = match which {
         Which::One(session) => (Some(session.as_str()), None),
         Which::AllBut(session) => (None, Some(session.as_str())),
         Which::All => (None, None),
     };
+    if one.is_none() {
+        sqlx::query("DELETE FROM factor_challenges WHERE user_id = $1")
+            .bind(user.as_str())
+            .execute(ctx.db())
+            .await?;
+    }
     let ended: Vec<String> = sqlx::query_scalar(
         "UPDATE sessions SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL
             AND ($3::text IS NULL OR id = $3) AND ($4::text IS NULL OR id <> $4)
@@ -169,6 +181,17 @@ pub(super) async fn end(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<us
     ctx.sessions_ended(user, &ended).await?;
     ctx.access_changed(Some(user));
     Ok(ended.len())
+}
+
+/// [`end`] for whoever replaces or removes a way in. Links that reset the password were
+/// asked for with what is now gone, so they go too.
+pub(super) async fn end_replaced(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<usize> {
+    let ended = end(ctx, user, which).await?;
+    sqlx::query("DELETE FROM password_resets WHERE user_id = $1")
+        .bind(user.as_str())
+        .execute(ctx.db())
+        .await?;
+    Ok(ended)
 }
 
 /// A session for a bot that has shown its token. The caller has locked the bot's

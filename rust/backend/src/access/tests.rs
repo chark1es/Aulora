@@ -428,11 +428,27 @@ async fn a_stored_code_is_keyed_also_after_an_import() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_invite_outlives_the_key_that_was_active_when_it_was_made() {
+async fn invites_and_bans_outlive_the_key_that_was_active_when_they_were_made() {
     let Some(server) = claimed(&[]).await else {
         return;
     };
     let first = &server.state;
+    // The marks of a ban depend on the same secret.
+    sign_up(&server, "gone", &[]).await.unwrap();
+    let ban = BanUser {
+        user: id("gone"),
+        reason: None,
+        duration_ms: None,
+    };
+    run(&server, "owner", &ban).await.unwrap();
+    let way = || [Way::address("gone@example.com")];
+    let mut ctx = begin(&server).await;
+    keep_out(&mut ctx, &id("gone"), &way()).await.unwrap();
+    ctx.commit().await.unwrap();
+    let kept_out = async |state: &State| {
+        let mut ctx = Ctx::begin(state, None).await.unwrap();
+        code(refuse_banned(&mut ctx, None, &way()).await)
+    };
     run(&server, "owner", &typed("before-it")).await.unwrap();
     assert!(run(&server, "a", &redeem("before-it")).await.unwrap());
     let sealed = async || -> String {
@@ -474,6 +490,7 @@ async fn an_invite_outlives_the_key_that_was_active_when_it_was_made() {
         }
         let wrong = run_on(state, &server, "a", &redeem("neither")).await;
         assert_eq!(code(wrong), Code::NotFound);
+        assert_eq!(kept_out(state).await, Code::Denied);
         // So that the limit on guesses stays out of this.
         server.advance(60 * 60 * 1000);
     };
@@ -486,6 +503,8 @@ async fn an_invite_outlives_the_key_that_was_active_when_it_was_made() {
     let forgetful = restart(rotated).await;
     let unsure = run_on(&forgetful, &server, "a", &redeem("before-it")).await;
     assert_eq!(code(unsure), Code::Unavailable);
+    // Nor does a ban let somebody in because it can't be read.
+    assert_eq!(kept_out(&forgetful).await, Code::Unavailable);
     let unsure = run_on(&forgetful, &server, "owner", &typed("lost-it")).await;
     assert_eq!(code(unsure), Code::Unavailable);
     assert_eq!(sealed().await, before);

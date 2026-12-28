@@ -75,6 +75,14 @@ impl Job for Sweep {
     async fn run(self, run: &Run) -> Result<()> {
         let now = run.state.now();
         let mut db = run.state.pool().acquire().await?;
+        // What is left of a deleted account goes with its ban, whatever else is kept.
+        sqlx::query(
+            "DELETE FROM ban_marks m USING bans b
+             WHERE b.user_id = m.user_id AND b.expires_at <= $1",
+        )
+        .bind(now)
+        .execute(&mut *db)
+        .await?;
         // Until the retention is known, an imported server keeps everything.
         let Some(days) = settings::load(&mut db).await?.audit_days else {
             return Ok(());

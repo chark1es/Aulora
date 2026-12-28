@@ -177,8 +177,10 @@ pub(super) async fn receive(
         )));
     }
     if index == 0 && variant == Variant::Original {
-        let key = format!("upload.address:{}", address.as_str());
-        throttle(&state, &mut db, &key, 5, now).await?;
+        for (network, times) in address.networks() {
+            let key = format!("upload.address:{network}");
+            throttle(&state, &mut db, &key, 5 * times, now).await?;
+        }
     }
     let user = &caller.user;
     places::check(&mut db, user, user, &row.place, Want::Add, now).await?;

@@ -166,8 +166,8 @@ async fn target(state: &State, db: &mut PgConnection, link: &Link, now: i64) -> 
 /// Guessing a code is hopeless, but it costs a query each time.
 async fn slow_down(state: &State, from: &Address, what: &str, per_minute: u32) -> Result<()> {
     let mut db = state.pool().acquire().await?;
-    let key = format!("guests.{what}:{}", from.as_str());
-    limit::take(&mut db, state.now(), &key, per_minute, per_minute).await
+    let what = format!("guests.{what}");
+    limit::take_from(&mut db, state.now(), &what, from, per_minute, per_minute).await
 }
 
 async fn preview(

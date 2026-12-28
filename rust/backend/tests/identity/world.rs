@@ -14,6 +14,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 pub const TOKEN: &str = "synthetic-setup-token";
@@ -201,6 +202,54 @@ impl World {
     /// Whether the session still works.
     pub async fn works(&self, token: &str) -> bool {
         self.query(token, &GetMe {}).await.status == 200
+    }
+
+    /// Stops `sign_in` where it has shown everything and has no session yet, starts `ending`
+    /// beside it, and lets both go on once that waits as well.
+    pub async fn while_held<A, B>(
+        &self,
+        email: &str,
+        sign_in: impl Future<Output = A>,
+        ending: impl Future<Output = B>,
+    ) -> (A, B) {
+        let mut hold = self.server.state.pool().begin().await.unwrap();
+        // Every sign-in locks this row right before it starts a session.
+        sqlx::query(
+            "SELECT 1 FROM users WHERE id = (SELECT user_id FROM accounts WHERE email = $1)
+             FOR UPDATE",
+        )
+        .bind(email)
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+        let ending = async {
+            self.until_waiting(1).await;
+            ending.await
+        };
+        let release = async {
+            self.until_waiting(2).await;
+            hold.commit().await.unwrap();
+        };
+        let (sign_in, ending, ()) = tokio::join!(sign_in, ending, release);
+        (sign_in, ending)
+    }
+
+    /// Until so many statements wait for a lock.
+    async fn until_waiting(&self, wanted: i64) {
+        for _ in 0..3000 {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(self.server.state.pool())
+            .await
+            .unwrap();
+            if waiting >= wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{wanted} never waited");
     }
 
     /// Runs every job that is due.

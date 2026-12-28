@@ -869,6 +869,7 @@ async fn a_ban_ends_by_the_clock_and_beats_an_invite() {
         reason: Some("spam".into()),
         at: server.now(),
         expires_at: Some(server.now() + 60_000),
+        deleted: false,
     };
     assert_eq!(list.items, [expected]);
     server.advance(59_999);
