@@ -84,7 +84,7 @@ pub enum CsvEdit {
     },
 }
 
-const DELIMITERS: [u8; 4] = [b',', b';', b'\t', b'|'];
+const DELIMITERS: [u8; 4] = *b",;\t|";
 const BIG: Refusal = Refusal("the table is too large to show as a grid");
 const QUOTES: Refusal = Refusal("the table's quotes don't match, so it can only be edited as text");
 /// Rows read to tell which delimiter a file uses.

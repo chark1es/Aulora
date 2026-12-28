@@ -16,6 +16,7 @@ for target in $(cargo "+$toolchain" fuzz list); do
   if [[ -d fuzz/seeds/$target ]]; then seeds=("fuzz/seeds/$target"); fi
   mkdir -p "fuzz/corpus/$target"
   # One input may take ten seconds and 2 GB, whatever it is.
-  cargo "+$toolchain" fuzz run "$target" "fuzz/corpus/$target" "${seeds[@]}" -- \
+  # A `cargo-fuzz` built for musl would build for it too, without a sanitizer.
+  cargo "+$toolchain" fuzz run --target x86_64-unknown-linux-gnu "$target" "fuzz/corpus/$target" "${seeds[@]}" -- \
     "-max_total_time=$2" -timeout=10 -rss_limit_mb=2048 -max_len=65536 -print_final_stats=1
 done
