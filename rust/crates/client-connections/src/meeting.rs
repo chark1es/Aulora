@@ -3,9 +3,9 @@
 use aulora_api::{
     Id,
     meetings::{
-        CreateMeeting, DEFAULT_LEAD, MAX_AHEAD_MS, MAX_DESCRIPTION, MAX_DURATION, MAX_LEAD,
-        MAX_PEOPLE, MAX_ROLES, MAX_TITLE, MIN_DURATION, Meeting, MeetingChange, MeetingStatus,
-        Meetings, UpdateMeeting, Waiting, WaitingChange, WaitingKind, WaitingState,
+        CreateMeeting, DEFAULT_LEAD, ListMeetings, MAX_AHEAD_MS, MAX_DESCRIPTION, MAX_DURATION,
+        MAX_LEAD, MAX_PEOPLE, MAX_ROLES, MAX_TITLE, MIN_DURATION, Meeting, MeetingChange,
+        MeetingStatus, Meetings, UpdateMeeting, Waiting, WaitingChange, WaitingKind, WaitingState,
     },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -130,6 +130,68 @@ impl Planned {
         let doors = self.own.iter().chain(&self.waiting);
         let times = times.chain(doors.map(|one| one.expires_at));
         times.filter(|at| *at > now).min()
+    }
+}
+
+/// How many of those that are over to read at once.
+pub const PAGE: i64 = 50;
+
+/// The meetings that are over, the latest first, read page by page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Past {
+    meetings: Vec<Meeting>,
+    /// The last one of the last page, whether it is over or not.
+    last: Option<(i64, Id)>,
+    more: bool,
+}
+
+impl Past {
+    pub fn all(&self) -> &[Meeting] {
+        &self.meetings
+    }
+
+    pub fn get(&self, meeting: &Id) -> Option<&Meeting> {
+        self.meetings.iter().find(|one| one.id == *meeting)
+    }
+
+    /// Whether there are older ones, after the first page.
+    pub fn has_more(&self) -> bool {
+        self.more
+    }
+
+    /// Asks for the next page, or for the first one.
+    pub fn question(&self, now: i64) -> ListMeetings {
+        let (until, after) = match &self.last {
+            Some((at, id)) => (*at, Some(id.clone())),
+            None => (now, None),
+        };
+        ListMeetings {
+            from: Some(0),
+            until: Some(until),
+            after,
+            limit: Some(PAGE),
+        }
+    }
+
+    /// Takes the answer. True if nothing on that page was over, and the next one has to be
+    /// asked for at once: otherwise the person would press a button that does nothing.
+    pub fn take(&mut self, page: Vec<Meeting>, now: i64) -> bool {
+        self.more = page.len() as i64 >= PAGE;
+        if let Some(last) = page.last() {
+            self.last = Some((last.starts_at, last.id.clone()));
+        }
+        let before = self.meetings.len();
+        for one in page {
+            if is_over(&one, now) && self.get(&one.id).is_none() {
+                self.meetings.push(one);
+            }
+        }
+        self.more && self.meetings.len() == before
+    }
+
+    /// Keeps only these.
+    pub fn retain(&mut self, keep: impl Fn(&Meeting) -> bool) {
+        self.meetings.retain(keep);
     }
 }
 
@@ -453,6 +515,34 @@ mod tests {
             requested_at: 0,
             expires_at: until,
         }
+    }
+
+    #[test]
+    fn pages_go_on_when_many_begin_at_once_and_when_nothing_is_over() {
+        let (now, start) = (at("2027-06-24", 600), at("2027-06-23", 600));
+        let some = |from: i64, name: &str| -> Vec<Meeting> {
+            let one = |n| Meeting {
+                id: id(&format!("{name}{n}")),
+                ..meeting(name, from, 30)
+            };
+            (0..PAGE).map(one).collect()
+        };
+        let mut past = Past::default();
+        let first = past.question(now);
+        assert_eq!((first.until, first.after), (Some(now), None));
+        assert!(!past.take(some(start, "a"), now));
+        let next = past.question(now);
+        assert_eq!((next.until, next.after), (Some(start), Some(id("a49"))));
+        assert!(!past.take(some(start, "b"), now));
+        assert_eq!(past.all().len(), 100);
+        assert!(past.has_more());
+
+        // A page of those that go on says nothing about older ones.
+        let mut past = Past::default();
+        assert!(past.take(some(now - MINUTE, "live"), now));
+        assert_eq!(past.question(now).after, Some(id("live49")));
+        assert!(!past.take(vec![meeting("Old", start, 30)], now));
+        assert_eq!((past.all().len(), past.has_more()), (1, false));
     }
 
     #[test]

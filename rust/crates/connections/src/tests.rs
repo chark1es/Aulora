@@ -1186,6 +1186,58 @@ fn a_meeting_that_the_server_has_leaves_no_draft_to_send_again() {
     assert_eq!(app.services.draft("meeting"), Some(""));
 }
 
+#[test]
+fn a_link_to_an_old_meeting_finds_it_or_says_that_it_is_gone() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    let (old, gone) = (id("old"), id("gone"));
+    app.call(|services, accounts, now| services.open_meeting(accounts, &old, false, now));
+    assert!(app.services.meetings().search(&old).unwrap().is_loading());
+    app.answer("meetings.get", meeting("old", START - 90 * DAY, true));
+    assert_eq!(app.services.meetings().get(&old).unwrap().title, "old");
+    // It is known now, so nobody asks again.
+    app.asked.clear();
+    app.call(|services, accounts, now| services.open_meeting(accounts, &old, false, now));
+    assert!(!app.is_asked("meetings.get"));
+
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, false, now));
+    app.refuse("meetings.get", &failure(Code::NotFound, "Not here."));
+    let search = app.services.meetings().search(&gone).unwrap();
+    assert_eq!(search.problem().unwrap().code, Code::NotFound);
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, false, now));
+    assert!(!app.is_asked("meetings.get"));
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, true, now));
+    assert!(app.is_asked("meetings.get"));
+
+    // The person may no longer see the old one.
+    app.event("meetings", "meeting", json!({"id": "old", "meeting": null}));
+    assert!(app.services.meetings().get(&old).is_none());
+}
+
+#[test]
+fn older_meetings_come_after_a_page_of_which_none_is_over() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    app.call(|services, accounts, now| services.open_past(accounts, false, now));
+    let live: Vec<_> = (0..50)
+        .map(|n| meeting(&format!("live{n}"), START - MINUTE, true))
+        .collect();
+    app.answer("meetings.list", json!(live));
+    let (ticket, body) = app.request("meetings.list");
+    assert_eq!(
+        (&body["after"], &body["until"]),
+        (&json!("live49"), &json!(START - MINUTE))
+    );
+    let old = json!([meeting("old", START - DAY, true)]);
+    app.reply(ticket, 200, old.to_string());
+    let past = app.services.meetings().past();
+    assert_eq!(
+        past.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(),
+        ["old"]
+    );
+    assert!(!app.services.meetings().has_older());
+}
+
 fn lobby(call: &str, names: &[&str]) -> Value {
     let guest = |name: &&str| {
         json!({

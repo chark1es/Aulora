@@ -1,7 +1,7 @@
 //! Planned meetings: which ones there are, one of them with its door, and the form.
 
 use aulora_api::{
-    Id,
+    Code, Id,
     access::{Addon, ChannelKind, Permission},
     meetings::{MAX_LEAD, Meeting, MeetingStatus},
 };
@@ -12,7 +12,7 @@ use aulora_client_connections::{
     meeting::{Door, Form},
     words::length,
 };
-use aulora_connections::{Hosted, Meetings, Say, Services};
+use aulora_connections::{Hosted, Loaded, Meetings, Say, Services};
 use aulora_ui_gpui::{
     Field,
     features::Host,
@@ -191,6 +191,32 @@ impl MeetingsView {
                     services.open_past(accounts, false, now)
                 });
             }
+        });
+    }
+
+    /// A link can lead to one that is over, or that nobody may see any more.
+    fn find_meeting(&mut self, again: bool, cx: &mut Context<Self>) {
+        let (Some(model), Some(id)) = (&self.model, &self.meeting) else {
+            return;
+        };
+        let services = model.read(cx).services(cx);
+        let asks = services.is_some_and(|services| {
+            let meetings = services.meetings();
+            // Without a list, it can still come with the first one.
+            let listed = meetings.at().is_some() && meetings.get(id).is_none();
+            listed && services.is_online() && (again || meetings.search(id).is_none())
+        });
+        if !asks {
+            return;
+        }
+        let (model, id) = (model.clone(), id.clone());
+        // The model can be what is speaking.
+        cx.defer(move |cx| {
+            model.update(cx, |model, cx| {
+                model.drive(cx, |services, accounts, now| {
+                    services.open_meeting(accounts, &id, again, now)
+                });
+            });
         });
     }
 
@@ -945,6 +971,39 @@ pub fn enter(server: &str, model: &Entity<Model>, say: &Say, cx: &mut App) {
     }
 }
 
+impl MeetingsView {
+    /// Instead of a meeting that isn't here, or not yet.
+    fn absent(
+        &self,
+        look: &Look,
+        search: Option<&Loaded<Meeting>>,
+        online: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let problem = search.and_then(Loaded::problem);
+        let words: SharedString = match problem {
+            None if !online => "You’re offline, and this device doesn’t have this meeting.".into(),
+            None => "Loading…".into(),
+            // The same for one that this person may not see.
+            Some(why) if matches!(why.code, Code::NotFound | Code::Denied) => {
+                "This meeting isn’t here. It may be gone, or not for you.".into()
+            }
+            Some(why) => why.message.clone().into(),
+        };
+        let again = problem.map(|_| {
+            let again = cx.listener(|this: &mut Self, _, _, cx| this.find_meeting(true, cx));
+            line().child(look.button("again", "Try again", Kind::Other, again))
+        });
+        let column = kit::column()
+            .child(look.text("alone", words))
+            .children(again);
+        kit::page(look.id("page"), "Meetings")
+            .track_focus(&self.focus)
+            .child(column)
+            .into_any_element()
+    }
+}
+
 impl OfAccount for MeetingsView {
     fn host(&self) -> &Host {
         &self.host
@@ -955,6 +1014,7 @@ impl OfAccount for MeetingsView {
     fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
         self._follows = Some(cx.observe(&model, |this, _, cx| {
             this.settle(cx);
+            this.find_meeting(false, cx);
             this.find_guests(cx);
             cx.notify();
         }));
@@ -966,10 +1026,7 @@ impl OfAccount for MeetingsView {
         self.model = Some(model);
         // Those of an earlier sign-in belong to its account.
         self.guests = None;
-        // It may be one of those that are over.
-        if self.meeting.is_some() {
-            self.open_past(cx);
-        }
+        self.find_meeting(false, cx);
         self.find_guests(cx);
     }
 }
@@ -1001,14 +1058,9 @@ impl Render for MeetingsView {
             let meetings = services.meetings();
             match meetings.get(id) {
                 Some(one) => self.details(&look, model, services, one, cx),
-                None if meetings.at().is_none() || meetings.is_loading_past() => {
-                    return alone("Loading…".into());
-                }
-                // The same for one that this person may not see.
                 None => {
-                    return alone(
-                        "This meeting isn’t here. It may be gone, or not for you.".into(),
-                    );
+                    let search = meetings.search(id);
+                    return self.absent(&look, search, services.is_online(), cx);
                 }
             }
         } else {

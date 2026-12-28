@@ -816,6 +816,20 @@ impl Services {
         self.act(accounts, now, |this, ctx| this.meetings.stop(ctx, meeting))
     }
 
+    /// Someone looks at this meeting, for example after a link. If no list here has it, it is
+    /// asked for by itself. `again` is for another try after a failure.
+    pub fn open_meeting(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: &Id,
+        again: bool,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.meetings.open_one(ctx, meeting, again)
+        })
+    }
+
     /// Reads the meetings that are over, or with `more` those before the ones that are here.
     pub fn open_past(&mut self, accounts: &mut Accounts, more: bool, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
