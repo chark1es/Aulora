@@ -273,6 +273,10 @@ pub enum Refusal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "almost every event is a call, and there are only a few a minute"
+)]
 pub enum ServerEvent {
     Call(CallSnapshot),
     /// It is over and forgotten, or this account may no longer see it.
