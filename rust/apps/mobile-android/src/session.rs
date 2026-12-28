@@ -88,6 +88,12 @@ impl Session {
         }
     }
 
+    /// Writes the chat to its file, as the model has it. If that fails, the next
+    /// time tries again.
+    pub fn keep(&self) {
+        self.store.save(&self.model.borrow().chat.chat);
+    }
+
     /// Text fields own their text while someone types. Reads it into the model,
     /// before anything that uses it or removes the fields.
     pub fn collect(&self, env: &mut Env) -> Result<()> {

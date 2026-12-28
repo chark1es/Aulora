@@ -68,12 +68,12 @@ pub fn rotation(phone: &Phone) -> Outcome {
 
 /// Ends the process as Android does when it needs memory.
 fn end_process(phone: &Phone) -> Outcome {
-    let old = phone.pid()?.ok_or("the app isn’t running")?;
+    let old = phone.pid(APP)?.ok_or("the app isn’t running")?;
     phone.shell("input keyevent KEYCODE_HOME")?;
     phone.until("end of the process", 40, || {
         phone.shell(&format!("am kill {APP}"))?;
         sleep(Duration::from_millis(400));
-        Ok((phone.pid()? != Some(old)).then_some(()))
+        Ok((phone.pid(APP)? != Some(old)).then_some(()))
     })
 }
 
@@ -104,11 +104,20 @@ pub fn process(phone: &Phone) -> Outcome {
         counters["sessions"] == 1 && counters["live"] == 1,
         "it wasn’t a new process: {counters:?}"
     );
-    // Without saved state, the message comes from the file.
-    phone.shell(&format!("am force-stop {APP}"))?;
-    phone.reopen("")?;
-    phone.open_conversation("#general")?;
+    // A crash gives no warning, so what was saved or sent has to be in the file
+    // already. Each is lost if the app waits until it is paused.
+    let crash = || {
+        phone.shell(&format!("am force-stop {APP}"))?;
+        phone.reopen("")?;
+        phone.open_conversation("#general")
+    };
+    crash()?;
     phone.find("Eli Rowan: unfinished")?;
+    phone.set_text("Message", "sent")?;
+    phone.press("Send")?;
+    phone.find("Eli Rowan: sent")?;
+    crash()?;
+    phone.find("Eli Rowan: sent")?;
     Ok(())
 }
 

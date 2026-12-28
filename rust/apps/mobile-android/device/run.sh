@@ -28,7 +28,7 @@ adb shell wm size | tee -a "$out/device.txt"
 
 adb install -r "$app"
 adb install -r "$tests"
-adb push "$here/globals.sh" /data/local/tmp/globals.sh
+adb push "$here/globals.sh" "$here/settle.sh" /data/local/tmp/
 # Gestures for Back, which is what a new phone has.
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural ||
     echo "run.sh: no gesture navigation, so the check of Back will fail" >&2

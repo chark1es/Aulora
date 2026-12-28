@@ -116,6 +116,8 @@ impl Conversation {
             self.composer.view().request_focus(env)?;
             return say(env, self.composer.view(), BLANK);
         }
+        // Now, because a crash wouldn't wait until the app is paused.
+        session.keep();
         self.composer.clear(env)?;
         self.hide_steps(env)?;
         self.list.changed(env)?;
@@ -185,6 +187,7 @@ impl Conversation {
         let saving = session.model.borrow_mut().chat.save_edit();
         match saving {
             Saving::Saved => {
+                session.keep();
                 self.hide_steps(env)?;
                 self.list.changed(env)?;
                 self.end_edit(env, SAVED)

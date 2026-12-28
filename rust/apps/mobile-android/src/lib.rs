@@ -7,6 +7,10 @@
 mod android;
 mod callbacks;
 mod diagnostics;
+// The device tests read heap dumps with this. Only its own tests run on a host.
+#[cfg(test)]
+#[path = "../device/heap.rs"]
+mod heap;
 mod model;
 mod registry;
 mod screens;

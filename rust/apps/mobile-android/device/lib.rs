@@ -8,4 +8,5 @@
 mod android;
 mod callbacks;
 mod checks;
+mod heap;
 mod phone;

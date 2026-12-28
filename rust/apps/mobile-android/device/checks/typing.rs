@@ -108,8 +108,8 @@ pub fn insets(phone: &Phone) -> Outcome {
     for (turns, name) in [(0, "portrait"), (1, "landscape"), (0, "portrait-again")] {
         phone.rotate(turns)?;
         phone.touch("Message")?;
-        let keyboard = phone.open_keyboard()?;
         let window = window(phone)?;
+        let keyboard = phone.open_keyboard(window)?;
         ensure!(
             keyboard.height() * 5 < window.height() * 4 && keyboard.bottom <= window.bottom,
             "{name}: the test’s own keyboard is at {keyboard:?} in {window:?}"

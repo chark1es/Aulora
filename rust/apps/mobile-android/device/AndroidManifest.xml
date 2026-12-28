@@ -10,6 +10,11 @@
     <application
         android:extractNativeLibs="false"
         android:label="Aulora device tests">
+        <!-- Does nothing, for comparison with the app when it is reopened. -->
+        <activity
+            android:name="android.app.Activity"
+            android:exported="true"
+            android:process=":blank" />
         <service
             android:name=".ScriptedKeyboard"
             android:exported="true"

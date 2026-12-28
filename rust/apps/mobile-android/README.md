@@ -74,8 +74,8 @@ out=target/android-spike/arm64-v8a
 apps/mobile-android/device/run.sh $out/aulora-spike.apk $out/device-tests.apk target/device
 ```
 
-The 100 reopens need root to read the VM's count of global references, so that one check
-fails on an ordinary phone.
+The 100 reopens need root to collect garbage in Android's own processes and to read the
+VM's count of global references, so that one check fails on an ordinary phone.
 
 ## How it works
 
@@ -113,8 +113,8 @@ write the function that the build then asks for.
   saved-state history budget. If the file has more messages and its newest
   messages match the saved state, the older messages are restored too.
   A cold launch reads the file directly.
-- The session file is written when the app pauses and again when it stops, including
-  the text in the message field. It is `session` in `getNoBackupFilesDir()`, which is
+- The session file is written when you send or change a message, when the app pauses, and
+  again when it stops. The last two include the text in the message field. It is `session` in `getNoBackupFilesDir()`, which is
   private to the app and left out of backups. A failed write leaves the app running,
   and the next pause or stop tries again. If the file can't be read, the app starts
   fresh and replaces the file only once there is a new draft, reply or message.
@@ -312,8 +312,9 @@ On a device or emulator:
   is highlighted, not the matching words. TalkBack's focus doesn't move to it.
 - The file keeps up to 256 recent sends per conversation within 64 KiB.
   Android's saved state has a separate size limit. Older messages can be
-  missing after process death or a cold launch. A crash loses whatever changed
-  since the app was last paused.
+  missing after process death or a cold launch. Messages are in the file
+  once they are sent or changed. A crash loses what was typed since the app was last
+  paused.
 - Opening a conversation goes to the newest message unless a search matched an
   earlier one. Rotation keeps the place, but leaving the conversation and process death
   don't.

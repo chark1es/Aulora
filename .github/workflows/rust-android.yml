@@ -108,7 +108,10 @@ jobs:
           pactl load-module module-null-sink sink_name=loop
           pactl set-default-sink loop
           pactl set-default-source loop.monitor
-          pactl info
+          # The emulator can't use the local socket.
+          pactl load-module module-native-protocol-tcp auth-ip-acl=127.0.0.1 auth-anonymous=1
+          PULSE_SERVER=tcp:127.0.0.1 pactl info
+          echo "PULSE_SERVER=tcp:127.0.0.1" >>"$GITHUB_ENV"
       - name: Start the emulator
         id: emulator
         run: |

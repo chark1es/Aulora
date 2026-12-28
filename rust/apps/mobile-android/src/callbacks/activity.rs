@@ -124,7 +124,7 @@ fn store(env: &mut Env, id: jlong) -> Result<()> {
         // A finished activity can stop after its replacement has saved.
         Some(session) if session::is_newest(id) => {
             session.collect(env)?;
-            session.store.save(&session.model.borrow().chat.chat);
+            session.keep();
             Ok(())
         }
         _ => Ok(()),

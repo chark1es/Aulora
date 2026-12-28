@@ -491,6 +491,11 @@ impl Phone {
 
     /// Runs one command as `adb shell` would, without a shell's own syntax.
     pub fn shell(&self, command: &str) -> Outcome<String> {
+        let out = self.shell_bytes(command)?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    pub fn shell_bytes(&self, command: &str) -> Outcome<Vec<u8>> {
         let file = android(|env| {
             let command = env.new_string(command)?;
             let output = self.automation.execute_shell_command(env, &command)?;
@@ -501,7 +506,7 @@ impl Phone {
         let mut out = Vec::new();
         file.read_to_end(&mut out)
             .map_err(|error| format!("{command}: {error}"))?;
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(out)
     }
 
     /// Leaves a line in the device's log, which the run keeps as evidence.
@@ -544,8 +549,8 @@ impl Phone {
         self.until("app", 20, || Ok((!self.app()?.is_empty()).then_some(())))
     }
 
-    pub fn pid(&self) -> Outcome<Option<u32>> {
-        let pid = self.shell(&format!("pidof {APP}"))?;
+    pub fn pid(&self, process: &str) -> Outcome<Option<u32>> {
+        let pid = self.shell(&format!("pidof {process}"))?;
         Ok(pid.trim().parse().ok())
     }
 
@@ -610,15 +615,17 @@ impl Phone {
             .ok_or_else(|| format!("unexpected density: {answer}"))
     }
 
-    /// Where the keyboard is, once it has stopped sliding in.
-    pub fn open_keyboard(&self) -> Outcome<Bounds> {
+    /// Where the keyboard is, once it has slid all the way into `window`. It starts
+    /// below, and can seem to rest there.
+    pub fn open_keyboard(&self, window: Bounds) -> Outcome<Bounds> {
         let mut last = None;
-        self.until("open keyboard", 15, || {
+        let open = self.until("open keyboard", 15, || {
             let now = self.keyboard()?;
             let still = now == last;
             last = now;
-            Ok(now.filter(|_| still))
-        })
+            Ok(now.filter(|now| still && window.contains(*now)))
+        });
+        open.map_err(|error| format!("the keyboard is at {last:?} in {window:?}: {error}"))
     }
 
     /// Keeps a screenshot with the report.
@@ -630,6 +637,17 @@ impl Phone {
     /// Where the keyboard is, if it is shown.
     fn keyboard(&self) -> Outcome<Option<Bounds>> {
         android(|env| {
+            // The bounds could be from before it moved. Android 14 brought this, and
+            // before that they expire by themselves.
+            let cleared = env.call_method(
+                self.automation.as_obj(),
+                jni_str!("clearCache"),
+                jni_sig!(() -> jboolean),
+                &[],
+            );
+            if cleared.is_err() {
+                env.exception_clear();
+            }
             let windows = self.automation.get_windows(env)?;
             for index in 0..windows.size(env)? {
                 let window = windows.get(env, index)?;
