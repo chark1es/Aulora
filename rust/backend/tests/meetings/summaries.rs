@@ -86,8 +86,9 @@ async fn a_key_goes_in_and_never_comes_out() {
     for bad in [
         json!({"baseUrl": "http://llm.example/v1"}),
         json!({"baseUrl": "https://127.0.0.1/v1"}),
-        json!({"baseUrl": "https://169.254.169.254/latest", "allowPrivate": true}),
+        json!({"baseUrl": "https://169.254.169.254/latest"}),
         json!({"baseUrl": "https://10.0.0.1/v1"}),
+        json!({"baseUrl": "https://10.0.0.1/v1", "allowPrivateEndpoint": true}),
         json!({"baseUrl": ""}),
         json!({"model": "a\nb"}),
         json!({"unknown": 1}),
@@ -124,6 +125,11 @@ async fn a_test_says_what_is_wrong_and_nothing_private() {
     set_up(&hall).await;
     hall.outside.say("OK");
     assert_eq!(post(&hall, &boss, path::TEST, &json!({})).await.0, 200);
+    assert_eq!(
+        hall.outside.guarded(),
+        [(true, false)],
+        "only to a public address"
+    );
     let asked = hall.outside.asked().remove(0);
     assert_eq!(asked.0, format!("{WRITER}/chat/completions"));
     assert_eq!(asked.1, format!("Bearer {KEY}"));
@@ -143,6 +149,52 @@ async fn a_test_says_what_is_wrong_and_nothing_private() {
             "{answer}"
         );
     }
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_at_home_needs_the_operator_and_not_only_the_app() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let boss = hall.person("boss").await;
+    let settings = async || hall.ask(&boss, &GetTranscriptionSettings {}).await.unwrap();
+    let elsewhere = json!({"baseUrl": "http://other.home:8080/v1", "key": KEY});
+    let (status, answer) = post(&hall, &boss, path::SETTINGS, &elsewhere).await;
+    assert!(
+        status == 400 && answer.contains("SUMMARY_ALLOWED_HOSTS"),
+        "{answer}"
+    );
+    // `llm.home:8080` is on the list of the operator.
+    let home = json!({"baseUrl": "http://llm.home:8080/v1", "key": KEY});
+    assert_eq!(post(&hall, &boss, path::SETTINGS, &home).await.0, 200);
+    assert_eq!(settings().await.address_problem, None);
+    hall.outside.say(PLAN);
+    let transcript = finished(&hall, &[(1, 0, 10, "Hello.")]).await;
+    assert_eq!(
+        detail(&hall, &transcript).await.transcript.summary,
+        SummaryStatus::Ready
+    );
+    assert_eq!(hall.outside.guarded(), [(false, true)]);
+
+    // One that the operator took off the list again, or that an import brought.
+    hall.sql("UPDATE transcription SET base_url = 'http://other.home:8080/v1'")
+        .await;
+    let theo = hall.person("theo").await;
+    hall.run(&theo, &summarize(&transcript)).await.unwrap();
+    hall.outside.asked();
+    hall.jobs().await;
+    assert!(hall.outside.asked().is_empty());
+    let read = detail(&hall, &transcript).await;
+    assert_eq!(read.transcript.summary, SummaryStatus::Failed);
+    assert!(
+        read.summary_error
+            .unwrap()
+            .contains("SUMMARY_ALLOWED_HOSTS")
+    );
+    assert!(settings().await.address_problem.is_some());
+    // What was written before stays.
+    assert!(read.summary.is_some());
     hall.close().await;
 }
 

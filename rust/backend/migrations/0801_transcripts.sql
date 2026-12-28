@@ -87,7 +87,6 @@ CREATE TABLE transcription (
     language text,
     style text,
     retention_days bigint NOT NULL DEFAULT 30 CHECK (retention_days >= 0),
-    allow_private boolean NOT NULL DEFAULT false,
     -- The speech model that an operator chose.
     speech_model text NOT NULL,
     speech_status text NOT NULL DEFAULT 'not_installed'

@@ -64,6 +64,7 @@ fn guest(raw: PgRow) -> Result<Guest> {
             "denied" => GuestStatus::Denied,
             "removed" => GuestStatus::Removed,
             "left" => GuestStatus::Left,
+            "displaced" => GuestStatus::Displaced,
             _ => GuestStatus::Expired,
         },
         call: call.map(stored_id).transpose()?,
@@ -148,6 +149,28 @@ pub(super) async fn left(ctx: &mut Ctx, who: &Id) -> Result<()> {
     if let Some(Some(call)) = call {
         lobby_changed(ctx, &stored_id(call)?);
     }
+    Ok(())
+}
+
+/// Whether a guest came with a link to this meeting.
+pub(super) async fn came_for(db: &mut PgConnection, guest: &Id, meeting: &Id) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM guests g JOIN guest_links l ON l.id = g.link_id
+            WHERE g.id = $1 AND l.meeting_id = $2)",
+    )
+    .bind(guest.as_str())
+    .bind(meeting.as_str())
+    .fetch_one(db)
+    .await?)
+}
+
+/// Says why the visits that have just ended did.
+pub(super) async fn displaced(ctx: &mut Ctx, guests: &[&Id]) -> Result<()> {
+    let ids: Vec<&str> = guests.iter().map(|id| id.as_str()).collect();
+    sqlx::query("UPDATE guests SET status = 'displaced' WHERE id = ANY($1) AND status = 'left'")
+        .bind(ids)
+        .execute(ctx.db())
+        .await?;
     Ok(())
 }
 

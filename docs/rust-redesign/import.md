@@ -22,6 +22,7 @@ thrown away.
    | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
    | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
    | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
+   | `SUMMARY_ALLOWED_HOSTS` | `host:port` of a model in your own network that writes summaries. The report says if it is missing |
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 4. Create a database that no server has started on. Set the

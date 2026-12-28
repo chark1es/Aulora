@@ -37,7 +37,6 @@ pub(super) struct Config {
     pub language: Option<String>,
     pub style: Option<String>,
     pub retention_days: i64,
-    pub allow_private: bool,
     pub speech_model: String,
     pub speech_status: ModelStatus,
     speech_progress: Option<i32>,
@@ -66,7 +65,6 @@ async fn read(db: &mut PgConnection, lock: bool) -> Result<Config> {
         language: raw.try_get("language")?,
         style: raw.try_get("style")?,
         retention_days: raw.try_get("retention_days")?,
-        allow_private: raw.try_get("allow_private")?,
         speech_model: raw.try_get("speech_model")?,
         speech_status: match raw.try_get::<&str, _>("speech_status")? {
             "downloading" => ModelStatus::Downloading,
@@ -119,15 +117,18 @@ impl Config {
             .map_err(|e| anyhow::Error::from(e).into())
     }
 
-    /// Where to have summaries written. `None` without a key.
-    pub fn writer(&self, state: &State) -> Result<Option<endpoint::Writer>> {
-        Ok(self.open_key(state)?.map(|key| endpoint::Writer {
-            provider: self.provider,
-            base_url: self.base_url.clone(),
-            key,
-            model: self.model.clone(),
-            allow_private: self.allow_private,
-        }))
+    /// Where to have summaries written. `None` without a key, and an error that
+    /// people can read if the address can't be used.
+    pub fn writer(&self, state: &State) -> Result<Option<Result<endpoint::Writer, String>>> {
+        let writer = |key| -> Result<endpoint::Writer, String> {
+            Ok(endpoint::Writer {
+                provider: self.provider,
+                route: endpoint::check(state.env(), &self.base_url)?,
+                key,
+                model: self.model.clone(),
+            })
+        };
+        Ok(self.open_key(state)?.map(writer))
     }
 
     pub fn service(&self, state: &State, now: i64) -> Service {
@@ -159,13 +160,13 @@ impl Answer for GetTranscriptionSettings {
         Ok(TranscriptionSettings {
             service: config.service(&state, now),
             has_key: config.has_key(),
+            address_problem: endpoint::check(state.env(), &config.base_url).err(),
             provider: config.provider,
             base_url: config.base_url,
             model: config.model,
             language: config.language,
             style: config.style,
             retention_days: config.retention_days,
-            allow_private: config.allow_private,
         })
     }
 }
@@ -230,14 +231,13 @@ async fn save(ctx: &mut Ctx, wire: ChangeTranscription) -> Result<()> {
     let state = ctx.state.clone();
     let before = lock(ctx.db()).await?;
     let provider = wire.provider.unwrap_or(before.provider);
-    let allow_private = wire.allow_private.unwrap_or(before.allow_private);
     let base_url = match &wire.base_url {
         Some(url) => choice(url, "The address", MAX_URL)?
             .ok_or_else(|| Error::invalid("Enter the address of the summary service."))?,
         None => before.base_url.clone(),
     };
-    if base_url != before.base_url || allow_private != before.allow_private {
-        endpoint::check(&base_url, allow_private).map_err(Error::invalid)?;
+    if base_url != before.base_url {
+        endpoint::check(state.env(), &base_url).map_err(Error::invalid)?;
         // Removing the key together with the address is fine.
         if wire.key.as_deref() != Some("") {
             check_key(&before, &base_url, wire.key.as_deref())?;
@@ -266,7 +266,7 @@ async fn save(ctx: &mut Ctx, wire: ChangeTranscription) -> Result<()> {
     let retention_days = days.clamp(0, MAX_RETENTION_DAYS);
     sqlx::query(
         "UPDATE transcription SET provider = $1, base_url = $2, api_key = $3, model = $4,
-            language = $5, style = $6, retention_days = $7, allow_private = $8",
+            language = $5, style = $6, retention_days = $7",
     )
     .bind(match provider {
         Provider::Openrouter => "openrouter",
@@ -278,13 +278,10 @@ async fn save(ctx: &mut Ctx, wire: ChangeTranscription) -> Result<()> {
     .bind(language)
     .bind(style)
     .bind(retention_days)
-    .bind(allow_private)
     .execute(ctx.db())
     .await?;
     service_changed(ctx);
-    let about = json!({
-        "provider": provider, "retentionDays": retention_days, "allowPrivateEndpoint": allow_private,
-    });
+    let about = json!({"provider": provider, "retentionDays": retention_days});
     access::audit(ctx, "transcription.updateConfig", None, about).await
 }
 
@@ -317,10 +314,9 @@ async fn test(
         };
         endpoint::Writer {
             provider: wire.provider.unwrap_or(saved.provider),
-            base_url,
+            route: endpoint::check(state.env(), &base_url).map_err(Error::invalid)?,
             key: key.ok_or_else(|| Error::conflict("Add a key first."))?,
             model: given(wire.model).unwrap_or(saved.model),
-            allow_private: wire.allow_private.unwrap_or(saved.allow_private),
         }
     };
     writer

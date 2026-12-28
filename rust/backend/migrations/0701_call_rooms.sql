@@ -10,3 +10,7 @@ ALTER TABLE call_seats
     ADD COLUMN guest_name text;
 UPDATE call_seats SET key = gen_random_uuid()::text;
 ALTER TABLE call_seats ALTER COLUMN key SET NOT NULL;
+ALTER TABLE call_limits
+    -- An invite-only meeting took the room over, and they weren't on its list.
+    -- They may come back as soon as somebody lets them in.
+    ADD COLUMN displaced boolean NOT NULL DEFAULT false;

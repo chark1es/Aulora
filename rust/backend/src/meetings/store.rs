@@ -87,6 +87,10 @@ impl Row {
     pub fn is_live(&self) -> bool {
         matches!(self.status, MeetingStatus::Scheduled | MeetingStatus::Open)
     }
+    /// Neither over nor cancelled. A host may be in it before it opens.
+    pub fn runs(&self, now: i64) -> bool {
+        self.is_live() && now < self.ends_at()
+    }
     pub fn is_open(&self, now: i64) -> bool {
         self.status == MeetingStatus::Open || (self.is_live() && now >= self.opens_at())
     }

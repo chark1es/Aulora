@@ -263,8 +263,8 @@ pub struct TranscriptionSettings {
     pub style: Option<String>,
     /// Zero keeps transcripts until someone deletes them.
     pub retention_days: i64,
-    /// Allows an address in the server's own network. Never the server itself.
-    pub allow_private: bool,
+    /// Why no summary can be sent to `base_url`. Show it beside the address.
+    pub address_problem: Option<String>,
     /// The key itself never leaves the server again.
     pub has_key: bool,
     pub service: Service,
@@ -282,7 +282,6 @@ pub struct ChangeTranscription {
     pub language: Option<String>,
     pub style: Option<String>,
     pub retention_days: Option<i64>,
-    pub allow_private: Option<bool>,
 }
 
 impl fmt::Debug for ChangeTranscription {
@@ -299,7 +298,6 @@ pub struct TestSummaries {
     pub base_url: Option<String>,
     pub key: Option<String>,
     pub model: Option<String>,
-    pub allow_private: Option<bool>,
 }
 
 impl fmt::Debug for TestSummaries {

@@ -101,7 +101,8 @@ CREATE TABLE guests (
     affiliation text,
     client text,
     status text NOT NULL
-        CHECK (status IN ('pending', 'admitted', 'denied', 'removed', 'left', 'expired')),
+        CHECK (status IN ('pending', 'admitted', 'denied', 'removed', 'left', 'displaced',
+            'expired')),
     -- The one call that they asked to join.
     call_id text,
     requested_at bigint NOT NULL,

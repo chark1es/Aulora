@@ -7,6 +7,7 @@ mod hall;
 mod ingest;
 mod library;
 mod plan;
+mod reminders;
 mod sessions;
 mod summaries;
 #[path = "../support/mod.rs"]

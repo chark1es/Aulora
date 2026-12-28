@@ -1,12 +1,14 @@
 //! Planning, changing and cancelling, and what happens by itself.
 use crate::{
     hall::{Hall, event, open},
-    world::{MINUTE, code, id, users, voice},
+    world::{MINUTE, Person, code, id, users, voice},
 };
 use aulora_api::{
     Code, Command, Id,
     access::RemoveChannelMember,
-    calls::{CallStatus, EndCall, LeaveCall, Silence},
+    calls::{
+        CallChange, CallStatus, Calls, EndCall, LeaveCall, PutOutBecause, RemoveFromCall, Silence,
+    },
     meetings::*,
 };
 use aulora_backend::{Ctx, Handle, Module, Result};
@@ -481,6 +483,35 @@ async fn hosts_run_the_call_of_their_meeting() {
     hall.run(&mira, &silence("sam")).await.unwrap();
     // Not someone who administers the workspace.
     assert_eq!(code(hall.run(&mira, &silence("boss")).await), Code::Denied);
+    // Nor someone whose role stands above theirs.
+    hall.sql(
+        "INSERT INTO roles (id, name, position, permissions) VALUES ('seniors', 'seniors', 6, 0);
+         INSERT INTO member_roles VALUES ('sam', 'seniors')",
+    )
+    .await;
+    let remove = |user: &str, removed| RemoveFromCall {
+        call: call.id.clone(),
+        user: id(user),
+        removed,
+    };
+    assert_eq!(
+        code(hall.run(&mira, &remove("sam", true)).await),
+        Code::Denied
+    );
+    hall.sql("DELETE FROM member_roles WHERE user_id = 'sam'")
+        .await;
+    hall.run(&mira, &remove("sam", true)).await.unwrap();
+    let out = hall.see(&sam, &call.id).await.put_out.unwrap();
+    assert_eq!(out.because, PutOutBecause::Removed);
+    // The administrator who is there, and whoever planned the meeting.
+    assert_eq!(out.ask, [id("boss"), id("mira")]);
+    assert_eq!(hall.see(&theo, &call.id).await.put_out, None);
+    assert_eq!(code(hall.try_join(&sam, &meeting).await), Code::Denied);
+    hall.run(&mira, &remove("sam", false)).await.unwrap();
+    hall.enter(&sam, &meeting).await;
+    let log = "SELECT count(*) FROM audit_log WHERE actor = 'mira'
+        AND action IN ('call.silence', 'call.remove') AND target = 'sam'";
+    assert_eq!(hall.count(log).await, 3);
     // Without being in it themselves.
     let end = EndCall {
         call: call.id.clone(),
@@ -490,6 +521,13 @@ async fn hosts_run_the_call_of_their_meeting() {
 
     // In any other call they are like everyone.
     let (call, _) = hall.start(&theo, "other").await;
+    hall.join(&sam, &call.id).await;
+    let silence = Silence {
+        call: call.id.clone(),
+        user: id("sam"),
+        silenced: true,
+    };
+    assert_eq!(code(hall.run(&mira, &silence).await), Code::Denied);
     let end = EndCall { call: call.id };
     assert_eq!(code(hall.run(&mira, &end).await), Code::Denied);
     hall.close().await;
@@ -538,38 +576,196 @@ async fn a_deleted_account_leaves_no_trace_at_the_door() {
     hall.close().await;
 }
 
+/// A meeting for `mira` and `theo` in a channel where `sam` is already talking.
+async fn busy(hall: &Hall) -> (Id, Id, String) {
+    let (mira, sam) = (hall.person("mira").await, hall.person("sam").await);
+    let (call, _, token) = hall.arrive(&sam, "voice").await;
+    let meeting = hall
+        .plan(&mira, |plan| {
+            (plan.invite_only, plan.people) = (true, vec![id("theo")]);
+            plan.starts_at -= 6 * MINUTE;
+        })
+        .await;
+    // It opens by itself.
+    hall.jobs().await;
+    (meeting, call, token)
+}
+
+fn join(person: &Person, meeting: &Id, claim: Option<Claim>) -> JoinMeeting {
+    JoinMeeting {
+        meeting: meeting.clone(),
+        client: person.client.clone(),
+        takeover: false,
+        claim,
+    }
+}
+
+#[track_caller]
+fn in_use(entry: MeetingEntry) -> (Claim, i64, Vec<Id>) {
+    match entry {
+        MeetingEntry::InUse {
+            claim,
+            count,
+            people,
+        } => (claim, count, people),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_that_began_before_becomes_the_meeting_s() {
+async fn a_meeting_asks_before_it_puts_anyone_out() {
     let Some(hall) = Hall::new().await else {
         return;
     };
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let (meeting, call, token) = busy(&hall).await;
+    // Its time has come, and nobody had to go.
+    assert_eq!(users(&hall.see(&theo, &call).await), ["sam"]);
+    let asked = hall.run(&theo, &join(&theo, &meeting, None)).await.unwrap();
+    let (claim, count, people) = in_use(asked);
+    assert_eq!((count, people, &claim.call), (1, vec![id("sam")], &call));
+    // Nothing has changed, also not the meeting.
+    let look = GetMeeting {
+        meeting: meeting.clone(),
+    };
+    assert_eq!(hall.ask(&theo, &look).await.unwrap().call, None);
+    assert_eq!(users(&hall.see(&theo, &call).await), ["sam"]);
+    assert!(hall.livekit.connect(&token));
+
     let sam = hall.person("sam").await;
-    let (call, _, token) = hall.arrive(&sam, "voice").await;
-    hall.arrive(&theo, "voice").await;
-    let meeting = hall
-        .plan(&mira, |plan| {
-            (plan.invite_only, plan.people) = (true, vec![id("theo")])
-        })
-        .await;
-    hall.server.advance(6 * MINUTE);
-    hall.jobs().await;
-    assert_eq!(users(&hall.see(&theo, &call).await), ["sam", "theo"]);
-    // The first one who joins the meeting claims the room, for those on the list.
-    let (same, _) = hall.enter(&mira, &meeting).await;
-    assert_eq!(same.id, call);
-    assert_eq!(users(&hall.see(&theo, &call).await), ["theo", "mira"]);
+    let mut socket = hall.server.connect(&sam.token).await;
+    open::<Calls>(&mut socket, "calls").await;
+    let yes = join(&theo, &meeting, Some(claim));
+    let entered = hall.twice(&theo, &yes).await;
+    let entered = entered.into_iter().next().unwrap().unwrap();
+    let entered = Hall::entered(serde_json::from_value(entered).unwrap());
+    assert_eq!((&entered.0.id, users(&entered.0)), (&call, vec!["theo"]));
+    // Whoever had to go learns why, and whom to ask.
+    let told: CallChange = event(&mut socket, "call").await;
+    let out = told.call.unwrap().put_out.unwrap();
+    assert_eq!(out.because, PutOutBecause::Meeting);
+    assert_eq!(out.ask, [id("mira")]);
     hall.jobs().await;
     assert!(!hall.livekit.connect(&token));
     assert_eq!(
         code(hall.run(&sam, &voice(&sam, "voice")).await),
         Code::Denied
     );
+    let log = "SELECT count(*) FROM audit_log WHERE action = 'scheduledCall.claim'";
+    assert_eq!(hall.count(log).await, 1);
+
+    // A host lets them in after all. Then the reason is gone.
+    let ask = AskToJoin {
+        meeting: meeting.clone(),
+    };
+    hall.run(&sam, &ask).await.unwrap();
+    let admit = AdmitWaiting {
+        meeting: meeting.clone(),
+        user: id("sam"),
+    };
+    hall.run(&mira, &admit).await.unwrap();
+    let (_, generation) = hall.enter(&sam, &meeting).await;
+    hall.run(&sam, &leave(&call, generation)).await.unwrap();
+    assert_eq!(hall.see(&sam, &call).await.put_out, None);
     // Another meeting has to wait for the room.
     let next = hall.plan(&mira, |plan| plan.starts_at -= 9 * MINUTE).await;
     assert_eq!(
         hall.try_join(&theo, &next).await.unwrap(),
         MeetingEntry::Occupied
     );
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_does_not_count_for_someone_who_came_later() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (theo, ears) = (hall.person("theo").await, hall.person("ears").await);
+    let (meeting, call, _) = busy(&hall).await;
+    let asked = hall.run(&theo, &join(&theo, &meeting, None)).await.unwrap();
+    let (claim, ..) = in_use(asked);
+    hall.start(&ears, "voice").await;
+    let yes = join(&theo, &meeting, Some(claim));
+    let (claim, count, people) = in_use(hall.run(&theo, &yes).await.unwrap());
+    assert_eq!((count, people), (2, vec![id("sam"), id("ears")]));
+    assert_eq!(users(&hall.see(&theo, &call).await), ["sam", "ears"]);
+    // Nor for another call in the same channel.
+    let elsewhere = Claim {
+        call: id("other"),
+        ..claim.clone()
+    };
+    let wrong = join(&theo, &meeting, Some(elsewhere));
+    in_use(hall.run(&theo, &wrong).await.unwrap());
+    let yes = join(&theo, &meeting, Some(claim));
+    Hall::entered(hall.run(&theo, &yes).await.unwrap());
+    assert_eq!(users(&hall.see(&theo, &call).await), ["theo"]);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_invited_people_at_once_claim_the_room_once() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let (meeting, call, _) = busy(&hall).await;
+    // Two questions change nothing.
+    let (one, two) = (join(&mira, &meeting, None), join(&theo, &meeting, None));
+    let asked = tokio::join!(hall.run(&mira, &one), hall.run(&theo, &two));
+    let (claim, ..) = in_use(asked.0.unwrap());
+    in_use(asked.1.unwrap());
+    assert_eq!(users(&hall.see(&theo, &call).await), ["sam"]);
+    let one = join(&mira, &meeting, Some(claim.clone()));
+    let two = join(&theo, &meeting, Some(claim));
+    let entered = tokio::join!(hall.run(&mira, &one), hall.run(&theo, &two));
+    let calls = [entered.0.unwrap(), entered.1.unwrap()].map(|entry| Hall::entered(entry).0.id);
+    assert_eq!(calls, [call.clone(), call.clone()]);
+    let mut there = users(&hall.see(&theo, &call).await)
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    there.sort();
+    assert_eq!(there, ["mira", "theo"]);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_who_joins_while_the_room_is_claimed_is_never_overheard_or_lost() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (theo, ears) = (hall.person("theo").await, hall.person("ears").await);
+    let (meeting, call, _) = busy(&hall).await;
+    let asked = hall.run(&theo, &join(&theo, &meeting, None)).await.unwrap();
+    let (claim, ..) = in_use(asked);
+    let (yes, start) = (join(&theo, &meeting, Some(claim)), voice(&ears, "voice"));
+    let both = tokio::join!(hall.run(&theo, &yes), hall.run(&ears, &start));
+    match both.0.unwrap() {
+        // They were faster, so the question comes again.
+        MeetingEntry::InUse { count, .. } => {
+            assert_eq!(count, 2);
+            both.1.unwrap();
+        }
+        // The meeting was faster, and the door is closed.
+        entry => {
+            Hall::entered(entry);
+            assert_eq!(code(both.1), Code::Denied);
+            assert_eq!(users(&hall.see(&theo, &call).await), ["theo"]);
+        }
+    }
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_meeting_takes_a_busy_room_without_a_question() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, sam) = (hall.person("mira").await, hall.person("sam").await);
+    let (call, _, _) = hall.arrive(&sam, "voice").await;
+    let meeting = hall.plan(&mira, |plan| plan.starts_at -= 9 * MINUTE).await;
+    let (same, _) = hall.enter(&mira, &meeting).await;
+    assert_eq!((&same.id, users(&same)), (&call, vec!["sam", "mira"]));
     hall.close().await;
 }

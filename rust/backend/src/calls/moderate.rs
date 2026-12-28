@@ -54,7 +54,12 @@ async fn moderate(
         let target = access::allowed(ctx.db(), user, Permission::Connect, &scope, now).await?;
         let above = match held {
             true => !member.outranks(&target),
-            false => target.permissions.contains(Permission::Administrator) || actor == *user,
+            // Being a host is no rank. It gives way to anyone's higher role.
+            false => {
+                target.permissions.contains(Permission::Administrator)
+                    || target.outranks(&member)
+                    || actor == *user
+            }
         };
         if above {
             return Err(Error::new(

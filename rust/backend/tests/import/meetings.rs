@@ -162,3 +162,46 @@ async fn verification_finds_a_changed_meeting_and_a_changed_line() {
     assert!(!report.verified);
     world.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_service_at_home_is_reported_until_the_operator_lists_it() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let at = |url: &str| {
+        let mut export = workspace();
+        export.change("transcriptionConfig", "tc1", |row| {
+            row["baseUrl"] = url.into();
+            row["allowPrivateEndpoint"] = true.into();
+        });
+        export
+    };
+    let digest = at("http://ollama:11434/v1").write(&world.directory);
+    let report = world.import(&real(&digest)).await.unwrap();
+    let noted = |report: &aulora_backend::import::Report| {
+        let mut notes = report.of_kind("noted").filter(|note| note.id == "tc1");
+        notes.next().map(|note| note.message.clone())
+    };
+    let note = noted(&report).unwrap();
+    assert!(
+        note.contains("SUMMARY_ALLOWED_HOSTS") && note.contains("ollama"),
+        "{note}"
+    );
+    // It stops nothing: everything else works, and the address is kept.
+    assert!(world.verify(0).await.unwrap().verified);
+    world.close().await;
+
+    world = World::new().await.unwrap();
+    world.set("SUMMARY_ALLOWED_HOSTS", "ollama:11434");
+    let digest = at("http://ollama:11434/v1").write(&world.directory);
+    let report = world.import(&real(&digest)).await.unwrap();
+    assert_eq!(noted(&report), None);
+    world.close().await;
+
+    // A name that looks public can still lead inside. 1.x allowed that here.
+    let world = World::new().await.unwrap();
+    let digest = at("https://llm.example/v1").write(&world.directory);
+    let report = world.import(&real(&digest)).await.unwrap();
+    assert!(noted(&report).unwrap().contains("SUMMARY_ALLOWED_HOSTS"));
+    world.close().await;
+}

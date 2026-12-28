@@ -1,5 +1,6 @@
 //! Brings meetings, guest links and transcripts over from 1.x. By then every call
 //! has ended, so nobody is at a door or in a lobby.
+use super::transcripts::check_address;
 use crate::{
     Module, Result,
     import::{Import, Ms, Old, Reference, Target, Whole},
@@ -400,7 +401,6 @@ type StoredSettings = (
     Option<String>,
     Option<String>,
     i64,
-    bool,
     String,
 );
 
@@ -415,7 +415,6 @@ impl SettingsRow {
             some(&self.summary_language),
             some(&self.summary_style),
             i64::from(self.retention_days.0).clamp(0, MAX_RETENTION_DAYS),
-            self.allow_private_endpoint,
             match known {
                 true => self.model_id.clone(),
                 false => MODELS[0].into(),
@@ -441,11 +440,11 @@ impl Import for Settings {
                 Some(key) => Some(to.sealed(&id, "the key", &key_context(&id), key)?),
                 None => None,
             };
-            let (provider, url, model, language, style, days, private, speech) = row.stored();
+            let (provider, url, model, language, style, days, speech) = row.stored();
             let done = sqlx::query(
                 "UPDATE transcription SET id = $1, provider = $2, base_url = $3, api_key = $4,
                     model = $5, language = $6, style = $7, retention_days = $8,
-                    allow_private = $9, speech_model = $10 WHERE id = 'transcription'",
+                    speech_model = $9 WHERE id = 'transcription'",
             )
             .bind(&id)
             .bind(provider)
@@ -455,12 +454,26 @@ impl Import for Settings {
             .bind(language)
             .bind(style)
             .bind(days)
-            .bind(private)
             .bind(speech)
             .execute(to.db())
             .await?;
             if done.rows_affected() == 0 {
                 to.leave(&id, "1.x used only the first settings");
+            } else if row.api_key_ciphertext.is_some() {
+                // A setting in the app was enough in 1.x to send summaries into the
+                // own network. It isn't any more, and nobody should learn that from
+                // summaries that fail.
+                match check_address(&to.env(), &row.base_url) {
+                    Err(problem) => {
+                        to.noted(&id, format!("no summaries will be written: {problem}"))
+                    }
+                    Ok(route) if row.allow_private_endpoint && !route.is_listed() => to.noted(
+                        &id,
+                        "summaries were allowed to go into the own network. If the name of the \
+                         service leads there, add it to SUMMARY_ALLOWED_HOSTS",
+                    ),
+                    Ok(_) => {}
+                }
             }
         }
         Ok(())
@@ -469,7 +482,7 @@ impl Import for Settings {
     async fn compare(to: &mut Target, rows: Vec<Old<SettingsRow>>) -> Result<()> {
         for Old { id, row, .. } in rows {
             let stored: Option<StoredSettings> = sqlx::query_as(
-                "SELECT provider, base_url, model, language, style, retention_days, allow_private,
+                "SELECT provider, base_url, model, language, style, retention_days,
                     speech_model FROM transcription WHERE id = $1",
             )
             .bind(&id)

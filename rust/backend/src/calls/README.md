@@ -82,6 +82,7 @@ here changes.
 | Notifications: missed calls | `Ended { missed, .. }`. Whoever declined isn't in it |
 | Chat: call messages | `Started` and `Ended`. `CallInfo` has the channel, who started it and when. Keep the call's ID as plain text, because the call is deleted after five minutes |
 | Meetings: who may enter | `admit`. It is also asked for grants and after every change of access. An error refuses. `Admitted` is needed from at least one watch for a call without a channel. The default is `NoOpinion`, which admits nobody |
+| Meetings: whom to ask | `leads` adds to `putOut.ask`, which tells someone who was put out who can let them in again |
 | Meetings: waiting alone | `holds_open` keeps a call with one person in it, as for a scheduled call inside its window. By default nothing does |
 | Transcripts | `Started`, `Joined`, `Left` and `Ended`. A recorder joins with a token of a kind other than `STANDARD`, and is then left alone |
 

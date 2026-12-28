@@ -114,11 +114,31 @@ pub struct Call {
     /// This call is being transcribed. Say so to the person at all times, and send
     /// their sound only after [`NOTICE_MS`](crate::transcripts::NOTICE_MS).
     pub transcript: Option<Id>,
+    /// Why the viewer is no longer in this call, if someone else decided that.
+    pub put_out: Option<PutOut>,
     /// The server can't reach LiveKit. A client that is connected to it sends
     /// [`ReportConnected`] now, and every minute for as long as this is true.
     pub report: bool,
     /// The server's clock, to place its times on the client's own.
     pub server_now: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutOut {
+    pub because: PutOutBecause,
+    /// Who can let the viewer in again: those in the call who may, and whoever
+    /// planned its meeting. Can be empty, and then it is up to moderators.
+    pub ask: Vec<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PutOutBecause {
+    /// A moderator or a host of the meeting removed them.
+    Removed,
+    /// An invite-only meeting started in this call.
+    Meeting,
 }
 
 /// The snapshot of the `calls` stream. The event `calls` has the same content

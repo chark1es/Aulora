@@ -1,121 +1,97 @@
 //! The service that writes summaries: any with the chat requests of OpenAI. An
-//! operator enters its address, so it is checked before anything is sent there.
-//!
-//! A public name that points to an address inside the server's own network isn't
-//! noticed, as in 1.x. Redirects are never followed.
-use crate::{Outbound, Request};
+//! operator enters its address in the app, so a request goes only to a public
+//! https address, also after its name has been looked up. A model in the server's
+//! own network needs an entry in `SUMMARY_ALLOWED_HOSTS`, which only someone who
+//! runs the server can make. Redirects are never followed.
+use crate::{
+    Env, Outbound, Request,
+    outbound::{Hosts, public_url},
+};
 use aulora_api::transcripts::Provider;
 use serde_json::{Value, json};
-use std::{
-    net::{Ipv4Addr, Ipv6Addr},
-    time::Duration,
-};
-use url::{Host, Url};
+use std::{sync::Once, time::Duration};
+use url::Url;
 
+/// `host` or `host:port`, separated by commas.
+pub(super) const ALLOWED: &str = "SUMMARY_ALLOWED_HOSTS";
 const DEFAULT_MODEL: &str = "openai/gpt-4o-mini";
 const MAX_REPLY: usize = 256 * 1024;
 /// Of one answer.
 const MAX_ANSWER: usize = 32_000;
+const UNREACHABLE: &str =
+    "The summary service couldn't be reached, or its answer was too slow or too large.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
-    Public,
-    /// A network that an operator can allow.
-    Private,
-    /// The server itself, the keys of a cloud, and what isn't one machine.
-    Never,
+/// The hosts that the operator allows. Entries that can't be read count as missing.
+fn hosts(env: &Env) -> Hosts {
+    Hosts::parse(env.get(ALLOWED).unwrap_or_default()).0
 }
 
-fn v4(ip: Ipv4Addr) -> Place {
-    let [a, b, c, _] = ip.octets();
-    if ip.is_private() {
-        return Place::Private;
-    }
-    let never = a == 0
-        || a >= 224
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_documentation()
-        || (a == 100 && (64..128).contains(&b))
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 198 && (b == 18 || b == 19));
-    match never {
-        true => Place::Never,
-        false => Place::Public,
-    }
-}
-
-fn v6(ip: Ipv6Addr) -> Place {
-    let parts = ip.segments();
-    // Addresses that stand for one of IPv4: mapped, compatible and translated.
-    let old = match parts {
-        [0, 0, 0, 0, 0, 0 | 0xffff, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
-            Some((u32::from(high) << 16) | u32::from(low))
+/// Says once which entries can't be read.
+pub(super) fn complain(env: &Env) {
+    static SAID: Once = Once::new();
+    SAID.call_once(|| {
+        for entry in Hosts::parse(env.get(ALLOWED).unwrap_or_default()).1 {
+            eprintln!("{ALLOWED}: ignoring {entry}, which isn't host or host:port");
         }
-        _ => None,
-    };
-    if let Some(old) = old {
-        // Includes `::` and `::1`, which come out as 0.0.0.0 and 0.0.0.1.
-        return v4(Ipv4Addr::from(old));
-    }
-    match parts[0] {
-        first if first & 0xfe00 == 0xfc00 => Place::Private,
-        first if first & 0xffc0 == 0xfe80 || first & 0xff00 == 0xff00 => Place::Never,
-        _ => Place::Public,
+    });
+}
+
+/// Where requests go.
+#[derive(Debug)]
+pub(in crate::meetings) struct Route {
+    url: Url,
+    /// The operator allows this host, so it may be in the own network.
+    listed: bool,
+}
+
+impl Route {
+    pub fn is_listed(&self) -> bool {
+        self.listed
     }
 }
 
-fn name(host: &str) -> Place {
-    // `localhost.` is the same name as `localhost`.
-    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
-    let never = [
-        "localhost",
-        "metadata",
-        "metadata.google.internal",
-        "instance-data",
-    ];
-    if never.contains(&host.as_str()) || host.ends_with(".localhost") {
-        return Place::Never;
-    }
-    let internal = [".local", ".internal", ".home.arpa"];
-    match !host.contains('.') || internal.iter().any(|end| host.ends_with(end)) {
-        true => Place::Private,
-        false => Place::Public,
-    }
-}
-
-/// Where the requests go, or why they may not.
-pub(super) fn check(base: &str, allow_private: bool) -> Result<Url, &'static str> {
-    let url = Url::parse(base.trim()).map_err(|_| "That isn't a valid address.")?;
+/// Where the requests go, or why they can't. The address behind a name is checked
+/// again when it is connected.
+pub(in crate::meetings) fn check(env: &Env, base: &str) -> Result<Route, String> {
+    let invalid = || "That isn't a valid address.".to_owned();
+    let url = Url::parse(base.trim()).map_err(|_| invalid())?;
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("The address can't contain a user or a password.");
+        return Err("The address can't contain a user or a password.".into());
     }
     if url.query().is_some() || url.fragment().is_some() {
-        return Err("Enter the address without anything after ? or #.");
+        return Err("Enter the address without anything after ? or #.".into());
     }
-    let place = match url.host() {
-        Some(Host::Domain(host)) => name(host),
-        Some(Host::Ipv4(ip)) => v4(ip),
-        Some(Host::Ipv6(ip)) => v6(ip),
-        None => return Err("That isn't a valid address."),
-    };
-    match (place, allow_private) {
-        (Place::Never, _) => return Err("Summaries can't go to that address."),
-        (Place::Private, false) => {
-            return Err("That address is in the server's own network. Allow that first.");
-        }
-        _ => {}
-    }
-    // The transcript and the key would be readable on the way.
-    if url.scheme() != "https" && !(url.scheme() == "http" && place == Place::Private) {
-        return Err("The address has to begin with https.");
-    }
+    let host = url.host_str().ok_or_else(invalid)?;
     let base = url.as_str().trim_end_matches('/');
     let full = match base.ends_with("/chat/completions") {
         true => base.to_owned(),
         false => format!("{base}/chat/completions"),
     };
-    Url::parse(&full).map_err(|_| "That isn't a valid address.")
+    let route = |listed| -> Result<Route, String> {
+        let url = Url::parse(&full).map_err(|_| invalid())?;
+        Ok(Route { url, listed })
+    };
+    if hosts(env).list(&url) {
+        return route(true);
+    }
+    if public_url(&full).is_some() {
+        return route(false);
+    }
+    // The same address with https tells which of the two is missing.
+    let mut secure = url.clone();
+    if url.scheme() == "http"
+        && secure.set_scheme("https").is_ok()
+        && public_url(secure.as_str()).is_some()
+    {
+        return Err(format!(
+            "The address has to begin with https. If it is in your own network, whoever runs the \
+             server has to add it to {ALLOWED}."
+        ));
+    }
+    Err(format!(
+        "{host} isn't a public address. If it is in your own network, whoever runs the server \
+         has to add it to {ALLOWED}."
+    ))
 }
 
 /// The part of an address that decides who gets a request. Two that can't be read
@@ -134,10 +110,9 @@ pub(super) fn host(base: &str) -> Option<String> {
 /// Holds the key, so it has no `Debug`.
 pub(super) struct Writer {
     pub provider: Provider,
-    pub base_url: String,
     pub key: String,
     pub model: String,
-    pub allow_private: bool,
+    pub route: Route,
 }
 
 impl Writer {
@@ -179,7 +154,6 @@ impl Writer {
         user: &str,
         timeout: Duration,
     ) -> Result<String, String> {
-        let url = check(&self.base_url, self.allow_private)?;
         let body = json!({
             "model": self.model(),
             "messages": [
@@ -189,8 +163,12 @@ impl Writer {
             "temperature": 0.2,
             "max_tokens": 2048,
         });
-        let mut request = Request::post(url.as_str(), "application/json", body.to_string())
-            .header("authorization", format!("Bearer {}", self.key));
+        let mut request = Request::post(
+            self.route.url.as_str(),
+            "application/json",
+            body.to_string(),
+        )
+        .header("authorization", format!("Bearer {}", self.key));
         if self.provider == Provider::Openrouter {
             request = request
                 .header("http-referer", "https://aulora.invalid")
@@ -198,9 +176,19 @@ impl Writer {
         }
         request.timeout = timeout;
         request.max_reply = MAX_REPLY;
-        let reply = outbound.send(request).await.map_err(
-            |_| "The summary service couldn't be reached, or its answer was too slow or too large.",
-        )?;
+        let listed = self.route.listed;
+        let request = match listed {
+            true => request.listed(),
+            false => request.public(),
+        };
+        let reply = outbound.send(request).await.map_err(|_| match listed {
+            true => UNREACHABLE.to_owned(),
+            // A public name can still lead there, and nobody else would say so.
+            false => format!(
+                "{UNREACHABLE} If its name leads into your own network, whoever runs the server \
+                 has to add it to {ALLOWED}."
+            ),
+        })?;
         if (300..400).contains(&reply.status) {
             return Err("The summary service has moved to another address.".into());
         }
@@ -223,21 +211,23 @@ impl Writer {
 mod tests {
     use super::*;
 
-    fn allowed(base: &str) -> (bool, bool) {
-        (check(base, false).is_ok(), check(base, true).is_ok())
+    fn route(allowed: &str, base: &str) -> Result<(String, bool), String> {
+        let route = check(&Env::new([(ALLOWED, allowed)]), base)?;
+        Ok((route.url.to_string(), route.listed))
     }
 
     #[test]
     fn requests_go_to_the_chat_path_of_a_public_https_address() {
-        let url = |base: &str| check(base, false).unwrap().to_string();
         let full = "https://llm.example/api/v1/chat/completions";
-        assert_eq!(url("https://llm.example/api/v1"), full);
-        assert_eq!(url(" https://llm.example/api/v1// "), full);
-        assert_eq!(url(full), full);
-        assert_eq!(allowed("https://8.8.8.8"), (true, true));
-        assert_eq!(allowed("https://[2606:4700::1111]"), (true, true));
+        for base in [
+            "https://llm.example/api/v1",
+            " https://llm.example/api/v1// ",
+            full,
+        ] {
+            assert_eq!(route("", base), Ok((full.to_owned(), false)), "{base}");
+        }
+        assert!(route("", "https://9.9.9.9").is_ok());
         for bad in [
-            "http://llm.example",
             "ftp://llm.example",
             "https://user@llm.example",
             "https://:word@llm.example",
@@ -246,73 +236,56 @@ mod tests {
             "llm.example",
             "",
         ] {
-            assert_eq!(allowed(bad), (false, false), "{bad}");
+            assert!(route("llm.example", bad).is_err(), "{bad}");
         }
+        let plain = route("", "http://llm.example").unwrap_err();
+        assert!(plain.contains("https"), "{plain}");
     }
 
     #[test]
-    fn an_operator_can_allow_a_private_network() {
-        for host in [
-            "10.1.2.3",
-            "172.16.0.1",
-            "172.31.255.1",
-            "192.168.1.1",
-            "[fd00::1]",
-            "[::ffff:10.0.0.1]",
-            "[64:ff9b::a00:1]",
-            "ollama",
-            "host.docker.internal",
-            "llm.local",
-            "llm.home.arpa",
+    fn only_the_operator_can_allow_an_address_at_home() {
+        for (entry, base) in [
+            ("10.1.2.3", "http://10.1.2.3/v1"),
+            ("ollama:11434", "http://ollama:11434/v1"),
+            ("[fd00::1]:80", "http://[fd00::1]/v1"),
+            (
+                "host.docker.internal:1234",
+                "http://host.docker.internal:1234/v1",
+            ),
+            ("localhost:11434", "http://localhost:11434/v1"),
         ] {
-            assert_eq!(allowed(&format!("https://{host}")), (false, true), "{host}");
-            assert_eq!(
-                allowed(&format!("http://{host}:1234")),
-                (false, true),
-                "{host}"
-            );
+            let refused = route("other.home", base).unwrap_err();
+            assert!(refused.contains(ALLOWED), "{refused}");
+            assert!(route(entry, base).is_ok_and(|route| route.1), "{base}");
+        }
+        // From the outside, this one looks like any other name.
+        assert!(route("", "https://LLM.home:8443/v1").is_ok_and(|route| !route.1));
+        assert!(route("llm.home:8443", "https://LLM.home:8443/v1").is_ok_and(|route| route.1));
+        // Exactly this host and this port.
+        for base in [
+            "http://ollama/v1",
+            "http://ollama:80/v1",
+            "http://a.ollama:11434/v1",
+        ] {
+            assert!(route("ollama:11434", base).is_err(), "{base}");
         }
     }
 
     #[test]
-    fn nobody_can_allow_the_server_itself_or_the_keys_of_a_cloud() {
+    fn nobody_can_allow_the_keys_of_a_cloud() {
         for host in [
-            "localhost",
-            "localhost.",
-            "LOCALHOST",
-            "a.localhost",
-            "127.0.0.1",
-            "127.1",
-            "2130706433",
-            "0x7f.0.0.1",
-            "0.0.0.0",
             "169.254.169.254",
-            "100.64.0.1",
-            "192.0.0.1",
-            "192.0.2.1",
-            "198.18.0.1",
-            "198.51.100.1",
-            "203.0.113.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "[::]",
-            "[::1]",
-            "[::ffff:127.0.0.1]",
-            "[::7f00:1]",
-            "[64:ff9b::7f00:1]",
             "[fe80::1]",
-            "[ff02::1]",
-            "metadata",
-            "metadata.google.internal",
-            "metadata.google.internal.",
-            "instance-data",
+            "[fd00:ec2::254]",
+            "[::ffff:169.254.169.254]",
+            "100.100.100.200",
+            "168.63.129.16",
+            "0.0.0.0",
         ] {
-            assert_eq!(
-                allowed(&format!("https://{host}")),
-                (false, false),
-                "{host}"
-            );
-            assert_eq!(allowed(&format!("http://{host}")), (false, false), "{host}");
+            for base in [format!("http://{host}/v1"), format!("https://{host}/v1")] {
+                assert!(route("", &base).is_err(), "{base}");
+                assert!(route(host, &base).is_err(), "{base}");
+            }
         }
     }
 

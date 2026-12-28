@@ -127,6 +127,8 @@ pub enum GuestStatus {
     Removed,
     /// They left, or the call is over.
     Left,
+    /// An invite-only meeting took the call over.
+    Displaced,
     Expired,
 }
 

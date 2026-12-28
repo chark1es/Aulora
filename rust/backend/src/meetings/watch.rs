@@ -34,6 +34,8 @@ pub enum MeetingMoment {
     Cancelled {
         people: Vec<Id>,
     },
+    /// It is over, so nobody has to be told about it any more.
+    Ended,
     /// Someone needs an answer from a host.
     Knocked {
         by: Id,

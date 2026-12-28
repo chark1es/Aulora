@@ -8,7 +8,7 @@ use aulora_api::{
     Code, Id,
     calls::{Granted, SeatState, Silence},
     guests::*,
-    meetings::{CancelMeeting, Meetings},
+    meetings::{CancelMeeting, JoinMeeting, MeetingEntry, Meetings},
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -492,5 +492,60 @@ async fn a_link_to_a_meeting_follows_the_meeting() {
     hall.run(&mira, &CancelMeeting { meeting }).await.unwrap();
     assert_eq!(guest.look(&hall).await.status, GuestStatus::Left);
     assert_eq!(hall.post(path::PREVIEW, "", &look).await.0, 404);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_visitor_of_the_channel_is_no_guest_of_the_meeting() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    let (call, _, _) = hall.arrive(&mira, "voice").await;
+    let open = hall.link(&mira, |_| {}).await;
+    let (visitor, invited) = (Guest::new("Sam"), Guest::new("Mo"));
+    hall.receive(&mira, &call, &open, &visitor).await;
+    let token = connect(&hall, &visitor, "guest").await;
+    let meeting = hall
+        .plan(&mira, |plan| {
+            (plan.invite_only, plan.starts_at) = (true, plan.starts_at - 6 * MINUTE);
+        })
+        .await;
+    let link = hall
+        .link(&mira, |link| {
+            (link.channel, link.meeting) = (None, Some(meeting.clone()));
+        })
+        .await;
+    // Letting a guest of the meeting in would take the room over without a question.
+    let owner = hall.person("owner").await;
+    assert_eq!(invited.knock(&hall, &link).await.0, 200);
+    let waiting = hall.lobby(&owner, &call).await.pop().unwrap().guest;
+    let admit = AdmitGuest { guest: waiting };
+    assert_eq!(code(hall.run(&owner, &admit).await), Code::Conflict);
+    assert_eq!(visitor.look(&hall).await.status, GuestStatus::Admitted);
+
+    let MeetingEntry::InUse {
+        claim,
+        count,
+        people,
+    } = hall.try_join(&mira, &meeting).await.unwrap()
+    else {
+        panic!("nobody asked");
+    };
+    // Counted, and not named: there is no account.
+    assert_eq!((count, people), (1, Vec::new()));
+    let yes = JoinMeeting {
+        meeting,
+        client: mira.client.clone(),
+        takeover: false,
+        claim: Some(claim),
+    };
+    Hall::entered(hall.run(&mira, &yes).await.unwrap());
+    assert_eq!(visitor.look(&hall).await.status, GuestStatus::Displaced);
+    hall.jobs().await;
+    assert!(!hall.livekit.connect(&token));
+    // Now there is nobody to put out.
+    hall.run(&owner, &admit).await.unwrap();
+    assert_eq!(invited.look(&hall).await.status, GuestStatus::Admitted);
     hall.close().await;
 }

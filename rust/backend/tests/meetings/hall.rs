@@ -14,7 +14,7 @@ use aulora_api::{
     transcripts::StartTranscript,
 };
 use aulora_backend::{
-    Ctx, Error, HttpClient, MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch, Module,
+    Ctx, Env, Error, HttpClient, MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch, Module,
     Outbound, Reply, Request, Result, Sending, Unreachable, execute,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -36,6 +36,8 @@ pub const MODEL: &str = "parakeet-tdt-0.6b-v3";
 pub struct Outside {
     /// URL, bearer and body of each request.
     asked: Mutex<Vec<(String, String, Value)>>,
+    /// Whether each request may go only to a public address, or to a listed one.
+    guarded: Mutex<Vec<(bool, bool)>>,
     /// The next answers, with their status. Without one, a request finds nobody.
     answers: Mutex<VecDeque<(u16, String)>>,
 }
@@ -43,6 +45,13 @@ pub struct Outside {
 impl Outside {
     pub fn asked(&self) -> Vec<(String, String, Value)> {
         std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+    /// Drops the answers that nobody asked for.
+    pub fn forget(&self) {
+        self.answers.lock().unwrap().clear();
+    }
+    pub fn guarded(&self) -> Vec<(bool, bool)> {
+        std::mem::take(&mut *self.guarded.lock().unwrap())
     }
     pub fn answer(&self, status: u16, body: impl Into<String>) {
         let mut answers = self.answers.lock().unwrap();
@@ -61,6 +70,10 @@ impl Outside {
             .find(|(name, _)| *name == "authorization");
         let bearer = bearer.map(|(_, value)| value.clone()).unwrap_or_default();
         let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        self.guarded
+            .lock()
+            .unwrap()
+            .push((request.public, request.listed));
         self.asked
             .lock()
             .unwrap()
@@ -124,6 +137,8 @@ impl MeetingWatch for Notes {
             MeetingMoment::Changed { people } => format!("changed {}", names(people)),
             MeetingMoment::Opened { people } => format!("opened {}", names(people)),
             MeetingMoment::Cancelled { people } => format!("cancelled {}", names(people)),
+            // Only says that older notices are out of date.
+            MeetingMoment::Ended => return Ok(()),
             MeetingMoment::Knocked { by, hosts } => format!("{by} knocked {}", names(hosts)),
         };
         note(ctx, &meeting.id, what).await
@@ -191,6 +206,14 @@ impl Hall {
     }
 
     pub async fn with(features: impl Fn() -> Vec<Module>) -> Option<Self> {
+        Self::build(features, Env::clone).await
+    }
+
+    /// With other variables too.
+    pub async fn build(
+        features: impl Fn() -> Vec<Module>,
+        env: impl Fn(&Env) -> Env,
+    ) -> Option<Self> {
         let (livekit, outside) = (Arc::new(LiveKit::default()), Arc::new(Outside::default()));
         let everything = Everything {
             livekit: Net(livekit.clone()),
@@ -207,7 +230,9 @@ impl Hall {
         let world = World::build(notes, livekit.clone(), |changed| {
             changed.env = settings(&changed.env)
                 .with("TRANSCRIBER_TOKEN", SHARED)
-                .with("TRANSCRIBER_URL", TRANSCRIBER);
+                .with("TRANSCRIBER_URL", TRANSCRIBER)
+                .with("SUMMARY_ALLOWED_HOSTS", "llm.home:8080");
+            changed.env = env(&changed.env);
             changed.outbound = Outbound::new(Arc::new(everything));
             if let aulora_backend::Clock::Manual(clock) = &changed.clock {
                 livekit.follow(clock.clone());
@@ -295,6 +320,7 @@ impl Hall {
             meeting: meeting.clone(),
             client: person.client.clone(),
             takeover: false,
+            claim: None,
         };
         self.run(person, &join).await
     }

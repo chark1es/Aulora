@@ -162,7 +162,6 @@ impl Handle for AdmitGuest {
         if !link.works(now) {
             return Err(links::unusable());
         }
-        let mut claimed = false;
         if let Some(meeting) = &link.meeting {
             let meeting = meetings::lock(ctx.db(), meeting).await?;
             let mut meeting = meeting
@@ -171,12 +170,19 @@ impl Handle for AdmitGuest {
             match door::room(ctx.db(), &meeting).await? {
                 door::Room::Own(own) if own == call => {}
                 door::Room::Free(free) if free == call => {
+                    let here = calls::hold_call(ctx, &call, &found.id).await?;
+                    let out = door::uninvited(ctx.db(), &meeting, &here, now).await?;
+                    if !out.is_empty() {
+                        // Letting a guest in must not put others out by accident.
+                        return Err(Error::conflict(
+                            "Others are in this call who aren't invited. Join the meeting first.",
+                        ));
+                    }
                     door::claim(ctx, &mut meeting, &call).await?;
                     if meeting.status == MeetingStatus::Scheduled {
                         turn::open(ctx, &mut meeting).await?;
                         turn::plan(ctx, &meeting).await?;
                     }
-                    claimed = true;
                 }
                 // The room that they asked for now belongs to another meeting.
                 _ => return Err(no_longer()),
@@ -207,9 +213,6 @@ impl Handle for AdmitGuest {
             Seating::Seated => {}
             Seating::Full => return Err(Error::conflict("This call is full.")),
             Seating::Ended => return Err(no_longer()),
-        }
-        if claimed {
-            calls::recheck_call(ctx, &call).await?;
         }
         sqlx::query("UPDATE guest_links SET uses = uses + 1 WHERE id = $1")
             .bind(link.id.as_str())

@@ -47,6 +47,7 @@ async fn advance(state: &State, id: &Id) -> Result<()> {
     };
     if now >= meeting.ends_at() {
         close(&mut ctx, &meeting, MeetingStatus::Ended).await?;
+        watch::tell(&mut ctx, &meeting, MeetingMoment::Ended).await?;
         return ctx.commit().await;
     }
     if meeting.status == MeetingStatus::Scheduled && now >= meeting.opens_at() {

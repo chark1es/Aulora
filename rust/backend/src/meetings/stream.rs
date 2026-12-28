@@ -119,7 +119,7 @@ impl Stream for Feed {
             .map(|meeting| (meeting.id.clone(), meeting))
             .collect();
         let mut data = Vec::with_capacity(events.len());
-        for (at, event) in events.iter().enumerate() {
+        for at in 0..events.len() {
             if everything == Some(at) {
                 data.push(Some(serde_json::to_value(all(view).await?)?));
                 continue;

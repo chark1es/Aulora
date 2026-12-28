@@ -153,9 +153,22 @@ impl Job for Write {
 }
 
 struct Part {
-    writer: Writer,
+    /// Or why nothing can be sent.
+    writer: Result<Writer, String>,
     language: Option<String>,
     style: Option<String>,
+}
+
+/// The answer, and the model that gave it.
+async fn send(
+    state: &State,
+    writer: Result<Writer, String>,
+    system: &str,
+    user: &str,
+) -> Result<(String, String), String> {
+    let writer = writer?;
+    let answer = writer.write(state.outbound(), system, user).await?;
+    Ok((answer, writer.model().to_owned()))
 }
 
 impl Write {
@@ -204,11 +217,13 @@ impl Write {
             let place = (parts.len() > 1).then_some((at + 1, parts.len()));
             let system = instructions(language, next.style.as_deref(), place);
             let user = format!("<<<TRANSCRIPT_DATA\n{text}\nTRANSCRIPT_DATA>>>");
-            match next.writer.write(state.outbound(), &system, &user).await {
-                Ok(answer) => partial.push(parse(&answer)),
+            match send(state, next.writer, &system, &user).await {
+                Ok((answer, by)) => {
+                    partial.push(parse(&answer));
+                    model = by;
+                }
                 Err(e) => return Ok(Outcome::Failed(e)),
             }
-            model = next.writer.model().to_owned();
         }
         if partial.len() > 1 {
             let Some(next) = self.next(state).await? else {
@@ -218,11 +233,13 @@ impl Write {
                 "<<<PARTIAL_SUMMARIES\n{}\nPARTIAL_SUMMARIES>>>",
                 serde_json::to_string(&partial)?
             );
-            match next.writer.write(state.outbound(), &merging(), &user).await {
-                Ok(answer) => partial = vec![parse(&answer)],
+            match send(state, next.writer, &merging(), &user).await {
+                Ok((answer, by)) => {
+                    partial = vec![parse(&answer)];
+                    model = by;
+                }
                 Err(e) => return Ok(Outcome::Failed(e)),
             }
-            model = next.writer.model().to_owned();
         }
         // Nobody said anything, so there was nothing to send.
         let summary = partial.pop().unwrap_or_default();

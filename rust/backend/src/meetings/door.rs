@@ -1,21 +1,22 @@
 //! Getting into a meeting: joining it, waiting for it, and knocking.
 use super::{
-    MeetingMoment, STREAM, plan,
+    MeetingMoment, STREAM, gate, guests, plan,
     store::{self, Row, Standing, Viewer},
     turn, watch,
 };
 use crate::{
     Ctx, Error, Handle, Result,
     access::{self, Permission, Scope},
-    calls, limit, stored_id,
+    calls::{self, Seated},
+    limit, stored_id,
 };
 use aulora_api::{
     Id,
     access::Addon,
     calls::Entry,
     meetings::{
-        AdmitEarly, AdmitWaiting, AskToJoin, Asked, DeclineWaiting, JoinMeeting, MeetingEntry,
-        MeetingStatus, StopAsking, Waiting, WaitingKind, WaitingState,
+        AdmitEarly, AdmitWaiting, AskToJoin, Asked, Claim, DeclineWaiting, JoinMeeting,
+        MeetingEntry, MeetingStatus, StopAsking, Waiting, WaitingKind, WaitingState,
     },
 };
 use serde_json::json;
@@ -115,8 +116,37 @@ pub(super) async fn room(db: &mut PgConnection, meeting: &Row) -> Result<Room> {
     })
 }
 
-/// Makes a call of the channel the meeting's own. Call `calls::recheck_call`
-/// afterwards: an invite-only meeting puts out whoever isn't invited.
+/// Who of these would have to leave if the meeting took their call over. A guest
+/// stays only with a link to the meeting itself.
+pub(super) async fn uninvited(
+    db: &mut PgConnection,
+    meeting: &Row,
+    here: &[Seated],
+    now: i64,
+) -> Result<Vec<Seated>> {
+    let mut out = Vec::new();
+    for seat in here {
+        let stays = if seat.guest {
+            !meeting.invite_only || guests::came_for(db, &seat.who, &meeting.id).await?
+        } else {
+            match store::viewer(db, &seat.who, now).await {
+                Ok(viewer) => {
+                    let standing = store::standing(db, &viewer, meeting, now).await?;
+                    gate::welcomes(meeting, standing, now)
+                }
+                Err(Error::Failure(_)) => false,
+                Err(e) => return Err(e),
+            }
+        };
+        if !stays {
+            out.push(seat.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Makes a call of the channel the meeting's own. It puts nobody out: ask
+/// [`uninvited`] first, with the call held.
 pub(super) async fn claim(ctx: &mut Ctx, meeting: &mut Row, call: &Id) -> Result<()> {
     set_call(ctx.db(), &meeting.id, Some(call)).await?;
     meeting.call = Some(call.clone());
@@ -147,11 +177,20 @@ impl Handle for JoinMeeting {
         let mut entered = None;
         for _ in 0..TRIES {
             // Written first, because entering asks this meeting who may.
-            let (call, claimed) = match room(ctx.db(), &meeting).await? {
-                Room::Own(call) => (call, false),
+            let (call, displaced) = match room(ctx.db(), &meeting).await? {
+                Room::Own(call) => (call, Vec::new()),
                 Room::Free(call) => {
+                    let here = calls::hold_call(ctx, &call, &user).await?;
+                    let out = uninvited(ctx.db(), &meeting, &here, now).await?;
+                    let agreed = self.claim.as_ref().is_some_and(|claim| {
+                        claim.call == call && out.iter().all(|seat| seat.generation <= claim.seen)
+                    });
+                    if !out.is_empty() && !agreed {
+                        set_call(ctx.db(), &meeting.id, before.as_ref()).await?;
+                        return Ok(in_use(call, &here, &out));
+                    }
                     claim(ctx, &mut meeting, &call).await?;
-                    (call, true)
+                    (call, out)
                 }
                 Room::Occupied => return Ok(MeetingEntry::Occupied),
                 Room::None => {
@@ -161,7 +200,7 @@ impl Handle for JoinMeeting {
                     let entry =
                         calls::open_call(ctx, &call, channel, &self.client, self.takeover).await?;
                     match entry {
-                        Some(entry) => entered = Some((entry, false)),
+                        Some(entry) => entered = Some((entry, Vec::new())),
                         None => {
                             // The channel has got a call in the meantime.
                             meeting.call = None;
@@ -171,14 +210,15 @@ impl Handle for JoinMeeting {
                     break;
                 }
             };
-            let entry = calls::enter_call(ctx, &call, &self.client, self.takeover).await?;
+            let (client, takeover) = (&self.client, self.takeover);
+            let entry = calls::enter_call(ctx, &call, client, takeover, &displaced).await?;
             if let Some(entry) = entry {
-                entered = Some((entry, claimed));
+                entered = Some((entry, displaced));
                 break;
             }
             meeting.call = None;
         }
-        let Some((entry, claimed)) = entered else {
+        let Some((entry, displaced)) = entered else {
             return Err(Error::conflict("This call keeps changing. Try again."));
         };
         let Entry::Joined { call, created, .. } = &entry else {
@@ -186,8 +226,15 @@ impl Handle for JoinMeeting {
             set_call(ctx.db(), &meeting.id, before.as_ref()).await?;
             return Ok(MeetingEntry::Entered { entry });
         };
-        if claimed {
-            calls::recheck_call(ctx, &call.id).await?;
+        if !displaced.is_empty() {
+            let visitors: Vec<&Id> = displaced
+                .iter()
+                .filter(|seat| seat.guest)
+                .map(|seat| &seat.who)
+                .collect();
+            guests::displaced(ctx, &visitors).await?;
+            let about = json!({"call": call.id, "displaced": displaced.len()});
+            access::audit(ctx, "scheduledCall.claim", Some(&meeting.id), about).await?;
         }
         if open && meeting.status == MeetingStatus::Scheduled {
             turn::open(ctx, &mut meeting).await?;
@@ -209,6 +256,20 @@ impl Handle for JoinMeeting {
             access::audit(ctx, "scheduledCall.open", Some(&meeting.id), about).await?;
         }
         Ok(MeetingEntry::Entered { entry })
+    }
+}
+
+/// Asks before anyone is put out. Whoever gets this answer sees the channel, and so
+/// everyone in its call.
+fn in_use(call: Id, here: &[Seated], out: &[Seated]) -> MeetingEntry {
+    let members = out.iter().filter(|seat| !seat.guest);
+    MeetingEntry::InUse {
+        claim: Claim {
+            call,
+            seen: here.iter().map(|seat| seat.generation).max().unwrap_or(0),
+        },
+        count: out.len() as i64,
+        people: members.map(|seat| seat.who.clone()).collect(),
     }
 }
 

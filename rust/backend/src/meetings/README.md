@@ -8,16 +8,22 @@ with its seats, rooms and LiveKit, stays in [`calls`](../calls/README.md).
 - **A meeting is in a channel or has a room of its own.** The room is a call without a channel. Only
   [`gate`](gate.rs) can admit someone to it, and it does so for people on the list, administrators, and
   those whom a host has let in.
-- **The first one who joins starts the call,** or claims the one that the channel already has. An
-  invite-only meeting then puts out whoever isn't invited. A call never belongs to two meetings.
+- **The first one who joins starts the call,** or claims the one that the channel already has. A call never
+  belongs to two meetings.
+- **Nobody is put out without a question.** If people who aren't invited are in that call, joining answers
+  `inUse` with their number, and changes nothing. The same command with the `claim` from that answer puts
+  them out, and only them: if somebody else has come since, it asks again. Neither a job nor letting a guest
+  in ever takes a busy room over. Whoever had to go sees `putOut` in the call, or `displaced` as a guest.
 - **Time.** A meeting opens some minutes before its start and ends after its duration, or after four hours.
   A job does both, and a sweep each minute finds what a lost job left. Until the end, a host can wait
   alone in the call.
 - **The door.** Before a meeting opens, invited people can wait. Whoever isn't invited knocks. Hosts answer
   both. An admission lasts for the whole meeting, so that people can come back. `meetings.lock` closes the
   door for newcomers.
-- **Hosts** planned the meeting and may still plan some, or hold `ManageScheduledCalls`. They can end its
-  call, and silence and remove people in it who aren't administrators.
+- **Hosts** planned the meeting and may still plan some, or hold `ManageScheduledCalls`. While it runs they
+  can end its call, and silence and remove people in it. Not administrators, and nobody whose highest role is
+  above their own. Someone with an equal role isn't above, or most hosts couldn't act at all. In any other
+  call they have no more rights than before.
 
 Clients follow the stream `meetings`. Each account gets what it may see, and hosts also get who waits.
 
@@ -54,7 +60,9 @@ the call: whoever made one of its links and is in it, or holds `ManageGuestAcces
 - **Whoever may read transcripts reads all of them,** as in 1.x, whatever channel the call was in.
 - **What is said is sealed.** A search therefore opens the lines and reads them, up to 2,000 for each
   answer. The client goes on with the cursor.
-- **Summaries** go to the service that an operator set up. Before each request the server checks again
+- **Summaries** go to the service that an operator set up in the app. It has to be public, also after its name
+  was looked up, or in `SUMMARY_ALLOWED_HOSTS`. Where clouds keep their credentials is out of reach in every
+  case, and redirects aren't followed. Before each request the server checks again
   that the addon is on, the transcript is there and the key is still set.
 
 ### The program that listens
@@ -84,6 +92,7 @@ program 2.0 ships is question Q1 for the owner:
 | --- | --- |
 | `TRANSCRIBER_TOKEN` | The shared secret. Without it there are no transcripts |
 | `TRANSCRIBER_URL` | `http://transcriber:8787` by default |
+| `SUMMARY_ALLOWED_HOSTS` | Hosts in the own network that may write summaries, as `host` or `host:port`, separated by commas. Without a port only 80 and 443. They may use http |
 
 The transcriber needs `CONVEX_INGEST_URL`, `CONVEX_MODEL_STATUS_URL` and `CONVEX_HELLO_URL`, which point to
 the three `/transcription/` paths of this server. The proxy passes `/transcribe/` to the transcriber, and
@@ -96,8 +105,7 @@ file here changes.
 
 | For | Use |
 | --- | --- |
-| Notifications: a reminder | `moment` with `Opened { people }`, once for each meeting |
-| Notifications: invitations and changes | `Planned`, `Changed` and `Cancelled`. `Knocked { hosts, .. }` asks for an answer |
+| Notifications | Done, in [`notifications/meetings.rs`](../notifications/meetings.rs). `Opened { people }` is the reminder, once for each meeting |
 | Calendar | `copy` puts a meeting into someone's own calendar or changes it, and `drop_copy` takes it out |
 
 Everything runs in the transaction of the change. An error undoes it, so queue a job for anything slow.

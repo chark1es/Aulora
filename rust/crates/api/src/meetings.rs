@@ -126,6 +126,16 @@ pub struct WaitingChange {
     pub waiting: Vec<Waiting>,
 }
 
+/// Agrees to put everyone out who isn't invited, as [`MeetingEntry::InUse`] named
+/// them. It says nothing about anyone who came later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Claim {
+    pub call: Id,
+    /// The newest seat that the person was told about.
+    pub seen: i64,
+}
+
 /// What came of trying to join a meeting. Only `Entered` can have changed
 /// anything.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +154,15 @@ pub enum MeetingEntry {
     },
     /// A host has to let them in. Send [`AskToJoin`].
     MustAsk,
+    /// People who aren't invited are in the channel's call. Nothing has changed. Ask
+    /// whether they may be put out, and join again with this `claim`.
+    InUse {
+        claim: Claim,
+        /// Everyone who would have to leave, with guests.
+        count: i64,
+        /// The members among them. Whoever may join sees them in the call anyway.
+        people: Vec<Id>,
+    },
     /// Another meeting is using the channel right now.
     Occupied,
     Ended,
@@ -242,6 +261,9 @@ requests! { Command:
         client: Id,
         #[serde(default)]
         takeover: bool,
+        /// Only after [`MeetingEntry::InUse`], and only if the person agreed.
+        #[serde(default)]
+        claim: Option<Claim>,
     }
     /// Waits for a meeting to open, or knocks at one without an invitation.
     AskToJoin("meetings.ask") -> Asked {

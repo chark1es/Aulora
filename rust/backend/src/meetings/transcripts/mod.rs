@@ -11,6 +11,7 @@ mod stream;
 mod summary;
 mod voice;
 
+pub(super) use endpoint::check as check_address;
 pub(super) use session::{arrived, block, call_ended, check_addon, departed};
 pub(super) use voice::{guest_is_out, guest_opts_out, guest_ticket};
 
@@ -133,6 +134,7 @@ impl Job for Sweep {
 
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;
+        endpoint::complain(state.env());
         // One that fails must not stop the others, or keep this job from its turn.
         for result in [
             session::sweep(state).await,

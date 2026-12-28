@@ -171,6 +171,17 @@ pub(super) async fn join(ctx: &mut Ctx, id: &Id, who: &Arriving) -> Result<Optio
         return Ok(Some(Entry::Full));
     }
     move_out(ctx, who, old).await?;
+    if here.is_none() {
+        // Somebody has let them in again.
+        sqlx::query(
+            "UPDATE call_limits SET displaced = false
+             WHERE call_id = $1 AND user_id = $2 AND displaced",
+        )
+        .bind(call.id.as_str())
+        .bind(who.user.as_str())
+        .execute(ctx.db())
+        .await?;
+    }
     let generation = sit(ctx, &mut call, who, here, rights).await?;
     let rung = ["ringing", "quiet", "declined", "missed"];
     let was_ringing = store::ringing(ctx.db(), &[&call.id]).await?;

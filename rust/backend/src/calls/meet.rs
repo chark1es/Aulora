@@ -4,9 +4,7 @@
 //! Lock a meeting before its call. Nothing in here locks a meeting.
 use super::{
     enter::{self, Arrival, Arriving, Opening},
-    grant,
-    moderate::{self, Endings},
-    seat,
+    grant, moderate, seat,
     store::{self, Leaving},
     stream,
     watch::CallInfo,
@@ -17,7 +15,7 @@ use aulora_api::{
     calls::{Call, CallKind, EndedBecause, Entry, Granted, Relay, SeatState, SetMedia},
 };
 use sqlx::PgConnection;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// What is fixed about a call that hasn't ended.
 pub(crate) async fn live_call(db: &mut PgConnection, call: &Id) -> Result<Option<CallInfo>> {
@@ -37,21 +35,34 @@ pub(crate) async fn call_in(db: &mut PgConnection, channel: &Id) -> Result<Optio
     store::live_in(db, channel).await
 }
 
-/// Takes the caller into a live call. `None` if it has ended. Check `Connect`
-/// with `access::require` first.
+/// Takes the caller into a live call, and puts these people out of it once the
+/// caller is there. `None` if the call has ended. Check `Connect` with
+/// `access::require` first.
 pub(crate) async fn enter_call(
     ctx: &mut Ctx,
     call: &Id,
     client: &Id,
     takeover: bool,
+    displaced: &[Seated],
 ) -> Result<Option<Entry>> {
     if enter::is_off(ctx, CallKind::Voice).await? {
         return Ok(Some(Entry::Off));
     }
-    match enter::arrive(ctx, client, takeover).await? {
-        Arrival::Welcome(who) => enter::join(ctx, call, &who).await,
-        Arrival::Elsewhere(entry) => Ok(Some(entry)),
+    let mut who = match enter::arrive(ctx, client, takeover).await? {
+        Arrival::Welcome(who) => who,
+        Arrival::Elsewhere(entry) => return Ok(Some(entry)),
+    };
+    // They make room.
+    who.room_for += displaced.len();
+    let mut entry = enter::join(ctx, call, &who).await?;
+    if !displaced.is_empty()
+        && let Some(Entry::Joined { call: shown, .. }) = &mut entry
+    {
+        let row = displace(ctx, call, displaced).await?;
+        let (state, now) = (ctx.state.clone(), ctx.now);
+        **shown = stream::one(&state, ctx.db(), row, &who.user, now).await?;
     }
+    Ok(entry)
 }
 
 /// Starts a call with this ID that rings nobody. `None` if the channel has got one
@@ -89,12 +100,6 @@ pub(crate) async fn finish_call(ctx: &mut Ctx, call: &Id) -> Result<()> {
     store::save(ctx, &mut row).await
 }
 
-/// Asks about everyone in a call again, after `CallWatch::admit` has other
-/// answers. `ctx.access_changed` does the same for all calls.
-pub(crate) async fn recheck_call(ctx: &mut Ctx, call: &Id) -> Result<()> {
-    Endings::check(ctx, call, None).await
-}
-
 /// Counts down for someone who is alone, or stops that, after
 /// `CallWatch::holds_open` has another answer.
 pub(crate) async fn settle_call(ctx: &mut Ctx, call: &Id) -> Result<()> {
@@ -128,6 +133,63 @@ pub(crate) async fn set_transcript(
         store::save(ctx, &mut row).await?;
     }
     Ok(true)
+}
+
+/// Someone with a seat.
+#[derive(Clone, Debug)]
+pub(crate) struct Seated {
+    /// The account, or a guest's session.
+    pub who: Id,
+    pub guest: bool,
+    /// Higher for whoever came later. Never used twice in one call.
+    pub generation: i64,
+}
+
+/// Locks a call that this person is about to enter, and the one that they would
+/// leave for it, in the order that everyone uses. Until the commit, nobody else
+/// comes or goes. Returns who is in it.
+pub(crate) async fn hold_call(ctx: &mut Ctx, call: &Id, who: &Id) -> Result<Vec<Seated>> {
+    store::person(ctx.db(), who).await?;
+    let old = store::seat_of(ctx.db(), who).await?.map(|seat| seat.call);
+    let calls: BTreeSet<Id> = old.into_iter().chain([call.clone()]).collect();
+    for id in &calls {
+        store::lock(ctx.db(), id).await?;
+    }
+    let seats = store::seats(ctx.db(), &[call]).await?;
+    Ok(seats
+        .into_iter()
+        .map(|seat| Seated {
+            guest: seat.is_guest(),
+            generation: seat.generation,
+            who: seat.user,
+        })
+        .collect())
+}
+
+/// Puts people out because a meeting that they aren't invited to has taken the
+/// call over. Their clients learn why.
+async fn displace(ctx: &mut Ctx, call: &Id, people: &[Seated]) -> Result<store::Row> {
+    let row = store::lock(ctx.db(), call).await?;
+    let mut row = row.ok_or_else(Error::not_found)?;
+    for seat in store::seats(ctx.db(), &[call]).await? {
+        if !people.iter().any(|person| person.who == seat.user) {
+            continue;
+        }
+        if !seat.is_guest() {
+            sqlx::query(
+                "INSERT INTO call_limits (call_id, user_id, displaced) VALUES ($1, $2, true)
+                 ON CONFLICT (call_id, user_id) DO UPDATE SET displaced = true",
+            )
+            .bind(call.as_str())
+            .bind(seat.user.as_str())
+            .execute(ctx.db())
+            .await?;
+        }
+        store::vacate(ctx, &mut row, &seat, Leaving::Barred).await?;
+    }
+    store::settle(ctx, &mut row).await?;
+    store::save(ctx, &mut row).await?;
+    Ok(row)
 }
 
 /// Everyone with a seat, and whether they are a guest.

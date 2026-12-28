@@ -4,10 +4,14 @@ use super::{
     store::{self, Row},
     watch,
 };
-use crate::{Answer, Error, Event, Result, State, Stream, View, access, stored_id};
+use crate::{
+    Answer, Error, Event, Result, State, Stream, View,
+    access::{self, Permission},
+    stored_id,
+};
 use aulora_api::{
     Id,
-    calls::{Call, CallChange, CallKind, Calls, GetCall, Participant},
+    calls::{Call, CallChange, CallKind, Calls, GetCall, Participant, PutOut, PutOutBecause},
 };
 use aulora_crypto::{Context, scope};
 use serde_json::Value;
@@ -22,6 +26,35 @@ fn guest_name(state: &State, guest: &Id, sealed: &str) -> String {
     // One name that can't be opened must not hide the call.
     let name = state.keys().open_string(&guest_context(guest), sealed);
     name.unwrap_or_else(|_| "Guest".into())
+}
+
+/// Who can let someone into this call again. The viewer sees all of them there
+/// already, or as whoever planned the meeting.
+async fn in_charge(
+    state: &State,
+    db: &mut PgConnection,
+    call: &Row,
+    here: &[Participant],
+    now: i64,
+) -> Result<Vec<Id>> {
+    let mut found = Vec::new();
+    for person in here.iter().filter(|person| person.guest.is_none()) {
+        let (user, connect) = (&person.user, Permission::Connect);
+        let may = match access::allowed(db, user, connect, &call.scope(), now).await {
+            Ok(member) => member.permissions.ends_calls(),
+            Err(Error::Failure(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        if may || watch::hosted(state, db, call, user, now).await? {
+            found.push(user.clone());
+        }
+    }
+    for lead in watch::led_by(state, db, call, now).await? {
+        if !found.contains(&lead) {
+            found.push(lead);
+        }
+    }
+    Ok(found)
 }
 
 /// The calls as this account sees them. Whether it may is for the caller to ask.
@@ -40,11 +73,19 @@ async fn show(
     let silenced: HashSet<(String, String)> = sqlx::query_as::<_, (String, String)>(
         "SELECT call_id, user_id FROM call_limits WHERE call_id = ANY($1) AND silenced",
     )
-    .bind(names)
+    .bind(names.clone())
     .fetch_all(&mut *db)
     .await?
     .into_iter()
     .collect();
+    let put_out: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT call_id, removed FROM call_limits
+         WHERE call_id = ANY($1) AND user_id = $2 AND (removed OR displaced)",
+    )
+    .bind(names)
+    .bind(viewer.as_str())
+    .fetch_all(&mut *db)
+    .await?;
     let mut participants: HashMap<Id, Vec<Participant>> = HashMap::new();
     for seat in store::seats(db, &ids).await? {
         let own = seat.user == *viewer;
@@ -72,9 +113,30 @@ async fn show(
     for (call, user) in store::ringing(db, &ids).await? {
         ringing.entry(call).or_default().push(user);
     }
+    let mut reasons: HashMap<Id, PutOut> = HashMap::new();
+    for (call, removed) in put_out {
+        let Some(row) = rows
+            .iter()
+            .find(|row| row.id.as_str() == call && !row.over())
+        else {
+            continue;
+        };
+        let here = participants.get(&row.id).map_or(&[][..], Vec::as_slice);
+        // They have come back in the meantime.
+        if here.iter().any(|person| person.user == *viewer) {
+            continue;
+        }
+        let because = match removed {
+            true => PutOutBecause::Removed,
+            false => PutOutBecause::Meeting,
+        };
+        let ask = in_charge(state, db, row, here, now).await?;
+        reasons.insert(row.id.clone(), PutOut { because, ask });
+    }
     Ok(rows
         .into_iter()
         .map(|row| Call {
+            put_out: reasons.remove(&row.id),
             participants: participants.remove(&row.id).unwrap_or_default(),
             ringing: ringing.remove(&row.id).unwrap_or_default(),
             id: row.id,

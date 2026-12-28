@@ -7,6 +7,11 @@ use sqlx::PgConnection;
 
 pub(super) struct Gate;
 
+/// Whether someone may be in the call of a meeting now.
+pub(super) fn welcomes(meeting: &store::Row, standing: store::Standing, now: i64) -> bool {
+    standing.allowed && (meeting.is_open(now) || standing.early() || !meeting.is_live())
+}
+
 impl CallWatch for Gate {
     async fn moment(ctx: &mut Ctx, call: &CallInfo, moment: &CallMoment) -> Result<()> {
         match moment {
@@ -41,7 +46,7 @@ impl CallWatch for Gate {
                 None => Error::not_found(),
             });
         }
-        if !meeting.is_open(now) && !standing.early() && meeting.is_live() {
+        if !welcomes(&meeting, standing, now) {
             return Err(Error::new(Code::Denied, "This call hasn't started yet."));
         }
         Ok(Admission::Admitted)
@@ -60,15 +65,29 @@ impl CallWatch for Gate {
     }
 
     async fn hosts(db: &mut PgConnection, call: &CallInfo, user: &Id, now: i64) -> Result<bool> {
-        let Some(meeting) = store::of_call(db, &call.id).await? else {
+        let meeting = store::of_call(db, &call.id).await?;
+        let Some(meeting) = meeting.filter(|meeting| meeting.runs(now)) else {
             return Ok(false);
         };
         Ok(store::viewer(db, user, now).await?.hosts(&meeting))
     }
 
+    /// Whoever planned the meeting, for as long as they may run it.
+    async fn leads(db: &mut PgConnection, call: &CallInfo, now: i64) -> Result<Vec<Id>> {
+        let meeting = store::of_call(db, &call.id).await?;
+        let Some(meeting) = meeting.filter(|meeting| meeting.runs(now)) else {
+            return Ok(Vec::new());
+        };
+        match store::viewer(db, &meeting.created_by, now).await {
+            Ok(viewer) if viewer.hosts(&meeting) => Ok(vec![meeting.created_by]),
+            Ok(_) | Err(Error::Failure(_)) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// A host may wait for the others for as long as the meeting lasts.
     async fn holds_open(db: &mut PgConnection, call: &CallInfo, now: i64) -> Result<bool> {
         let meeting = store::of_call(db, &call.id).await?;
-        Ok(meeting.is_some_and(|meeting| meeting.is_live() && now < meeting.ends_at()))
+        Ok(meeting.is_some_and(|meeting| meeting.runs(now)))
     }
 }
