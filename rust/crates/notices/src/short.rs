@@ -67,7 +67,7 @@ macro_rules! object {
             None => $missing,
         }
     };
-    ($type:ident default { $($field:ident: $name:literal,)* }) => {
+    ($type:ident default { $($field:ident: $name:literal),* $(,)? }) => {
         impl $crate::short::Read for $type {
             fn of(data: &serde_json::Value) -> Option<Self> {
                 let (data, usual) = (data.as_object()?, Self::default());
@@ -75,7 +75,7 @@ macro_rules! object {
             }
         }
     };
-    ($type:ident { $($field:ident: $name:literal $(or $missing:expr)?,)* }) => {
+    ($type:ident { $($field:ident: $name:literal $(or $missing:expr)?),* $(,)? }) => {
         impl $crate::short::Read for $type {
             fn of(data: &serde_json::Value) -> Option<Self> {
                 let data = data.as_object()?;
