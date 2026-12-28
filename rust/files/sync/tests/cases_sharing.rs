@@ -275,10 +275,11 @@ both!(an_unshared_original_waits_for_a_person, |shared| {
 both!(a_moved_file_is_followed_only_when_asked, |shared| {
     let world = World::new(shared).await;
     let elsewhere = (!shared).then(|| SHARED.to_owned());
-    let mut state = world.fake.state();
-    let file = state.files.get_mut(&world.drive_file).unwrap();
-    file.drive = elsewhere.clone();
-    drop(state);
+    {
+        let mut state = world.fake.state();
+        let file = state.files.get_mut(&world.drive_file).unwrap();
+        file.drive = elsewhere;
+    }
     world.push("synthetic-U").await;
     let status = world.status().await;
     assert_eq!(status.reasons, ["the Drive file moved"]);
