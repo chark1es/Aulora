@@ -728,6 +728,14 @@ impl Sheets {
                 sheet.stale_charts |= stale_charts;
                 sheet.saved();
                 sheet.leaves = Some(now.ticks);
+                // An editor has the text that it sent. Of anything else it has to see what came
+                // of it, such as the results of formulas.
+                let text = sheet.shown.as_ref().map(|shown| shown.viewer);
+                let whole = sheet.has_content() && !matches!(text, Some(Viewer::Text(_)));
+                let rests = sheet.unsaved().is_none() && sheet.views > 0;
+                if let Some(revision) = sheet.current.filter(|_| whole && rests) {
+                    sheet.read(hub, revision);
+                }
             }
             (Effect::Later(at), _) => {
                 sheet.leaves = Some(at);
