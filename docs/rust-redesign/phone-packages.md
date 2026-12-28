@@ -73,11 +73,19 @@ take over stays until the person has seen or copied it. Nobody has built that ye
 
 ## Calls
 
-The repository's variable `AULORA_RELEASE_CALLS` is the one switch. Leave it unset: only the libwebrtc without H.264 may
-be handed out, and that waits for the owner's yes. Until calls are in both apps, `true` stops the build.
+The repository's variable `AULORA_RELEASE_CALLS` is the one switch. **Leave it unset until the owner says yes** to handing
+out an app with libwebrtc in it. On an iPhone nothing else is missing then: `package.sh --calls` builds it, with the
+microphone, the sound in the background and what Apple's privacy manifest needs, and `check.py --calls` looks for all of
+that. Android still refuses in [`build.sh`](../../rust/apps/mobile-android/build.sh).
+
+[LiveKit's archives for phones](../../rust/crates/media/webrtc-without-h264.md#what-brings-them-in) are built without H.264,
+so they need no build of ours. The check of the iPhone's package looks for its codecs in the finished app all the same.
 
 Without calls, a package names no microphone, no sound in the background and no service in the foreground. The checks
-refuse one that does, because Apple and Google ask about each of them.
+refuse one that does, because Apple and Google ask about each of them. An iPhone's package names
+`remote-notification` in any case: a push without a text takes away what was read on another device.
+[`rust-ios-calls.yml`](../../.github/workflows/rust-ios-calls.yml) packages the iPhone app with calls, checks it, and sees
+that the check for one without calls refuses it.
 
 ## What only the owner can set up or confirm
 

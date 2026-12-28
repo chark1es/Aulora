@@ -526,7 +526,6 @@ pub fn typed(kind: Kind) -> String {
     app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
 }
 
-/// Lets the client decide something, if the app has started.
 /// A silent push came. What the process for pushes has shown is taken over first, so that it can go
 /// too.
 pub fn pushed(server: &str, wake: Option<Id>, kind: &str, mtm: MainThreadMarker) {
@@ -539,6 +538,7 @@ pub fn pushed(server: &str, wake: Option<Id>, kind: &str, mtm: MainThreadMarker)
     });
 }
 
+/// Lets the client decide something, if the app has started.
 pub fn tell(decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
     if let Some(app) = running() {
         app.run(decide);

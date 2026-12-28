@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks that an .ipa from sign.py can replace 1.x, and has what the store asks for.
 
-Usage: apps/mobile-ios/check.py <ipa>
+Usage: apps/mobile-ios/check.py [--calls] <ipa>
+With --calls it has voice calls. One without them must not ask for anything of theirs.
 RELEASE_VERSION is what the version has to be, also in what the app tells servers.
 With AULORA_RELEASE_BUILD=true it has to be signed for the store too. It names every problem.
 """
@@ -25,7 +26,14 @@ REASONS = {
     "NSPrivacyAccessedAPICategoryDiskSpace": {"statfs", "statvfs", "fstatfs", "fstatvfs"},
     "NSPrivacyAccessedAPICategoryUserDefaults": {"OBJC_CLASS_$_NSUserDefaults"},
 }
+# What iOS may start the app for. A push without a text takes away what was read elsewhere.
+MODES = {"remote-notification"}
+CALL_MODES = {"audio"}
 RELEASE = os.environ.get("RELEASE_VERSION", "")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "crates/media"))
+sys.dont_write_bytecode = True
+import webrtc_build  # noqa: E402
+
 problems = []
 
 
@@ -39,7 +47,7 @@ def run(*command):
     return done.stdout + done.stderr if done.returncode == 0 else ""
 
 
-def check_info(info):
+def check_info(info, calls):
     need(info["CFBundleIdentifier"] == "dev.spwnd.aulora", "the ID isn't that of 1.x")
     need(info["CFBundleDisplayName"] == "Aulora", "the name isn't Aulora")
     # 1.x counts its runs from 1, and the store takes only what is above.
@@ -59,8 +67,23 @@ def check_info(info):
     for key in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription",
                 "NSPhotoLibraryAddUsageDescription"):
         need(info.get(key), f"iOS would end the app, or say nothing: {key} is missing")
-    for key in ("UIBackgroundModes", "NSMicrophoneUsageDescription"):
-        need(key not in info, f"it names {key} and has no calls")
+    wanted = MODES | CALL_MODES if calls else MODES
+    modes = info.get("UIBackgroundModes", [])
+    need(sorted(modes) == sorted(wanted), f"its background modes are {modes}, not {sorted(wanted)}")
+    asks = bool(info.get("NSMicrophoneUsageDescription"))
+    need(asks == calls, "iOS would end the app in a call" if calls
+         else "it asks for the microphone and has no calls")
+
+
+def check_calls(app, info, calls):
+    """Whether libwebrtc is in it, and nothing of what may not be handed out."""
+    program = app / info["CFBundleExecutable"]
+    has = b"RTCPeerConnectionFactory" in program.read_bytes()
+    need(has == calls, "there is no libwebrtc in it" if calls else "libwebrtc is in it")
+    try:
+        webrtc_build.check_absent(program)
+    except webrtc_build.Refused as problem:
+        need(False, str(problem))
 
 
 def check_program(app, info):
@@ -119,13 +142,15 @@ def check_signature(app):
 
 
 def main():
+    calls = sys.argv[1] == "--calls"
     with tempfile.TemporaryDirectory() as folder:
         # Not with Python, which would forget what is a program.
-        subprocess.run(["/usr/bin/unzip", "-q", sys.argv[1], "-d", folder], check=True)
+        subprocess.run(["/usr/bin/unzip", "-q", sys.argv[-1], "-d", folder], check=True)
         app = pathlib.Path(folder, "Payload/Aulora.app")
         info = plistlib.loads((app / "Info.plist").read_bytes())
-        check_info(info)
+        check_info(info, calls)
         check_program(app, info)
+        check_calls(app, info, calls)
         check_push(app, info)
         for file in ("Assets.car", "Legal/LICENSE", "Legal/NOTICE", "dmsans-OFL.txt",
                      "spacegrotesk-OFL.txt", *info["UIAppFonts"]):

@@ -255,17 +255,17 @@ phone would have ended the call. The decision has two parts.
 - Whoever comes back to the app finds its line about the call, with a way into it.
 - The own camera pauses in the background, and the others see that it does.
 - Whoever refuses the microphone can still listen.
-- Something else can take the sound, such as a phone call, and iOS promises no word when that is over. So the app tries to
-  get it back whenever it comes to the front, and the call has a button for it, "Go on". Android does the same.
+- Something else can take the sound, such as a phone call, and iOS promises no word when that is over. So the app tries
+  to get it back whenever it comes to the front, and the call has a button for it, "Go on". Android does the same.
 - Android behaves the same, and has a notification for it.
 
 **The sentences about a transcript stand above everything that scrolls.** Nobody hears a person before all of these
-sentences have stood on their screen for three seconds. [`fitting`](../../rust/crates/screens/src/fitting.rs) decides that
-for both phones: a text that is cut off, or that a ringing call lies on, doesn't count. With very large letters only the
-first button and "Leave call" stay below, and the others scroll with the people.
+sentences have stood on their screen for three seconds. [`fitting`](../../rust/crates/screens/src/fitting.rs) decides
+that for both phones: a text that is cut off, or that a ringing call lies on, doesn't count. With very large letters only
+the first button and "Leave call" stay below, and the others scroll with the people.
 
-**The background mode for pushes: yes.** `remote-notification` lets a push without a text take away a notice that was read
-on another device. iOS starts the app for that without showing it. The app asks its server what is over, and shows
+**The background mode for pushes: yes.** `remote-notification` lets a push without a text take away a notice that was
+read on another device. iOS starts the app for that without showing it. The app asks its server what is over, and shows
 nothing. Apple drops some of these pushes, so the app asks again whenever somebody opens it.
 
 **CallKit: not in 2.0.** It would add ringing like a phone call while the app is closed, and controls on the lock
@@ -280,6 +280,9 @@ Chinese App Store.
 For the review notes of the first build with calls. Cameras, picture-in-picture and sharing need words of their own when
 they come:
 
+> Aulora declares the background mode "remote-notification" so that a notification disappears from this device once the
+> person has read the message on another one. Such a push shows nothing, and is used for nothing else.
+>
 > Aulora declares the background mode "audio" for voice calls between members of a workspace. When someone is in a call
 > and locks the phone or opens another app, they go on hearing the others, and the others go on hearing them. The mode
 > is not used for anything else: the audio session starts when someone joins a call, and ends with it. iOS shows its

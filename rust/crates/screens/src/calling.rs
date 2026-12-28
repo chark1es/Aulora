@@ -581,7 +581,8 @@ impl Client {
             holds: goes_on
                 && calling.tuning.settings.push_to_talk
                 && !view.media.muted
-                && !view.media.deafened,
+                && !view.media.deafened
+                && !view.interrupted,
             is_talking: calling.talks,
             is_reduced: goes_on && reduced.is_some(),
             camera: calling.camera.describe(&view),

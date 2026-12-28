@@ -20,6 +20,9 @@ it is the only condition on the H.264 target's dependencies on
 | iOS | `false` | no |
 | Android | `false` | no |
 
+**So calls on phones need no build of ours.** The packages for a release take LiveKit's archive for the iPhone, and
+[`check.py`](../../apps/mobile-ios/check.py) looks for these names in the finished app.
+
 LiveKit's own phone archives are therefore the evidence that switching it off is
 enough. The iOS device and Android ARM archives of this release list neither
 library and contain none of the names that `webrtc_build.py` looks for, while the
