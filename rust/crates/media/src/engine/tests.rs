@@ -824,11 +824,29 @@ fn whoever_hid_their_room_shows_it_only_after_a_yes() {
             join_with_camera: true,
             ..plain()
         };
-        // Without an effect, the camera goes on by itself.
-        let mut rig = Rig::new(left.clone());
-        *rig.server.video.lock().unwrap() = true;
-        rig.join().await;
-        rig.until("the camera", |view| view.media.camera).await;
+        // Without an effect, the camera goes on by itself for whoever chose that, in every call.
+        for video in [true, false] {
+            let mut rig = Rig::new(left.clone());
+            *rig.server.video.lock().unwrap() = video;
+            rig.join().await;
+            rig.until("the camera", |view| view.media.camera).await;
+        }
+        // Nobody else is seen, and least of all in a video call. Nor whoever said so just now.
+        for (settings, says) in [(plain(), None), (left.clone(), Some(false))] {
+            let mut rig = Rig::new(settings);
+            *rig.server.video.lock().unwrap() = true;
+            let target = JoinTarget::Call("c1".into());
+            rig.engine.send(Command::Join(target));
+            if let Some(on) = says {
+                rig.engine.send(Command::Camera(on));
+            }
+            rig.until("joining", |view| view.phase == Phase::Connected)
+                .await;
+            rig.engine.send(Command::Mute(true));
+            let view = rig.until("muting", |view| view.media.muted).await;
+            assert!(!view.media.camera, "{says:?}");
+            assert_eq!(*rig.room.pictures.lock().unwrap(), 0);
+        }
 
         let hidden = Settings {
             background_effect: BackgroundEffect::Blur,
