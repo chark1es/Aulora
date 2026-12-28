@@ -1,7 +1,7 @@
 //! Tells the rules what happened, and carries out what they decide.
 use crate::{
     device, goal,
-    page::Page,
+    page::{self, Page},
     rules::Rules,
     sound,
     stage::{self, Stage},
@@ -78,7 +78,8 @@ fn matters(news: &News) -> bool {
                 || stream.starts_with("user:")
                 || stream.starts_with("activity:")
         }
-        News::Signal { .. } => false,
+        News::Done { op, .. } | News::Failed { op, .. } => page::is_answered(op),
+        News::Signal { .. } | News::Absent { .. } => false,
         _ => true,
     }
 }

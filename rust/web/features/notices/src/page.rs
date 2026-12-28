@@ -15,7 +15,25 @@ use aulora_web_shell::Shell;
 use aulora_web_workspace::{Standing as Here, Workspace, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
+
+thread_local! {
+    /// The commands of the rules that are on their way.
+    static SENT: RefCell<Vec<Id>> = const { RefCell::new(vec![]) };
+}
+
+/// Whether the rules sent this command, whose answer is here. They hear of nobody else's:
+/// after each piece of news they go over every channel, and a board or an import can send
+/// hundreds of commands.
+pub(crate) fn is_answered(op: &Id) -> bool {
+    SENT.with_borrow_mut(|sent| {
+        let at = sent.iter().position(|own| own == op);
+        at.map(|at| sent.swap_remove(at)).is_some()
+    })
+}
 
 /// What a name is until it is known.
 const UNKNOWN: &str = "…";
@@ -82,6 +100,7 @@ impl Page {
         self.number += 1;
         self.user = user;
         self.met = false;
+        SENT.with_borrow_mut(Vec::clear);
         self.lists.names.clear();
         self.lists.wanted.set(BTreeSet::new());
         self.stale = true;
@@ -221,6 +240,7 @@ impl Host for Page {
         self.account(number)?;
         let (op, live) = (new_id(), self.shell.live());
         let own = op.clone();
+        SENT.with_borrow_mut(|sent| sent.push(op.clone()));
         // The engine hears the answer with the other news.
         spawn_local(async move {
             let _ = live.send(own, name, args).await;

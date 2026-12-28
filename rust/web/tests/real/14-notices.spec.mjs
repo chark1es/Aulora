@@ -51,11 +51,13 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   await expect(cards(page)).toHaveCount(1);
   await expect(cards(page)).toContainText("Theo Park in #levels");
   await expect(cards(page)).toContainText("please look at the map");
-  await expect(page).toHaveTitle(/^\(\d+\) Notifications · Aulora$/);
+  await expect(page).toHaveTitle("(1) Notifications · Aulora");
   await cards(page).getByRole("button", { name: "Open" }).click();
   await expect(heading(page)).toHaveText(/^levels/);
   await expect(row(page, "please look at the map")).toBeVisible();
   await expect(cards(page)).toHaveCount(0);
+  // Once it was read, nothing waits any more.
+  await expect(page).toHaveTitle(/^levels/);
 
   // What is in front of someone needs no notice, and another channel does.
   await name(theo, quiet, owner, "thank you");
@@ -66,6 +68,8 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   await expect(cards(page)).toContainText("and over here");
   await cards(page).getByRole("button", { name: "Dismiss" }).click();
   await expect(cards(page)).toHaveCount(0);
+  // Whoever puts a notice away hasn't read the message.
+  await expect(page).toHaveTitle(/^\(1\) levels/);
 });
 
 test("a mute holds in every browser of a person", async ({ owner, member, newChannel, browser, contextOptions }) => {
