@@ -519,7 +519,7 @@ impl Run {
         let sql = format!(
             "SELECT drive, up_to_mib, sent, missing, median, longest FROM ({report}) AS report"
         );
-        let rows = sqlx::query_as::<_, Row>(&sql);
+        let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql));
         let rows = rows.fetch_all(&self.base.pool).await.map_err(said)?;
         let ms = |time: Option<i64>| time.map_or_else(|| "–".into(), |ms| format!("{ms} ms"));
         let line = |(_, up_to, sent, missing, median, longest): Row| {
