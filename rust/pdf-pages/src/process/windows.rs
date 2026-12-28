@@ -11,6 +11,7 @@ use std::{
     },
     path::Path,
     ptr::{null, null_mut},
+    sync::{Mutex, PoisonError},
 };
 use windows_sys::Win32::{
     Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation},
@@ -68,6 +69,9 @@ struct Container(PSID);
 
 impl Container {
     fn open() -> io::Result<Self> {
+        // Two at once would find each other's half made.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let name = wide(NAME);
         let mut sid = null_mut();
         // SAFETY: the texts end with a zero, no capability is given, and `sid` is a place
@@ -142,6 +146,20 @@ impl Drop for Attributes {
     }
 }
 
+/// The app's variables can hold secrets. Windows itself needs these two: without the first
+/// it starts nothing in a container, and replaces it with the container's own folder.
+fn variables() -> Vec<u16> {
+    let mut all = Vec::new();
+    for (name, usual) in [("LOCALAPPDATA", "C:\\"), ("SystemRoot", "C:\\Windows")] {
+        let mut variable = OsString::from(name);
+        variable.push("=");
+        variable.push(std::env::var_os(name).unwrap_or_else(|| usual.into()));
+        all.extend(wide(variable));
+    }
+    all.push(0);
+    all
+}
+
 fn job(memory: u64) -> io::Result<OwnedHandle> {
     // SAFETY: both arguments may be null. The handle is new and belongs to nobody else.
     let job = unsafe {
@@ -214,12 +232,7 @@ pub(crate) fn start(program: &Path, memory: u64) -> io::Result<Started> {
     startup.StartupInfo.hStdInput = handles[0];
     startup.StartupInfo.hStdOutput = handles[1];
     startup.lpAttributeList = attributes.0.as_mut_ptr().cast();
-    // The app's variables can hold secrets. Windows itself needs this one.
-    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let mut root = OsString::from("SystemRoot=");
-    root.push(system);
-    let mut variables = wide(root);
-    variables.push(0);
+    let variables = variables();
     let (path, folder) = (wide(program), program.parent().map(wide));
     let mut command = wide("\"aulora-pdf-worker\"");
     let mut made = PROCESS_INFORMATION::default();

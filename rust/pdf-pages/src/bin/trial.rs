@@ -169,14 +169,16 @@ fn hostility(setup: &Setup) -> bool {
         );
     }
     let (good, mut dice) = (report(3), Dice(0x0a11_ce55));
-    let mut ended = 0;
-    let mut wrong = 0;
+    let (mut drawn, mut ended, mut wrong) = (0, 0, 0);
     for _ in 0..DAMAGED {
         let (fine, said) = survives(&setup, &damaged(&good, &mut dice));
         wrong += usize::from(!fine);
+        drawn += usize::from(said == "drawn");
         ended += usize::from(said == Fault::Ended.to_string());
     }
-    let found = format!("{ended} ended the process, {wrong} did more");
+    let refused = DAMAGED - drawn - ended - wrong;
+    let found =
+        format!("{drawn} drawn, {refused} refused, {ended} ended the process, {wrong} did more");
     let what = format!("{DAMAGED} files with random damage");
     row(&what, found, "0 do more", Some(wrong == 0));
     all && wrong == 0
