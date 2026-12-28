@@ -473,6 +473,63 @@ fn signed_in(phone: &Phone) -> Outcome {
 }
 
 /// Nothing of the account is left, also in the next process.
+/// Someone makes a note and writes in it: the first screen with fields that others can change
+/// too. What they typed stays through a rotation, and gets a mark for Markdown where the cursor
+/// is.
+pub fn writes_a_note(phone: &Phone) -> Outcome {
+    const NAME: &str = "Name of the note";
+    const TITLE: &str = "Title";
+    const TEXT: &str = "Text, with Markdown";
+    signed_in(phone)?;
+    let row = phone.find_start("Notes")?;
+    phone.press(row.label())?;
+    press_button(phone, "New note")?;
+    field(phone, TITLE)?;
+    phone.set_text(TITLE, NAME)?;
+    press_button(phone, "Create")?;
+
+    // It opens in the text, which is empty, with the keyboard.
+    let text = phone.until("the text of the note", 20, || {
+        Ok(phone.app()?.into_iter().find(|node| node.hint == TEXT))
+    })?;
+    ensure!(text.text.is_empty(), "a new note has “{}” in it", text.text);
+    let title = field(phone, TITLE)?;
+    ensure!(title == NAME, "the note is called “{title}”");
+    phone.until("the cursor in the text", 10, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes
+            .find(|node| node.hint == TEXT && node.focused)
+            .map(drop))
+    })?;
+    audit(phone, "a page", &[("Back", BUTTON), ("Bold", BUTTON)])?;
+    phone.picture("note-written")?;
+
+    let keyboard = phone.connect()?;
+    keyboard.commit("Bring ")?;
+    press_button(phone, "Bold")?;
+    keyboard.commit("maps")?;
+    holds(phone, TEXT, "Bring **maps**")?;
+    phone.rotate(1)?;
+    holds(phone, TEXT, "Bring **maps**")?;
+    phone.rotate(0)?;
+    holds(phone, TEXT, "Bring **maps**")?;
+    phone.find("Saved")?;
+
+    // The same words as rows, without the marks.
+    press_button(phone, "Done")?;
+    phone.find("Bring maps")?;
+    phone.picture("note-read")
+}
+
+fn holds(phone: &Phone, hint: &str, wanted: &str) -> Outcome {
+    let mut last = String::new();
+    let found = phone.until("text in the field", 10, || {
+        last = field(phone, hint)?;
+        Ok((last == wanted).then_some(()))
+    });
+    found.map_err(|_| format!("“{hint}” holds “{last}”, not “{wanted}”"))
+}
+
 /// This server has no calls, so nobody can come into one here. The button is there once the
 /// server has said so, and a press on it tells why, without taking away what someone writes.
 pub fn explains_calls(phone: &Phone) -> Outcome {
