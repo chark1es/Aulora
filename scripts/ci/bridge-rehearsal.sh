@@ -110,8 +110,12 @@ step_start() {
   set_env "$file" OWNER_PASSWORD "$(cat "$ROOT/owner-password")"
   set_env "$file" SEND_RATE_LIMIT 100000
   set_env "$file" UPLOAD_RATE_LIMIT 100000
-  in_stack live ./deploy.sh --pull-images
-  # deploy.sh builds locally when a pull fails, which would not be 1.9.1 as released.
+  # As install.sh does it. The deploy.sh of 1.9.1 stops with "Expected one engine
+  # image": its Compose call also lists the images of the engine's dependencies.
+  in_stack live docker compose pull --quiet
+  in_stack live docker compose up -d --no-build
+  # `setup` may have just made the tokens these two read.
+  in_stack live docker compose up -d --no-deps --force-recreate bot-runner transcriber
   local web
   web="$(in_stack live docker compose ps -q web)"
   docker inspect --format '{{.Config.Image}}' "$web" | grep -q 'aulora-web:1\.9\.1$' \

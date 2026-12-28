@@ -43,14 +43,17 @@ images and never sets it.
 ## 1. `start` — the published 1.9.1
 
 ```sh
-git checkout v1.9.1 && ./deploy.sh --pull-images
+git checkout v1.9.1 && docker compose pull && docker compose up -d --no-build
 ```
+
+The `deploy.sh` of 1.9.1 stops with "Expected one engine image", so this installs as
+`install.sh` does.
 
 **True afterwards:** the server answers, runs the published 1.9.1 images and has one owner.
 
 | If not | Do this |
 | --- | --- |
-| The images can't be pulled | `deploy.sh` builds them instead, and the step then stops. Check the network and run `clean`, then `start` |
+| The images can't be pulled | The step stops. Check the network and run `clean`, then `start` |
 | A port is in use | Stop whatever holds 13210, 13211, 15432, 18080, 19000 or 19001 |
 | `docker compose` can't read `.env` | You aren't root. `setup` takes ownership of that file. This also holds for a real server |
 
