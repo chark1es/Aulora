@@ -105,6 +105,9 @@ pub enum Command {
     Deafen(bool),
     /// The push-to-talk key went down or up.
     Talk(bool),
+    /// The system took the sound away, such as for a phone call, or gave it back.
+    /// Nothing is sent or played meanwhile, and what the person chose stays.
+    Interrupted(bool),
     Camera(bool),
     Share(SourceId),
     StopSharing,
@@ -219,6 +222,8 @@ pub struct CallView {
     pub media: MediaFlags,
     /// The microphone is really being sent now.
     pub transmitting: bool,
+    /// See [`Command::Interrupted`]. Others see us as muted.
+    pub interrupted: bool,
     pub sharing_sound: Option<SystemAudio>,
     /// What our share is sent in: something that everyone here can show.
     pub sharing_codec: Option<VideoCodec>,
@@ -486,6 +491,10 @@ struct Driver {
     voice: Option<Voice>,
     testing_microphone: bool,
     talking: bool,
+    interrupted: bool,
+    /// Where the system records by itself: the microphone was opened on this
+    /// connection.
+    opened: bool,
     /// None of our sound may leave yet. Each call has its own, so that a capture
     /// of the last one that is still closing stays silent.
     hold: Arc<AtomicBool>,
@@ -560,6 +569,8 @@ impl Driver {
             voice: None,
             testing_microphone: false,
             talking: false,
+            interrupted: false,
+            opened: false,
             hold: Arc::default(),
             dictation: None,
             dictations: 0,
@@ -738,6 +749,12 @@ impl Driver {
                 self.apply_microphone();
                 vec![]
             }
+            Command::Interrupted(interrupted) => {
+                self.interrupted = interrupted;
+                self.apply_sound();
+                self.apply_microphone();
+                vec![]
+            }
             Command::Camera(on) => {
                 if on {
                     self.governor.camera_restarted();
@@ -877,11 +894,18 @@ impl Driver {
                     _ if link != self.link || !self.rights.speak => {}
                     Ok(sink) => {
                         self.solve(Problem::NotSent(Source::Microphone).kind());
+                        // It can have changed while this was on its way.
+                        if let Some(connection) = &self.connection {
+                            connection.set_muted(self.is_muted());
+                        }
                         if let Some(voice) = &self.voice {
                             voice.send_to(Some(sink));
                         }
                     }
-                    Err(error) => self.not_sent(Source::Microphone, &error),
+                    Err(error) => {
+                        self.opened = false;
+                        self.not_sent(Source::Microphone, &error);
+                    }
                 }
                 vec![]
             }
@@ -1141,7 +1165,9 @@ impl Driver {
         self.meter = LinkMeter::default();
         self.next_sample = self.now() + SAMPLE_MS;
         self.follow_roster();
-        connection.set_deafened(self.media.deafened);
+        connection.set_deafened(self.media.deafened || self.interrupted);
+        connection.set_muted(self.is_muted());
+        self.opened = false;
         for (track, size) in &self.shown {
             connection.show(track, Some(*size));
         }
@@ -1188,6 +1214,7 @@ impl Driver {
                 voice.send_to(None);
             }
             self.unpublish(Source::Microphone);
+            self.opened = false;
             self.solve(Problem::NotSent(Source::Microphone).kind());
             self.problem(refused(Source::Microphone));
         }
@@ -1212,7 +1239,15 @@ impl Driver {
         if !self.rights.speak {
             return;
         }
-        let (link, muted) = (self.link, self.media.muted);
+        if self.hosts.transport.records() {
+            // The system asks the person when it opens, and shows that it is open. So
+            // only once they can be heard, and whoever only listens is never asked.
+            if self.opened || !self.transmitting() {
+                return;
+            }
+            self.opened = true;
+        }
+        let (link, muted) = (self.link, self.is_muted());
         self.in_order(
             Box::pin(async move { connection.publish_microphone(muted).await }),
             move |answer| Some(Done::Microphone(link, answer)),
@@ -1311,7 +1346,7 @@ impl Driver {
             muted: self.settings.join_muted || !self.rights.speak,
             ..MediaFlags::default()
         };
-        self.shared.mixer.set_deafened(false);
+        self.shared.mixer.set_deafened(self.interrupted);
         self.shared.mixer.set_volume(self.settings.output_volume);
         self.follow_voice();
         self.apply_microphone();
@@ -1369,6 +1404,7 @@ impl Driver {
     fn transmitting(&self) -> bool {
         self.session.call().is_some()
             && !self.session.holds_sound()
+            && !self.interrupted
             && !self.media.muted
             && !self.media.deafened
             && (!self.settings.push_to_talk || self.talking)
@@ -1379,7 +1415,7 @@ impl Driver {
         if self.session.call().is_none() {
             return;
         }
-        let held = self.session.holds_sound();
+        let held = self.session.holds_sound() || self.interrupted;
         if self.hold.swap(held, Ordering::Relaxed) != held {
             self.apply_microphone();
         }
@@ -1440,17 +1476,31 @@ impl Driver {
             voice.transmit(self.transmitting());
         }
         if let Some(connection) = &self.connection {
-            // Push-to-talk sends silence between words instead, which costs next
-            // to nothing and starts without a delay.
-            connection.set_muted(self.media.muted);
+            connection.set_muted(self.is_muted());
         }
+        if self.hosts.transport.records() {
+            self.publish_microphone();
+        }
+    }
+
+    /// Whether the track is stopped. Push-to-talk and the notice about a transcript
+    /// send silence instead, which costs next to nothing and starts without a delay.
+    /// That is no use where the system records by itself.
+    fn is_muted(&self) -> bool {
+        let silent = self.hosts.transport.records() && !self.transmitting();
+        self.media.muted || self.interrupted || silent
     }
 
     fn set_deafened(&mut self, deafened: bool) {
         self.media.deafened = deafened;
-        self.shared.mixer.set_deafened(deafened);
+        self.apply_sound();
+    }
+
+    fn apply_sound(&self) {
+        let silent = self.media.deafened || self.interrupted;
+        self.shared.mixer.set_deafened(silent);
         if let Some(connection) = &self.connection {
-            connection.set_deafened(deafened);
+            connection.set_deafened(silent);
         }
     }
 
@@ -1710,11 +1760,15 @@ impl Driver {
 
     /// Tells the server what changed, and the window.
     fn refresh(&mut self) {
+        let told = MediaFlags {
+            muted: self.media.muted || self.interrupted,
+            ..self.media
+        };
         if let Some((call, seat)) = self.session.seat()
-            && self.reported != Some(self.media)
+            && self.reported != Some(told)
         {
-            self.reported = Some(self.media);
-            self.reports.send_replace(Some((call, seat, self.media)));
+            self.reported = Some(told);
+            self.reports.send_replace(Some((call, seat, told)));
         }
         let view = self.view();
         self.publish.send_if_modified(|current| {
@@ -1779,6 +1833,7 @@ impl Driver {
             transcriber: self.transcriber(),
             media: self.media,
             transmitting,
+            interrupted: self.interrupted,
             sharing_sound: self
                 .share
                 .as_ref()

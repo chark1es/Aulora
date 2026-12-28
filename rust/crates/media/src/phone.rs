@@ -1,10 +1,11 @@
-//! Foreground calls on iOS and Android (audit M06): sound only.
+//! Calls on iOS and Android (audit M06): sound only so far.
 //!
 //! libwebrtc opens the microphone and speaker itself, which gives the phone's
 //! own echo cancellation, and the system routes them to the speaker, earpiece or
-//! Bluetooth. The app sets the audio mode, asks for the microphone and passes on
-//! interruptions as [`crate::engine::Command::Mute`] and `Deafen`. Cameras,
-//! sharing and calls in the background are deferred by the plan.
+//! Bluetooth. The app sets the audio mode, keeps the call going in the background,
+//! and passes on interruptions as [`crate::engine::Command::Interrupted`]. It asks
+//! for the microphone before the first `Mute(false)`; the engine opens it only once
+//! someone can be heard. Cameras and sharing are still to come.
 
 use std::sync::Arc;
 
