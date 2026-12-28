@@ -136,7 +136,10 @@ jobs:
           - suite: crash
             tests: --test crash
           - suite: simulation
-            tests: --test simulation
+            tests: --test simulation seeded_histories
+          # Each bug planted on purpose has to be found. They print their seeds.
+          - suite: planted
+            tests: --test simulation catches_ -- --nocapture
           - suite: interleaved
             tests: --test interleaved
           - suite: ordinary
@@ -197,6 +200,8 @@ jobs:
           - { test: interleaved, only: interleaved_histories, first: 1001, count: 500 }
           - { test: interleaved, only: interleaved_histories, first: 1501, count: 500 }
           - { test: ordinary, only: everyday_use, first: 1, count: 600 }
+          # Where the search for each planted bug should start.
+          - { test: simulation, only: catches_, first: 1, count: 1 }
     env:
       SIM_FIRST: ${{ matrix.first }}
       SIM_HISTORIES: ${{ matrix.count }}
