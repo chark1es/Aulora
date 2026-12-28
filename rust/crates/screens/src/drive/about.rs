@@ -6,7 +6,8 @@ use aulora_client_files::{rights::Rights, viewer::Viewer};
 use aulora_drive::{Fresh, Sheet};
 
 use super::{
-    Act, Desk, LOADING, action, age, changing, conflicts, listing, name, place, sort, weight, who,
+    Act, Desk, LOADING, action, age, changing, conflicts, listing, moving, name, place, sort,
+    weight, who,
 };
 use crate::{
     Numbers,
@@ -74,7 +75,9 @@ fn rows(account: &Account, desk: &Desk, (sheet, file): (&Sheet, &File), list: &m
     } else {
         copies(number, desk, (sheet, file), list);
     }
+    moving::offer_version(account, file, list);
     changing::offer(account, file, list);
+    moving::offer(account, desk, list);
 }
 
 fn copies(number: u64, desk: &Desk, (sheet, file): (&Sheet, &File), list: &mut List<'_>) {

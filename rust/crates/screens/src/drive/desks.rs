@@ -1,6 +1,6 @@
 //! `aulora-drive` for every account that is signed in, and what its screens need of it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use aulora_account::{Accounts, Bytes, Now, Told};
 use aulora_api::{
@@ -10,12 +10,14 @@ use aulora_api::{
 use aulora_client_files::{
     pages::MOST_BYTES,
     viewer::{Can, Pdf, Viewer},
+    words::clean,
 };
-use aulora_drive::{Disk, Drive, Runner, Say, Step, Take, To};
+use aulora_drive::{Disk, Drive, Finding, Going, Runner, Say, Stage, Step, Take, To, others_read};
 use aulora_storage::{Account as Owner, Store};
 
 use super::{
-    Pane, Text,
+    Goes, Pane, Text,
+    adding::{Adding, Settled},
     changing::{CLEANED, Doing, MOST_IN_NAME, known_name},
     loads::{Loads, State},
     paging::Paging,
@@ -24,7 +26,7 @@ use super::{
 use crate::{
     Errand,
     chat::Hint,
-    files::{self, Chore},
+    files::{self, Chore, Picked},
     finding::PAUSE,
     input::Held,
     keeping::{Keeper, What as Kept},
@@ -84,6 +86,51 @@ impl Job {
     }
 }
 
+/// Work with the copies of files that someone adds, away from the main thread.
+#[derive(Debug, PartialEq)]
+pub enum Copying {
+    /// These bytes for the server.
+    Read {
+        account: u64,
+        read: aulora_drive::Read,
+    },
+    /// Whether it says where it was taken.
+    Look {
+        account: u64,
+        file: u64,
+        source: String,
+    },
+    /// Take that out.
+    Clean {
+        account: u64,
+        file: u64,
+        source: String,
+    },
+    /// Nobody needs this copy any more.
+    Free(String),
+    /// Once after a start: delete every other one, but none that this run has made.
+    KeepOnly(BTreeSet<String>),
+}
+
+/// What came of it.
+#[derive(Debug, PartialEq)]
+pub enum Copied {
+    /// Nothing if it can't be read any more.
+    Read {
+        read: aulora_drive::Read,
+        bytes: Option<Bytes>,
+    },
+    Looked {
+        file: u64,
+        finding: Finding,
+    },
+    /// Its new size, or nothing if that didn't work.
+    Cleaned {
+        file: u64,
+        size: Option<u64>,
+    },
+}
+
 /// What the screens of one account need now.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Wanted {
@@ -94,6 +141,8 @@ pub(super) struct Wanted {
     pub versions: Vec<Id>,
     pub old: Vec<(Id, i64)>,
     pub questions: Vec<u64>,
+    /// The same about files that someone adds.
+    pub tellings: Vec<u64>,
     /// The first screen, with its search.
     pub is_searched: bool,
 }
@@ -104,6 +153,7 @@ pub(super) enum Gone {
     Name(Id),
     File(Id),
     Question(u64),
+    Telling(u64),
 }
 
 impl Gone {
@@ -112,6 +162,7 @@ impl Gone {
             Self::Name(file) => *pane == Pane::Name(file.clone()),
             Self::File(file) => pane.file() == Some(file),
             Self::Question(act) => *pane == Pane::Question(*act),
+            Self::Telling(group) => *pane == Pane::Telling(*group),
         }
     }
 }
@@ -129,6 +180,9 @@ pub(crate) struct Desk {
     readings: BTreeMap<Id, Reading>,
     pub(super) paging: Paging,
     loads: Loads,
+    pub(super) adding: Adding,
+    /// The copies that an earlier run left are looked through.
+    has_swept: bool,
     old: BTreeMap<(Id, i64), Reading>,
     channels: Vec<Id>,
     /// What someone changes, until the server has answered.
@@ -171,6 +225,8 @@ impl Desk {
             readings: BTreeMap::new(),
             paging: Paging::default(),
             loads: Loads::default(),
+            adding: Adding::default(),
+            has_swept: false,
             old: BTreeMap::new(),
             channels: vec![],
             acts: BTreeMap::new(),
@@ -242,6 +298,13 @@ impl Desk {
         }
     }
 
+    /// Something is on its way, in either direction.
+    fn is_moving(&self) -> bool {
+        let is_going = |own: &Going| matches!(own.stage, Stage::Going | Stage::Saving);
+        let is_sending = self.drive().uploads().iter().any(is_going);
+        is_sending || self.adding.is_busy() || !self.loads.is_empty()
+    }
+
     /// Whether what stands in the field hasn't been looked for yet.
     pub fn is_waiting(&self) -> bool {
         self.look_at.is_some()
@@ -304,15 +367,14 @@ impl Desk {
                 out.chores.push(self.part(part));
                 return whole;
             }
-            Disk::Free(source) => {
-                let free = |owner: &String| Chore::Free {
-                    owner: owner.clone(),
-                    source,
-                };
-                out.chores.extend(self.owner.as_ref().map(free));
+            Disk::Free(source) => out.chores.extend(self.copying(Copying::Free(source))),
+            Disk::Read(read) => {
+                let account = self.number;
+                let read = Copying::Read { account, read };
+                out.chores.extend(self.copying(read));
             }
             // Whatever a phone loads goes to a view, which has no place on the disk.
-            Disk::Read(_) | Disk::Reserve { .. } | Disk::Look { .. } | Disk::Drop { .. } => {}
+            Disk::Reserve { .. } | Disk::Look { .. } | Disk::Drop { .. } => {}
         }
         None
     }
@@ -335,6 +397,16 @@ impl Desk {
                 for (load, why) in self.loads.lost(&self.runner.drive().loads()) {
                     self.loads.remove(load);
                     out.chores.push(self.part(lost(load, why)));
+                }
+                for own in self.runner.drive().uploads() {
+                    if matches!(own.stage, Stage::Done(_)) {
+                        let words = format!("{} is in Drive now.", clean(&own.name));
+                        out.hints.push(Hint::Say(words));
+                        // It is in its list, so it needs no line of its own.
+                        out.join(
+                            self.call(accounts, now, |drive, now| drive.cancel(own.number, now)),
+                        );
+                    }
                 }
             }
             Say::Asks(act) => {
@@ -403,6 +475,166 @@ impl Desk {
         let (number, step) = self.runner.with(accounts, now, act);
         self.acts.insert(number, (file.clone(), doing));
         self.carried(accounts, step, now)
+    }
+
+    // Files that someone adds.
+
+    fn copying(&self, what: Copying) -> Option<Chore> {
+        let owner = self.owner.clone()?;
+        Some(Chore::Copy { owner, what })
+    }
+
+    pub fn picked(
+        &mut self,
+        accounts: &mut Accounts,
+        file: u64,
+        picked: Picked,
+        now: Now,
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        let source = picked.source.clone();
+        let goes = self.adding.get(file).map(|item| item.goes.clone());
+        let drive = self.runner.drive();
+        let is_read = goes.as_ref().is_none_or(|goes| match goes {
+            Goes::New(place) => others_read(place, &[], drive.me()),
+            Goes::Version(file, _) => drive.others_read(file),
+        });
+        if let Err(source) = self.adding.picked(file, picked, is_read) {
+            out.chores.extend(self.copying(Copying::Free(source)));
+            return out;
+        }
+        if is_read {
+            let account = self.number;
+            let look = Copying::Look {
+                account,
+                file,
+                source,
+            };
+            out.chores.extend(self.copying(look));
+        } else if let Some(goes) = goes {
+            out.join(self.settle(accounts, &goes, now));
+        }
+        out
+    }
+
+    pub fn lost(&mut self, accounts: &mut Accounts, file: u64, why: String, now: Now) -> Outcome {
+        let Some(item) = self.adding.get(file) else {
+            return Outcome::default();
+        };
+        let (name, goes) = (clean(&item.name), item.goes.clone());
+        let words = format!("{name}: {why}");
+        self.adding.lost(file, why);
+        let mut out = self.settle(accounts, &goes, now);
+        out.tells.push(words);
+        out
+    }
+
+    /// Nobody wants this file to go there any more.
+    pub fn give_up(&mut self, accounts: &mut Accounts, file: u64, now: Now) -> Outcome {
+        let Some(item) = self.adding.get(file) else {
+            return self.call(accounts, now, |drive, now| drive.cancel(file, now));
+        };
+        let goes = item.goes.clone();
+        let source = self.adding.remove(file);
+        let mut out = Outcome::default();
+        let free = source.and_then(|source| self.copying(Copying::Free(source)));
+        out.chores.extend(free);
+        // The others may only have waited for this one.
+        out.join(self.settle(accounts, &goes, now));
+        out
+    }
+
+    pub fn copied(&mut self, accounts: &mut Accounts, what: Copied, now: Now) -> Outcome {
+        match what {
+            Copied::Read { read, bytes } => {
+                self.call(accounts, now, |drive, now| drive.read(&read, bytes, now))
+            }
+            Copied::Looked { file, finding } => {
+                self.adding.looked(file, finding);
+                let goes = self.adding.get(file).map(|item| item.goes.clone());
+                match goes {
+                    Some(goes) => self.settle(accounts, &goes, now),
+                    None => Outcome::default(),
+                }
+            }
+            Copied::Cleaned { file, size } => {
+                let settled = self.adding.cleaned(file, size);
+                self.settled(accounts, settled, now)
+            }
+        }
+    }
+
+    /// An answer about files that others will read. Without one nothing goes.
+    pub fn tell(
+        &mut self,
+        accounts: &mut Accounts,
+        (group, take): (u64, Option<Take>),
+        now: Now,
+    ) -> Outcome {
+        let settled = self.adding.answer(group, take);
+        self.settled(accounts, settled, now)
+    }
+
+    fn settle(&mut self, accounts: &mut Accounts, goes: &Goes, now: Now) -> Outcome {
+        let settled = self.adding.settle(goes);
+        self.settled(accounts, settled, now)
+    }
+
+    fn settled(&mut self, accounts: &mut Accounts, settled: Settled, now: Now) -> Outcome {
+        let mut out = Outcome::default();
+        for source in settled.frees {
+            out.chores.extend(self.copying(Copying::Free(source)));
+        }
+        let account = self.number;
+        for (file, source) in settled.cleans {
+            let clean = Copying::Clean {
+                account,
+                file,
+                source,
+            };
+            out.chores.extend(self.copying(clean));
+        }
+        if let Some(group) = settled.asks {
+            let question = crate::Pane::Drive(Pane::Telling(group));
+            out.opens.push((account, question));
+        }
+        for (goes, sources) in settled.goes {
+            match goes {
+                Goes::New(place) => {
+                    let files = sources.into_iter().map(|own| (own, String::new()));
+                    let files = files.collect();
+                    let (_, next) = self.with(accounts, now, |drive, now| {
+                        drive.upload(None, files, &place, &[], now)
+                    });
+                    out.join(next);
+                }
+                Goes::Version(file, seen) => {
+                    for source in sources {
+                        let copy = source.source.clone();
+                        let (begun, next) = self.with(accounts, now, |drive, now| {
+                            drive.replace(&file, seen, source, now)
+                        });
+                        out.join(next);
+                        if let Err(why) = begun {
+                            out.tells.push(why);
+                            out.chores.extend(self.copying(Copying::Free(copy)));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Once the store has said what still goes to the server: deletes every other copy that an
+    /// earlier run left.
+    pub fn sweep(&mut self) -> Option<Chore> {
+        if self.has_swept || !self.drive().is_ready() {
+            return None;
+        }
+        self.has_swept = true;
+        let sources = self.drive().sources().map(str::to_owned).collect();
+        self.copying(Copying::KeepOnly(sources))
     }
 
     // What an app loads.
@@ -615,6 +847,16 @@ impl Desk {
         let asked = self.wanted.questions.iter().copied();
         let over = asked.filter(|act| !self.asking.contains(act));
         self.gone.extend(over.map(Gone::Question));
+        for group in self.adding.questions() {
+            if !self.wanted.tellings.contains(&group) {
+                out.join(self.tell(accounts, (group, None), now));
+                out.tells.push("Nothing was added.".to_owned());
+            }
+        }
+        let groups = self.adding.questions();
+        let shown = self.wanted.tellings.iter().copied();
+        let over = shown.filter(|group| !groups.contains(group));
+        self.gone.extend(over.map(Gone::Telling));
         let new_lists = self.wanted.lists.clone();
         for shelf in new_lists.iter().filter(|own| !old.lists.contains(own)) {
             out.join(self.call(accounts, now, |drive, now| drive.open_list(shelf, now)));
@@ -920,7 +1162,7 @@ impl sections::Part for Desks {
     fn is_busy(&self) -> bool {
         self.0
             .values()
-            .any(|desk| desk.drive().has_changes() || !desk.loads.is_empty())
+            .any(|desk| desk.drive().has_changes() || desk.is_moving())
     }
 
     fn pause(&mut self, accounts: &mut Accounts, now: Now) -> Outcome {
@@ -1002,6 +1244,8 @@ impl Pane {
                 wanted.old.push((file.clone(), *revision));
             }
             Self::Question(act) => wanted.questions.push(*act),
+            Self::Telling(group) => wanted.tellings.push(*group),
+            Self::Moving | Self::Transfer(_) => {}
             Self::File(_) | Self::About(_) | Self::Row(..) | Self::Page(..) | Self::Sharing(_) => {}
         }
         if let Some(file) = self.file()

@@ -172,7 +172,7 @@ pub enum Lost {
 
 impl Lost {
     /// `largest` is what the server takes, if that is known.
-    fn why(self, largest: Option<u64>) -> String {
+    pub(crate) fn why(self, largest: Option<u64>) -> String {
         let why = match self {
             Self::Unreadable => "This phone can’t read the file.",
             Self::Unreachable => "It couldn’t be loaded. Check your connection, then add it again.",
@@ -309,6 +309,8 @@ pub enum Chore {
         owner: String,
         sources: BTreeSet<String>,
     },
+    /// The same for the copies of files that go to Drive.
+    Copy { owner: String, what: drive::Copying },
     /// Someone signed out. Delete all copies of this account. It doesn't come if the server
     /// ended the session: the store stays then, with what still waits for its files.
     Clear { owner: String },
@@ -383,6 +385,9 @@ impl Client {
 
     /// How far the app is with a file. There is nothing to do about it but to draw.
     pub fn fetching(&mut self, account: u64, file: u64, fetched: Fetched) {
+        if drive::is_file(file) {
+            return self.fetching_for_drive(account, file, fetched);
+        }
         if self.has(account) {
             self.coming.fetched.insert((account, file), fetched);
         }
@@ -390,6 +395,9 @@ impl Client {
 
     /// The app has a copy, from which it can read whenever a [`Chore::Read`] comes.
     pub fn picked(&mut self, account: u64, file: u64, picked: Picked, now: Now) -> Vec<Do> {
+        if drive::is_file(file) {
+            return self.picked_for_drive(account, file, picked, now);
+        }
         self.coming.forget(account, file);
         self.files(account, now, |talks, accounts| {
             talks.picked(accounts, file, picked, now)
@@ -449,6 +457,9 @@ impl Client {
     }
 
     pub fn lost(&mut self, account: u64, file: u64, lost: Lost, now: Now) -> Vec<Do> {
+        if drive::is_file(file) {
+            return self.lost_for_drive(account, file, lost, now);
+        }
         self.coming.forget(account, file);
         self.files(account, now, |talks, accounts| {
             let why = lost.why(talks.largest());

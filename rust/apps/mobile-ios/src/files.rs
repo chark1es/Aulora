@@ -17,6 +17,7 @@ use aulora_screens::{
     Client,
     chores::{self, Done as Helped, Goal, Helper, Loaded, Picture, Source},
     copies::Kept,
+    drive::Copied,
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::{Key, Pictures},
 };
@@ -50,6 +51,8 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// Something about a copy for Drive.
+    Copied(u64, Copied),
     /// For the profile of this account, or why there is none.
     Portrait(u64, Result<Picture, String>),
     /// For a screen with one picture, if that is still there.
@@ -514,6 +517,7 @@ impl Files {
                     copy,
                 } => self.picked((account, file), copy),
                 Helped::Wrote { account, load } => Some(Done::Wrote(account, load)),
+                Helped::Copied { account, what } => Some(Done::Copied(account, what)),
                 Helped::Loaded {
                     account,
                     load,

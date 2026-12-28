@@ -23,6 +23,7 @@ use aulora_screens::{
     Client, TURN,
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
+    drive::Goes,
     paper::{Page, Typing},
     pictures::{Key, Pictures, What},
     reacting::{Picker, Support, Tone},
@@ -102,7 +103,7 @@ pub struct App {
     pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
-    picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    picking: RefCell<Option<(Goal, Option<PathBuf>)>>,
     /// The pictures of others in a call. They outlive the views, which Android makes anew when
     /// someone turns the phone.
     stage: RefCell<Vec<Rc<Drawn>>>,
@@ -604,6 +605,7 @@ impl App {
                 | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
+                | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
@@ -664,6 +666,11 @@ impl App {
                     self.choose_portrait(env, account)?;
                     continue;
                 }
+                // Android has one way to all of them.
+                Hint::Files(account, goes, _) => {
+                    self.choose(env, Goal::Drive(account, goes))?;
+                    continue;
+                }
                 Hint::Open(address) => {
                     if open_page(env, activity.as_ref(), &address).is_ok() {
                         continue;
@@ -699,7 +706,7 @@ impl App {
                 }
                 Hint::Shared(room) => {
                     let files = self.shared.take();
-                    self.add(env, &room, files)?;
+                    self.add(env, &Goal::Message(room), files)?;
                     continue;
                 }
                 _ => continue,
@@ -748,10 +755,14 @@ impl App {
     /// Lets someone pick files for this room in the phone's own app for that, which has the
     /// photos too.
     pub fn attach(self: &Rc<Self>, env: &mut Env, room: &Room) -> Result<()> {
+        self.choose(env, Goal::Message(room.clone()))
+    }
+
+    fn choose(self: &Rc<Self>, env: &mut Env, goal: Goal) -> Result<()> {
         let Some(window) = self.newest() else {
             return Ok(());
         };
-        self.picking.replace(Some((room.clone(), None)));
+        self.picking.replace(Some((goal, None)));
         let activity = &window.host.activity;
         if !call::can_take_photo(env, activity)? && call::ask_for_photo(env, activity)? {
             return Ok(());
@@ -762,7 +773,7 @@ impl App {
     /// The same, once it is known whether someone can take a photo.
     pub fn attach_now(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         // Nobody waits for it if the process ended meanwhile.
-        let (Some(window), Some((room, _))) = (self.newest(), self.picking.take()) else {
+        let (Some(window), Some((goal, _))) = (self.newest(), self.picking.take()) else {
             return Ok(());
         };
         let activity = &window.host.activity;
@@ -773,8 +784,8 @@ impl App {
             Some(folder.join(name))
         });
         if pick(env, activity, photo.as_deref()).is_ok() {
-            let account = room.account;
-            self.picking.replace(Some((room, photo)));
+            let account = goal.account();
+            self.picking.replace(Some((goal, photo)));
             // The server says how large a file can be, while someone chooses.
             return self.run(env, |client, now| client.choosing(account, now));
         }
@@ -789,7 +800,7 @@ impl App {
     /// written the photo. `is_done` is false if they came back without anything.
     pub fn picked(self: &Rc<Self>, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
         // Nobody waits for it if the process ended meanwhile.
-        let (Some(window), Some((room, photo))) = (self.newest(), self.picking.take()) else {
+        let (Some(window), Some((goal, photo))) = (self.newest(), self.picking.take()) else {
             return Ok(());
         };
         let mut found = if is_done && !intent.is_null() {
@@ -806,7 +817,7 @@ impl App {
                 let _ = fs::remove_file(photo);
             }
         }
-        self.add(env, &room, found)
+        self.add(env, &goal, found)
     }
 
     fn choose_portrait(self: &Rc<Self>, env: &mut Env, account: u64) -> Result<()> {
@@ -838,23 +849,31 @@ impl App {
         Ok(())
     }
 
-    /// Adds these files to what someone writes in this room.
-    fn add(self: &Rc<Self>, env: &mut Env, room: &Room, found: Vec<Held>) -> Result<()> {
+    /// Adds these files to what someone writes in a room, or to Drive.
+    fn add(self: &Rc<Self>, env: &mut Env, goal: &Goal, found: Vec<Held>) -> Result<()> {
+        let account = goal.account();
         let mut chosen = Vec::new();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
-            let owner = client.owner(room.account).map(str::to_owned);
-            let most = client.largest(room.account);
+            let owner = client.owner(account).map(str::to_owned);
+            let most = client.largest(account);
             for from in found {
                 let (Some(owner), Some(random)) = (&owner, random()) else {
                     break;
                 };
                 // Only the other thread asks what it is called.
-                let (file, out) = client.attach(room, "File".into(), now);
-                todo.extend(out);
+                let name = "File".to_owned();
+                let file = match goal {
+                    Goal::Message(room) => {
+                        let (file, out) = client.attach(room, name, now);
+                        todo.extend(out);
+                        file
+                    }
+                    Goal::Drive(account, goes) => client.add_file(*account, goes, name),
+                };
                 let Some(file) = file else { break };
                 chosen.push(Chosen {
-                    account: room.account,
+                    account,
                     file,
                     owner: owner.clone(),
                     from,
@@ -1429,6 +1448,22 @@ impl App {
     }
 }
 
+/// What someone picks files for.
+enum Goal {
+    Message(Room),
+    /// By its account.
+    Drive(u64, Goes),
+}
+
+impl Goal {
+    fn account(&self) -> u64 {
+        match self {
+            Self::Message(room) => room.account,
+            Self::Drive(account, _) => *account,
+        }
+    }
+}
+
 /// Whether it says where the list of a room goes, or its field.
 fn is_move(hint: &Hint) -> bool {
     matches!(
@@ -1446,6 +1481,7 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),
+        Done::Copied(account, what) => return client.copied(account, what, now),
         Done::Portrait(account, picture) => return client.portrait(account, picture, now),
         Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
@@ -1506,7 +1542,7 @@ fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>) -> Result<()> 
         .set_type(env, &any)?;
     let camera = photo.map(|photo| camera(env, activity.as_ref(), photo));
     let intent = if let Some(Ok(camera)) = camera {
-        let title = env.new_string("Add to the message")?;
+        let title = env.new_string("Add files")?;
         let more = env.new_string(EXTRA_INITIAL_INTENTS)?;
         let cameras = JObjectArray::<Parcelable>::new(env, 1, &camera)?;
         Intent::create_chooser(env, &files, &title)?.put_items(env, &more, &cameras)?

@@ -18,6 +18,7 @@ use std::{
 };
 
 use aulora_client_clean::{Outcome, Piece, Plan, plan};
+use aulora_drive::Finding;
 
 /// More than anyone asks for at once, so that a wrong number can't fill the memory.
 const LARGEST_PART: u64 = 8 * 1024 * 1024;
@@ -40,6 +41,8 @@ pub struct Kept {
 
 pub struct Copies {
     root: PathBuf,
+    /// Whether the place where a photo was taken goes at once. In Drive someone is asked first.
+    cleans: bool,
     /// Those that this run of the app has made. They may not be known to anyone yet.
     fresh: Mutex<BTreeSet<String>>,
 }
@@ -140,8 +143,35 @@ impl Copies {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            cleans: true,
             fresh: Mutex::default(),
         }
+    }
+
+    /// The same for files that stay as they are.
+    pub fn originals(root: PathBuf) -> Self {
+        Self {
+            cleans: false,
+            ..Self::new(root)
+        }
+    }
+
+    /// What a copy says about where it was taken. It changes nothing.
+    pub fn look(&self, owner: &str, source: &str) -> Finding {
+        let path = self.path(owner, source).ok_or_else(wrong);
+        let found = path.and_then(|path| aulora_client_clean::plan(&mut File::open(path)?));
+        match found {
+            Ok(Outcome::Other | Outcome::Clean(_)) => Finding::Nothing,
+            Ok(Outcome::Cleaned(plan)) => Finding::Tells(plan.kind(), plan.tells()),
+            Ok(Outcome::Uncleanable(..)) | Err(_) => Finding::Unsure,
+        }
+    }
+
+    /// Takes the place and the camera out of a copy, and says how large it is then. Nothing if
+    /// that didn't work for certain.
+    pub fn clean(&self, owner: &str, source: &str) -> Option<u64> {
+        let (size, asks) = clean(&self.path(owner, source)?).ok()?;
+        (!asks).then_some(size)
     }
 
     fn fresh(&self) -> MutexGuard<'_, BTreeSet<String>> {
@@ -210,7 +240,11 @@ impl Copies {
         self.fresh().insert(source.clone());
         let part = path.with_extension(UNFINISHED);
         let copied = copy(&part).and_then(|_| {
-            let cleaned = clean(&part)?;
+            let cleaned = if self.cleans {
+                clean(&part)?
+            } else {
+                (fs::metadata(&part)?.len(), false)
+            };
             fs::rename(&part, &path)?;
             Ok(cleaned)
         });

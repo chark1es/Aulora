@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Client, Pane,
     calling::Cue,
-    channels,
+    channels, drive,
     files::{self, File, Going},
     naming::Offer,
     people::Ink,
@@ -124,6 +124,9 @@ pub enum Hint {
     /// Let someone choose one picture for their profile. Make it ready with
     /// [`portrait`](crate::chores::portrait), and hand it to [`Client::portrait`].
     Picture(u64),
+    /// Let someone choose files for Drive, from there, and only one for a new version. Give each
+    /// to [`Client::add_file`].
+    Files(u64, drive::Goes, drive::Way),
     /// Open this address in the browser.
     Open(String),
     /// Bring this row into view.

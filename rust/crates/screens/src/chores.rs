@@ -21,6 +21,7 @@ pub use aulora_settings::Picture;
 
 use crate::{
     copies::{Copies, Kept},
+    drive::{self, Copied, Copying},
     files::{Chore, Lost},
     stores::Desk,
 };
@@ -78,6 +79,8 @@ pub enum Done {
         file: u64,
         copy: Result<Kept, Lost>,
     },
+    /// Hand it to [`Client::copied`](crate::Client::copied).
+    Copied { account: u64, what: Copied },
     /// Call [`Client::wrote`](crate::Client::wrote).
     Wrote { account: u64, load: u64 },
     /// All of it is there, or why it isn't. Nothing more comes for this number.
@@ -106,6 +109,8 @@ enum Order {
 pub struct Helper {
     orders: Sender<Order>,
     copies: Arc<Copies>,
+    /// Those of files that go to Drive.
+    originals: Arc<Copies>,
     desk: Arc<Desk<Done>>,
     events: Receiver<Done>,
 }
@@ -125,21 +130,28 @@ impl Helper {
     ) -> io::Result<Self> {
         let (orders, received) = channel();
         let (desk, events) = Desk::new(wake);
+        // Beside the others: each part deletes what it doesn't know.
+        let name = copies.file_name().unwrap_or_default().to_string_lossy();
+        let originals = copies.with_file_name(format!("{name}-drive"));
+        let originals = Arc::new(Copies::originals(originals));
         let copies = Arc::new(Copies::new(copies));
         let worker = Worker {
             copies: copies.clone(),
+            originals: originals.clone(),
             loads,
             writing: HashMap::new(),
             desk: desk.clone(),
         };
         thread::Builder::new().name("files".into()).spawn(move || {
             let _ = fs::remove_dir_all(&worker.loads);
-            worker.copies.keep_owners(has_store);
+            worker.copies.keep_owners(&has_store);
+            worker.originals.keep_owners(&has_store);
             worker.serve(received);
         })?;
         Ok(Self {
             orders,
             copies,
+            originals,
             desk,
             events,
         })
@@ -166,8 +178,8 @@ impl Helper {
     /// the same, and whether it can be sent is decided afterwards. Each has a thread of its own,
     /// because another app can take its time.
     ///
-    /// **Only for messages.** The copy loses the place where a photo or a film was taken. A file
-    /// for Drive must not come through here: Drive keeps the original, and that would be lost.
+    /// The copy for a message loses the place where a photo or a film was taken. One for Drive,
+    /// with a number of [`Client::add_file`](crate::Client::add_file), stays as it is.
     pub fn take(
         &self,
         (account, file): (u64, u64),
@@ -176,7 +188,13 @@ impl Helper {
         most: Option<u64>,
         random: [u8; 16],
     ) {
-        let (copies, desk) = (self.copies.clone(), self.desk.clone());
+        let is_original = drive::is_file(file);
+        let copies = if is_original {
+            &self.originals
+        } else {
+            &self.copies
+        };
+        let (copies, desk) = (copies.clone(), self.desk.clone());
         let started = thread::Builder::new().name("copy".into()).spawn(move || {
             let copy = match source {
                 Source::Stream(stream) => {
@@ -184,6 +202,10 @@ impl Helper {
                     copies.take(&owner, stream, most, random)
                 }
                 Source::File(path) => take_file(&copies, &owner, &path, most, random),
+                // Drive makes no use of a small one.
+                Source::Picture(path, _) if is_original => {
+                    take_file(&copies, &owner, &path, most, random)
+                }
                 Source::Picture(path, small) => take_file(&copies, &owner, &path, most, random)
                     .and_then(|kept| {
                         if let Err(error) = copies.add_small(&owner, &kept.source, &small) {
@@ -345,6 +367,7 @@ impl Writing {
 
 struct Worker {
     copies: Arc<Copies>,
+    originals: Arc<Copies>,
     loads: PathBuf,
     /// By account and number.
     writing: HashMap<(u64, u64), Writing>,
@@ -410,13 +433,49 @@ impl Worker {
                 self.copies.free(&owner, &source);
             }
             Chore::KeepOnly { owner, sources } => self.copies.keep_only(&owner, &sources),
+            Chore::Copy { owner, what } => self.care_for(&owner, what),
             Chore::Clear { owner } => {
                 self.copies.clear(&owner);
+                self.originals.clear(&owner);
                 self.writing.retain(|_, writing| writing.owner != owner);
                 // Whatever was loaded is in the clear, and was only meant for a moment.
                 let _ = fs::remove_dir_all(self.loads.join(owner));
             }
         }
+    }
+
+    /// Copies for Drive.
+    fn care_for(&self, owner: &str, what: Copying) {
+        let originals = &self.originals;
+        let (account, what) = match what {
+            Copying::Read { account, read } => {
+                let bytes = originals.read(owner, &read.source, false, read.bytes.clone());
+                let bytes = bytes.map(Bytes);
+                (account, Copied::Read { read, bytes })
+            }
+            Copying::Look {
+                account,
+                file,
+                source,
+            } => {
+                let finding = originals.look(owner, &source);
+                (account, Copied::Looked { file, finding })
+            }
+            Copying::Clean {
+                account,
+                file,
+                source,
+            } => {
+                let size = originals.clean(owner, &source);
+                (account, Copied::Cleaned { file, size })
+            }
+            Copying::Free(source) => {
+                originals.free(owner, &source);
+                return;
+            }
+            Copying::KeepOnly(sources) => return originals.keep_only(owner, &sources),
+        };
+        self.desk.tell(Done::Copied { account, what });
     }
 
     fn write(&mut self, account: u64, part: Part) {

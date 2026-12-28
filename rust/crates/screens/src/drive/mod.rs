@@ -3,13 +3,15 @@
 //! what a tap means. A phone shows files, and the desktop changes what is in them.
 
 mod about;
+mod adding;
 mod changing;
 mod desks;
 mod loads;
+mod moving;
 mod paging;
 mod reading;
 
-use aulora_account::{Account, Do, Now, Standing};
+use aulora_account::{Account, Accounts, Do, Now, Standing};
 use aulora_api::{
     Id,
     documents::TextKind,
@@ -25,13 +27,15 @@ use aulora_drive::{Drive, Fresh, Sheet, Take};
 use aulora_people::Of;
 use serde::{Deserialize, Serialize};
 
-pub use self::{
-    changing::Text,
-    desks::{Back, Job},
-};
 pub(crate) use self::{
+    adding::is_file,
     desks::{Desk, Desks, SLOT},
     loads::is_load,
+};
+pub use self::{
+    adding::{Goes, Way},
+    changing::Text,
+    desks::{Back, Copied, Copying, Job},
 };
 use self::{
     desks::{UNKEPT, VIEW, Wanted},
@@ -44,6 +48,7 @@ use crate::{
     files::Page,
     pictures::What,
     rows::List,
+    sections::Outcome,
     view::{Action, Badge, Button, Kind, Row, Shape, Spot, View, Wide},
 };
 
@@ -68,6 +73,11 @@ pub enum Pane {
     Version(Id, i64),
     /// Whether others may read a picture as it is, by the number of the change that waits.
     Question(u64),
+    /// The same about files that someone adds.
+    Telling(u64),
+    /// Everything that is on its way to Drive, and one of it.
+    Moving,
+    Transfer(u64),
 }
 
 /// A list of files. The server has no folders.
@@ -107,12 +117,24 @@ pub enum Act {
     /// Makes this version the current one.
     Restore(Id, i64),
     Answer(u64, Take),
+    /// Lets someone choose files for this, in the end from there.
+    Add(Goes),
+    AddFrom(Goes, Way),
+    /// The answer about files that someone adds.
+    Tell(u64, Take),
+    Pause(u64, bool),
+    UploadAgain(u64),
+    /// Nobody wants this file to go to Drive any more.
+    Cancel(u64),
 }
 
 impl Pane {
     /// Whether it is there again after a restart.
     pub(crate) fn lasts(&self) -> bool {
-        !matches!(self, Self::Question(_))
+        !matches!(
+            self,
+            Self::Question(_) | Self::Telling(_) | Self::Transfer(_)
+        )
     }
 
     /// The list of people whose search stands above this screen.
@@ -131,7 +153,12 @@ impl Pane {
             | Self::Sharing(id)
             | Self::Versions(id)
             | Self::Version(id, _) => Some(id),
-            Self::Home | Self::List(_) | Self::Question(_) => None,
+            Self::Home
+            | Self::List(_)
+            | Self::Question(_)
+            | Self::Telling(_)
+            | Self::Moving
+            | Self::Transfer(_) => None,
         }
     }
 }
@@ -167,6 +194,15 @@ impl Place {
             Self::Mine | Self::Shared => Shelf::Mine,
             Self::Channel(id) => Shelf::Channel(id.clone()),
             Self::Deleted => Shelf::Deleted,
+        }
+    }
+
+    /// Where something goes that someone adds here.
+    fn takes(&self) -> Option<FilePlace> {
+        match self {
+            Self::Mine => Some(FilePlace::Private),
+            Self::Channel(id) => Some(FilePlace::Channel(id.clone())),
+            Self::Recent | Self::Shared | Self::Deleted => None,
         }
     }
 
@@ -327,6 +363,7 @@ fn home(account: &Account, numbers: &mut Numbers, desk: &Desk) -> View {
     let status = if is_search {
         found(account, desk, &mut list)
     } else {
+        moving::offer(account, desk, &mut list);
         let mut place = |place: Place| {
             let key = format!("place {place:?}");
             let title = place.title(account);
@@ -356,6 +393,9 @@ fn home(account: &Account, numbers: &mut Numbers, desk: &Desk) -> View {
     };
     let mut view = listing("Drive", Some(Spot::Drive(number)), list);
     view.shape.fields = vec![Kind::FindFile];
+    view.shape.buttons = moving::add_button(account, &Place::Mine)
+        .into_iter()
+        .collect();
     let unkept = || drive.is_unkept().then(|| UNKEPT.to_owned());
     view.status = status.or_else(unkept);
     view
@@ -397,18 +437,21 @@ fn shelf(account: &Account, numbers: &mut Numbers, desk: &Desk, place: &Place) -
     let drive = desk.drive();
     let own = drive.list(&place.shelf());
     let mut list = List::new(account, numbers, format!("files {place:?}"));
+    moving::offer(account, desk, &mut list);
+    let above = list.rows.len();
     let files = own.map(|own| own.files()).unwrap_or_default();
     let files = files.iter().filter(|file| place.has(file, drive.me()));
     for file in files {
         file_row(account, file, &mut list);
     }
-    let is_empty = list.rows.is_empty();
+    let is_empty = list.rows.len() == above;
     let has_more = own.is_some_and(|own| own.has_more());
     if has_more {
         let more = action(number, Act::More(place.clone()));
         list.tap("more", "Show more", "", more, "Show");
     }
     let mut view = listing(place.title(account), Some(Spot::Files(number)), list);
+    view.shape.buttons = moving::add_button(account, place).into_iter().collect();
     let empty = (is_empty && !has_more).then(|| place.empty().to_owned());
     view.status = match own {
         Some(own) => age(drive, own.fresh()).or(empty),
@@ -703,6 +746,9 @@ impl Client {
             Pane::Versions(file) => changing::versions(own, numbers, desk, file),
             Pane::Version(file, version) => changing::version(own, numbers, desk, (file, *version)),
             Pane::Question(change) => changing::question(own, desk, *change),
+            Pane::Telling(group) => moving::question(own, desk, *group),
+            Pane::Moving => moving::view(own, numbers, desk),
+            Pane::Transfer(file) => moving::one(own, numbers, desk, *file),
         };
         view.status = notice.or(view.status);
         Some(view)
@@ -725,6 +771,18 @@ impl Client {
             return vec![];
         };
         let outcome = desk.call(&mut self.accounts, now, act);
+        self.take(outcome)
+    }
+
+    fn with_desk(
+        &mut self,
+        account: u64,
+        act: impl FnOnce(&mut Desk, &mut Accounts) -> Outcome,
+    ) -> Vec<Do> {
+        let Some(desk) = self.sections.drive.of_mut(account) else {
+            return vec![];
+        };
+        let outcome = act(desk, &mut self.accounts);
         self.take(outcome)
     }
 
@@ -787,6 +845,12 @@ impl Client {
             | Act::Undelete(_)
             | Act::Restore(..)
             | Act::Answer(..) => self.change_act(account, act, now),
+            Act::Add(_)
+            | Act::AddFrom(..)
+            | Act::Tell(..)
+            | Act::Pause(..)
+            | Act::UploadAgain(_)
+            | Act::Cancel(_) => self.moving_act(account, act, now),
         }
     }
 
@@ -882,6 +946,10 @@ impl Client {
             let Some(desk) = self.sections.drive.of_mut(account) else {
                 continue;
             };
+            let sweep = desk.sweep();
+            // If its store can't be opened, nobody knows what is needed.
+            let is_known = !self.rooms.unopened.contains(&account);
+            self.rooms.chores.extend(sweep.filter(|_| is_known));
             let outcome = desk.follow(&mut self.accounts, wanted, now);
             let people = desk.people();
             out.extend(self.take(outcome));

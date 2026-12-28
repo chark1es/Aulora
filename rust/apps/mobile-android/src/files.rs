@@ -23,6 +23,7 @@ use aulora_account::Bytes;
 use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
     chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source},
+    drive::Copied,
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::shrink,
 };
@@ -85,6 +86,8 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// Something about a copy for Drive.
+    Copied(u64, Copied),
     /// For the profile of this account, or why there is none.
     Portrait(u64, std::result::Result<Portrait, String>),
     Saved,
@@ -224,6 +227,7 @@ impl Files {
                 }
             }
             Helped::Wrote { account, load } => Done::Wrote(account, load),
+            Helped::Copied { account, what } => Done::Copied(account, what),
             Helped::Loaded {
                 account,
                 load,

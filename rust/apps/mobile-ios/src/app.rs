@@ -15,6 +15,7 @@ use aulora_screens::{
     Client, Place, TURN,
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
+    drive::{self, Goes},
     files::File as Shown,
     paper::{At, Page, Paper, Typing},
     pictures::{Key, What},
@@ -338,6 +339,7 @@ fn news() {
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Copied(account, what) => client.copied(account, what, now),
                 Done::Portrait(account, picture) => client.portrait(account, picture, now),
                 Done::Unsaved(why) => {
                     client.inform(&why);
@@ -885,13 +887,12 @@ pub fn take_offer(at: At<'_>, name: &str) {
 
 // Files in messages.
 
+/// So many photos can be added to Drive at once.
+const MOST_AT_ONCE: usize = 50;
+
 /// Someone wants to add files to what they write here. `has` is how many it has already.
 pub fn choose(room: &Room, from: pick::Origin, has: usize) {
     let Some(app) = running() else { return };
-    if from == pick::Origin::Camera && pick::is_camera_off() {
-        app.inform("Aulora may not use the camera. You can allow it in Settings.");
-        return;
-    }
     app.run(|client, now| client.choosing(room.account, now));
     let window = app.window.borrow().clone();
     let Some(window) = window else { return };
@@ -908,39 +909,39 @@ pub fn portrait(account: u64, photo: &NSItemProvider) {
 }
 
 /// Someone took this photo.
-pub fn shot(room: &Room, shot: Retained<UIImage>) {
+pub fn shot(goal: &pick::Goal, shot: Retained<UIImage>) {
     let Some(app) = running() else { return };
     let name = "Photo";
-    if let Some(file) = app.attach(room, name) {
-        app.files
-            .take_shot((room.account, file), name.to_owned(), shot);
+    if let Some(file) = app.attach(goal, name) {
+        let number = (goal.account(), file);
+        app.files.take_shot(number, name.to_owned(), shot);
     }
 }
 
 /// Someone picked or pasted these.
-pub fn photos(room: &Room, photos: Vec<Retained<NSItemProvider>>) {
+pub fn photos(goal: &pick::Goal, photos: Vec<Retained<NSItemProvider>>) {
     let Some(app) = running() else { return };
     for photo in photos {
         let name = pick::name(&photo);
-        let Some(file) = app.attach(room, &name) else {
+        let Some(file) = app.attach(goal, &name) else {
             break;
         };
-        app.files.take_photo((room.account, file), name, &photo);
+        app.files.take_photo((goal.account(), file), name, &photo);
     }
     app.watch();
 }
 
-pub fn documents(room: &Room, paths: Vec<PathBuf>) {
+pub fn documents(goal: &pick::Goal, paths: Vec<PathBuf>) {
     let Some(app) = running() else { return };
     let mut paths = paths.into_iter();
     for path in paths.by_ref() {
         let name = path.file_name().map(|name| name.to_string_lossy());
         let name = name.map_or_else(|| "File".into(), |name| name.into_owned());
-        let Some(file) = app.attach(room, &name) else {
+        let Some(file) = app.attach(goal, &name) else {
             let _ = fs::remove_file(path);
             break;
         };
-        app.files.take_document((room.account, file), name, path);
+        app.files.take_document((goal.account(), file), name, path);
     }
     // There is no place for the rest, which only these copies are of.
     for path in paths {
@@ -1136,17 +1137,33 @@ impl App {
     }
 
     /// Shows a file above the field. Nothing if there is no place for it, which is said.
-    fn attach(&self, room: &Room, name: &str) -> Option<u64> {
+    fn attach(&self, goal: &pick::Goal, name: &str) -> Option<u64> {
         let mut file = None;
-        self.run(|client, now| {
-            let (number, todo) = client.attach(room, name.to_owned(), now);
-            file = number;
-            todo
+        self.run(|client, now| match goal {
+            pick::Goal::Message(room) => {
+                let (number, todo) = client.attach(room, name.to_owned(), now);
+                file = number;
+                todo
+            }
+            pick::Goal::Drive(account, goes) => {
+                file = client.add_file(*account, goes, name.to_owned());
+                vec![]
+            }
+            // That one goes by another way.
+            pick::Goal::Portrait(_) => vec![],
         });
         file
     }
 
     fn pick(&self, window: &Window, from: pick::Origin, goal: pick::Goal, most: usize) {
+        if from == pick::Origin::Camera {
+            if pick::is_camera_off() {
+                return self.inform("Aulora may not use the camera. You can allow it in Settings.");
+            }
+            if !pick::has_camera(window.window().mtm()) {
+                return self.inform("This phone has no camera.");
+            }
+        }
         match Sheet::new(from, goal, most, window.window().mtm()) {
             Some(sheet) => {
                 window.present(&sheet.sheet);
@@ -1314,6 +1331,7 @@ impl App {
                 | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
+                | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. } => {
                     after.push(hint);
@@ -1360,6 +1378,20 @@ impl App {
                 Hint::Picture(account) => {
                     let goal = pick::Goal::Portrait(account);
                     self.pick(&window, pick::Origin::Photos, goal, 1);
+                    continue;
+                }
+                Hint::Files(account, goes, from) => {
+                    let from = match from {
+                        drive::Way::Photos => pick::Origin::Photos,
+                        drive::Way::Camera => pick::Origin::Camera,
+                        drive::Way::Any | drive::Way::Documents => pick::Origin::Documents,
+                    };
+                    let most = match goes {
+                        Goes::New(_) => MOST_AT_ONCE,
+                        Goes::Version(..) => 1,
+                    };
+                    let goal = pick::Goal::Drive(account, goes);
+                    self.pick(&window, from, goal, most);
                     continue;
                 }
                 Hint::Open(address) => {

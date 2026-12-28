@@ -1,12 +1,17 @@
 //! Files on the phone, from a tap to the server and back. The server says what the test wants.
 
 use aulora_account::Bytes;
-use aulora_api::documents::{Content, Grid, Text, TextKind};
+use aulora_api::{
+    documents::{Content, Grid, Text, TextKind},
+    files::FilePlace,
+};
+use aulora_client_clean::{Kind as Sort, Tells};
+use aulora_drive::Finding;
 
 use super::*;
 use crate::{
-    drive::{Act, Pane as Of, Place, Text as Field},
-    files::{Chore, Part},
+    drive::{Act, Copied, Copying, Goes, Pane as Of, Place, Text as Field, Way},
+    files::{Chore, Lost, Part, Picked},
     paper::Paper,
     pictures::What,
 };
@@ -534,4 +539,172 @@ fn an_older_version_becomes_the_current_one() {
     phone.press("Make it current");
     let body = phone.body("/v2/files/restore");
     assert_eq!((&body["base"], &body["revision"]), (&json!(4), &json!(2)));
+}
+
+const PLACE: Finding = Finding::Tells(
+    Sort::Jpeg,
+    Tells {
+        place: true,
+        camera: true,
+    },
+);
+
+fn general() -> Goes {
+    Goes::New(FilePlace::Channel(id("general")))
+}
+
+impl Phone {
+    /// The app has made a copy of what someone picked.
+    fn pick(&mut self, goes: &Goes, name: &str) -> Option<u64> {
+        let account = self.account;
+        let file = self.client.add_file(account, goes, "File".into())?;
+        let picked = Picked {
+            source: format!("copy of {name}"),
+            name: name.into(),
+            mime: "image/jpeg".into(),
+            size: 5,
+            modified: None,
+            dimensions: None,
+            thumbnail_size: None,
+        };
+        self.call(|client, now| client.picked(account, file, picked, now));
+        Some(file)
+    }
+
+    fn copying(&mut self) -> Vec<Copying> {
+        let chores = self.client.chores().into_iter();
+        let all = chores.filter_map(|chore| match chore {
+            Chore::Copy { what, .. } => Some(what),
+            _ => None,
+        });
+        all.collect()
+    }
+
+    fn copied(&mut self, what: Copied) {
+        let account = self.account;
+        self.call(|client, now| client.copied(account, what, now));
+    }
+
+    fn looked(&mut self, file: u64, finding: Finding) {
+        self.copied(Copied::Looked { file, finding });
+    }
+
+    /// The names of what has begun to go to the server.
+    fn started(&mut self) -> Vec<String> {
+        let all = self.left("attachments.start").into_iter();
+        all.map(|call| call["args"]["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+#[test]
+fn a_file_for_oneself_goes_without_a_question() {
+    let mut phone = Phone::new();
+    // What an earlier run left goes, once the store has said what is needed.
+    let kept = Copying::KeepOnly(BTreeSet::new());
+    assert_eq!(phone.copying(), [kept]);
+    phone.press("Drive");
+    phone.client.hints();
+    phone.press("Add");
+    let mine = Goes::New(FilePlace::Private);
+    let wanted = Hint::Files(phone.account, mine.clone(), Way::Any);
+    assert_eq!(phone.client.hints(), [wanted]);
+    phone.pick(&mine, "lake.jpg").unwrap();
+    assert!(phone.copying().is_empty());
+    assert_eq!(phone.started(), ["lake.jpg"]);
+
+    // The server asks for its only part.
+    let start = phone.left("attachments.start").pop().unwrap();
+    let started = json!({"id": "u1", "partSize": 4 * 1024 * 1024, "parts": 1});
+    phone.done(&start, started);
+    let reads = phone.copying();
+    let [Copying::Read { read, .. }] = &reads[..] else {
+        panic!("one part is read: {reads:?}")
+    };
+    assert_eq!(read.source, "copy of lake.jpg");
+    assert!(phone.client.is_busy());
+    let row = phone.row("Adding lake.jpg");
+    assert_eq!(row.detail, "Sending, 0% of 5 bytes");
+    phone.press("Adding lake.jpg");
+    phone.press("lake.jpg");
+    phone.press("Pause");
+    assert!(phone.spoken()[0].starts_with("Paused"));
+    phone.press("Go on");
+    phone.press("Don’t add it");
+    assert_eq!(status(&mut phone.client), "Everything is there.");
+}
+
+#[test]
+fn others_see_a_picture_only_after_an_answer() {
+    let mut phone = Phone::new();
+    phone.copying();
+    phone.drive(Act::Open(Of::List(Place::Channel(id("general")))));
+    let first = phone.pick(&general(), "lake.jpg").unwrap();
+    let second = phone.pick(&general(), "hut.jpg").unwrap();
+    assert_eq!(phone.copying().len(), 2);
+    phone.looked(first, PLACE);
+    // Together they are one question.
+    assert_eq!(phone.title(), "general");
+    phone.looked(second, Finding::Nothing);
+    assert!(phone.title().starts_with("Before others can see"));
+    assert!(phone.started().is_empty());
+    let buttons = view(&mut phone.client).shape.buttons;
+    assert_eq!(buttons.len(), 3);
+    phone.act(&buttons[0].action);
+    assert_eq!(phone.title(), "general");
+    assert_eq!(phone.started(), ["hut.jpg"]);
+    let clean = Copying::Clean {
+        account: phone.account,
+        file: first,
+        source: "copy of lake.jpg".into(),
+    };
+    assert!(phone.copying().contains(&clean));
+    phone.copied(Copied::Cleaned {
+        file: first,
+        size: Some(4),
+    });
+    let sizes = phone.left("attachments.start").into_iter();
+    let sizes: Vec<_> = sizes.map(|call| call["args"]["size"].clone()).collect();
+    assert_eq!(sizes, [5, 4]);
+}
+
+#[test]
+fn whoever_goes_back_from_the_question_adds_nothing() {
+    let mut phone = Phone::new();
+    phone.copying();
+    phone.drive(Act::Open(Of::List(Place::Channel(id("general")))));
+    let file = phone.pick(&general(), "lake.jpg").unwrap();
+    phone.copying();
+    phone.looked(file, PLACE);
+    phone.act(&Action::Back);
+    assert_eq!(phone.title(), "general");
+    assert_eq!(status(&mut phone.client), "Nothing was added.");
+    assert!(phone.started().is_empty());
+    let gone = Copying::Free("copy of lake.jpg".into());
+    assert_eq!(phone.copying(), [gone]);
+    let rows = view(&mut phone.client).rows;
+    assert!(rows.iter().all(|row| !row.title.starts_with("Adding")));
+}
+
+#[test]
+fn a_file_has_one_next_version_at_a_time() {
+    let mut phone = Phone::new();
+    phone.copying();
+    phone.about(&file("lake.jpg", "jpeg", "mira"));
+    phone.client.hints();
+    phone.press("Add a new version");
+    let goes = Goes::Version(id("lake"), 4);
+    let wanted = Hint::Files(phone.account, goes.clone(), Way::Any);
+    assert_eq!(phone.client.hints(), [wanted]);
+    let account = phone.account;
+    let file = phone
+        .client
+        .add_file(account, &goes, "File".into())
+        .unwrap();
+    assert_eq!(phone.client.add_file(account, &goes, "File".into()), None);
+    phone.call(|client, now| client.lost(account, file, Lost::Unreadable, now));
+    assert!(status(&mut phone.client).contains("can’t read"));
+    // After that there is room for another try.
+    phone.pick(&goes, "new.jpg").unwrap();
+    assert_eq!(phone.started(), ["new.jpg"]);
 }

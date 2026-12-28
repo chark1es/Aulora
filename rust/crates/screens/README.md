@@ -275,6 +275,11 @@ nothing in them, so every file says that the desktop app does that.
   `Row::cells`. `Kind::FindFile` stands above the first screen, and the keyboard waits for a tap there.
 - **A long file** shows its first 400 rows, and more when someone asks. A table shows three columns at a time, and a tap on
   a row opens all of it.
+- **Adding files.** `Hint::Files` asks for the phone's picker. Give each picked file to `add_file`, and with its number go on
+  as for a message: `Helper::take`, then `picked` or `lost`. Its copy stays as it is, in a folder of its own. If others
+  will read a picture that says where it was taken, someone is asked first, and nothing leaves before the answer. What
+  `Helper` says as `Done::Copied` goes to `copied`. An upload goes on after a restart; a file that still waited for an
+  answer doesn't.
 - **Pictures, pages and whole files** are loaded like those of messages: `Client::load` takes a `pictures::What`, and
   brings `Chore::Part`. Give it the longest side of the picture on the screen, which decides how large the server draws
   a page. If the address of a page has ended, a new one is asked for by itself.
