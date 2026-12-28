@@ -43,6 +43,7 @@ mod roles;
 mod seats;
 mod session;
 mod socket;
+pub mod stopping;
 // Once for all unit tests, because Clippy refuses a file that is two modules.
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]

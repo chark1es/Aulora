@@ -15,6 +15,7 @@ struct Database {
 impl Database {
     async fn new() -> Option<Self> {
         let url = std::env::var("AULORA_TEST_DATABASE_URL").ok()?;
+        crate::support::watch();
         let admin = PgPool::connect(&url).await.unwrap();
         let name = format!("roles_{:032x}", rand::random::<u128>());
         // Only the generated hexadecimal name goes into the statements.
@@ -48,8 +49,9 @@ impl Database {
     }
 
     async fn drop(self) {
-        self.owner.close().await;
-        self.serving.close().await;
+        for pool in [&self.owner, &self.serving] {
+            assert!(crate::support::close(pool).await);
+        }
         for sql in [
             format!("DROP DATABASE {} WITH (FORCE)", self.name),
             format!("DROP ROLE {}", self.name),

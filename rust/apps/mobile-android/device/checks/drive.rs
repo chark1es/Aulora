@@ -121,7 +121,7 @@ pub fn adds_a_photo(phone: &Phone) -> Outcome {
         let waits = nodes.iter().any(|node| node.label() == "Loading…");
         Ok((!waits && is_shown("android.widget.ImageView", PHOTO)).then_some(()))
     })?;
-    saves_clean(phone)
+    saves_clean(phone, PHOTO)
 }
 
 /// A name, reading without a connection after a restart, and the way back after deleting.

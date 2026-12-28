@@ -23,7 +23,7 @@ const PAGES: &str = "/v2/files/pages";
 const TELLS: &str = "/v2/files/tells";
 const FIND: &str = "/v2/query/files.search";
 
-fn file(name: &str, format: &str, owner: &str) -> Value {
+pub(super) fn file(name: &str, format: &str, owner: &str) -> Value {
     json!({
         "id": name.split('.').next(), "name": name, "format": format,
         "place": {"kind": "private"}, "owner": owner, "people": [], "revision": 4, "size": 3,
@@ -36,7 +36,7 @@ fn page(files: &[Value]) -> Value {
     json!({"files": files, "next": null})
 }
 
-fn opened(file: &Value) -> Value {
+pub(super) fn opened(file: &Value) -> Value {
     json!({"file": file, "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []})
 }

@@ -246,6 +246,7 @@ features = [
     "UIDocumentPickerViewController",
     "UIDragItem",
     "UIDragSession",
+    "UIDropInteraction",
     "UIEvent",
     "UIFeedbackGenerator",
     "UIFont",

@@ -8,6 +8,7 @@ use aulora_api::{
     files::{File, Person, Shelf},
 };
 use aulora_client_files::{
+    link::{HAS_ENDED, ends},
     pages::MOST_BYTES,
     viewer::{Can, Pdf, Viewer},
     words::clean,
@@ -21,6 +22,7 @@ use super::{
     Goes, Pane, Text,
     adding::{self, Adding, Settled},
     changing::{CLEANED, Doing, MOST_IN_NAME, known_name},
+    google,
     loads::{Loads, State},
     paging::Paging,
     reading::Reading,
@@ -149,6 +151,14 @@ pub(super) struct Wanted {
     pub handing: Vec<u64>,
     /// The first screen, with its search.
     pub is_searched: bool,
+    /// Anything about Google Drive, and whether its page is on top.
+    pub is_google: bool,
+    pub is_picking: bool,
+    /// The file that someone reads the terms for.
+    pub linking: Option<String>,
+    pub docs: Vec<Id>,
+    /// Links that someone is asked about, each with its file.
+    pub endings: Vec<(Id, Id)>,
 }
 
 /// Screens that have nothing to show any more.
@@ -158,6 +168,9 @@ pub(super) enum Gone {
     File(Id),
     Question(u64),
     Telling(u64),
+    Doc(Id),
+    /// The question about this link of a file.
+    Ending(Id),
     Handing(u64),
 }
 
@@ -168,7 +181,33 @@ impl Gone {
             Self::File(file) => pane.file() == Some(file),
             Self::Question(act) => *pane == Pane::Question(*act),
             Self::Telling(group) => *pane == Pane::Telling(*group),
+            Self::Doc(doc) => matches!(pane, Pane::Doc(own) | Pane::DocRow(own, ..) if own == doc),
+            Self::Ending(link) => matches!(pane, Pane::Ending(_, own) if own == link),
             Self::Handing(load) => *pane == Pane::Handing(*load),
+        }
+    }
+}
+
+/// What someone does with something of Google Drive, by its name for them.
+#[derive(Debug)]
+pub(super) enum Deed {
+    Import(String),
+    Add(String),
+    Link(String),
+    Remove(Id),
+    /// Ends this link.
+    End(Id),
+}
+
+impl Deed {
+    /// What to say once it is done. Nothing if the screen shows it by itself.
+    fn words(&self) -> Option<String> {
+        match self {
+            Self::Import(name) => Some(format!("{name} is in My files now.")),
+            Self::Add(name) => Some(format!("{name} is among your Google documents now.")),
+            Self::Link(name) => Some(format!("{name} is linked with Google Drive now.")),
+            Self::Remove(_) => None,
+            Self::End(_) => Some(HAS_ENDED.to_owned()),
         }
     }
 }
@@ -199,6 +238,11 @@ pub(crate) struct Desk {
     /// This person isn't in the workspace any more, and nothing of its files is here.
     has_left: bool,
     old: BTreeMap<(Id, i64), Reading>,
+    /// Open Google documents.
+    docs: BTreeMap<Id, Reading>,
+    deeds: BTreeMap<u64, Deed>,
+    /// What was picked at Google has been asked for since someone came to the page for it.
+    has_picks: bool,
     channels: Vec<Id>,
     /// What someone changes, until the server has answered.
     acts: BTreeMap<u64, (Id, Doing)>,
@@ -251,6 +295,9 @@ impl Desk {
             has_swept: false,
             has_left: false,
             old: BTreeMap::new(),
+            docs: BTreeMap::new(),
+            deeds: BTreeMap::new(),
+            has_picks: false,
             channels: vec![],
             acts: BTreeMap::new(),
             sharing: BTreeMap::new(),
@@ -277,7 +324,19 @@ impl Desk {
     }
 
     pub fn reading_mut(&mut self, file: &Id) -> Option<&mut Reading> {
-        self.readings.get_mut(file)
+        // Every ID is there only once, whatever it names.
+        let own = self.readings.get_mut(file);
+        own.or_else(|| self.docs.get_mut(file))
+    }
+
+    /// Someone has said yes, and the server hasn't answered yet.
+    pub fn is_ending(&self, link: &Id) -> bool {
+        let mut deeds = self.deeds.values();
+        deeds.any(|deed| matches!(deed, Deed::End(own) if own == link))
+    }
+
+    pub fn doc_reading(&self, doc: &Id) -> Option<&Reading> {
+        self.docs.get(doc)
     }
 
     pub fn old(&self, file: &Id, revision: i64) -> Option<&Reading> {
@@ -476,6 +535,19 @@ impl Desk {
                 let question = crate::Pane::Drive(Pane::Question(act));
                 out.opens.push((self.number, question));
             }
+            Say::Acted { act, result } if self.deeds.contains_key(&act) => {
+                let deed = self.deeds.remove(&act);
+                match (result, deed) {
+                    (Err(why), _) => out.tells.push(why),
+                    (Ok(()), Some(Deed::Remove(doc))) => self.gone.push(Gone::Doc(doc)),
+                    (Ok(()), deed) => {
+                        out.tells.extend(deed.as_ref().and_then(Deed::words));
+                        if let Some(Deed::End(link)) = deed {
+                            self.gone.push(Gone::Ending(link));
+                        }
+                    }
+                }
+            }
             Say::Acted { act, result } => {
                 let own = self.acts.remove(&act);
                 let shared = self.sharing.remove(&act);
@@ -490,13 +562,15 @@ impl Desk {
                         match doing {
                             Doing::Name => self.gone.push(Gone::Name(file)),
                             Doing::Delete => self.gone.push(Gone::File(file)),
-                            Doing::Restore | Doing::Other => {}
+                            Doing::Restore | Doing::Refresh | Doing::Other => {}
                         }
                     }
                     (Ok(()), None) => {}
                 }
             }
             Say::Saved { act, .. } => {
+                let deed = self.deeds.remove(&act);
+                out.tells.extend(deed.and_then(|deed| deed.words()));
                 self.sharing.remove(&act);
                 if let Some((_, doing)) = self.acts.remove(&act) {
                     // Whoever wanted others to see a picture has a copy for them now.
@@ -542,6 +616,82 @@ impl Desk {
         let (number, step) = self.runner.with(accounts, now, act);
         self.acts.insert(number, (file.clone(), doing));
         self.carried(accounts, step, now)
+    }
+
+    /// The same with something of Google Drive.
+    pub(super) fn deed(
+        &mut self,
+        accounts: &mut Accounts,
+        deed: Deed,
+        now: Now,
+        act: impl FnOnce(&mut Drive, aulora_drive::Now) -> (u64, aulora_drive::Out),
+    ) -> Outcome {
+        let (number, step) = self.runner.with(accounts, now, act);
+        self.deeds.insert(number, deed);
+        self.carried(accounts, step, now)
+    }
+
+    /// Asks for what the pages about Google Drive show.
+    fn follow_google(&mut self, accounts: &mut Accounts, old: &Wanted, now: Now) -> Outcome {
+        let mut out = Outcome::default();
+        if self.wanted.is_google && !old.is_google {
+            out.join(self.call(accounts, now, |drive, now| drive.open_google(now)));
+        }
+        if old.is_google && !self.wanted.is_google {
+            out.join(self.call(accounts, now, |drive, now| drive.close_google(now)));
+        }
+        // Once each time that someone comes to the page, or gets a connection there.
+        let drive = self.runner.drive();
+        let is_ready = self.wanted.is_picking && drive.is_online() && drive.google().is_connected();
+        let had_picks = std::mem::replace(&mut self.has_picks, is_ready);
+        if is_ready && !had_picks {
+            out.join(self.call(accounts, now, |drive, now| drive.ask_picks(now)));
+        }
+        if let Some(file) = self.wanted.linking.clone()
+            && old.linking.as_ref() != Some(&file)
+        {
+            let pick = google::pick_of(self.runner.drive().google(), &file).cloned();
+            if let Some(pick) = pick {
+                out.join(self.call(accounts, now, |drive, now| drive.ask_terms(&pick, now)));
+            }
+        }
+        // Somebody else has ended it, or this person may not any more. Nothing is left to be asked.
+        let over = self.wanted.endings.iter().filter(|(file, link)| {
+            let sheet = self.runner.drive().file(file);
+            let Some(sheet) = sheet.filter(|own| own.file().is_some()) else {
+                return false;
+            };
+            let known = sheet.links().find(|(own, _)| *own == link);
+            let may_end =
+                known.is_some_and(|(_, known)| known.is_none_or(|own| ends(own).is_some()));
+            !may_end && !self.is_ending(link)
+        });
+        let over: Vec<Id> = over.map(|(_, link)| link.clone()).collect();
+        self.gone.extend(over.into_iter().map(Gone::Ending));
+        let docs = self.wanted.docs.clone();
+        for doc in docs.iter().filter(|own| !old.docs.contains(own)) {
+            self.docs.insert(doc.clone(), Reading::default());
+            out.join(self.call(accounts, now, |drive, now| drive.open_doc(doc, now)));
+        }
+        for doc in old.docs.iter().filter(|own| !docs.contains(own)) {
+            self.docs.remove(doc);
+            out.join(self.call(accounts, now, |drive, now| drive.close_doc(doc, now)));
+        }
+        for doc in &docs {
+            if self
+                .runner
+                .drive()
+                .doc(doc)
+                .is_some_and(google::needs_reading)
+            {
+                out.join(self.call(accounts, now, |drive, now| drive.show_all(doc, now)));
+            }
+        }
+        let drive = self.runner.drive();
+        for (doc, reading) in &mut self.docs {
+            reading.follow_doc(drive.doc(doc));
+        }
+        out
     }
 
     // Files that someone adds.
@@ -975,6 +1125,7 @@ impl Desk {
                 out.join(self.call(accounts, now, |drive, now| drive.history(&file, now)));
             }
         }
+        out.join(self.follow_google(accounts, &old, now));
         out.join(self.follow_old(accounts, now));
         self.follow_names(now);
         let drive = self.runner.drive();
@@ -1096,6 +1247,16 @@ impl Desk {
                 if !all.contains(user) {
                     all.push(user.clone());
                 }
+            }
+        }
+        // Whom to ask about a link.
+        let open = self.wanted.files.iter().filter_map(|file| drive.file(file));
+        for holder in open
+            .flat_map(|sheet| sheet.links())
+            .filter_map(|(_, link)| link?.holder.as_ref())
+        {
+            if !all.contains(holder) {
+                all.push(holder.clone());
             }
         }
         for file in &self.wanted.versions {
@@ -1359,6 +1520,17 @@ impl Pane {
             }
             Self::Question(act) => wanted.questions.push(*act),
             Self::Telling(group) => wanted.tellings.push(*group),
+            Self::Google => wanted.is_google = true,
+            Self::Ending(file, link) => wanted.endings.push((file.clone(), link.clone())),
+            Self::Linking(file) => {
+                wanted.is_google = true;
+                wanted.linking = Some(file.clone());
+            }
+            Self::Doc(doc) | Self::DocRow(doc, ..) => {
+                if !wanted.docs.contains(doc) {
+                    wanted.docs.push(doc.clone());
+                }
+            }
             Self::Handing(load) => wanted.handing.push(*load),
             Self::Moving | Self::Transfer(_) => {}
             Self::File(_) | Self::About(_) | Self::Row(..) | Self::Page(..) | Self::Sharing(_) => {}

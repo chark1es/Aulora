@@ -992,7 +992,7 @@ pub struct Link {
 }
 action!(Link, "/v2/files/drive/link", Id);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase", deny_unknown_fields)]
 pub enum LinkStep {
     /// Try again what has paused.

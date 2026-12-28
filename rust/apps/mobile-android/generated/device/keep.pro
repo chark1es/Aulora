@@ -3,3 +3,4 @@
 -keep class dev.spwnd.aulora.device.LeakyActivity { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.device.ScriptedKeyboard { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.device.Distributor { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.device.KeyboardPicture { <init>(...); native <methods>; }

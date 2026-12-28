@@ -1071,7 +1071,7 @@ pub fn shot(goal: &Goal, shot: Retained<UIImage>) {
     }
 }
 
-/// Someone picked or pasted these.
+/// Someone picked, pasted or dropped these.
 pub fn photos(goal: &Goal, photos: Vec<Retained<NSItemProvider>>) {
     let Some(app) = running() else { return };
     for photo in photos {

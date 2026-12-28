@@ -3,7 +3,7 @@ use super::replaced::{BEFORE, FAILED, set_aside};
 use crate::{
     Env,
     installation::{Schema, schema},
-    migrations_of, modules, prepare_database,
+    migrations_of, modules, prepare_database, stopping,
 };
 use anyhow::{Context, bail, ensure};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
@@ -286,8 +286,8 @@ impl Accounts {
             let sql = "GRANT SELECT, DELETE ON objects_given_up TO %I";
             quoted(&owner, sql, &[&backup.user]).await?;
         }
-        server.close().await;
-        owner.close().await;
+        stopping::close(&server).await;
+        stopping::close(&owner).await;
         Ok(())
     }
 }
@@ -324,9 +324,9 @@ pub(super) async fn setup(env: &Env) -> anyhow::Result<()> {
             }
             accounts.create(&admin, &name).await?;
         }
-        admin.close().await;
+        stopping::close(&admin).await;
     } else {
-        accounts.owner.patient().await?.close().await;
+        stopping::close(&accounts.owner.patient().await?).await;
     }
     accounts.prepare(&name).await
 }

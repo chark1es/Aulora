@@ -81,6 +81,7 @@ struct Installation {
 
 async fn installation() -> Option<Installation> {
     let url = std::env::var("AULORA_TEST_DATABASE_URL").ok()?;
+    crate::support::watch();
     let suffix = format!("{:016x}", rand::random::<u64>());
     let address = |role: &str, database: &str| {
         let mut address: url::Url = url.parse().unwrap();
@@ -112,7 +113,7 @@ async fn installation() -> Option<Installation> {
 
 impl Installation {
     async fn remove(self) {
-        self.server.close().await;
+        assert!(crate::support::close(&self.server).await);
         let suffix = &self.suffix;
         for sql in [
             format!("DROP DATABASE db_{suffix} WITH (FORCE)"),

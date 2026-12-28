@@ -355,11 +355,49 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
         picture.bounds
     );
 
-    saves_clean(phone)
+    saves_clean(phone, PHOTO)
+}
+
+/// The keyboard has a photo that says where it was taken, and lets the app read it only for this.
+pub fn sends_from_the_keyboard(phone: &Phone) -> Outcome {
+    const NAME: &str = "aulora-keyboard.jpg";
+    phone.use_scripted_keyboard()?;
+    signed_in(phone)?;
+    open_channel(phone)?;
+    // It is there once files can be added.
+    phone.find("Add files")?;
+    phone.touch(MESSAGE)?;
+    let keyboard = phone.connect()?;
+    phone.until("a field that takes pictures", 10, || {
+        Ok(phone.wants_pictures()?.then_some(()))
+    })?;
+    let photo = phone.shell_bytes(&format!("cat {KEPT}"))?;
+    ensure!(
+        keyboard.picture(NAME, &photo)?,
+        "the field refused the picture"
+    );
+    phone.find_start(&format!("{NAME} · "))?;
+    sending(phone, true)?;
+    press_button(phone, "Send")?;
+    let row = phone.until("the picture in a message", 60, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            label.contains("You, ") && label.contains(&format!("{NAME}, Picture, "))
+        }))
+    })?;
+    phone.press(row.label())?;
+    phone.press(&format!("Open {NAME}"))?;
+    phone.until("the picture in large", 30, || {
+        let nodes = phone.app()?;
+        Ok((!nodes.iter().any(|node| node.label() == "Loading…")).then_some(()))
+    })?;
+    saves_clean(phone, NAME)
 }
 
 /// Saves the photo that is open. What others get says nothing of its place.
-pub(super) fn saves_clean(phone: &Phone) -> Outcome {
+pub(super) fn saves_clean(phone: &Phone, name: &str) -> Outcome {
+    let saved_as = format!("/sdcard/Download/{name}");
     // `device/server/photo.mjs` writes these into it.
     const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
     let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
@@ -370,10 +408,10 @@ pub(super) fn saves_clean(phone: &Phone) -> Outcome {
         original.len()
     );
     // The one that was picked can lie there. What is there afterwards has to be the app's.
-    phone.shell(&format!("rm -f {SAVED}"))?;
+    phone.shell(&format!("rm -f {saved_as}"))?;
     press_button(phone, "Save")?;
     phone.find("Saved in Downloads.")?;
-    let saved = phone.shell_bytes(&format!("cat {SAVED}"))?;
+    let saved = phone.shell_bytes(&format!("cat {saved_as}"))?;
     ensure!(
         saved.starts_with(&[0xff, 0xd8]) && saved.ends_with(&[0xff, 0xd9]),
         "what was saved is no whole photo, in {} bytes",

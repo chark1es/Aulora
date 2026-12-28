@@ -6,13 +6,14 @@ use std::cell::RefCell;
 use jni::{
     Env,
     errors::Result,
+    objects::JObject,
     refs::Global,
     sys::{jfloat, jint, jlong},
 };
 
 use crate::{
     Host,
-    android::{Button, OnApplyWindowInsetsListener, View, ViewGroup},
+    android::{Button, ClipData, OnApplyWindowInsetsListener, View, ViewGroup},
     diagnostics::Alive,
     widgets::{Back, Frame, Style, empty_row, set_text, show_if},
 };
@@ -75,6 +76,15 @@ pub trait Screen {
 
     fn text_changed(&self, _: &mut Env, _: &Host, _: String) -> Result<()> {
         Ok(())
+    }
+
+    /// Somebody pasted or dropped this into a [`Style::message_field`], or chose a picture on
+    /// their keyboard. A keyboard asks only once what the field takes, so this can also come
+    /// while nobody may add files.
+    /// False if it is words, with which Android does what it always does. The app may read the
+    /// files at least as long as `leave` is there, which can be null.
+    fn handed(&self, _: &mut Env, _: &ClipData, _: &JObject) -> Result<bool> {
+        Ok(false)
     }
 
     fn rows(&self) -> usize {

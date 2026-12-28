@@ -80,3 +80,11 @@ jni::bind_java_type! {
         },
     },
 }
+
+jni::bind_java_type! {
+    pub KeyboardPicture => "dev.spwnd.aulora.device.KeyboardPicture",
+    type_map = {
+        ContentProvider => "android.content.ContentProvider",
+    },
+    is_instance_of = { ContentProvider },
+}

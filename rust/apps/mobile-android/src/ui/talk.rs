@@ -17,6 +17,7 @@ use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
+    objects::JObject,
     refs::Global,
     sys::{jfloat, jint, jlong},
 };
@@ -30,7 +31,7 @@ use super::{
 };
 use crate::{
     android::*,
-    app::{App, Goal},
+    app::{App, Goal, pasted},
 };
 
 const ROW: jint = 99;
@@ -229,7 +230,8 @@ impl Talk {
         name(env, attach.as_ref(), "Add files")?;
         show_if(env, attach.as_ref(), false)?;
         add(env, &bar, &attach, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-        let field = style.field(env, context, "Message", "", MESSAGE_INPUT, IME_OPTIONS)?;
+        let field =
+            style.message_field(env, host, number, "Message", MESSAGE_INPUT, IME_OPTIONS)?;
         limit(env, field.as_ref(), FIELD)?;
         let text: &TextView = field.as_ref();
         text.set_max_lines(env, 5)?;
@@ -702,6 +704,15 @@ impl Screen for Talk {
             host.open_keyboard_at_start(env, keyboard)?;
         }
         Ok(())
+    }
+
+    fn handed(&self, env: &mut Env, clip: &ClipData, leave: &JObject) -> Result<bool> {
+        let Some(found) = pasted(env, clip, leave)? else {
+            return Ok(false);
+        };
+        let may = self.may_attach.get();
+        self.app.hand(env, &self.room, found, may)?;
+        Ok(true)
     }
 
     /// The text itself is known already, with every change.
