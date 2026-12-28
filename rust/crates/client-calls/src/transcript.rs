@@ -19,6 +19,8 @@ pub const WHO_IS_MISSING: &str = "Whoever joined with a phone app, or kept their
 /// The longest silence within one turn.
 const GAP_MS: i64 = 8_000;
 const MINUTE: i64 = 60_000;
+/// Then nobody writes a summary any more.
+const LOST_MS: i64 = 10 * MINUTE;
 
 /// The stream with the newest lines of one.
 #[must_use]
@@ -220,15 +222,20 @@ pub struct Offer {
     pub button: Option<&'static str>,
 }
 
+/// `pending_ms` is for how long this client has seen the summary being written. The
+/// server takes no second wish before it gives the first one up.
 #[must_use]
-pub fn summary(detail: &TranscriptDetail) -> Offer {
+pub fn summary(detail: &TranscriptDetail, pending_ms: i64) -> Offer {
     let has_one = detail.summary.is_some();
     let set_up = detail.summaries_go_to.is_some();
     let over = detail.transcript.status == TranscriptStatus::Ended;
-    let button = |name| Some(name).filter(|_| over && set_up && detail.transcript.can_edit);
+    let button = |name| Some(name).filter(|_| over && set_up);
     let (text, button) = match detail.transcript.summary {
-        // The server lets a lost one be asked for again.
-        SummaryStatus::Pending => (Some("The summary is being written."), button("Ask again")),
+        SummaryStatus::Pending if pending_ms >= LOST_MS => (
+            Some("The summary takes longer than it should."),
+            button("Ask again"),
+        ),
+        SummaryStatus::Pending => (Some("The summary is being written."), None),
         _ if has_one => (None, button("Write a new summary")),
         SummaryStatus::Failed => (
             Some("The summary couldn’t be written."),
@@ -456,23 +463,23 @@ mod tests {
             summary_error: None,
             summaries_go_to: Some("ai.example".into()),
         };
-        let button = |detail: &TranscriptDetail| summary(detail).button;
+        let button = |detail: &TranscriptDetail| summary(detail, 0).button;
         assert_eq!(button(&detail), None);
         detail.transcript.status = TranscriptStatus::Ended;
         assert_eq!(button(&detail), Some("Write a summary"));
-        detail.transcript.can_edit = false;
+        detail.transcript.summary = SummaryStatus::Pending;
         assert_eq!(button(&detail), None);
-        detail.transcript.can_edit = true;
+        assert_eq!(summary(&detail, LOST_MS).button, Some("Ask again"));
         detail.transcript.summary = SummaryStatus::Failed;
         assert_eq!(button(&detail), Some("Try again"));
         detail.summary = Some(Summary::default());
-        assert_eq!(summary(&detail).text, None);
+        assert_eq!(summary(&detail, 0).text, None);
         assert_eq!(button(&detail), Some("Write a new summary"));
         detail.summaries_go_to = None;
         assert_eq!(button(&detail), None);
         detail.summary = None;
         detail.transcript.summary = SummaryStatus::None;
-        assert!(summary(&detail).text.unwrap().contains("set up"));
+        assert!(summary(&detail, 0).text.unwrap().contains("set up"));
         assert!(goes_to("ai.example").contains("ai.example"));
     }
 
