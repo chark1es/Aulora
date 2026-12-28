@@ -180,7 +180,9 @@ impl Workspace {
         });
         let mut arranged = vec![(None, groups.remove(&None).unwrap_or_default())];
         for category in self.categories.get() {
-            let own = groups.remove(&Some(category.id.clone())).unwrap_or_default();
+            let own = groups
+                .remove(&Some(category.id.clone()))
+                .unwrap_or_default();
             arranged.push((Some(category), own));
         }
         // Their category is being deleted or is on its way.

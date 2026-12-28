@@ -1,0 +1,282 @@
+//! A thread beside its channel, and the list of the threads that someone
+//! follows.
+use crate::{
+    actions::{ActionDialogs, Actions},
+    counts::counts,
+    line::Line,
+    room::Room,
+    row::{card, row},
+    write::Writer,
+};
+use aulora_api::{
+    Id,
+    chat::{Anchor, FollowThread, Followed, GetThread, Message, SeeThreads, ThreadPage, Threads},
+};
+use aulora_web_identity::{act, run};
+use aulora_web_shell::{Route, Shell};
+use aulora_web_ui::Timeline;
+use leptos::{html::Textarea, prelude::*, task::spawn_local};
+
+#[component]
+pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
+    let shell = room.shell;
+    let line = Line::new(shell, room.id(), Some(root.clone()));
+    let id = StoredValue::new(root.clone());
+    let following = RwSignal::new(false);
+    line.expect();
+    room.root.set(None);
+    room.thread.set(Some(line));
+    let target = room.target.try_update_value(Option::take).flatten();
+    spawn_local(async move {
+        let from = target
+            .as_ref()
+            .map_or(Anchor::Newest, |reply| Anchor::Around(reply.seq));
+        let question = GetThread {
+            thread: root,
+            from,
+            limit: None,
+        };
+        let found = shell.http().ask(&question).await;
+        if !line.alive() {
+            return;
+        }
+        match found {
+            Ok(found) => {
+                following.set(found.following);
+                line.show(found.replies);
+                // One from an event is as new or newer.
+                if room.root.with_untracked(Option::is_none) {
+                    room.root.set(Some(found.root));
+                }
+                let row = target.and_then(|reply| line.row_of(&reply.id));
+                if let Some(row) = row {
+                    line.rows.focus(row);
+                }
+            }
+            Err(failure) => line.problem.set(Some(failure.message)),
+        }
+    });
+    on_cleanup(move || {
+        // Another thread can be open already.
+        if room
+            .thread
+            .try_get_untracked()
+            .flatten()
+            .is_some_and(|t| !t.alive() || t.is(&line))
+        {
+            room.thread.try_set(None);
+        }
+    });
+    let first = room.root;
+    // What was mentioned here is seen once its end is on screen.
+    let seen = line.rows.seen();
+    let told = StoredValue::new(0_i64);
+    Effect::new(move |_| {
+        let Some(message) = seen.get().and_then(|row| line.message(row)) else {
+            return;
+        };
+        if message.seq > told.get_value() {
+            told.set_value(message.seq);
+            room.see_thread(id.get_value(), message.seq);
+        }
+    });
+    let actions = Actions::new();
+    let node = NodeRef::<Textarea>::new();
+    let close = move |_| {
+        shell.go(&Route::Channel(room.id()));
+    };
+    let follow = move |_| {
+        let (thread, now) = (id.get_value(), !following.get_untracked());
+        spawn_local(async move {
+            let command = FollowThread {
+                thread,
+                following: now,
+            };
+            if act(shell, &command).await.is_some() {
+                following.try_set(now);
+            }
+        });
+    };
+    view! {
+        <section class="thread conversation" aria-labelledby="thread-title">
+            <header>
+                <h2 id="thread-title">"Thread"</h2>
+                <button
+                    class="button"
+                    type="button"
+                    aria-pressed=move || following.get().to_string()
+                    on:click=follow
+                >
+                    {move || if following.get() { "Following" } else { "Follow" }}
+                </button>
+                <button class="button" type="button" on:click=close>
+                    "Close thread"
+                </button>
+            </header>
+            <div class="messages">
+                <Show when=move || line.problem.with(Option::is_some)>
+                    <p class="problem" role="alert">
+                        {move || line.problem.get()}
+                    </p>
+                </Show>
+                {move || {
+                    first
+                        .get()
+                        .map(|message| {
+                            view! {
+                                <div class="root">
+                                    <FirstMessage message />
+                                </div>
+                            }
+                        })
+                }}
+                <Timeline
+                    rows=line.rows
+                    label="Replies"
+                    row=move |number| row(room, line, actions, number)
+                />
+            </div>
+            {move || {
+                first
+                    .with(|m| m.as_ref().map(|m| m.id.clone()))
+                    .map(|_| {
+                        view! { <Writer room thread=first.get_untracked() actions node /> }
+                    })
+            }}
+            <ActionDialogs
+                room
+                actions
+                in_thread=true
+                after_quote=Callback::new(move |()| {
+                    if let Some(area) = node.get_untracked() {
+                        let _ = area.focus();
+                    }
+                })
+            />
+        </section>
+    }
+}
+
+/// The message that a thread is about, above its replies.
+#[component]
+fn FirstMessage(message: Message) -> impl IntoView {
+    if message.deleted_at.is_some() {
+        return view! { <p class="gone">"Message deleted"</p> }.into_any();
+    }
+    let (text, mentions) = (message.body.unwrap_or_default(), message.mentions);
+    view! {
+        <div class="head">
+            <crate::row::Author user=message.author />
+            <time datetime=crate::when::iso(message.at)>{crate::when::short(message.at)}</time>
+        </div>
+        <div class="text">{move || crate::body::body(&text, &mentions)}</div>
+    }
+    .into_any()
+}
+
+/// The threads that this account follows, mentions first.
+#[component]
+pub fn ThreadList(shell: Shell) -> impl IntoView {
+    let found = RwSignal::new(None::<ThreadPage>);
+    let problem = RwSignal::new(None::<String>);
+    let round = StoredValue::new(0_u32);
+    let load = move |more: bool| {
+        let before = found.with_untracked(|f| f.as_ref().and_then(|f| f.next.clone()));
+        let before = before.filter(|_| more);
+        round.update_value(|r| *r += 1);
+        let own = round.get_value();
+        spawn_local(async move {
+            let page = shell.http().ask(&Threads { before }).await;
+            if round.try_get_value() != Some(own) {
+                return;
+            }
+            match page {
+                Ok(page) if more => found.update(|held| {
+                    if let Some(held) = held {
+                        held.items.extend(page.items);
+                        held.next = page.next;
+                    }
+                }),
+                Ok(page) => {
+                    problem.set(None);
+                    found.set(Some(page));
+                }
+                Err(failure) => problem.set(Some(failure.message)),
+            }
+        });
+    };
+    let changed = counts().threads_changed();
+    let link = shell.link();
+    Effect::new(move |_| {
+        changed.track();
+        if link.get() == aulora_web_client::Link::Online {
+            load(false);
+        }
+    });
+    let open = Callback::new(move |root: Id| {
+        let channel = found.with_untracked(|found| {
+            let items = &found.as_ref()?.items;
+            let one = items.iter().find(|one| one.root.id == root)?;
+            Some(one.root.channel.clone())
+        });
+        if let Some(channel) = channel {
+            shell.go(&Route::Thread { channel, root });
+        }
+    });
+    let row = move |one: Followed| {
+        let place = aulora_web_workspace::workspace();
+        let place = place.channel(&one.root.channel).map(|c| place.title(&c));
+        view! {
+            <li class:for-me=one.mentioned>
+                {one.mentioned.then(|| view! { <span class="tag">"Mentions you"</span> })}
+                {card(&one.root, place, open)}
+            </li>
+        }
+    };
+    let unseen = move || {
+        found.with(|found| {
+            let found = found.as_ref()?;
+            let unseen = found.items.iter().filter(|one| one.mentioned);
+            let last = unseen.filter_map(|one| Some(one.root.replies.as_ref()?.last_at));
+            last.max()
+        })
+    };
+    view! {
+        <section aria-labelledby="threads-title">
+            <h2 id="threads-title">"Your threads"</h2>
+            <p class="problem">{move || problem.get()}</p>
+            <Show when=move || unseen().is_some()>
+                <button
+                    class="button"
+                    type="button"
+                    on:click=move |_| {
+                        if let Some(until) = unseen() {
+                            run(shell, SeeThreads { until }, |()| {});
+                        }
+                    }
+                >
+                    "Mark all as seen"
+                </button>
+            </Show>
+            {move || {
+                let found = found.get()?;
+                Some(if found.items.is_empty() {
+                    view! { <p>"Threads that you reply in or are mentioned in show up here."</p> }
+                        .into_any()
+                } else {
+                    view! {
+                        <ul role="list" class="rows">
+                            {found.items.into_iter().map(row).collect_view()}
+                        </ul>
+                    }
+                        .into_any()
+                })
+            }}
+            <Show when=move || found.with(|f| f.as_ref().is_some_and(|f| f.next.is_some()))>
+                <button class="button" type="button" on:click=move |_| load(true)>
+                    "Show more"
+                </button>
+            </Show>
+        </section>
+    }
+}

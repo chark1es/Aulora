@@ -1,30 +1,35 @@
 //! The signed-in web client: the shell with every feature.
 #![cfg(target_family = "wasm")]
-use aulora_web_shell::{Options, Shell, View, run};
-use leptos::prelude::*;
+use aulora_web_shell::{Options, Route, Shell, View, run};
 use wasm_bindgen::prelude::*;
 
-/// Each package adds one line, in the order of the rail:
-/// `Box::new(aulora_web_chat::Chat),`
+/// Each package adds its lines, in the order of the rail.
 fn features() -> Vec<Box<dyn View>> {
-    vec![]
+    vec![
+        Box::new(aulora_web_chat::Chat),
+        Box::new(aulora_web_workspace::People),
+        Box::new(aulora_web_workspace::Invitation),
+        Box::new(aulora_web_identity::Preferences),
+        Box::new(aulora_web_identity::Recovery),
+        Box::new(aulora_web_workspace::Admin),
+    ]
 }
 
-/// The identity package replaces this.
-fn sign_in(_: Shell) -> AnyView {
-    view! {
-        <main class="starting">
-            <h1>"Sign in to Aulora"</h1>
-            <p>"This version of Aulora on the web can't sign in yet."</p>
-        </main>
-    }
-    .into_any()
+/// Each part finds the ones before it.
+fn begin(shell: Shell) {
+    aulora_web_identity::begin(shell);
+    aulora_web_workspace::begin(shell);
+    aulora_web_chat::begin(shell);
 }
 
 #[wasm_bindgen(start)]
 pub fn start() {
+    // Before anything else reads the address: it can hold a secret.
+    aulora_web_identity::arrive();
     run(Options {
-        features: features(),
-        sign_in,
+        begin,
+        above: aulora_web_identity::above,
+        start: Some(Route::Chat),
+        ..Options::new(features(), aulora_web_identity::sign_in)
     });
 }

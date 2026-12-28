@@ -1,0 +1,356 @@
+//! Search in this browser. The server has no index of what people wrote, so
+//! this fills one here, a page at a time, and asks the server about each hit
+//! before it is shown.
+use crate::{counts::counts, row::card, shelf};
+use aulora_api::{
+    Code, Id,
+    access::Permission,
+    chat::{Archive, ChannelSnapshot, MAX_MESSAGES, Message, MessagesById},
+};
+use aulora_storage::ArchivePage;
+use aulora_web_client::{Link, Update};
+use aulora_web_shell::{Route, Shell};
+use aulora_web_ui::{Dialog, TextField};
+use aulora_web_workspace::{Workspace, chat_stream, pause, workspace};
+use leptos::{prelude::*, task::spawn_local};
+use serde::Deserialize;
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
+
+/// Filling the index can wait until the page has settled.
+const START: Duration = Duration::from_secs(5);
+/// Between two channels. The server keeps a stream for a while after it is
+/// dropped, and allows only so many.
+const BETWEEN: Duration = Duration::from_millis(200);
+/// Longer than the store's own pause between two pages.
+const PAGE: Duration = Duration::from_millis(550);
+const PATIENCE: u32 = 100;
+const HITS: usize = 50;
+
+#[derive(Clone, Copy)]
+pub struct Index {
+    workspace: Workspace,
+    running: StoredValue<bool>,
+    /// The last message that each channel had when it was brought up to date.
+    visited: StoredValue<BTreeMap<Id, Option<i64>>>,
+    /// Channels that are searched in full, and all of them.
+    progress: RwSignal<(usize, usize)>,
+}
+
+thread_local! {
+    static INDEX: Cell<Option<Index>> = const { Cell::new(None) };
+}
+
+pub fn index() -> Index {
+    INDEX.get().expect("begin ran first")
+}
+
+pub(crate) fn begin(shell: Shell) {
+    let index = Index {
+        workspace: workspace(),
+        running: StoredValue::new(false),
+        visited: StoredValue::new(BTreeMap::new()),
+        progress: RwSignal::new((0, 0)),
+    };
+    INDEX.set(Some(index));
+    let (account, link) = (shell.account(), shell.link());
+    let ready = Memo::new(move |_| account.get().filter(|_| link.get() == Link::Online));
+    Effect::new(move |_| {
+        index.visited.update_value(BTreeMap::clear);
+        if ready.get().is_some() {
+            set_timeout(move || index.run(), START);
+        }
+    });
+}
+
+impl Index {
+    /// Every channel that can be read now, the busiest first.
+    fn channels(&self) -> Vec<Id> {
+        let last = |id: &Id| {
+            counts()
+                .unread()
+                .with_untracked(|unread| unread.get(id).and_then(|one| one.last_at))
+        };
+        let mut channels: Vec<Id> = self.workspace.channels().with_untracked(|channels| {
+            channels
+                .values()
+                .filter(|c| c.permissions.has(Permission::ReadHistory))
+                .map(|c| c.id.clone())
+                .collect()
+        });
+        channels.sort_by_key(|id| std::cmp::Reverse(last(id)));
+        channels
+    }
+
+    /// Brings the index up to date, one step after the other. It ends when
+    /// there is nothing left, or without a connection.
+    pub fn run(&self) {
+        if self.running.get_value() {
+            return;
+        }
+        self.running.set_value(true);
+        let index = *self;
+        spawn_local(async move {
+            let user = index.workspace.shell().user().get_untracked();
+            for channel in index.channels() {
+                if !index.goes_on(&user) {
+                    break;
+                }
+                index.visit(channel).await;
+            }
+            while index.goes_on(&user) && index.archive().await {
+                pause(PAGE).await;
+            }
+            index.running.set_value(false);
+        });
+    }
+
+    fn goes_on(&self, user: &Option<Id>) -> bool {
+        let now = self.workspace.shell().user().get_untracked();
+        user.is_some() && now == *user && self.workspace.online()
+    }
+
+    /// Takes in what a channel had since the last time, through its stream.
+    async fn visit(&self, channel: Id) {
+        let shell = self.workspace.shell();
+        let (Some(local), live) = (shell.local(), shell.live()) else {
+            return;
+        };
+        let last = counts()
+            .unread()
+            .with_untracked(|unread| unread.get(&channel).and_then(|one| one.last_at));
+        let stream = chat_stream(&channel);
+        let known = self.visited.with_value(|v| v.get(&channel) == Some(&last));
+        // An open channel keeps itself current.
+        if known || live.follows(&stream) {
+            return;
+        }
+        let done = Rc::new(Cell::new(false));
+        let ready = done.clone();
+        let name = stream.clone();
+        let cursor = shelf::cursor(&local, &stream);
+        let subscription = live.subscribe_from(&stream, cursor, move |update| match update {
+            Update::Snapshot { head, data } => {
+                if let Ok(found) = ChannelSnapshot::deserialize(data) {
+                    shelf::snapshot(&local, &name, *head, &found);
+                }
+            }
+            Update::Event {
+                seq, kind, data, ..
+            } => {
+                let message = data
+                    .as_ref()
+                    .filter(|_| kind == "message")
+                    .and_then(|data| Message::deserialize(data).ok());
+                shelf::event(&local, &name, *seq, message.as_ref());
+            }
+            Update::Ready | Update::Closed(_) => ready.set(true),
+            Update::Signal { .. } => {}
+        });
+        for _ in 0..PATIENCE {
+            if done.get() {
+                self.visited.update_value(|v| {
+                    v.insert(channel, last);
+                });
+                break;
+            }
+            pause(Duration::from_millis(50)).await;
+        }
+        drop(subscription);
+        pause(BETWEEN).await;
+    }
+
+    /// Fetches one page of the past. False when every channel is complete.
+    async fn archive(&self) -> bool {
+        let shell = self.workspace.shell();
+        let Some(local) = shell.local() else {
+            return false;
+        };
+        let channels = self.channels();
+        let streams: Vec<String> = channels.iter().map(chat_stream).collect();
+        let names: Vec<&str> = streams.iter().map(String::as_str).collect();
+        let (progress, task) = local.with(|store| {
+            let progress = store.search_progress(&names).unwrap_or_default();
+            (progress, store.next_archive(&names))
+        });
+        self.progress.set((progress.complete, progress.streams));
+        let Ok(task) = task else { return false };
+        let Some(task) = task else {
+            // Some channel may have no snapshot to begin with.
+            let begun = |name: &&str| local.with(|s| s.cursor(name)).ok().flatten().is_some();
+            return progress.complete < names.iter().copied().filter(|n| begun(n)).count();
+        };
+        let channel = task.stream.strip_prefix("chat:").and_then(Id::new);
+        let (Some(channel), Some(as_of)) = (channel, shelf::cursor(&local, &task.stream)) else {
+            local.with(|store| store.archive_failed(&task));
+            return true;
+        };
+        let before = task
+            .cursor
+            .as_ref()
+            .and_then(|c| <[u8; 8]>::try_from(&c[..]).ok())
+            .map(i64::from_be_bytes);
+        match shell.http().ask(&Archive { channel, before }).await {
+            Ok(found) => {
+                let page = ArchivePage {
+                    as_of,
+                    documents: found
+                        .messages
+                        .iter()
+                        .map(|message| shelf::document(message, as_of))
+                        .collect(),
+                    next: found.before.map(|seq| seq.to_be_bytes().to_vec()),
+                    total: None,
+                };
+                // If something newer replaced the channel, it starts over.
+                let _ = local.with(|store| store.save_archive(&task, page));
+            }
+            Err(_) => local.with(|store| store.archive_failed(&task)),
+        }
+        true
+    }
+
+    /// Finds messages, newest first, in one channel or in all. Each is read
+    /// from the server, which leaves out what this account can't see any more.
+    async fn find(&self, text: &str, channel: Option<Id>) -> Result<Found, String> {
+        let shell = self.workspace.shell();
+        let Some(local) = shell.local() else {
+            return Err("This tab has no index. Search in the tab that opened first.".into());
+        };
+        let channels = channel.map_or_else(|| self.channels(), |channel| vec![channel]);
+        let streams: Vec<String> = channels.iter().map(chat_stream).collect();
+        let names: Vec<&str> = streams.iter().map(String::as_str).collect();
+        let results = local
+            .with(|store| store.search(text, &names, None, HITS))
+            .map_err(|_| "The search doesn't work right now. Try again.".to_owned())?;
+        let messages: Vec<Id> = results
+            .hits
+            .iter()
+            .filter_map(|hit| Id::new(hit.id.clone()))
+            .take(MAX_MESSAGES)
+            .collect();
+        if messages.is_empty() {
+            return Ok(Found::default());
+        }
+        let found = shell.http().ask(&MessagesById { messages }).await;
+        let mut messages = found.map_err(|failure| match failure.code {
+            Code::Unavailable => "Search needs a connection to show what it found.".to_owned(),
+            _ => failure.message,
+        })?;
+        messages.retain(|message| message.deleted_at.is_none());
+        Ok(Found {
+            messages,
+            cut_short: results.cut_short,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Found {
+    messages: Vec<Message>,
+    cut_short: bool,
+}
+
+/// Searches everywhere, or in one channel.
+#[component]
+pub fn Search(
+    open: RwSignal<bool>,
+    #[prop(optional_no_strip)] channel: Option<Id>,
+) -> impl IntoView {
+    let shell = workspace().shell();
+    let scope = StoredValue::new(channel);
+    let words = RwSignal::new(String::new());
+    let found = RwSignal::new(None::<Result<Found, String>>);
+    let round = StoredValue::new(0_u32);
+    Effect::new(move |_| {
+        if open.get() {
+            index().run();
+        }
+    });
+    let search = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let text = words.get_untracked();
+        if text.trim().is_empty() {
+            return;
+        }
+        round.update_value(|r| *r += 1);
+        let own = round.get_value();
+        spawn_local(async move {
+            let result = index().find(&text, scope.get_value()).await;
+            if round.try_get_value() == Some(own) {
+                found.set(Some(result));
+            }
+        });
+    };
+    let show = Callback::new(move |id: Id| {
+        let place = found.with_untracked(|found| {
+            let Some(Ok(found)) = found else { return None };
+            let message = found.messages.iter().find(|m| m.id == id)?;
+            Some(Route::Message {
+                channel: message.channel.clone(),
+                message: id.clone(),
+            })
+        });
+        open.set(false);
+        if let Some(route) = place {
+            shell.go(&route);
+        }
+    });
+    let results = move || {
+        let found = found.get()?;
+        Some(match found {
+            Err(problem) => view! { <p class="problem">{problem}</p> }.into_any(),
+            Ok(found) if found.messages.is_empty() => view! { <p>"Nothing found."</p> }.into_any(),
+            Ok(found) => {
+                let count = found.messages.len();
+                let count = if count == 1 {
+                    "1 message".to_owned()
+                } else {
+                    format!("{count} messages")
+                };
+                view! {
+                    <p>{count} {found.cut_short.then_some(". Add a word to find more")}</p>
+                    <ul role="list" class="rows">
+                        {found
+                            .messages
+                            .iter()
+                            .map(|message| {
+                                let place = workspace()
+                                    .channel(&message.channel)
+                                    .map(|c| workspace().title(&c));
+                                view! { <li>{card(message, place, show)}</li> }
+                            })
+                            .collect_view()}
+                    </ul>
+                }
+                .into_any()
+            }
+        })
+    };
+    let title = if scope.with_value(Option::is_some) {
+        "Search in this channel"
+    } else {
+        "Search messages"
+    };
+    view! {
+        <Dialog open title>
+            <form class="inline" on:submit=search role="search">
+                <TextField label="Words" value=words />
+                <button class="button primary" type="submit">
+                    "Search"
+                </button>
+            </form>
+            <p class="hint">
+                {move || {
+                    let (done, all) = index().progress.get();
+                    (done < all)
+                        .then(|| {
+                            format!(
+                                "This browser has read {done} of {all} channels in full. Older messages of the others may be missing.",
+                            )
+                        })
+                }}
+            </p>
+            <div role="status">{results}</div>
+        </Dialog>
+    }
+}

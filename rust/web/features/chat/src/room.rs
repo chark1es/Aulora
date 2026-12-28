@@ -1,0 +1,388 @@
+//! One open channel or conversation: its stream, its messages, who is typing
+//! and what was read. It lives as long as its view.
+use crate::{counts::counts, line::Line, shelf, when};
+use aulora_api::{
+    Id,
+    access::Channel,
+    chat::{
+        Anchor, ChannelSnapshot, Locate, MAX_MESSAGES, MarkRead, Message, MessagesById, SeeThread,
+        Typing, Typist, Window,
+    },
+};
+use aulora_client_chat::{Rights, Typists};
+use aulora_web_client::{Subscription, Update};
+use aulora_web_shell::{Route, Shell};
+use aulora_web_workspace::{chat_stream, workspace};
+use leptos::{prelude::*, task::spawn_local};
+use serde::Deserialize;
+use std::{cell::Cell, time::Duration};
+use web_sys::VisibilityState;
+
+/// Reading for this long counts. Scrolling past doesn't.
+const READING: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy)]
+pub struct Room {
+    pub shell: Shell,
+    id: StoredValue<Id>,
+    pub main: Line,
+    /// Whether this view is the one on screen.
+    visible: Signal<bool>,
+    /// The replies that are open beside it. The thread's own view puts them
+    /// here, and its first message.
+    pub thread: RwSignal<Option<Line>>,
+    pub root: RwSignal<Option<Message>>,
+    /// A reply that a link leads to, for that view.
+    pub target: StoredValue<Option<Message>>,
+    /// Up to where this account has read.
+    read: RwSignal<i64>,
+    typists: RwSignal<Typists>,
+    /// Moves on when someone stops typing without saying so.
+    clock: RwSignal<i64>,
+    /// Access ended while this was open.
+    pub closed: RwSignal<bool>,
+    subscription: StoredValue<Option<Subscription>, LocalStorage>,
+}
+
+thread_local! {
+    static SHOWN: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+}
+
+pub(crate) fn begin() {
+    let visible = || document().visibility_state() == VisibilityState::Visible;
+    let shown = RwSignal::new(visible());
+    SHOWN.set(Some(shown));
+    // As long as the page.
+    let _ = window_event_listener_untyped("visibilitychange", move |_| shown.set(visible()));
+}
+
+/// Whether anyone can see the page at all.
+fn page_shown() -> RwSignal<bool> {
+    SHOWN.get().expect("begin ran first")
+}
+
+impl Room {
+    pub fn new(shell: Shell, id: Id, visible: Signal<bool>) -> Self {
+        let room = Self {
+            shell,
+            id: StoredValue::new(id.clone()),
+            main: Line::new(shell, id, None),
+            visible,
+            thread: RwSignal::new(None),
+            root: RwSignal::new(None),
+            target: StoredValue::new(None),
+            read: RwSignal::new(0),
+            typists: RwSignal::new(Typists::default()),
+            clock: RwSignal::new(0),
+            closed: RwSignal::new(false),
+            subscription: StoredValue::new_local(None),
+        };
+        room.start();
+        room.read_along();
+        on_cleanup(move || {
+            room.subscription.try_set_value(None);
+        });
+        room
+    }
+
+    pub fn id(&self) -> Id {
+        self.id.get_value()
+    }
+
+    pub fn channel(&self) -> Option<Channel> {
+        self.id.with_value(|id| workspace().channel(id))
+    }
+
+    /// Asks the rules of `aulora-client-chat` about this moment. Tracks the
+    /// channel and the reader's own standing. `None` without a channel.
+    pub fn rights<T>(&self, ask: impl FnOnce(Rights<'_>) -> T) -> Option<T> {
+        let channel = self.channel()?;
+        let me = workspace().me().get()?;
+        Some(ask(Rights {
+            channel: &channel,
+            user: &me.user,
+            timeout_until: me.timeout_until,
+            now: when::now(),
+        }))
+    }
+
+    fn start(&self) {
+        let stream = self.id.with_value(chat_stream);
+        let local = self.shell.local();
+        let kept = local.and_then(|local| {
+            let cursor = shelf::cursor(&local, &stream)?;
+            Some((cursor, shelf::newest(&local, &stream)?))
+        });
+        let read = counts().unread().with_untracked(|unread| {
+            self.id
+                .with_value(|id| unread.get(id).map(|counts| counts.read))
+        });
+        let cursor = kept.map(|(cursor, window)| {
+            self.main.mark.set(read);
+            self.read.set(read.unwrap_or(0));
+            let missing = shelf::missing_quotes(&window.messages);
+            self.main.show(window);
+            self.fill_quotes(missing);
+            cursor
+        });
+        let room = *self;
+        let live = self.shell.live();
+        let subscription = live.subscribe_from(&stream, cursor, move |update| room.hear(update));
+        self.subscription.set_value(Some(subscription));
+    }
+
+    fn fill_quotes(&self, missing: Vec<Id>) {
+        if missing.is_empty() {
+            return;
+        }
+        let room = *self;
+        spawn_local(async move {
+            for some in missing.chunks(MAX_MESSAGES) {
+                let question = MessagesById {
+                    messages: some.to_vec(),
+                };
+                let Ok(found) = room.shell.http().ask(&question).await else {
+                    return;
+                };
+                if !room.main.alive() {
+                    return;
+                }
+                for message in &found {
+                    room.main.receive(message);
+                }
+            }
+        });
+    }
+
+    fn hear(&self, update: &Update) {
+        // A listener can be called once more after its view is gone.
+        if !self.main.alive() {
+            return;
+        }
+        let stream = self.id.with_value(chat_stream);
+        match update {
+            Update::Snapshot { head, data } => {
+                let Ok(found) = ChannelSnapshot::deserialize(data) else {
+                    return;
+                };
+                if let Some(local) = self.shell.local() {
+                    shelf::snapshot(&local, &stream, *head, &found);
+                }
+                self.read.set(found.read);
+                if !self.main.loaded.get_untracked() {
+                    self.main.mark.set(Some(found.read));
+                }
+                self.main.show(found.window);
+            }
+            Update::Event {
+                seq, kind, data, ..
+            } => {
+                let message = data
+                    .as_ref()
+                    .filter(|_| kind == "message")
+                    .and_then(|data| Message::deserialize(data).ok());
+                if let Some(local) = self.shell.local() {
+                    shelf::event(&local, &stream, *seq, message.as_ref());
+                }
+                if let Some(message) = message {
+                    self.receive(&message);
+                }
+            }
+            Update::Signal { kind, data } if kind == "typing" => {
+                if let Ok(typist) = Typist::deserialize(data) {
+                    let now = self.shell.live().server_time();
+                    self.typists.update(|t| t.received(typist, now));
+                    self.watch_typists();
+                }
+            }
+            Update::Closed(_) => {
+                self.closed.set(true);
+                self.thread.set(None);
+                self.main.show(Window {
+                    messages: vec![],
+                    older: false,
+                    newer: false,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether someone is reading here now.
+    fn looking(&self) -> bool {
+        self.visible.get_untracked() && page_shown().get_untracked()
+    }
+
+    fn receive(&self, message: &Message) {
+        let read = self.read.get_untracked();
+        let caught_up = self.main.last().is_none_or(|last| last.seq <= read);
+        let new = self.main.receive(message);
+        if new && caught_up && self.looking() {
+            // The line shows where someone left off, not where they are.
+            self.main.mark.set(Some(message.seq));
+        }
+        if let Some(thread) = self.thread.get_untracked().filter(Line::alive) {
+            thread.receive(message);
+            if thread.thread().as_ref() == Some(&message.id) {
+                self.root.set(Some(message.clone()));
+            }
+        }
+        self.typists.update(|t| t.wrote(&message.author));
+        let own = self.shell.user().get_untracked().as_ref() == Some(&message.author);
+        if new && !own && self.looking() && message.system.is_none() {
+            let name = workspace().name(&message.author);
+            let text = message.body.as_deref().unwrap_or_default();
+            self.shell.say(format!("{name}: {text}"));
+        }
+    }
+
+    // Typing.
+
+    pub fn typing(&self, thread: Option<&Id>) -> Vec<Id> {
+        self.clock.track();
+        let now = self.shell.live().server_time();
+        self.typists.with(|typists| typists.now(thread, now))
+    }
+
+    fn watch_typists(&self) {
+        let now = self.shell.live().server_time();
+        let next = self.typists.with_untracked(|t| t.next_change(now));
+        let Some(next) = next else { return };
+        let room = *self;
+        let wait = u64::try_from(next - now).unwrap_or(0) + 50;
+        set_timeout(
+            move || {
+                if room.main.alive() {
+                    room.clock.update(|n| *n += 1);
+                }
+            },
+            Duration::from_millis(wait),
+        );
+    }
+
+    pub fn tell_typing(&self, thread: Option<Id>, typing: bool) {
+        let signal = Typing { typing, thread };
+        if let Ok(data) = serde_json::to_value(signal) {
+            let stream = self.id.with_value(chat_stream);
+            self.shell.live().signal(&stream, "typing", data);
+        }
+    }
+
+    // Reading.
+
+    /// Moves the mark along with what stays on screen.
+    fn read_along(&self) {
+        let room = *self;
+        let seen = self.main.rows.seen();
+        let (visible, shown) = (self.visible, page_shown());
+        Effect::new(move |_| {
+            room.main.loaded.track();
+            let looking = visible.get() && shown.get();
+            let Some(row) = seen.get().filter(|_| looking) else {
+                return;
+            };
+            set_timeout(
+                move || {
+                    let still =
+                        room.main.alive() && seen.get_untracked() == Some(row) && room.looking();
+                    if still && let Some(message) = room.main.message(row) {
+                        room.mark_read(message.seq);
+                    }
+                },
+                READING,
+            );
+        });
+        // Coming back, the line stands over what arrived meanwhile.
+        Effect::new(move |before: Option<bool>| {
+            let now = visible.get();
+            if now && before == Some(false) {
+                room.main.mark.set(Some(room.read.get_untracked()));
+            }
+            now
+        });
+    }
+
+    fn mark_read(&self, seq: i64) {
+        if seq <= self.read.get_untracked() {
+            return;
+        }
+        self.read.set(seq);
+        let (channel, live) = (self.id(), self.shell.live());
+        spawn_local(async move {
+            // The next message that is read repeats it.
+            let _ = live.run(&MarkRead { channel, seq }).await;
+        });
+    }
+
+    /// The whole channel, for a menu.
+    pub fn mark_all_read(&self) {
+        if let Some(last) = self.main.last() {
+            self.mark_read(last.seq);
+        }
+    }
+
+    pub fn see_thread(&self, thread: Id, seq: i64) {
+        let live = self.shell.live();
+        spawn_local(async move {
+            let _ = live.run(&SeeThread { thread, seq }).await;
+        });
+    }
+
+    pub fn to_first_unread(&self) {
+        let reader = self.shell.user().get_untracked();
+        let row = reader.and_then(|reader| self.main.first_unread(&reader));
+        match row {
+            Some(row) if !self.main.unread_before() => self.main.rows.focus(row),
+            _ => self
+                .main
+                .jump(Anchor::Around(self.main.mark.get_untracked().unwrap_or(0))),
+        }
+    }
+
+    // Places.
+
+    /// Shows a message with what surrounds it, or the thread that it is in.
+    pub fn go_to(&self, message: Id) {
+        if let Some(row) = self.main.row_of(&message) {
+            self.main.rows.focus(row);
+            return;
+        }
+        let room = *self;
+        self.main.expect();
+        spawn_local(async move {
+            let question = Locate {
+                message: message.clone(),
+            };
+            let found = room.shell.http().ask(&question).await;
+            if !room.main.alive() {
+                return;
+            }
+            let found = match found {
+                Ok(found) => found,
+                Err(failure) => {
+                    room.main.gave_up();
+                    room.shell.tell(failure.message);
+                    return;
+                }
+            };
+            let anchor = found.root.as_ref().map_or(message, |root| root.id.clone());
+            if room.main.row_of(&anchor).is_none() {
+                room.main.show(found.window);
+            } else {
+                room.main.gave_up();
+            }
+            if let Some(row) = room.main.row_of(&anchor) {
+                room.main.rows.focus(row);
+            }
+            if let Some(root) = found.root {
+                room.target.set_value(Some(found.message));
+                room.open_thread(root.id);
+            }
+        });
+    }
+
+    pub fn open_thread(&self, root: Id) {
+        let channel = self.id();
+        self.shell.go(&Route::Thread { channel, root });
+    }
+}

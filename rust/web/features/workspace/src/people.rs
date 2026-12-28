@@ -1,0 +1,370 @@
+//! Who is in the workspace, and what can be done about each.
+use crate::{for_members, picker::talk_to, workspace};
+use aulora_api::{
+    Id,
+    access::{
+        AssignRole, BanUser, Cursor, Demote, EVERYONE, Kick, MemberView, Members, Permission,
+        Promote, SetNickname, TimeOut, UnassignRole,
+    },
+};
+use aulora_web_identity::{moment, run};
+use aulora_web_shell::{Feature, Place, Route, Shell, View};
+use aulora_web_ui::{Choice, Confirm, TextField, Toggle};
+use leptos::{prelude::*, task::spawn_local};
+
+const HOUR: i64 = 60 * 60 * 1000;
+
+pub struct People;
+
+impl Feature for People {
+    fn name(&self) -> &'static str {
+        "people"
+    }
+    fn label(&self) -> Option<&'static str> {
+        Some("People")
+    }
+    fn home(&self) -> Route {
+        Route::People
+    }
+}
+
+impl View for People {
+    fn view(&self, shell: Shell, place: Place) -> AnyView {
+        match place.route.get_untracked() {
+            Route::Person(id) => for_members(shell, move || person(shell, id.clone())),
+            _ => for_members(shell, move || directory(shell)),
+        }
+    }
+}
+
+fn directory(shell: Shell) -> AnyView {
+    let people = RwSignal::new(Vec::<Id>::new());
+    let next = RwSignal::new(None::<Cursor>);
+    let problem = RwSignal::new(None::<String>);
+    let load = move |after: Option<Cursor>| {
+        spawn_local(async move {
+            match shell.http().ask(&Members { after }).await {
+                Ok(page) => {
+                    workspace().learn(&page.items);
+                    let found = page.items.into_iter().map(|m| m.user);
+                    people.try_update(|people| people.extend(found));
+                    next.try_set(page.next);
+                }
+                Err(failure) => {
+                    problem.try_set(Some(failure.message));
+                }
+            }
+        });
+    };
+    load(None);
+    let member = |id: &Id| {
+        workspace()
+            .members()
+            .with(|members| members.get(id).cloned().flatten())
+    };
+    let row = move |id: Id| {
+        let (named, shown) = (id.clone(), id.clone());
+        view! {
+            <li class="row">
+                <a href=Route::Person(id).to_string()>{move || workspace().name(&named)}</a>
+                <span class="hint">{move || member(&shown).map(|member| standing(&member))}</span>
+            </li>
+        }
+    };
+    // Someone who has left, or was removed just now, isn't listed any more.
+    let present = move || {
+        let mut present = people.get();
+        workspace().members().with(|members| {
+            present.retain(|id| members.get(id).is_some_and(Option::is_some));
+        });
+        present
+    };
+    view! {
+        <div class="page">
+            <h1>"People"</h1>
+            <p class="problem" role="alert">
+                {move || problem.get()}
+            </p>
+            <ul role="list" class="rows">
+                {move || present().into_iter().map(row).collect_view()}
+            </ul>
+            <Show when=move || next.with(Option::is_some)>
+                <button class="button" type="button" on:click=move |_| load(next.get_untracked())>
+                    "Show more"
+                </button>
+            </Show>
+        </div>
+    }
+    .into_any()
+}
+
+/// What someone is here, in a few words. Tracks the roles.
+fn standing(member: &MemberView) -> String {
+    let mut parts = vec![];
+    if member.owner {
+        parts.push("Owner".to_owned());
+    }
+    if member.bot {
+        parts.push("Bot".to_owned());
+    }
+    workspace().roles().with(|roles| {
+        let held = roles.iter().filter(|r| member.roles.contains(&r.id));
+        parts.extend(held.map(|r| r.name.clone()));
+    });
+    let now = js_sys::Date::now() as i64;
+    if member.timeout_until.is_some_and(|until| until > now) {
+        parts.push("In a timeout".to_owned());
+    }
+    parts.join(", ")
+}
+
+fn person(shell: Shell, id: Id) -> AnyView {
+    let own = StoredValue::new(id);
+    let user = move || own.get_value();
+    let member = Memo::new(move |_| {
+        // Asks for them if they aren't known yet.
+        own.with_value(|id| {
+            workspace().name(id);
+            workspace()
+                .members()
+                .with(|members| members.get(id).cloned())
+        })
+    });
+    let name = move || own.with_value(|id| workspace().name(id));
+    let own_page = move || shell.user().get() == Some(user());
+    let can = move |permission| workspace().can(permission);
+    let nickname = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        let known = member.with(|m| m.as_ref()?.as_ref()?.nickname.clone());
+        nickname.set(known.unwrap_or_default());
+    });
+    let rename = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let text = nickname.get_untracked().trim().to_owned();
+        let command = SetNickname {
+            user: user(),
+            nickname: (!text.is_empty()).then_some(text),
+        };
+        run(shell, command, move |()| shell.say("Saved"));
+    };
+    let renames = move || {
+        if own_page() {
+            can(Permission::ChangeOwnNickname)
+        } else {
+            can(Permission::ManageNicknames)
+        }
+    };
+    let roles = move || {
+        let held = member.with(|m| m.as_ref()?.as_ref().map(|m| m.roles.clone()))?;
+        let editable = can(Permission::ManageRoles);
+        let all = workspace().roles().get();
+        Some(
+            all.into_iter()
+                .filter(|role| role.id.as_str() != EVERYONE)
+                .filter(|role| editable || held.contains(&role.id))
+                .map(|role| {
+                    let checked = held.contains(&role.id);
+                    let change = Callback::new(move |on: bool| {
+                        let (user, role) = (user(), role.id.clone());
+                        if on {
+                            run(shell, AssignRole { user, role }, |()| {});
+                        } else {
+                            run(shell, UnassignRole { user, role }, |()| {});
+                        }
+                    });
+                    view! {
+                        <Toggle
+                            label=role.name
+                            checked=Signal::derive(move || checked)
+                            on_change=change
+                            disabled=Signal::derive(move || !editable)
+                        />
+                    }
+                })
+                .collect_view(),
+        )
+    };
+    let owner = Memo::new(move |_| {
+        member.with(|m| {
+            m.as_ref()
+                .is_some_and(|m| m.as_ref().is_some_and(|m| m.owner))
+        })
+    });
+    let silent = Memo::new(move |_| {
+        member.with(|m| {
+            let until = m.as_ref()?.as_ref()?.timeout_until?;
+            (until > js_sys::Date::now() as i64).then_some(until)
+        })
+    });
+    let (removing, banning, promoting) = (
+        RwSignal::new(false),
+        RwSignal::new(false),
+        RwSignal::new(false),
+    );
+    let pause = RwSignal::new("1".to_owned());
+    let pauses = Signal::derive(|| {
+        [("1", "1 hour"), ("24", "1 day"), ("168", "1 week")]
+            .map(|(id, text)| (id.to_owned(), text.to_owned()))
+            .to_vec()
+    });
+    let away = move || shell.go(&Route::People);
+    let others = move || !own_page() && !owner.get();
+    view! {
+        <div class="page">
+            <p>
+                <a href=Route::People.to_string()>"All people"</a>
+            </p>
+            <h1>{name}</h1>
+            <Show when=move || member.with(|m| matches!(m, Some(None)))>
+                <p>"This person isn't in the workspace any more."</p>
+            </Show>
+            <Show when=move || member.with(|m| matches!(m, Some(Some(_))))>
+                <p>
+                    {move || member.with(|m| m.as_ref().and_then(|m| m.as_ref().map(standing)))}
+                </p>
+                <p class="hint">
+                    {move || {
+                        member
+                            .with(|m| {
+                                let joined = m.as_ref()?.as_ref()?.joined_at;
+                                Some(format!("Here since {}", moment(joined)))
+                            })
+                    }}
+                </p>
+                <Show when=move || !own_page()>
+                    <button
+                        class="button primary"
+                        type="button"
+                        on:click=move |_| {
+                            spawn_local(async move {
+                                talk_to(vec![user()]).await;
+                            });
+                        }
+                    >
+                        "Message"
+                    </button>
+                </Show>
+                <Show when=renames>
+                    <form class="inline" on:submit=rename>
+                        <TextField
+                            label="Nickname in this workspace"
+                            value=nickname
+                            required=false
+                        />
+                        <button class="button" type="submit">
+                            "Save"
+                        </button>
+                    </form>
+                </Show>
+                <fieldset class="rights">
+                    <legend>"Roles"</legend>
+                    {roles}
+                </fieldset>
+                <Show when=move || others() && can(Permission::Timeout)>
+                    <section aria-label="Timeout">
+                        <h2>"Timeout"</h2>
+                        <Show
+                            when=move || silent.get().is_some()
+                            fallback=move || {
+                                view! {
+                                    <Choice
+                                        label="For"
+                                        options=pauses
+                                        value=pause
+                                        on_change=Callback::new(move |now| pause.set(now))
+                                    />
+                                    <button
+                                        class="button"
+                                        type="button"
+                                        on:click=move |_| {
+                                            let hours: i64 = pause.get_untracked().parse().unwrap_or(1);
+                                            let command = TimeOut {
+                                                user: user(),
+                                                duration_ms: Some(hours * HOUR),
+                                            };
+                                            run(shell, command, |()| {});
+                                        }
+                                    >
+                                        "Start a timeout"
+                                    </button>
+                                }
+                            }
+                        >
+                            <p>{move || silent.get().map(|until| format!("Until {}", moment(until)))}</p>
+                            <button
+                                class="button"
+                                type="button"
+                                on:click=move |_| {
+                                    let command = TimeOut { user: user(), duration_ms: None };
+                                    run(shell, command, |()| {});
+                                }
+                            >
+                                "End the timeout"
+                            </button>
+                        </Show>
+                    </section>
+                </Show>
+                <div class="actions">
+                    <Show when=move || workspace().is_owner() && !own_page()>
+                        <button class="button" type="button" on:click=move |_| promoting.set(true)>
+                            {move || if owner.get() { "Remove as owner" } else { "Make an owner" }}
+                        </button>
+                    </Show>
+                    <Show when=move || others() && can(Permission::Kick)>
+                        <button
+                            class="button danger"
+                            type="button"
+                            on:click=move |_| removing.set(true)
+                        >
+                            "Remove from the workspace"
+                        </button>
+                    </Show>
+                    <Show when=move || others() && can(Permission::Ban)>
+                        <button
+                            class="button danger"
+                            type="button"
+                            on:click=move |_| banning.set(true)
+                        >
+                            "Ban"
+                        </button>
+                    </Show>
+                </div>
+            </Show>
+            <Confirm
+                open=promoting
+                title=Signal::derive(move || {
+                    if owner.get() { "Remove as owner?" } else { "Make them an owner?" }.to_owned()
+                })
+                text="An owner can do everything, also remove other owners."
+                action="Continue"
+                on_yes=Callback::new(move |()| {
+                    if owner.get_untracked() {
+                        run(shell, Demote { user: user() }, |()| {});
+                    } else {
+                        run(shell, Promote { user: user() }, |()| {});
+                    }
+                })
+            />
+            <Confirm
+                open=removing
+                title="Remove this person?"
+                text="They lose access at once, and can come back with an invite."
+                action="Remove"
+                on_yes=Callback::new(move |()| {
+                    run(shell, Kick { user: user() }, move |()| away());
+                })
+            />
+            <Confirm
+                open=banning
+                title="Ban this person?"
+                text="They lose access at once, and no invite lets them back in."
+                action="Ban"
+                on_yes=Callback::new(move |()| {
+                    let command = BanUser { user: user(), reason: None, duration_ms: None };
+                    run(shell, command, move |()| away());
+                })
+            />
+        </div>
+    }
+    .into_any()
+}

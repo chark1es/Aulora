@@ -173,6 +173,12 @@ impl Shell {
         self.show(Some(route.clone()));
     }
 
+    /// Names the page after its heading again. Call it when the heading of the
+    /// view on screen changes.
+    pub fn retitle(&self) {
+        request_animation_frame(entitle);
+    }
+
     /// Has a screen reader say something that has no other element. Don't put
     /// private text here that isn't on screen.
     pub fn say(&self, text: impl Into<String>) {

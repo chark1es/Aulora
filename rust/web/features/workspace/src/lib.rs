@@ -1,0 +1,58 @@
+//! The workspace: who is in it, its channels and roles, and the ways in.
+//! The server's rights decide what is offered here. It checks each request
+//! again.
+#![cfg(target_family = "wasm")]
+mod admin;
+mod channels;
+mod join;
+mod model;
+mod people;
+mod permissions;
+mod picker;
+mod roles;
+pub use admin::Admin;
+pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
+pub use join::Invitation;
+pub use model::{Standing, Workspace, chat_stream, pause, workspace};
+pub use people::People;
+pub use picker::{NewConversation, PeoplePicker};
+
+use aulora_web_shell::Shell;
+use leptos::{prelude::*, task::spawn_local};
+
+/// Once, after `aulora_web_identity::begin`.
+pub fn begin(shell: Shell) {
+    model::begin(shell);
+}
+
+/// Draws something for members, and the way in for everyone else.
+pub fn for_members(shell: Shell, view: impl Fn() -> AnyView + Send + Sync + 'static) -> AnyView {
+    let standing = workspace().standing();
+    // A memo, so that a view isn't built again for the same standing.
+    let standing = Memo::new(move |_| standing.get());
+    (move || match standing.get() {
+        Standing::Member => view(),
+        Standing::Outside => join::join(shell),
+        Standing::Unknown => view! {
+            <div class="page">
+                <h1>"Aulora"</h1>
+                <p role="status">"Loading…"</p>
+            </div>
+        }
+        .into_any(),
+    })
+    .into_any()
+}
+
+/// Puts a text on the clipboard, and says so either way.
+pub fn copy(shell: Shell, text: String) {
+    spawn_local(async move {
+        let clipboard = window().navigator().clipboard();
+        let written = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(&text)).await;
+        if written.is_ok() {
+            shell.say("Copied");
+        } else {
+            shell.tell("This browser didn't allow copying.");
+        }
+    });
+}
