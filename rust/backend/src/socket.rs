@@ -71,6 +71,9 @@ const MAX_REPLAY: i64 = 5_000;
 /// nothing until one has left. Everything else goes on.
 const MAX_HELD: usize = 16;
 const SIGNALS_PER_SECOND: u32 = 20;
+/// What a socket reads at once. The library holds this memory for as long as the socket is open,
+/// and by itself it would take 128 KiB. Nearly every frame of a client is shorter.
+const READ: usize = 8 * 1024;
 
 pub(crate) fn upgrade(
     ws: WebSocketUpgrade,
@@ -78,7 +81,8 @@ pub(crate) fn upgrade(
     caller: Caller,
     place: Place,
 ) -> Response {
-    ws.max_message_size(MAX_LARGE_FRAME)
+    ws.read_buffer_size(READ)
+        .max_message_size(MAX_LARGE_FRAME)
         .max_frame_size(MAX_LARGE_FRAME)
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SERVER_FRAME + 1024)

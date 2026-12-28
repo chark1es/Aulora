@@ -7,7 +7,7 @@ mod sync;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State, ws::WebSocketUpgrade},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
@@ -15,7 +15,7 @@ pub use config::{Encryption, Invalid, MIN_CLIENT_VERSION, Provider, PublicConfig
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tower_http::{cors::CorsLayer, set_header::SetResponseHeaderLayer};
 
 /// What 1.x clients show when anything but the public configuration is refused.
@@ -24,6 +24,9 @@ pub const REFUSED: &str = "This workspace now runs Aulora 2.0. Update Aulora to 
 const FUNCTION_FAILED: u16 = 560;
 /// Bytes in one HTTP request. The only function that is still there takes no arguments.
 const MAX_REQUEST: usize = 64 * 1024;
+/// What a socket reads at once. The library holds this memory for as long as the socket is
+/// open, and by itself it would take 128 KiB.
+const READ: usize = 4 * 1024;
 
 /// Supplies the public configuration. [`router`] subscribes once and drops its
 /// reference, so the adapter only ever holds already public values.
@@ -37,12 +40,31 @@ impl ConfigSource for watch::Receiver<Arc<PublicConfig>> {
     }
 }
 
+/// Lets sync sockets in. Nobody signs in here, so whoever mounts the adapter decides how many
+/// each network may have.
+pub trait Door: Clone + Send + Sync + 'static {
+    /// It is kept until the socket has ended.
+    type Place: Send + 'static;
+
+    /// May wait for a place. Without one the client gets HTTP 503 and backs off.
+    fn enter(&self, request: Parts) -> impl Future<Output = Option<Self::Place>> + Send;
+}
+
+/// So many for everybody together, whoever they are. For tests.
+impl Door for Arc<Semaphore> {
+    type Place = OwnedSemaphorePermit;
+
+    async fn enter(&self, _: Parts) -> Option<Self::Place> {
+        self.clone().acquire_owned().await.ok()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Open sync sockets. Further upgrades get HTTP 503 and the client backs off.
-    pub connections: usize,
-    /// Bytes in one WebSocket message. A reconnecting 1.x client
-    /// sends its whole query set in one message.
+    /// Bytes in the first message, which is only `Connect`. In the recordings it has 167.
+    pub first: usize,
+    /// Bytes in any other message. A 1.x client that was open during the move sends its whole
+    /// query set in one: some dozens of queries, and lists of up to a few hundred people.
     pub message: usize,
     /// Configuration subscriptions per socket. Refused queries are not stored.
     pub queries: usize,
@@ -59,10 +81,10 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            connections: 1024,
-            message: 1024 * 1024,
+            first: 4 * 1024,
+            message: 64 * 1024,
             queries: 32,
-            handshake: Duration::from_secs(30),
+            handshake: Duration::from_secs(10),
             ping: Duration::from_secs(15),
             idle: Duration::from_secs(60),
             send: Duration::from_secs(10),
@@ -71,19 +93,19 @@ impl Default for Limits {
 }
 
 #[derive(Clone)]
-struct Adapter {
+struct Adapter<D> {
     config: watch::Receiver<Arc<PublicConfig>>,
-    slots: Arc<Semaphore>,
+    door: D,
     limits: Limits,
 }
 
 /// Merge this into the server's router. Every origin that 1.x ever advertised
 /// for the site, Convex or auth must reach it.
-pub fn router(source: &impl ConfigSource, limits: Limits) -> Router {
+pub fn router<D: Door>(source: &impl ConfigSource, door: D, limits: Limits) -> Router {
     Router::new()
-        .route("/.well-known/aulora.json", get(discovery))
-        .route("/api/{version}/sync", any(upgrade))
-        .route("/api/query", post(query))
+        .route("/.well-known/aulora.json", get(discovery::<D>))
+        .route("/api/{version}/sync", any(upgrade::<D>))
+        .route("/api/query", post(query::<D>))
         .route("/api/mutation", post(refuse))
         .route("/api/action", post(refuse))
         .route("/api/function", post(refuse))
@@ -100,24 +122,29 @@ pub fn router(source: &impl ConfigSource, limits: Limits) -> Router {
         .route_layer(DefaultBodyLimit::max(limits.message.min(MAX_REQUEST)))
         .with_state(Adapter {
             config: source.subscribe(),
-            slots: Arc::new(Semaphore::new(limits.connections)),
+            door,
             limits,
         })
 }
 
-async fn discovery(State(adapter): State<Adapter>) -> Json<Value> {
+async fn discovery<D: Door>(State(adapter): State<Adapter<D>>) -> Json<Value> {
     Json(adapter.config.borrow().discovery().clone())
 }
 
-async fn upgrade(State(adapter): State<Adapter>, ws: WebSocketUpgrade) -> Response {
-    let Ok(slot) = adapter.slots.try_acquire_owned() else {
+async fn upgrade<D: Door>(
+    State(adapter): State<Adapter<D>>,
+    request: Parts,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(place) = adapter.door.enter(request).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    ws.max_message_size(adapter.limits.message)
+    ws.read_buffer_size(READ)
+        .max_message_size(adapter.limits.message)
         .max_frame_size(adapter.limits.message)
         .on_upgrade(move |socket| async move {
             sync::serve(socket, adapter.config, adapter.limits).await;
-            drop(slot);
+            drop(place);
         })
 }
 
@@ -148,7 +175,7 @@ impl Call {
     }
 }
 
-async fn query(State(adapter): State<Adapter>, Json(call): Json<Call>) -> Response {
+async fn query<D: Door>(State(adapter): State<Adapter<D>>, Json(call): Json<Call>) -> Response {
     if !call.is_public_config() {
         return refuse().await;
     }
