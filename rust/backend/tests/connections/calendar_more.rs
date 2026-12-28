@@ -521,10 +521,11 @@ async fn a_calendar_that_only_says_when_somebody_is_busy_shows_that() {
     world.command(&mira, &change).await.refused("denied");
 
     // Nobody says when it changes, so it is asked again.
-    let mut google = world.net.google.lock().unwrap();
-    google.remove(BOSS, "one01");
-    google.remove(BOSS, "two01");
-    drop(google);
+    {
+        let mut google = world.net.google.lock().unwrap();
+        google.remove(BOSS, "one01");
+        google.remove(BOSS, "two01");
+    }
     world.advance(31 * MINUTE);
     world.drain().await;
     let busy = async || {
