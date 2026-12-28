@@ -65,6 +65,28 @@ impl Ctx {
         self.wakes.push(hub::Wake::Access(user.cloned()));
     }
 
+    /// Lets every feature clean up after these sessions. Call it in the
+    /// transaction that ends them, and with every ID that ends.
+    pub async fn sessions_ended(&mut self, user: &Id, sessions: &[Id]) -> Result<()> {
+        if sessions.is_empty() {
+            return Ok(());
+        }
+        let state = self.state.clone();
+        for entry in &state.registry().cleanups {
+            (entry.sessions)(self, user, sessions).await?;
+        }
+        Ok(())
+    }
+
+    /// Lets every feature remove what is personal to a deleted account.
+    pub async fn account_ended(&mut self, user: &Id) -> Result<()> {
+        let state = self.state.clone();
+        for entry in &state.registry().cleanups {
+            (entry.account)(self, user).await?;
+        }
+        Ok(())
+    }
+
     /// Queues a job in this transaction. With a key, a second request while
     /// one waits is dropped, and while one runs makes it run once more.
     pub async fn enqueue<J: Job>(&mut self, job: &J, key: Option<&str>, run_at: i64) -> Result<()> {
