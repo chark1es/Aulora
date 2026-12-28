@@ -1892,3 +1892,93 @@ fn words_of_a_file_that_nobody_has_open_wait_until_somebody_takes_them() {
     app.call(|drive, now| drive.take_rescued(&id("a"), now));
     assert!(app.drive.rescued().is_empty() && !app.drive.has_changes());
 }
+
+// What goes with the account.
+
+#[test]
+fn what_the_server_does_not_have_is_found_without_opening_anything() {
+    let found = |app: &App| has_unsaved(&app.store).unwrap();
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    let to = To::Folder("/home/mira".into());
+    app.with(|drive, now| drive.load(&[id("a")], None, &to, now))
+        .unwrap();
+    app.passes(2_000);
+    assert!(!found(&app), "a download is no loss");
+    app.cut();
+    edit_a(&mut app, "blue ");
+    assert!(found(&app));
+    // Too long for one record.
+    edit_a(&mut app, &"ä".repeat(1024 * 1024));
+    let mut app = app.restart();
+    assert!(found(&app));
+    app.welcome(2);
+    app.passes(5_000);
+    let saved = json!({"revision": 2, "head": 2, "conflict": null, "fork": null});
+    let saved = json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(saved));
+    app.passes(2_000);
+    assert!(!found(&app));
+
+    app.open_doc("tiles");
+    app.cut();
+    app.type_into_doc("tiles", "blue ");
+    assert!(found(&app));
+
+    let mut app = App::online();
+    app.cut();
+    let place = FilePlace::Private;
+    let files = vec![(source("c.txt", 3), String::new())];
+    app.with(|drive, now| drive.upload(None, files, &place, &[], now));
+    assert!(found(&app));
+    let number = app.drive.uploads()[0].number;
+    app.call(|drive, now| drive.cancel(number, now));
+    app.passes(2_000);
+    assert!(!found(&app));
+
+    let mut app = App::online();
+    app.cut();
+    app.with(|drive, now| drive.new_file("b.txt", Format::Text, &place, &[], now));
+    assert!(found(&app));
+}
+
+#[test]
+fn what_cannot_be_read_is_not_taken_for_nothing() {
+    let mut damaged = store();
+    damaged.save_draft("drive:work", "7", 0, "{").unwrap();
+    assert!(has_unsaved(&damaged).is_err());
+    let mut damaged = store();
+    damaged
+        .save_draft("user:mira", "drive/waiting", 0, "{")
+        .unwrap();
+    assert!(has_unsaved(&damaged).is_err());
+}
+
+#[test]
+fn whoever_goes_on_working_gets_another_mark() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    assert_eq!(app.drive.unsaved_mark(), None);
+    let mut seen = vec![];
+    let mut is_new = |app: &App| {
+        let mark = app.drive.unsaved_mark();
+        assert!(mark.is_some() && !seen.contains(&mark));
+        seen.push(mark);
+    };
+    edit_a(&mut app, "blue ");
+    is_new(&app);
+    edit_a(&mut app, "light ");
+    is_new(&app);
+    app.passes(2_000);
+    let saved = json!({"revision": 2, "head": 2, "conflict": null, "fork": null});
+    let saved = json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(saved));
+    assert_eq!(app.drive.unsaved_mark(), None);
+    // As the first time, and still another one.
+    edit_a(&mut app, "blue ");
+    is_new(&app);
+    let place = FilePlace::Private;
+    let files = vec![(source("c.txt", 3), String::new())];
+    app.with(|drive, now| drive.upload(None, files, &place, &[], now));
+    is_new(&app);
+}

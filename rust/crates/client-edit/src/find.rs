@@ -78,15 +78,18 @@ impl Phrase {
     pub fn in_tables(&self, tables: &[Table]) -> Vec<(usize, usize, usize)> {
         let (mut room, mut hits, mut found) = (vec![], vec![], vec![]);
         for (table, own) in tables.iter().enumerate() {
-            for ((row, column), shown) in own.shown() {
+            let before = hits.len();
+            for ((row, column), text) in own.shown() {
                 found.clear();
-                self.in_line(shown, 0, &mut room, &mut found);
+                self.in_line(text, 0, &mut room, &mut found);
                 if !found.is_empty() {
                     hits.push((table, row, column));
                 }
-                if hits.len() >= MOST {
-                    return hits;
-                }
+            }
+            hits[before..].sort_unstable();
+            if hits.len() >= MOST {
+                hits.truncate(MOST);
+                return hits;
             }
         }
         hits
@@ -122,7 +125,7 @@ pub fn said(at: Option<usize>, count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::look::TableCell;
+    use crate::look::{TableCell, tables};
     use crate::region::Region;
     use aulora_api::documents::{Content, Grid};
 
@@ -162,25 +165,26 @@ mod tests {
             shown: shown.into(),
             ..TableCell::default()
         };
-        let table = |cells: Vec<(usize, usize, TableCell)>| {
-            let mut table = Table::new(String::new(), Region::default());
-            for (row, column, cell) in cells {
-                table.put(row, column, cell);
-            }
-            table
-        };
-        let tables = [
-            table(vec![(0, 1, cell("12")), (0, 0, cell("Tiles"))]),
-            table(vec![(1, 0, cell("")), (1, 1, cell("old tiles"))]),
-        ];
-        assert_eq!(phrase("tiles").in_tables(&tables), [(0, 0, 0), (1, 1, 1)]);
-        // A CSV file, where somebody has typed over one of the cells.
-        let row = |cells: [&str; 2]| cells.map(String::from).to_vec();
+        let mut first = Table::new(String::new(), Region::default());
+        first.put(0, 0, cell("Tiles"));
+        first.put(0, 1, cell("12"));
+        let mut second = Table::new(String::new(), Region::default());
+        second.put(4, 1, cell("tiles"));
+        second.put(1, 0, cell(""));
+        second.put(1, 1, cell("old tiles"));
+        // From the first row to the last.
+        let found = phrase("tiles").in_tables(&[first, second]);
+        assert_eq!(found, [(0, 0, 0), (1, 1, 1), (1, 4, 1)]);
+        // A CSV file, whose rows differ in length.
+        let row = |cells: &[&str]| cells.iter().map(|cell| (*cell).to_owned()).collect();
         let grid = Content::Grid(Grid {
-            rows: vec![row(["a", "tiles"]), vec![], row(["tiles", "Tiles"])],
+            rows: vec![row(&["a", "Tiles"]), row(&[]), row(&["", "b", "tiles"])],
         });
-        let mut own = crate::look::tables(&grid, Region::default());
-        own[0].put(2, 0, cell("b"));
+        let mut own = tables(&grid, Region::default());
+        assert_eq!(phrase("tiles").in_tables(&own), [(0, 0, 1), (0, 2, 2)]);
+        // Somebody has typed over two of them.
+        own[0].put(2, 2, cell("b"));
+        own[0].put(2, 1, cell("tiles"));
         assert_eq!(phrase("tiles").in_tables(&own), [(0, 0, 1), (0, 2, 1)]);
     }
 

@@ -246,6 +246,26 @@ both!(an_unshared_original_waits_for_a_person, |shared| {
     .await;
 });
 
+both!(
+    an_editor_goes_on_with_a_file_that_is_where_it_was,
+    |shared| {
+        let world = World::new(shared).await;
+        world.fake.trash(&world.drive_file);
+        world.push("synthetic-U").await;
+        assert_eq!(world.status().await.state, LinkState::Stopped);
+        let trash = |is: bool| {
+            let mut state = world.fake.state();
+            state.files.get_mut(&world.drive_file).unwrap().trashed = is;
+        };
+        trash(false);
+        let theo = world.base.actor("theo").await;
+        world.engine.resume(&theo, &world.link).await.unwrap();
+        world.run().await;
+        assert_eq!(world.status().await.state, LinkState::Active);
+        assert_eq!(world.fake.head_bytes(&world.drive_file), pdf("synthetic-U"));
+    }
+);
+
 both!(a_moved_file_is_followed_only_when_asked, |shared| {
     let world = World::new(shared).await;
     let elsewhere = (!shared).then(|| SHARED.to_owned());
@@ -259,6 +279,13 @@ both!(a_moved_file_is_followed_only_when_asked, |shared| {
     assert_eq!(status.reasons, ["the Drive file moved"]);
     assert!(world.fake.aulora_writes(&world.drive_file).is_empty());
     let engine = &world.engine;
+    // Theo can edit it. But others may see it there, and it goes there in Mira's name.
+    let theo = world.base.actor("theo").await;
+    let refused = engine.resume(&theo, &world.link).await.unwrap_err();
+    assert!(refused.to_string().contains("only the person"), "{refused}");
+    world.run().await;
+    assert_eq!(world.status().await.reasons, ["the Drive file moved"]);
+    assert!(world.fake.aulora_writes(&world.drive_file).is_empty());
     engine.resume(&world.mira, &world.link).await.unwrap();
     world.run().await;
     let status = world.status().await;

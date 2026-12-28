@@ -1,4 +1,7 @@
-use crate::{Error, rules::budget::Phase};
+use crate::{
+    Error,
+    rules::{WAITED_MS, budget::Phase},
+};
 use sqlx::{PgConnection, Row};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +125,50 @@ pub(crate) async fn enqueue_capture(
     Ok(())
 }
 
+/// A worker takes the job now. The time in which it was due and nobody had it is given back: the
+/// server was off, or others were before it. `free` is when the last worker lost it. What waits for
+/// a full upload keeps its own deadline (K14).
+pub(crate) async fn give_back_wait(
+    db: &mut PgConnection,
+    job: &mut Job,
+    free: i64,
+    now: i64,
+) -> Result<(), Error> {
+    let waited = now - job.not_before.max(free);
+    if waited < WAITED_MS || job.kind == JobKind::FullBytes {
+        return Ok(());
+    }
+    sqlx::query("UPDATE drive_jobs SET deadline=deadline+$2, not_before=$3 WHERE id=$1")
+        .bind(job.id)
+        .bind(waited)
+        .bind(now)
+        .execute(db)
+        .await?;
+    (job.deadline, job.not_before) = (job.deadline + waited, now);
+    Ok(())
+}
+
+/// Since when the oldest job that moves a version is due and in nobody's hands, if that is since
+/// `before` or longer: of one link, or of all.
+pub async fn waiting_since(
+    db: &mut PgConnection,
+    link: Option<&str>,
+    before: i64,
+    now: i64,
+) -> Result<Option<i64>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT min(j.not_before) FROM drive_jobs j LEFT JOIN drive_links l ON l.id=j.link_id
+         WHERE j.state='queued' AND j.kind IN ('push','pull','deliver','drain')
+         AND ($1::text IS NULL OR j.link_id=$1) AND j.not_before<=$2
+         AND j.lease_until<=$3 AND coalesce(l.lease_until,0)<=$3",
+    )
+    .bind(link)
+    .bind(before)
+    .bind(now)
+    .fetch_one(db)
+    .await?)
+}
+
 /// Claim a capture, or its next `lease` if it is this worker's already. The
 /// generation it runs under, or nothing if another worker has it.
 pub(crate) async fn claim_job(
@@ -236,18 +283,38 @@ pub(crate) async fn load_job(db: &mut PgConnection, id: i64) -> Result<Option<Jo
     }))
 }
 
-/// The next due job whose link nobody holds. A capture has a claim of its own. Who
-/// may see a copy comes before all else.
-pub(crate) async fn due(db: &mut PgConnection, now: i64) -> Result<Option<i64>, Error> {
-    Ok(sqlx::query_scalar(
-        "SELECT j.id FROM drive_jobs j LEFT JOIN drive_links l ON l.id=j.link_id
+/// The first job of one person that is due.
+#[derive(Debug)]
+pub(crate) struct Due {
+    pub id: i64,
+    /// Whose Google account it uses.
+    pub holder: String,
+    /// Who may see a copy comes before all else.
+    pub later: bool,
+    pub not_before: i64,
+}
+
+/// For each person the next due job whose link nobody holds. A capture has a claim of its own.
+pub(crate) async fn due(db: &mut PgConnection, now: i64) -> Result<Vec<Due>, Error> {
+    let rows: Vec<(i64, String, bool, i64)> = sqlx::query_as(
+        "SELECT DISTINCT ON (holder) j.id, coalesce(g.member,'') AS holder,
+           j.kind<>'share' AS later, j.not_before
+         FROM drive_jobs j LEFT JOIN drive_links l ON l.id=j.link_id
+         LEFT JOIN drive_grants g ON g.id=coalesce(l.grant_id,j.grant_id)
          WHERE j.state='queued' AND j.not_before<=$1 AND j.lease_until<=$1
          AND (l.id IS NULL OR j.kind='capture' OR l.lease_until<=$1)
-         ORDER BY j.kind<>'share', j.not_before, j.id LIMIT 1",
+         ORDER BY holder, later, j.not_before, j.id",
     )
     .bind(now)
-    .fetch_optional(db)
-    .await?)
+    .fetch_all(db)
+    .await?;
+    let due = |(id, holder, later, not_before)| Due {
+        id,
+        holder,
+        later,
+        not_before,
+    };
+    Ok(rows.into_iter().map(due).collect())
 }
 
 /// Which counter a retry comes out of.

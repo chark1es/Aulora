@@ -266,6 +266,17 @@ impl Texts {
         let from = before(own).map_or(0, |own| self.ends[own]);
         Some(&self.all[from..self.ends[own]])
     }
+
+    fn each(&self) -> impl Iterator<Item = ((usize, usize), &str)> {
+        let row = move |row: usize| {
+            let first = row.checked_sub(1).map_or(0, |before| self.rows[before]);
+            (first..self.rows[row]).map(move |own| {
+                let from = own.checked_sub(1).map_or(0, |before| self.ends[before]);
+                ((row, own - first), &self.all[from..self.ends[own]])
+            })
+        };
+        (0..self.rows.len()).flat_map(row)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -598,24 +609,13 @@ impl Table {
         all
     }
 
-    /// What each cell shows that isn't empty, by its row and column, from the first to the last.
-    pub fn shown(&self) -> Vec<((usize, usize), &str)> {
-        let own = self.cells.iter();
-        let own = own.map(|(place, cell)| (*place, cell.shown.as_str()));
-        let rows = 0..self.texts.rows.len();
-        let texts = rows.flat_map(|row| {
-            let columns =
-                (0..).map_while(move |column| Some((column, self.texts.get(row, column)?)));
-            columns.map(move |(column, text)| ((row, column), text))
-        });
-        // What somebody has typed stands over what the file had.
-        let texts = texts.filter(|(place, _)| !self.cells.contains_key(place));
-        let mut all: Vec<_> = own
-            .chain(texts)
-            .filter(|(_, text)| !text.is_empty())
-            .collect();
-        all.sort_unstable_by_key(|(place, _)| *place);
-        all
+    /// Each cell that shows something, with its row and column, in no order.
+    pub fn shown(&self) -> impl Iterator<Item = ((usize, usize), &str)> {
+        let cells = self.cells.iter();
+        let cells = cells.map(|(at, cell)| (*at, cell.shown.as_str()));
+        let texts = self.texts.each();
+        let texts = texts.filter(move |(at, _)| !self.cells.contains_key(at));
+        cells.chain(texts).filter(|(_, text)| !text.is_empty())
     }
 
     pub fn get(&self, row: usize, column: usize) -> Option<Cow<'_, TableCell>> {

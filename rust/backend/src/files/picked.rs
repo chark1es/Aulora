@@ -180,7 +180,8 @@ pub(super) fn history(pins: &aulora_drive_sync::Pins) -> DriveHistory {
     }
 }
 
-/// Before a file is linked. A repeat of what is linked already needs no new pick.
+/// Before a file is linked. A repeat of what is linked already needs no new pick. Whoever can't
+/// read the file hears the same as if it wasn't linked.
 pub(super) async fn may_link(state: &State, caller: &Caller, link: &api::Link) -> Result<()> {
     let mut db = state.pool().acquire().await?;
     let there: bool = sqlx::query_scalar(
@@ -190,10 +191,14 @@ pub(super) async fn may_link(state: &State, caller: &Caller, link: &api::Link) -
     .bind(&link.drive_file)
     .fetch_one(&mut *db)
     .await?;
-    if there {
-        return Ok(());
-    }
     let (user, now) = (&caller.user, state.now());
+    if there {
+        match rights::reads(&mut db, user, link.file.as_str(), Hold::No, now).await {
+            Ok(_) => return Ok(()),
+            Err(Error::Failure(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
     connections::require_pick(&mut db, user, &link.connection, &link.drive_file, now).await
 }
 
