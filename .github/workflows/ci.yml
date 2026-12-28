@@ -345,7 +345,10 @@ jobs:
           if [ "$PR_COMMITS" != 0 ]; then
             range=(--log-opts="HEAD^1..HEAD^2")
           fi
-          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --config /repo/.gitleaks.toml --redact=100 "${range[@]}"
+          # Not --verbose: it also prints up to 20 characters on each side of a
+          # match, and only the finding's own value is redacted there.
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --config /repo/.gitleaks.toml --redact=100 \
+            --report-path=- --report-format=template --report-template=/repo/.github/gitleaks-report.tmpl "${range[@]}"
 
   required:
     name: Required checks
