@@ -67,11 +67,11 @@ part!(
     feature!(aulora_web_workspace::Admin)
 );
 pub const MEETINGS_PAGE: aulora_web_meetings::Meetings = aulora_web_meetings::Meetings {
-    library: LIBRARY,
+    library: TRANSCRIPTS,
     transcript: TRANSCRIPT,
 };
 part!(meetings, draw_meetings, MEETINGS, feature!(MEETINGS_PAGE));
-part!(transcripts, draw_library, LIBRARY, |shell, _| {
+part!(transcripts, draw_library, TRANSCRIPTS, |shell, _| {
     aulora_web_meetings::library(shell)
 });
 part!(transcripts, draw_transcript, TRANSCRIPT, |shell, place| {
@@ -109,6 +109,23 @@ pub const CALL_ENGINE: Engine = || {
         open
     })
 };
-pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards { card: CARD };
+pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
+    card: CARD,
+    settings: BOARD_SETTINGS,
+};
 part!(board, draw_board, BOARD, feature!(BOARDS));
 part!(card, draw_card, CARD, |_, _| aulora_web_board::card());
+part!(
+    board_settings,
+    draw_board_settings,
+    BOARD_SETTINGS,
+    |_, _| { aulora_web_board::settings() }
+);
+pub const LIBRARY: aulora_web_notes::Notes = aulora_web_notes::Notes { note: NOTE };
+part!(notes, draw_notes, NOTES, feature!(LIBRARY));
+part!(note, draw_note, NOTE, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_notes::one(shell, place),
+    )
+});

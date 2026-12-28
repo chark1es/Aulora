@@ -1,0 +1,849 @@
+//! The home of Notes: folders and tags at the side, and the notes of one of them.
+
+use std::collections::BTreeSet;
+
+use aulora_api::{
+    Id,
+    notes::{
+        CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteTag, MoveFolder, RenameFolder,
+        UpdateTag,
+    },
+};
+use aulora_client_notes::Which;
+use aulora_notebook::{Act, Age, Doing, Notebook, Page, Say, State, words};
+use aulora_tokens::Palette;
+use aulora_ui_gpui::{
+    Field,
+    features::{Host, Place},
+    kit::{self, Kind},
+};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, PromptButton,
+    PromptLevel, SharedString, Stateful, Subscription, Window, div, prelude::*,
+};
+
+use crate::{
+    list::{List, dot, rows},
+    model::Model,
+    moment, named, route_to,
+};
+
+/// The colors on offer for tags, with names for those who can't see them.
+const COLORS: [(&str, &str); 8] = [
+    ("Orange", "#c2410c"),
+    ("Red", "#be123c"),
+    ("Pink", "#a21caf"),
+    ("Violet", "#6d28d9"),
+    ("Blue", "#1d4ed8"),
+    ("Teal", "#0f766e"),
+    ("Green", "#15803d"),
+    ("Brown", "#854d0e"),
+];
+
+/// What the bar above the list asks for.
+#[derive(Clone, PartialEq)]
+enum Form {
+    Note,
+    Folder(Option<Id>),
+    Rename(Id),
+    Move(Id),
+    Tag,
+    EditTag(Id),
+}
+
+pub(crate) struct Library {
+    host: Host,
+    model: Entity<Model>,
+    which: Which,
+    list: List,
+    /// Notes whose row says that they aren't saved.
+    unsaved: BTreeSet<Id>,
+    find: Field,
+    /// What the field and the search both had last.
+    known: SharedString,
+    form: Option<Form>,
+    name: Field,
+    color: String,
+    /// What was asked of the server last, and why it didn't work.
+    act: Option<u64>,
+    problem: Option<String>,
+    /// A note that was made here. It opens with the next frame.
+    made: Option<Id>,
+    goes: bool,
+    /// The next frame gives the keyboard to the form, or back to the list.
+    enters: Option<bool>,
+    _follows: [Subscription; 3],
+}
+
+impl Library {
+    pub fn new(host: Host, model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        let find = Field::line(host.control_id("notes.find"), "Search notes", cx)
+            .placeholder("Search notes", cx);
+        let name = Field::line(host.control_id("notes.name"), "Name", cx);
+        let follows = [
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&model, |this, _, say: &Say, cx| this.hear(say, cx)),
+            find.observe(cx, Self::look),
+        ];
+        let mut this = Self {
+            list: List::new(host.clone(), cx),
+            host,
+            model,
+            which: Which::All,
+            unsaved: BTreeSet::new(),
+            find,
+            known: SharedString::default(),
+            form: None,
+            name,
+            color: COLORS[0].1.into(),
+            act: None,
+            problem: None,
+            made: None,
+            goes: false,
+            enters: None,
+            _follows: follows,
+        };
+        this.model
+            .update(cx, |model, cx| model.with(cx, Notebook::open_library));
+        this.follow_search(cx);
+        this.fill(cx);
+        this
+    }
+
+    fn book<'a>(&self, cx: &'a App) -> Option<&'a Notebook> {
+        self.model.read(cx).book()
+    }
+
+    fn hear(&mut self, say: &Say, cx: &mut Context<Self>) {
+        match say {
+            Say::Library => self.fill(cx),
+            Say::Note(note) => {
+                let page = self.book(cx).and_then(|book| book.page(note));
+                let unsaved = page.is_some_and(Page::is_unsaved);
+                // Every letter that someone types comes here.
+                let known = if unsaved {
+                    !self.unsaved.insert(note.clone())
+                } else {
+                    !self.unsaved.remove(note)
+                };
+                if known {
+                    return;
+                }
+                self.fill(cx);
+            }
+            Say::Found => {
+                self.follow_search(cx);
+                self.fill(cx);
+            }
+            Say::Created(note) if self.act.is_some() && self.form == Some(Form::Note) => {
+                self.made = Some(note.clone());
+            }
+            Say::Acted { act, result } if self.act == Some(*act) => {
+                self.act = None;
+                match result {
+                    Ok(()) => {
+                        self.goes = self.made.is_some();
+                        self.close_form();
+                    }
+                    Err(why) => {
+                        self.made = None;
+                        self.problem = Some(why.clone());
+                    }
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn fill(&mut self, cx: &mut Context<Self>) {
+        // A folder or a tag can be deleted while someone looks at it.
+        let shelves = self.book(cx).and_then(Notebook::shelves);
+        let there = match &self.which {
+            Which::Folder(id) => shelves.is_none_or(|it| it.folder(id).is_some()),
+            Which::Tag(id) => shelves.is_none_or(|it| it.tags().iter().any(|tag| tag.id == *id)),
+            _ => true,
+        };
+        if !there {
+            self.which = Which::All;
+            self.list.begin_again();
+        }
+        let rows = self.book(cx).map(|book| rows(book, &self.which));
+        self.list.set(rows.unwrap_or_default());
+    }
+
+    fn choose(&mut self, which: Which, cx: &mut Context<Self>) {
+        self.which = which;
+        self.close_form();
+        self.list.begin_again();
+        self.find.set_value("", cx);
+        self.fill(cx);
+        cx.notify();
+    }
+
+    /// The window's own field, or another tab, can have asked for something else.
+    fn follow_search(&mut self, cx: &mut Context<Self>) {
+        let text = self.book(cx).map(|book| book.search().text().to_owned());
+        if let Some(text) = text.filter(|text| *text != *self.known) {
+            self.known = text.into();
+            self.list.begin_again();
+            let field = self.find.clone();
+            field.set_value(self.known.clone(), cx);
+        }
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let text = self.find.value(cx);
+        if text.trim() != &*self.known && !self.find.is_composing(cx) {
+            self.known = text.trim().to_owned().into();
+            self.list.begin_again();
+            let text = self.known.clone();
+            self.model.update(cx, |model, cx| {
+                model.with(cx, |book, now| book.look_for(&text, now));
+            });
+        }
+    }
+
+    fn open_form(&mut self, form: Form, cx: &mut Context<Self>) {
+        let book = self.book(cx);
+        let shelves = book.and_then(Notebook::shelves);
+        let text = match &form {
+            Form::Rename(id) => shelves.and_then(|it| Some(it.folder(id)?.name.clone())),
+            Form::EditTag(id) => {
+                let tags = shelves.map(|it| it.tags()).unwrap_or_default();
+                let tag = tags.into_iter().find(|tag| tag.id == *id).cloned();
+                if let Some(tag) = &tag {
+                    self.color = tag.color.clone();
+                }
+                tag.map(|tag| tag.name)
+            }
+            _ => None,
+        };
+        self.name.set_value(text.unwrap_or_default(), cx);
+        self.form = Some(form);
+        self.problem = None;
+        self.enters = Some(true);
+        cx.notify();
+    }
+
+    fn close_form(&mut self) {
+        if self.form.take().is_some() {
+            self.enters = Some(false);
+        }
+        self.problem = None;
+    }
+
+    fn act(&mut self, act: impl Into<Act>, cx: &mut Context<Self>) {
+        let act = act.into();
+        self.problem = None;
+        // The answer to one that can't even leave comes at once.
+        let model = self.model.clone();
+        let next = model.update(cx, |model, cx| {
+            model.act(cx, |book, now| book.act(act, now))
+        });
+        self.act = next;
+        cx.notify();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.act.is_some() {
+            return;
+        }
+        let name = self.name.value(cx).trim().to_owned();
+        let color = self.color.clone();
+        let Some(form) = self.form.clone() else {
+            return;
+        };
+        if name.is_empty() && !matches!(form, Form::Move(_)) {
+            self.problem = Some("Give it a name first.".into());
+            return cx.notify();
+        }
+        match form {
+            Form::Note => {
+                let folder = match &self.which {
+                    Which::Folder(folder) => Some(folder.clone()),
+                    _ => None,
+                };
+                let tags = match &self.which {
+                    Which::Tag(tag) => vec![tag.clone()],
+                    _ => vec![],
+                };
+                let title = name;
+                let body = String::new();
+                self.act(
+                    CreateNote {
+                        title,
+                        body,
+                        folder,
+                        tags,
+                    },
+                    cx,
+                );
+            }
+            Form::Folder(parent) => self.act(CreateFolder { name, parent }, cx),
+            Form::Rename(folder) => self.act(RenameFolder { folder, name }, cx),
+            Form::Tag => self.act(CreateTag { name, color }, cx),
+            Form::EditTag(tag) => {
+                let (name, color) = (Some(name), Some(color));
+                self.act(UpdateTag { tag, name, color }, cx);
+            }
+            // Its buttons do that.
+            Form::Move(_) => {}
+        }
+    }
+
+    /// Asks first, since nothing brings it back.
+    fn ask_to_delete(
+        &self,
+        question: &str,
+        detail: &str,
+        act: Act,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answers = [PromptButton::cancel("Cancel"), PromptButton::new("Delete")];
+        let answer = w.prompt(PromptLevel::Warning, question, Some(detail), &answers, cx);
+        cx.spawn(async move |this, cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = this.update(cx, |this, cx| this.act(act, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn id(&self, name: &str) -> SharedString {
+        self.host.control_id(&format!("notes.{name}"))
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let plain = !stroke.modifiers.modified();
+        let in_name = self.name.focus_handle(cx).is_focused(w) && !self.name.is_composing(cx);
+        let in_find = self.find.focus_handle(cx).is_focused(w) && !self.find.is_composing(cx);
+        let did = match stroke.key.as_str() {
+            "enter" if plain && in_name && !event.is_held => {
+                self.submit(cx);
+                true
+            }
+            "escape" if plain && self.form.is_some() => {
+                self.close_form();
+                true
+            }
+            // From the field right into what it found.
+            "enter" | "down" if plain && in_find => {
+                w.focus(&self.list.focus, cx);
+                true
+            }
+            "escape" if plain && in_find => {
+                self.find.set_value("", cx);
+                true
+            }
+            _ => self.list.focus.is_focused(w) && self.list.key(event, w, cx),
+        };
+        if did {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn place(
+        &self,
+        which: Which,
+        key: &str,
+        words: String,
+        count: usize,
+        colors: &'static Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let look = kit::Row {
+            chosen: self.which == which,
+            ..kit::Row::default()
+        };
+        let notes = if count == 1 { "note" } else { "notes" };
+        let spoken = format!("{words}, {count} {notes}");
+        kit::row(colors, self.id(key), words, spoken, look)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(kit::small())
+                    .text_color(kit::color(colors.text_muted))
+                    .child(count.to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.choose(which.clone(), cx)))
+    }
+
+    fn side(
+        &self,
+        book: &Notebook,
+        now: aulora_notebook::Now,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let colors = self.host.colors(cx);
+        let places = book.places();
+        let all = self.place(
+            Which::All,
+            "all",
+            "All notes".into(),
+            places.all,
+            colors,
+            cx,
+        );
+        let unfiled = self.place(
+            Which::Unfiled,
+            "unfiled",
+            "Without a folder".into(),
+            places.unfiled,
+            colors,
+            cx,
+        );
+        let archived = self.place(
+            Which::Archived,
+            "archived",
+            "Archive".into(),
+            places.archived,
+            colors,
+            cx,
+        );
+        let folders = places.folders.iter().map(|branch| {
+            let folder = &branch.folder;
+            let words = named(&folder.name, "folder");
+            let key = format!("folder.{}", folder.id);
+            // Far enough in, deeper ones would only lose their names.
+            let depth = u16::try_from(branch.depth.min(6)).unwrap_or(6);
+            let which = Which::Folder(folder.id.clone());
+            self.place(which, &key, words, branch.notes, colors, cx)
+                .pl(kit::space(2 + depth * 3))
+        });
+        let tags = places.tags.iter().map(|(tag, count)| {
+            let words = named(&tag.name, "tag");
+            let key = format!("tag.{}", tag.id);
+            self.place(Which::Tag(tag.id.clone()), &key, words, *count, colors, cx)
+                .child(dot(&tag.color, colors))
+        });
+        let head = |key: &str, words: &'static str| {
+            div().mt_3().px_2().child(kit::section(self.id(key), words))
+        };
+        let creates = book.may(Doing::Create, now).is_ok();
+        let edits = book.may(Doing::Edit, now).is_ok();
+        kit::side_list(colors, self.id("places"), "Folders and tags")
+            .child(all)
+            .child(unfiled)
+            .child(head("folders", "Folders"))
+            .children(folders.collect::<Vec<_>>())
+            .children(creates.then(|| {
+                self.button("folder.new", "New folder", Kind::Quiet, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_form(Form::Folder(None), cx)))
+            }))
+            .child(head("tags", "Tags"))
+            .children(tags.collect::<Vec<_>>())
+            .children(edits.then(|| {
+                self.button("tag.new", "New tag", Kind::Quiet, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_form(Form::Tag, cx)))
+            }))
+            .child(div().mt_3().child(archived))
+    }
+
+    fn button(
+        &self,
+        key: &str,
+        words: impl Into<SharedString>,
+        kind: Kind,
+        cx: &App,
+    ) -> Stateful<Div> {
+        kit::button(self.host.colors(cx), self.id(key), words, kind, true)
+    }
+
+    /// What the list shows, as its heading.
+    fn name(&self, book: &Notebook) -> String {
+        if !book.search().text().is_empty() {
+            return "Search".into();
+        }
+        let shelves = book.shelves();
+        match &self.which {
+            Which::All => "All notes".into(),
+            Which::Unfiled => "Without a folder".into(),
+            Which::Archived => "Archive".into(),
+            Which::Folder(id) => {
+                let folder = shelves.and_then(|it| it.folder(id));
+                named(folder.map_or("", |folder| &folder.name), "folder")
+            }
+            Which::Tag(id) => {
+                let tags = shelves.map(|it| it.tags()).unwrap_or_default();
+                let tag = tags.into_iter().find(|tag| tag.id == *id);
+                named(tag.map_or("", |tag| &tag.name), "tag")
+            }
+        }
+    }
+
+    /// What can be done with the folder or the tag that is shown.
+    fn actions(
+        &self,
+        book: &Notebook,
+        now: aulora_notebook::Now,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let creates = book.may(Doing::Create, now).is_ok();
+        let edits = book.may(Doing::Edit, now).is_ok();
+        let deletes = book.may(Doing::Delete, now).is_ok();
+        let mut all = vec![];
+        let mut add = |key: &str, words: &'static str, form: Form| {
+            let button = self.button(key, words, Kind::Other, cx);
+            all.push(
+                button
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_form(form.clone(), cx)))
+                    .into_any_element(),
+            );
+        };
+        if !book.search().text().is_empty() {
+            return all;
+        }
+        match &self.which {
+            Which::Folder(id) => {
+                if creates {
+                    add(
+                        "folder.inside",
+                        "New folder inside",
+                        Form::Folder(Some(id.clone())),
+                    );
+                }
+                if edits {
+                    add("folder.rename", "Rename", Form::Rename(id.clone()));
+                    add("folder.move", "Move", Form::Move(id.clone()));
+                }
+                let empty = book.shelves().is_some_and(|it| it.is_empty(id));
+                if deletes && empty {
+                    let folder = id.clone();
+                    let button = self.button("folder.delete", "Delete", Kind::Other, cx);
+                    let button = button.on_click(cx.listener(move |this, _, w, cx| {
+                        let folder = folder.clone();
+                        let act = DeleteFolder { folder }.into();
+                        this.ask_to_delete("Delete this folder?", "It is empty.", act, w, cx);
+                    }));
+                    all.push(button.into_any_element());
+                }
+            }
+            Which::Tag(id) => {
+                if edits {
+                    add("tag.edit", "Edit tag", Form::EditTag(id.clone()));
+                }
+                if deletes {
+                    let tag = id.clone();
+                    let button = self.button("tag.delete", "Delete", Kind::Other, cx);
+                    let button = button.on_click(cx.listener(move |this, _, w, cx| {
+                        let act = DeleteTag { tag: tag.clone() }.into();
+                        let detail = "Every note loses it. The notes stay.";
+                        this.ask_to_delete("Delete this tag?", detail, act, w, cx);
+                    }));
+                    all.push(button.into_any_element());
+                }
+            }
+            Which::All | Which::Unfiled | Which::Archived => {}
+        }
+        all
+    }
+
+    fn form(&self, form: &Form, book: &Notebook, w: &Window, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let busy = self.act.is_some();
+        let (title, does) = match form {
+            Form::Note => ("New note", "Create"),
+            Form::Folder(None) => ("New folder", "Create"),
+            Form::Folder(Some(_)) => ("New folder inside this one", "Create"),
+            Form::Rename(_) => ("Rename the folder", "Save"),
+            Form::Move(_) => ("Move the folder into", ""),
+            Form::Tag => ("New tag", "Create"),
+            Form::EditTag(_) => ("Edit the tag", "Save"),
+        };
+        let cancel = self
+            .button("form.cancel", "Cancel", Kind::Quiet, cx)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_form();
+                cx.notify();
+            }));
+        let body = if let Form::Move(folder) = form {
+            self.targets(folder, book, cx)
+        } else {
+            let with_color = matches!(form, Form::Tag | Form::EditTag(_));
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.name.show(colors, w, cx))
+                .children(with_color.then(|| self.colors(cx)))
+                .child(
+                    kit::button(colors, self.id("form.submit"), does, Kind::Main, !busy)
+                        .when(!busy, |x| {
+                            x.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                        }),
+                )
+                .into_any_element()
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_6()
+            .py_3()
+            .bg(kit::color(colors.surface_1))
+            .child(kit::section(self.id("form.title"), title))
+            .child(body)
+            .child(cancel)
+            .into_any_element()
+    }
+
+    /// Everywhere that a folder can go.
+    fn targets(&self, folder: &Id, book: &Notebook, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let Some(shelves) = book.shelves() else {
+            return div().into_any_element();
+        };
+        let own = shelves.folder(folder).and_then(|own| own.parent.clone());
+        let top = (None, "The top level".to_owned(), 0);
+        let others = book.places().folders.iter();
+        let others = others.filter(|branch| shelves.can_hold(&branch.folder.id, folder));
+        let others = others.map(|branch| {
+            let name = named(&branch.folder.name, "folder");
+            (Some(branch.folder.id.clone()), name, branch.depth)
+        });
+        let rows = [top]
+            .into_iter()
+            .chain(others)
+            .map(|(parent, name, depth)| {
+                let here = parent == own;
+                let key = parent.as_ref().map_or("top", Id::as_str);
+                let id = self.id(&format!("target.{key}"));
+                let spoken = if here {
+                    format!("{name}, it is here now")
+                } else {
+                    name.clone()
+                };
+                let look = kit::Row {
+                    chosen: here,
+                    ..kit::Row::default()
+                };
+                let depth = u16::try_from(depth.min(6)).unwrap_or(6);
+                let folder = folder.clone();
+                kit::row(colors, id, name, spoken, look)
+                    .pl(kit::space(2 + depth * 3))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let (folder, parent) = (folder.clone(), parent.clone());
+                        this.act(MoveFolder { folder, parent }, cx);
+                    }))
+            });
+        div()
+            .id(self.id("targets"))
+            .max_h(kit::space(60))
+            .overflow_y_scroll()
+            .children(rows.collect::<Vec<_>>())
+            .into_any_element()
+    }
+
+    fn colors(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        // One from another client can be any color.
+        let own = COLORS.iter().all(|(_, code)| *code != self.color);
+        let own = own.then_some(("As it is", self.color.as_str()));
+        let all = own.into_iter().chain(COLORS);
+        let all = all.map(|(name, code)| {
+            let chosen = code == self.color;
+            let id = self.id(&format!("color.{}", code.trim_start_matches('#')));
+            let code = code.to_owned();
+            kit::frame(colors, id, name.to_owned())
+                .aria_selected(chosen)
+                .p_2()
+                .when(chosen, |x| x.border_color(kit::color(colors.text)))
+                .child(dot(&code, colors).size(kit::space(4)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.color = code.clone();
+                    cx.notify();
+                }))
+        });
+        div()
+            .flex()
+            .gap_1()
+            .children(all.collect::<Vec<_>>())
+            .into_any_element()
+    }
+
+    /// How old it is, what is missing and what isn't saved.
+    fn notices(&self, book: &Notebook, cx: &App) -> Vec<Stateful<Div>> {
+        let colors = self.host.colors(cx);
+        let mut all = vec![];
+        let mut say = |key: &str, words: String, problem: bool| {
+            all.push(kit::status(colors, self.id(key), words, problem));
+        };
+        match book.age() {
+            Age::Now | Age::Unknown => {}
+            Age::Since(at) => say(
+                "age",
+                format!("These notes are as they were on {}.", moment(at)),
+                false,
+            ),
+        }
+        if let Some(why) = book.trouble() {
+            say("trouble", why.to_owned(), true);
+        }
+        if book.shelves().is_some() && !book.is_whole() {
+            say("rest", "Loading older notes…".into(), false);
+        }
+        let unsaved = book.unsaved().count();
+        if unsaved > 0 {
+            let words = match unsaved {
+                1 => "Something in one note isn’t saved yet.".to_owned(),
+                many => format!("Something in {many} notes isn’t saved yet."),
+            };
+            say("unsaved", words, false);
+        }
+        if !book.search().text().is_empty() {
+            say("found", words::found(book.search()), false);
+        }
+        if let Some(problem) = &self.problem {
+            say("problem", problem.clone(), true);
+        }
+        all
+    }
+
+    fn nothing(&self, book: &Notebook) -> Option<&'static str> {
+        if !self.list.is_empty() {
+            return None;
+        }
+        if book.state() == State::Loading {
+            return Some(if book.is_online() {
+                "Loading…"
+            } else {
+                "These notes aren’t on this computer yet. They come once you’re connected."
+            });
+        }
+        // The line about the search says it.
+        let searches = !book.search().text().is_empty();
+        (!searches).then_some("There is no note here.")
+    }
+
+    /// Notes that hold something unsaved, which no tab may show.
+    fn left_over(&self, book: &Notebook, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let colors = self.host.colors(cx);
+        // Some are gone from the list, so these are the only way to them.
+        let gone = book.unsaved().filter(|(id, _)| book.summary(id).is_none());
+        gone.map(|(id, page)| {
+            let words = format!("Open what you wrote in {}", named(page.title(), "note"));
+            let (note, host) = (id.clone(), self.host.clone());
+            let id = self.id(&format!("left.{id}"));
+            kit::button(colors, id, words, Kind::Quiet, true).on_click(move |_, w, cx| {
+                if let Some(route) = route_to(&note) {
+                    host.open(&route, Place::Here, w, cx);
+                }
+            })
+        })
+        .collect()
+    }
+
+    fn main(&self, book: &Notebook, w: &Window, cx: &Context<Self>) -> Div {
+        let colors = self.host.colors(cx);
+        let now = self.model.read(cx).now(cx);
+        let name = self.name(book);
+        let creates = book.may(Doing::Create, now).is_ok();
+        let new = creates.then(|| {
+            self.button("new", "New note", Kind::Main, cx)
+                .on_click(cx.listener(|this, _, _, cx| this.open_form(Form::Note, cx)))
+        });
+        let more = book.search().has_more().then(|| {
+            let ready = !book.search().is_busy();
+            let id = self.id("more");
+            kit::button(colors, id, "Search older notes", Kind::Other, ready).when(ready, |x| {
+                x.on_click(cx.listener(|this, _, _, cx| {
+                    this.model
+                        .update(cx, |model, cx| model.with(cx, Notebook::look_further));
+                }))
+            })
+        });
+        let head = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(kit::color(colors.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(kit::title(self.id("title"), name.clone())),
+                    )
+                    .children(self.actions(book, now, cx))
+                    .children(new),
+            )
+            .child(self.find.show_bare(colors, w, cx))
+            .children(self.notices(book, cx))
+            .children(self.left_over(book, cx))
+            .children(more);
+        let form = self.form.as_ref();
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .children(form.map(|form| self.form(form, book, w, cx)))
+            .child(match self.nothing(book) {
+                Some(words) => div()
+                    .track_focus(&self.list.focus)
+                    .p_6()
+                    .child(kit::note(colors, self.id("nothing"), words))
+                    .into_any_element(),
+                None => self.list.show(name.into(), cx),
+            })
+    }
+}
+
+impl Focusable for Library {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.list.focus.clone()
+    }
+}
+
+impl Render for Library {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(note) = self.made.take_if(|_| std::mem::take(&mut self.goes))
+            && let Some(route) = route_to(&note)
+        {
+            self.host.open(&route, Place::Here, w, cx);
+        }
+        match self.enters.take() {
+            Some(true) if !matches!(self.form, Some(Form::Move(_))) => {
+                w.focus(&self.name.focus_handle(cx), cx);
+            }
+            Some(false) => w.focus(&self.list.focus, cx),
+            Some(true) | None => {}
+        }
+        let colors = self.host.colors(cx);
+        let page = div()
+            .id(self.id("library"))
+            .flex()
+            .size_full()
+            .bg(kit::color(colors.chat))
+            .on_key_down(cx.listener(Self::key));
+        let book = self.book(cx);
+        let Some(book) = book.filter(|book| book.state() != State::Hidden) else {
+            // What it is for stays unsaid: nobody has to know that there are notes.
+            let words = "You can’t see any notes here.";
+            return page.child(
+                kit::page(self.id("hidden"), "Notes")
+                    .track_focus(&self.list.focus)
+                    .child(kit::column().child(kit::paragraph(self.id("hidden.why"), words))),
+            );
+        };
+        let now = self.model.read(cx).now(cx);
+        page.child(self.side(book, now, cx))
+            .child(self.main(book, w, cx))
+    }
+}

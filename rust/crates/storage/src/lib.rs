@@ -16,6 +16,7 @@ mod outbox;
 mod private;
 mod projection;
 mod search;
+mod settings;
 #[cfg(not(target_family = "wasm"))]
 mod sqlite;
 mod store;
@@ -48,6 +49,7 @@ pub use search::{
     ArchivePage, BackfillTask, Document, Hit, MAX_HITS, MAX_SEGMENT, MAX_WORK, Progress, Results,
     SearchText,
 };
+pub use settings::MAX_SETTING;
 #[cfg(not(target_family = "wasm"))]
 pub use sqlite::{SqliteBackend, StepHook};
 pub use store::{Cleared, Options, Persistence, SignedOut, Store};

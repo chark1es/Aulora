@@ -795,3 +795,51 @@ fn a_link_from_anywhere_leaves_the_page_as_it_is() {
     assert!(all.returned(link, NOW).is_empty());
     assert_eq!(said(&all), before);
 }
+
+#[test]
+fn what_no_sign_in_waits_for_is_passed_on_and_never_printed() {
+    let link = "aulora://auth/callback?code=x&tx=y&server=https%3A%2F%2Fchat.example.org";
+    let returned = Told::Returned {
+        address: Secret::new(link),
+    };
+    let (mut all, _) = started(vec![]);
+    told(&mut all);
+    assert!(all.returned(link, NOW).is_empty());
+    assert_eq!(told(&mut all), std::slice::from_ref(&returned));
+    assert!(!format!("{returned:?}").contains("code"));
+
+    // The app was started by it, so the saved sign-ins come later.
+    let (mut all, _) = Accounts::new(Device::default(), chance());
+    assert!(all.returned(link, NOW).is_empty());
+    assert!(told(&mut all).is_empty());
+    all.handle(Event::Recalled(Ok(Saved::default())), NOW);
+    assert_eq!(told(&mut all), [Told::Ready { lost: false }, returned]);
+}
+
+#[test]
+fn a_password_goes_to_its_own_path_and_only_once() {
+    let (mut all, _) = started(vec![kept("https://chat.example.org", "mira")]);
+    let number = all.all()[0].number;
+    let request = || Request::post("/v2/auth/confirm", &json!({"password": "owner-owner"}));
+    let (ticket, out) = all.call(number, request()).unwrap();
+    let [Do::Send { token, ask, .. }] = &out[..] else {
+        panic!("{out:?}");
+    };
+    assert!(token.is_some());
+    assert_eq!(ask.path, "/v2/auth/confirm");
+    assert!(!format!("{out:?}").contains("owner-owner"));
+
+    // Nobody answered, so it may have worked. That is for the app to find out.
+    let nobody = Event::Replied {
+        ticket,
+        reply: None,
+        refused: None,
+    };
+    assert!(all.handle(nobody, NOW).is_empty());
+    let said = told(&mut all);
+    let [Told::Answer { answer, .. }] = &said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(answer.as_ref().unwrap_err().code, Code::Unavailable);
+    assert!(all.call(number + 9, request()).is_none());
+}
