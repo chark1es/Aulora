@@ -434,6 +434,9 @@ export async function downloadDesktopUpdate(): Promise<void> {
 
 /** Installs the verified download and restarts the shell. */
 export async function installDesktopUpdate(): Promise<void> {
+  // The replacement can be 2.0, which cannot read this webview's storage.
+  const { writeRecoverySnapshot } = await import("./desktop-handoff");
+  await writeRecoverySnapshot();
   await invokeDesktopCommand("install_app_update");
 }
 

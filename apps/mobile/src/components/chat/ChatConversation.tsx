@@ -9,6 +9,7 @@ import { useState } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
 import { type PickedFile, uploadPickedFiles } from "../../lib/attachments";
 import { resolveSendMentions } from "../../lib/chat-mentions";
+import { useComposerDraft } from "../../lib/drafts";
 import { KeyboardAvoidingPane, useScreenInsets } from "../layout/ScreenContainer";
 import { JoinedElsewhereScreen } from "../voice/JoinedElsewhereScreen";
 import { VoiceChannelPreJoin } from "../voice/VoiceChannelPreJoin";
@@ -388,11 +389,13 @@ function ChatComposer({
   readonly seed?: { readonly token: number; readonly text: string } | undefined;
 }) {
   const channel = model.channel;
+  const draft = useComposerDraft(channelId);
   if (channel === undefined) {
     return null;
   }
   return (
     <Composer
+      draft={draft}
       massMentionHint={
         channel.kind === "dm" || channel.kind === "group_dm"
           ? "Notifying everyone isn't available in direct messages."

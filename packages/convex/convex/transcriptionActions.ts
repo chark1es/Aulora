@@ -8,7 +8,7 @@ import {
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalAction } from "./lib/functions";
+import { action, jobAction } from "./lib/functions";
 import {
   buildSummaryMessages,
   type ChatMessage,
@@ -36,7 +36,7 @@ function transcriberUrl(): string {
 }
 
 /** Asks the transcriber to fetch one allowlisted model into its volume. */
-export const requestModelDownload = internalAction({
+export const requestModelDownload = jobAction("transcriptionActions:requestModelDownload")({
   args: { modelId: v.string() },
   handler: async (ctx, args) => {
     const secret = process.env.TRANSCRIBER_TOKEN;
@@ -146,7 +146,7 @@ function mergeMessages(partials: readonly TranscriptSummary[]): ChatMessage[] {
 }
 
 /** Builds a summary for one ended session, then seals and stores it. */
-export const summarize = internalAction({
+export const summarize = jobAction("transcriptionActions:summarize")({
   args: {
     sessionId: v.id("transcriptionSessions"),
     // Identifies this attempt; a newer attempt makes every write a no-op.

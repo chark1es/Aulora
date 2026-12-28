@@ -160,6 +160,63 @@ describe("freeze", () => {
     });
   });
 
+  it("makes a scheduled action wait while jobs are paused, and keeps it", async () => {
+    vi.useFakeTimers();
+    const { t, channelId, alice } = await workspace();
+    await t.mutation(internal.bridge.drain, {});
+    await t.mutation(internal.bridge.pauseJobs, {});
+    const messageId = await alice.mutation(api.messages.send, { channelId, body: "accepted" });
+    const deliveries = async () =>
+      (await pendingJobs(t)).filter((job) => job.name.endsWith("dispatchForMessage"));
+    const [before] = await deliveries();
+
+    vi.advanceTimersByTime(1);
+    await t.finishInProgressScheduledFunctions();
+    const [waiting, ...others] = await deliveries();
+    expect(others).toEqual([]);
+    expect(waiting?.id).not.toBe(before?.id);
+    expect(waiting?.state).toBe("pending");
+    expect(waiting?.scheduledTime).toBeGreaterThan(Date.now());
+
+    await t.mutation(internal.bridge.freeze, {});
+    if (waiting === undefined) throw new Error("missing job");
+    await t.mutation(internal.bridge.holdJobs, { ids: [waiting.id] });
+    expect(await pendingJobs(t)).toEqual([]);
+    await t.mutation(internal.bridge.unfreeze, {});
+    const [restored] = await deliveries();
+    if (restored === undefined) throw new Error("missing job");
+    const row = await t.run(
+      async (ctx) => await ctx.db.system.get("_scheduled_functions", restored.id),
+    );
+    expect(row?.args[0]).toEqual({ messageId });
+  });
+
+  it("gives a refused mutation its effect back on rollback", async () => {
+    vi.useFakeTimers();
+    const { t, channelId } = await workspace();
+    const typing = async () => await t.run(async (ctx) => await ctx.db.query("typing").take(10));
+    await t.run(async (ctx) => {
+      await ctx.db.insert("typing", { channelId, userId: "alice", expiresAt: Date.now() - 1 });
+      await ctx.scheduler.runAfter(0, internal.typing.purgeExpired, {});
+    });
+    // The job is due, but the freeze comes first.
+    await freeze(t);
+    vi.advanceTimersByTime(1);
+    await t.finishInProgressScheduledFunctions();
+    expect(await typing()).toHaveLength(1);
+    const [refused] = await pendingJobs(t);
+    expect(refused?.state).toBe("failed");
+    if (refused === undefined) throw new Error("missing job");
+
+    expect(await t.mutation(internal.bridge.holdJobs, { ids: [refused.id] })).toEqual({ held: 1 });
+    expect(await t.mutation(internal.bridge.holdJobs, { ids: [refused.id] })).toEqual({ held: 0 });
+    expect(await pendingJobs(t)).toEqual([]);
+    await t.mutation(internal.bridge.unfreeze, {});
+    vi.advanceTimersByTime(1);
+    await t.finishInProgressScheduledFunctions();
+    expect(await typing()).toEqual([]);
+  });
+
   it("reopens writes after a rollback", async () => {
     const { t, channelId, alice } = await workspace();
     await freeze(t);

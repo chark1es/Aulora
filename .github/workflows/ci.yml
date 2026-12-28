@@ -255,6 +255,100 @@ jobs:
           version: pr-${{ github.event.pull_request.number }}
           revision: ${{ github.sha }}
 
+  backup-runner:
+    name: Backup runner on real volumes
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the runner image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/backup/backup.Dockerfile
+          load: true
+          tags: localhost/aulora-ci/aulora-backup:ci
+          # The image build job above fills this cache.
+          cache-from: type=gha,scope=aulora-backup-amd64
+          provenance: false
+      - name: Compare the published release with this image
+        run: sudo infra/docker/backup/test/runner-image.sh localhost/aulora-ci ci
+      # Setup shares the runner's way of dropping root.
+      - name: Build the setup image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/setup.Dockerfile
+          load: true
+          tags: localhost/aulora-ci/aulora-setup:ci
+          cache-from: type=gha,scope=aulora-setup-amd64
+          provenance: false
+      - name: Check that setup still drops root
+        run: bash infra/docker/setup/test/volume-permissions.sh localhost/aulora-ci/aulora-setup:ci
+      - name: Request a backup on a real Convex backend
+        run: sudo infra/docker/backup/test/request-live.sh localhost/aulora-ci ci
+
+  call-relay:
+    name: Call between two relayed members
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Send data through the bundled relay
+        run: infra/docker/coturn/test/relay.sh
+
+  compose-versions:
+    name: Updater on real Compose versions
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Reads the Compose files of older releases.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare the old and the new way to read a service's image
+        run: >-
+          infra/docker/update/test/compose-versions.sh
+          v1.5.0 v1.6.0 v1.6.1 v1.6.2 v1.7.0 v1.7.1 v1.8.0 v1.9.0 v1.9.1
+
+  update-live:
+    name: Update from 1.9.1 (${{ matrix.scenario }})
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [apply, restart]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The update is a fast-forward from the tag v1.9.1.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Make room for two releases' images
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+      - name: Install the published 1.9.1 and update it
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: sudo env "PATH=$PATH" infra/docker/update/test/update-live.sh "$SCENARIO"
+
   desktop:
     needs: changes
     if: ${{ inputs.native || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'build-native') || needs.changes.outputs.desktop == 'true')) }}
@@ -341,7 +435,9 @@ jobs:
       - name: Scan Git history with reviewed fixture exceptions
         run: |
           set -euo pipefail
-          range=()
+          # Without a range the scanner also reads every other branch, whose
+          # reviewed exceptions aren't here yet. Each is scanned in its own PR.
+          range=(--log-opts="--full-history HEAD")
           if [ "$PR_COMMITS" != 0 ]; then
             range=(--log-opts="HEAD^1..HEAD^2")
           fi
@@ -350,7 +446,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [changes, quality, docs, release-tests, infra-tests, workflows, docker, desktop, android, ios, secrets]
+    needs: [changes, quality, docs, release-tests, infra-tests, workflows, docker, backup-runner, call-relay, compose-versions, update-live, desktop, android, ios, secrets]
     runs-on: ubuntu-22.04
     steps:
       - name: Require every check to pass
