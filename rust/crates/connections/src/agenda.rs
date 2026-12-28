@@ -189,18 +189,14 @@ impl Agenda {
     }
 
     /// Nobody may be reminded any more of an event that is gone, or that they can't see now.
+    /// One that was over long ago isn't in the list either, and its notice goes too.
     fn take_back(&mut self, ctx: &mut Ctx<'_>) {
         let there = self.near_entries();
-        let (begins, _) = self.around;
         let is_there = |one: &Entry| {
             let mut there = there.iter();
             there.any(|other| other.key == one.key && !other.declined)
         };
         for entry in std::mem::take(&mut self.reminded) {
-            // Days later, the notice is of no use either way.
-            if matches!(entry.span, Span::Time(_, to) if to <= begins) {
-                continue;
-            }
             if is_there(&entry) {
                 self.reminded.push(entry);
             } else {

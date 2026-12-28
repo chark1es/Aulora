@@ -912,6 +912,21 @@ fn a_reminder_goes_with_its_event_and_no_other() {
 }
 
 #[test]
+fn a_reminder_of_long_ago_goes_as_well() {
+    let mut app = App::connected();
+    app.answer("calendar.list", work());
+    let call = event("Call", START + HOUR);
+    app.answer("calendar.events", events(&[call]));
+    app.pass(50 * MINUTE + 100);
+    let gone = |app: &App| app.says.iter().any(|say| matches!(say, Say::Forget(_)));
+    // Days later the list is about other days, and the call isn't in it.
+    app.pass(3 * DAY);
+    assert!(!gone(&app));
+    app.answer("calendar.events", events(&[]));
+    assert!(gone(&app));
+}
+
+#[test]
 fn a_change_by_someone_else_is_read_again() {
     let mut app = App::connected();
     let week = (START, START + 7 * DAY);
