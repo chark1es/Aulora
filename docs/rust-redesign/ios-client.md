@@ -92,7 +92,8 @@ for the simulator too. `simulator.sh` adds them.
 
 **What the job checks today:** the keychain, that a check can fail, that the app opens and goes on, the keyboard of
 the address field, typing while the phone is turned, a server that is away, and Apple's accessibility audit in both
-directions. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
+directions. In the offline demo of `demo.aulora.example`, it also plays a film and a sound, pauses both, and sees that
+neither goes on after its screen. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
 seven days. The other rows of the table are still to come.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything

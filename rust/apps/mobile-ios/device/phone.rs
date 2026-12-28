@@ -3,11 +3,11 @@
 
 use block2::DynBlock;
 use objc2::{
-    class, msg_send,
+    Encode, Encoding, class, msg_send,
     rc::{Allocated, Retained},
     runtime::AnyObject,
 };
-use objc2_foundation::{NSError, NSInteger, NSString};
+use objc2_foundation::{NSArray, NSError, NSInteger, NSString};
 
 /// How long something may take to appear, in seconds.
 const PATIENCE: f64 = 20.;
@@ -23,6 +23,8 @@ pub struct Element {
 pub enum Kind {
     Text,
     Field,
+    /// For a password.
+    Secret,
     Button,
     /// Of the keyboard on the screen.
     Key,
@@ -55,6 +57,7 @@ impl App {
             let all: Retained<AnyObject> = match kind {
                 Kind::Text => msg_send![app, staticTexts],
                 Kind::Field => msg_send![app, textFields],
+                Kind::Secret => msg_send![app, secureTextFields],
                 Kind::Button => msg_send![app, buttons],
                 Kind::Key => msg_send![app, keys],
             };
@@ -63,6 +66,55 @@ impl App {
         Element {
             object,
             name: name.into(),
+        }
+    }
+
+    /// The first thing whose name has these words, such as the row of a message.
+    pub fn with_words(&self, words: &str) -> Element {
+        /// XCUIElementTypeAny.
+        const ANY: usize = 0;
+        // SAFETY: a format with one place for an object, queries that every app has, and the first
+        // of what they find.
+        let object = unsafe {
+            let words = NSArray::from_retained_slice(&[NSString::from_str(words)]);
+            let wanted: Retained<AnyObject> = msg_send![
+                class!(NSPredicate),
+                predicateWithFormat: &*NSString::from_str("label CONTAINS %@"),
+                argumentArray: &*words
+            ];
+            let all: Retained<AnyObject> = msg_send![&*self.0, descendantsMatchingType: ANY];
+            let found: Retained<AnyObject> = msg_send![&*all, matchingPredicate: &*wanted];
+            msg_send![&*found, firstMatch]
+        };
+        Element {
+            object,
+            name: words.into(),
+        }
+    }
+
+    /// The button at the beginning of the bar, whose name is that of the screen below.
+    pub fn go_back(&self) {
+        // SAFETY: queries that every app has, and the first of what they find.
+        let object = unsafe {
+            let bars: Retained<AnyObject> = msg_send![&*self.0, navigationBars];
+            let buttons: Retained<AnyObject> = msg_send![&*bars, buttons];
+            msg_send![&*buttons, elementBoundByIndex: 0_usize]
+        };
+        let back = Element {
+            object,
+            name: "the way back".into(),
+        };
+        back.tap();
+    }
+
+    /// A finger on the screen, as parts of its width and height.
+    pub fn touch(&self, across: f64, down: f64) {
+        // SAFETY: takes a CGVector, and what comes back can be tapped.
+        unsafe {
+            let at = Offset { across, down };
+            let point: Retained<AnyObject> =
+                msg_send![&*self.0, coordinateWithNormalizedOffset: at];
+            let () = msg_send![&*point, tap];
         }
     }
 
@@ -95,12 +147,28 @@ impl App {
     }
 }
 
+/// A CGVector.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Offset {
+    across: f64,
+    down: f64,
+}
+
+// SAFETY: the same two numbers, by the name that the runtime has for them.
+unsafe impl Encode for Offset {
+    const ENCODING: Encoding = Encoding::Struct("CGVector", &[f64::ENCODING, f64::ENCODING]);
+}
+
 impl Element {
-    pub fn wait(&self) {
+    /// Whether it is there within so many seconds.
+    pub fn comes(&self, seconds: f64) -> bool {
         // SAFETY: takes seconds.
-        let found: bool =
-            unsafe { msg_send![&*self.object, waitForExistenceWithTimeout: PATIENCE] };
-        assert!(found, "the app doesn't show “{}”", self.name);
+        unsafe { msg_send![&*self.object, waitForExistenceWithTimeout: seconds] }
+    }
+
+    pub fn wait(&self) {
+        assert!(self.comes(PATIENCE), "the app doesn't show “{}”", self.name);
     }
 
     pub fn tap(&self) {

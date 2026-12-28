@@ -69,7 +69,7 @@ invite belongs to the first account that it can be for, and is gone when that on
 
 **For the review of a store.** Whoever enters `demo.aulora.example` as the address, and then any email and password, gets
 a made-up workspace. [`review`](src/review.rs) answers the real client in the place of a server, so these are the real
-screens, and nothing for it reaches the network. An app needs no code for this. It has no files to add and no calls.
+screens, and nothing for it reaches the network. An app needs no code for this. It has a film, a sound and a text to open, no files to add, and no calls.
 
 **A newer version.** `Hint::Store` asks for this app's page in the phone's store.
 

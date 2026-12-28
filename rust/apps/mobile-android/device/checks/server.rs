@@ -44,7 +44,7 @@ fn field(phone: &Phone, hint: &str) -> Outcome<String> {
 }
 
 /// As after a new install.
-fn begin(phone: &Phone) -> Outcome {
+pub fn begin(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.shell(&format!("pm clear {APP}"))?;
     open(phone)?;
@@ -52,18 +52,18 @@ fn begin(phone: &Phone) -> Outcome {
 }
 
 /// A title can have the same words as the button.
-fn press_button(phone: &Phone, label: &str) -> Outcome {
+pub fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
         node.package == APP && node.class == BUTTON && node.enabled && node.label() == label
     })
 }
 
-fn choose(phone: &Phone, address: &str) -> Outcome {
+pub fn choose(phone: &Phone, address: &str) -> Outcome {
     phone.set_text(ADDRESS, address)?;
     press_button(phone, "Continue")
 }
 
-fn sign_in(phone: &Phone, email: &str, password: &str) -> Outcome {
+pub fn sign_in(phone: &Phone, email: &str, password: &str) -> Outcome {
     field(phone, EMAIL)?;
     phone.set_text(EMAIL, email)?;
     phone.set_text(SECRET, password)?;

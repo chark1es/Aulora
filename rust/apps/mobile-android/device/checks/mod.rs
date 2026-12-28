@@ -3,6 +3,7 @@
 mod accessibility;
 mod audio;
 mod lifecycle;
+mod playing;
 mod reopen;
 mod server;
 mod timeline;
@@ -52,6 +53,11 @@ const SERVER: &[(&str, Check)] = &[
     ),
     ("server: signing out leaves nothing", server::signs_out),
     ("server: someone joins with an invite", server::joins),
+    // It signs in elsewhere, so nothing may come after it.
+    (
+        "playing: a film and a sound play, pause, and end with their screen",
+        playing::stops_with_its_screen,
+    ),
 ];
 
 const TRIAL: &[(&str, Check)] = &[

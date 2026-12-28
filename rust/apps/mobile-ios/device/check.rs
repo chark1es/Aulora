@@ -48,6 +48,8 @@ extern "C" fn register() {
         testTurning: typing_goes_on_when_the_phone_is_turned,
         testServerAway: a_server_that_is_away_is_explained,
         testAudit: everyone_can_use_the_first_screen,
+        // The last one by its name, which is the order in which they run: it signs in.
+        testWatching: what_plays_stops_with_its_screen,
     }
     builder.register();
 }
@@ -137,5 +139,51 @@ fn everyone_can_use_the_first_screen() {
     for held in [Held::Sideways, Held::Upright] {
         hold(held);
         app.audit();
+    }
+}
+
+/// In the offline demo that the app has for the stores, because nothing here runs a server.
+fn what_plays_stops_with_its_screen() {
+    let app = open();
+    app.element(Kind::Field, ADDRESS).tap();
+    app.types("demo.aulora.example");
+    app.element(Kind::Button, "Continue").tap();
+    app.element(Kind::Field, "Email").tap();
+    app.types("review@example.test");
+    app.element(Kind::Secret, "Password").tap();
+    app.types("any");
+    app.element(Kind::Button, "Sign in").tap();
+    app.with_words("design").tap();
+    for (file, kind) in [("Sunrise.mp4", "Video"), ("Waves.wav", "Sound")] {
+        let open_file = || {
+            app.with_words(&format!("{file}, {kind}, ")).tap();
+            app.with_words(&format!("Open {file}")).tap();
+        };
+        let play = app.element(Kind::Button, "Play");
+        let pause = app.element(Kind::Button, "Pause");
+        open_file();
+        assert!(!pause.comes(1.), "{file} plays before anyone said so");
+        play.tap();
+        // iOS hides its controls after a moment, and shows them when someone touches the film.
+        let controls = || {
+            (0..5).any(|_| {
+                pause.comes(2.) || {
+                    app.touch(0.5, 0.3);
+                    pause.comes(1.)
+                }
+            })
+        };
+        assert!(controls(), "{file} doesn't play");
+        pause.tap();
+        assert!(play.comes(5.), "{file} can't be paused");
+        assert!(!pause.comes(2.), "{file} goes on by itself after a pause");
+        play.tap();
+        assert!(controls(), "{file} doesn't go on");
+        app.go_back();
+        // Whoever opens it again begins anew, so the player of the first time is gone.
+        open_file();
+        play.wait();
+        assert!(!pause.comes(3.), "{file} still plays after its screen");
+        app.go_back();
     }
 }
