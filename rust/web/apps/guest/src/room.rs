@@ -65,6 +65,7 @@ struct Ui {
     again: HtmlElement,
     lost: HtmlElement,
     sound: HtmlElement,
+    silence: HtmlElement,
     picture: HtmlElement,
     news: HtmlElement,
     tiles: HtmlElement,
@@ -97,12 +98,20 @@ pub struct Room {
     pictures: RefCell<BTreeMap<Picture, (u32, MediaStream)>>,
     voices: RefCell<Vec<String>>,
     weak: RefCell<Vec<String>>,
+    /// Why nobody hears the guest, and why they hear nobody. Both can be so at once.
     sound: Cell<Option<Trouble>>,
+    silence: Cell<Option<Trouble>>,
     picture: Cell<Option<Trouble>>,
     /// The camera is off because their room can't be covered.
     uncovered: Cell<Option<Uncovered>>,
     /// Counts each time that the camera goes on or off, to know a late answer.
     filming: Cell<u32>,
+    /// It was asked for and isn't here yet.
+    opening: Cell<bool>,
+    /// They want to be seen, whatever has become of the camera.
+    seen_wanted: Cell<bool>,
+    /// The same as `filming` for the microphone.
+    hearing: Cell<u32>,
     ui: Ui,
     clock: RefCell<Option<Interval>>,
 }
@@ -193,10 +202,10 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
         points(&tiles, "pointerleave", |pointer, _| pointer.leaves());
         points(&window(), "pointermove", Pointer::moves);
         put(&stage, &[&line, &tiles]);
-        let (lost, sound, picture) = (alert(), alert(), alert());
+        let (lost, sound, silence, picture) = (alert(), alert(), alert(), alert());
         put(
             &screen.main,
-            &[&bar, &notice, &lost, &sound, &picture, &stage],
+            &[&bar, &notice, &lost, &sound, &silence, &picture, &stage],
         );
         Room {
             me: me.clone(),
@@ -219,9 +228,13 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
             voices: RefCell::default(),
             weak: RefCell::default(),
             sound: Cell::new(None),
+            silence: Cell::new(None),
             picture: Cell::new(None),
             uncovered: Cell::new(None),
             filming: Cell::new(0),
+            opening: Cell::new(false),
+            seen_wanted: Cell::new(false),
+            hearing: Cell::new(0),
             ui: Ui {
                 screen,
                 state,
@@ -230,6 +243,7 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
                 again,
                 lost,
                 sound,
+                silence,
                 picture,
                 news,
                 tiles,
@@ -373,7 +387,10 @@ impl Room {
                 }
             }
             Effect::Hold(_) => self.follow_media(),
-            Effect::StopCamera => self.each(|line| line.stop(Source::Camera)),
+            Effect::StopCamera => {
+                self.forget_camera();
+                self.each(|line| line.stop(Source::Camera));
+            }
             Effect::SetMedia { media, .. } => {
                 self.follow_media();
                 let wanted = GuestMedia {
@@ -411,7 +428,8 @@ impl Room {
         self.lines.borrow_mut().push((number, line));
         self.voices.borrow_mut().clear();
         self.follow_media();
-        if self.session.borrow().media().camera {
+        let films = self.session.borrow().media().camera;
+        if films || self.opening.get() {
             self.open_camera();
         }
     }
@@ -423,38 +441,59 @@ impl Room {
 
     /// Opened once somebody is to be heard, and open from then on.
     fn fit_microphone(&self) {
-        let wanted = {
+        let (number, speaks, muted) = {
             let session = self.session.borrow();
+            let Some((line, ..)) = session.line() else {
+                return;
+            };
             let speaks = session.rights().speak && !session.is_silenced();
-            let line = session.line().map(|(line, ..)| line);
-            line.filter(|_| speaks && !session.media().muted)
+            (line, speaks, session.media().muted)
         };
-        let Some(number) = wanted.filter(|line| self.microphone.get() != Some(*line)) else {
+        if !speaks && self.microphone.take().is_some() {
+            // LiveKit doesn't take it any more either.
+            self.hearing.set(self.hearing.get() + 1);
+            self.each(|line| line.stop(Source::Microphone));
+            self.sound.set(None);
+        }
+        if !speaks || muted || self.microphone.get() == Some(number) {
             return;
-        };
+        }
         let (Some(line), Some(room)) = (self.line(number), self.me.upgrade()) else {
             return;
         };
         self.microphone.set(Some(number));
+        self.hearing.set(self.hearing.get() + 1);
+        let turn = self.hearing.get();
         let wanted = device(&self.choices.microphone_id.borrow());
         spawn_local(async move {
             let opened = line.microphone(&wanted).await;
-            if room.microphone.get() == Some(number) {
-                let found = opened.err().map(|error| Trouble::of(&error));
-                // That nothing is heard has nothing to do with it.
-                let deaf = matches!(room.sound.get(), Some(Trouble::Blocked | Trouble::Silent));
-                if found.is_some() || !deaf {
-                    room.sound.set(found);
-                }
-                room.draw();
+            // An older try says nothing about the present one.
+            if room.hearing.get() != turn || room.microphone.get() != Some(number) {
+                return;
             }
+            let found = opened.err().map(|error| Trouble::of(&error));
+            if found.is_some() {
+                // The one before would go on being sent.
+                line.stop(Source::Microphone);
+            }
+            room.sound.set(found);
+            room.draw();
         });
     }
 
     /// Whatever was begun for the camera before doesn't count any more.
     fn film_anew(&self) -> u32 {
-        self.filming.set(self.filming.get() + 1);
+        self.forget_camera();
+        self.seen_wanted.set(true);
+        self.opening.set(true);
         self.filming.get()
+    }
+
+    /// Nothing that was begun leads to a picture any more. It says nothing to the line.
+    fn forget_camera(&self) {
+        self.filming.set(self.filming.get() + 1);
+        self.seen_wanted.set(false);
+        self.opening.set(false);
     }
 
     fn open_camera(&self) {
@@ -475,8 +514,9 @@ impl Room {
         spawn_local(async move {
             let (width, height, rate) = CAMERA;
             let covering = room.choices.covering(Rc::new(told)).await;
-            let is_old = || !room.is_present(number) || room.filming.get() != turn;
-            if is_old() {
+            // Then this says nothing about the camera of now.
+            let is_old = || room.filming.get() != turn;
+            if is_old() || !room.is_present(number) {
                 return;
             }
             let opened = match covering {
@@ -487,16 +527,25 @@ impl Room {
                 return;
             }
             match opened {
-                Ok(true) => room.change_media(|media| media.camera = true),
-                // Something newer was wanted in the meantime.
-                Ok(false) => {}
+                Ok(true) => {
+                    room.opening.set(false);
+                    room.picture.set(None);
+                    room.change_media(|media| media.camera = true);
+                }
+                // The line has ended.
+                Ok(false) => {
+                    room.opening.set(false);
+                    room.draw();
+                }
                 Err(error) if is_uncovered(&error) => room.uncover(turn, Uncovered::Failed),
                 Err(error) => {
+                    // Also the one before, which would go on being sent.
                     room.picture.set(Some(Trouble::of(&error)));
-                    room.change_media(|media| media.camera = false);
+                    room.close_camera();
                 }
             }
         });
+        self.draw();
     }
 
     /// The camera goes off at once, and the guest reads why.
@@ -508,7 +557,7 @@ impl Room {
     }
 
     fn close_camera(&self) {
-        self.film_anew();
+        self.forget_camera();
         self.each(|line| line.stop(Source::Camera));
         self.change_media(|media| media.camera = false);
     }
@@ -516,14 +565,23 @@ impl Room {
     // What the guest does.
 
     fn toggle_microphone(&self) {
-        self.change_media(|media| media.muted = !media.muted);
+        let muted = !self.session.borrow().media().muted;
+        self.mute(muted);
+    }
+
+    fn mute(&self, muted: bool) {
+        // It holds for another try too, or whoever muted themselves would be heard again.
+        self.choices.microphone.set(!muted);
+        self.change_media(|media| media.muted = muted);
         self.follow_media();
     }
 
     fn toggle_camera(&self) {
         self.picture.set(None);
         self.uncovered.set(None);
-        if self.session.borrow().media().camera {
+        let films = self.session.borrow().media().camera || self.opening.get();
+        self.choices.camera.set(!films);
+        if films {
             self.close_camera();
         } else {
             self.open_camera();
@@ -538,21 +596,33 @@ impl Room {
 
     /// The session has given up. The seat is still there, or the lobby would know.
     fn join_again(&self) {
-        let (session, effects) = guest::enter(&self.room.borrow(), steady());
+        let (session, mut effects) = guest::enter(&self.room.borrow(), steady());
+        let muted = self.session.borrow().media().muted;
         self.version.set(1);
         self.microphone.set(None);
+        self.forget_camera();
         *self.session.borrow_mut() = session;
-        self.act(|_, _| effects);
+        // As quiet as before.
+        self.act(|session, _| {
+            let media = Media {
+                muted,
+                ..session.media()
+            };
+            effects.extend(session.set_media(media));
+            effects
+        });
     }
 
     fn mend_sound(&self) {
-        let was = self.sound.take();
-        if matches!(was, Some(Trouble::Blocked | Trouble::Silent)) {
-            self.each(Call::listen);
-        } else {
-            self.microphone.set(None);
-            self.fit_microphone();
-        }
+        self.sound.set(None);
+        self.microphone.set(None);
+        self.fit_microphone();
+        self.draw();
+    }
+
+    fn mend_silence(&self) {
+        self.silence.set(None);
+        self.each(Call::listen);
         self.draw();
     }
 
@@ -565,6 +635,7 @@ impl Room {
         }
         let was = self.picture.take();
         self.close_camera();
+        let turn = self.filming.get();
         let Some(room) = self.me.upgrade() else {
             return;
         };
@@ -578,7 +649,10 @@ impl Room {
                 // One that sends nothing has to be off for a moment.
                 pause(500).await;
             }
-            room.open_camera();
+            // They can have done something about it themselves.
+            if room.filming.get() == turn {
+                room.open_camera();
+            }
         });
     }
 
@@ -619,7 +693,14 @@ impl Room {
         };
         pressed(&self.ui.mute, media.muted);
         self.ui.mute.set_hidden(!speaks);
-        pressed(&self.ui.camera, media.camera);
+        // While it opens, another press takes that back.
+        let opens = self.opening.get();
+        pressed(&self.ui.camera, media.camera || opens);
+        attribute(
+            &self.ui.camera,
+            "aria-busy",
+            if opens { "true" } else { "false" },
+        );
         self.ui.camera.set_hidden(!session.rights().camera);
 
         let scribing = self.writer.state();
@@ -637,6 +718,8 @@ impl Room {
         self.warn(&self.ui.lost, lost, Self::join_again);
         let sound = self.sound.get().map(Trouble::words);
         self.warn(&self.ui.sound, sound, Self::mend_sound);
+        let silence = self.silence.get().map(Trouble::words);
+        self.warn(&self.ui.silence, silence, Self::mend_silence);
         let uncovered = self.uncovered.get();
         let uncovered = uncovered.map(|why| (why.sentence(), "Turn it on and show my room"));
         let picture = self.picture.get().map(Trouble::picture_words);
@@ -1069,19 +1152,33 @@ impl Page for Listener {
         let Some(room) = self.present() else { return };
         match (source, state) {
             (Source::Microphone, Mine::Lost) => room.sound.set(Some(Trouble::Lost)),
-            // It may be sent again later, and is opened again then.
-            (Source::Microphone, Mine::Refused) => room.microphone.set(None),
+            (Source::Microphone, Mine::Refused) => {
+                if room.session.borrow().media().muted {
+                    // Opened again when they unmute.
+                    room.microphone.set(None);
+                } else {
+                    room.sound.set(Some(Trouble::Unknown));
+                }
+            }
+            // What went was the one before.
+            (Source::Microphone, Mine::On | Mine::Muted) => room.sound.set(None),
+            (Source::Microphone, Mine::Silenced) => room.mute(true),
             (Source::Camera, Mine::Still) => room.picture.set(Some(Trouble::Still)),
-            (Source::Camera, Mine::On) if room.picture.get() == Some(Trouble::Still) => {
+            // The same. If they have turned it off since, the line says that next.
+            (Source::Camera, Mine::On) if room.seen_wanted.get() => {
                 room.picture.set(None);
+                room.change_media(|media| media.camera = true);
             }
             (Source::Camera, Mine::Lost | Mine::Refused) => {
-                let lost = state == Mine::Lost;
-                room.picture.set(Some(if lost {
-                    Trouble::Lost
-                } else {
-                    Trouble::Unknown
-                }));
+                // The next one is coming already, as on a phone that has only one at a time.
+                if !room.opening.get() {
+                    let lost = state == Mine::Lost;
+                    room.picture.set(Some(if lost {
+                        Trouble::Lost
+                    } else {
+                        Trouble::Unknown
+                    }));
+                }
                 room.change_media(|media| media.camera = false);
             }
             _ => return,
@@ -1091,16 +1188,11 @@ impl Page for Listener {
 
     fn sound(&self, sound: Sound) {
         let Some(room) = self.present() else { return };
-        match sound {
-            Sound::Blocked => room.sound.set(Some(Trouble::Blocked)),
-            Sound::Nothing => room.sound.set(Some(Trouble::Silent)),
-            // What is wrong with the microphone stays.
-            Sound::Plays => {
-                if matches!(room.sound.get(), Some(Trouble::Blocked | Trouble::Silent)) {
-                    room.sound.set(None);
-                }
-            }
-        }
+        room.silence.set(match sound {
+            Sound::Blocked => Some(Trouble::Blocked),
+            Sound::Nothing => Some(Trouble::Silent),
+            Sound::Plays => None,
+        });
         room.draw();
     }
 }

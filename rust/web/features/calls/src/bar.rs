@@ -129,7 +129,7 @@ fn present(desk: Desk, small: Part) -> AnyView {
     let is = move |what: fn(&Session) -> bool| desk.read(what) == Some(true);
     let quiet = move || is(|session| session.media().muted || session.media().deafened);
     let deaf = move || is(|session| session.media().deafened);
-    let films = move || is(|session| session.media().camera);
+    let films = move || desk.wants_camera();
     let shares = move || is(|session| session.media().sharing);
     let runs = move || is(|session| session.transcript().is_some());
     let out = move || desk.scribing.get() == Scribing::KeptOut;
@@ -205,6 +205,7 @@ fn present(desk: Desk, small: Part) -> AnyView {
                     class="button"
                     type="button"
                     aria-pressed=move || films().to_string()
+                    aria-busy=move || desk.opening.get().to_string()
                     on:click=move |_| desk.turn_camera(!films())
                 >
                     {move || icon(if films() { icons::VIDEO } else { icons::VIDEO_OFF })}
@@ -277,6 +278,14 @@ fn present(desk: Desk, small: Part) -> AnyView {
                 .map(|trouble| {
                     let (text, button) = trouble.words();
                     problem(desk, text, &[(button, Desk::try_again)])
+                })
+        }}
+        {move || {
+            desk.silence
+                .get()
+                .map(|silence| {
+                    let (text, button) = silence.words();
+                    problem(desk, text, &[(button, Desk::listen_again)])
                 })
         }}
         {move || desk.picture.get().map(|trouble| unseen(desk, trouble))}

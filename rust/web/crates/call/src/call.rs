@@ -49,8 +49,10 @@ pub enum Mine {
     /// The camera is on and gives no pictures, also after it was opened again. `On`
     /// follows if it does later.
     Still,
-    /// The server doesn't take it, or not any more.
+    /// The server doesn't take it, or not any more. Nothing of it is sent.
     Refused,
+    /// The server has muted the microphone. It stays so until its owner unmutes it.
+    Silenced,
 }
 
 /// What the engine tells a page.

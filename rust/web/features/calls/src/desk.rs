@@ -130,6 +130,13 @@ pub struct Desk {
     coverer: StoredValue<Option<MakeCover>>,
     /// Counts each time that the camera goes on or off, to know a late answer.
     filming: StoredValue<u32>,
+    /// The camera was asked for and isn't here yet. Whatever changes now holds for it too.
+    pub opening: RwSignal<bool>,
+    /// This person wants to be seen, whatever has become of the camera.
+    seen_wanted: StoredValue<bool>,
+    /// The same as `filming` for a shared screen, and for the microphone.
+    showing: StoredValue<u32>,
+    hearing: StoredValue<u32>,
     session: StoredValue<Option<Session>, LocalStorage>,
     connections: StoredValue<Vec<Connection>, LocalStorage>,
     /// Which line the microphone was opened for.
@@ -182,7 +189,10 @@ pub struct Desk {
     /// Whose connection is poor, in the same way.
     pub weak: RwSignal<BTreeMap<String, f32>>,
     pub pictures: RwSignal<Pictures, LocalStorage>,
+    /// Why nobody hears this person.
     pub trouble: RwSignal<Option<Trouble>>,
+    /// Why this person hears nobody. Both can be so at once.
+    pub silence: RwSignal<Option<Trouble>>,
     /// The same for the camera and the shared screen.
     pub picture: RwSignal<Option<Trouble>>,
     /// Whom this person has put out of calls.
@@ -322,6 +332,10 @@ impl Desk {
             covers,
             coverer: StoredValue::new(None),
             filming: StoredValue::new(0),
+            opening: RwSignal::new(false),
+            seen_wanted: StoredValue::new(false),
+            showing: StoredValue::new(0),
+            hearing: StoredValue::new(0),
             session: StoredValue::new_local(None),
             connections: StoredValue::new_local(vec![]),
             microphone: StoredValue::new(None),
@@ -352,6 +366,7 @@ impl Desk {
             weak: RwSignal::new(BTreeMap::new()),
             pictures: RwSignal::new_local(BTreeMap::new()),
             trouble: RwSignal::new(None),
+            silence: RwSignal::new(None),
             picture: RwSignal::new(None),
             removed: RwSignal::new(vec![]),
             loading: RwSignal::new(false),
@@ -461,9 +476,15 @@ impl Desk {
         self.stop_writing();
         self.removed.set(vec![]);
         self.quiet_down();
-        self.trouble.set(None);
-        self.picture.set(None);
+        self.forget_pictures();
+        self.forget_troubles();
         self.seen.update(|seen| *seen += 1);
+    }
+
+    fn forget_troubles(self) {
+        for trouble in [self.trouble, self.silence, self.picture] {
+            trouble.set(None);
+        }
     }
 
     /// Forgets who speaks, who is hard to reach and what was shown.
@@ -640,16 +661,17 @@ impl Desk {
         self.follow_media();
     }
 
-    /// After a click: tries the microphone again, and lets sound be played.
+    /// After a click: tries the microphone again.
     pub fn try_again(self) {
-        let was = self.trouble.get_untracked();
         self.trouble.set(None);
-        if matches!(was, Some(Trouble::Blocked | Trouble::Silent)) {
-            self.each(|line| line.listen());
-        } else {
-            self.microphone.set_value(None);
-            self.fit_microphone();
-        }
+        self.microphone.set_value(None);
+        self.fit_microphone();
+    }
+
+    /// After a click: lets sound be played.
+    pub fn listen_again(self) {
+        self.silence.set(None);
+        self.each(|line| line.listen());
     }
 
     /// Asks the server about a call that isn't in the list.
@@ -719,19 +741,40 @@ impl Desk {
         self.inside(|inside| (inside.microphone)(self));
     }
 
+    /// The microphone is off, and is opened anew once somebody is to be heard. Whatever was
+    /// begun for it before doesn't count any more.
+    fn drop_microphone(self) {
+        self.hearing.update_value(|turn| *turn += 1);
+        self.microphone.set_value(None);
+        self.each(|line| line.stop(Source::Microphone));
+        self.trouble.set(None);
+    }
+
     /// Opens the microphone once somebody is to be heard, and not for someone
     /// who joined muted. From then on it stays open, so that unmuting is quick.
     fn fit_microphone_now(self) {
-        let wanted = self.session.with_value(|session| {
+        let state = self.session.with_value(|session| {
             let session = session.as_ref()?;
             let (number, ..) = session.line()?;
             let speaks = session.rights().speak && !session.is_silenced();
-            (speaks && !session.media().muted).then_some(number)
+            Some((number, speaks, session.media().muted))
         });
-        let Some(number) = wanted.filter(|number| self.microphone.get_value() != Some(*number))
-        else {
+        let Some((number, speaks, muted)) = state else {
             return;
         };
+        let present = self.microphone.get_value();
+        if !speaks {
+            // LiveKit doesn't take it any more either.
+            if present.is_some() {
+                self.drop_microphone();
+            }
+            return;
+        }
+        if muted || present == Some(number) {
+            return;
+        }
+        self.hearing.update_value(|turn| *turn += 1);
+        let turn = self.hearing.get_value();
         let chosen = self.devices.get_untracked();
         let mut opening = None;
         self.with_line(number, |connection| {
@@ -747,18 +790,40 @@ impl Desk {
             if let Some(filter) = filter {
                 self.with_line(number, |one| one.line.filter(filter));
             }
-            // Only what is said about the present line is of interest.
-            if self.microphone.get_value() == Some(number) {
-                let found = opened.err().map(|error| Trouble::of(&error));
-                self.trouble.update(|now| {
-                    // That nothing is heard has nothing to do with it.
-                    let deaf = matches!(now, Some(Trouble::Blocked | Trouble::Silent));
-                    if found.is_some() || !deaf {
-                        *now = found;
-                    }
-                });
+            // An older try says nothing about the present one.
+            let present = self.microphone.get_value();
+            if self.hearing.get_value() != turn || present != Some(number) {
+                return;
             }
+            let found = opened.err().map(|error| Trouble::of(&error));
+            if found.is_some() {
+                // The one before would go on being sent, while its owner reads the opposite.
+                self.with_line(number, |one| one.line.stop(Source::Microphone));
+            }
+            self.trouble.set(found);
         });
+    }
+
+    /// What the present line says about our own microphone.
+    fn voice_is(self, state: Mine) {
+        match state {
+            Mine::Lost => self.trouble.set(Some(Trouble::Lost)),
+            Mine::Refused => {
+                let muted = self
+                    .session
+                    .with_value(|session| session.as_ref().is_none_or(|s| s.media().muted));
+                if muted {
+                    // Opened again when they unmute.
+                    self.microphone.set_value(None);
+                } else {
+                    self.trouble.set(Some(Trouble::Unknown));
+                }
+            }
+            // What went was the one before.
+            Mine::On | Mine::Muted => self.trouble.set(None),
+            Mine::Silenced => self.mute(true),
+            Mine::Off | Mine::Still => {}
+        }
     }
 
     fn run<C: Command>(self, command: &C, done: impl FnOnce(Option<Value>) + 'static) {
@@ -818,16 +883,19 @@ impl Desk {
                     self.microphone.set_value(None);
                     self.write_from(None);
                     self.quiet_down();
-                    self.trouble.set(None);
-                    self.picture.set(None);
+                    self.forget_troubles();
                 }
             }
             Step::Allow { line, identities } => {
                 self.with_line(line, |connection| connection.line.allow(identities));
             }
             Step::Hold(_) => self.follow_media(),
-            Step::StopCamera => self.each(|line| line.stop(Source::Camera)),
+            Step::StopCamera => {
+                self.forget_camera();
+                self.each(|line| line.stop(Source::Camera));
+            }
             Step::StopShare => {
+                self.showing.update_value(|turn| *turn += 1);
                 self.each(|line| line.stop(Source::Share));
                 self.shell.say("Your screen isn't shared any more.");
             }
@@ -837,6 +905,8 @@ impl Desk {
                 media,
             } => {
                 self.follow_media();
+                let is_quiet = media.muted || media.deafened;
+                devices::keep_muted(is_quiet.then_some(&call));
                 let command = SetMedia {
                     call,
                     generation,
@@ -937,6 +1007,10 @@ impl Desk {
         self.voices.set(BTreeMap::new());
         self.follow_media();
         self.show_again(number);
+        if self.arrived.get_value().as_ref() != Some(&arrived) {
+            // What was asked for in the call before isn't for this one.
+            self.forget_pictures();
+        }
         self.carry_pictures();
         self.arrive(&arrived);
     }
@@ -1094,12 +1168,7 @@ impl Page for Listener {
             return;
         }
         if source == Source::Microphone {
-            match state {
-                Mine::Lost => self.desk.trouble.set(Some(Trouble::Lost)),
-                // It may be sent again later, and is opened again then.
-                Mine::Refused => self.desk.microphone.set_value(None),
-                Mine::On | Mine::Muted | Mine::Off | Mine::Still => {}
-            }
+            self.desk.voice_is(state);
         } else {
             self.desk.picture_is(source, state);
         }
@@ -1109,17 +1178,11 @@ impl Page for Listener {
         if !self.desk.is_present(self.number) {
             return;
         }
-        let trouble = self.desk.trouble;
-        match sound {
-            Sound::Blocked => trouble.set(Some(Trouble::Blocked)),
-            Sound::Nothing => trouble.set(Some(Trouble::Silent)),
-            // What is wrong with the microphone stays.
-            Sound::Plays => trouble.update(|now| {
-                if matches!(now, Some(Trouble::Blocked | Trouble::Silent)) {
-                    *now = None;
-                }
-            }),
-        }
+        self.desk.silence.set(match sound {
+            Sound::Blocked => Some(Trouble::Blocked),
+            Sound::Nothing => Some(Trouble::Silent),
+            Sound::Plays => None,
+        });
     }
 }
 

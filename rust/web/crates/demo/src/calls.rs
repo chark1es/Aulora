@@ -33,6 +33,8 @@ thread_local! {
     static MICROPHONE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The same for a camera or a screen.
     static PICTURE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The browser still asks the reader about each camera.
+    static ASKS: Cell<bool> = const { Cell::new(false) };
     /// Kept, or the browser would stop them.
     static TONE: RefCell<Vec<(AudioContext, OscillatorNode)>> = const { RefCell::new(vec![]) };
     static MISSING: Cell<bool> = const { Cell::new(false) };
@@ -51,11 +53,20 @@ thread_local! {
     static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
 }
 
-struct Fake(Rc<RefCell<Vec<Value>>>);
+struct Fake {
+    heard: Rc<RefCell<Vec<Value>>>,
+    /// Counts the wishes about the camera. As in the real one, only the newest is sent.
+    wishes: Rc<Cell<u32>>,
+}
 
 impl Fake {
     fn note(&self, what: Value) {
-        self.0.borrow_mut().push(what);
+        self.heard.borrow_mut().push(what);
+    }
+
+    fn wish(&self) -> u32 {
+        self.wishes.set(self.wishes.get() + 1);
+        self.wishes.get()
     }
 }
 
@@ -119,7 +130,20 @@ impl Line for Fake {
         };
         self.note(json!([covered, width, height]));
         // What it covers with is asked only for a real camera.
-        answer(PICTURE.with_borrow(Clone::clone))
+        let (wish, wishes) = (self.wish(), Rc::clone(&self.wishes));
+        let heard = Rc::clone(&self.heard);
+        let answer = answer(PICTURE.with_borrow(Clone::clone));
+        Box::pin(async move {
+            while ASKS.get() {
+                pause(Duration::from_millis(20)).await;
+            }
+            answer.await?;
+            let is_newest = wishes.get() == wish;
+            if is_newest {
+                heard.borrow_mut().push(json!(["sends", covered]));
+            }
+            Ok(is_newest)
+        })
     }
     fn lower(&self, lowered: bool) {
         self.note(json!(["lower", lowered]));
@@ -145,6 +169,9 @@ impl Line for Fake {
         self.note(json!(["hide", who, picture.name()]));
     }
     fn stop(&self, source: Source) {
+        if source == Source::Camera {
+            self.wish();
+        }
         self.note(json!(["stop", source.name()]));
     }
     fn mute(&self, source: Source, muted: bool) {
@@ -184,7 +211,10 @@ const KIT: Kit = Kit {
                 heard: heard.clone(),
             });
         });
-        Rc::new(Fake(heard))
+        Rc::new(Fake {
+            heard,
+            wishes: Rc::default(),
+        })
     },
     inside: INSIDE,
 };
@@ -350,6 +380,12 @@ pub fn engine_picture(error: String) {
     PICTURE.set(error);
 }
 
+/// Whether the browser still asks about every camera, those of before too.
+#[wasm_bindgen]
+pub fn engine_asks(asks: bool) {
+    ASKS.set(asks);
+}
+
 /// Whether loading the engine fails.
 #[wasm_bindgen]
 pub fn engine_missing(missing: bool) {
@@ -424,6 +460,9 @@ pub fn engine_says(line: usize, what: &str, who: &str) {
         "plays" => page.sound(Sound::Plays),
         "unshaped" => page.shaped(false),
         "unplugged" => page.mine(Source::Microphone, Mine::Lost),
+        "microphone refused" => page.mine(Source::Microphone, Mine::Refused),
+        "microphone on" => page.mine(Source::Microphone, Mine::On),
+        "microphone muted" => page.mine(Source::Microphone, Mine::Silenced),
         "camera still" => page.mine(Source::Camera, Mine::Still),
         "camera on" => page.mine(Source::Camera, Mine::On),
         "camera unplugged" => page.mine(Source::Camera, Mine::Lost),

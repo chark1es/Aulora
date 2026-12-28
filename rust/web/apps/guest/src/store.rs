@@ -6,6 +6,8 @@ use aulora_web_client::new_id;
 use web_sys::Storage;
 
 const TOKEN: &str = "aulora.guest";
+/// What is behind them, or a reload would show their room.
+const BACKGROUND: &str = "aulora.guest.background";
 const BROWSER: &str = "aulora.guest.browser";
 
 fn storage() -> Option<Storage> {
@@ -31,9 +33,20 @@ pub fn keep_token(token: &str) {
     set(TOKEN, token);
 }
 
+pub fn background() -> Option<String> {
+    get(BACKGROUND)
+}
+
+pub fn keep_background(background: &str) {
+    set(BACKGROUND, background);
+}
+
+/// With everything that was only for this visit.
 pub fn forget_token() {
     if let Some(storage) = storage() {
-        let _ = storage.remove_item(TOKEN);
+        for key in [TOKEN, BACKGROUND] {
+            let _ = storage.remove_item(key);
+        }
     }
 }
 

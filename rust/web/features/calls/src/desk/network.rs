@@ -5,7 +5,6 @@ use aulora_client_calls::{
     Link,
     network::{Network, Step},
 };
-use aulora_web_call::Source;
 use leptos::prelude::*;
 
 impl Desk {
@@ -48,8 +47,7 @@ impl Desk {
         match step {
             Step::Lower => self.each(|line| line.lower(true)),
             Step::Off => {
-                self.each(|line| line.stop(Source::Camera));
-                self.change_media(|media| media.camera = false);
+                self.close_camera();
             }
         }
         self.saving.set(Some(step));
