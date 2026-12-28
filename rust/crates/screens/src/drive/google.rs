@@ -10,7 +10,9 @@ use aulora_api::{
 };
 use aulora_client_connections::day::{Offset, clock, local};
 use aulora_client_files::{
-    link::{END, Offer, Standing, asks_holder, depth, ends, gap_offers, offers, standing, turn},
+    link::{
+        self, END, Offer, Standing, asks_holder, depth, ends, gap_offers, offers, standing, turn,
+    },
     words::clean,
 };
 use aulora_drive::{Doc, Fresh, Google, Sheet};
@@ -397,22 +399,13 @@ pub(super) fn doc(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id
 
 // A file that is linked.
 
-fn standing_words(link: &DriveLink) -> &'static str {
-    match standing(link) {
-        Standing::Synced => "Linked to Google Drive. Both are kept the same.",
-        Standing::Gaps => "Linked to Google Drive. Some versions are missing or in doubt.",
-        Standing::Waiting => "The link to Google Drive has stopped until somebody looks at it.",
-        Standing::Stopped => "The link to Google Drive has ended.",
-    }
-}
-
 /// On the page of a file itself: only what someone should look at.
 pub(super) fn warn(number: u64, sheet: &Sheet, file: &File, list: &mut List<'_>) {
     let links = sheet.links().filter_map(|(id, link)| Some((id, link?)));
     for (id, link) in links.filter(|(_, link)| standing(link) != Standing::Synced) {
         let to = open(number, Pane::About(file.id.clone()));
         let key = format!("link {id}");
-        list.tap(&key, "", standing_words(link), to, "Show details");
+        list.tap(&key, "", link::stands(link).0, to, "Show details");
     }
 }
 
@@ -474,7 +467,7 @@ fn one_link(
     list: &mut List<'_>,
 ) {
     let key = |what: &str| format!("link {id} {what}");
-    list.row(&key("stands"), "", standing_words(link));
+    list.row(&key("stands"), "", link::stands(link).0);
     if let Some(since) = link.waiting_since {
         list.row(&key("waits"), "", turn(&moment(since, when)));
     }
