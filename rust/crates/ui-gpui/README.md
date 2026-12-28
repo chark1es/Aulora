@@ -1,0 +1,98 @@
+# aulora-ui-gpui
+
+The desktop shell: windows, panes, tabs, the rail, Jump, menus and the sample
+screens. The binary in [`apps/desktop`](../../apps/desktop) adds what belongs to
+the operating system, such as the tray and links.
+
+## Adding a feature
+
+Meetings, Board, Notes, GitHub, Calendar, Drive, settings and administration are
+each one module. A feature registers itself once and gets tabs, splits, detached
+windows, links, Jump, reopening closed tabs and restart from the shell. No shared
+`match` needs a new arm.
+
+```rust
+use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register};
+use aulora_workspace::{Restore, Route};
+
+pub struct Board { /* a client or a model shared by all of its tabs */ }
+
+impl Feature for Board {
+    fn manifest(&self) -> Manifest {
+        Manifest { id: "board", name: "Board", glyph: "board" }
+    }
+    // Refuse kinds of object this feature doesn't have.
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        match route.kind() {
+            None => Some("Board".into()),
+            Some("card") => Some("Loading…".into()),
+            Some(_) => None,
+        }
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> { /* … */ }
+}
+
+// After `aulora_ui_gpui::init`, before the first window opens.
+register(Board { /* … */ });
+```
+
+- **Routes.** Every durable object has one [`Route`](../workspace/src/route.rs):
+  `feature` for the home, or `feature/kind/id`, as in `board/card/7`. The same
+  route is the tab's identity, its entry in the saved layout and its link,
+  `aulora://open/<server>/board/card/7?at=<place>`. IDs use letters, digits and
+  `-._~`.
+- **Replacing a sample.** A feature with the ID `chat`, `meetings`, `board`,
+  `notes`, `github`, `calendar` or `drive` takes over that rail tile and the
+  sample's entries in Jump. Any other ID appears in Jump only.
+- **Restart.** `Feature::restore` says whether a tab reopens on the same object
+  (the default), on the feature's home, or not at all. Rights can change while
+  the app is closed, so the server must be asked again before a screen shows
+  anything. If the reader may not see an object, show the same screen as for one
+  that doesn't exist.
+- **Places.** `Screen::anchor` returns the ID of a place to come back to, such as
+  the top row. It is written to disk, so return an ID and never content.
+- **Unsaved work.** `Screen::may_close` can refuse and ask. `Screen::draft`
+  carries input to another window, in memory only.
+- **Two tabs on one object** call `Feature::open` twice. Keep the object in one
+  model that both views read, and selection, scroll and carets in the view.
+- **Theme and text size.** Take colors from `Host::colors` and lengths from the
+  crate's `s`, `fs` and `d`, or from GPUI's rem-based helpers such as `gap_2`.
+  Plain `px` doesn't follow the reader's text size.
+- **Accessibility.** Give every control an ID that stays the same between frames
+  with `.stable(…)`, a role and a name. The tests fail for a control without an
+  ID.
+
+[The tests](src/features/tests.rs) contain a complete feature.
+
+## Sample and live data
+
+Two boundaries separate the samples from a server, so features can go live one at
+a time:
+
+- **[`profile`](src/profile.rs)** holds what the frame shows: the account, its
+  servers and their badges. A client calls `Shell::set_profile`, and every window
+  follows. A server marked `live` never shows a sample screen. A feature that
+  isn't registered says there that it isn't available yet.
+- **A registered feature** brings its own data for its screens.
+
+Sample servers keep their sample screens for as long as a feature isn't registered.
+
+## Long lists
+
+[`rows`](src/rows.rs) draws conversations. The work of a frame depends on the rows
+in view and not on the length of the list, and the tests count rows to keep it so
+at 100,000 messages. Give each row a `RowKey` with the message's ID, and call
+`revise` when its content changes. Heights are remembered by ID, revision, width
+and text size.
+
+## Commands
+
+[`aulora-workspace`](../workspace/src/commands.rs) has the one table of shortcuts.
+Dispatch, Jump, menus and settings read it. To add a command, add a row there and
+an arm to `Shell::run`.
+
+## Diagnostics
+
+`diagnostics::record` adds to a log of 500 entries that stays in memory. Say what
+failed in general terms. Never pass it message text, names or credentials.
+Redaction is a second line of defence, not a reason to log more.

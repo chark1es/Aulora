@@ -636,6 +636,55 @@ mod tests {
     }
 
     #[test]
+    fn mixed_text_and_a_composition_line_up_at_every_text_size() {
+        use crate::settings::{Saved, Settings};
+        let (mut view, input) = draft("map ⛰️ אבג e\u{301} ");
+        view.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "地図", None, w, cx)
+            })
+        });
+        let mut last = px(0.);
+        for text_size in crate::TEXT_SIZES {
+            view.update(|_, cx| {
+                Settings::load(
+                    &Saved {
+                        text_size,
+                        ..Saved::default()
+                    },
+                    cx,
+                )
+            });
+            view.run_until_parked();
+            view.update(|w, cx| {
+                input.update(cx, |field, cx| {
+                    let line = VisualLine::new(field.last_layout.as_ref().unwrap());
+                    let width = field.last_layout.as_ref().unwrap().width();
+                    assert!(width > last, "{text_size}% is no wider");
+                    last = width;
+                    let viewport = field.viewport.unwrap();
+                    for (byte, letter) in field.content.clone().char_indices() {
+                        let drawn = line.character(byte);
+                        let middle = drawn.start + (drawn.end - drawn.start) * 0.25;
+                        let at = point(field.text_x + middle, viewport.center().y);
+                        let caret = field.caret_for_mouse_position(at);
+                        let x = line.x(caret);
+                        assert!(
+                            (x - drawn.start).abs() < px(0.02),
+                            "{letter:?} at {text_size}%"
+                        );
+                    }
+                    // The input method puts its candidates beside this.
+                    let marked = field.marked_text_range(w, cx).unwrap();
+                    let bounds = field.bounds_for_range(marked, viewport, w, cx).unwrap();
+                    assert!(bounds.size.width > px(0.));
+                    assert!(bounds.size.height <= viewport.size.height + px(1.));
+                })
+            });
+        }
+    }
+
+    #[test]
     fn delete_removes_whole_emoji_and_accents() {
         let parts = [
             "👩\u{200d}👧\u{200d}👦",
