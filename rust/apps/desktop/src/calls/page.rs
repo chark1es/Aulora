@@ -17,7 +17,7 @@ use aulora_calls::{
 };
 use aulora_media::{
     control::{CallSnapshot, Refusal, UserId},
-    engine::{CallView, Command, ParticipantView, Phase, TileKey},
+    engine::{CallView, Command, ParticipantView, Phase, Problem, TileKey},
     transcriber::{StoppedBecause, TranscriberState},
     transport::Source,
 };
@@ -509,14 +509,18 @@ impl CallsView {
                 .child(div().flex().child(stay));
             all.push(notice.into_any_element());
         }
-        let said = view.problems.iter().map(words::problem);
+        all.extend(self.background_question(view, cx));
+        let said = view.problems.iter();
+        let said = said.filter(|one| **one != Problem::BackgroundUnavailable);
+        let said = said.map(words::problem);
         let said = said.map(SharedString::from);
         let said = said.chain(self.calling.read(cx).refused.clone());
         for (at, words) in said.enumerate() {
             let id = self.id(&format!("problem.{at}"));
             all.push(kit::status(colors, id, words, true).into_any_element());
         }
-        if !view.problems.is_empty() {
+        let others = |one: &Problem| *one != Problem::BackgroundUnavailable;
+        if view.problems.iter().any(others) {
             let close = self.tells(
                 "problem.dismiss",
                 "Dismiss",

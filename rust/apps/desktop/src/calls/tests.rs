@@ -12,7 +12,7 @@ use aulora_calls::fixtures::{Room, call, hosts};
 use aulora_media::{
     audio::device::Broken,
     engine::TileKey,
-    settings::{CameraResolution, ShareResolution, Suppression},
+    settings::{BackgroundEffect, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
 };
@@ -546,6 +546,39 @@ fn someone_says_how_they_sound_and_look(cx: &mut TestAppContext) {
     assert!(!now.echo_cancellation && now.auto_gain_control);
     assert_eq!(now.noise_gate_threshold, 0.1);
     assert_eq!(now.video_resolution, CameraResolution::P360);
+}
+
+#[gpui::test]
+fn whoever_hid_their_room_is_asked_before_anybody_sees_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    cx.update(|cx| {
+        let left = r#"{"format": "aulora-choices-handoff", "version": 1,
+            "voice": {"backgroundEffect": "image", "joinWithCamera": true}}"#;
+        let left = Settings::from_1x(left).unwrap();
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.set(|all| *all = left, cx));
+    });
+    // Also when they only look at themselves.
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("Camera", cx);
+    stage.sees("everyone would see your room", cx);
+    stage.choose("Leave it off", cx);
+    stage.choose("Join", cx);
+    stage.let_in(None, cx);
+    assert!(!stage.view(cx).unwrap().media.camera);
+    stage.choose("Camera", cx);
+    stage.sees("everyone would see your room", cx);
+    assert!(!stage.view(cx).unwrap().media.camera);
+    stage.choose("Turn on the camera anyway", cx);
+    stage.wait("the camera", cx, |stage, cx| {
+        stage.view(cx).unwrap().media.camera
+    });
+    let settings = cx.update(|cx| stage.calling.read(cx).settings(cx).clone());
+    assert!(settings.background_shown);
+    // For the day when effects arrive.
+    assert_eq!(settings.background_effect, BackgroundEffect::Image);
 }
 
 #[gpui::test]

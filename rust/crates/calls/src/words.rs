@@ -152,7 +152,7 @@ pub fn problem(problem: &Problem) -> &'static str {
             DeviceError::Failed(_) => "The camera is off, because it didn’t start.",
         },
         Problem::BackgroundUnavailable => {
-            "The camera is off, because this version can’t change your background."
+            "This version can’t hide your background yet, so everyone would see your room. The camera is off."
         }
         Problem::Share(why) => share(why),
         Problem::ShareSound(_) => "Your screen is shared without its sound.",

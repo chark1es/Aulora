@@ -57,6 +57,9 @@ pub struct Settings {
     pub background_effect: BackgroundEffect,
     pub background_blur: BlurStrength,
     pub background_image: String,
+    /// The person has been told that this version can't hide their background, and wants the
+    /// camera on all the same. Without that it stays off. It means nothing once effects run.
+    pub background_shown: bool,
     pub join_muted: bool,
     pub join_with_camera: bool,
 }
@@ -85,6 +88,7 @@ impl Default for Settings {
             background_effect: BackgroundEffect::None,
             background_blur: BlurStrength::Strong,
             background_image: "dusk".into(),
+            background_shown: false,
             join_muted: false,
             join_with_camera: true,
         }
@@ -117,6 +121,22 @@ impl Stored<'_> {
 }
 
 impl Settings {
+    /// What 1.9.2 leaves for this version in `migration/v1/choices.json`. Devices aren't in
+    /// it, because their names meant something only there. `None` if it isn't such a file.
+    pub fn from_1x(choices: &str) -> Option<Self> {
+        let file: Value = serde_json::from_str(choices).ok()?;
+        let is_known = file["format"] == "aulora-choices-handoff" && file["version"] == 1;
+        let voice = file["voice"].as_object().filter(|_| is_known)?;
+        Some(Self {
+            input_device_id: None,
+            output_device_id: None,
+            camera_device_id: None,
+            // Only this version can have asked.
+            background_shown: false,
+            ..Self::from_json(&Value::Object(voice.clone()).to_string())
+        })
+    }
+
     /// Reads stored settings. Anything missing or damaged takes its default, one
     /// field at a time, so one bad value never resets the rest.
     pub fn from_json(text: &str) -> Self {
@@ -164,6 +184,7 @@ impl Settings {
             } else {
                 base.background_image
             },
+            background_shown: stored.take("backgroundShown", false),
             join_muted: stored.take("joinMuted", base.join_muted),
             join_with_camera: stored.take("joinWithCamera", base.join_with_camera),
         }
@@ -260,6 +281,33 @@ mod tests {
         ] {
             settings.set_suppression(level);
             assert_eq!(settings.suppression(), level);
+        }
+    }
+
+    #[test]
+    fn what_1x_left_counts_and_what_nobody_chose_is_as_usual() {
+        let file = r#"{"format": "aulora-choices-handoff", "version": 1, "theme": null,
+            "voice": {"noiseSuppression": true, "enhancedNoiseSuppression": true,
+            "autoGainControl": false, "inputVolume": 1.4, "echoCancellation": null,
+            "inputDeviceId": "web", "backgroundEffect": "blur", "backgroundShown": true,
+            "joinMuted": true, "joinWithCamera": null}, "sounds": null}"#;
+        let settings = Settings::from_1x(file).unwrap();
+        assert_eq!(settings.suppression(), Suppression::Enhanced);
+        assert!(!settings.auto_gain_control && settings.join_muted);
+        assert!((settings.input_volume - 1.4).abs() < 1e-6);
+        let usual = Settings::default();
+        assert_eq!(settings.echo_cancellation, usual.echo_cancellation);
+        assert_eq!(settings.join_with_camera, usual.join_with_camera);
+        assert_eq!(settings.input_device_id, None);
+        // They hid their room, and nobody has asked them yet.
+        assert_eq!(settings.background_effect, BackgroundEffect::Blur);
+        assert!(!settings.background_shown);
+        for other in [
+            "",
+            "{}",
+            r#"{"format": "aulora-choices-handoff", "version": 2}"#,
+        ] {
+            assert_eq!(Settings::from_1x(other), None, "{other}");
         }
     }
 }
