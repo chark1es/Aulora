@@ -281,6 +281,69 @@ async fn a_series_has_its_exceptions_and_its_local_time() {
     world.server.close().await;
 }
 
+/// Whoever may write to a calendar decides what the others' requests cost.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_thousand_long_series_give_the_earliest_and_say_that_there_is_more() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let first = at("2027-01-16T00:00:00Z");
+    let moment = |at: i64| jiff::Timestamp::from_millisecond(at).unwrap();
+    {
+        let mut google = world.net.google.lock().unwrap();
+        for n in 0..2000 {
+            let start = first + n * 1000;
+            let mut series = hour("Daily", &moment(start).to_string());
+            series["description"] = "x".repeat(8 * 1024).into();
+            // Half of them name their days.
+            let days = (0..80).map(|day| {
+                let at = moment(start + day * DAY);
+                at.strftime("%Y%m%dT%H%M%SZ").to_string()
+            });
+            let line = match n % 2 {
+                0 => "RRULE:FREQ=DAILY".to_owned(),
+                _ => format!("RDATE:{}", days.collect::<Vec<_>>().join(",")),
+            };
+            series["recurrence"] = json!([line]);
+            google.put(TEAM, &format!("long{n:04}"), series);
+        }
+    }
+    refresh(&world, &mira).await;
+    let starts = |list: &EventList| -> Vec<i64> {
+        let starts = list.events.iter().map(|event| match event.start {
+            When::Time { at, .. } => at,
+            When::Day { .. } => panic!("a whole day"),
+        });
+        starts.collect()
+    };
+    let from = at("2027-02-01T00:00:00Z");
+    let all = Events {
+        from,
+        to: from + MAX_RANGE_MS,
+    };
+    let list: EventList = world.query(&mira, &all).await.read();
+    // 124,000 times of 8 kB each would be a gigabyte.
+    assert!(list.more);
+    let size = serde_json::to_string(&list).unwrap().len();
+    assert!(size <= 4 * 1024 * 1024, "{size}");
+    assert!((200..=2000).contains(&list.events.len()));
+    let expected: Vec<i64> = (0..)
+        .take(list.events.len())
+        .map(|n| from + n * 1000)
+        .collect();
+    assert_eq!(starts(&list), expected);
+    let text = |event: &Event| event.description.as_ref().map(String::len);
+    assert!(list.events.iter().all(|event| text(event) == Some(8192)));
+    // A shorter range has all of it.
+    let few = Events {
+        from: first,
+        to: first + 5000,
+    };
+    let list: EventList = world.query(&mira, &few).await.read();
+    assert_eq!((list.events.len(), list.more), (5, false));
+    world.server.close().await;
+}
+
 async fn notify(world: &World, headers: &[(&str, &str)]) -> u16 {
     let mut request = world.http.post(world.url("/v2/calendar/notify"));
     for (name, value) in headers {
