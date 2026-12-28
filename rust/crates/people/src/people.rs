@@ -25,7 +25,8 @@ pub(crate) const OFFLINE: &str = "You’re offline, so nothing was changed. Try 
 const NOT_SENT: &str = "This device couldn’t send that. Nothing was changed.";
 const UNSURE: &str = "The server didn’t answer, so this may have worked or not. Look at how it is \
     now before you try again.";
-pub(crate) const NEWER: &str = "The server gave an answer that this app can’t read. Update the app.";
+pub(crate) const NEWER: &str =
+    "The server gave an answer that this app can’t read. Update the app.";
 
 /// How long to wait before a question that the server couldn't answer is asked again.
 const AGAIN: u64 = 5_000;
@@ -224,7 +225,8 @@ impl People {
             News::Snapshot { stream, .. } if stream == "people" => {
                 let (lists, shown) = (&self.lists, &self.shown);
                 let listed = |user: &Id| lists.values().any(|list| list.has(user));
-                self.known.doubt(|user| shown.contains(user) || listed(user));
+                self.known
+                    .doubt(|user| shown.contains(user) || listed(user));
                 self.lists.values_mut().for_each(List::doubt);
                 self.look_again = None;
             }
@@ -432,7 +434,9 @@ impl People {
             .partition(is_here);
         self.opening = waiting;
         let here: Vec<Id> = here;
-        let hidden = here.iter().filter(|channel| account.lists.is_hidden(channel));
+        let hidden = here
+            .iter()
+            .filter(|channel| account.lists.is_hidden(channel));
         let hidden: Vec<Id> = hidden.cloned().collect();
         for channel in hidden {
             // Whoever starts it again wants to find it.
@@ -481,7 +485,8 @@ impl People {
         self.going.clear();
         self.opening.clear();
         let words = self.rescue();
-        self.notes.clear();
+        self.notes.values_mut().for_each(Note::clear);
+        self.notes.retain(|_, note| note.is_of_use());
         if !words.is_empty() {
             step.says.push(Say::Lost(words));
         }
@@ -494,7 +499,9 @@ impl People {
         let asks = lists.chain(notes).chain(self.look_again);
         let asks = asks.filter(|_| self.online).map(after);
         // What someone says about themselves ends by itself.
-        let time = accounts.account(self.number).map(|account| time(account, now));
+        let time = accounts
+            .account(self.number)
+            .map(|account| time(account, now));
         let ends = time.and_then(|time| Some(self.known.next_end(time)?.saturating_sub(time)));
         let ends = ends.and_then(|ends| u64::try_from(ends).ok());
         asks.chain(ends).min()

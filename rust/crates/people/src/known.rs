@@ -114,7 +114,13 @@ impl Known {
 
     /// When the next of these texts ends, in the server's time.
     pub fn next_end(&self, now: i64) -> Option<i64> {
-        let texts = self.people.values().filter_map(|p| p.presence.text.as_ref());
-        texts.filter_map(|text| text.until).filter(|at| *at > now).min()
+        let texts = self
+            .people
+            .values()
+            .filter_map(|p| p.presence.text.as_ref());
+        texts
+            .filter_map(|text| text.until)
+            .filter(|at| *at > now)
+            .min()
     }
 }

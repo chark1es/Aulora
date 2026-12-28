@@ -98,7 +98,10 @@ fn count(parts: &[Part]) -> usize {
 /// Adds a page to the first part that isn't whole. Someone who moved meanwhile stands only
 /// where they were first.
 fn add(parts: &mut [Part], found: Vec<Id>, next: Option<After>) {
-    let here: BTreeSet<Id> = parts.iter().flat_map(|p| p.people.iter().cloned()).collect();
+    let here: BTreeSet<Id> = parts
+        .iter()
+        .flat_map(|p| p.people.iter().cloned())
+        .collect();
     if let Some(part) = parts.iter_mut().find(|part| !part.is_whole) {
         let new = found.into_iter().filter(|user| !here.contains(user));
         part.people.extend(new);
@@ -204,14 +207,15 @@ impl List {
 
     /// Asks for whatever is missing, one question at a time.
     pub fn ask(&mut self, of: Of, accounts: &mut Accounts, number: u64, now: Now) -> Vec<Do> {
-        if let Some((name, _)) = self.typed.take_if(|(_, at)| *at <= now.ticks)
-            && name.trim() != self.name.trim()
-        {
+        if let Some((name, _)) = self.typed.take_if(|(_, at)| *at <= now.ticks) {
+            let is_other = name.trim() != self.name.trim();
             self.name = name;
-            self.parts = None;
-            self.adds = false;
-            self.problem = None;
-            self.doubt();
+            if is_other {
+                self.parts = None;
+                self.adds = false;
+                self.problem = None;
+                self.doubt();
+            }
         }
         if self.ticket.is_some() {
             return vec![];
@@ -294,7 +298,11 @@ impl List {
                     Some(Fresh::Parts(parts)) => add(parts, users, page.next),
                     _ => {
                         self.adds = false;
-                        add(self.parts.as_deref_mut().unwrap_or_default(), users, page.next);
+                        add(
+                            self.parts.as_deref_mut().unwrap_or_default(),
+                            users,
+                            page.next,
+                        );
                     }
                 }
                 page.items

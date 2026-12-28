@@ -136,13 +136,21 @@ impl People {
             return self.finish(accounts, step, now);
         }
         let group = users.len() > 1;
-        self.send(accounts, &OpenDirect { users, group }, doing, now, &mut step);
+        self.send(
+            accounts,
+            &OpenDirect { users, group },
+            doing,
+            now,
+            &mut step,
+        );
         self.finish(accounts, step, now)
     }
 
     /// Whether a new conversation is on its way.
     pub fn is_starting(&self) -> bool {
-        self.under_way().any(|doing| matches!(doing, Doing::Start(_))) || self.is_opening()
+        self.under_way()
+            .any(|doing| matches!(doing, Doing::Start(_)))
+            || self.is_opening()
     }
 
     /// Does what a menu offers. Ask [`Offer::question`] first.
@@ -222,7 +230,13 @@ impl People {
             users.push(user.clone());
         }
         let channel = channel.clone();
-        self.send(accounts, &BlockUsers { channel, users }, doing, now, &mut step);
+        self.send(
+            accounts,
+            &BlockUsers { channel, users },
+            doing,
+            now,
+            &mut step,
+        );
         self.finish(accounts, step, now)
     }
 }

@@ -160,6 +160,9 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, target: aarch64-linux-android, webrtc: android-arm64 }
+          # The emulators', and older phones'.
+          - { os: ubuntu-24.04, target: x86_64-linux-android, webrtc: android-x64 }
+          - { os: ubuntu-24.04, target: armv7-linux-androideabi, webrtc: android-arm }
           - { os: macos-latest, target: aarch64-apple-ios, webrtc: ios-device-arm64 }
           - { os: macos-latest, target: aarch64-apple-ios-sim, webrtc: ios-simulator-arm64 }
     runs-on: ${{ matrix.os }}
@@ -179,11 +182,16 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          target=${{ matrix.target }}
+          # The NDK's name for 32-bit ARM has one letter more.
+          clang="$bin/${target/#armv7-/armv7a-}28-clang"
+          test -x "$clang"
+          name=${target//-/_}
           {
-            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android28-clang"
-            echo "CXX_aarch64_linux_android=$bin/aarch64-linux-android28-clang++"
-            echo "AR_aarch64_linux_android=$bin/llvm-ar"
-            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android28-clang"
+            echo "CC_$name=$clang"
+            echo "CXX_$name=$clang++"
+            echo "AR_$name=$bin/llvm-ar"
+            echo "CARGO_TARGET_${name^^}_LINKER=$clang"
           } >> "$GITHUB_ENV"
       - name: Fetch libwebrtc and check its digest
         run: |

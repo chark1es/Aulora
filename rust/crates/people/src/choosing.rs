@@ -1,10 +1,6 @@
 //! Whom someone chooses for a new conversation.
 
-use aulora_api::{
-    Id,
-    access::MAX_GROUP,
-    people::Person,
-};
+use aulora_api::{Id, access::MAX_GROUP, people::Person};
 
 /// The people of a conversation that isn't there yet, in the order in which they were chosen.
 /// It stays the same while someone looks for others by name.

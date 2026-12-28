@@ -278,6 +278,8 @@ impl Shell {
             .font_family(t::BODY)
             .text_size(fs(FontSize::Ui))
             .line_height(d(20.))
+            .capture_key_down(cx.listener(Self::talk_down))
+            .capture_key_up(cx.listener(Self::talk_up))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if let Some(split) = this.resizing
@@ -299,6 +301,7 @@ impl Shell {
             .child(self.background(body, w, cx))
             .children(self.search_panel(w, cx))
             .when_some(self.popup.as_ref(), |x, p| x.child(self.overlay(p, w, cx)))
+            .children(self.floating())
             .child(self.live_region(w, cx))
             .children(self.arrival_status())
             .when_some(self.feedback.toast, |x, message| {

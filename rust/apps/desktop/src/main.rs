@@ -1,4 +1,5 @@
 mod body;
+mod calls;
 mod chat;
 mod desktop;
 mod instance;

@@ -139,7 +139,13 @@ impl Note {
     }
 
     fn has(&mut self, text: String) {
-        self.draft.take_if(|draft| draft.text == text);
+        // The server removes a note of mere spaces.
+        let is_same = |draft: &Draft| {
+            draft.text == text || (text.is_empty() && draft.text.trim().is_empty())
+        };
+        if self.draft.as_ref().is_some_and(is_same) {
+            self.draft = None;
+        }
         self.here = Some(text);
     }
 
@@ -151,6 +157,14 @@ impl Note {
             draft.base = Some(text.clone());
         }
         self.has(text);
+    }
+
+    /// Nothing in it may be seen any more. Its views stay open.
+    pub fn clear(&mut self) {
+        *self = Self {
+            views: self.views,
+            ..Self::default()
+        };
     }
 
     pub fn rescue(&mut self) -> Option<String> {
