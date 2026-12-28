@@ -238,6 +238,11 @@ pub(crate) async fn serve(
             message = socket.recv() => {
                 heard = Instant::now();
                 match message {
+                    Some(Ok(Message::Text(text)))
+                        if !session.connected && text.len() > limits.first =>
+                    {
+                        break (close_code::SIZE, "Connect is too large");
+                    }
                     Some(Ok(Message::Text(text))) => {
                         let current = config.borrow().clone();
                         match session.handle(&text, &current, limits.queries) {
