@@ -41,6 +41,10 @@ Tell it what happens:
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
 `ended` says what came of it.
 
+**Links to GitHub in messages.** Call `see_messages` for every message that is drawn. `linked` says what to show under it:
+what its author showed to everyone, or what this person's own account sees. Before `share_link`, show what `open_preview`
+found, in the words of `card::question`.
+
 **Guests.** `guests` has who waits at each call that this person answers for. Meetings that they host are asked about
 by themselves, and `open_lobby` is for the call of a channel. A new link is in `made` once and only on this device:
 show it until the person puts it away.

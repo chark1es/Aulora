@@ -838,6 +838,87 @@ fn a_refusal_of_the_outbox_can_be_given_up() {
     assert!(app.outbox.is_empty() && app.services.letters().is_empty());
 }
 
+const PULL: &str = "https://github.com/ridgeline/maps/pull/7";
+
+fn pull(title: &str) -> Value {
+    json!({"url": PULL, "title": title, "kind": "pull", "state": "open"})
+}
+
+/// The title under a message, and whether its author showed it to everyone.
+fn under(app: &App, message: &str) -> Vec<(String, bool)> {
+    let shown = app.services.linked().of(&id(message));
+    let shown = shown
+        .iter()
+        .map(|one| (one.shared.title.clone(), one.by_author));
+    shown.collect()
+}
+
+fn see(app: &mut App, message: &str) {
+    let seen = [
+        (id(message), format!("See {PULL}")),
+        (id("other"), "Lunch?".into()),
+    ];
+    app.call(|services, accounts, now| services.see_messages(accounts, &seen, now));
+}
+
+#[test]
+fn a_reader_without_an_account_sees_only_what_the_author_showed() {
+    let mut app = App::online();
+    app.links(&[]);
+    see(&mut app, "m1");
+    let (ticket, asked) = app.request("github.cards");
+    // Nobody hears about a message without such a link.
+    assert!(asked.to_string().contains("m1") && !asked.to_string().contains("other"));
+    app.reply(ticket, 200, "[]".into());
+    assert!(under(&app, "m1").is_empty());
+    assert!(!app.is_asked("github/resolve"));
+    assert!(app.services.linked().own(&id("m1")).is_empty());
+
+    app.event("chat:general", "github", json!({"message": "m1"}));
+    let shared = json!([{"message": "m1", "shared": pull("Faster maps")}]);
+    app.answer("github.cards", shared);
+    assert_eq!(under(&app, "m1"), [("Faster maps".into(), true)]);
+}
+
+#[test]
+fn what_an_account_sees_goes_with_it() {
+    let mut app = App::connected();
+    see(&mut app, "m1");
+    app.answer("github.cards", json!([]));
+    app.answer(
+        "github/resolve",
+        json!([{"url": PULL, "now": pull("Secret plan")}]),
+    );
+    assert_eq!(under(&app, "m1"), [("Secret plan".into(), false)]);
+    app.event("user:mira", "connection", json!({"service": "github"}));
+    app.links(&[github("c9")]);
+    assert!(under(&app, "m1").is_empty());
+    // The other account can't see it.
+    app.answer("github/resolve", json!([{"url": PULL, "now": null}]));
+    assert!(under(&app, "m1").is_empty());
+    app.close("workspace");
+    assert!(app.services.linked().own(&id("m1")).is_empty());
+}
+
+#[test]
+fn an_author_shows_a_title_after_reading_what_others_will_see() {
+    let mut app = App::connected();
+    see(&mut app, "m1");
+    app.answer("github.cards", json!([]));
+    app.call(|services, accounts, now| services.open_preview(accounts, PULL, now));
+    assert!(app.services.linked().preview(PULL).unwrap().is_loading());
+    let preview = json!({"id": "p1", "private": true, "shared": pull("Faster maps")});
+    app.answer("github/preview", preview);
+    let found = app.services.linked().preview(PULL).unwrap().get().unwrap();
+    assert!(found.private);
+    let preview = found.id.clone();
+    app.call(|services, accounts, now| services.share_link(accounts, id("m1"), preview, now));
+    let sent = app.left("github.shareLink");
+    assert_eq!(sent[0]["args"], json!({"message": "m1", "preview": "p1"}));
+    app.call(Services::close_preview);
+    assert!(app.services.linked().preview(PULL).is_none());
+}
+
 #[test]
 fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     let mut app = App::connected();
