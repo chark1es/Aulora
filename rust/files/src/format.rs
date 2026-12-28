@@ -115,7 +115,7 @@ mod tests {
         let samples: [(Format, &[u8]); 5] = [
             (Format::Png, b"\x89PNG\r\n\x1a\nrest"),
             (Format::Jpeg, b"\xff\xd8\xff\xe0rest"),
-            (Format::Gif, b"GIF89arest"),
+            (Format::Gif, b"GIF89a\x01\0\x01\0\x80\0\0"),
             (Format::Webp, b"RIFF\0\0\0\0WEBPrest"),
             (Format::Text, "Grüße\n".as_bytes()),
         ];
