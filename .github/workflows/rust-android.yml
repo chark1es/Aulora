@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt --target x86_64-linux-android,aarch64-linux-android
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt --target x86_64-linux-android,aarch64-linux-android,armv7-linux-androideabi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
@@ -90,7 +90,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           source apps/mobile-android/ndk.sh
-          for target in x86_64-linux-android aarch64-linux-android; do
+          for target in x86_64-linux-android aarch64-linux-android armv7-linux-androideabi; do
             cargo clippy --locked -p aulora-mobile-android -p aulora-ui-android --lib --examples --target "$target" -- -D warnings
           done
       - name: Run the host tests, each crate by itself
@@ -106,15 +106,34 @@ jobs:
         id: build
         if: ${{ !cancelled() }}
         run: |
-          apps/mobile-android/build.sh arm64-v8a
-          apps/mobile-android/build.sh x86_64 --device-tests
-      - name: Check the signature, the shrinking and the kept names
+          # Even if a release's variables ever get here, this isn't one.
+          unset AULORA_RELEASE_BUILD
+          BUILD_NUMBER=$GITHUB_RUN_NUMBER apps/mobile-android/build.sh
+          apps/mobile-android/build.sh --device-tests x86_64
+      - name: Check what is in the packages
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          for abi in arm64-v8a x86_64; do
-            out=target/android-spike/$abi
-            apps/mobile-android/check-apk.sh "$out/aulora-spike.apk" "$out/aulora-spike/generated/keep.pro"
-          done
+          out=target/android-spike
+          abis=(arm64-v8a armeabi-v7a x86_64)
+          apps/mobile-android/check-apk.sh "$out/release/aulora-spike.apk" \
+            "$out/release/made/app/keep.pro" "${abis[@]}"
+          apps/mobile-android/check-aab.sh "$out/release/aulora-spike.aab" "${abis[@]}"
+          apps/mobile-android/check-apk.sh "$out/device-tests/aulora-spike.apk" \
+            "$out/device-tests/made/app/keep.pro" x86_64
+      - name: Check that every download has a reviewed checksum
+        # Gradle refuses a wrong one by itself. This finds the ones that nobody reviewed.
+        id: checksums
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          git add --intent-to-add apps/mobile-android/packaging
+          git diff --exit-code --stat -- apps/mobile-android/packaging
+      - name: Keep the checksums for review
+        if: ${{ !cancelled() && steps.checksums.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-metadata
+          path: rust/apps/mobile-android/packaging/gradle/verification-metadata.xml
+          retention-days: 7
       - name: Give the emulator a microphone that hears its own speaker
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # The checks don't need it. With it, the log also shows whether the recording
@@ -161,7 +180,7 @@ jobs:
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          out=target/android-spike/x86_64
+          out=target/android-spike/device-tests
           apps/mobile-android/device/run.sh "$out/aulora-spike.apk" "$out/device-tests.apk" target/device
       - name: Keep the report, logs and screenshots
         if: always() && steps.build.outcome == 'success'
@@ -171,13 +190,13 @@ jobs:
           path: rust/target/device/
           retention-days: 14
           if-no-files-found: warn
-      - name: Keep the APK for the two phones
+      - name: Keep the packages, for the two phones and the store
         if: always() && steps.build.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: aulora-spike-apks
+          name: aulora-spike-packages
           path: |
-            rust/target/android-spike/arm64-v8a/aulora-spike.apk
-            rust/target/android-spike/x86_64/aulora-spike.apk
-            rust/target/android-spike/x86_64/device-tests.apk
+            rust/target/android-spike/release/aulora-spike.apk
+            rust/target/android-spike/release/aulora-spike.aab
+            rust/target/android-spike/device-tests/*.apk
           retention-days: 14

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Checks that a bundle from build.sh is what the store needs: signed, and with the code
+# for every ABI, the shrunk classes and the merged manifest.
+# Usage: apps/mobile-android/check-aab.sh <aab> <abi>...
+set -euo pipefail
+
+fail() {
+    echo "check-aab: $*" >&2
+    exit 1
+}
+aab=$1
+shift
+[[ -s $aab ]] || fail "there is no bundle at $aab"
+[[ $# -gt 0 ]] || fail "say which ABIs it is for"
+
+signature=$(LC_ALL=C jarsigner -verify -verbose -certs "$aab") || fail "jarsigner refused it"
+grep -qx 'jar verified.' <<<"$signature" || fail "it isn't signed"
+if grep -q 'CN=Aulora spike test key' <<<"$signature"; then
+    [[ ${AULORA_RELEASE_BUILD:-} != true ]] || fail "a release is signed with the test key"
+    echo "Signed with the TEST key. The store refuses it."
+else
+    echo "Signed with the key of: $(sed -n 's/^ *X\.509, //p' <<<"$signature" | sort -u | head -1)"
+fi
+
+python3 - "$aab" "$@" <<'PYTHON'
+import sys, zipfile
+
+path, *abis = sys.argv[1:]
+bundle = zipfile.ZipFile(path)
+files = bundle.namelist()
+
+
+def need(condition, what):
+    if not condition:
+        sys.exit(f"check-aab: {what}")
+
+
+need(any(f.startswith("base/dex/classes") for f in files), "it has no classes")
+libraries = [f.split("/") for f in files if f.startswith("base/lib/")]
+need({f[2] for f in libraries} == set(abis), f"it has libraries for {sorted({f[2] for f in libraries})}")
+for abi in abis:
+    need(["base", "lib", abi, "libaulora_mobile_android.so"] in libraries, f"our library lacks {abi}")
+# The manifest is in the store's own format, which has every name as plain text.
+manifest = bundle.read("base/manifest/AndroidManifest.xml")
+for name in [
+    "dev.spwnd.aulora.rustspike.MainActivity",
+    "com.google.firebase.messaging.FirebaseMessagingService",
+    "com.google.firebase.provider.FirebaseInitProvider",
+]:
+    need(name.encode() in manifest, f"the manifest lacks {name}")
+print(f"{path}: {', '.join(abis)}, {len(files)} files")
+PYTHON

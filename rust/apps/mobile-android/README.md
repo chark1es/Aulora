@@ -150,45 +150,65 @@ same count has to find all 20.
 
 ## Run it
 
-You need Linux, JDK 21, `~/Android/Sdk` (or `ANDROID_HOME`) with build tools
-37.0.0 or 36.0.0, platform `android-37.0` and NDK 27.1.12297006, and a device or
-emulator with Android 13 or newer. From `rust/`:
+You need Linux, JDK 21, `~/Android/Sdk` (or `ANDROID_HOME`) with build tools 37.0.0, platform
+`android-37.0` and NDK 27.1.12297006, and a device or emulator. From `rust/`:
 
 ```sh
-rustup target add aarch64-linux-android x86_64-linux-android
-apps/mobile-android/build.sh            # phones, arm64-v8a
-apps/mobile-android/build.sh x86_64     # emulators
-```
-
-The last line printed is the path of the APK. Install and open it:
-
-```sh
-~/Android/Sdk/platform-tools/adb install -r <apk>
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+apps/mobile-android/build.sh             # everything, for phones and the store
+apps/mobile-android/build.sh arm64-v8a   # only for a current phone, which is quicker
+~/Android/Sdk/platform-tools/adb install -r target/android-spike/release/aulora-spike.apk
 ~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.MainActivity
 ```
 
-This is a release build: optimized, shrunk by R8, and not debuggable. The build uses the
-SDK's tools directly, without Gradle. It downloads AndroidX RecyclerView and what that
-needs, pinned by checksum in [androidx.lock](androidx.lock). It signs with a test key that
-it creates under `target/android-spike`, so never distribute the APK.
+This is a release build: optimized, shrunk by R8, and not debuggable. `aulora-spike.aab`, beside the APK,
+is the bundle for the store.
 
 CI runs the [device tests](device/checks/mod.rs) on an emulator for every change here. Each
-run keeps its report and both APKs as artifacts. The tests replace the phone's keyboard and
+run keeps its report and the packages as artifacts. The tests replace the phone's keyboard and
 clear the app's data, so don't run them on a phone you use. On a spare one:
 
 ```sh
-apps/mobile-android/build.sh arm64-v8a --device-tests
-out=target/android-spike/arm64-v8a
+apps/mobile-android/build.sh --device-tests arm64-v8a
+out=target/android-spike/device-tests
 apps/mobile-android/device/run.sh $out/aulora-spike.apk $out/device-tests.apk target/device
 ```
 
 The two reopen checks need root to collect garbage in Android's own processes, so they fail
 on an ordinary phone.
 
+## Packaging
+
+[build.sh](build.sh) compiles the Rust code and writes the generated Java. [Gradle](packaging/app/build.gradle) only packages:
+it merges the libraries' manifests, shrinker rules, native code and resources with ours, and makes and
+signs the APK and the bundle. There is no Kotlin and no Java written by hand.
+
+**From outside**, with the same names as in today's release workflow: `BUILD_NUMBER` and
+`RELEASE_VERSION`, and for the owner's key `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Without a key, a test key signs. With
+`AULORA_RELEASE_BUILD=true` nothing is built unless all of them are there, and the checks refuse the test
+key. They always say which key it was.
+
+**Everything is pinned.** [gradle.lock](packaging/gradle.lock) has Gradle's own checksum.
+`packaging/gradle/verification-metadata.xml` has one for every plugin and library, also those that
+come along with others, and Gradle refuses anything else. To change a version, delete that file, build, and
+review what the build writes in its place. CI fails if a checksum wasn't reviewed.
+
+**Firebase Cloud Messaging** is in the app, for notices that arrive while it is closed. It does nothing yet:
+it needs a Firebase project, and until then it doesn't contact Google.
+[check-apk.sh](check-apk.sh) uses it to show that packaging works: its services are in the manifest, a class
+that only its own shrinker rules keep is there, and so is native code from a library. A real message needs
+the owner's project.
+
+**32-bit phones.** `armeabi-v7a` is built too. Everything native exists for it: `ring` and SQLite are compiled
+from source, and the published builds of WebRTC for calls and PDFium for documents, which the app
+doesn't have yet, include it.
+
 ## How it works
 
 | Part | Does |
 | --- | --- |
+| [packaging](packaging/app/build.gradle) | Gradle's part, described [above](#packaging) |
 | [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules, from one table for each crate that needs some |
 | `generated` | What the generator wrote, for review. CI fails if it differs. Builds make their own copy |
 | [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |

@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+def given = { String name -> providers.gradleProperty("aulora.$name").get() }
+def outside = { String name -> providers.environmentVariable(name).get() }
+def made = file(given('made'))
+
+android {
+    namespace = 'dev.spwnd.aulora.rustspike.device'
+    compileSdk = 37
+    buildToolsVersion = '37.0.0'
+    enableKotlin = false
+
+    defaultConfig {
+        applicationId = 'dev.spwnd.aulora.rustspike.device'
+        minSdk = given('minApi') as Integer
+        // Newer targets may only take the audio while they are in the foreground, and
+        // these tests take it from the app while the app is there.
+        targetSdk = 34
+        versionCode = 1
+        versionName = 'tests'
+    }
+    sourceSets {
+        main {
+            manifest.srcFile '../../device/AndroidManifest.xml'
+            java.setSrcDirs([new File(made, 'device-tests/java')])
+            res.setSrcDirs(['../../device/res'])
+            jniLibs.setSrcDirs([new File(made, 'device-tests/native')])
+        }
+    }
+    signingConfigs {
+        release {
+            storeFile = file(outside('ANDROID_KEYSTORE_PATH'))
+            storePassword = outside('ANDROID_KEYSTORE_PASSWORD')
+            keyAlias = outside('ANDROID_KEY_ALIAS')
+            keyPassword = outside('ANDROID_KEY_PASSWORD')
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.release
+            minifyEnabled = true
+            proguardFiles new File(made, 'device-tests/keep.pro')
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+            keepDebugSymbols.add('**/*.so')
+        }
+    }
+    lint {
+        checkReleaseBuilds = false
+    }
+}

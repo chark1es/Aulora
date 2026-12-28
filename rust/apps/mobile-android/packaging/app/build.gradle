@@ -1,0 +1,75 @@
+plugins {
+    id 'com.android.application'
+}
+
+def given = { String name -> providers.gradleProperty("aulora.$name").get() }
+def outside = { String name -> providers.environmentVariable(name).get() }
+def made = file(given('made'))
+
+android {
+    namespace = 'dev.spwnd.aulora.rustspike'
+    compileSdk = 37
+    buildToolsVersion = '37.0.0'
+    // There is none, and there won't be.
+    enableKotlin = false
+
+    defaultConfig {
+        applicationId = 'dev.spwnd.aulora.rustspike'
+        minSdk = given('minApi') as Integer
+        targetSdk = 36
+        versionCode = outside('BUILD_NUMBER') as Integer
+        versionName = outside('RELEASE_VERSION')
+        ndk {
+            // A library can bring code for more kinds of processors than ours has.
+            abiFilters.addAll(given('abis').split(','))
+        }
+    }
+    sourceSets {
+        main {
+            manifest.srcFile '../../AndroidManifest.xml'
+            java.setSrcDirs([new File(made, 'app/java'), new File(made, 'app/java-androidx')])
+            res.setSrcDirs(['../../res'])
+            assets.setSrcDirs([new File(made, 'assets')])
+            jniLibs.setSrcDirs([new File(made, 'app/native')])
+        }
+    }
+    // The owner's key, or the test key. build.sh decides.
+    signingConfigs {
+        release {
+            storeFile = file(outside('ANDROID_KEYSTORE_PATH'))
+            storePassword = outside('ANDROID_KEYSTORE_PASSWORD')
+            keyAlias = outside('ANDROID_KEY_ALIAS')
+            keyPassword = outside('ANDROID_KEY_PASSWORD')
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.release
+            minifyEnabled = true
+            // The generator's rules for what Rust names. Each library adds its own.
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                new File(made, 'app/keep.pro')
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    packaging {
+        jniLibs {
+            // Android maps them straight from the APK.
+            useLegacyPackaging = false
+            // Cargo has stripped ours already.
+            keepDebugSymbols.add('**/*.so')
+        }
+    }
+    lint {
+        // It reads Java and Kotlin, and the only Java is generated and reviewed.
+        checkReleaseBuilds = false
+    }
+}
+
+dependencies {
+    implementation 'androidx.recyclerview:recyclerview:1.4.0'
+    implementation 'com.google.firebase:firebase-messaging:26.0.3'
+}

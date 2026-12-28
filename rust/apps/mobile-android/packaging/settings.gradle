@@ -1,0 +1,21 @@
+// Only packages. ../build.sh compiles the Rust code and writes the generated Java first,
+// and then says where both are. Run that instead of Gradle.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'aulora-android'
+include ':app'
+if (providers.gradleProperty('aulora.deviceTests').present) {
+    include ':device-tests'
+}

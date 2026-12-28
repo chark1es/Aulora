@@ -99,7 +99,7 @@ Use `--timings` on a build to see which dependencies take time.
   `apps/mobile-ios/simulator.sh` on an Apple silicon Mac with Xcode.
 - **[Android experiment](apps/mobile-android/README.md)** uses Android Views
   with generated Java and JNI bindings. On Linux with the SDK and NDK, run
-  `apps/mobile-android/build.sh` for arm64 or add `x86_64` for an emulator.
+  `apps/mobile-android/build.sh arm64-v8a`, or `x86_64` for an emulator.
 
 Both phone apps follow the system theme. Search filters the directory as you
 type. A matching draft takes priority. Otherwise the row previews the newest
