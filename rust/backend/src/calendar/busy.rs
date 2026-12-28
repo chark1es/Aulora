@@ -49,9 +49,10 @@ fn together(mut all: Vec<(i64, i64)>, until: i64, most: usize) -> (Vec<(i64, i64
     all.sort_unstable();
     let mut out: Vec<(i64, i64)> = Vec::new();
     for (from, to) in all {
+        let full = out.len() == most;
         match out.last_mut() {
             Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ if out.len() == most => return (out, from),
+            _ if full => return (out, from),
             _ => out.push((from, to)),
         }
     }
