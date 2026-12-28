@@ -109,14 +109,19 @@ async fn all_wanted(db: &mut PgConnection, link: &str) -> Result<Vec<Wanted>, Er
 /// by name. That is exact, with any number of workers: the transaction that
 /// records a final chunk notes it, under the link's lock, before the chunk
 /// leaves. One that may be newer than the pair keeps the first push waiting, so
-/// it is wanted all the same.
+/// it is wanted all the same. And while the sides differ, a write is still to
+/// come: a person's decision goes over whatever Drive has. That may take them
+/// longer than Drive keeps a revision, so nothing waits for it.
 async fn needed(
     db: &mut PgConnection,
     link: &str,
     rows: Vec<Wanted>,
 ) -> Result<Vec<Wanted>, Error> {
     let open: Vec<Wanted> = rows.into_iter().filter(Wanted::open).collect();
-    if open.is_empty() || store::has_written(db, link).await? {
+    let all = open.is_empty()
+        || store::has_written(db, link).await?
+        || store::divergence(db, link).await?.is_some();
+    if all {
         return Ok(open);
     }
     let doubted = store::doubted(db, link).await?;

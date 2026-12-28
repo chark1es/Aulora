@@ -6,7 +6,7 @@
 use super::{
     Engine,
     access::PICK_AGAIN,
-    call::{point, request},
+    call::{Budget, point, request},
     worker::{Claim, Outcome},
 };
 use crate::{
@@ -15,16 +15,27 @@ use crate::{
         PUSH_DEADLINE_MS,
         account::rfc3339,
         budget::Phase,
-        sharing::{self, Access, Repair},
+        capture::again_after,
+        sharing::{self, Access, LEARN_MS, Repair},
     },
-    store::{self, COPY_ACCESS, JobKind, Link, LinkState, NewJob},
+    store::{self, COPY_ACCESS, JobKind, Link, LinkState, Looked, NewJob},
 };
 use aulora_files::ObjectStore;
 
-/// How long a copy's access goes without a look.
-const LOOK_MS: i64 = 60 * 60_000;
 /// Rounds of repairs before the difference is a person's to end.
 const ROUNDS: usize = 3;
+
+/// What came of a round of repairs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repaired {
+    /// Each was made, or may have been: the next listing says.
+    Made,
+    /// Drive refused one.
+    Refused,
+    /// Something changed on either file meanwhile: what was to be repaired came from
+    /// a listing that is out of date.
+    Stirred,
+}
 
 /// Why a copy is not delivered.
 struct Withheld {
@@ -53,9 +64,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     pub(crate) async fn run_share(&self, claim: &Claim) -> Result<Outcome, Error> {
-        // First, so that whatever comes of it the next look is an hour away.
+        // First, so that a look that comes to nothing is followed by another: in a
+        // minute, in ten, and then every hour.
         let (mut db, link) = self.fenced(claim).await?;
-        store::put_off_copy(&mut db, &link.id, self.now() + LOOK_MS).await?;
+        let (_, tries) = store::look_of(&mut db, &link.id).await?;
+        let next = self.now() + again_after(tries + 1).unwrap_or(LEARN_MS);
+        store::begin_look(&mut db, &link.id, next).await?;
         self.commit(db, "look at the copy's access").await?;
         let mut db = self.pool.acquire().await?;
         // Whether the holder may still edit in Aulora changes nothing about who may
@@ -74,16 +88,40 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn settle_access(&self, claim: &Claim) -> Result<bool, Error> {
         let copy = &claim.link;
         let original = copy.copy_of.as_deref().ok_or(Error::Invalid("no copy"))?;
-        let mut db = self.pool.acquire().await?;
-        let original = store::load_link(&mut db, original).await?;
-        drop(db);
-        let now = rfc3339(self.now());
-        // What cannot be read cannot be matched: then nobody else sees the copy.
-        let seen = self.original_access(claim, &original).await?;
-        let wanted = seen
-            .as_ref()
-            .map(|p| sharing::wanted(p, &copy.address, &now))
-            .unwrap_or_default();
+        for _ in 0..ROUNDS {
+            let mut db = self.pool.acquire().await?;
+            let original = store::load_link(&mut db, original).await?;
+            // Before either file is asked: what changes from here on is news.
+            let (stirred, _) = store::look_of(&mut db, &copy.id).await?;
+            drop(db);
+            let now = rfc3339(self.now());
+            // What cannot be read cannot be matched: then nobody else sees the copy.
+            let seen = self.original_access(claim, &original).await?;
+            let wanted = seen
+                .as_ref()
+                .map(|p| sharing::wanted(p, &copy.address, &now))
+                .unwrap_or_default();
+            let found = self.match_access(claim, (&wanted, &now), seen.is_some(), stirred);
+            if let Some(withheld) = found.await? {
+                return self
+                    .record_access(claim, &original, &wanted, withheld, stirred)
+                    .await;
+            }
+        }
+        // It keeps changing in Drive. Nothing is sent, and the next look is due.
+        Ok(false)
+    }
+
+    /// Repair until the copy has what is wanted. Why it does not, if it does not, or
+    /// nothing at all if that was out of date before it was reached.
+    async fn match_access(
+        &self,
+        claim: &Claim,
+        (wanted, now): (&[Access], &str),
+        readable: bool,
+        stirred: i64,
+    ) -> Result<Option<Option<Withheld>>, Error> {
+        let copy = &claim.link;
         let call = self.copy_context(copy);
         let mut withheld = None;
         for _ in 0..ROUNDS {
@@ -91,10 +129,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 .permissions(claim, &call, &copy.drive_file, false)
                 .await?;
             let ours = self.ours(claim, &has).await?;
-            let found = sharing::compare(&wanted, &has, &ours, &copy.address, &now);
-            withheld = match (&seen, found.equal()) {
-                (Some(_), true) => None,
-                (None, _) => Some(Withheld {
+            let found = sharing::compare(wanted, &has, &ours, &copy.address, now);
+            withheld = match (readable, found.equal()) {
+                (true, true) => None,
+                (false, _) => Some(Withheld {
                     why: "who may see the original cannot be read",
                     foreign: found.foreign,
                 }),
@@ -106,12 +144,24 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     foreign: found.foreign,
                 }),
             };
-            if found.repairs.is_empty() || !self.repair(claim, &call, &found.repairs).await? {
+            if found.repairs.is_empty() {
                 break;
             }
+            match self.repair(claim, &call, &found.repairs, stirred).await? {
+                Repaired::Made => {}
+                Repaired::Refused => break,
+                Repaired::Stirred => return Ok(None),
+            }
         }
-        self.record_access(claim, &original, &wanted, withheld)
-            .await
+        Ok(Some(withheld))
+    }
+
+    /// Before an upload it draws from what the push has for that.
+    fn access_budget<'a>(&self, claim: &'a Claim) -> Budget<'a> {
+        claim.budget(match claim.job.kind {
+            JobKind::Push | JobKind::Deliver => Phase::Before,
+            _ => Phase::Job,
+        })
     }
 
     fn copy_context(&self, copy: &Link) -> Call {
@@ -130,7 +180,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<Option<Vec<Permission>>, Error> {
         let call = request(original);
         let (file, shared) = (&original.drive_file, original.shared());
-        let budget = claim.budget(Phase::Job);
+        let budget = self.access_budget(claim);
         let found = self
             .call(budget, point!("metadata"), || {
                 self.drive.metadata(&call, file, true)
@@ -161,10 +211,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let mut page: Option<String> = None;
         loop {
             let found = self
-                .call(claim.budget(Phase::Job), point!("list permissions"), || {
-                    self.drive
-                        .list_permissions(call, file, all_drives, page.as_deref())
-                })
+                .call(
+                    self.access_budget(claim),
+                    point!("list permissions"),
+                    || {
+                        self.drive
+                            .list_permissions(call, file, all_drives, page.as_deref())
+                    },
+                )
                 .await?;
             all.extend(found.permissions);
             page = found.next;
@@ -199,39 +253,46 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(ours)
     }
 
-    /// Whether every repair was made, or may have been. False once Drive refuses.
-    async fn repair(&self, claim: &Claim, call: &Call, repairs: &[Repair]) -> Result<bool, Error> {
+    /// Removals first. Access is only given while the listing it comes from is the
+    /// latest news of either file.
+    async fn repair(
+        &self,
+        claim: &Claim,
+        call: &Call,
+        repairs: &[Repair],
+        stirred: i64,
+    ) -> Result<Repaired, Error> {
         for repair in repairs {
             let done = match repair {
                 Repair::Remove(permission) => self.end_access(claim, call, permission).await?,
-                Repair::Grant(access) => self.give_access(claim, call, access).await?,
+                Repair::Grant(access) => self.give_access(claim, call, access, stirred).await?,
             };
-            if !done {
-                return Ok(false);
+            if done != Repaired::Made {
+                return Ok(done);
             }
         }
-        Ok(true)
+        Ok(Repaired::Made)
     }
 
-    async fn end_access(&self, claim: &Claim, call: &Call, id: &str) -> Result<bool, Error> {
+    async fn end_access(&self, claim: &Claim, call: &Call, id: &str) -> Result<Repaired, Error> {
         let file = &claim.link.drive_file;
         let (mut db, link) = self.fenced(claim).await?;
         self.renew(&mut db, &link.id).await?;
         self.commit(db, "go on with the copy's access").await?;
         let ended = self
-            .call(claim.budget(Phase::Job), point!("end access"), || {
+            .call(self.access_budget(claim), point!("end access"), || {
                 self.drive.revoke(call, file, false, id)
             })
             .await;
         match ended {
             Ok(()) | Err(Error::Drive(DriveError::NotFound)) => {}
-            Err(Error::Drive(_)) => return Ok(false),
+            Err(Error::Drive(_)) => return Ok(Repaired::Refused),
             Err(error) => return Err(error),
         }
         let (mut db, _) = self.fenced(claim).await?;
         store::end_grants(&mut db, file, id, self.now()).await?;
         self.commit(db, "record ended access").await?;
-        Ok(true)
+        Ok(Repaired::Made)
     }
 
     async fn give_access(
@@ -239,10 +300,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         claim: &Claim,
         call: &Call,
         access: &Access,
-    ) -> Result<bool, Error> {
+        stirred: i64,
+    ) -> Result<Repaired, Error> {
         let file = &claim.link.drive_file;
         let journal = serde_json::to_string(access).map_err(|_| Error::Invalid("access"))?;
         let (mut db, link) = self.fenced(claim).await?;
+        if store::look_of(&mut db, &link.id).await?.0 != stirred {
+            db.rollback().await?;
+            return Ok(Repaired::Stirred);
+        }
         let intent = store::intend_grant(&mut db, file, &journal, self.now()).await?;
         self.renew(&mut db, &link.id).await?;
         self.commit(db, "journal the copy's access").await?;
@@ -268,10 +334,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             }
         };
         self.commit(db, "record given access").await?;
-        if reply.is_err() && made {
-            return self.back_off(claim.budget(Phase::Job)).await;
-        }
-        Ok(made)
+        let again = match reply.is_err() && made {
+            true => self.back_off(self.access_budget(claim)).await?,
+            false => made,
+        };
+        Ok(match again {
+            true => Repaired::Made,
+            false => Repaired::Refused,
+        })
     }
 
     async fn record_access(
@@ -280,15 +350,25 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         original: &Link,
         wanted: &[Access],
         withheld: Option<Withheld>,
+        stirred: i64,
     ) -> Result<bool, Error> {
         let now = self.now();
-        let next = sharing::next_expiry(wanted).unwrap_or(i64::MAX);
-        let next = next.max(now + 1).min(now + LOOK_MS);
         let mut db = self.begin().await?;
         store::lock_links(&mut db, &original.id, Some(&claim.link.id)).await?;
         let copy = store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
-        let why = withheld.as_ref().map(|w| w.why);
-        store::withhold(&mut db, &original.id, why, next).await?;
+        let (_, tries) = store::look_of(&mut db, &copy.id).await?;
+        let next = match &withheld {
+            Some(_) => now + again_after(tries.max(1)).unwrap_or(LEARN_MS),
+            None => sharing::next_expiry(wanted)
+                .unwrap_or(i64::MAX)
+                .max(now + 1),
+        };
+        let looked = Looked {
+            withheld: withheld.as_ref().map(|w| w.why),
+            next: next.min(now + LEARN_MS),
+            stirred,
+        };
+        store::record_look(&mut db, &copy.id, looked, now).await?;
         match &withheld {
             None => {
                 store::lift(&mut db, &copy.id, COPY_ACCESS, now).await?;

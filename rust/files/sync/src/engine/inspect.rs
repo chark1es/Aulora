@@ -38,7 +38,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn schedule_inspections(&self) -> Result<(), Error> {
         let now = self.now();
         let mut db = self.pool.acquire().await?;
-        let due = store::to_inspect(&mut db).await?.into_iter();
+        let due = self.to_inspect(&mut db).await?.into_iter();
         for (link, _) in due.filter(|(_, at)| *at <= now) {
             let job = NewJob {
                 kind: JobKind::Inspect,
@@ -51,6 +51,24 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             store::enqueue(&mut db, job).await?;
         }
         Ok(())
+    }
+
+    /// The links with something to inspect, and from when on.
+    pub(crate) async fn to_inspect(
+        &self,
+        db: &mut PgConnection,
+    ) -> Result<Vec<(String, i64)>, Error> {
+        let mut due = store::to_inspect(&mut *db).await?;
+        if self.planted(Planted::OwedWhileDiverged) {
+            let mut written = Vec::new();
+            for (link, at) in due {
+                if store::has_written(&mut *db, &link).await? {
+                    written.push((link, at));
+                }
+            }
+            due = written;
+        }
+        Ok(due)
     }
 
     /// Let go of what an inspection or a branch that is over by now had held.

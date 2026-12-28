@@ -236,13 +236,14 @@ pub(crate) async fn load_job(db: &mut PgConnection, id: i64) -> Result<Option<Jo
     }))
 }
 
-/// The next due job whose link nobody holds. A capture has a claim of its own.
+/// The next due job whose link nobody holds. A capture has a claim of its own. Who
+/// may see a copy comes before all else.
 pub(crate) async fn due(db: &mut PgConnection, now: i64) -> Result<Option<i64>, Error> {
     Ok(sqlx::query_scalar(
         "SELECT j.id FROM drive_jobs j LEFT JOIN drive_links l ON l.id=j.link_id
          WHERE j.state='queued' AND j.not_before<=$1 AND j.lease_until<=$1
          AND (l.id IS NULL OR j.kind='capture' OR l.lease_until<=$1)
-         ORDER BY j.not_before, j.id LIMIT 1",
+         ORDER BY j.kind<>'share', j.not_before, j.id LIMIT 1",
     )
     .bind(now)
     .fetch_optional(db)

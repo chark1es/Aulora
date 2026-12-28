@@ -229,7 +229,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             // Only the holder could have done that: nobody else can see it yet.
             let why = "the conflicted copy was changed before it was shared";
             let (mut db, _) = self.fenced(claim).await?;
-            store::withhold(&mut db, &link.id, Some(why), 0).await?;
+            store::withhold(&mut db, &link.id, why).await?;
             return self.commit(db, "withhold the copy").await;
         }
         let id = self.id();
@@ -270,7 +270,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let now = self.now();
         if store::lift(&mut db, made, COPY_DONE, now).await? {
             store::halt(&mut db, made, LinkState::Blocked, COPY_ACCESS, now).await?;
-            store::look_at_copy(&mut db, made, now).await?;
+            store::look_at_copies(&mut db, &[made.to_owned()], now).await?;
             // It may have been edited since.
             self.queue_pull(&mut db, made).await?;
         }

@@ -3,12 +3,15 @@
 #![allow(dead_code)]
 
 pub mod check;
+mod conflict;
 pub mod fake;
 mod hold;
 pub mod runner;
 pub mod services;
 mod story;
 
+#[allow(unused_imports)]
+pub use conflict::{copied, delivered, reaches_copy, user};
 #[allow(unused_imports)]
 pub use fake::{Effect, Failure, Fake, Kind, Lie, PinRequest, Side, State, Write, Writer, rfc3339};
 #[allow(unused_imports)]
@@ -179,6 +182,8 @@ impl World {
         let clock = Clock::at(START);
         let fake = Arc::new(Fake::new(clock.clone()));
         fake.audit_with(base.pool.clone());
+        // Worlds on one database have a seed each.
+        fake.state().drive = shape.seed;
         let drive_file = format!(
             "syn-{}-file-{}",
             if shape.shared { "sd" } else { "md" },

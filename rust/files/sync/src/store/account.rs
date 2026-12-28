@@ -95,7 +95,7 @@ async fn facts(db: &mut PgConnection, link: &str) -> Result<Facts, Error> {
     .await?;
     let writes = sqlx::query_as::<_, (String, i64, Option<i64>)>(
         "SELECT operation,base_version,completed_version FROM drive_pushes
-         WHERE link_id=$1 AND may_have_written",
+         WHERE link_id=$1 AND may_have_written ORDER BY operation",
     )
     .bind(link)
     .fetch_all(&mut *db)
@@ -232,7 +232,8 @@ pub(crate) async fn unexplained(
     floor: i64,
 ) -> Result<Vec<Unheld>, Error> {
     let late: Vec<String> = sqlx::query_scalar(
-        "SELECT revision_id FROM drive_revisions WHERE link_id=$1 AND first_seq>$2",
+        "SELECT revision_id FROM drive_revisions WHERE link_id=$1 AND first_seq>$2
+         ORDER BY first_seq",
     )
     .bind(link)
     .bind(floor)
@@ -338,7 +339,7 @@ async fn close_groups(
 ) -> Result<(), Error> {
     let open = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT id,kind,subject FROM drive_owed WHERE link_id=$1 AND closed_at IS NULL
-         AND inspected AND kind NOT IN ('revision','delivery')",
+         AND inspected AND kind NOT IN ('revision','delivery') ORDER BY id",
     )
     .bind(link)
     .fetch_all(&mut *db)

@@ -455,7 +455,12 @@ CREATE TABLE drive_copies (
     copy_link text UNIQUE REFERENCES drive_links,
     -- Why it is not delivered, if it is not.
     withheld text,
-    look_at bigint NOT NULL DEFAULT 0
+    -- Who may see it is due for a look from then on. Nothing is sent to it before.
+    look_at bigint NOT NULL DEFAULT 0,
+    -- Changes seen of either file. A look that began before the last one is stale.
+    stirred bigint NOT NULL DEFAULT 0,
+    -- Looks in a row that did not end with equal access.
+    tries int NOT NULL DEFAULT 0
 );
 -- Each permission Aulora made on a copy. Without an ID its answer never came.
 CREATE TABLE drive_copy_grants (

@@ -3,7 +3,7 @@
 
 use super::{
     Fake, Kind,
-    state::{File, Session},
+    state::{Ended, Exposure, File, Session},
     world::account_of,
 };
 use aulora_sync::{
@@ -37,7 +37,7 @@ impl Fake {
             return Err(DriveError::Denied);
         }
         let mut state = self.state();
-        let id = format!("made-{:05}", state.next_id);
+        let id = format!("made-{}-{:05}", state.drive, state.next_id);
         state.next_id += 1;
         state.free_ids.insert(id.clone(), call.grant.clone());
         drop(state);
@@ -177,7 +177,11 @@ impl Fake {
             permissions: found.permissions[from.min(to)..to].to_vec(),
             next: (to < found.permissions.len()).then(|| to.to_string()),
         };
-        self.leave(Kind::Permissions, effect, page)
+        let page = self.leave(Kind::Permissions, effect, page)?;
+        if page.next.is_none() {
+            self.shown_until(file, self.clock.now());
+        }
+        Ok(page)
     }
 
     pub(super) fn give_now(
@@ -196,11 +200,14 @@ impl Fake {
             return Err(DriveError::Refused(403));
         }
         let made = self.permit(file, grant);
+        self.state().foreign.remove(&made.id);
+        self.no_more_than_shown(&made.id);
         self.leave(Kind::Give, effect, made)
     }
 
     /// Drive keeps one permission for each person: another one changes it.
     fn permit(&self, file: &str, grant: &Grant<'_>) -> Permission {
+        let before = self.state().files[file].permissions.clone();
         let mut state = self.state();
         let id = format!("permission-{}", state.next_id);
         state.next_id += 1;
@@ -225,7 +232,7 @@ impl Fake {
         if written {
             self.touch(file);
         }
-        self.note_exposure();
+        self.note_ended(file, &before);
         permission
     }
 
@@ -241,18 +248,29 @@ impl Fake {
         if found.made_by.is_none() {
             self.violate(format!("access to the original was ended: {file}"));
         }
-        if !found.permissions.iter().any(|p| p.id == permission) {
+        let Some(whose) = found.permissions.iter().find(|p| p.id == permission) else {
             return Err(DriveError::NotFound);
+        };
+        if self.state().kept.contains(&name_of(&whose.who)) {
+            return Err(DriveError::Refused(403));
+        }
+        let exposed = self.exposures();
+        let ended = exposed.iter().find(|e| e.permission == permission);
+        if let Some((who, told)) = ended.and_then(|e| Some((e.who.clone(), e.told?))) {
+            let took = self.clock.now().saturating_sub(told);
+            self.state().removals.push((who, took));
         }
         self.forbid(file, permission);
         self.leave(Kind::Take, effect, ())
     }
 
     fn forbid(&self, file: &str, permission: &str) {
+        let before = self.state().files[file].permissions.clone();
         let mut state = self.state();
         let permissions = &mut state.files.get_mut(file).unwrap().permissions;
         permissions.retain(|p| p.id != permission);
         drop(state);
+        self.note_ended(file, &before);
         self.touch(file);
     }
 
@@ -274,7 +292,12 @@ impl Fake {
             expires,
             discoverable: false,
         };
-        self.permit(file, &grant).id
+        let id = self.permit(file, &grant).id;
+        let mut state = self.state();
+        if state.files[file].made_by.is_some() {
+            state.foreign.insert(id.clone());
+        }
+        id
     }
 
     /// The same through a folder or the shared drive.
@@ -338,22 +361,97 @@ impl Fake {
         seen
     }
 
-    /// Hold every copy against its original as they are at this moment.
-    fn note_exposure(&self) {
+    /// Whoever has less on an original than `before`. Aulora has not been shown it.
+    fn note_ended(&self, file: &str, before: &[Permission]) {
+        let at = self.clock.now();
         let mut state = self.state();
-        let mut found = Vec::new();
-        for (copy, original) in &state.originals {
-            let (Some(copy), Some(original)) = (state.files.get(copy), state.files.get(original))
-            else {
-                continue;
-            };
-            for permission in copy.permissions.iter().filter(|p| p.role != Role::Owner) {
-                let there = original.permissions.iter().any(|p| p.who == permission.who);
-                if !there {
-                    found.push((copy.id.clone(), name_of(&permission.who)));
-                }
+        if state.files[file].made_by.is_some() {
+            return;
+        }
+        let after = state.files[file].permissions.clone();
+        let ended = state.ended.entry(file.into()).or_default();
+        for had in before {
+            if !after.iter().any(|has| covers(has, had)) {
+                ended.insert(name_of(&had.who), Ended { at, told: None });
             }
         }
-        state.exposed.extend(found);
     }
+
+    /// A reply that Aulora got shows the file as it was at `at`.
+    pub(super) fn shown_until(&self, file: &str, at: i64) {
+        let now = self.clock.now();
+        let mut state = self.state();
+        for ended in state.ended.entry(file.into()).or_default().values_mut() {
+            if ended.at <= at {
+                ended.told.get_or_insert(now);
+            }
+        }
+    }
+
+    /// Everybody who has more on a copy at this moment than on its original, by
+    /// Aulora's doing.
+    pub fn exposures(&self) -> Vec<Exposure> {
+        let now = super::rfc3339(self.clock.now());
+        let state = self.state();
+        let live = |p: &&Permission| p.expires.as_deref().is_none_or(|end| end > now.as_str());
+        let mut found = Vec::new();
+        for (copy, original) in &state.originals {
+            let theirs = state.files[copy].permissions.iter().filter(live);
+            for has in theirs.filter(|p| p.role != Role::Owner && !state.foreign.contains(&p.id)) {
+                let mut there = state.files[original].permissions.iter().filter(live);
+                if there.any(|p| covers(p, has)) {
+                    continue;
+                }
+                let who = name_of(&has.who);
+                let ended = state.ended.get(original).and_then(|e| e.get(&who));
+                found.push(Exposure {
+                    copy: copy.clone(),
+                    permission: has.id.clone(),
+                    told: ended.map_or(Some(i64::MIN), |e| e.told),
+                    who,
+                });
+            }
+        }
+        found
+    }
+
+    /// With one worker nothing comes between what it was shown and what it does
+    /// next. With several, the journal says what was recorded.
+    fn no_more_than_shown(&self, permission: &str) {
+        let made = |e: &&Exposure| e.permission == permission && e.told.is_some();
+        let found = self.exposures();
+        let one_worker = self.state().one_worker;
+        if one_worker && let Some(more) = found.iter().find(made) {
+            self.violate(format!("{} was given what they have lost", more.who));
+        }
+    }
+
+    /// Whoever is known to have lost the original loses its copy before anything
+    /// more is sent there.
+    pub(super) fn no_content_before_removal(&self, uri: &SessionUri) {
+        let state = self.state();
+        let file = state.sessions.get(&uri.0).map(|s| s.file.clone());
+        let one_worker = state.one_worker;
+        drop(state);
+        let known = |e: &&Exposure| Some(&e.copy) == file.as_ref() && e.told.is_some();
+        let found = self.exposures();
+        if one_worker && let Some(seen) = found.iter().find(known) {
+            self.violate(format!(
+                "content sent to a copy that {} still sees",
+                seen.who
+            ));
+        }
+    }
+}
+
+/// Whether one permission gives all that another does, for at least as long. An
+/// owner or organizer has no more than writing on a copy.
+fn covers(has: &Permission, wanted: &Permission) -> bool {
+    let longer = match (&has.expires, &wanted.expires) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(has), Some(wanted)) => has >= wanted,
+    };
+    let role = |p: &Permission| p.role.min(Role::Writer);
+    has.who == wanted.who && role(has) >= role(wanted) && longer
 }

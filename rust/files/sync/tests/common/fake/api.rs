@@ -220,6 +220,9 @@ impl Fake {
             .filter(|e| e.seq >= from && (e.removed || seen(&e.file)))
             .collect();
         let (changes, next, new_start) = page_of(&state, grant, log, &entries, after);
+        let page_size = state.page_size.max(1);
+        let shows = entries.iter().take(page_size);
+        let shows: Vec<(String, i64)> = shows.map(|e| (e.file.clone(), e.at)).collect();
         drop(state);
         let page = ChangePage {
             changes,
@@ -227,6 +230,9 @@ impl Fake {
             new_start,
         };
         let page = self.leave(Kind::Changes, effect, page)?;
+        for (file, at) in shows {
+            self.shown_until(&file, at);
+        }
         for change in &page.changes {
             if let Some(head) = &change.head {
                 self.disclose(&head.revision);
@@ -408,6 +414,7 @@ impl Drive for Fake {
             return self.chunk_now(call, session, uri, &chunk, Sender::default());
         }
         let sender = self.audit(session, true).await;
+        self.no_content_before_removal(uri);
         let last = chunk.offset + chunk.bytes.len() as u64 == chunk.total;
         if last {
             let latency = self.state().final_latency_ms;

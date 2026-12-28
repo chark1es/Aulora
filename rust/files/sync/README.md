@@ -40,8 +40,8 @@ background job reads and imports as, a type that no save, create or resolve
 takes.
 
 The lock order is the [log's](../README.md#lock-order): gate, file head (and
-holds under it), link rows by ID, then that link's jobs, then a Changes cursor,
-then objects and streams. A link row is always locked `FOR NO KEY UPDATE`.
+holds under it), link rows by ID, then the rows of their copies, then that link's
+jobs, then a Changes cursor, then objects and streams. A link row is always locked `FOR NO KEY UPDATE`.
 `FOR UPDATE` would also stop the foreign-key check of whoever inserts a job for
 the link, while the holder may be about to queue that same job: a deadlock.
 
@@ -124,6 +124,9 @@ failed pin or download does not.
 - **Links that only pull** pin nothing. Until a push may have written, nothing of
   Aulora's can have displaced a revision, so it stays owed by name. One that may be
   newer than the pair is captured all the same, because the first push waits for it.
+- **While the sides differ** everything owed is captured, whether or not Aulora has
+  written to the file: the person's decision is a write still to come, and may
+  come after Drive's 30 days.
 - **Pins.** The intent is journalled first. After any answer but a clear yes, the
   flag is read again before another request. A pin that follows an intent is
   `unattributed` for good, and nothing is ever unpinned or deleted: the `Drive`
@@ -200,6 +203,27 @@ and with at most writing ([`rules::sharing`](src/rules/sharing.rs)).
   reported and left to a person.
 - If the original's permissions cannot be read, or it is gone or in the trash, every
   permission Aulora made on the copy ends.
+
+Drive does not end access to two files at once. Somebody who loses the original goes
+on seeing the copy until Aulora has learned of it and acted, and the bound is **90
+minutes**:
+
+- Up to 60 minutes to learn of it (`LEARN_MS`). Changes mostly shows it sooner, and
+  the hourly look finds what Changes does not show.
+- Up to 30 minutes from then on to act (`ACT_MS`): the job in hand, the lease of a
+  worker that died, and the look itself.
+
+An end that was set on the original beforehand is on the copy as well, so there Drive
+ends both at once, with no worker at all. From the moment Aulora has learned of a
+change, nothing more is sent to the copy until the access is equal: a push settles it
+before its pre-check and after its drain, and the fence refuses the final chunk while a
+look is due or the last one failed. The bound does not hold while Drive does not answer,
+refuses the removal or the grant is disconnected, or while no worker runs. A refused
+removal withholds the copy and its holder is told.
+
+[`before_linking`](src/disclosure.rs) has all this in words for the person who links a
+file, with the permanent pins and what cannot be detected. The server shows it before
+the first link, and takes the number from the same constants.
 
 ### Who is told
 
@@ -426,7 +450,7 @@ Each test below runs as `<name>::my_drive` and `<name>::shared_drive`.
 | Fixtures (h), (i), (j), (k), (l), (n) | `head::ex2_…`; `head::i9_…` to `i18_…`; the commit cases; `changes::*`; `head::l_identical_content_…`; `late::*` |
 
 | Fixture 3, pre-push divergence | `diverged::*` in `tests/cases_diverged.rs`, and `crash::death_at_every_point_of_a_delivery` |
-| Fixture 4, access | `tests/cases_sharing.rs`, rule tests in `rules/sharing/tests.rs` |
+| Fixture 4, access | `tests/cases_sharing.rs`, `tests/cases_window.rs`, rule tests in `rules/sharing/tests.rs` |
 | Fixture (g), delivery of notices | `tests/cases_notices.rs` |
 | Review of G8, supplied bytes, accepted loss | `tests/cases_review.rs` |
 | Disconnect, reconnect and re-pick | `tests/cases_connect.rs` |
@@ -446,8 +470,8 @@ from the fake's true history, which the engine cannot read.
 | A capture has Drive's exact bytes, hangs off the right P, and claims no order that E2 does not give | [`check/captures.rs`](tests/common/check/captures.rs) | `head::ex2_…`, planted bugs |
 | No pin goes to a revision shown as the head, to one of Aulora's own, or without an intent | `pins_were_needed` | `pins::*`, planted bugs |
 | Every gap is true of what the fake did | `gaps_are_true` | the F tests |
-| In the end every revision that Drive showed is in the log or named by a gap | `recovered` | both simulations |
-| Nobody ever sees a copy who may not see its original | the fake, at every change of a permission | `sharing::*` |
+| In the end every revision that Drive showed is in the log or named by a gap | `recovered` | both simulations, `diverged::what_drive_displaced_is_kept_while_the_sides_differ`, planted bug |
+| Whoever loses the original loses its copy within the bound; once Aulora has been shown it, nothing is given or sent before that | the fake, at every permission and final chunk; [`check/access.rs`](tests/common/check/access.rs) | `sharing::*`, `window::*`, planted bug |
 | Sync goes on or stops visibly | `went_on_or_said_why`; `history::settled` | the deadline and budget tests |
 | No call outside the plan; budgets hold across restarts | the fake's violations, `went_on_or_said_why` | the crash tests |
 

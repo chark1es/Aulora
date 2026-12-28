@@ -144,7 +144,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// One page's observations, pull jobs and cursor, or none of them. Locks:
-    /// links by ID, their jobs, then the cursor.
+    /// links by ID, their copies, their jobs, then the cursor.
     async fn apply_page(
         &self,
         log: &Log,
@@ -168,10 +168,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         for link in touched.iter().filter(|_| self.ordered()) {
             store::lock_ledger(&mut db, link).await?;
         }
+        // It may be who can see one of them that changed.
+        store::look_at_copies(&mut db, &touched, self.now()).await?;
         for change in changes {
             for link in watching(&mut db, log, Some(&change.file_id)).await? {
-                // It may be who can see it that changed.
-                store::look_at_copy(&mut db, &link, self.now()).await?;
                 self.observe_change(&mut db, &link, change).await?;
                 self.queue_pull(&mut db, &link).await?;
             }

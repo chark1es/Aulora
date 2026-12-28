@@ -19,6 +19,11 @@ pub enum Planted {
     ReadUnmadeCopy,
     /// Make the conflicted copy with another grant than the link's.
     BorrowedGrant,
+    /// Go on with an upload to a copy although somebody has lost the original.
+    SendBeforeAccess,
+    /// Leave what Drive displaced owed by name while the sides differ, as long as
+    /// Aulora has not written to the file.
+    OwedWhileDiverged,
     /// Commit whatever the capture of a revision was served.
     UnverifiedCapture,
     /// Let a capture follow the one with the next earlier time.

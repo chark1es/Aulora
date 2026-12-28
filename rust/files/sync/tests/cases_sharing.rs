@@ -7,32 +7,6 @@ use aulora_files::Choice;
 use aulora_sync::{Call, Chunk, Drive, DriveError, Grantee, LinkState, NewFile, Planted, Role};
 use common::*;
 
-fn user(name: &str) -> Grantee {
-    Grantee::User(format!("{name}@example.test"))
-}
-
-/// Both sides changed on a file that `share` has set up. The copy is made.
-async fn copied(shared: bool, share: impl FnOnce(&World)) -> (World, String) {
-    let world = World::new(shared).await;
-    share(&world);
-    world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
-    world.save(&pdf("synthetic-A")).await;
-    world.sync().await;
-    let copy = world.fake.copy().expect("a copy");
-    (world, copy)
-}
-
-async fn delivered(world: &World) -> bool {
-    world.status().await.copy.unwrap().delivered
-}
-
-/// A save after a change of access: it reaches the copy, or it is held back.
-async fn reaches_copy(world: &World, copy: &str, text: &str) -> bool {
-    world.save(&pdf(text)).await;
-    world.sync().await;
-    world.fake.head_bytes(copy) == pdf(text)
-}
-
 both!(direct_inherited_and_group_readers_all_get_it, |shared| {
     let group = Grantee::Group("team@example.test".into());
     let (world, copy) = copied(shared, |world| {
@@ -155,8 +129,6 @@ both!(
         let (world, copy) = copied(shared, |_| {}).await;
         assert!(delivered(&world).await, "nobody else may see either");
         world.fake.allow(&copy, user("stranger"), Role::Reader);
-        // Somebody in Drive did that, not Aulora.
-        world.fake.state().exposed.clear();
         assert!(!reaches_copy(&world, &copy, "synthetic-A2").await);
         assert_eq!(
             world.fake.seen_by(&copy),
