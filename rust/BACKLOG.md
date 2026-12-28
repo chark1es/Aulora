@@ -22,9 +22,11 @@ The measurements above still decide whether it is enough.
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 
 - **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
-  pause 3.0 ms on GitHub's machine. The field and the lists of the apps aren't measured yet. The iPhone's `fit` in
-  `paper.rs` measures the height of the whole text again with every letter, which the checks with a server measure. If a
-  pause is too slow on a phone, read the text again only when someone leaves its fields (`Desk::read` in `screens`).
+  pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
+  because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a
+  letter takes a frame more. Not measured again yet. Android lays out only the paragraph that changed, but copies the
+  whole text several times for each letter, which isn't measured. If a pause is too slow on a phone, read the text again
+  only when someone leaves its fields (`Desk::read` in `screens`).
 - **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
   screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
   do now. If anybody says that typing is slow, look at this first: keep the description of the lines that didn't

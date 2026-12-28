@@ -194,10 +194,12 @@ with_server() {
 
 # <folder> <simulator> <app> <check>. One that says a number, which goes into the summary.
 measures() {
-  with_server "$@" 1/0 || return 1
-  local number
+  local works=0 number
+  with_server "$@" 1/0 || works=1
+  # Also if it is too slow.
   number=$(grep -ohm 1 'measured: .*' "$evidence/$version-run-$runs.log") || return 1
   said+=("iOS $version: $number")
+  return "$works"
 }
 
 # <folder> <simulator> <app>. Each check also runs once where it has to fail, so that it can't

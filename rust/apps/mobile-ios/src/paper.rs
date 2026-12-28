@@ -11,7 +11,7 @@ use aulora_screens::view::{Action, Button, Row, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
 use aulora_ui_uikit::theme::{color, font, label, string};
-use aulora_ui_uikit::{input, speech};
+use aulora_ui_uikit::{input, speech, turn};
 use block2::StackBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
@@ -41,6 +41,10 @@ const TARGET: f64 = 44.;
 /// The fields and the buttons are one cell, which the table never takes away. The rows follow.
 const FIELDS: NSInteger = 0;
 const ROWS: NSInteger = 1;
+/// A text with more UTF-16 units than this scrolls by itself, in the room that there is. UIKit
+/// then only lays out what is in view. Otherwise it would lay out all of it with every letter,
+/// which takes a quarter of a second in a note of 500 paragraphs.
+const LONG: usize = 2_000;
 
 struct Field {
     text: Retained<UITextView>,
@@ -53,8 +57,11 @@ struct Field {
     is_long: bool,
     /// Whether the buttons for Markdown are above the keyboard.
     has_marks: Cell<bool>,
-    /// How high its text was at the last look.
+    /// How high it was at the last look.
     height: Cell<f64>,
+    /// Whether it scrolls by itself, and how high it is then.
+    scrolls: Cell<bool>,
+    room: Retained<NSLayoutConstraint>,
 }
 
 struct Parts {
@@ -118,7 +125,7 @@ define_class!(
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
             if let Some(parts) = self.parts() {
-                for field in &parts.fields {
+                for field in parts.fields.iter().filter(|own| !own.scrolls.get()) {
                     field.height.set(field.wanted());
                 }
             }
@@ -126,7 +133,14 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for PageScreen {}
-    unsafe impl UIScrollViewDelegate for PageScreen {}
+    unsafe impl UIScrollViewDelegate for PageScreen {
+        /// The keyboard came or went, or the phone was turned. This can be in the middle of
+        /// UIKit's own work, so the fields get their new height soon.
+        #[unsafe(method(scrollViewDidChangeAdjustedContentInset:))]
+        fn room_changed(&self, _: &UIScrollView) {
+            turn::wake(app::draw);
+        }
+    }
 
     unsafe impl UITextViewDelegate for PageScreen {
         #[unsafe(method(textViewDidChange:))]
@@ -253,6 +267,7 @@ impl Field {
         text.heightAnchor()
             .constraintGreaterThanOrEqualToConstant(TARGET)
             .setActive(true);
+        let room = text.heightAnchor().constraintEqualToConstant(TARGET);
         let state = label(ns_string!(""), small, 0, |p| p.text_muted, mtm);
         state.setHidden(true);
         let theirs = Line::new(|p| p.text, 0, mtm);
@@ -272,6 +287,8 @@ impl Field {
             is_long: own.is_long,
             has_marks: Cell::new(false),
             height: Cell::new(0.),
+            scrolls: Cell::new(false),
+            room,
         }
     }
 
@@ -280,8 +297,22 @@ impl Field {
         self.text.sizeThatFits(NSSize::new(width, f64::MAX)).height
     }
 
+    /// How high it is now, if there is so much `room` for a long text.
+    fn measure(&self, room: f64) -> f64 {
+        let scrolls = self.is_long && self.text.text().len_utf16() > LONG;
+        if scrolls && self.room.constant() != room {
+            self.room.setConstant(room);
+        }
+        if self.scrolls.replace(scrolls) != scrolls {
+            self.text.setScrollEnabled(scrolls);
+            self.room.setActive(scrolls);
+        }
+        if scrolls { room } else { self.wanted() }
+    }
+
     fn put(&self, fill: &Fill) {
         self.text.setText(Some(&string(&fill.text)));
+        input::forget_changes(&self.text);
         // Whoever comes here first goes on at the end, where UIKit puts the caret.
         if let Some(chosen) = &fill.chosen {
             input::choose(&self.text, chosen.clone());
@@ -579,6 +610,7 @@ impl PageScreen {
             field.names_row.addArrangedSubview(&button);
         }
         field.names.setHidden(new.is_empty());
+        speech::parts_changed(mtm);
         if let Some(best) = new.first().filter(|_| old.is_empty()) {
             // Someone who can't see them has to know that they are there.
             let count = new.len();
@@ -605,17 +637,16 @@ impl PageScreen {
     fn marks(&self) -> Retained<UIView> {
         let mtm = self.mtm();
         let (scroll, row) = names(mtm);
+        for (name, symbol, again) in [
+            ("Undo", "arrow.uturn.backward", false),
+            ("Redo", "arrow.uturn.forward", true),
+        ] {
+            let undo = move |page: &Self| page.undo(again);
+            row.addArrangedSubview(&self.key(name, symbol, undo));
+        }
         for (format, name) in FORMATS {
-            let mark = weakly(self, move |page: &Self| page.mark(format));
-            let tap = action("", Some(symbol(format)), mark, mtm);
-            let button =
-                UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
-            button.setAccessibilityLabel(Some(&string(name)), mtm);
-            button
-                .widthAnchor()
-                .constraintGreaterThanOrEqualToConstant(TARGET)
-                .setActive(true);
-            row.addArrangedSubview(&button);
+            let mark = move |page: &Self| page.mark(format);
+            row.addArrangedSubview(&self.key(name, symbol(format), mark));
         }
         scroll.setHidden(false);
         scroll.setBackgroundColor(Some(&color(|p| p.surface_2)));
@@ -623,6 +654,44 @@ impl PageScreen {
         let size = NSSize::new(TARGET, TARGET);
         scroll.setFrame(NSRect::new(NSPoint::new(0., 0.), size));
         Retained::into_super(scroll)
+    }
+
+    /// One of the buttons above the keyboard.
+    fn key(
+        &self,
+        name: &str,
+        symbol: &'static str,
+        run: impl Fn(&Self) + 'static,
+    ) -> Retained<UIButton> {
+        let mtm = self.mtm();
+        let tap = action("", Some(symbol), weakly(self, run), mtm);
+        let button = UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
+        button.setAccessibilityLabel(Some(&string(name)), mtm);
+        button
+            .widthAnchor()
+            .constraintGreaterThanOrEqualToConstant(TARGET)
+            .setActive(true);
+        button
+    }
+
+    /// Takes back the last change in the last field, or makes it again.
+    fn undo(&self, again: bool) {
+        let Some(parts) = self.parts() else { return };
+        let Some((last, field)) = parts.fields.iter().enumerate().next_back() else {
+            return;
+        };
+        if !input::undo(&field.text, again) {
+            let words = if again {
+                "There is nothing to do again"
+            } else {
+                "There is nothing to undo"
+            };
+            return speech::say(words, self.mtm());
+        }
+        self.fit();
+        let ivars = self.ivars();
+        app::wrote_page((ivars.account, &ivars.paper, last), typing(&field.text));
+        self.follow(&field.text);
     }
 
     /// Puts a mark around what is selected in the last field, or in front of its lines.
@@ -660,6 +729,7 @@ impl PageScreen {
                 parts.bar.addArrangedSubview(button);
             }
             parts.buttons.replace(made);
+            speech::parts_changed(self.mtm());
         }
         let busy = self.ivars().view.borrow().busy;
         for (own, button) in parts.buttons.borrow().clone() {
@@ -673,9 +743,13 @@ impl PageScreen {
         let (Some(parts), Some(table)) = (self.parts(), self.tableView()) else {
             return;
         };
+        let edges = table.adjustedContentInset();
+        let seen = table.bounds().size.height - edges.top - edges.bottom;
+        // A strip of the page stays beside it, where a finger scrolls that.
+        let room = (seen - TARGET).max(3. * TARGET);
         let mut is_other = false;
         for field in &parts.fields {
-            let height = field.wanted();
+            let height = field.measure(room);
             is_other |= field.height.replace(height) != height;
         }
         if is_other && table.window().is_some() {
@@ -684,11 +758,18 @@ impl PageScreen {
                 table.endUpdates();
             });
             UIView::performWithoutAnimation(&again, self.mtm());
+            let mut fields = parts.fields.iter();
+            if let Some(field) = fields.find(|own| own.text.isFirstResponder()) {
+                self.follow(&field.text);
+            }
         }
     }
 
     /// Keeps the caret in view, above the keyboard.
     fn follow(&self, text: &UITextView) {
+        if let Some(chosen) = input::chosen(text).filter(|_| text.isScrollEnabled()) {
+            text.scrollRangeToVisible(NSRange::new(chosen.start, chosen.len()));
+        }
         if let Some((table, caret)) = self.tableView().zip(input::caret_place(text)) {
             let place = text.convertRect_toView(caret, Some(&table));
             table.scrollRectToVisible_animated(place, false);

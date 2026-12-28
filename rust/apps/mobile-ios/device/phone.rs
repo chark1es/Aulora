@@ -160,16 +160,6 @@ impl App {
         let () = unsafe { msg_send![&*self.0, typeText: &*NSString::from_str(text)] };
     }
 
-    /// The keys for "Undo", as on a keyboard that is connected to the phone.
-    pub fn undo(&self) {
-        /// `XCUIKeyModifierCommand`
-        const COMMAND: usize = 1 << 4;
-        // SAFETY: takes a key and the keys that are held with it.
-        let () = unsafe {
-            msg_send![&*self.0, typeKey: &*NSString::from_str("z"), modifierFlags: COMMAND]
-        };
-    }
-
     /// Holds the phone like this, and waits until the turning is over: the window has its new
     /// shape, and neither it nor this title has moved between two looks.
     pub fn turn(&self, held: Held, title: &str) {

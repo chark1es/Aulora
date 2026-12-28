@@ -386,6 +386,71 @@ fn what_others_write_comes_in_around_the_caret() {
     assert_eq!(call["args"]["revision"], 2);
 }
 
+/// Something that happens while someone types.
+type Happens = fn(&mut Phone);
+
+/// Whatever the server says between any two letters, all of them stay, in their order.
+#[test]
+fn no_letter_is_lost_whatever_comes_between_two() {
+    const TYPED: &str = " and a rope";
+    let comes: [(&str, Happens); 6] = [
+        ("a pause", |phone| phone.pass(1_500)),
+        ("the answer to a save", |phone| {
+            phone.pass(1_500);
+            if let Some(call) = phone.left("notes.update").pop() {
+                phone.done(&call, json!(2));
+            }
+        }),
+        ("another title", |phone| {
+            let mut theirs = note("a", 2, "bring maps");
+            theirs.summary.title = "Theirs".into();
+            phone.saved(11, &theirs);
+            phone.answer("note", &theirs);
+        }),
+        ("another text", |phone| {
+            let theirs = note("a", 2, "please bring maps");
+            phone.saved(11, &theirs);
+            phone.answer("note", &theirs);
+        }),
+        ("a change that is announced, and not here yet", |phone| {
+            phone.saved(11, &note("a", 2, ""));
+        }),
+        ("the whole library again", |phone| {
+            phone.library(&[&note("a", 1, "")]);
+        }),
+    ];
+    let paper = paper("a");
+    for (what, come) in comes {
+        for between in 0..=TYPED.len() {
+            let a = note("a", 1, "bring maps");
+            let mut phone = Phone::with_notes(&[&a]);
+            phone.begin(&a);
+            // What the field has. The caret is always at its end.
+            let mut field = a.body.clone();
+            for (at, letter) in TYPED.char_indices() {
+                if at == between {
+                    come(&mut phone);
+                    if let Some(new) = phone.fills(&paper).pop().flatten() {
+                        field = new;
+                    }
+                }
+                field.push(letter);
+                phone.typed(&paper, 1, &field);
+                // Typing never brings another text into the field.
+                assert_eq!(phone.fills(&paper)[1], None, "{what} at {between}");
+            }
+            if between == TYPED.len() {
+                come(&mut phone);
+                phone.fills(&paper);
+            }
+            assert!(field.ends_with(&format!("bring maps{TYPED}")), "{field}");
+            // It is also what is kept and saved.
+            phone.act(&Action::Back);
+            assert_eq!(phone.lines(), [field.as_str()], "{what} at {between}");
+        }
+    }
+}
+
 #[test]
 fn a_word_that_is_being_composed_stays_in_its_field() {
     let a = note("a", 1, "maps");

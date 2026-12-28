@@ -97,7 +97,7 @@ pub fn writes() {
     let before = field.text();
     app.element(Kind::Button, "Bold").tap();
     holds(&field, &format!("{before}****"));
-    app.undo();
+    app.element(Kind::Button, "Undo").tap();
     holds(&field, &before);
     app.element(Kind::Button, "Bold").tap();
     // Between the marks.
@@ -164,9 +164,12 @@ pub fn loses_them() {
     assert!(!notes.is_there(), "the workspace still offers notes");
 }
 
-/// Prints how much longer a letter takes in a note of 500 paragraphs than in a short one. The
-/// time of the test runner itself is in both. The app is a debug build here, so this is for
-/// comparing, and not what a phone needs.
+/// How much longer a letter may take in a long note than in a short one: one frame at 60
+/// pictures a second.
+const FRAME: f64 = 1000. / 60.;
+
+/// Prints how much longer a letter takes in a note of 500 paragraphs than in a short one, and
+/// fails if that is more than a frame. The time of the test runner itself is in both.
 pub fn typing() {
     let per_letter = |app: &App| {
         let words = "along the ridge and down ".repeat(4);
@@ -182,5 +185,10 @@ pub fn typing() {
     println!(
         "measured: a letter takes {long:.0} ms in 500 paragraphs, and {short:.0} ms in one, \
          with the test runner"
+    );
+    let more = long - short;
+    assert!(
+        more < FRAME,
+        "a letter takes {more:.0} ms more in a long note"
     );
 }

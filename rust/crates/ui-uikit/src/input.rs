@@ -169,6 +169,41 @@ pub fn replace(field: &UITextView, place: Range<usize>, with: &NSString) {
     }
 }
 
+/// The text is another one, so what was changed before can't be taken back any more. It could
+/// be about words that somebody else wrote since.
+pub fn forget_changes(field: &UITextView) {
+    // SAFETY: what every responder has, an NSUndoManager or nothing, and its method.
+    unsafe {
+        let manager: Option<Retained<AnyObject>> = msg_send![field, undoManager];
+        if let Some(manager) = manager {
+            let () = msg_send![&*manager, removeAllActions];
+        }
+    }
+}
+
+/// Takes back the last change of the text, or makes it `again`. False if there is none. What a
+/// keyboard still composes counts as typed first.
+pub fn undo(field: &UITextView, again: bool) -> bool {
+    end_composition(field);
+    // SAFETY: what every responder has, an NSUndoManager or nothing, and its methods, which take
+    // nothing.
+    unsafe {
+        let manager: Option<Retained<AnyObject>> = msg_send![field, undoManager];
+        let Some(manager) = manager else { return false };
+        let can: bool = if again {
+            msg_send![&*manager, canRedo]
+        } else {
+            msg_send![&*manager, canUndo]
+        };
+        if can && again {
+            let () = msg_send![&*manager, redo];
+        } else if can {
+            let () = msg_send![&*manager, undo];
+        }
+        can
+    }
+}
+
 /// Where the caret is drawn, in the field.
 pub fn caret_place(field: &UITextView) -> Option<NSRect> {
     let selected = field.selectedTextRange()?;

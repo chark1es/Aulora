@@ -2,8 +2,8 @@
 use objc2::MainThreadMarker;
 use objc2_foundation::NSString;
 use objc2_ui_kit::{
-    UIAccessibilityAnnouncementNotification, UIAccessibilityPostNotification,
-    UIAccessibilityScreenChangedNotification, UIView,
+    UIAccessibilityAnnouncementNotification, UIAccessibilityLayoutChangedNotification,
+    UIAccessibilityPostNotification, UIAccessibilityScreenChangedNotification, UIView,
 };
 
 /// Says something once, such as why a sign-in failed. The focus stays where it is.
@@ -15,6 +15,13 @@ pub fn say(text: &str, _: MainThreadMarker) {
             Some(&NSString::from_str(text)),
         );
     }
+}
+
+/// Parts of the screen came or went. A cell remembers what is in it, and would still offer the
+/// buttons that are gone. The focus stays where it is.
+pub fn parts_changed(_: MainThreadMarker) {
+    // SAFETY: a constant on every iOS, and it may come without anything, on the main thread.
+    unsafe { UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, None) };
 }
 
 /// Another screen is shown, and UIKit doesn't know it by itself. The focus goes to `first`.
