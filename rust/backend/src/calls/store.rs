@@ -465,6 +465,7 @@ pub(super) async fn limits(db: &mut PgConnection, call: &Id, user: &Id) -> Resul
 /// Whether this server can carry such a call and the workspace wants it to.
 pub(super) fn available(state: &State, settings: &Settings, kind: CallKind) -> bool {
     livekit::configured(state.env())
+        && state.call_address().is_right()
         && settings.voice_enabled
         && (kind == CallKind::Voice || settings.video_enabled)
 }

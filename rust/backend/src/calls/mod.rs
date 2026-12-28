@@ -1,5 +1,6 @@
 //! Calls: who is in one, who is rung, and the way into its LiveKit room. The
 //! README has the rules and what other features can use.
+mod address;
 mod enter;
 mod grant;
 mod livekit;
@@ -13,6 +14,9 @@ mod unheard;
 mod watch;
 mod webhook;
 
+pub(crate) use address::{
+    Address as MediaAddress, judge as judge_address, missing as missing_address, why_none,
+};
 pub(crate) use meet::*;
 pub(crate) use store::{codec_names, codecs};
 pub use unheard::{Silencer, Unheard, without_speak};

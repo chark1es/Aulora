@@ -254,6 +254,7 @@ struct Inner {
     providers: identity::Cache,
     files: files::Cache,
     connections: people::Connections,
+    call_address: calls::MediaAddress,
     held: Option<String>,
 }
 
@@ -294,6 +295,10 @@ impl State {
     /// The sockets of this process, for presence.
     pub(crate) fn connections(&self) -> &people::Connections {
         &self.0.connections
+    }
+    /// Whether LiveKit sends apps to an address that they can reach.
+    pub(crate) fn call_address(&self) -> &calls::MediaAddress {
+        &self.0.call_address
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
@@ -454,6 +459,7 @@ async fn build(
         providers: identity::Cache::default(),
         files: files::Cache::default(),
         connections: people::Connections::default(),
+        call_address: calls::MediaAddress::default(),
         held,
     }));
     connections::seams::join_drive(&state);

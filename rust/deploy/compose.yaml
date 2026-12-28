@@ -241,6 +241,7 @@ services:
       # The same as LiveKit's, so that nobody shares in a codec that it refuses.
       LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}
       LIVEKIT_STUN_SERVERS: ${LIVEKIT_STUN_SERVERS:-}
+      NODE_IP: ${NODE_IP:-}
       TURN_URLS: ${TURN_URLS:-}
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_TTL_SECONDS: ${TURN_TTL_SECONDS:-}
@@ -366,8 +367,22 @@ services:
     cpus: ${LIVEKIT_CPUS:-0}
     cpu_shares: 2048
     profiles: [calls]
+    # Without an address, calls would connect and stay silent. So LiveKit doesn't start
+    # then, and says what to add. The server offers no calls, and tells owners why. It
+    # waits instead of ending, because Docker would start it again and again.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -n "$$NODE_IP$$STUN_SERVERS" ]; then exec /livekit-server; fi
+        echo "Calls are off, because nobody said at which address apps reach this machine." >&2
+        echo "To turn them on, add this line to .env and deploy again:" >&2
+        echo "  NODE_IP=<public IPv4 address>" >&2
+        trap 'exit 0' TERM INT
+        while :; do sleep 86400 & wait; done
     environment:
       NODE_IP: ${NODE_IP:-}
+      STUN_SERVERS: ${LIVEKIT_STUN_SERVERS:-}
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-unset}: ${LIVEKIT_API_SECRET:-unset}"
       LIVEKIT_CONFIG: |
         port: 7880

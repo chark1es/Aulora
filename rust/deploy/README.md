@@ -89,8 +89,12 @@ would ask STUN servers of Twilio and Google, and send every app there too. Ours 
 | has a public address of its own, as most rented ones | That one, by itself |
 | is in a private network, and its name leads to it there (at home, in an office, over a VPN) | Its own address there, by itself |
 | is behind a router, or the NAT of a cloud | **The public address, and only you can say it.** The installer asks. The router has to pass 7881/tcp and 7882/udp on to this machine |
-| runs on Coolify | Set it there. Nothing looks for it |
+| runs on Coolify, or with Compose by hand | Set it yourself. Nothing looks for it |
 
+- **Without an address there are no calls**, instead of silent ones. LiveKit then doesn't start, and its log has
+  the line to add. Apps offer no calls, and owners see the reason in the overview of the administration.
+- The server also asks LiveKit at each start which address it gives to apps. As long as that is one that only
+  containers reach, it refuses calls, and says so in the same places.
 - If the address changes, set the new one and run `auloractl install`.
 - If your public address changes often, name a STUN server that you trust in `LIVEKIT_STUN_SERVERS` and leave
   `NODE_IP` empty. LiveKit then asks it at each start. Every app in a call asks it too, so whoever runs it

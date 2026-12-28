@@ -78,6 +78,9 @@ webhook:
   every app to Twilio and Google, and it has no way to name none. `LIVEKIT_STUN_SERVERS` changes that. With
   `rtc.use_external_ip` LiveKit asks these servers itself, so that is on only without `NODE_IP` and with
   a server that the operator chose.
+- **An address that apps can reach.** Otherwise calls connect and stay silent, so [address.rs](address.rs) turns
+  them off as if there were no LiveKit: when the bundled one has neither `NODE_IP` nor `LIVEKIT_STUN_SERVERS`,
+  and as long as LiveKit names its own container. The server asks it before it lets anyone in.
 - **The relay is coturn.** LiveKit's own stays off, so its `turn.allow_restricted_peer_cidrs` changes
   nothing there. If the server's address is private, `NODE_IP` opens coturn for that one address. A
   LiveKit of your own with its own relay needs that option, with exactly its address and `/32`.

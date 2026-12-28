@@ -757,8 +757,8 @@ pub const SETTINGS: &[Setting] = &[
         CALLS,
         "NODE_IP",
         "found by the installer",
-        &[To::LiveKit, To::Turn],
-        "The one IPv4 address that apps send sound and pictures to. From there, 7881/tcp and 7882/udp have to lead to this machine. Behind a router or the NAT of a cloud it is the public address, and in a private network this machine's own. The relay then lets packets through to a private one, and to no other private address. The installer sets it where it can tell without asking anyone outside. Calls need it, or `LIVEKIT_STUN_SERVERS`.",
+        &[To::Server, To::LiveKit, To::Turn],
+        "The one IPv4 address that apps send sound and pictures to. From there, 7881/tcp and 7882/udp have to lead to this machine. Behind a router or the NAT of a cloud it is the public address, and in a private network this machine's own. The relay then lets packets through to a private one, and to no other private address. The installer sets it where it can tell without asking anyone outside. Without it and without `LIVEKIT_STUN_SERVERS` there are no calls.",
     ),
     set(
         CALLS,
@@ -1519,6 +1519,14 @@ mod tests {
             for line in [
                 "use_external_ip: ${NODE_IP:+false #}${LIVEKIT_STUN_SERVERS:+true #}false\n",
                 "stun_servers: [${LIVEKIT_STUN_SERVERS:-127.0.0.1:9}]\n",
+            ] {
+                assert!(livekit.contains(line), "{line}");
+            }
+            // Without an address it says what to add, and waits. Ended, Docker would start
+            // it again and again.
+            for line in [
+                "if [ -n \"$$NODE_IP$$STUN_SERVERS\" ]; then exec /livekit-server; fi\n",
+                "while :; do sleep 86400 & wait; done\n",
             ] {
                 assert!(livekit.contains(line), "{line}");
             }

@@ -206,7 +206,7 @@ pub enum Entry {
     Full,
     Ended,
     /// The workspace has calls, or video calls, turned off, or there is no media
-    /// server.
+    /// server that apps can reach.
     Off,
 }
 
