@@ -12,7 +12,7 @@ mod overview;
 mod settings;
 
 #[allow(unused_imports)] // Some wait for the features that will call them.
-pub(crate) use settings::{Limits, PushRelay, environment, limits, push_relay};
+pub(crate) use settings::{Limits, PushRelay, environment, limits, malformed, push_relay};
 
 use crate::{Ctx, Error, Module, Result, Stream, View, access};
 use aulora_api::administration::{

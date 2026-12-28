@@ -15,7 +15,11 @@ use aulora_api::{
     licensing::{GetLicense, License, LicenseState, RemoveKey, SetKey, Verified, path},
 };
 use aulora_crypto::Context;
-use axum::{Json, Router, extract::State as Shared, routing::post};
+use axum::{
+    Json, Router,
+    extract::{State as Shared, rejection::JsonRejection},
+    routing::post,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -282,8 +286,9 @@ pub(crate) async fn seen(db: &mut PgConnection, user: &Id, now: i64) {
 async fn set_key(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<SetKey>,
+    wire: Result<Json<SetKey>, JsonRejection>,
 ) -> Result<Json<License>> {
+    let Json(wire) = wire.map_err(administration::malformed)?;
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
     caller.again(ctx.db(), now, true).await?;

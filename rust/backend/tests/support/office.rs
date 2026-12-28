@@ -67,7 +67,9 @@ pub async fn office(extra: &[(&str, &str)]) -> Option<Office> {
 #[derive(Debug)]
 pub struct Answer {
     pub status: u16,
+    /// Null if it isn't JSON.
     pub body: Value,
+    pub text: String,
 }
 
 impl Answer {
@@ -133,6 +135,7 @@ impl Office {
         Answer {
             status,
             body: serde_json::from_str(&text).unwrap_or(Value::Null),
+            text,
         }
     }
     pub async fn token(&self, user: &str) -> String {

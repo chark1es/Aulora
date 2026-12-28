@@ -3,11 +3,14 @@ mod support;
 
 use aulora_api::{
     Client, Code, Command, Query, Server,
-    access::Demote,
+    access::{Audit, Demote},
     administration::*,
-    identity::{Source, path as auth},
+    identity::{GetMailSettings, GetSignInSettings, Source, path as auth},
+    licensing,
+    operations::{Backups, GetUpdates},
 };
 use aulora_backend::{execute, modules, query, run_next, start};
+use aulora_operator::settings::{SETTINGS, To};
 use serde_json::{Value, json};
 use support::{
     authority::{DAY, LIVEKIT, RELAY},
@@ -442,6 +445,138 @@ async fn a_secret_goes_in_and_never_comes_out() {
     office.drain().await;
     assert!(office.net.take("/health").is_empty());
     office.server.close().await;
+}
+
+/// Every secret of the server has a value of its own here, and none of them may
+/// turn up in anything that a client gets or that is stored for reading.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_secret_leaves_the_server() {
+    let marked: Vec<(&str, String)> = SETTINGS
+        .iter()
+        .filter(|setting| setting.secret && setting.to.contains(&To::Server))
+        // The server really uses these two. The first one is looked for below.
+        .filter(|setting| !["AULORA_ENCRYPTION_KEY", "AULORA_RETIRED_KEYS"].contains(&setting.name))
+        .map(|setting| {
+            (
+                setting.name,
+                format!("deploy-{}", setting.name.to_lowercase()),
+            )
+        })
+        .collect();
+    assert!(marked.iter().any(|(name, _)| *name == "TURN_SECRET"));
+    let mut variables: Vec<(&str, &str)> = marked
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    // So that the checkup has a use for them.
+    variables.extend([
+        ("PUSH_RELAY_URL", RELAY),
+        ("LIVEKIT_API_URL", LIVEKIT),
+        ("LIVEKIT_API_KEY", "aulora"),
+        ("TURN_URLS", "turn:relay.example"),
+    ]);
+    let Some(office) = office(&variables).await else {
+        return;
+    };
+    let mut secrets: Vec<String> = marked.iter().map(|(_, value)| value.clone()).collect();
+    secrets.push(support::KEY.into());
+    let mut said = Vec::new();
+
+    office.drain().await;
+    said.push(views(&office).await);
+    // An owner's own secrets, together with the answers to what was wrong.
+    let mine = "owner-owner-owner";
+    let license = format!("AULORA2_{}", "o".repeat(43));
+    secrets.extend([mine.to_owned(), license.clone()]);
+    let token = office.token("mira").await;
+    let long = mine.repeat(1000);
+    for (route, wire) in [
+        (path::SETTINGS, json!({"set": [["PUSH_RELAY_TOKEN", mine]]})),
+        (path::SETTINGS, json!({"set": [["PUSH_RELAY_TOKEN", long]]})),
+        (path::SETTINGS, json!({ "set": mine })),
+        (licensing::path::KEY, json!({"key": [license]})),
+        (licensing::path::KEY, json!(license)),
+        (
+            path::SETTINGS,
+            json!({"set": [["PUSH_RELAY_TOKEN", format!("a\n{mine}")]]}),
+        ),
+        (path::SETTINGS, json!({"set": [["PUSH_RELAY_URL", mine]]})),
+        (path::SETTINGS, json!({"set": [["TURN_TTL_SECONDS", mine]]})),
+        (path::SETTINGS, json!({"set": [["TURN_SECRET", mine]]})),
+        (auth::SETTINGS, json!({"set": [["OIDC_ISSUER", mine]]})),
+        (licensing::path::KEY, json!({"key": format!("{license}!")})),
+    ] {
+        let answer = office.post(route, Some(&token), wire).await;
+        assert_ne!(answer.status, 200, "{answer:?}");
+        said.push(answer.text);
+    }
+    let pair = json!([["PUSH_RELAY_URL", RELAY], ["PUSH_RELAY_TOKEN", mine]]);
+    change(&office, pair, json!([])).await.ok();
+    let sign_in = json!({"set": [["GITHUB_CLIENT_ID", "id"], ["GITHUB_CLIENT_SECRET", mine]]});
+    let answer = office.post(auth::SETTINGS, Some(&token), sign_in).await;
+    said.push(answer.ok().to_string());
+    let key = json!({ "key": license });
+    let answer = office.post(licensing::path::KEY, Some(&token), key).await;
+    said.push(answer.ok().to_string());
+
+    // While everything works, while everything answers wrongly, and while
+    // nothing answers.
+    for (status, down) in [(None, false), (Some(500), false), (None, true)] {
+        office.net.trick(|tricks| {
+            tricks.status = status;
+            tricks.down = down;
+        });
+        office.server.advance(HOUR);
+        office.drain().await;
+        said.push(views(&office).await);
+    }
+    for table in [
+        "audit_log",
+        "stream_events",
+        "receipts",
+        "jobs",
+        "checkup",
+        "license",
+        "license_report_keys",
+        "instance_overrides",
+        "setting_overrides",
+    ] {
+        said.push(office.dump(table).await);
+    }
+    for text in &said {
+        for secret in &secrets {
+            assert!(!text.contains(secret), "{secret} is in {text}");
+        }
+    }
+    // The names are there, so this did look at the right places.
+    assert!(said.iter().any(|text| text.contains("PUSH_RELAY_TOKEN")));
+    office.server.close().await;
+}
+
+/// Everything about the server that an owner can ask for.
+async fn views(office: &Office) -> String {
+    let (caller, _) = office.server.sign_in("mira").await;
+    let mut all = String::new();
+    for name in [
+        GetOverview::NAME,
+        GetEnvironment::NAME,
+        GetDeadJobs::NAME,
+        GetSignInSettings::NAME,
+        GetMailSettings::NAME,
+        licensing::GetLicense::NAME,
+        licensing::GetUsage::NAME,
+        Backups::NAME,
+        GetUpdates::NAME,
+        Audit::NAME,
+    ] {
+        let answer = query(&office.server.state, &caller, name, json!({})).await;
+        all.push_str(
+            &answer
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                .to_string(),
+        );
+    }
+    all
 }
 
 #[tokio::test(flavor = "multi_thread")]

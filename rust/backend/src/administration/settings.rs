@@ -14,7 +14,10 @@ use aulora_api::{
 };
 use aulora_crypto::{Context, scope};
 use aulora_operator::settings::{SETTINGS, Setting, To};
-use axum::{Json, extract::State as Shared};
+use axum::{
+    Json,
+    extract::{State as Shared, rejection::JsonRejection},
+};
 use serde_json::json;
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,18 +40,14 @@ enum Kind {
     Relays,
 }
 
+/// Which ones are secret is said once, in the operator's list of settings.
 struct Variable {
     key: &'static str,
     kind: Kind,
-    secret: bool,
 }
 
 const fn variable(key: &'static str, kind: Kind) -> Variable {
-    Variable {
-        key,
-        kind,
-        secret: false,
-    }
+    Variable { key, kind }
 }
 
 /// What may be changed here. Sign-in and mail settings have their own places.
@@ -56,11 +55,7 @@ const fn variable(key: &'static str, kind: Kind) -> Variable {
 static CATALOG: [Variable; 8] = [
     variable("PUSH_RELAY_ENABLED", Kind::Boolean),
     variable("PUSH_RELAY_URL", Kind::Url),
-    Variable {
-        key: "PUSH_RELAY_TOKEN",
-        kind: Kind::Text,
-        secret: true,
-    },
+    variable("PUSH_RELAY_TOKEN", Kind::Text),
     variable("AULORA_SERVER_ID", Kind::Text),
     variable("TURN_URLS", Kind::Relays),
     variable("TURN_TTL_SECONDS", Kind::Number(60, 86_400)),
@@ -265,12 +260,18 @@ fn locked(state: &State) -> bool {
     state.env().get("AULORA_ALLOW_UI_ENV_OVERRIDES") == Some("false")
 }
 
+/// The rejection's own words can quote what was sent, and that can be a secret.
+pub(crate) fn malformed(_: JsonRejection) -> Error {
+    Error::invalid("The request has missing or malformed fields.")
+}
+
 /// Applies an owner's changes together.
 pub(super) async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<ChangeOverrides>,
+    wire: Result<Json<ChangeOverrides>, JsonRejection>,
 ) -> Result<Json<()>> {
+    let Json(wire) = wire.map_err(malformed)?;
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
     caller.again(ctx.db(), now, true).await?;
@@ -478,7 +479,6 @@ mod tests {
         for variable in &CATALOG {
             let setting = aulora_operator::settings::find(variable.key).unwrap();
             assert!(setting.to.contains(&To::Server), "{}", variable.key);
-            assert_eq!(setting.secret, variable.secret, "{}", variable.key);
         }
     }
 
