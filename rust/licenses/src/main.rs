@@ -131,8 +131,9 @@ const REVIEWED: &[&str] = &[
     "SQLite",
     "AndroidX RecyclerView",
     "Droid Sans Fallback",
+    "PDFium",
 ];
-const PLANNED: &[&str] = &["PDFium", "LibreOffice", "LiveKit"];
+const PLANNED: &[&str] = &["LibreOffice", "LiveKit"];
 const REQUIREMENTS: &str = include_str!("../../m0b/requirements.txt");
 
 fn verify_components(inventory: &Value) -> usize {
