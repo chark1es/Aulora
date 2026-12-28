@@ -816,6 +816,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-desktop-board",
  "aulora-desktop-notes",
+ "aulora-drive-gpui",
  "aulora-feature",
  "aulora-local-files",
  "aulora-player",
@@ -892,6 +893,40 @@ dependencies = [
  "quick-xml",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aulora-drive"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-clean",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-drive-gpui"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-drive",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
 ]
 
 [[package]]

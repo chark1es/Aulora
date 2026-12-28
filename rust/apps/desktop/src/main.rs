@@ -3,6 +3,8 @@ mod board_tests;
 mod body;
 mod chat;
 mod desktop;
+#[cfg(test)]
+mod drive_tests;
 mod instance;
 mod motion;
 #[cfg(test)]

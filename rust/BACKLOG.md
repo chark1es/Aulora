@@ -120,6 +120,14 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - An annotation that was saved can't be removed or changed.
 - Text that only a font program explains reads as unknown.
 
+## Files section of the native apps
+
+1.x has neither of these, and the feature audit asks for neither.
+
+- **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
+  (`GoogleChange::AddTab` and the two after it).
+- **Two versions side by side.** Someone who decides between two versions looks at one after the other.
+
 ## Drive sync (M0d slices 3a, 3b and 4)
 
 The [sync engine](files/sync/README.md) has run only against its fake, and the
