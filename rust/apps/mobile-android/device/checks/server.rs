@@ -434,6 +434,27 @@ fn signed_in(phone: &Phone) -> Outcome {
 }
 
 /// Nothing of the account is left, also in the next process.
+/// This server has no calls, so nobody can come into one here. The button is there once the
+/// server has said so, and a press on it tells why, without taking away what someone writes.
+pub fn explains_calls(phone: &Phone) -> Outcome {
+    const WORDS: &str = "On my way";
+    signed_in(phone)?;
+    let row = phone.find_start("Mira Solen")?;
+    phone.press(row.label())?;
+    field(phone, MESSAGE)?;
+    phone.set_text(MESSAGE, WORDS)?;
+    press_button(phone, "Call")?;
+    phone.find_start("Calls aren")?;
+    let left = field(phone, MESSAGE)?;
+    ensure!(left == WORDS, "the field holds “{left}” now");
+    let held = phone.counters_of(MAIN)?["call"];
+    ensure!(
+        held == 0,
+        "the app keeps the sound for a call that isn’t there"
+    );
+    phone.set_text(MESSAGE, "")
+}
+
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     press_button(phone, "Account")?;

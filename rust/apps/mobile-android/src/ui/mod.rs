@@ -1,6 +1,7 @@
 //! The kinds of screen that draw what `aulora-screens` describes: a form, a list, the messages
 //! of a conversation, all emojis, and texts that stay.
 
+mod call;
 mod emoji;
 mod form;
 mod list;
@@ -31,6 +32,8 @@ pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Res
     host.show(env, |env, number| {
         let screen: Rc<dyn Screen> = if let Some(room) = &view.shape.room {
             Rc::new(talk::Talk::new(env, host, app, view, room, number)?)
+        } else if view.shape.call {
+            Rc::new(call::CallScreen::new(env, host, app, view, number)?)
         } else if view.shape.emojis {
             Rc::new(emoji::Emojis::new(env, host, app, view, number)?)
         } else if view.shape.paper.is_some() {

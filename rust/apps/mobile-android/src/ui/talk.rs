@@ -556,6 +556,14 @@ impl Screen for Talk {
         &self.base.root
     }
 
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
+    }
+
     /// The lines over the field belong to it.
     fn room(&self, style: &Style) -> jint {
         const LINE: f32 = 28.;

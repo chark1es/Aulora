@@ -129,12 +129,7 @@ pub fn update(env: &mut Env, context: &Context, phase: Phase) -> Result<()> {
 }
 
 /// Puts it in place of the one with the same number.
-pub fn show(
-    env: &mut Env,
-    context: &Context,
-    id: jint,
-    notification: &Notification,
-) -> Result<()> {
+pub fn show(env: &mut Env, context: &Context, id: jint, notification: &Notification) -> Result<()> {
     manager(env, context)?.notify(env, id, notification)
 }
 

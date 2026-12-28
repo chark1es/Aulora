@@ -136,6 +136,14 @@ impl Screen for Form {
         &self.base.root
     }
 
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
+    }
+
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
         if let Some((kind, cursor, keyboard)) = self.app.take_cursor()
             && let Some((_, field)) = self.fields.iter().find(|(own, _)| *own == kind)

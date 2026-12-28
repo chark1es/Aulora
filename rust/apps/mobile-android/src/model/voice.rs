@@ -254,7 +254,10 @@ mod tests {
     #[test]
     fn a_call_waits_for_a_phone_call_and_ends_for_what_stays() {
         assert_eq!(sound(FOCUS_LOSS_TRANSIENT), Some(Sound::Interrupted));
-        assert_eq!(sound(FOCUS_LOSS_TRANSIENT_CAN_DUCK), Some(Sound::Interrupted));
+        assert_eq!(
+            sound(FOCUS_LOSS_TRANSIENT_CAN_DUCK),
+            Some(Sound::Interrupted)
+        );
         assert_eq!(sound(FOCUS_GAIN), Some(Sound::Returned));
         assert_eq!(sound(FOCUS_LOSS), Some(Sound::Ended));
         assert_eq!(sound(99), None);

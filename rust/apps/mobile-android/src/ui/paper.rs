@@ -322,6 +322,14 @@ impl Screen for PaperScreen {
         &self.base.root
     }
 
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
+    }
+
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
         for field in &self.fields {
             let listener = SearchListener::new(env, host.id, self.number)?;
