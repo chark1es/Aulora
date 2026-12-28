@@ -214,7 +214,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
-| Later: settings | 43 kB (now 38 kB) |
+| Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: administration | 73 kB (now 69 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
