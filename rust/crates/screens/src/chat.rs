@@ -153,6 +153,9 @@ pub enum Hint {
     /// The same for the camera, with [`Client::camera`]. Say in the system's question that others
     /// in a call will see them.
     Camera,
+    /// Show the small window with a picture of the call. Say with [`Client::floats`] once it is
+    /// there, and once it is gone.
+    Float,
     /// A short sound in a call, and how loud, up to 100.
     Cue(Cue, u8),
     /// A short vibration, because someone chose something. Never the only sign of it, and never

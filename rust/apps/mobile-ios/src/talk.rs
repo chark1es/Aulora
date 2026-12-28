@@ -934,6 +934,7 @@ impl Talk {
                 | Hint::Shared(_)
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::Float
                 | Hint::Cue(..)
                 | Hint::Tick
                 | Hint::KeepCalls(_)

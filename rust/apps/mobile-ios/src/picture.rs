@@ -3,6 +3,7 @@
 //! The engine brings each picture on a thread of its own, and [`Painter`] hands it to iOS right
 //! there. Nothing of that waits for the main thread or gives it something to do, except when a
 //! picture stands differently than the last one: see [`Turned`].
+use std::cell::Cell;
 use std::ptr::{NonNull, null, null_mut};
 use std::slice;
 use std::sync::Arc;
@@ -42,7 +43,7 @@ use objc2_foundation::{NSArray, ns_string};
 use objc2_quartz_core::CATransaction;
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIAccessibilityTraitButton, UIControl,
-    UIControlEvents, UIFontTextStyleFootnote, UILabel,
+    UIControlEvents, UIFontTextStyleFootnote, UILabel, UIView,
 };
 
 use crate::app;
@@ -237,6 +238,8 @@ pub struct Picture {
     name: Retained<UILabel>,
     layer: Retained<AVSampleBufferDisplayLayer>,
     turned: Arc<Turned>,
+    /// The small window has the picture, and its place in the call stays empty.
+    is_away: Cell<bool>,
 }
 
 impl Picture {
@@ -289,6 +292,7 @@ impl Picture {
             name,
             layer,
             turned: Arc::new(Turned::new(move || turn::wake(turn))),
+            is_away: Cell::new(false),
         };
         this.dress();
         this
@@ -330,10 +334,43 @@ impl Picture {
         Box::new(move |planes| painter.draw(&planes))
     }
 
-    /// Puts it there, the right way up.
+    /// Puts its place there. The picture goes with it, unless the small window has it.
     pub fn place(&self, area: CGRect) {
         self.frame.setFrame(area);
-        let CGSize { width, height } = area.size;
+        if !self.is_away.get() {
+            self.fit(area.size);
+        }
+    }
+
+    /// Moves the picture into this view, or lets it follow that view's size. What draws it stays
+    /// the same, so not one picture is lost.
+    pub fn go(&self, into: &UIView) {
+        if !self.is_away.replace(true) {
+            into.layer().addSublayer(&self.layer);
+        }
+        self.fit(into.bounds().size);
+    }
+
+    /// Back into the call. [`Picture::place`] comes next.
+    pub fn come_back(&self) {
+        if self.is_away.replace(false) {
+            // Below the name.
+            self.frame.layer().insertSublayer_atIndex(&self.layer, 0);
+        }
+    }
+
+    pub fn is_away(&self) -> bool {
+        self.is_away.get()
+    }
+
+    /// In pixels, the way it stands. Nothing before the first one came.
+    pub fn shape(&self) -> Option<(u32, u32)> {
+        let pose = self.turned.take()?;
+        Some(pose.rotation.upright(pose.size))
+    }
+
+    /// Fills this much, the right way up.
+    fn fit(&self, CGSize { width, height }: CGSize) {
         // A picture that never came lies as if it were upright.
         let pose = self.turned.take();
         let is_sideways = pose.is_some_and(|pose| pose.rotation.is_sideways());
@@ -363,5 +400,7 @@ impl Picture {
 
     pub fn close(&self) {
         self.frame.removeFromSuperview();
+        // It may be in the small window, and not in the frame.
+        self.layer.removeFromSuperlayer();
     }
 }

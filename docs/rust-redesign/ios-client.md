@@ -109,7 +109,10 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
 2. **Seeing others:** their cameras and shared screens, on the stage of `client-calls`. A shared screen can be made
    larger, and each picture is only loaded as large as its tile.
 3. **The own camera,** front and back. It is off while the app is in the background, and the others see that.
-4. **Picture-in-picture** while another app is in front.
+4. **Picture-in-picture** while another app is in front. It opens by itself for whoever leaves the app while they see
+   the call, and with a button. It shows what is in front, or a shared screen, or the first other person with a camera,
+   and nothing else is loaded meanwhile. The own camera stays off there. iOS wouldn't let it film either, without the
+   background mode "voip" or a permission from Apple.
 5. **Sharing the phone's screen.** iOS runs this in a process of its own, a broadcast extension, which may use about
    50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
    done well for 2.0, the owner decides on this one point.

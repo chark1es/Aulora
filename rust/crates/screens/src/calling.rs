@@ -27,7 +27,7 @@ use crate::{
     before::way_in,
     camera::{Camera, Own, trouble},
     chat::Hint,
-    seeing::Seen,
+    seeing::{Seen, main},
     tuning::Tuning,
     view::{Action, Button, Face, Shape, View},
 };
@@ -61,6 +61,8 @@ pub enum Act {
     Camera(bool),
     /// The front camera instead of the one at the back, or the other way round.
     TurnAround,
+    /// Shows one picture in a small window, over everything.
+    Float,
     /// They want the camera on, although everyone will see what is behind them.
     Reveal,
 }
@@ -165,6 +167,8 @@ pub struct Call {
     pub is_deafened: bool,
     /// Nothing if this app has none.
     pub camera: Option<Camera>,
+    /// Whether there is a picture for a small window, and this app can show one.
+    pub can_float: bool,
     /// Something else has the sound. Nobody hears them, and what they chose stays.
     pub is_interrupted: bool,
     /// They want to be heard, and the system hasn't been asked for the microphone yet. It can
@@ -224,6 +228,9 @@ impl Call {
             .camera
             .filter(|_| self.state.is_none() || self.since.is_some());
         all.extend(camera.into_iter().flat_map(Camera::buttons));
+        if self.can_float {
+            all.push((Act::Float, "Small window"));
+        }
         all.push((Act::Leave, "Leave call"));
         all
     }
@@ -236,6 +243,9 @@ pub(crate) struct Calling {
     pub tuning: Tuning,
     pub seen: Seen,
     pub camera: Own,
+    /// See [`Client::with_small_window`].
+    pub can_float: bool,
+    pub floats: bool,
     stage: Stage,
     /// The system's answer, once it was asked.
     pub microphone: Option<bool>,
@@ -426,6 +436,7 @@ impl Client {
             return None;
         }
         let channel = live.and_then(|live| live.channel.as_ref());
+        let stage = self.stage(account, &view);
         Some(Call {
             account: number,
             title: title(account, channel),
@@ -435,7 +446,8 @@ impl Client {
             },
             since: live.map(|live| live.started_at),
             people: people(account, &view),
-            stage: self.stage(account, &view),
+            can_float: calling.can_float && main(&stage).is_some(),
+            stage,
             is_muted: view.media.muted,
             is_deafened: view.media.deafened,
             camera: calling.camera.describe(&view),
@@ -561,6 +573,7 @@ impl Client {
             Act::Camera(on) => self.turn_camera(account, *on),
             Act::TurnAround => self.turn_around(),
             Act::Reveal => self.reveal(account),
+            Act::Float => self.hints.push(Hint::Float),
             Act::Mute(true) => {
                 self.calling.wants = false;
                 self.order(account, Command::Mute(true));

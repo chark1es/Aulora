@@ -20,7 +20,7 @@ desktop has its own screens.
 | [`reacting`](src/reacting.rs) | All emojis, to react with one |
 | [`calling`](src/calling.rs), [`before`](src/before.rs) | The call that someone is in, and the page before one in a voice channel |
 | [`camera`](src/camera.rs) | One's own camera in a call: the questions before it goes on, front and back, and when it goes off |
-| [`seeing`](src/seeing.rs) | The pictures of others in a call: where they stand, how large they are loaded, and their way to the screen |
+| [`seeing`](src/seeing.rs) | The pictures of others in a call: where they stand, how large they are loaded, their way to the screen, and the one for a small window |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`alerts`](src/alerts.rs), [`reach`](src/reach.rs) | Notices of the system, and whether a server can wake this phone |

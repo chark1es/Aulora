@@ -531,6 +531,7 @@ mod tests {
             is_muted: true,
             is_deafened: false,
             camera: None,
+            can_float: false,
             is_interrupted: false,
             wants_microphone: false,
             transcript: None,
