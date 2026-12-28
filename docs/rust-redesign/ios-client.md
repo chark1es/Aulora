@@ -113,9 +113,7 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
    the call, and with a button. It shows what is in front, or a shared screen, or the first other person with a camera,
    and nothing else is loaded meanwhile. The own camera stays off there. iOS wouldn't let it film either, without the
    background mode "voip" or a permission from Apple.
-5. **Sharing the phone's screen.** iOS runs this in a process of its own, a broadcast extension, which may use about
-   50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
-   done well for 2.0, the owner decides on this one point.
+5. **Sharing the phone's screen.** See [the proposal](#sharing-the-screen), which the owner decides on first.
 
 Two rules for the pictures of calls, from a freeze on the desktop. `aulora_screens::seeing` keeps both, for both phones,
 with a test for each that forces the bad order. On an iPhone the pictures go from the engine's threads straight to iOS,
@@ -141,6 +139,41 @@ part, on both phones. 1.9.2 leaves the choices for calls in `migration/v1/choice
 - A test shows that nothing goes on by itself, and that nothing is sent before the yes.
 - Until an app has said what 1.x left, with `Client::calls_from_1x`, the camera asks as well. "Nothing" is an answer too,
   so an app says it at every start.
+
+### Sharing the screen
+
+**A proposal, not decided yet.** Since iOS 27 there are two ways, and Apple has marked the older one as deprecated.
+
+| | iOS 27 and later: [ScreenCaptureKit][sck] | iOS 12 to 26: [a broadcast extension][picker] |
+| --- | --- | --- |
+| Where it runs | In the app, as on a Mac | In a second process, with a limit of about 50 MB |
+| How pictures get into the call | Straight to the engine | Through a shared folder of both, made smaller first |
+| How someone begins | iOS's own picker: this app, another one, or everything | iOS's own button and sheet |
+| What Apple wants | The background mode `screen-capture` | A new app ID, its profile, and the app group |
+| Future | Apple's way from now on | Deprecated since iOS 27, and still there |
+
+**Proposed: only the first way.** Whoever has an older iOS reads "Sharing your screen needs iOS 27." when they press the
+button. They still see what others share. The second way would be a second program for iPhones that become fewer, with
+the most fragile part of all: iOS ends that process without a word if it uses too much memory.
+
+- **1.x:** by its code, an iPhone has the button there, and no extension that iOS would need for it. So probably nobody
+  could share an iPhone's screen with 1.x. Somebody with 1.x on an iPhone can confirm that in a minute.
+- **The person decides each time.** Only iOS's picker starts it. The app shows that the screen is shared for as long as it
+  is, with a button to end it, also in the line above other screens. It ends with the call, whichever way that ends, and
+  a test goes through all ways out as for the camera.
+- **No sound of other apps at first.** It would go into the call beside the voice, and nobody hears yet how that sounds.
+
+What nobody knows before it is tried on a real iPhone with iOS 27:
+
+- whether the app can be built with the Xcode that we use now (26.2), which doesn't know this part of iOS 27. If not,
+  the build needs Xcode 27 first
+- whether Apple's review accepts the background mode `screen-capture` for calls without a question
+- how warm the phone gets, and whether the call's sound suffers
+
+If older versions of iOS have to be able to share as well, the second way comes on top of the first, not instead of it.
+
+[sck]: https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-on-ios
+[picker]: https://developer.apple.com/documentation/replaykit/rpsystembroadcastpickerview
 
 ### When the app isn't in front
 
