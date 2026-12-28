@@ -11,7 +11,7 @@ use aulora_web_shell::Route;
 use leptos::prelude::*;
 
 /// What the message mentions, under the names that they have now. Tracks them.
-pub fn names_of(mentions: &Mentions) -> Names {
+fn names_of(mentions: &Mentions) -> Names {
     let workspace = workspace();
     let list = |ids: &[Id], name: &dyn Fn(&Id) -> Option<String>| -> Vec<(Id, String)> {
         ids.iter()

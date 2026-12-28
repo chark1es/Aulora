@@ -177,7 +177,7 @@ impl Change {
         // For what one picks: somebody else has picked something else meanwhile.
         macro_rules! pick {
             ($field:ident, $wanted:expr) => {{
-                let wanted = $wanted.clone();
+                let wanted = *$wanted;
                 if new.$field == wanted {
                     return Next::Nothing;
                 }
@@ -233,7 +233,7 @@ pub(crate) fn applied(card: &Card, change: &UpdateCard) -> Card {
     macro_rules! take {
         ($($field:ident => $($place:ident).+),+ $(,)?) => {
             $(if let Some(value) = &change.$field {
-                next.$($place).+ = value.clone();
+                next.$($place).+.clone_from(value);
             })+
         };
     }
