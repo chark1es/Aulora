@@ -47,7 +47,11 @@ pub fn boards(shell: Shell) -> AnyView {
                         });
                     }
                 }
-                StreamUpdate::Closed(_) => closed.set(true),
+                // Nobody sees their names any more either.
+                StreamUpdate::Closed(_) => {
+                    list.set(None);
+                    closed.set(true);
+                }
                 _ => {}
             }
         })));
