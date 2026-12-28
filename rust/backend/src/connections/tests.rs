@@ -20,10 +20,20 @@ use aulora_api::{
     Code,
     github::{GetPreview, Preview, Reason},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::sync::Mutex;
 use world::{HOUR, MINUTE, Person, World};
 
 const GOOGLE: &str = "g-mira";
 const MAIN: &str = "mira@example.com";
+
+/// Every review request that notifications heard of, with whose it is.
+static HEARD: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+pub(super) fn heard(user: &Id, key: &str) {
+    let news = (user.to_string(), key.to_owned());
+    HEARD.lock().unwrap().push(news);
+}
 
 async fn prepared() -> Option<(World, Person)> {
     let world = World::new().await?;
@@ -155,6 +165,72 @@ async fn a_notification_reads_its_entry_for_its_owner() {
     let other = waiting(state, &mut db, &theo.id, &key).await.unwrap();
     assert!(other.is_none());
     drop(db);
+    world.server.close().await;
+}
+
+/// The queue names its entries by a keyed fingerprint, which another key makes
+/// anew. That isn't a new review request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_encryption_key_announces_nothing_again() {
+    let Some((world, _)) = prepared().await else {
+        return;
+    };
+    // The news is kept for all tests at once, so this one has its own person.
+    let nora = world.member("nora").await;
+    let state = &world.server.state;
+    let news = || -> Vec<String> {
+        let heard = HEARD.lock().unwrap();
+        let hers = heard.iter().filter(|(user, _)| user == "nora");
+        hers.map(|(_, key)| key.clone()).collect()
+    };
+    let key = async || -> String {
+        sqlx::query_scalar("SELECT key FROM github_queue")
+            .fetch_one(state.pool())
+            .await
+            .unwrap()
+    };
+    world
+        .connect(&nora, Service::Github, Access::Write, "1")
+        .await;
+    world.drain().await;
+    let ask = |number: u64| {
+        let mut octo = world.net.octo.lock().unwrap();
+        let hers = json!([{"id": 1, "login": "mira"}]);
+        octo.change("octo/app", number, "requested_reviewers", hers);
+    };
+    ask(2);
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    let before = key().await;
+    assert_eq!(news(), [before.as_str()]);
+
+    let old = format!(r#"{{"1":{{"AULORA_ENCRYPTION_KEY":"{}"}}}}"#, support::KEY);
+    let env = state
+        .env()
+        .with("AULORA_ENCRYPTION_KEY", &STANDARD.encode([1; 32]))
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "2")
+        .with("AULORA_RETIRED_KEYS", &old);
+    crate::keys::rotate_to(state, &env).await.unwrap();
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    // One entry, under its new name, and found by it.
+    let after = key().await;
+    assert_ne!(before, after);
+    let mut db = state.pool().acquire().await.unwrap();
+    let found = waiting(state, &mut db, &nora.id, &after).await.unwrap();
+    assert_eq!(found.unwrap().item.title, "A change");
+    drop(db);
+    assert_eq!(news(), [before.as_str()]);
+
+    // A new request is still news.
+    {
+        let mut octo = world.net.octo.lock().unwrap();
+        octo.open("octo/app", 3, true, 1, "Another change");
+    }
+    ask(3);
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    assert_eq!(news().len(), 2);
     world.server.close().await;
 }
 
