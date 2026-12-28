@@ -16,7 +16,8 @@ The browser client drives it in [`web.rs`](../../web/crates/client/src/web.rs).
 ## Driving a connection
 
 Tell the `Connection` what happened and what time it is, in milliseconds from any fixed start.
-Use a clock that goes on while the device sleeps. Each call returns a list of `Effect`s. Carry
+Use a clock that goes on while the device sleeps and never goes back, such as Android's
+`elapsedRealtime`. The time of day isn't one. Each call returns a list of `Effect`s. Carry
 them out in order.
 
 This client runs in a page. One that sends its token with the socket's request uses
@@ -99,6 +100,15 @@ know the account before connecting, say so with `belongs_to`.
 **With a store**, pass its cursor to `subscribe`. Send what is in its outbox with `transmit` and
 `check`: they send an operation once and just as it is, and the store decides about another try.
 `command` is for everything that needn't survive a restart, and tries again by itself.
+
+**Limits** keep a long time offline from ending in a flood:
+
+| Limit | Why |
+| --- | --- |
+| 8 operations without an answer at once, `command` and `transmit` together | The server works on them one after the other. The outbox can hold any number, because it is on disk, but it sends no faster than this: `transmit` returns no effect while there is no room |
+| 100 waiting in `command`, and 1 MiB | They are only in memory. 1 MiB is four of the largest frames that the server takes, which is also the largest operation in the outbox (256 KiB), or sixty messages of the longest kind (4,000 characters). Whatever is over the limit fails at once |
+| 256 KiB for one operation | The server closes the connection on a larger frame |
+| 30 seconds for the answer to one operation | Then it is sent again under the same ID, five times at most. The outbox has its own, shorter pauses |
 
 **`News::Closed`** means that access is gone for certain, so purge what was held for that stream.
 **`News::Delayed`** is every other reason. Keep everything: the connection asks again by itself, and
