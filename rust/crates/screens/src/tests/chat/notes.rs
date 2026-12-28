@@ -928,15 +928,37 @@ fn whoever_leaves_reads_first_that_a_note_is_not_saved() {
 #[test]
 fn a_note_that_an_earlier_run_left_unsaved_counts_too() {
     let a = note("a", 1, "one");
-    let mut phone = Phone::with_notes(&[&a]);
-    phone.begin(&a);
-    phone.typed(&paper("a"), 1, "one two");
-    phone.call(Client::pause);
-    // Nobody opens notes in this run.
-    let mut phone = phone.again();
+    let left = || {
+        let mut phone = Phone::with_notes(&[&a]);
+        phone.begin(&a);
+        phone.typed(&paper("a"), 1, "one two");
+        // Nobody opens notes in the next run.
+        for _ in 0..3 {
+            phone.act(&Action::Back);
+        }
+        assert_eq!(phone.heading(), "Ridgeline");
+        phone.call(Client::pause);
+        phone
+    };
+    // Without a connection the phone says no more than it knows.
+    let perhaps = "Whatever you haven’t sent or saved yet will be lost.";
+    let mut phone = left().restart();
+    for text in leaving(&mut phone) {
+        assert!(text.starts_with(perhaps), "{text}");
+    }
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(true, &[], false)));
+    phone.grant(&ALL);
     for text in leaving(&mut phone) {
         let words = "Changes to notes that aren’t saved yet will be lost.";
         assert!(text.starts_with(words), "{text}");
+    }
+
+    // Notes have been switched off since. The words wait to be copied, and are nowhere else.
+    let mut phone = left().again();
+    assert_eq!(phone.heading(), "What you wrote");
+    for text in leaving(&mut phone) {
+        assert!(text.starts_with(perhaps), "{text}");
     }
 }
 

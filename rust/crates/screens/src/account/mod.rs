@@ -514,7 +514,12 @@ impl Client {
         let has_none = has_words == Some(false) && own.lists.has_all_channels();
         let has_messages =
             writes || files.any(|(number, _)| *number == account) || has_words == Some(true);
-        let may_have_more = !has_none || !settings.changed_pages().is_empty();
+        // What somebody wrote where they can't be any more waits for them to copy it, and is
+        // nowhere else.
+        let mut rescued = self.rescued.iter();
+        let may_have_more = !has_none
+            || !settings.changed_pages().is_empty()
+            || rescued.any(|(number, _)| *number == account);
         match (has_messages, self.sections.notes.has_unsaved(account)) {
             (true, Some(false)) => Loss::Messages,
             (false, Some(true)) if !may_have_more => Loss::Notes,
