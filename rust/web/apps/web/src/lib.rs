@@ -109,6 +109,9 @@ pub fn start() {
             parts::CARD,
             parts::NOTE,
             parts::NOTES,
+            parts::LINKS,
+            parts::PLANNING,
+            parts::MEETINGS,
             parts::BOARD,
         ],
         ..Options::new(features(), sign_in)
