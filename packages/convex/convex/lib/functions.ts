@@ -11,11 +11,11 @@ import { ConvexError } from "convex/values";
 import { internal } from "../_generated/api";
 import {
   type ActionCtx,
+  type MutationCtx,
   action as rawAction,
   httpAction as rawHttpAction,
   internalAction as rawInternalAction,
   internalMutation as rawInternalMutation,
-  type MutationCtx,
   mutation as rawMutation,
 } from "../_generated/server";
 import { assertNotFrozen, FROZEN_MESSAGE, type FreezePhase, frozenResponse } from "./freeze";
