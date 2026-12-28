@@ -6,6 +6,7 @@ mod conversation;
 mod counts;
 mod directory;
 mod line;
+mod linked;
 mod outbox;
 mod room;
 mod row;
@@ -15,15 +16,19 @@ mod thread;
 mod when;
 mod write;
 
-use aulora_web_shell::{Badge, Feature, Place, Route, Shell, View};
+pub use linked::{Linked, shared};
+
+use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View};
 use aulora_web_workspace::for_members;
 use directory::Directory;
 use leptos::prelude::*;
 use thread::ThreadList;
 
-/// Once, after the workspace's `begin`.
-pub fn begin(shell: Shell) {
+/// Once, after the workspace's `begin`. `cards` is the part that draws what is under a
+/// message with a link to GitHub.
+pub fn begin(shell: Shell, cards: Part) {
     room::begin();
+    linked::begin(cards);
     counts::begin();
     outbox::begin(shell);
     search::begin(shell);

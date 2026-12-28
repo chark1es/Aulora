@@ -24,7 +24,9 @@ pub fn begin(shell: Shell) {
     ROOT.set(Some((shell, owner)));
 }
 
-pub(crate) fn root() -> (Shell, Owner) {
+/// What lives as long as the page belongs to this owner, and not to the first view that
+/// happens to need it.
+pub fn page_owner() -> (Shell, Owner) {
     ROOT.with_borrow(|root| root.clone().expect("begin ran first"))
 }
 

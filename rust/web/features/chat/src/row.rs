@@ -1,6 +1,12 @@
 //! One message in a timeline. Its parts are drawn apart, so that a reaction
 //! doesn't redraw the text, and a button that was just pressed stays.
-use crate::{actions::Actions, line::Line, room::Room, when};
+use crate::{
+    actions::Actions,
+    line::Line,
+    linked::{Under, has_link},
+    room::Room,
+    when,
+};
 use aulora_api::{
     Id,
     chat::{Message, Quote, React, System},
@@ -44,6 +50,7 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
     let quote = Memo::new(move |_| message.with(|m| m.reply_to.clone()));
     let system = first.system.clone();
     let text = Memo::new(move |_| message.with(|m| (m.body.clone(), m.mentions.clone())));
+    let linked = part(has_link);
     let files = Memo::new(move |_| message.with(|m| m.attachments.len()));
     let (author, at) = (first.author.clone(), first.at);
     let named = author.clone();
@@ -70,6 +77,9 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
             }}
             <Show when=move || edited.get()>
                 <span class="hint">"(edited)"</span>
+            </Show>
+            <Show when=move || linked.get()>
+                <Under shell=room.shell message />
             </Show>
             {reactions(room, message)}
             {(!is_thread).then(|| replies(room, message))}

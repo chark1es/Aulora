@@ -1,5 +1,5 @@
 //! Which accounts this person has connected. Every section that needs one asks here.
-use crate::root;
+use crate::page_owner;
 use aulora_api::{
     Id,
     connections::{Connection, Connections, Service, State},
@@ -29,7 +29,7 @@ pub fn links() -> Links {
     if let Some(links) = LINKS.get() {
         return links;
     }
-    let (shell, owner) = root();
+    let (shell, owner) = page_owner();
     // The page owns it, and not the view that happens to be the first.
     let links = owner.with(|| Links::new(shell));
     LINKS.set(Some(links));
@@ -86,6 +86,11 @@ impl Links {
     /// somebody else. Tracks it.
     pub fn grant(self, service: Service) -> Option<Id> {
         self.active(service)?.id
+    }
+
+    /// The same, for work that isn't drawn.
+    pub fn grant_untracked(self, service: Service) -> Option<Id> {
+        untrack(|| self.grant(service))
     }
 
     /// Reads them again.

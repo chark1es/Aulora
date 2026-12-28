@@ -330,6 +330,7 @@ dependencies = [
  "aulora-web-board",
  "aulora-web-chat",
  "aulora-web-connections",
+ "aulora-web-github",
  "aulora-web-identity",
  "aulora-web-notes",
  "aulora-web-shell",
@@ -466,6 +467,24 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "aulora-web-github"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-connections",
+ "aulora-web-chat",
+ "aulora-web-client",
+ "aulora-web-connections",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "leptos",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

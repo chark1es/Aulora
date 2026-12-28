@@ -12,6 +12,7 @@ fn features() -> Vec<Box<dyn View>> {
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::BOARDS, parts::BOARD)),
         Box::new(Later(parts::LIBRARY, parts::NOTES)),
+        Box::new(Later(parts::GITHUB_PAGES, parts::GITHUB)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
         Box::new(Later(parts::SETTINGS, parts::PREFERENCES)),
@@ -25,7 +26,7 @@ fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell);
     aulora_web_connections::begin(shell);
-    aulora_web_chat::begin(shell);
+    aulora_web_chat::begin(shell, parts::GITHUB_CARDS);
 }
 
 fn sign_in(shell: Shell) -> AnyView {
@@ -52,6 +53,8 @@ pub fn start() {
             parts::PREFERENCES,
             parts::PEOPLE,
             parts::BOARD_SETTINGS,
+            parts::GITHUB_CARDS,
+            parts::GITHUB,
             parts::CARD,
             parts::NOTE,
             parts::NOTES,

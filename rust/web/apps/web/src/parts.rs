@@ -85,3 +85,11 @@ part!(note, draw_note, NOTE, |shell, place| {
         |place| aulora_web_notes::one(shell, place),
     )
 });
+pub const GITHUB_PAGES: aulora_web_github::GitHub = aulora_web_github::GitHub { list: GITHUB_LIST };
+part!(github, draw_github, GITHUB, feature!(GITHUB_PAGES));
+part!(github, draw_github_list, GITHUB_LIST, |shell, _| {
+    aulora_web_github::list(shell)
+});
+part!(github_cards, draw_github_cards, GITHUB_CARDS, |shell, _| {
+    aulora_web_github::cards(shell)
+});
