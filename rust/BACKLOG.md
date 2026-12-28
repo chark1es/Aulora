@@ -159,8 +159,9 @@ No single thing did it. The tables of `weigh` for both, in bytes of Brotli, wher
 | Functions of the browser that only a part calls, but that the first file imports | 2,200 | all six |
 | `aulora_web_shell::frame`, `shell` and `part` | 2,600 | #379, #382 and #300 |
 
-Begin with what nobody needs there: `rescue` and most of `aulora_web_meetings` can be loaded when they are asked, and
-`rooms` only has to say that a call is there. The limits of what calls and meetings share are far too high since the same
+Begin with what nobody needs there. What calls ask of meetings and of the workspace can go into the part for calls, and
+so can the list of who is in a call: the first screen only has to know what draws it. `rescue` has to stay: it reads what
+somebody wrote just before a lost channel is deleted, and that never waits for a download. The limits of what calls and meetings share are far too high since the same
 bundle (24,898 of 80,000, and 33,699 of 52,000), because more of it is now in the parts of calls. Lower them then too.
 
 ## Files section of the native apps
