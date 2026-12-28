@@ -169,15 +169,55 @@ export interface SendWebPushDeps {
   readonly ttlSeconds?: number;
 }
 
+const REQUEST_TIMEOUT_MS = 10_000;
+
+/** Names that only exist inside a network. No public authority certifies them. */
+const INTERNAL_NAME =
+  /(?:^|\.)(?:localhost|local|internal|intranet|private|corp|home|lan|home\.arpa|test|invalid|onion)$/;
+
+/**
+ * Whether the server may contact this endpoint. A client registered it, so it is
+ * untrusted. Browsers only hand out `https` URLs with a public name.
+ *
+ * Convex can't look a name up, so a public name that points to a private address
+ * gets through. The certificate check still fails there, unless that service
+ * has a valid certificate for the name.
+ */
+export function isPushEndpointAllowed(endpoint: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  return (
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    host.includes(".") &&
+    // An IPv4 address, in the one form that URL parsing leaves, or an IPv6 one.
+    !/^[\d.]+$|^\[/.test(host) &&
+    !INTERNAL_NAME.test(host)
+  );
+}
+
 /**
  * Sends one empty-body Web Push. Empty payloads need no RFC 8291 encryption,
  * so this stays inside the runtime's Web Crypto surface.
+ *
+ * Never throws for a bad endpoint or a failed request, so one subscription can't
+ * keep the next from being sent.
  */
 export async function sendWebPush(
   subscription: WebPushSubscription,
   config: VapidConfig,
   deps: SendWebPushDeps = {},
 ): Promise<WebPushSendResult> {
+  if (!isPushEndpointAllowed(subscription.endpoint)) {
+    // As if it had expired: trying again can't help.
+    return { ok: false, status: 0, gone: true };
+  }
   const fetchImpl = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now;
   const audience = new URL(subscription.endpoint).origin;
@@ -186,13 +226,21 @@ export async function sendWebPush(
     audience,
     nowSeconds: Math.floor(now() / 1000),
   });
-  const response = await fetchImpl(subscription.endpoint, {
-    method: "POST",
-    headers: {
-      TTL: String(deps.ttlSeconds ?? DEFAULT_TTL_SECONDS),
-      Authorization: `vapid t=${jwt}, k=${config.publicKey}`,
-    },
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(subscription.endpoint, {
+      method: "POST",
+      headers: {
+        TTL: String(deps.ttlSeconds ?? DEFAULT_TTL_SECONDS),
+        Authorization: `vapid t=${jwt}, k=${config.publicKey}`,
+      },
+      // A redirect could lead into the server's own network.
+      redirect: "manual",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    return { ok: false, status: 0, gone: false };
+  }
   return {
     ok: response.ok,
     status: response.status,

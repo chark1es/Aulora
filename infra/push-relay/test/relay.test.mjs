@@ -172,9 +172,10 @@ test("returns 502 when a provider rejects delivery", async () => {
 test("unifiedpush provider posts content-free ids to the device endpoint", async () => {
   const calls = [];
   const provider = createUnifiedPushProvider({
-    fetchImpl: async (url, init) => {
-      calls.push({ url: String(url), body: JSON.parse(init.body) });
-      return new Response("", { status: 202 });
+    resolve: async () => [{ address: "93.184.215.14", family: 4 }],
+    send: async ({ url, body }) => {
+      calls.push({ url: String(url), body: JSON.parse(body) });
+      return 202;
     },
   });
   const result = await provider.deliver({

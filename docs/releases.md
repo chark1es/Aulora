@@ -574,3 +574,17 @@ and no clock, so Convex serves it from its cache until a request, the freeze or 
 settings change. A check-in writes one small row every 5 minutes. That row has its own table, so it only
 refreshes `backups.status`, which the open Backups panel uses. A `settle` job runs every
 15 minutes only while a request is open.
+
+## Push endpoints
+
+Clients register the URLs that pushes go to, so servers treat them as untrusted.
+
+- **Push relay, UnifiedPush.** Up to release 1.9.1 it sent a request to any URL. It now needs
+  `https` and public addresses, connects only to the addresses it checked, and follows no
+  redirect. **A UnifiedPush server on a home network stops getting wakes until it is listed in
+  `UNIFIEDPUSH_ALLOWED_HOSTS`.** Name this in the release notes. A refusal is answered with 410:
+  every released server repeats a broadcast wake after any other error but 404.
+- **Web Push from the server.** It needs `https` and a public host name, and follows no redirect.
+  Endpoints that browsers hand out meet this. Convex can't look names up, so a public name that
+  points to a private address isn't noticed. The request then still fails, unless that service has
+  a valid certificate for the name.

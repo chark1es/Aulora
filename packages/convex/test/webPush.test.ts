@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   base64UrlToBytes,
   buildVapidJwt,
   bytesToBase64Url,
+  isPushEndpointAllowed,
   parseSubscription,
   sendWebPush,
   type VapidConfig,
@@ -128,6 +129,60 @@ describe("sendWebPush", () => {
     expect(headers.TTL).toBe("2419200");
     expect(headers.Authorization).toContain(`vapid t=`);
     expect(headers.Authorization).toContain(`, k=${config.publicKey}`);
+    expect(calls[0]?.init.redirect).toBe("manual");
+  });
+
+  it("contacts only https endpoints with a public name", async () => {
+    const { config } = await makeVapidKeys();
+    const fakeFetch = vi.fn(async () => new Response("", { status: 201 }));
+    for (const endpoint of [
+      "http://push.example.com/x",
+      "https://minio:9000/x",
+      "https://localhost/x",
+      "https://nas.local/x",
+      "https://router.home.arpa./x",
+      "https://127.0.0.1/x",
+      "https://2130706433/x",
+      "https://[::1]/x",
+      "https://[::ffff:10.0.0.1]/x",
+      "https://user:password@push.example.com/x",
+      "not a url",
+    ]) {
+      expect(isPushEndpointAllowed(endpoint), endpoint).toBe(false);
+      const result = await sendWebPush({ ...SUBSCRIPTION, endpoint }, config, {
+        fetch: fakeFetch as unknown as typeof fetch,
+      });
+      // "gone" keeps the delivery from being repeated.
+      expect(result).toEqual({ ok: false, status: 0, gone: true });
+    }
+    expect(fakeFetch).not.toHaveBeenCalled();
+    for (const endpoint of [
+      "https://fcm.googleapis.com/fcm/send/x",
+      "https://updates.push.services.mozilla.com/wpush/v2/x",
+      "https://web.push.apple.com/x",
+      "https://wns2-par02p.notify.windows.com/w/?token=x",
+    ]) {
+      expect(isPushEndpointAllowed(endpoint), endpoint).toBe(true);
+    }
+  });
+
+  it("reports a redirect or a failed request instead of following or throwing", async () => {
+    const { config } = await makeVapidKeys();
+    const redirect = (async () =>
+      new Response("", { status: 307, headers: { location: "http://minio:9000/" } })) as typeof fetch;
+    expect(await sendWebPush(SUBSCRIPTION, config, { fetch: redirect })).toEqual({
+      ok: false,
+      status: 307,
+      gone: false,
+    });
+    const offline = (async () => {
+      throw new TypeError("connection refused");
+    }) as typeof fetch;
+    expect(await sendWebPush(SUBSCRIPTION, config, { fetch: offline })).toEqual({
+      ok: false,
+      status: 0,
+      gone: false,
+    });
   });
 
   it("flags an expired subscription as gone", async () => {
