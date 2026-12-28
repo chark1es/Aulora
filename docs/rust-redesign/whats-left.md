@@ -3,14 +3,16 @@
 Updated 28 December 2026, from the code and the open pull requests. Start here.
 [The execution plan](execution.md) says who builds what and under which rules.
 The full plan is in [the architecture decision](architecture.md), and every
-feature is listed in [the feature audit](feature-audit.md).
+feature is listed in [the feature audit](feature-audit.md). [Its state in every client](feature-status.md) is a page of
+its own.
 
 ## Where things stand
 
 **Nothing of 2.0 has been released.** The released app is 1.x, in TypeScript with Convex. All
-milestones are being built in parallel. The server and the desktop app have nearly everything that
-2.0 needs. The web client and the phones have less, and most of what they lack is in open pull
-requests. M1 has had its reviews, and those of M2 to M5 have begun.
+milestones are being built in parallel. The server and all clients have nearly everything that 2.0
+needs. Much of it is still in five bundles that aren't merged: the server (#389), the phones (#390), the web
+(#391), the desktop (#385), and documents (`rust/engine-gaps`). **This page counts them as there.** M1 has had
+its reviews, and those of M2 to M5 have begun.
 
 CI has tested all of this with made-up data. **Nobody has used it on real computers, on real phones
 or with real accounts at Google, GitHub or Apple yet.**
@@ -35,33 +37,62 @@ or with real accounts at Google, GitHub or Apple yet.**
 | | Desktop | Web | iPhone and Android |
 | --- | --- | --- | --- |
 | Sign in, channels, conversations, threads, search | Yes | Yes | Yes |
-| Files in messages | Yes | #276, #306 | Yes |
-| Calls | Yes, with sharing and a small window on top | Yes, without the small window | Sound on the iPhone. Android: #324. Pictures: #342, #344 |
-| People, joining and beginning conversations | Yes | Yes | #308, #339 |
-| Boards, notes | Yes | Yes | #277, #287 |
-| Meetings | Yes, with guests and transcripts | #252, #300 | Not begun |
-| GitHub, calendar, connected accounts | Yes | #281, #312, #314 | Not begun |
-| Files and Drive | Yes, with editing and marks in PDFs | Not begun, except files on cards and notes | Not begun |
-| Notices, "For you" | Yes | #303 | Yes |
-| Own account and settings | Yes | Yes | #296 |
-| Administration, bots | Yes. Reading a bot's changes before it runs: #315 | Yes | Not planned for phones |
-| Taking over what the 1.x app had | Yes | Not needed | #299 |
+| Pictures of people, the workspace's logo | Yes | **Missing.** Written in #325 | Yes |
+| Files in messages | Yes | Yes | Yes, but sound and film don't play in the app |
+| Calls | Yes, but nobody hears why their camera goes off on a poor connection | Yes, with backgrounds and a small window | The same as on the desktop, and few settings. An iPhone can't share its screen |
+| Meetings | Yes, with guests and transcripts | Yes, with guests and transcripts | Yes. Guests' links and the library aren't planned for phones |
+| Boards, notes | Yes | Yes | Yes |
+| GitHub, calendar, connected accounts | Yes | Yes | Yes |
+| Files and Drive | Yes, with editing and marks in PDFs | Yes, to read. Editing isn't planned for 2.0 | Yes, to read. Google Drive is written in `rust/phones-google` |
+| Notices, "For you" | Yes | Yes | Yes |
+| Own account and settings | Yes | Yes | Yes |
+| Administration, bots | Yes | Yes | Not planned for phones |
+| Taking over what the 1.x app had | Yes | Yes | Yes |
 
-#348 combines #296 and #308, and #329 several of the web's.
+**Written, and in none of the bundles** when this was read: `rust/web-pictures` (#325, being brought up to date),
+`rust/phones-google`, `rust/web-end-link`, `rust/web-drive-history`, `rust/web-calendar-limited`, and two fixes in
+`rust/documents-gate`.
+
+## What 1.x has and 2.0 doesn't
+
+Sorted by how much people of 1.x would miss it. Small is a rule or a control, medium goes through several parts, and
+large needs a program or a decision of its own.
+
+| | What | Where | Size | State |
+| --- | --- | --- | --- | --- |
+| 1 | Pictures of people, one's own picture, and the workspace's logo (F08, R03) | Web | Medium | Written in #325 |
+| 2 | Playing sound and film in the app (F04, M04) | Both phones | Medium | Open. Android now opens them in another app after saving. On an iPhone, the sheet for saving can do that |
+| 3 | Bots whose code runs on the server (T05, T06) | Server | Large | Waits for Q2. They stand still after a move |
+| 4 | Hearing that one's camera was lowered or turned off for the connection, and "Undo" (V14) | Desktop, phones | Small | Open. The engine has `View::reduction` and `Command::UndoReduction`, and only the web shows them |
+| 5 | Settings for calls: push-to-talk, volumes, gate, noise, echo, mirroring, camera quality, joining with the camera (V10) | Both phones | Medium | Open. Only "Join muted" is there. What of it a phone needs has to be decided |
+| 6 | Pasting a picture into a message (M04) | Android | Medium | Open. The field needs Java of its own for it |
+| 7 | One's own messages on the right (D03) | Desktop | Medium | Waits for Q8. The web has it. Most parts of a message are as wide as the window there. The choice from 1.x doesn't come along either: `choices.json` hasn't got it |
+| 8 | Sorting notes by title, or by when they were made (M09) | Both phones | Small | Open |
+| 9 | Guides, settings and downloads on the website (P01, P03, P04) | Website | Large | Open. All 19 guides are about 1.x. Whoever moves a server has only [the README](../../rust/deploy/README.md) |
+| 10 | Phones without Apple or Google are woken (N06) | Server | Small | Needs [another image of the relay](../../rust/BACKLOG.md#the-bundled-push-relay-serves-no-unifiedpush) |
+| 11 | Voice isolation (V12) | Desktop, web | Large | Waits for Q8. The desktop doesn't say that it takes something else |
+| 12 | Sharing an iPhone's screen (V08) | iPhone | Large | Waits for the owner. By its code, [it probably never worked in 1.x](ios-client.md#sharing-the-screen) |
+| 13 | A swipe from a conversation to its members, and more ticks under the finger (M01) | Both phones | Small | Open. The members are in the menu |
+
+Nobody notices that the transcriber is still the Python program (H09, waits for Q1).
+
+**The release matrix asks for more than 1.x had.** Of that, Google Drive on the phones is written, and nothing else was
+found missing. Not asked for, and there on the desktop and the web: the pages of a PDF in a message, which phones only save
+(medium, since they draw those of Drive already), and who reacted (small).
 
 ## Everything left, by milestone
 
 | Milestone | Left to do |
 | --- | --- |
 | M0 · Prove the risky parts | Checkpoint B on real computers, the call between two devices (M0e), the live tests with Google (M0d, M0f), and the owner's sign-off |
-| M1 · Desktop shell and import | What needs real computers: frame times, screen readers, input methods, several displays |
+| M1 · Desktop shell and import | What needs real computers: frame times, screen readers, input methods, several displays. [Each demand and its test](desktop-gate.md), also for the desktop's part of M3 and M5 |
 | M2 · Accounts, sync and migration | The reviews' findings. The last release of 1.x in `RELEASE`, then a rehearsal with it |
 | M3 · Chat and meetings | The reviews' findings. Two real devices in a call, and a forced relay on a real network |
 | M4 · Work screens | The reviews' findings. Google Drive and Microsoft Office for real |
-| M5 · Administration and rehearsal | The reviews' findings. The desktop packages and their updates (#273, #278). The rehearsal with every client |
-| M6 · iOS, M8 · Android | The open pull requests in the table above, and then what they lack. Signed packages for the stores |
+| M5 · Administration and rehearsal | The reviews' findings. Desktop packages with the owner's keys. The rehearsal with every client |
+| M6 · iOS, M8 · Android | [What they lack](#what-1x-has-and-20-doesnt), and Google Drive. Signed packages for the stores |
 | M7 · Android spike | Passed on emulators. [Two real phones](../../rust/apps/mobile-android/README.md) are still to come |
-| M9 · Web and guests | The open pull requests in the table above. The small window for calls, sharing sound, and backgrounds. [Its plan](web-work.md) |
+| M9 · Web and guests | Pictures of people (#325). Real browsers, phones and screen readers. [Its plan](web-work.md) |
 | M10 · Release 2.0 | 1.9.2 first, then [what a release needs](releasing-2.md#what-only-the-owner-can-provide). `desktop`, `android` and `ios` aren't ready in [`parts.json`](../../rust/deploy/release/parts.json), so nothing can go out yet |
 
 [The plan](architecture.md#milestones-through-release) has the details and the conditions for each one.

@@ -116,6 +116,39 @@ iOS starts for a push, and iPhones show "New Aulora message" for each one
       an iPhone shows a silent "Open Aulora to see what is new." for something that was read already, and during a pause
 - [ ] Google: the data safety form below, and the address where people ask for their account to be deleted
 
+**To try on real phones.** Neither CI nor a simulator can show these
+
+You need an iPhone, an Android phone, and one workspace on both. The film and the sound of the address
+`demo.aulora.example` do for the last two, without any server: enter any email and password, and open `design`.
+
+*Which films and sounds play*
+
+1. On each phone, film something for ten seconds with its own camera. Record your voice for ten seconds too, with Voice
+   Memos on the iPhone and the recorder on the Android phone.
+2. Send all four into the same channel, and an MP3 as well.
+3. On **both** phones, tap each message, then **Open** and **Play**.
+
+- [ ] All five play on the iPhone, with picture and sound, and none lies on its side
+- [ ] The same on the Android phone
+- [ ] If one doesn't play, the app says what is missing, and **Save** still works. Note the phone and the file
+
+*The silent iPhone*
+
+1. Turn the volume up. Then silence the iPhone, with the switch on its side or the Action button.
+2. Open `Waves.wav` in `design`, and tap **Play**.
+
+- [ ] You hear a soft tone that comes and goes, although the iPhone is silent
+- [ ] Go back while it plays. It is quiet at once
+
+*A film while the phone is turned*
+
+1. Allow the phone to turn its screen, in the control center or the quick settings.
+2. Open `Sunrise.mp4` in `design`, and tap **Play**.
+3. Turn the phone on its side, and back again. Do the same on the other phone.
+
+- [ ] The sun goes on rising from where it was, without beginning again
+- [ ] The picture isn't stretched, and the buttons are still there. On its side you may have to scroll to them
+
 ## Google's data safety form
 
 Google calls everything collected that leaves the phone, also when it goes to a server that the person chose. Compare

@@ -833,6 +833,12 @@ impl Boards {
         }
     }
 
+    /// Every text that someone hasn't finished, as the store has it, and on which board.
+    pub(crate) fn left_words(&self) -> impl Iterator<Item = (&Id, &Words, &str)> {
+        let all = self.left.iter();
+        all.map(|((board, of), words)| (board, of, words.as_str()))
+    }
+
     fn keep_words(&mut self, board: Id, of: Words, text: String) {
         let place = (board.clone(), of.clone());
         if text.is_empty() {

@@ -62,6 +62,34 @@ pub(super) fn begin(phone: &Phone) -> Outcome {
     field(phone, ADDRESS).map(drop)
 }
 
+/// A link that starts the app comes another way than one that finds it open. Neither goes on by
+/// itself.
+pub fn follows_links(phone: &Phone) -> Outcome {
+    begin(phone)?;
+    phone.shell(&format!("am force-stop {APP}"))?;
+    for (how, server) in [("starts", "one.example.org"), ("finds", "two.example.org")] {
+        // The name at the end only says for whom it is. The app's own filter has to take it.
+        phone.shell(&format!(
+            "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE \
+             -d aulora://connect?server={server} {APP}"
+        ))?;
+        let wanted = format!("https://{server}");
+        phone.until(
+            &format!("{wanted}, from a link that {how} the app"),
+            20,
+            || {
+                let nodes = phone.app()?;
+                let is_there = nodes
+                    .iter()
+                    .any(|node| node.hint == ADDRESS && node.text == wanted);
+                Ok(is_there.then_some(()))
+            },
+        )?;
+        phone.find_start("Enter the address")?;
+    }
+    Ok(())
+}
+
 /// A title can have the same words as the button.
 pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
@@ -836,6 +864,61 @@ pub fn explains_calls(phone: &Phone) -> Outcome {
     phone.set_text(MESSAGE, "")
 }
 
+/// The last rows of a page can be below what is in view.
+fn to_the_end(phone: &Phone) -> Outcome {
+    phone.settled()?;
+    let count = phone.app()?.iter().find_map(|node| node.rows);
+    phone.scroll_to(count.ok_or("there is no list")? - 1)
+}
+
+/// How many colors the picture of the app has in Android's list of open apps. The app is in front
+/// again afterwards.
+fn in_open_apps(phone: &Phone, name: &str) -> Outcome<usize> {
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(2));
+    phone.shell("input keyevent KEYCODE_APP_SWITCH")?;
+    sleep(Duration::from_secs(3));
+    phone.picture(name)?;
+    let colors = phone.colors()?;
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(1));
+    open(phone)?;
+    to_the_end(phone)?;
+    Ok(colors)
+}
+
+/// Android's list of open apps shows nothing of the page, and in the app itself somebody can
+/// still take a picture of it.
+pub fn hides_itself(phone: &Phone) -> Outcome {
+    const HIDING: &str = "Hide Aulora in the app switcher";
+    /// A page with words has at least so many colors.
+    const WORDS: usize = 8;
+    signed_in(phone)?;
+    press_button(phone, "Account")?;
+    to_the_end(phone)?;
+    let shown = in_open_apps(phone, "open-apps-shown")?;
+    ensure!(
+        shown >= WORDS,
+        "the list of open apps has no page to begin with, only {shown} colors"
+    );
+    let turn = || phone.press(phone.find_start(HIDING)?.label());
+    if !leaves_out("hide") {
+        turn()?;
+    }
+    let hidden = in_open_apps(phone, "open-apps-hidden")?;
+    ensure!(
+        hidden < WORDS,
+        "the list of open apps still shows the page, in {hidden} colors"
+    );
+    let inside = phone.colors()?;
+    ensure!(
+        inside >= WORDS,
+        "nobody can take a picture in the app itself: it has {inside} colors"
+    );
+    // As it was, for the other checks.
+    turn()
+}
+
 /// Nothing of the account is left, also in the next process.
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
@@ -848,6 +931,7 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     })?;
     phone.press("Back")?;
     phone.settled()?;
+    to_the_end(phone)?;
     // Whoever looks for the end of their account finds a question first.
     phone.press("Delete account, For good, with everything that is only yours")?;
     phone.find("Delete your account?")?;

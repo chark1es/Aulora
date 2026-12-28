@@ -149,6 +149,9 @@ pub enum Hint {
         mime: Option<String>,
         size: u64,
     },
+    /// Open the file that the app saved last in another app that can show it. It is this one of
+    /// a message, by its account. Only an app that calls [`Client::saved`] gets it.
+    OpenSaved(u64, Id),
     /// Add the files that another app shares to this conversation, as if they had been picked
     /// here. It comes once after [`Client::share`].
     Shared(Room),
@@ -180,6 +183,9 @@ pub enum Hint {
     /// Write this into a plain file of the app, in place of what was there, for
     /// [`Client::use_call_settings`] at the next start. It has nothing that somebody wrote.
     KeepCalls(String),
+    /// The same with a file of its own, for [`Client::use_hiding`]. If that fails, say
+    /// [`UNKEPT`](crate::hiding::UNKEPT). What counts now is in [`Client::hides_itself`].
+    KeepHiding(String),
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
     /// Open this app's page in the phone's store.
@@ -866,7 +872,10 @@ impl Client {
                 // Its reactions become buttons, or stop being any.
                 let may = row.is_some_and(|row| may_react(row.message));
                 let look = row.map_or(0, |row| self.look_of(room.account, &row.message.author));
-                let who = renamed.wrapping_add(look);
+                let plays = row.map_or(0, |row| {
+                    self.plays_look(room.account, &row.message.attachments)
+                });
+                let who = renamed.wrapping_add(look).wrapping_add(plays);
                 let cards = row.map_or(0, |row| self.cards_look(room.account, &row.message.id));
                 (
                     key.seq,
@@ -931,6 +940,13 @@ impl Client {
             Jump::Unread => talk.first_unread(now),
             Jump::Newest => talk.newest(&room.place(), now),
         })
+    }
+
+    pub(crate) fn follow_thread(&mut self, room: &Room, on: bool, now: Now) -> Vec<Do> {
+        let Some(root) = room.thread.clone() else {
+            return vec![];
+        };
+        self.with(room, now, |talk, now| talk.follow_thread(root, on, now))
     }
 
     /// Whether the reply that someone writes goes to the channel too. Nothing where that can't
@@ -1049,6 +1065,9 @@ impl Client {
         }
         if said.text != Text::Deleted {
             said.cards = self.cards(room.account, &said.message);
+        }
+        for file in &mut said.files {
+            file.plays = self.how_it_plays(room.account, &file.id, file.kind);
         }
         let row = line(self.talk(room)?, room).and_then(|line| line.row(at));
         if let Some(row) = row {
@@ -1584,7 +1603,17 @@ impl Client {
                     let more = channel.map(|_| Button::other(more, "More"));
                     call.into_iter().chain(more).collect()
                 } else {
-                    vec![]
+                    // Before the thread is here, nobody knows which of the two it is.
+                    let known = thread.filter(|thread| thread.line.is_loaded());
+                    let follow = known.map(|thread| {
+                        let words = if thread.following {
+                            "Unfollow"
+                        } else {
+                            "Follow"
+                        };
+                        Button::other(Action::Follow(room.clone(), !thread.following), words)
+                    });
+                    follow.into_iter().collect()
                 },
                 goes_back: true,
                 is_list: true,

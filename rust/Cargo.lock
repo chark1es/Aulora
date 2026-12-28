@@ -942,6 +942,7 @@ dependencies = [
  "aulora-desktop-board",
  "aulora-desktop-notes",
  "aulora-desktop-people",
+ "aulora-drive",
  "aulora-drive-gpui",
  "aulora-feature",
  "aulora-for-you",
@@ -1027,6 +1028,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-avatars",
+ "aulora-client-chat",
  "aulora-feature",
  "aulora-local-files",
  "aulora-people",
@@ -1287,6 +1289,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-media-kind"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-mobile-android"
 version = "0.1.0"
 dependencies = [
@@ -1300,6 +1306,7 @@ dependencies = [
  "aulora-client-notices",
  "aulora-from-1x-phone",
  "aulora-media",
+ "aulora-media-kind",
  "aulora-screens",
  "aulora-storage",
  "aulora-tokens",
@@ -1464,7 +1471,9 @@ dependencies = [
 name = "aulora-player"
 version = "0.1.0"
 dependencies = [
+ "aulora-media-kind",
  "aulora-ui-gpui",
+ "dispatch2",
  "gpui",
  "image",
  "libloading",
@@ -1533,6 +1542,7 @@ dependencies = [
  "aulora-from-1x",
  "aulora-from-1x-phone",
  "aulora-media",
+ "aulora-media-kind",
  "aulora-notebook",
  "aulora-notices",
  "aulora-people",

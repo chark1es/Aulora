@@ -27,9 +27,11 @@ use aulora_screens::{
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
     drive::Goes,
+    hiding::UNKEPT,
     input::Change,
     paper::{Format, Page, Typing},
     pictures::{Key, Pictures, What},
+    playing::Track,
     reacting::{Picker, Support, Tone},
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
@@ -49,9 +51,11 @@ use jni::{
 use crate::{
     android::*,
     call,
-    files::{Chosen, Done, Files, Held, Saving},
+    files::{Chosen, Done, Files, Held, Saved, Saving},
+    hiding,
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
+    play,
     reminders::Reminders,
     screen, small, sounds,
     ui::{self, Drawn},
@@ -95,10 +99,14 @@ const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
+const NOT_OPENED: &str = "No app on this phone opens this file. It is in Downloads.";
 const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the key into yours.";
 const NO_BROWSER: &str = "No app on this phone opens that link";
 /// Where people get a newer version, as in 1.x.
 const STORE: &str = "https://play.google.com/store/apps/details?id=dev.spwnd.aulora";
+
+/// How often the controls of a player are brought up to date, in milliseconds.
+const BEAT: u64 = 250;
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -131,6 +139,9 @@ pub struct App {
     files: Files,
     /// What 1.x has left on this phone. Nothing without a folder for what this app keeps.
     past: Option<Disk>,
+    pub playing: play::Desk,
+    /// The same as `timer`, while something plays.
+    beat: Timer,
     pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
@@ -148,6 +159,8 @@ pub struct App {
     photos: Option<PathBuf>,
     /// What someone chose for calls on this phone.
     tuning: Option<PathBuf>,
+    /// Whether they hide the app in the list of open apps.
+    hiding: Option<PathBuf>,
     /// Calls [`App::news`] when something wants to happen later, and when that is.
     timer: Timer,
     /// One for each activity that is there. A replacement can start before the old one
@@ -165,6 +178,8 @@ pub struct App {
     field: RefCell<Option<(ui::At, Option<usize>, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
+    /// The file that was saved last, for whoever opens it.
+    saved: RefCell<Option<Saved>>,
     context: Global<Context<'static>>,
     notices: notices::Files,
     reminders: Reminders,
@@ -236,6 +251,8 @@ struct Window {
     is_small: Cell<bool>,
     was_small: Cell<bool>,
     told: small::Told,
+    /// Whether Android may take pictures of it for the list of open apps.
+    hiding: hiding::Told,
 }
 
 fn random<const N: usize>() -> Option<[u8; N]> {
@@ -288,8 +305,11 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
     client.version(VERSION);
     let tuning = folder.as_deref().map(|folder| folder.join("calls"));
-    let kept = tuning.as_deref().and_then(kept_calls);
+    let kept = tuning.as_deref().and_then(kept_text);
     client.use_call_settings(kept.as_deref());
+    let hiding = folder.as_deref().map(|folder| folder.join("hiding"));
+    let kept = hiding.as_deref().and_then(kept_text);
+    client.use_hiding(kept.as_deref());
     match emojis(env) {
         Ok(support) => client.draws_emojis(support),
         // Then all are offered, also those that this phone shows as a box.
@@ -315,6 +335,8 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         stores: RefCell::new(stores),
         files,
         past: past(env, &context, folder.as_deref())?,
+        playing: play::Desk::new(),
+        beat: Timer::new(env)?,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
         stage: RefCell::default(),
@@ -323,10 +345,12 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         shared: RefCell::default(),
         photos: photo_folder(env, &context),
         tuning,
+        hiding,
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
         field: RefCell::new(None),
         moves: RefCell::default(),
+        saved: RefCell::default(),
         windows: RefCell::default(),
         view: RefCell::new(None),
         asked: Cell::new(None),
@@ -410,7 +434,7 @@ fn engine(_: &mut Env, _: &Context) -> Option<MakeHosts> {
 }
 
 /// Nothing if there is no such file. One that can't be read isn't the same: then it's empty.
-fn kept_calls(file: &Path) -> Option<String> {
+fn kept_text(file: &Path) -> Option<String> {
     match fs::read_to_string(file) {
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         read => Some(read.unwrap_or_default()),
@@ -534,6 +558,8 @@ impl App {
         // Also without an activity, because a call goes on without one.
         call::follow(env, self)?;
         self.follow_ring(env)?;
+        let beat = play::follow(env, self)?.then_some(now.ticks + BEAT);
+        self.beat.set(env, beat)?;
         self.load_pictures(env)
     }
 
@@ -665,6 +691,9 @@ impl App {
                     // Whoever listens hears who comes and goes.
                     Hint::Cue(cue, volume) => sounds::cue(cue, volume),
                     Hint::KeepCalls(text) => self.keep_calls(&text),
+                    Hint::KeepHiding(text) => {
+                        self.keep_hiding(&text);
+                    }
                     // Nobody has to see this, and it isn't said again in this run.
                     Hint::Leave1x { messages } => self.leave_1x(messages),
                     Hint::Forget1x { user, address } => self.forget_1x(&user, &address),
@@ -691,12 +720,14 @@ impl App {
                 | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
+                | Hint::OpenSaved(..)
                 | Hint::Choose(..)
                 | Hint::Shared(_)
                 | Hint::Store
                 | Hint::Tick
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::KeepHiding(_)
                 | Hint::Screen => {
                     after.push(hint);
                 }
@@ -708,6 +739,8 @@ impl App {
                 to => self.moves.borrow_mut().push(to),
             }
         }
+        let hides = self.client.borrow().hides_itself();
+        window.hiding.follow(env, &window.host.activity, hides);
         let is_small = window.is_small.get();
         let is_in_call = self.call().is_some_and(|call| call.is_on());
         if is_small && !(view.shape.call && is_in_call) {
@@ -793,6 +826,15 @@ impl App {
                     env.exception_clear();
                     NO_BROWSER.to_owned()
                 }
+                Hint::KeepHiding(text) => {
+                    if !self.keep_hiding(&text) {
+                        self.run(env, |client, _| {
+                            client.inform(UNKEPT);
+                            vec![]
+                        })?;
+                    }
+                    continue;
+                }
                 Hint::Say(text) => text,
                 Hint::Tick => {
                     // A value of `HapticFeedbackConstants`. Android asks the person's settings.
@@ -832,6 +874,19 @@ impl App {
                 } => {
                     self.save(env, account, &file, (name, mime))?;
                     continue;
+                }
+                Hint::OpenSaved(account, file) => {
+                    let saved = self.saved.borrow();
+                    let what = What::message(&file);
+                    let saved = saved
+                        .as_ref()
+                        .filter(|own| (own.account, &own.what) == (account, &what));
+                    let Some(saved) = saved else { continue };
+                    if open_saved(env, activity.as_ref(), saved).is_ok() {
+                        continue;
+                    }
+                    env.exception_clear();
+                    NOT_OPENED.to_owned()
                 }
                 // The phone's own app for files has the photos too.
                 Hint::Choose(account, card, _) => {
@@ -1103,6 +1158,7 @@ impl App {
                 self.files.save(Saving {
                     account,
                     load,
+                    what: what.clone(),
                     owner,
                     name,
                     mime,
@@ -1254,6 +1310,12 @@ impl App {
     /// The activity that is there, if there is one.
     pub fn front(&self) -> Option<Rc<Host>> {
         self.newest().map(|window| window.host.clone())
+    }
+
+    /// False if it only counts until the app ends.
+    fn keep_hiding(&self, text: &str) -> bool {
+        let file = self.hiding.as_deref();
+        file.is_some_and(|file| net::replace(file, text.as_bytes()).is_ok())
     }
 
     fn keep_calls(&self, text: &str) {
@@ -1485,6 +1547,8 @@ impl App {
         let left_behind = self.past.as_ref().and_then(Disk::left_behind);
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
+        self.beat.at.set(None);
+        let can_play = play::take_ready(env, self);
         let heard = notices::take();
         let mut has_more = false;
         self.run(env, |client, now| {
@@ -1519,6 +1583,9 @@ impl App {
                     past.took_choices();
                 }
             }
+            if !can_play {
+                client.cannot_play();
+            }
             if let Some(words) = left_behind {
                 client.say_left_behind(words);
             }
@@ -1526,10 +1593,15 @@ impl App {
                 past.signed_in(users);
             }
             for done in files {
-                if let Done::Shown(account, load, picture) = done {
-                    self.pictures.borrow_mut().done(account, load, picture);
-                } else {
-                    todo.extend(tell(client, done, now));
+                match done {
+                    Done::Shown(account, load, picture) => {
+                        self.pictures.borrow_mut().done(account, load, picture);
+                    }
+                    Done::Saved(saved) => {
+                        client.saved(saved.account, &saved.what, SAVED);
+                        self.saved.replace(Some(saved));
+                    }
+                    done => todo.extend(tell(client, done, now)),
                 }
             }
             todo.extend(client.tick(now));
@@ -1539,6 +1611,12 @@ impl App {
             self.timer.come_back(env)?;
         }
         Ok(())
+    }
+
+    /// What a player gets now, and whether it may play.
+    pub fn track(&self) -> (Option<Track>, bool) {
+        let client = self.client.borrow();
+        (client.track().cloned(), client.may_play())
     }
 
     pub fn network(self: &Rc<Self>, env: &mut Env, there: bool) -> Result<()> {
@@ -1647,6 +1725,7 @@ impl App {
             is_small: Cell::new(is_small),
             was_small: Cell::new(is_small),
             told: small::Told::default(),
+            hiding: hiding::Told::default(),
         }));
         self.draw(env)?;
         self.follow_ring(env)?;
@@ -1672,6 +1751,29 @@ impl App {
         match self.window(id) {
             Some(window) if window.is_small.replace(is_small) != is_small => self.draw(env),
             _ => Ok(()),
+        }
+    }
+
+    /// Somebody sees this activity again, or for the first time.
+    pub fn is_seen(&self, env: &mut Env, id: jlong) {
+        if let Some(window) = self.window(id) {
+            window.hiding.comes(env, &window.host.activity);
+        }
+    }
+
+    /// Something else is in front of this activity.
+    pub fn pauses(&self, env: &mut Env, id: jlong) {
+        if let Some(window) = self.window(id) {
+            let hides = self.client.borrow().hides_itself();
+            window.hiding.leaves(env, &window.host.activity, hides);
+        }
+    }
+
+    /// Nothing of this activity is on the screen any more.
+    pub fn stops(&self, env: &mut Env, id: jlong) {
+        if let Some(window) = self.window(id) {
+            let hides = self.client.borrow().hides_itself();
+            window.hiding.stops(env, &window.host.activity, hides);
         }
     }
 
@@ -1725,19 +1827,21 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),
+        Done::Track(account, load, what) => {
+            return client.loaded_track(account, load, what, now);
+        }
         Done::Holds(account, load, can_clean) => {
             return client.ask_before_handing(account, load, can_clean, now);
         }
         Done::Copied(account, what) => return client.copied(account, what, now),
         Done::Portrait(account, picture) => return client.portrait(account, picture, now),
-        Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
             let todo = client.stop(account, load, now);
             client.inform(&why);
             return todo;
         }
-        // Whoever has the pictures takes these.
-        Done::Shown(..) => {}
+        // Whoever has the pictures and the saved file takes these.
+        Done::Shown(..) | Done::Saved(_) => {}
     }
     Vec::new()
 }
@@ -1875,6 +1979,21 @@ fn share(env: &mut Env, context: &Context, text: &str) -> Result<()> {
     context.start_activity(env, &chooser)
 }
 
+/// Lets another app show a file in Downloads. It may read this one and nothing else.
+fn open_saved(env: &mut Env, context: &Context, saved: &Saved) -> Result<()> {
+    // The value of `Intent.FLAG_GRANT_READ_URI_PERMISSION`.
+    const READS: jint = 0x1;
+    let action = env.new_string(ACTION_VIEW)?;
+    // What the server found in it, and not what the sender said.
+    let kind = env.new_string(saved.mime.as_deref().unwrap_or("*/*"))?;
+    let at: &Uri = &saved.at;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .set_data_and_type(env, at, &kind)?
+        .add_flags(env, READS)?;
+    context.start_activity(env, &intent)
+}
+
 fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {
     let page = env.new_string(page)?;
     let address = Uri::parse(env, &page)?;
@@ -1896,12 +2015,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("aulora-calls-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("calls");
-        assert_eq!(kept_calls(&file), None);
+        assert_eq!(kept_text(&file), None);
         net::replace(&file, b"{}").unwrap();
-        assert_eq!(kept_calls(&file).as_deref(), Some("{}"));
+        assert_eq!(kept_text(&file).as_deref(), Some("{}"));
         // Not text any more.
         net::replace(&file, &[0xff, 0xfe]).unwrap();
-        assert_eq!(kept_calls(&file).as_deref(), Some(""));
+        assert_eq!(kept_text(&file).as_deref(), Some(""));
         fs::remove_dir_all(folder).unwrap();
     }
 }

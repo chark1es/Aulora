@@ -288,6 +288,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | An upload was one request. An interruption meant starting again. | It is sent in parts of 4 MiB, and goes on where it stopped. | Bots and scripts that upload files. The importer changes nothing for stored ones. | Move them to the new addresses. |
 | The type was what the uploader said. | Pictures, sound and video count as that only if their bytes agree. Otherwise the file is offered to save. | People who send a file with the wrong ending. It still downloads. | Nothing. |
 | An unfinished or unused upload could stay in the storage. | It is deleted after a day. | Nobody, unless a script uploads today and posts days later. | Attach the file on the same day. |
+| On phones, a film or a sound played in its message, and went on while someone read further. | It plays on the screen of the file, with the position and the speed. It pauses during a call, behind another app and below another screen, and ends with its screen. Only one plays at a time. | People who listened while they read on their phone. | Nothing. |
 | A download address worked for five minutes, whatever happened to the session. | It also ends when the person signs out or loses access, also in the middle of a file. | People who sign out during a download. | Nothing. |
 | The files of a deleted message could still be downloaded by whoever had their ID. | Only the uploader still can, for a day. Then they are deleted. | Scripts that kept IDs. | Send the file again. |
 | Profile pictures and the logo were stored as they were. | They are sealed like every other file. | Nobody. | Nothing. |
@@ -382,7 +383,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | A private note had no limit on the server. | New ones have at most 10,000 characters. Imported ones stay. | Nobody. The apps stopped at 1,000. | Nothing |
 | One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
 
-Message alignment (D03) is still kept on the device and needs nothing from the server.
+Message alignment (D03) is still kept in the browser and needs nothing from the server. The desktop app doesn't have it yet.
 
 ## Board
 

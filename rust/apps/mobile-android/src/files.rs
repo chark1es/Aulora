@@ -24,8 +24,10 @@ use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
     chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source},
     drive::Copied,
-    files::{Chore, Fetched, Lost, Picked, Read},
-    pictures::shrink,
+    files::{Chore, Fetched, File as Shown, Lost, Picked, Read},
+    pictures::{What, shrink},
+    playing::Track,
+    standing,
 };
 use aulora_storage::SqliteBackend;
 use jni::{
@@ -72,8 +74,18 @@ pub struct Chosen {
 pub struct Saving {
     pub account: u64,
     pub load: u64,
+    pub what: What,
     pub owner: String,
     pub name: String,
+    pub mime: Option<String>,
+}
+
+/// A file that is in Downloads now.
+pub struct Saved {
+    pub account: u64,
+    pub what: What,
+    /// By which other apps find it.
+    pub at: Global<Uri<'static>>,
     pub mime: Option<String>,
 }
 
@@ -86,6 +98,8 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// A film or a sound for Android's player, or why there is none.
+    Track(u64, u64, std::result::Result<Track, String>),
     /// Someone has to be asked before this one leaves the app, and whether its place can be
     /// taken out.
     Holds(u64, u64, bool),
@@ -93,7 +107,7 @@ pub enum Done {
     Copied(u64, Copied),
     /// For the profile of this account, or why there is none.
     Portrait(u64, std::result::Result<Portrait, String>),
-    Saved,
+    Saved(Saved),
     /// Whose file it was, its load, and why it isn't there.
     Unsaved(u64, u64, String),
     /// A picture with its size in bytes, if it can be shown. By account and load.
@@ -230,6 +244,11 @@ impl Files {
                 }
             }
             Helped::Wrote { account, load } => Done::Wrote(account, load),
+            Helped::Track {
+                account,
+                load,
+                what,
+            } => Done::Track(account, load, what),
             Helped::Holds {
                 account,
                 load,
@@ -306,10 +325,14 @@ impl Files {
             let saved = desk.save(&saving, &path);
             // It was only there for a moment.
             let _ = fs::remove_file(&path);
-            desk.tell(if saved {
-                Done::Saved
-            } else {
-                Done::Unsaved(account, load, UNSAVED.to_owned())
+            desk.tell(match saved {
+                Some(at) => Done::Saved(Saved {
+                    account,
+                    what: saving.what,
+                    at,
+                    mime: saving.mime,
+                }),
+                None => Done::Unsaved(account, load, UNSAVED.to_owned()),
             });
         });
         if let (Err(_), Some(helper)) = (begun, &self.helper) {
@@ -602,6 +625,16 @@ fn decode<'local>(
     ImageDecoder::decode_bitmap(env, &source, &listener)
 }
 
+/// What stands in for a picture until it is there. It is so small that nobody waits for it.
+pub fn stand_in<'local>(env: &mut Env<'local>, file: &Shown) -> Option<Bitmap<'local>> {
+    let small = standing::stand_in(file.blurhash.as_deref()?, file.shape)?;
+    let drawn = decode(env, &small, 32, false);
+    if drawn.is_err() {
+        env.exception_clear();
+    }
+    drawn.ok()
+}
+
 fn picture(env: &mut Env, bytes: &[u8], side: jint) -> Result<Picture> {
     let picture = decode(env, bytes, side, false)?;
     let size = picture.get_allocation_byte_count(env)?;
@@ -712,10 +745,8 @@ impl io::Read for Foreign {
 
 /// Android's own Downloads. An app needs no permission for what it puts there itself.
 impl Desk {
-    fn save(&self, saving: &Saving, path: &Path) -> bool {
-        let Ok(Some((mut to, at))) = with_env(|env| self.create(env, saving)) else {
-            return false;
-        };
+    fn save(&self, saving: &Saving, path: &Path) -> Option<Global<Uri<'static>>> {
+        let (mut to, at) = with_env(|env| self.create(env, saving)).ok()??;
         let written = File::open(path).and_then(|mut from| io::copy(&mut from, &mut to));
         drop(to);
         let saved = written.is_ok() && with_env(|env| self.publish(env, &at)).is_ok();
@@ -723,7 +754,7 @@ impl Desk {
             // Half a file is worse than none. If this fails, Android does it in a week.
             let _ = with_env(|env| self.delete(env, &at));
         }
-        saved
+        saved.then_some(at)
     }
 
     /// A file that other apps don't see yet.

@@ -1,5 +1,6 @@
 //! Text, fields and buttons, in a column that scrolls.
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use aulora_screens::aim;
 use aulora_screens::view::{Action, Button, Kind, Typed, View};
@@ -23,11 +24,14 @@ use objc2_ui_kit::{
 };
 
 use crate::app;
+use crate::play::Player;
 use crate::screen::{self, Place};
 use crate::touches::{self, Aimed, Instead, Touches};
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
+/// The height of the controls for a sound, in points.
+const SOUND: f64 = 200.;
 
 struct Parts {
     /// Everything, one below the other.
@@ -46,6 +50,8 @@ pub struct FormIvars {
     view: RefCell<View>,
     place: Place,
     parts: OnceCell<Parts>,
+    /// If something plays here.
+    player: OnceCell<Rc<Player>>,
     /// Whether it was on the screen before.
     was_seen: Cell<bool>,
 }
@@ -188,6 +194,7 @@ impl Form {
             view: RefCell::new(view.clone()),
             place,
             parts: OnceCell::new(),
+            player: OnceCell::new(),
             was_seen: Cell::new(false),
         });
         // SAFETY: UIViewController's plain initializer.
@@ -281,6 +288,9 @@ impl Form {
         column.setAxis(UILayoutConstraintAxis::Vertical);
         column.setSpacing(f64::from(tokens::space(3)));
         let mut limits = Vec::new();
+        if self.ivars().view.borrow().shape.plays.is_some() {
+            self.add_player(&column, &mut limits);
+        }
         let empty = ns_string!("");
         let text = label(empty, body, 0, |p| p.text, mtm);
         column.addArrangedSubview(&text);
@@ -342,6 +352,24 @@ impl Form {
         };
         let is_first = self.ivars().parts.set(parts).is_ok();
         assert!(is_first, "viewDidLoad runs once");
+    }
+
+    /// iOS's own player, which begins by itself. Someone has pressed Play for that.
+    fn add_player(&self, column: &UIStackView, limits: &mut Vec<Retained<NSLayoutConstraint>>) {
+        let player = app::track().and_then(|track| Player::open(&track, self.mtm()));
+        let Some(player) = player else { return };
+        let screen = player.screen();
+        let Some(view) = screen.view() else { return };
+        self.addChildViewController(screen);
+        column.addArrangedSubview(&view);
+        let height = view.heightAnchor();
+        limits.push(match player.shape() {
+            Some(shape) => height.constraintEqualToAnchor_multiplier(&view.widthAnchor(), shape),
+            None => height.constraintEqualToConstant(SOUND),
+        });
+        screen.didMoveToParentViewController(Some(self));
+        player.begin();
+        let _ = self.ivars().player.set(player);
     }
 
     /// Puts the column into a view that scrolls, above the keyboard.

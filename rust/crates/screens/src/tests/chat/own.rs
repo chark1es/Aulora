@@ -787,3 +787,47 @@ fn whoever_leaves_reads_about_a_profile_that_isnt_saved() {
         "{text}"
     );
 }
+
+#[test]
+fn whoever_hides_the_app_in_the_switcher_does_it_for_this_phone() {
+    use crate::account::HIDING;
+    let kept = |phone: &mut Phone| {
+        let hints = phone.client.hints().into_iter();
+        let mut kept = hints.filter_map(|hint| match hint {
+            Hint::KeepHiding(text) => Some(text),
+            _ => None,
+        });
+        let text = kept.next();
+        assert_eq!(kept.next(), None, "only the last one matters");
+        text
+    };
+    let mut phone = Phone::at_home();
+    assert!(!phone.client.hides_itself());
+    let row = phone.row(HIDING);
+    assert_eq!((row.check, row.sign), (Some(false), Sign::Switch));
+    phone.press(HIDING);
+    assert!(phone.client.hides_itself());
+    assert_eq!(phone.row(HIDING).check, Some(true));
+    let on = kept(&mut phone).unwrap();
+    phone.press(HIDING);
+    phone.press(HIDING);
+    phone.press(HIDING);
+    let off = kept(&mut phone).unwrap();
+    assert!(!phone.client.hides_itself());
+
+    // It stays with the phone, also once nobody is signed in any more.
+    let starts = |text: Option<&str>| {
+        let mut phone = Phone::at_home();
+        phone.client.use_hiding(text);
+        assert_eq!(kept(&mut phone), None);
+        phone
+    };
+    let mut phone = starts(Some(&on));
+    assert_eq!(phone.row(HIDING).check, Some(true));
+    phone.act(&Action::SignOut(phone.account));
+    assert!(phone.client.hides_itself());
+    assert!(!starts(Some(&off)).client.hides_itself());
+    assert!(!starts(None).client.hides_itself());
+    // They chose something, and nobody can read what.
+    assert!(starts(Some("")).client.hides_itself());
+}

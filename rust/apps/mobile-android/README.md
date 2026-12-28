@@ -72,7 +72,8 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
 - **Not everything is taken.** Another app can name any address. Paths, and addresses of this app itself, are
   refused, so that nobody can have it send its own files away.
 - **Saving.** A file is loaded into the private folder and then put into Android's Downloads. Other apps see it once
-  it is complete.
+  it is complete. "Open" then hands a film, a sound or a PDF to an app that shows it, by what the server found in the
+  file and never by its name.
 
 - **Pictures.** The first one of a message stands in its row, in a place that has the right size before it has come. A
   file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they
@@ -140,6 +141,10 @@ What Android needs around a call is in every build:
 - [`sounds`](src/sounds.rs) plays the ringtone and the short sounds of a call. They are computed in
   [`aulora-media`](../../crates/media/README.md), so there are no files.
 - A phone call interrupts the call. Another app that keeps the sound ends it.
+- **Somebody can hide the app in the list of open apps** ([`hiding`](src/hiding.rs)). It is off at first, and belongs to
+  the phone. From Android 13 on, the activity says that no picture may be taken for that list. Older versions only know a
+  mark for the whole window, so it has it from the moment when something else is in front until somebody sees it again.
+  Pictures that people take in the app itself always work. The small window of a call never has the mark.
 - Every other screen has a line under its title that leads back to the call. It gives way to a keyboard together with
   the title.
 - The sentences about a transcript stand above everything that scrolls. They count as shown only when all of their
@@ -512,6 +517,7 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |
 | `src/android` | Bindings for what only this app uses: audio and its service, trust, keys and the network |
 | `src/files.rs` | Opening what someone picked, and saving into Downloads |
+| `src/play.rs` | A film or a sound of a message, with Android's own player |
 | `src/callbacks` | What the activities, the network thread and the audio service report |
 | `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |

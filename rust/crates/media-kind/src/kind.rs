@@ -71,6 +71,8 @@ pub enum Refused {
     Unknown,
     /// It says that a part of it is somewhere else.
     Elsewhere,
+    /// It can't be read.
+    Unread,
 }
 
 const FILMS: [&str; 9] = [
@@ -139,8 +141,12 @@ fn named(start: &[u8], names: &[(&[u8], &'static str)]) -> Vec<&'static str> {
 ///
 /// # Errors
 ///
-/// If it can't be read. What it can't be played for is in the inner result.
-pub fn kind(file: &mut (impl Read + Seek)) -> io::Result<Result<Kind, Refused>> {
+/// Why no player gets it.
+pub fn look_at(file: &mut (impl Read + Seek)) -> Result<Kind, Refused> {
+    kind(file).unwrap_or(Err(Refused::Unread))
+}
+
+fn kind(file: &mut (impl Read + Seek)) -> io::Result<Result<Kind, Refused>> {
     file.seek(SeekFrom::Start(0))?;
     let mut start = vec![];
     file.by_ref().take(START).read_to_end(&mut start)?;
@@ -362,6 +368,15 @@ pub mod samples {
             boxed(b"moov", &[&tracks]),
         ]
         .concat()
+    }
+
+    /// One that is at least this long, and describes itself only at its end.
+    pub fn long_film(size: usize) -> Vec<u8> {
+        // Its first two boxes go, for longer ones.
+        let film = film(b"avc1", 1, false);
+        let kind = boxed(b"ftyp", &[b"isom", &[0; 4]]);
+        let rest = &film[kind.len() + 40..];
+        [&kind[..], &boxed(b"mdat", &[&vec![7; size]]), rest].concat()
     }
 
     /// A quarter of a second of silence.

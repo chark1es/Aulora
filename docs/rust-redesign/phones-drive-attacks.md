@@ -38,7 +38,7 @@ now, see below, but it is why the first part matters more here than on a compute
 
 | What | Who could use it | What to do |
 | --- | --- | --- |
-| **The picture in the app switcher** shows the file that was open, also after access has ended meanwhile, until the app is opened again. That is so for messages too | Whoever holds the phone unlocked | **To be decided** for the whole app: cover the screen when it goes to the background, always or as a setting |
+| **The picture in the app switcher** shows what was open, also after access has ended meanwhile, until the app is opened again. That is so for messages too | Whoever holds the phone unlocked | Decided on 28 December 2026: a setting of the phone, "Hide Aulora in the app switcher" under "Account", which is off at first. Whoever turns it on shows nothing there |
 | **Another app sees the name of the account's folder** in the path of a file that somebody shares on an iPhone. It is the same each time, and has no address or name in it | An app that gets two files can tell that they are from one account. If it already knows a server's address and somebody's ID there, it can confirm that this is their phone. It can't find out either of them | Use a folder with a name by chance. Small |
 
 ## A file from a stranger is shown

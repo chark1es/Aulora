@@ -29,11 +29,23 @@ public final class MainActivity extends android.app.Activity {
     }
     private static native void nativeOnStart(long session, MainActivity self);
 
+    @Override protected void onResume() {
+        super.onResume();
+        nativeOnResume(session, this);
+    }
+    private static native void nativeOnResume(long session, MainActivity self);
+
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         nativeOnUserLeaveHint(session, this);
     }
     private static native void nativeOnUserLeaveHint(long session, MainActivity self);
+
+    @Override protected void onPause() {
+        super.onPause();
+        nativeOnPause(session, this);
+    }
+    private static native void nativeOnPause(long session, MainActivity self);
 
     @Override protected void onStop() {
         super.onStop();

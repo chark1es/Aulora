@@ -481,7 +481,10 @@ impl Talk {
         if let Some(picture) = self.app.picture(&wanted) {
             return view.set_image_bitmap(env, &**picture);
         }
-        view.set_image_bitmap(env, Bitmap::null())?;
+        match crate::files::stand_in(env, file) {
+            Some(colors) => view.set_image_bitmap(env, &colors)?,
+            None => view.set_image_bitmap(env, Bitmap::null())?,
+        }
         self.pictures.wait(env, id, wanted, &view)
     }
 
@@ -592,6 +595,7 @@ impl Talk {
                 | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
+                | Hint::OpenSaved(..)
                 | Hint::Shared(_)
                 | Hint::Choose(..)
                 | Hint::Microphone
@@ -601,6 +605,7 @@ impl Talk {
                 | Hint::Cue(..)
                 | Hint::Tick
                 | Hint::KeepCalls(_)
+                | Hint::KeepHiding(_)
                 | Hint::Rested => {}
             }
         }

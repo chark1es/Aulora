@@ -12,7 +12,7 @@ use gpui::{
     Task, WeakEntity, Window, div, img, prelude::*, px,
 };
 
-use crate::{Frame, Kind, LocalCopy, Look, Order, Player, Problem, State};
+use crate::{Frame, Kind, LocalCopy, Look, Order, Player, Problem, Source, State};
 
 /// How often a film is drawn, and how often the position of a sound.
 const FILM: Duration = Duration::from_millis(16);
@@ -73,30 +73,34 @@ pub struct View {
     id: SharedString,
     name: SharedString,
     kind: Kind,
-    copy: LocalCopy,
+    source: Source,
     player: Result<Player, Problem>,
     look: Look,
     picture: Option<Arc<RenderImage>>,
     speed: f64,
+    /// Somebody wants to hear it.
+    plays: bool,
     /// How long it still looks although nothing moves.
     rest: Duration,
     looks: Option<Task<()>>,
 }
 
 impl View {
-    /// `kind` is from [`crate::look_at`], for the finished `copy`. Nothing plays yet. Its
-    /// button for that has the keyboard whenever `focus` has it.
+    /// `kind` is from [`crate::look_at`] for a finished copy, or from [`crate::Coming::look_at`]
+    /// for one that is still coming. Then call [`Self::arrived`] once all of it is here. Nothing
+    /// plays yet. Its button for that has the keyboard whenever `focus` has it.
     pub fn new(
         host: Host,
         focus: FocusHandle,
         id: impl Into<SharedString>,
         name: impl Into<SharedString>,
-        copy: LocalCopy,
+        source: impl Into<Source>,
         kind: Kind,
         cx: &mut Context<Self>,
     ) -> Self {
+        let source = source.into();
         let volume = playing(cx).volume;
-        let mut player = Player::open(copy.path(), &kind);
+        let mut player = Player::open(&source, &kind);
         if let Ok(player) = &mut player {
             player.order(Order::Volume(volume));
         }
@@ -113,16 +117,55 @@ impl View {
             id: id.into(),
             name: name.into(),
             kind,
-            copy,
+            source,
             player,
             look: Look::default(),
             picture: None,
             speed: 1.,
+            plays: false,
             rest: AFTER_AN_ORDER,
             looks: None,
         };
         view.watch(cx);
         view
+    }
+
+    /// Whether it plays a copy that isn't whole yet.
+    pub fn is_coming(&self) -> bool {
+        matches!(self.source, Source::Coming(_))
+    }
+
+    /// All of it is here. A player that has begun with the parts goes on with them. One that
+    /// couldn't begins again, since some files only play as a whole on some systems.
+    pub fn arrived(&mut self, copy: LocalCopy, cx: &mut Context<Self>) {
+        if !self.is_coming() {
+            return;
+        }
+        if let Ok(player) = &mut self.player {
+            self.look = player.look();
+        }
+        self.source = Source::Here(copy);
+        let failed = self.player.is_err() || self.look.problem.is_some();
+        if failed || self.look.state == State::Opening {
+            let (at, speed) = (self.look.at, self.speed);
+            self.player = Player::open(&self.source, &self.kind);
+            self.look = Look {
+                at,
+                ..Look::default()
+            };
+            let volume = playing(cx).volume;
+            self.order(Order::Volume(volume), cx);
+            if speed != 1. {
+                self.order(Order::Speed(speed), cx);
+            }
+            if at > 0. {
+                self.order(Order::Seek(at), cx);
+            }
+            if self.plays {
+                self.order(Order::Play, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// How far it is.
@@ -172,6 +215,11 @@ impl View {
     }
 
     fn order(&mut self, order: Order, cx: &mut Context<Self>) {
+        match order {
+            Order::Play => self.plays = true,
+            Order::Pause => self.plays = false,
+            Order::Seek(_) | Order::Volume(_) | Order::Speed(_) => {}
+        }
         let Ok(player) = &mut self.player else { return };
         player.order(order);
         match order {
@@ -241,7 +289,10 @@ impl View {
 
     fn problem(&self) -> Option<Problem> {
         let problem = self.player.as_ref().err();
-        problem.or(self.look.problem.as_ref()).cloned()
+        let problem = problem.or(self.look.problem.as_ref()).cloned()?;
+        // Once all of it is here, it is tried again. Without a player that changes nothing.
+        let is_early = self.is_coming() && problem != Problem::Nothing;
+        (!is_early).then_some(problem)
     }
 
     fn control_id(&self, name: &str) -> SharedString {
@@ -251,9 +302,12 @@ impl View {
     /// Another program can have what this one can't play. The copy ends as its content says,
     /// so it opens as sound or video and never starts a program.
     fn open_elsewhere(&self, cx: &mut Context<Self>) {
+        let Source::Here(copy) = &self.source else {
+            return;
+        };
         let server = self.host.server(cx);
-        playing(cx).lent.push((server, self.copy.clone()));
-        cx.open_with_system(self.copy.path());
+        playing(cx).lent.push((server, copy.clone()));
+        cx.open_with_system(copy.path());
     }
 
     fn film(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -360,6 +414,7 @@ impl Render for View {
         let lacks = self.look.lacks.clone().filter(|_| plays);
         let lacks = lacks.map(|what| (Problem::Missing(what), false));
         let words = problem.map(|problem| (problem, true)).or(lacks);
+        let is_whole = !self.is_coming();
         let words = words.map(|(words, problem)| {
             let elsewhere = kit::button(
                 colors,
@@ -379,11 +434,11 @@ impl Render for View {
                     words.to_string(),
                     problem,
                 ))
-                .child(
+                .children(is_whole.then(|| {
                     elsewhere
                         .aria_label(format!("Open {} with another app", self.name))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_elsewhere(cx))),
-                )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_elsewhere(cx)))
+                }))
         });
         div()
             .flex()

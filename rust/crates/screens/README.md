@@ -43,6 +43,8 @@ desktop has its own screens.
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
 | [`drive`](src/drive/mod.rs) | The files of a workspace: finding them, and showing what they hold |
+| [`playing`](src/playing.rs) | The film or the sound that someone plays |
+| [`standing`](src/standing.rs) | What stands in for a picture until it is there |
 | [`pictures`](src/pictures.rs) | What an app loads, which pictures are in memory, and which leave it |
 | [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
@@ -90,7 +92,7 @@ invite belongs to the first account that it can be for, and is gone when that on
 
 **For the review of a store.** Whoever enters `demo.aulora.example` as the address, and then any email and password, gets
 a made-up workspace. [`review`](src/review.rs) answers the real client in the place of a server, so these are the real
-screens, and nothing for it reaches the network. An app needs no code for this. It has no files to add and no calls.
+screens, and nothing for it reaches the network. An app needs no code for this. It has a film, a sound and a text to open, no files to add, and no calls.
 
 **A newer version.** `Hint::Store` asks for this app's page in the phone's store.
 
@@ -108,6 +110,9 @@ screens, and nothing for it reaches the network. An app needs no code for this. 
 | `near_start`, `near_end` | Someone is near an end of the list, and `has_older` or `has_newer` is true |
 | `leave_reading`, `reading` | Where someone was in the list |
 | `Action::Message` | A tap on a row, with `Does::Choose`, and everything in the list that opens then |
+
+A thread has "Follow" or "Unfollow" among `Shape::buttons` once the server has said which. Whoever writes in one, or is
+named in a reply, follows it from then on, so the button can change by itself.
 
 After each call that returns something to do, an app also takes:
 
@@ -217,6 +222,25 @@ keeps those that are shown. `load` brings the bytes of a file or of its small pi
 for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it: `collect` it with
 `Goal::Hand`. `Done::Holds` then says that a picture of Drive tells where it was taken. Pass it to `ask_before_handing`,
 and nothing leaves the app before the answer.
+
+**Until a picture is there,** `standing::stand_in` makes a tiny one from `File::blurhash`, as a file that the system reads.
+Draw it as large as the real one.
+
+**Playing.** "Play" on the screen of a film or a sound loads it into a copy of its own. The file's bytes decide whether a
+player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its name or what the server says.
+
+1. Hand `chores::Done::Track` to `loaded_track`.
+2. `Shape::plays` then names the file on its screen. Build the system's player there, with `Client::track()`, and let it
+   begin if `may_play()` says so.
+3. Look at `may_play()` after every call, and pause the player if it says no: during a call, behind another app, and below
+   another screen. It never goes on by itself.
+4. Call `cannot_play` if the system's player gives up. Drop the player with its screen. The copy goes by itself.
+
+There is one at most, because the client has room for one.
+
+On a phone where a saved file is a file of its own, say so with `saved`. The screen of a film, a sound or a PDF then has
+"Open", and `Hint::OpenSaved` asks for another app that can show it. Android does this. An iPhone has the system's sheet,
+where someone chooses such an app at once.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.

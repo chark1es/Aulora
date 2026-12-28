@@ -24,6 +24,7 @@ mod enter;
 pub mod files;
 mod finding;
 mod foryou;
+pub mod hiding;
 pub mod input;
 pub mod keeping;
 mod known;
@@ -37,6 +38,8 @@ pub mod paper;
 pub mod people;
 pub mod pictures;
 mod pins;
+pub mod playing;
+#[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
 mod reach;
 pub mod reacting;
@@ -50,6 +53,7 @@ pub mod seeing;
 pub mod services;
 pub mod setting;
 mod sharing;
+pub mod standing;
 pub mod stores;
 pub mod text;
 mod threads;
@@ -83,6 +87,7 @@ use self::{
     finding::{Ahead, Finding},
     log::Log,
     panes::Panes,
+    playing::Playing,
     reacting::Emojis,
     review::Review,
     rooms::Rooms,
@@ -128,6 +133,8 @@ enum Pane {
     Emoji(Room, Id),
     /// A file of a message, by its account.
     File(u64, Id),
+    /// The film that plays, as large as the window.
+    Film(u64, Id),
     /// Something about people, or about channels beside what is said in them.
     People(people::Pane),
     Channels(channels::Pane),
@@ -188,6 +195,7 @@ impl Pane {
             | Self::Emoji(..)
             | Self::Call(_)
             | Self::File(..)
+            | Self::Film(..)
             | Self::Rescued
             | Self::Search
             | Self::Pins(_)
@@ -307,6 +315,8 @@ pub struct Client {
     also: BTreeSet<Room>,
     /// The last message in view in each room.
     lasts: BTreeMap<Room, i64>,
+    /// The file of a message that the app saved last, by its account.
+    saved: Option<(u64, Id)>,
     calling: Calling,
     /// Where the phone is.
     zone: Zone,
@@ -317,6 +327,10 @@ pub struct Client {
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
     arriving: Arriving,
+    /// The film or the sound that someone plays.
+    playing: Option<Playing>,
+    /// Nothing of the app shows in the phone's app switcher.
+    hides: bool,
     /// The server of the offline demo. It does nothing until someone enters its address.
     review: Review,
     /// The accounts that still write something down after [`Client::pause`].
@@ -374,12 +388,15 @@ impl Client {
             sending: BTreeSet::new(),
             also: BTreeSet::new(),
             lasts: BTreeMap::new(),
+            saved: None,
             calling: Calling::default(),
             zone: Zone::default(),
             orders: vec![],
             entering: vec![],
             sharing: None,
             arriving: Arriving::default(),
+            playing: None,
+            hides: false,
             review: Review::default(),
             resting: BTreeSet::new(),
             pauses: false,
@@ -451,6 +468,7 @@ impl Client {
         self.check_rest();
         self.check_call();
         self.check_arriving();
+        self.check_playing();
         out.append(&mut self.owed);
         self.ask_demo(out, now);
         self.log.sent(out);
@@ -659,6 +677,7 @@ impl Client {
             } => {
                 // It has nothing to write down any more.
                 self.rested(number);
+                self.saved.take_if(|(own, _)| *own == number);
                 let ended = why == Gone::ByServer;
                 let ended = ended.then(|| format!("You were signed out of {name}."));
                 self.notice = why.farewell(&name).or(ended);
@@ -1016,11 +1035,30 @@ impl Client {
                 self.notice = None;
                 return self.jump(room, *jump, now);
             }
+            Action::Follow(room, on) => {
+                self.notice = None;
+                return self.follow_thread(room, *on, now);
+            }
             Action::Board(account, act) => return self.board_act(*account, act, now),
+            Action::OpenSaved(account, file) => {
+                self.notice = None;
+                self.hints.push(Hint::OpenSaved(*account, file.clone()));
+                return vec![];
+            }
             Action::SaveFile(account, file) => {
                 self.notice = None;
                 let hint = self.saving(*account, file);
                 self.hints.extend(hint);
+                return vec![];
+            }
+            Action::Play(account, file) => return self.play(*account, file, now),
+            Action::Watch(account, file) => {
+                self.panes
+                    .push(*account, Pane::Film(*account, file.clone()));
+                return vec![];
+            }
+            Action::StopPlaying => {
+                self.stop_playing();
                 return vec![];
             }
             Action::Notes(account, act) => return self.notes_act(*account, act, now),
@@ -1105,6 +1143,7 @@ impl Client {
     pub fn settle(&mut self, account: u64, screens: usize, now: Now) -> Vec<Do> {
         if !self.panes.settle(&account, screens).is_empty() {
             self.notice = None;
+            self.check_playing();
         }
         // Whatever was closed ends here, as after a tap. Otherwise the same search would open
         // with the words from before, and nobody would save what was written there.
@@ -1264,6 +1303,7 @@ impl Client {
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
             Pane::File(number, file) => self.file(*number, file, notice),
+            Pane::Film(number, file) => self.film(*number, file, notice),
             Pane::ForYou => {
                 let number = account.number;
                 self.for_you(number)

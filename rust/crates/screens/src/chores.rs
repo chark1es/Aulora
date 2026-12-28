@@ -15,15 +15,17 @@ use std::{
 };
 
 use aulora_account::Bytes;
-use aulora_api::attachments::Variant;
+use aulora_api::attachments::{PART, Variant};
 use aulora_conversation::Part;
 use aulora_drive::{Finding, Take};
+use aulora_media_kind::{Coming, Kind};
 pub use aulora_settings::Picture;
 
 use crate::{
     copies::{self, Copies, Kept},
     drive::{self, Copied, Copying},
     files::{Chore, Lost, Read},
+    playing::{self, Came, Track},
     stores::Desk,
 };
 
@@ -102,6 +104,13 @@ pub enum Done {
         load: u64,
         what: Result<Loaded, String>,
     },
+    /// Another part of a film or a sound is there, or why no player gets it. Hand it to
+    /// [`Client::loaded_track`](crate::Client::loaded_track).
+    Track {
+        account: u64,
+        load: u64,
+        what: Result<Came, String>,
+    },
 }
 
 enum Order {
@@ -153,6 +162,7 @@ impl Helper {
             originals: originals.clone(),
             loads,
             writing: HashMap::new(),
+            playing: HashMap::new(),
             held: HashMap::new(),
             desk: desk.clone(),
         };
@@ -391,12 +401,51 @@ impl Writing {
     }
 }
 
+/// A film or a sound whose parts are still coming. It has no name on the disk, so nothing is left
+/// of it once nobody plays it, also after a crash.
+struct Playing {
+    owner: String,
+    coming: Coming,
+    /// What is in it, once that is known.
+    kind: Option<Kind>,
+}
+
+impl Playing {
+    fn new(loads: &Path, owner: String, size: u64) -> io::Result<Self> {
+        Ok(Self {
+            coming: Coming::nameless(&loads.join(&owner), size, PART)?,
+            owner,
+            kind: None,
+        })
+    }
+
+    fn take(&mut self, from: u64, bytes: &[u8]) -> Result<Came, String> {
+        self.coming.put(from, bytes).map_err(|error| {
+            let is_wrong = error.kind() == ErrorKind::InvalidData;
+            if is_wrong { CUT } else { NO_ROOM }
+        })?;
+        if self.kind.is_none() {
+            self.kind = self.coming.look_at().map_err(playing::why)?;
+        }
+        Ok(Came {
+            track: self.kind.clone().map(|kind| Track {
+                coming: self.coming.clone(),
+                kind,
+            }),
+            done: self.coming.done(),
+            next: self.coming.next(),
+        })
+    }
+}
+
 struct Worker {
     copies: Arc<Copies>,
     originals: Arc<Copies>,
     loads: PathBuf,
     /// By account and number.
     writing: HashMap<(u64, u64), Writing>,
+    /// The same for what a player gets.
+    playing: HashMap<(u64, u64), Playing>,
     /// Loaded files that wait for an answer, with the owner of each.
     held: HashMap<(u64, u64), (String, PathBuf)>,
     desk: Arc<Desk<Done>>,
@@ -502,7 +551,33 @@ impl Worker {
                     bytes: bytes.map(Bytes),
                 });
             }
-            Chore::Part { account, part } => self.write(account, part),
+            Chore::Part { account, part } => {
+                if self.playing.contains_key(&(account, part.load)) {
+                    self.play(account, part);
+                } else {
+                    self.write(account, part);
+                }
+            }
+            Chore::Fetch {
+                account,
+                load,
+                owner,
+                size,
+            } => match Playing::new(&self.loads, owner, size) {
+                Ok(playing) => {
+                    self.playing.insert((account, load), playing);
+                }
+                Err(_) => self.desk.tell(Done::Track {
+                    account,
+                    load,
+                    what: Err(NO_ROOM.into()),
+                }),
+            },
+            Chore::Drop { account, load } => {
+                if let Some(playing) = self.playing.remove(&(account, load)) {
+                    playing.coming.cut();
+                }
+            }
             Chore::Free { owner, source } => {
                 self.copies.free(&owner, &source);
             }
@@ -518,6 +593,14 @@ impl Worker {
                 self.originals.clear(&owner);
                 self.writing.retain(|_, writing| writing.owner != owner);
                 self.held.retain(|_, (own, _)| *own != owner);
+                self.playing.retain(|_, playing| {
+                    let is_other = playing.owner != owner;
+                    if !is_other {
+                        // Whoever waits for the rest is let go.
+                        playing.coming.cut();
+                    }
+                    is_other
+                });
                 // Whatever was loaded is in the clear, and was only meant for a moment.
                 let _ = fs::remove_dir_all(self.loads.join(owner));
             }
@@ -556,6 +639,28 @@ impl Worker {
             Copying::KeepOnly(sources) => return originals.keep_only(owner, &sources),
         };
         self.desk.tell(Done::Copied { account, what });
+    }
+
+    /// A part for a player. Once the last one is here, only the player still has the copy.
+    fn play(&mut self, account: u64, part: Part) {
+        let load = part.load;
+        let Some(mut playing) = self.playing.remove(&(account, load)) else {
+            return;
+        };
+        let what = part.bytes.and_then(|b| playing.take(part.from, &b.0));
+        match &what {
+            Ok(came) if came.next.is_some() => {
+                self.playing.insert((account, load), playing);
+            }
+            Ok(_) => {}
+            // A player can wait for it already.
+            Err(_) => playing.coming.cut(),
+        }
+        self.desk.tell(Done::Track {
+            account,
+            load,
+            what,
+        });
     }
 
     fn write(&mut self, account: u64, part: Part) {
@@ -986,6 +1091,111 @@ mod tests {
         helper.carry_out(part(0, b"", true));
         wait(&helper);
         assert!(!copies.join(MIRA).exists() && !loads.join(MIRA).exists());
+    }
+
+    #[test]
+    fn a_player_begins_with_the_parts_that_it_needs() {
+        use aulora_media_kind::samples;
+
+        let phone = Phone::new("player");
+        let helper = phone.helper();
+        let film = samples::long_film(3 * PART as usize);
+        let fetch = |size: usize| Chore::Fetch {
+            account: 1,
+            load: 5,
+            owner: MIRA.into(),
+            size: size as u64,
+        };
+        let come = || {
+            let Done::Track { what, .. } = wait(&helper) else {
+                panic!("no part of a track")
+            };
+            what
+        };
+        let give = |bytes: &[u8], from: u64| {
+            let own = &bytes[from as usize..];
+            let own = &own[..own.len().min(PART as usize)];
+            helper.carry_out(part(from, own, false));
+            come()
+        };
+        helper.carry_out(fetch(film.len()));
+        // What describes it stands at its end, so that comes next.
+        let first = give(&film, 0).unwrap();
+        assert_eq!((first.track.is_none(), first.done), (true, PART));
+        let end = first.next.unwrap();
+        assert_eq!(end, 3 * PART);
+        let second = give(&film, end).unwrap();
+        let track = second.track.unwrap();
+        assert!(track.kind.is_film);
+        assert_eq!(second.next, Some(PART));
+        // It plays already. Nobody finds a file of it.
+        let (reader, _leash) = track.coming.open();
+        let mut start = [0; 8];
+        reader.fill(0, &mut start).unwrap();
+        assert!(start[..] == film[..8]);
+        let folder = phone.0.join("loads").join(MIRA);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        let third = give(&film, PART).unwrap();
+        assert_eq!(third.track, Some(track.clone()));
+        let last = give(&film, 2 * PART).unwrap();
+        assert_eq!((last.next, last.done), (None, film.len() as u64));
+
+        // Whatever somebody called it, it is a sound.
+        let sound = samples::silence();
+        helper.carry_out(fetch(sound.len()));
+        let kind = give(&sound, 0).unwrap().track.unwrap().kind;
+        assert_eq!((kind.ending, kind.is_film), ("wav", false));
+    }
+
+    #[test]
+    fn what_no_player_gets_says_why() {
+        use aulora_media_kind::samples;
+
+        let phone = Phone::new("refused");
+        let helper = phone.helper();
+        let fetch = |size: usize| {
+            helper.carry_out(Chore::Fetch {
+                account: 1,
+                load: 5,
+                owner: MIRA.into(),
+                size: size as u64,
+            });
+        };
+        let failed = || match wait(&helper) {
+            Done::Track { what: Err(why), .. } => why,
+            other => panic!("{other:?}"),
+        };
+        for bad in [
+            samples::reference(),
+            b"#EXTM3U\nhttps://example.org/a.ts".to_vec(),
+        ] {
+            fetch(bad.len());
+            helper.carry_out(part(0, &bad, true));
+            assert!(failed().contains("play"));
+        }
+        // The server says another size than it has.
+        fetch(100);
+        helper.carry_out(part(0, b"half", true));
+        assert_eq!(failed(), CUT);
+        // Nobody wants the rest, and what comes all the same finds nobody.
+        fetch(100);
+        helper.carry_out(Chore::Drop {
+            account: 1,
+            load: 5,
+        });
+        helper.carry_out(part(0, &[0; 100], true));
+        // The connection breaks for good, which is said in its own words.
+        fetch(100);
+        helper.carry_out(Chore::Part {
+            account: 1,
+            part: Part {
+                load: 5,
+                from: 0,
+                bytes: Err("The server is gone.".into()),
+                is_last: true,
+            },
+        });
+        assert_eq!(failed(), "The server is gone.");
     }
 
     /// A made-up photo with this between its beginning and its drawing.

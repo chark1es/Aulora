@@ -12,10 +12,12 @@ use jni::{
     Env,
     errors::Result,
     refs::Global,
-    sys::{jfloat, jint},
+    sys::{jfloat, jint, jlong},
 };
 
-use super::{FIRST_BUTTON, page::PageTouches, parts::Buttons, say_status, status_line};
+use super::{
+    FIRST_BUTTON, page::PageTouches, parts::Buttons, play::Controls, say_status, status_line,
+};
 use crate::{android::*, app::App};
 
 /// The longest side of a picture on a screen of its own, in pixels.
@@ -37,6 +39,8 @@ pub struct Form {
     fields: Vec<(Kind, Global<EditText<'static>>)>,
     buttons: Buttons,
     reveals: Vec<Reveal>,
+    /// If something plays here.
+    controls: Option<Controls>,
     touches: PageTouches,
 }
 
@@ -115,6 +119,19 @@ impl Form {
         // Large text in landscape can need more room than there is, so it scrolls.
         let touches = PageTouches::on(env, host, number, (&frame.root, &column), &column)?;
 
+        let track = app.track().0.filter(|_| shape.plays.is_some());
+        let controls = match track {
+            Some(track) => {
+                let kind = &track.kind;
+                let about = (
+                    (host.id << 32) | jlong::from(number),
+                    kind.is_film,
+                    kind.upright(),
+                );
+                Some(Controls::new(env, host, &column, &frame.click, about)?)
+            }
+            None => None,
+        };
         if let Some(words) = &shape.text {
             let text = style.text(env, context, Size::Copy, style.palette.text, &style.body)?;
             set_text(env, &text, words)?;
@@ -170,6 +187,7 @@ impl Form {
             fields,
             buttons,
             reveals,
+            controls,
             touches,
             base: Base::new(env, frame)?,
         })
@@ -234,7 +252,14 @@ impl Screen for Form {
             // It has just moved, and a line above it is enough for that.
             (Some(name), _) => self.buttons.named(env, name, self.touches.across())?,
             (None, Some((reveal, _))) => return reveal.turn(env, host),
-            (None, None) => self.buttons.action(id),
+            (None, None) => {
+                if let Some(controls) = &self.controls
+                    && controls.click(env, &self.app, id)?
+                {
+                    return Ok(());
+                }
+                self.buttons.action(id)
+            }
         };
         let Some(action) = action else {
             return Ok(());
@@ -283,6 +308,9 @@ impl Screen for Form {
             } else {
                 status = status.or(Some("Loading…"));
             }
+        }
+        if let Some(controls) = &self.controls {
+            controls.show(env, self.app.playing.player().as_ref())?;
         }
         say_status(env, &self.status, status)?;
         if !self.touches.holds() {

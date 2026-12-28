@@ -15,7 +15,7 @@ use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
     account, boards, drive, meetings, notes,
-    phone::{App, Held, Kind, hold},
+    phone::{App, Held, Kind, follow, hold},
     server, talk,
 };
 
@@ -51,9 +51,12 @@ extern "C" fn register() {
     checks! { c"AuloraChecks":
         testShows: shows,
         testKeyboard: an_address_has_its_own_keyboard,
+        testLinks: a_link_fills_in_the_server,
         testTurning: typing_goes_on_when_the_phone_is_turned,
         testServerAway: a_server_that_is_away_is_explained,
         testAudit: everyone_can_use_the_first_screen,
+        // The last one by its name, which is the order in which they run: it signs in.
+        testWatching: what_plays_stops_with_its_screen,
     }
     // Only with a server. prove.sh runs them by their names, and notices one that it forgot.
     checks! { c"AuloraServerChecks":
@@ -181,6 +184,22 @@ fn typing_goes_on_when_the_phone_is_turned() {
     }
 }
 
+/// A link that starts the app comes another way than one that finds it open.
+fn a_link_fills_in_the_server() {
+    let app = open();
+    app.element(Kind::Field, ADDRESS).wait();
+    app.end();
+    for (how, server) in [("started", "one.example.org"), ("found", "two.example.org")] {
+        follow(&format!("aulora://connect?server={server}"));
+        // It says so in words too, and the field has to agree with them.
+        app.with_words(&format!("A link has filled in {server}."))
+            .wait();
+        let address = app.element(Kind::Field, ADDRESS).text();
+        let wanted = format!("https://{server}");
+        assert_eq!(address, wanted, "from a link that {how} the app");
+    }
+}
+
 /// Goes through the network's thread and back.
 fn a_server_that_is_away_is_explained() {
     let app = open();
@@ -205,5 +224,51 @@ fn everyone_can_use_the_first_screen() {
             Held::Upright => "upright",
         };
         app.audit(&format!("{}-{way}", given("AULORA_PICTURES")));
+    }
+}
+
+/// In the offline demo that the app has for the stores, because nothing here runs a server.
+fn what_plays_stops_with_its_screen() {
+    let app = open();
+    app.element(Kind::Field, ADDRESS).tap();
+    app.types("demo.aulora.example");
+    app.element(Kind::Button, "Continue").tap();
+    app.element(Kind::Field, "Email").tap();
+    app.types("review@example.test");
+    app.element(Kind::Secret, "Password").tap();
+    app.types("any");
+    app.element(Kind::Button, "Sign in").tap();
+    app.with_words("design").tap();
+    for (file, kind) in [("Sunrise.mp4", "Video"), ("Waves.wav", "Sound")] {
+        let open_file = || {
+            app.with_words(&format!("{file}, {kind}, ")).tap();
+            app.with_words(&format!("Open {file}")).tap();
+        };
+        let play = app.element(Kind::Button, "Play");
+        let pause = app.element(Kind::Button, "Pause");
+        open_file();
+        assert!(!pause.comes(1.), "{file} plays before anyone said so");
+        play.tap();
+        // iOS hides its controls after a moment, and shows them when someone touches the film.
+        let controls = || {
+            (0..5).any(|_| {
+                pause.comes(2.) || {
+                    app.touch(0.5, 0.3);
+                    pause.comes(1.)
+                }
+            })
+        };
+        assert!(controls(), "{file} doesn't play");
+        pause.tap();
+        assert!(play.comes(5.), "{file} can't be paused");
+        assert!(!pause.comes(2.), "{file} goes on by itself after a pause");
+        play.tap();
+        assert!(controls(), "{file} doesn't go on");
+        app.go_back();
+        // Whoever opens it again begins anew, so the player of the first time is gone.
+        open_file();
+        play.wait();
+        assert!(!pause.comes(3.), "{file} still plays after its screen");
+        app.go_back();
     }
 }

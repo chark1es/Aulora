@@ -23,6 +23,8 @@ use objc2_ui_kit::UIView;
 unsafe extern "C" {
     static AVAudioSessionCategoryAmbient: &'static NSString;
     static AVAudioSessionCategoryPlayAndRecord: &'static NSString;
+    static AVAudioSessionCategoryPlayback: &'static NSString;
+    static AVAudioSessionModeDefault: &'static NSString;
     static AVAudioSessionModeVoiceChat: &'static NSString;
     static AVAudioSessionInterruptionNotification: &'static NSString;
     static AVAudioSessionInterruptionTypeKey: &'static NSString;
@@ -78,6 +80,22 @@ pub fn prepare() {
         let () = msg_send![&*setup, setMode: AVAudioSessionModeVoiceChat];
         let () = msg_send![&*setup, setCategoryOptions: OPTIONS];
         let () = msg_send![class, setWebRTCConfiguration: &*setup];
+    }
+}
+
+/// For a film or a sound that someone plays: it can be heard although the phone is silent, as in
+/// every other app. Not during a call. [`prepare`] comes after it.
+pub fn for_playing() {
+    // SAFETY: as in `prepare`.
+    unsafe {
+        let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+        let _: Bool = msg_send![
+            &*session,
+            setCategory: AVAudioSessionCategoryPlayback,
+            mode: AVAudioSessionModeDefault,
+            options: 0_usize,
+            error: null_mut::<*mut NSError>(),
+        ];
     }
 }
 

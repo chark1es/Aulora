@@ -68,7 +68,7 @@ features = [
     "CFURL",
 ]
 
-# For the pictures of others in a call.
+# For the pictures of others in a call, and for films and sounds.
 [target.'cfg(target_os = "ios")'.dependencies.objc2-av-foundation]
 version = "0.3.2"
 default-features = false
@@ -77,6 +77,9 @@ features = [
     "block2",
     "dispatch2",
     "AVAnimation",
+    "AVAsset",
+    "AVAssetResourceLoader",
+    "AVAudioProcessingSettings",
     "AVCaptureDevice",
     "AVCaptureInput",
     "AVCaptureOutputBase",
@@ -84,6 +87,9 @@ features = [
     "AVCaptureSessionPreset",
     "AVCaptureVideoDataOutput",
     "AVMediaFormat",
+    "AVPlayer",
+    "AVPlayerItem",
+    "AVPlayerLayer",
     "AVQueuedSampleBufferRendering",
     "AVSampleBufferDisplayLayer",
     "AVSampleBufferVideoRenderer",
@@ -281,6 +287,7 @@ features = [
     "UIPresentationController",
     "UIResponder",
     "UIScene",
+    "UISceneDefinitions",
     "UISceneOptions",
     "UISceneSession",
     "UIScrollView",

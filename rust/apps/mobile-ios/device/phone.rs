@@ -10,7 +10,7 @@ use std::{
 
 use block2::RcBlock;
 use objc2::{
-    class, msg_send,
+    Encode, Encoding, class, msg_send,
     rc::{Allocated, Retained},
     runtime::{AnyObject, Bool},
 };
@@ -58,7 +58,33 @@ pub enum Held {
     Sideways = 3,
 }
 
+/// Opens an address as another app does, and says yes when iOS asks whether this one may open.
+pub fn follow(link: &str) {
+    // SAFETY: the one device, its system, and a URL.
+    unsafe {
+        let address: Retained<AnyObject> =
+            msg_send![class!(NSURL), URLWithString: &*NSString::from_str(link)];
+        let device: Retained<AnyObject> = msg_send![class!(XCUIDevice), sharedDevice];
+        let system: Retained<AnyObject> = msg_send![&*device, system];
+        let () = msg_send![&*system, openURL: &*address];
+    }
+    // The question is the home screen's own. iOS doesn't always ask.
+    let question = App::known("com.apple.springboard").element(Kind::Button, "Open");
+    if question.comes(5.) {
+        question.tap();
+    }
+}
+
 impl App {
+    /// One that may run already. It stays as it is.
+    pub fn known(id: &str) -> Self {
+        // SAFETY: XCUIApplication's initializer, with what it expects.
+        unsafe {
+            let new: Allocated<AnyObject> = msg_send![class!(XCUIApplication), alloc];
+            Self(msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)])
+        }
+    }
+
     /// Starts the app anew, also if it runs already.
     pub fn open(id: &str) -> Self {
         Self::open_with(id, &NSDictionary::new())
@@ -74,15 +100,18 @@ impl App {
     }
 
     fn open_with(id: &str, environment: &NSDictionary<NSString, NSString>) -> Self {
-        // SAFETY: XCUIApplication's initializer, a property and a method, with what they expect.
+        let app = Self::known(id);
+        // SAFETY: a property and a method, with what they expect.
         unsafe {
-            let new: Allocated<AnyObject> = msg_send![class!(XCUIApplication), alloc];
-            let app: Retained<AnyObject> =
-                msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)];
-            let () = msg_send![&*app, setLaunchEnvironment: environment];
-            let () = msg_send![&*app, launch];
-            Self(app)
+            let () = msg_send![&*app.0, setLaunchEnvironment: environment];
+            let () = msg_send![&*app.0, launch];
         }
+        app
+    }
+
+    pub fn end(&self) {
+        // SAFETY: takes nothing, and waits until the app has gone.
+        let () = unsafe { msg_send![&*self.0, terminate] };
     }
 
     /// From a check that has failed: what is on the screen now, as a picture, and as the app
@@ -171,7 +200,11 @@ impl App {
     }
 
     fn first(&self, kind: Kind, format: &str, name: &str) -> Element {
-        let found = self.matching(kind, format, name);
+        Self::first_of(&self.all(kind), format, name)
+    }
+
+    fn first_of(all: &AnyObject, format: &str, name: &str) -> Element {
+        let found = Self::matching_in(all, format, name);
         // SAFETY: a property that every query has.
         let object = unsafe { msg_send![&*found, firstMatch] };
         Element {
@@ -181,7 +214,10 @@ impl App {
     }
 
     fn matching(&self, kind: Kind, format: &str, name: &str) -> Retained<AnyObject> {
-        let all = self.all(kind);
+        Self::matching_in(&self.all(kind), format, name)
+    }
+
+    fn matching_in(all: &AnyObject, format: &str, name: &str) -> Retained<AnyObject> {
         let format = NSString::from_str(format);
         let names = NSArray::from_retained_slice(&[NSString::from_str(name)]);
         // SAFETY: a predicate with the one value that its format wants, and a query for it.
@@ -191,7 +227,42 @@ impl App {
                 predicateWithFormat: &*format,
                 argumentArray: &*names
             ];
-            msg_send![&*all, matchingPredicate: &*wanted]
+            msg_send![all, matchingPredicate: &*wanted]
+        }
+    }
+
+    /// The first thing of any kind whose name has these words, such as the row of a message.
+    pub fn with_words(&self, words: &str) -> Element {
+        /// `XCUIElementTypeAny`.
+        const ANY: NSUInteger = 0;
+        // SAFETY: a query that every app has.
+        let all: Retained<AnyObject> = unsafe { msg_send![&*self.0, descendantsMatchingType: ANY] };
+        Self::first_of(&all, "label CONTAINS %@", words)
+    }
+
+    /// The button at the beginning of the bar, whose name is that of the screen below.
+    pub fn go_back(&self) {
+        // SAFETY: queries that every app has, and the first of what they find.
+        let object = unsafe {
+            let bars: Retained<AnyObject> = msg_send![&*self.0, navigationBars];
+            let buttons: Retained<AnyObject> = msg_send![&*bars, buttons];
+            msg_send![&*buttons, elementBoundByIndex: 0_usize]
+        };
+        let back = Element {
+            object,
+            name: "the way back".into(),
+        };
+        back.tap();
+    }
+
+    /// A finger on the screen, as parts of its width and height.
+    pub fn touch(&self, across: f64, down: f64) {
+        // SAFETY: takes a CGVector, and what comes back can be tapped.
+        unsafe {
+            let at = Offset { across, down };
+            let point: Retained<AnyObject> =
+                msg_send![&*self.0, coordinateWithNormalizedOffset: at];
+            let () = msg_send![&*point, tap];
         }
     }
 
@@ -379,6 +450,19 @@ fn photographed(path: &str) -> String {
     }
 }
 
+/// A CGVector.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Offset {
+    across: f64,
+    down: f64,
+}
+
+// SAFETY: the same two numbers, by the name that the runtime has for them.
+unsafe impl Encode for Offset {
+    const ENCODING: Encoding = Encoding::Struct("CGVector", &[f64::ENCODING, f64::ENCODING]);
+}
+
 impl Element {
     /// In points of the screen.
     pub fn frame(&self) -> NSRect {
@@ -424,11 +508,14 @@ impl Element {
         )
     }
 
-    pub fn wait(&self) {
+    /// Whether it is there within so many seconds.
+    pub fn comes(&self, seconds: f64) -> bool {
         // SAFETY: takes seconds.
-        let found: bool =
-            unsafe { msg_send![&*self.object, waitForExistenceWithTimeout: PATIENCE] };
-        assert!(found, "the app doesn't show “{}”", self.name);
+        unsafe { msg_send![&*self.object, waitForExistenceWithTimeout: seconds] }
+    }
+
+    pub fn wait(&self) {
+        assert!(self.comes(PATIENCE), "the app doesn't show “{}”", self.name);
     }
 
     pub fn tap(&self) {

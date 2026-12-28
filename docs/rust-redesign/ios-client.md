@@ -100,9 +100,11 @@ the keychain (-34018). It works with made-up entitlements in a section of the pr
 for the simulator too. `simulator.sh` adds them.
 
 **What the job checks today:** the keychain, that a check can fail, that the app opens and goes on, the keyboard of
-the address field, typing while the phone is turned, a server that is away, and Apple's accessibility audit in both
-directions, each once the screen has come to rest. What the audit finds fails the check, with the element, its place and a
-picture. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
+the address field, typing while the phone is turned, a server that is away, a link that starts the app or finds it
+open, and Apple's accessibility audit in both directions, each once the screen has come to rest. What the audit finds
+fails the check, with the element, its place and a picture. In the offline demo of `demo.aulora.example`, it also plays
+a film and a sound, pauses both, and sees that neither goes on after its screen.
+If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
 seven days. The other rows of the table are still to come.
 
 **With a server** there is a job of its own, [Rust iPhone app with a server](../../.github/workflows/rust-ios-server.yml),
@@ -218,6 +220,19 @@ If older versions of iOS have to be able to share as well, the second way comes 
 [picker]: https://developer.apple.com/documentation/replaykit/rpsystembroadcastpickerview
 
 ### When the app isn't in front
+
+**Somebody can hide the app in the app switcher.** The setting belongs to the phone and is off at first. A plain cover
+([`Window::cover`](../../rust/apps/mobile-ios/src/scene.rs)) lies over the window as soon as the app isn't in front, because
+the switcher shows the window itself before it shows a picture of it. The cover goes before the first frame that somebody
+sees again. Three things to know:
+
+- iOS doesn't say what has come to the front. So the cover also shows behind a question of the system or the Control
+  Center.
+- The card of a call that rings lies above the cover. The page of a call is covered only once the app is away, because the
+  call's small window grows out of it.
+- **Not tried yet, and only a real iPhone shows it:** that the small window still opens by itself, that nobody sees the
+  cover flash on the way back, and whether an open keyboard is in the picture. The cover doesn't reach the keyboard, which
+  can suggest the last word that was typed.
 
 A call goes on when the phone is locked or another app is in front, as it does in 1.x. This replaces the first plan,
 in which calls lasted only while the app was in front: iOS stops an app soon after someone leaves it, so locking the

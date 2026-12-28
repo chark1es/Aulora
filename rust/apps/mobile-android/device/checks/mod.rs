@@ -10,6 +10,7 @@ mod drive;
 mod lifecycle;
 mod meetings;
 mod people;
+mod playing;
 mod reopen;
 mod server;
 mod timeline;
@@ -105,6 +106,10 @@ const SERVER: &[(&str, Check)] = &[
         "drive: a file gets a name, opens offline, and comes back",
         drive::manages,
     ),
+    (
+        "server: the list of open apps shows nothing, if they want that",
+        server::hides_itself,
+    ),
     ("server: signing out leaves nothing", server::signs_out),
     (
         "people: a private note is saved, and a draft survives a restart",
@@ -123,6 +128,12 @@ const SERVER: &[(&str, Check)] = &[
         people::makes_a_channel,
     ),
     ("server: someone joins with an invite", server::joins),
+    ("links: one fills in the server", server::follows_links),
+    // It signs in elsewhere, so nothing may come after it.
+    (
+        "playing: a film and a sound play, pause, and end with their screen",
+        playing::stops_with_its_screen,
+    ),
 ];
 
 /// With LiveKit and someone on the other side.
@@ -176,6 +187,11 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "meetings.cancel",
     ),
     ("no draft of a meeting is made up", meetings::plans, "type"),
+    (
+        "an app that nobody hides is in the list of open apps",
+        server::hides_itself,
+        "hide",
+    ),
 ];
 
 /// The step that is left out now, and whether the check got there.

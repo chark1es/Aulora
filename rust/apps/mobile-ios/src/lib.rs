@@ -60,6 +60,8 @@ mod pick;
 #[cfg(target_os = "ios")]
 mod picture;
 #[cfg(target_os = "ios")]
+mod play;
+#[cfg(target_os = "ios")]
 pub mod push;
 #[cfg(target_os = "ios")]
 mod ring;

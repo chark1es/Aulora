@@ -117,6 +117,7 @@ impl WorkspaceView {
                 };
                 let mutes = Self::mutes(words, account.number, scope, !is_muted, cx);
                 entries.extend(mutes.map(MenuEntry::apart));
+                entries.extend(self.steps(account, of, cx));
                 Some((title.into(), entries))
             }
             Of::Group(GroupKind::Channels) => {
@@ -172,6 +173,7 @@ impl WorkspaceView {
         let mutes = Self::mutes(words, account.number, scope, !is_muted, cx);
         entries.extend(mutes.map(MenuEntry::apart));
         entries.extend(rest.into_iter().map(own));
+        entries.extend(self.steps(account, &Of::Channel(channel.clone()), cx));
         Some(entries)
     }
 

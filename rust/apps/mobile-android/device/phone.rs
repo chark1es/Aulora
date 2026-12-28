@@ -3,7 +3,7 @@
 //! outlives the call that found it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     os::fd::FromRawFd,
@@ -779,6 +779,23 @@ impl Phone {
     pub fn pixel(&self, x: jint, y: jint) -> Outcome<u32> {
         let color = android(|env| self.automation.take_screenshot(env)?.get_pixel(env, x, y))?;
         Ok(color.cast_unsigned() & 0x00ff_ffff)
+    }
+
+    /// How many colors there are in the middle of the screen. A text has many, because its edges
+    /// are smooth, and an empty page has one or two.
+    pub fn colors(&self) -> Outcome<usize> {
+        const POINTS: jint = 24;
+        android(|env| {
+            let picture = self.automation.take_screenshot(env)?;
+            let (width, height) = (picture.get_width(env)?, picture.get_height(env)?);
+            let mut colors = HashSet::new();
+            for at in 0..POINTS * POINTS {
+                let place = |side: jint, step: jint| side / 3 + side * step / (3 * POINTS);
+                let (x, y) = (place(width, at % POINTS), place(height, at / POINTS));
+                colors.insert(picture.get_pixel(env, x, y)?);
+            }
+            Ok(colors.len())
+        })
     }
 
     /// Pixels in a dp.

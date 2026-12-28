@@ -60,6 +60,7 @@ bind! { Intent => "android.content.Intent",
         fn set_clip_data(clip: ClipData),
         fn set_class_name(package: Context, class: JString) -> Intent,
         fn set_data(address: Uri) -> Intent,
+        fn set_data_and_type(address: Uri, mime: JString) -> Intent,
         fn set_type(mime: JString) -> Intent,
     },
 }
@@ -153,6 +154,8 @@ bind! { Activity => "android.app.Activity",
         fn is_in_picture_in_picture_mode() -> jboolean,
         fn request_permissions(permissions: JString[], code: jint),
         fn set_picture_in_picture_params(how: PictureInPictureParams),
+        #[jni(requires = since(33))]
+        fn set_recents_screenshot_enabled(enabled: jboolean),
         fn move_task_to_back(also_if_not_first: jboolean) -> jboolean,
         fn set_content_view(view: View),
         fn start_activity_for_result(intent: Intent, code: jint),
@@ -161,6 +164,8 @@ bind! { Activity => "android.app.Activity",
 
 bind! { Window => "android.view.Window",
     methods {
+        fn add_flags(flags: jint),
+        fn clear_flags(flags: jint),
         fn get_decor_view() -> View,
         #[jni(requires = since(30))]
         fn set_decor_fits_system_windows(fits: jboolean),

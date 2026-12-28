@@ -20,6 +20,7 @@ use aulora_screens::{
     drive::Copied,
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::{Key, Pictures},
+    playing::Track,
 };
 use aulora_storage::SqliteBackend;
 use aulora_ui_uikit::turn;
@@ -51,6 +52,8 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// A film or a sound for iOS's player, or why there is none.
+    Track(u64, u64, Result<Track, String>),
     /// Someone has to be asked before this one leaves the app, and whether its place can be
     /// taken out.
     Holds(u64, u64, bool),
@@ -521,6 +524,11 @@ impl Files {
                     copy,
                 } => self.picked((account, file), copy),
                 Helped::Wrote { account, load } => Some(Done::Wrote(account, load)),
+                Helped::Track {
+                    account,
+                    load,
+                    what,
+                } => Some(Done::Track(account, load, what)),
                 Helped::Holds {
                     account,
                     load,

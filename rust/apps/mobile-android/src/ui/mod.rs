@@ -12,6 +12,7 @@ mod message;
 mod page;
 mod paper;
 mod parts;
+mod play;
 mod ring;
 mod row;
 mod stage;
