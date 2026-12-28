@@ -82,6 +82,13 @@ pub const SIZES: [(&str, (u32, u32, u32)); 3] = [
 const SIZE: &str = "videoResolution";
 const USUAL: usize = 1;
 
+/// What was put behind the person in 1.x. 2.0 can't do that yet, and keeps the choice.
+const EFFECT: &str = "backgroundEffect";
+/// They were told so, and want the camera all the same. The desktop calls it the same.
+const SHOWN: &str = "backgroundShown";
+/// Said before the camera goes on, in the words of every client.
+pub const ROOM_SHOWS: &str = "This version can’t hide your background yet, so everyone would see your room. The camera is off.";
+
 /// The quietest that a gate can listen for, in decibels below the loudest sound there is,
 /// and how far it goes from there.
 const GATE: (f64, f64) = (-75.0, 45.0);
@@ -159,6 +166,30 @@ impl Devices {
         if SIZES.iter().any(|(known, _)| *known == name) {
             self.0.insert(SIZE.into(), json!(name));
         }
+    }
+
+    /// Whether this person hid their room in 1.x. Then the camera never goes on by itself.
+    #[must_use]
+    pub fn hides_room(&self) -> bool {
+        let effect = self.0.get(EFFECT).and_then(Value::as_str);
+        effect.is_some_and(|effect| effect != "none")
+    }
+
+    /// Whether they have to be asked before anybody sees it.
+    #[must_use]
+    pub fn asks_about_room(&self) -> bool {
+        self.hides_room() && self.0.get(SHOWN).and_then(Value::as_bool) != Some(true)
+    }
+
+    /// They said yes. What they chose in 1.x stays for the day when 2.0 can do it.
+    pub fn show_room(&mut self) {
+        self.0.insert(SHOWN.into(), json!(true));
+    }
+
+    /// Whether the camera goes on by itself in a video call.
+    #[must_use]
+    pub fn joins_with_camera(&self) -> bool {
+        self.is(Switch::JoinWithCamera) && !self.hides_room()
     }
 
     /// What a browser takes as `audio`. A device that isn't connected now gives way to
@@ -294,6 +325,29 @@ mod tests {
         devices.choose(Kind::Camera, Some("top"));
         assert_eq!(devices.microphone()["deviceId"], json!({ "ideal": "usb" }));
         assert_eq!(devices.camera()["deviceId"], json!({ "ideal": "top" }));
+    }
+
+    #[test]
+    fn whoever_hid_their_room_is_asked_before_anybody_sees_it() {
+        for effect in ["blur", "image"] {
+            let kept = format!(r#"{{"backgroundEffect":"{effect}","joinWithCamera":true}}"#);
+            let mut devices = Devices::read(Some(&kept));
+            assert!(devices.asks_about_room() && !devices.joins_with_camera());
+            devices.show_room();
+            assert!(!devices.asks_about_room());
+            // Not even now does it go on by itself, and what they chose is still there.
+            assert!(!devices.joins_with_camera());
+            let again = Devices::read(Some(&devices.text()));
+            assert!(again.hides_room() && !again.asks_about_room());
+            assert!(again.text().contains(effect));
+        }
+        for kept in [r#"{"backgroundEffect":"none"}"#, "{}"] {
+            let devices = Devices::read(Some(kept));
+            assert!(!devices.asks_about_room() && devices.joins_with_camera());
+        }
+        // An answer that can't be read is no yes.
+        let kept = r#"{"backgroundEffect":"blur","backgroundShown":"yes"}"#;
+        assert!(Devices::read(Some(kept)).asks_about_room());
     }
 
     #[test]

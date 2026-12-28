@@ -1005,6 +1005,61 @@ test("a video call begins with the camera, unless somebody chose otherwise", asy
   expect(await calls.pictures(1)).toEqual([]);
 });
 
+test("whoever hid their room in 1.x is asked before anybody sees it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { backgroundEffect: "blur", joinWithCamera: true });
+  const calls = await arrive(page, server, rust);
+  // It doesn't go on by itself, not even in a video call.
+  await join(page, calls, 0, { kind: "video" });
+  const camera = button(page, "Camera");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await camera.click();
+  const question = page.getByRole("dialog", { name: "Show your room?" });
+  await expect(question).toContainText(
+    "This version can’t hide your background yet, so everyone would see your room. The camera is off.",
+  );
+  await button(question, "Leave it off").click();
+  await expect(question).toHaveCount(0);
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect(await calls.pictures()).toEqual([]);
+  // Closing the question isn't a yes either.
+  await camera.click();
+  await expect(question).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  expect(await calls.pictures()).toEqual([]);
+
+  await camera.click();
+  await button(question, "Turn on the camera anyway").click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  expect(await calls.pictures()).toEqual([["camera", 1280, 720]]);
+  // The choice of 1.x is still there, and the question isn't asked twice.
+  expect(await chosen(page)).toMatchObject({ backgroundEffect: "blur", backgroundShown: true });
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(question).toHaveCount(0);
+});
+
+test("after a yes the camera of a hidden room still waits for a click", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { backgroundEffect: "image", backgroundShown: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls, 0, { kind: "video" });
+  const camera = button(page, "Camera");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect(await calls.pictures()).toEqual([]);
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+});
+
 test("signing out ends the call", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);

@@ -28,7 +28,7 @@ pub use rooms::occupants;
 pub use stage::stage;
 
 use aulora_api::Id;
-use aulora_client_calls::{Off, Target};
+use aulora_client_calls::{Off, Target, devices::ROOM_SHOWS};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead, piece};
 use aulora_web_ui::Dialog;
 use leptos::prelude::*;
@@ -102,6 +102,21 @@ pub fn everywhere(shell: Shell, devices: Part) -> AnyView {
         {bar::bar(desk)}
         {join::strip(desk)}
         {join::question(desk)}
+        <Dialog open=desk.unveiling title="Show your room?">
+            <p>{ROOM_SHOWS}</p>
+            <div class="actions">
+                <button
+                    class="button primary"
+                    type="button"
+                    on:click=move |_| desk.unveiling.set(false)
+                >
+                    "Leave it off"
+                </button>
+                <button class="button" type="button" on:click=move |_| desk.show_room()>
+                    "Turn on the camera anyway"
+                </button>
+            </div>
+        </Dialog>
         <Dialog open=desk.arranging title="Sound and camera">
             {piece(shell, devices, "stack")}
         </Dialog>
