@@ -199,6 +199,7 @@ mod tests {
             hosts: true,
             early: false,
             copied: false,
+            note: None,
         }
     }
 
