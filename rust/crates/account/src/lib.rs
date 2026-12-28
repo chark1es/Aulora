@@ -8,6 +8,7 @@
 
 mod account;
 mod client;
+mod counts;
 mod desk;
 mod enter;
 #[cfg(any(test, feature = "fixtures"))]
@@ -63,6 +64,8 @@ pub enum Timer {
     Live(u64),
     /// Questions that an account asks again.
     Again(u64),
+    /// An account's counts of unread messages.
+    Counts(u64),
 }
 
 /// What to do, in order.

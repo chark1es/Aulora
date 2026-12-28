@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use aulora_api::{
     Id,
     access::{
-        Access, Category, Channel, ChannelKind, Cursor, MemberChange, Page, Preference,
+        Access, Category, Channel, ChannelKind, Cursor, MemberChange, Page, Permission, Preference,
         UserSnapshot, Workspace, WorkspaceSnapshot,
     },
     people::{MAX_LOOKUP, Person},
@@ -41,6 +41,8 @@ pub enum Need {
     Names(Vec<Id>),
     /// How someone who is outside can get in.
     Joining,
+    /// How much is unread in these.
+    Counts(Vec<Id>),
 }
 
 /// What a group of the list is.
@@ -356,16 +358,26 @@ impl Lists {
         }
     }
 
+    /// The channels whose messages count as unread for this person.
+    pub(crate) fn counted(&self) -> BTreeSet<Id> {
+        let needed = [Permission::ViewChannel, Permission::ReadHistory];
+        let counts = |channel: &&Channel| {
+            !channel.archived && needed.iter().all(|one| channel.permissions.has(*one))
+        };
+        let counted = self.channels.values().filter(counts);
+        counted.map(|channel| channel.id.clone()).collect()
+    }
+
+    /// Whether this person put the channel away.
+    pub fn is_hidden(&self, channel: &Id) -> bool {
+        let preference = self.preferences.get(channel);
+        preference.is_some_and(|preference| preference.hidden)
+    }
+
     /// The list in its order: channels without a category, each category, conversations,
     /// and what is hidden or archived at the end. Without the groups that are empty.
     pub fn groups(&self) -> Vec<Group> {
-        let hidden = |channel: &&Channel| {
-            channel.archived
-                || self
-                    .preferences
-                    .get(&channel.id)
-                    .is_some_and(|preference| preference.hidden)
-        };
+        let hidden = |channel: &&Channel| channel.archived || self.is_hidden(&channel.id);
         let known: BTreeSet<&Id> = self.categories.iter().map(|c| &c.id).collect();
         let mut shared: Vec<&Channel> = self
             .channels
