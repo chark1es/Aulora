@@ -691,7 +691,7 @@ impl List {
             return true;
         };
         let places = |view: &View| {
-            let each = view.rows.iter().map(|row| (row.id, row.prose.is_some()));
+            let each = view.rows.iter().map(|row| (row.id, kind(row)));
             each.collect::<Vec<_>>()
         };
         if old.status != view.status || places(&old) != places(view) {
