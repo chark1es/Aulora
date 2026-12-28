@@ -70,6 +70,10 @@ pub fn views(seen: &[Seen], cx: &App) -> Vec<View> {
 fn places(seen: &Seen) -> Vec<Place> {
     let route = &seen.route;
     let id = route.id().and_then(Id::new);
+    // A feature can have told of any page by its route.
+    let mut all = vec![Place::Own {
+        route: route.to_string(),
+    }];
     match (route.feature(), route.kind(), id) {
         ("chat", Some("channel"), Some(channel)) => {
             let threads = seen.within.iter().filter_map(|thread| {
@@ -79,19 +83,19 @@ fn places(seen: &Seen) -> Vec<Place> {
                     message: None,
                 })
             });
-            let mut all: Vec<Place> = threads.collect();
+            all.extend(threads);
             all.push(Place::Channel {
                 channel,
                 message: None,
             });
-            all
         }
-        ("board", Some("card"), Some(card)) => vec![Place::Card { board: None, card }],
-        ("meetings", Some("meeting"), Some(meeting)) => vec![Place::Meeting { meeting }],
-        ("drive", Some("file"), Some(file)) => vec![Place::File { file }],
-        (page::ID, None, _) => vec![Place::ForYou],
-        _ => vec![],
+        ("board", Some("card"), Some(card)) => all.push(Place::Card { board: None, card }),
+        ("meetings", Some("meeting"), Some(meeting)) => all.push(Place::Meeting { meeting }),
+        ("drive", Some("file"), Some(file)) => all.push(Place::File { file }),
+        (page::ID, None, _) => all.push(Place::ForYou),
+        _ => {}
     }
+    all
 }
 
 /// Where a click on a notice leads.

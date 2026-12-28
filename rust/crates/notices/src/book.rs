@@ -9,6 +9,8 @@ use crate::{Kind, Place};
 
 /// Under the person's own stream, so it goes away with everything else of the account.
 const SLOT: &str = ":notices";
+/// How the IDs of notices from the app itself begin.
+pub(crate) const OWN: &str = "own:";
 const DECIDED: usize = 600;
 const SHOWN: usize = 64;
 const ITEMS: usize = 100;
@@ -95,6 +97,10 @@ impl Book {
     }
 
     pub fn decide(&mut self, id: &str, now: i64) {
+        // Each of these is news, also about the same place. Nobody else tells of it.
+        if id.starts_with(OWN) {
+            return;
+        }
         set(&mut self.decided, id, now);
         cut(&mut self.decided);
     }

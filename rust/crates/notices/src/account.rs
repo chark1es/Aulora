@@ -37,7 +37,7 @@ use serde_json::Value;
 
 use crate::{
     Choices, Cue, Job, Kind, Notice, Outcome, Place, Settings, Step, View,
-    book::{Book, Deed, Item, Shown, Work},
+    book::{Book, Deed, Item, OWN, Shown, Work},
     words::{self, Said},
 };
 
@@ -172,6 +172,8 @@ enum What {
     SomeCard(String),
     Review(Box<github::Waiting>),
     Lost(Service),
+    /// The app's own title and words.
+    Own(String, String),
 }
 
 pub(crate) struct One {

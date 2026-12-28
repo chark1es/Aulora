@@ -7,7 +7,7 @@ use aulora_client_chat::unread::Total;
 use aulora_client_notices::{
     Choices, Chosen, Cue, Edit, Inbox, Kind, Notice, Notices, Place, Scope, Settings, Step, View,
 };
-use aulora_feature::{accounts, decide, hear_all, now, numbered};
+use aulora_feature::{accounts, decide, hear_all, hear_notices, now, numbered};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use jiff::tz::TimeZone;
 
@@ -41,7 +41,7 @@ pub struct Model {
     rings: Vec<String>,
     ringing: Option<Task<()>>,
     wake: Option<Task<()>>,
-    _hears: Option<Subscription>,
+    _hears: [Option<Subscription>; 2],
 }
 
 impl Model {
@@ -58,13 +58,23 @@ impl Model {
             rings: vec![],
             ringing: None,
             wake: None,
-            _hears: hear_all(cx, |this: &mut Self, told: &Told, cx| {
-                this.look_around(cx);
-                let told = std::slice::from_ref(told);
-                this.drive(cx, |notices, accounts, now| {
-                    notices.told(accounts, told, now)
-                });
-            }),
+            _hears: [
+                hear_all(cx, |this: &mut Self, told: &Told, cx| {
+                    this.look_around(cx);
+                    let told = std::slice::from_ref(told);
+                    this.drive(cx, |notices, accounts, now| {
+                        notices.told(accounts, told, now)
+                    });
+                }),
+                hear_notices(cx, |this: &mut Self, notice, cx| {
+                    this.look_around(cx);
+                    let route = notice.route.to_string();
+                    this.drive(cx, |notices, accounts, now| {
+                        let (title, words) = (&notice.title, &notice.words);
+                        notices.tell(accounts, notice.number, &route, title, words, now)
+                    });
+                }),
+            ],
         })
     }
 

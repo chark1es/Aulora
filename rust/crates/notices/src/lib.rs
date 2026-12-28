@@ -67,6 +67,11 @@ pub enum Place {
     },
     /// Everything that waits.
     ForYou,
+    /// Whatever the app itself told of, see [`Notices::tell`]. The app knows what this names. It
+    /// has IDs and never content.
+    Own {
+        route: String,
+    },
 }
 
 impl Place {
@@ -115,6 +120,8 @@ pub enum Kind {
     Review,
     Connection,
     File,
+    /// From the app itself.
+    Own,
 }
 
 /// What the system shows.

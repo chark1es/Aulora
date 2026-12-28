@@ -14,6 +14,9 @@ decides whether something is announced.
 | `notifications` ([settings](src/settings.rs)) | This device, the workspace, and each channel or category |
 | [`way`, `views`](src/lib.rs) | From a place to a link, and from what windows show to places |
 
+A feature says something of its own with `Access::notify`. The model hears it and gives it to
+`Notices::tell`, so quiet hours, mutes and what is in front of someone count there too.
+
 The accounts tell nobody about an answer to themselves, such as a name. So the app asks `Model::is_behind`
 whenever they change, and then calls `Model::look`.
 

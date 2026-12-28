@@ -26,6 +26,18 @@ impl One {
         }
     }
 
+    /// The app itself has something to say. The newest about a place replaces the older ones.
+    pub fn tell(&mut self, route: &str, title: &str, words: &str, cx: &mut Cx<'_>) {
+        let id = format!("{OWN}{route}");
+        self.sayings.retain(|one| one.id != id);
+        let place = Place::Own {
+            route: route.to_owned(),
+        };
+        let what = What::Own(words::cut(title), words::cut(words));
+        let saying = self.say(id, Kind::Own, Reason::Mention, place, what);
+        self.offer(saying, cx);
+    }
+
     pub(super) fn news(&mut self, channel: &Id, window: Window, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let Some(watched) = self.watched.get_mut(channel) else {

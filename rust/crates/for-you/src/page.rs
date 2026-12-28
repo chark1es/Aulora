@@ -99,6 +99,7 @@ pub(crate) fn way(place: &Goal) -> Option<Way> {
         Goal::Connections => (Route::home("connections").ok(), None),
         Goal::File { file } => (object("drive", "file", file), None),
         Goal::ForYou => (Route::home(ID).ok(), None),
+        Goal::Own { route } => (route.parse().ok(), None),
     };
     Some(Way::Tab(route?, at.map(|at| at.to_string())))
 }
@@ -440,5 +441,10 @@ mod tests {
         assert_eq!(way(&review), Some(Way::Web(page.into())));
         assert_eq!(way(&Goal::ForYou), tab("for-you", None));
         assert_eq!(way(&Goal::Connections), tab("connections", None));
+        let own = |route: &str| Goal::Own {
+            route: route.into(),
+        };
+        assert_eq!(way(&own("mail/letter/l1")), tab("mail/letter/l1", None));
+        assert_eq!(way(&own("no route")), None);
     }
 }

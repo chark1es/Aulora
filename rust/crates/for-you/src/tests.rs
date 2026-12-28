@@ -8,6 +8,7 @@ use std::{
 
 use aulora_client_notices::{Badge, Cue, Notice, Place, Settings, View};
 use aulora_feature::fixtures::{Played, SERVER, access, channel, id, person};
+use aulora_workspace::Route;
 use gpui::{App, Context, Entity, TestAppContext};
 use serde_json::{Value, json};
 
@@ -208,4 +209,37 @@ fn signing_out_leaves_nothing(cx: &mut TestAppContext) {
     stage.play(cx, |server, cx| server.sign_out(cx));
     assert!(stage.titles().is_empty());
     assert_eq!(stage.told.badge.get(), Badge::default());
+}
+
+#[gpui::test]
+fn what_a_feature_says_goes_the_same_way(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let access = cx.update(|cx| aulora_feature::account(SERVER, cx).unwrap());
+    let route = Route::object("mail", "letter", "l1").unwrap();
+    let say = |words: &'static str, cx: &mut TestAppContext| {
+        let route = route.clone();
+        cx.update(|cx| access.notify("Export", words, route, cx));
+        cx.run_until_parked();
+        let screen = stage.told.screen.borrow();
+        screen
+            .iter()
+            .map(|one| one.body.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(say("Done", cx), ["Done"]);
+    let place = stage.told.screen.borrow()[0].place.clone();
+    let way = cx.update(|cx| crate::way(access.number(), &place, cx));
+    let Some(crate::Way::Here(link)) = way else {
+        panic!("it leads nowhere");
+    };
+    assert_eq!(link.route, route);
+    // Its page is open in front of someone.
+    let seen = aulora_ui_gpui::features::Seen {
+        server: SERVER.into(),
+        route: route.clone(),
+        within: vec![],
+    };
+    let views = cx.update(|cx| crate::views(&[seen], cx));
+    stage.told.front.replace(views);
+    assert!(say("Again", cx).is_empty());
 }

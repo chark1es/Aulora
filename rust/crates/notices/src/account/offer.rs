@@ -252,6 +252,12 @@ impl One {
                 let title = format!("{service} has to be connected again");
                 Said::open(title, "Open the settings to connect it.".into())
             }
+            // Nobody knows here how much of it is private, so without everything it is all.
+            What::Own(title, words) => Said {
+                title: title.clone(),
+                body: words.clone(),
+                plain: ("Something waits for you".into(), String::new()),
+            },
         };
         (said, when)
     }

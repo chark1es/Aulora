@@ -205,6 +205,27 @@ impl Notices {
         (found, self.finish(accounts, step, now))
     }
 
+    /// The app has something to say that no server tells of, such as that a long task is done.
+    /// It is decided like everything else: not while this device is quiet, and not if the place
+    /// is in front of someone. `route` names that place for the app, with IDs and no content. A
+    /// later one for the same place replaces it.
+    pub fn tell(
+        &mut self,
+        accounts: &mut Accounts,
+        number: u64,
+        route: &str,
+        title: &str,
+        words: &str,
+        now: Now,
+    ) -> Step {
+        let mut step = Step::default();
+        self.meet(accounts, &mut step);
+        self.with(accounts, number, &mut step, now, |one, cx| {
+            one.tell(route, title, words, cx);
+        });
+        self.finish(accounts, step, now)
+    }
+
     /// This person doesn't want to answer the call. So they didn't miss it.
     pub fn declined(&mut self, accounts: &mut Accounts, number: u64, call: &Id, now: Now) -> Step {
         let mut step = Step::default();

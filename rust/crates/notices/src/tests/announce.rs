@@ -414,3 +414,47 @@ fn a_quiet_day_asks_the_server_nothing() {
     app.pass(60 * MINUTE);
     assert_eq!(app.asked[asked..], [""; 0]);
 }
+
+/// Something that the app says itself, by the place that it leads to.
+fn tell(app: &mut App, route: &str, words: &str) {
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.tell(accounts, number, route, "Export", words, now));
+}
+
+#[test]
+fn what_the_app_says_itself_follows_the_same_rules() {
+    let mut app = App::start();
+    tell(&mut app, "mail/letter/l1", "Half done");
+    app.pass(10);
+    tell(&mut app, "mail/letter/l1", "Done");
+    tell(&mut app, "mail/letter/l2", "Failed");
+    // The newer one has taken the place of the older one.
+    assert_eq!(app.sees(), [("Export", "Done"), ("Export", "Failed")]);
+    let own = Place::Own {
+        route: "mail/letter/l1".into(),
+    };
+    assert_eq!(app.screen[0].place, own);
+    // Whoever opens the page doesn't need it any more, nor the next one.
+    app.front(vec![own]);
+    assert_eq!(app.sees(), [("Export", "Failed")]);
+    tell(&mut app, "mail/letter/l1", "Again");
+    assert_eq!(app.shown.len(), 3);
+    app.front(vec![]);
+    let until = app.now().unix + MINUTE as i64;
+    app.set(|settings| settings.paused_until = Some(until));
+    tell(&mut app, "mail/letter/l1", "Quiet");
+    assert_eq!(app.shown.len(), 3);
+    app.pass(2 * MINUTE);
+    app.set(|settings| settings.content = Content::Who);
+    tell(&mut app, "mail/letter/l1", "Secret");
+    assert_eq!(app.sees()[1], ("Something waits for you", ""));
+    // It still leads there after a restart.
+    let id = app.screen[1].id.clone();
+    app.quit();
+    app.launch();
+    app.call(|notices, accounts, now| {
+        let (place, step) = notices.touched(accounts, &id, now);
+        assert!(place.is_some());
+        step
+    });
+}
