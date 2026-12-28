@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use aulora_account::{
     Kept, Saved, Unopened,
     fixtures::{access, channel, direct, person, user, workspace},
@@ -24,10 +26,19 @@ fn later(ticks: u64) -> Now {
     Now { ticks, ..NOW }
 }
 
+/// The same in every run, and never the same twice: two messages with one ID would be one.
 fn chance() -> Chance {
+    fn bytes() -> Option<[u8; 64]> {
+        thread_local! {
+            static COUNT: Cell<u8> = const { Cell::new(0) };
+        }
+        let mut bytes = std::array::from_fn(|at| at as u8);
+        bytes[0] = COUNT.replace(COUNT.get().wrapping_add(1));
+        Some(bytes)
+    }
     Chance {
         unit: || 1.,
-        bytes: || Some(std::array::from_fn(|at| at as u8)),
+        bytes,
     }
 }
 
