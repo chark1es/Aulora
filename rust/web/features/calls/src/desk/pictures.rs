@@ -6,7 +6,7 @@ use aulora_api::calls::Media;
 use aulora_client_calls::{Line as Number, Session, devices::Kind};
 use aulora_web_call::{Mine, Source, Trouble, cameras};
 use aulora_web_shell::pause;
-use js_sys::{JSON, Reflect};
+use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
 use std::{
     future::ready,
@@ -15,8 +15,6 @@ use std::{
 };
 use wasm_bindgen::JsValue;
 
-/// Pictures of a shared screen in a second. Text is worth more than movement.
-const SHARE_RATE: u32 = 15;
 /// How long a camera stays off before it is turned on again.
 const REST: Duration = Duration::from_millis(500);
 
@@ -46,7 +44,7 @@ pub fn can_share() -> bool {
 }
 
 impl Desk {
-    fn change_media(self, change: impl FnOnce(&mut Media)) {
+    pub(super) fn change_media(self, change: impl FnOnce(&mut Media)) {
         let media = self.session.with_value(|s| s.as_ref().map(Session::media));
         let Some(mut media) = media else { return };
         change(&mut media);
@@ -132,8 +130,10 @@ impl Desk {
             self.end_share();
             return;
         }
-        let wanted = JSON::parse(r#"{"video":true,"audio":true}"#).unwrap_or(JsValue::NULL);
-        let Some((number, opening)) = self.ask_line(|line| line.share(wanted, SHARE_RATE)) else {
+        let chosen = self.devices.get_untracked();
+        let wanted = constraints(&chosen.share());
+        let rate = chosen.share_rate();
+        let Some((number, opening)) = self.ask_line(|line| line.share(wanted, rate)) else {
             return;
         };
         spawn_local(async move {

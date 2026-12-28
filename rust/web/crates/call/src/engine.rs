@@ -121,6 +121,8 @@ pub struct Engine {
     speaker: String,
     /// Of everybody.
     loudness: f64,
+    /// Our camera leaves out its largest picture.
+    lowered: bool,
     browser: (&'static str, &'static str),
 }
 
@@ -182,6 +184,7 @@ impl Engine {
             deaf: false,
             speaker: String::new(),
             loudness: 1.0,
+            lowered: false,
             browser: js::browser(),
         }
     }
@@ -303,6 +306,13 @@ impl Engine {
                 self.speaker = id;
                 for playing in &self.playing {
                     self.set_speaker(playing);
+                }
+            }
+            Event::Lower(lowered) => {
+                self.lowered = lowered;
+                let camera = |sending: &&mut Sending| sending.source == Source::Camera;
+                if let Some(sending) = self.sending.iter_mut().find(camera) {
+                    sending.lower(lowered, self.browser.0 == "firefox").await;
                 }
             }
             Event::Filter(filter) => {
@@ -504,7 +514,7 @@ impl Engine {
             }
             Response::Wanted { sid, sizes } => {
                 if let Some(sending) = self.sending.iter_mut().find(|s| s.sid == sid) {
-                    sending.choose(&sizes, self.browser.0 == "firefox").await;
+                    sending.choose(sizes, self.browser.0 == "firefox").await;
                 }
             }
             Response::Speakers(speakers) => {
@@ -690,7 +700,9 @@ impl Engine {
                 self.post(&resize);
             }
         } else {
-            self.sending.push(Sending::new(capture, &self.mail));
+            let mut sending = Sending::new(capture, &self.mail);
+            sending.lowered = self.lowered && source == Source::Camera;
+            self.sending.push(sending);
         }
         self.report(source, Mine::Off);
         self.publish();

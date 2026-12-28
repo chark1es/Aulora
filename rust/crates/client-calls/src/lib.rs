@@ -17,6 +17,7 @@ pub mod devices;
 pub mod guest;
 pub mod invite;
 pub mod moderate;
+pub mod network;
 pub mod scribe;
 mod service;
 pub mod stage;

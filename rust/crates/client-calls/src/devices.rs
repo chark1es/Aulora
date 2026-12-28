@@ -32,6 +32,8 @@ pub enum Switch {
     PushToTalk,
     JoinMuted,
     JoinWithCamera,
+    /// The sound of a shared screen, where the browser gives it.
+    ShareSound,
 }
 
 impl Switch {
@@ -45,6 +47,7 @@ impl Switch {
             Self::PushToTalk => ("pushToTalk", false),
             Self::JoinMuted => ("joinMuted", false),
             Self::JoinWithCamera => ("joinWithCamera", true),
+            Self::ShareSound => ("streamAudio", true),
         }
     }
 }
@@ -81,6 +84,21 @@ pub const SIZES: [(&str, (u32, u32, u32)); 3] = [
 ];
 const SIZE: &str = "videoResolution";
 const USUAL: usize = 1;
+
+/// The largest pictures of a shared screen. A smaller screen stays as it is.
+pub const SHARES: [(&str, (u32, u32)); 4] = [
+    ("720p", (1280, 720)),
+    ("1080p", (1920, 1080)),
+    ("1440p", (2560, 1440)),
+    ("2160p", (3840, 2160)),
+];
+const SHARE: &str = "streamResolution";
+/// Its pictures in a second. 1.x began with 60. Text is worth more than movement, so it
+/// begins with the fewest here.
+pub const RATES: [u32; 3] = [15, 30, 60];
+const RATE: &str = "streamFrameRate";
+/// Both in one, from before 1.x had two choices.
+const PRESET: &str = "streamQuality";
 
 /// The quietest that a gate can listen for, in decibels below the loudest sound there is,
 /// and how far it goes from there.
@@ -159,6 +177,52 @@ impl Devices {
         if SIZES.iter().any(|(known, _)| *known == name) {
             self.0.insert(SIZE.into(), json!(name));
         }
+    }
+
+    /// The name of a shared screen's size, with its width and height.
+    #[must_use]
+    pub fn share_size(&self) -> (&'static str, (u32, u32)) {
+        let text = |field| self.0.get(field).and_then(Value::as_str);
+        let preset = (text(PRESET) == Some("saver")).then_some("720p");
+        let known = SHARES
+            .into_iter()
+            .find(|(name, _)| Some(*name) == text(SHARE).or(preset));
+        known.unwrap_or(SHARES[USUAL])
+    }
+
+    pub fn set_share_size(&mut self, name: &str) {
+        if SHARES.iter().any(|(known, _)| *known == name) {
+            self.0.insert(SHARE.into(), json!(name));
+        }
+    }
+
+    #[must_use]
+    pub fn share_rate(&self) -> u32 {
+        let kept = self.0.get(RATE).and_then(Value::as_u64);
+        let known = RATES
+            .into_iter()
+            .find(|rate| Some(u64::from(*rate)) == kept);
+        known.unwrap_or(RATES[0])
+    }
+
+    pub fn set_share_rate(&mut self, rate: u32) {
+        if RATES.contains(&rate) {
+            self.0.insert(RATE.into(), json!(rate));
+        }
+    }
+
+    /// What a browser takes for a shared screen.
+    #[must_use]
+    pub fn share(&self) -> Value {
+        let (_, (width, height)) = self.share_size();
+        json!({
+            "video": {
+                "width": { "max": width },
+                "height": { "max": height },
+                "frameRate": { "max": self.share_rate() },
+            },
+            "audio": self.is(Switch::ShareSound),
+        })
     }
 
     /// What a browser takes as `audio`. A device that isn't connected now gives way to
@@ -294,6 +358,27 @@ mod tests {
         devices.choose(Kind::Camera, Some("top"));
         assert_eq!(devices.microphone()["deviceId"], json!({ "ideal": "usb" }));
         assert_eq!(devices.camera()["deviceId"], json!({ "ideal": "top" }));
+    }
+
+    #[test]
+    fn a_shared_screen_is_as_large_and_quick_as_was_chosen() {
+        let mut devices = Devices::default();
+        assert_eq!(devices.share_size(), ("1080p", (1920, 1080)));
+        assert_eq!(devices.share_rate(), 15);
+        devices.set_share_size("2160p");
+        devices.set_share_rate(60);
+        devices.set_share_rate(24);
+        devices.switch(Switch::ShareSound, false);
+        let wanted = devices.share();
+        assert_eq!(wanted["video"]["height"], json!({ "max": 2160 }));
+        assert_eq!(wanted["video"]["frameRate"], json!({ "max": 60 }));
+        assert_eq!(wanted["audio"], json!(false));
+        // From before there were two choices, unless both were made since.
+        let old = Devices::read(Some(r#"{"streamQuality":"saver"}"#));
+        assert_eq!((old.share_size().0, old.share_rate()), ("720p", 15));
+        let new = r#"{"streamQuality":"saver","streamResolution":"1440p","streamFrameRate":30}"#;
+        let new = Devices::read(Some(new));
+        assert_eq!((new.share_size().0, new.share_rate()), ("1440p", 30));
     }
 
     #[test]

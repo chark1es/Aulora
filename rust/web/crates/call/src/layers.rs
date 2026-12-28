@@ -66,7 +66,12 @@ pub fn share(width: u32, height: u32, rate: u32) -> Layer {
         scale: 1.0,
         width,
         height,
-        bitrate: if rate > 15 { whole / 2 * 3 } else { whole },
+        // More pictures need more, but not in the same measure: most of them are alike.
+        bitrate: match rate {
+            0..=15 => whole,
+            16..=30 => whole / 2 * 3,
+            _ => whole * 2,
+        },
         rate,
     }
 }
@@ -82,6 +87,16 @@ pub fn wanted(layers: &[Layer], sizes: &[(u8, bool)]) -> Vec<bool> {
         if let Some(layer) = wanted.get_mut(smaller.unwrap_or_default()) {
             *layer = true;
         }
+    }
+    wanted
+}
+
+/// The same without the largest size, for whoever has a poor connection. Whoever wants that
+/// one gets the next smaller one. A picture with one size stays.
+#[must_use]
+pub fn without_largest(mut wanted: Vec<bool>) -> Vec<bool> {
+    if let [.., smaller, largest] = wanted.as_mut_slice() {
+        *smaller |= core::mem::take(largest);
     }
     wanted
 }
@@ -129,6 +144,7 @@ mod tests {
         assert_eq!((layer.width, layer.height, layer.rate), (1920, 1080, 15));
         assert_eq!(layer.bitrate, 3_000_000);
         assert_eq!(share(1920, 1080, 30).bitrate, 4_500_000);
+        assert_eq!(share(1920, 1080, 60).bitrate, 6_000_000);
     }
 
     #[test]
@@ -152,6 +168,16 @@ mod tests {
         let two = camera(640, 360, 15);
         assert_eq!(wanted(&two, &[(0, true), (2, true)]), [true, true]);
         assert_eq!(wanted(&two, &[(2, true)]), [false, true]);
+    }
+
+    #[test]
+    fn a_poor_connection_sends_no_largest_size() {
+        let lowered = |wanted: &[bool]| without_largest(wanted.to_vec());
+        assert_eq!(lowered(&[true, false, true]), [true, true, false]);
+        assert_eq!(lowered(&[true, false, false]), [true, false, false]);
+        assert_eq!(lowered(&[false, true]), [true, false]);
+        assert_eq!(lowered(&[true]), [true]);
+        assert!(lowered(&[]).is_empty());
     }
 
     #[test]

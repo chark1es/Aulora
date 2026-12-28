@@ -17,6 +17,7 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
   done about a summary.
 - **Devices** are chosen in [`devices`](src/devices.rs): what a browser keeps, with the names of 1.x, and what of it
   needs the microphone to be opened again.
+- **A poor connection** makes a camera smaller and then turns it off, by the rule in [`network`](src/network.rs).
 - **Moderators and hosts** find what they may do about whom in [`moderate`](src/moderate.rs).
 - **Whoever invites guests** finds the rest in [`invite`](src/invite.rs): the code and address of a link, how long it
   can last, whether it still works, and who waits to be let in.

@@ -221,6 +221,33 @@ fn present(desk: Desk) -> AnyView {
                 })
         }}
         {move || desk.picture.get().map(|trouble| unseen(desk, trouble))}
+        <div role="status">
+            {move || {
+                desk.saving
+                    .get()
+                    .map(|step| {
+                        view! {
+                            <p class="notice">
+                                {step.sentence()} " "
+                                <button
+                                    class="button"
+                                    type="button"
+                                    on:click=move |_| desk.undo_saving()
+                                >
+                                    "Undo"
+                                </button> " "
+                                <button
+                                    class="button"
+                                    type="button"
+                                    on:click=move |_| desk.saving.set(None)
+                                >
+                                    "Dismiss"
+                                </button>
+                            </p>
+                        }
+                    })
+            }}
+        </div>
         <div role="status">{move || desk.scribing.get().sentence().map(|text| {
             let again = matches!(desk.scribing.get(), Scribing::Stopped(why) if why.can_try_again());
             view! {

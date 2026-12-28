@@ -18,6 +18,7 @@ pub trait Line {
     fn microphone(&self, constraints: JsValue, filter: Option<Filter>) -> Opening;
     fn filter(&self, filter: Filter);
     fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening;
+    fn lower(&self, lowered: bool);
     fn share(&self, options: JsValue, rate: u32) -> Opening;
     fn show(&self, who: String, picture: Source, width: u32, height: u32);
     fn hide(&self, who: String, picture: Source);
@@ -73,6 +74,9 @@ impl Line for Real {
     fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening {
         let call = self.0.clone();
         Box::pin(async move { call.camera(&constraints, width, height, rate).await })
+    }
+    fn lower(&self, lowered: bool) {
+        self.0.lower(lowered);
     }
     fn share(&self, options: JsValue, rate: u32) -> Opening {
         let call = self.0.clone();

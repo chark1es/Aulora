@@ -5,6 +5,7 @@ use aulora_api::{Id, calls::CallKind};
 use aulora_client_calls::{
     Session,
     devices::{self, Change, Devices, KEY, Kind, Level, Switch},
+    network::Network,
 };
 use js_sys::JSON;
 use leptos::prelude::*;
@@ -93,6 +94,9 @@ impl Desk {
                 line.loudness(others);
             }
         });
+        if self.network.with_value(Network::is_lowered) {
+            line.lower(true);
+        }
     }
 
     /// Somebody comes into a call, and doesn't only get a new line in the same one.
@@ -101,6 +105,8 @@ impl Desk {
             return;
         }
         self.arrived.set_value(Some(call.clone()));
+        self.network.set_value(Network::default());
+        self.saving.set(None);
         let (muted, camera) = self.devices.with_untracked(|devices| {
             (
                 devices.is(Switch::JoinMuted),
@@ -128,8 +134,9 @@ impl Desk {
         let is_out = self
             .session
             .with_value(|session| session.as_ref().and_then(Session::call).is_none());
-        if is_out {
+        if is_out && self.arrived.with_value(Option::is_some) {
             self.arrived.set_value(None);
+            self.saving.set(None);
         }
     }
 

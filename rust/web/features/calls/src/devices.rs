@@ -1,7 +1,7 @@
 //! Choosing microphone, speaker and camera, and how they are used. Everything holds at
 //! once and stays in this browser.
-use crate::desk::{Desk, desk, on_change};
-use aulora_client_calls::devices::{Kind, Level, SIZES, Switch, loudness};
+use crate::desk::{Desk, can_share, desk, on_change};
+use aulora_client_calls::devices::{Kind, Level, RATES, SHARES, SIZES, Switch, loudness};
 use aulora_web_call::{Meter, Trouble, devices_of};
 use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
 use js_sys::Reflect;
@@ -194,6 +194,41 @@ fn test(desk: Desk, listed: RwSignal<u32>) -> AnyView {
     .into_any()
 }
 
+/// How a screen is shared. It holds from the next time.
+fn sharing(desk: Desk) -> AnyView {
+    let sizes: Named = SHARES
+        .iter()
+        .map(|(name, _)| {
+            let shown = if *name == "2160p" { "4K" } else { name };
+            ((*name).to_owned(), shown.to_owned())
+        })
+        .collect();
+    let rates: Named = RATES
+        .iter()
+        .map(|rate| (rate.to_string(), rate.to_string()))
+        .collect();
+    let size = Signal::derive(move || desk.devices.with(|d| d.share_size().0.to_owned()));
+    let rate = Signal::derive(move || desk.devices.with(|d| d.share_rate().to_string()));
+    let resize = Callback::new(move |name: String| desk.arrange(|d| d.set_share_size(&name)));
+    let quicken = Callback::new(move |rate: String| {
+        if let Ok(rate) = rate.parse() {
+            desk.arrange(|devices| devices.set_share_rate(rate));
+        }
+    });
+    let hint = move || match desk.devices.with(|devices| devices.share_rate()) {
+        15 => "15 keeps text sharpest, and needs the least of your connection.",
+        30 => "30 is smooth for most things. Text can get blurry while it moves.",
+        _ => "60 is for films and games. It needs a fast connection.",
+    };
+    view! {
+        <Choice label="Largest picture of a shared screen" options=sizes value=size on_change=resize />
+        <Choice label="Pictures of it in a second" options=rates value=rate on_change=quicken />
+        <p class="hint">{hint} " Both hold from the next time you share."</p>
+        {toggle(desk, ("Share the sound too, where the browser can", Switch::ShareSound))}
+    }
+    .into_any()
+}
+
 /// Reach it only from its part.
 pub fn devices() -> AnyView {
     let desk = desk();
@@ -265,6 +300,7 @@ pub fn devices() -> AnyView {
             {picker(desk, "Camera", Kind::Camera, cameras)}
             <Choice label="Largest picture of my camera" options=sizes value=size on_change=resize />
             {pictures.map(|one| toggle(desk, one)).into_iter().collect_view()}
+            {can_share().then(|| sharing(desk))}
         </div>
     }
     .into_any()

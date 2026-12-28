@@ -88,8 +88,21 @@ impl Line for Fake {
         self.note(json!(["camera", width, height]));
         answer(PICTURE.with_borrow(Clone::clone))
     }
-    fn share(&self, _: JsValue, rate: u32) -> Opening {
+    fn lower(&self, lowered: bool) {
+        self.note(json!(["lower", lowered]));
+    }
+    fn share(&self, wanted: JsValue, rate: u32) -> Opening {
         self.note(json!(["share", rate]));
+        // Only what isn't usual, like for the microphone.
+        let height = Reflect::get(&wanted, &"video".into())
+            .and_then(|video| Reflect::get(&video, &"height".into()))
+            .and_then(|height| Reflect::get(&height, &"max".into()))
+            .ok()
+            .and_then(|height| height.as_f64());
+        let sound = Reflect::get(&wanted, &"audio".into()).is_ok_and(|sound| sound.is_truthy());
+        if height != Some(1080.0) || !sound {
+            self.note(json!(["share like", height, sound]));
+        }
         answer(PICTURE.with_borrow(Clone::clone))
     }
     fn show(&self, who: String, picture: Source, width: u32, height: u32) {

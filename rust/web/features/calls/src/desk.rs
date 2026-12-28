@@ -1,6 +1,7 @@
 //! The one place that knows about calls on this page. It outlives every view,
 //! because a call belongs to the page and not to what is on screen.
 mod devices;
+mod network;
 mod pictures;
 mod powers;
 mod views;
@@ -24,8 +25,12 @@ use aulora_api::{
     meetings::JoinMeeting,
 };
 use aulora_client_calls::{
-    Effect as Step, Line as Number, Off, Service, Session, Target, devices::Devices, entry,
-    granted, meeting_entry, moderate::Powers, scribe::Scribing,
+    Effect as Step, Line as Number, Off, Service, Session, Target,
+    devices::Devices,
+    entry, granted, meeting_entry,
+    moderate::Powers,
+    network::{Network, Step as Saving},
+    scribe::Scribing,
 };
 use aulora_web_call::{
     Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
@@ -108,6 +113,10 @@ pub struct Desk {
     pub unshaped: RwSignal<bool>,
     /// What is held to talk.
     pub held: RwSignal<bool>,
+    /// What is done about a poor connection in this call, and what this person hasn't
+    /// answered yet.
+    network: StoredValue<Network>,
+    pub saving: RwSignal<Option<Saving>>,
     /// The call that this person came into. A new line in it is no new arrival.
     arrived: StoredValue<Option<Id>>,
     /// This person's voice on its way into a transcript.
@@ -232,6 +241,8 @@ impl Desk {
             arranging: RwSignal::new(false),
             unshaped: RwSignal::new(false),
             held: RwSignal::new(false),
+            network: StoredValue::new(Network::default()),
+            saving: RwSignal::new(None),
             arrived: StoredValue::new(None),
             writer: StoredValue::new_local(None),
             scribing: RwSignal::new(Scribing::Off),
@@ -412,6 +423,7 @@ impl Desk {
             .try_update_value(|session| session.as_mut().map(|session| session.tick(now)));
         let effects = effects.flatten().unwrap_or_default();
         self.clock.set(now);
+        self.watch_network(now);
         if !effects.is_empty() {
             self.act(|_, _| effects);
         }

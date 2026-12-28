@@ -251,6 +251,12 @@ impl Call {
         self.mail.push(Event::Filter(filter));
     }
 
+    /// Whether our camera leaves out its largest picture. It holds for the next camera of
+    /// this call too.
+    pub fn lower(&self, lowered: bool) {
+        self.mail.push(Event::Lower(lowered));
+    }
+
     /// The same for a camera. The size is the most that it will ever have.
     pub async fn camera(
         &self,

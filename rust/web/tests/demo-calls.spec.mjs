@@ -1005,6 +1005,57 @@ test("a video call begins with the camera, unless somebody chose otherwise", asy
   expect(await calls.pictures(1)).toEqual([]);
 });
 
+test("a screen is shared in the size and at the rate that was chosen", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page);
+  const calls = await arrive(page, server, rust);
+  const can = await page.evaluate(() => Boolean(navigator.mediaDevices?.getDisplayMedia));
+  await join(page, calls);
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  const size = dialog.getByRole("combobox", { name: "Largest picture of a shared screen" });
+  await expect(dialog.getByRole("combobox", { name: "Camera", exact: true })).toBeVisible();
+  await expect(size).toHaveCount(can ? 1 : 0);
+  if (!can) return;
+  await size.selectOption("4K");
+  await dialog.getByRole("combobox", { name: "Pictures of it in a second" }).selectOption("60");
+  await expect(dialog.getByText(/^60 is for films and games/)).toBeVisible();
+  await dialog.getByRole("checkbox", { name: /^Share the sound too/ }).uncheck();
+  await page.keyboard.press("Escape");
+  await button(page, "Share screen").click();
+  await expect.poll(() => calls.pictures()).toEqual([["share", 60]]);
+  expect((await calls.heard())[0].at(-1)).toEqual(["share like", 2160, false]);
+});
+
+test("on a poor connection the camera gets smaller and goes off, and that can be undone", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const camera = button(page, "Camera");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  const lowered = async () => (await calls.heard())[0].filter(([what]) => what === "lower");
+  // Somebody else's connection is no reason.
+  await calls.says(0, "poor", "mira#1");
+  await calls.says(0, "poor", "eli#7");
+  await expect(page.getByText(/so your camera sends a smaller picture/)).toBeVisible();
+  expect(await lowered()).toEqual([["lower", true]]);
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText(/so your camera was turned off/)).toBeVisible();
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect((await calls.pictures()).at(-1)).toEqual(["stop", "camera"]);
+  await button(page, "Undo").click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "Undo")).toHaveCount(0);
+  expect((await lowered()).at(-1)).toEqual(["lower", false]);
+});
+
 test("signing out ends the call", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);

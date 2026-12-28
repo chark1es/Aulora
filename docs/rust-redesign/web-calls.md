@@ -178,6 +178,13 @@ turned on.
 - **Still missing:** making the others louder than they are. 1.x went to 200 %, by playing them through Web Audio.
   Here a browser's own player plays them, and it ends at 100 %.
 
+**V08 is built.** The sizes and rates are those of 1.x, under its names. It begins with 15 pictures a second and not
+with 60, because the numbers of the trial are for text. Above 15, movement counts for more than sharp letters.
+
+**V14 is built.** LiveKit tells each client how good its own connection is, so the engine asks for no numbers of its
+own. After 9 seconds without a pause the largest picture is left out, and after 9 more the camera goes off. Undo
+holds for the rest of the call, as in 1.x, and so does turning the camera on again by hand.
+
 So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
 runtime is Q1 as well, but on the server.
 

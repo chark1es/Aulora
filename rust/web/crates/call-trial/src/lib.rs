@@ -155,6 +155,9 @@ impl Call {
     ) -> Result<bool, JsValue> {
         self.0.camera(&constraints, width, height, rate).await
     }
+    pub fn lower(&self, lowered: bool) {
+        self.0.lower(lowered);
+    }
     pub async fn share(&self, options: JsValue, rate: u32) -> Result<bool, JsValue> {
         self.0.share(options, rate).await
     }

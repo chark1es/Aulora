@@ -358,6 +358,24 @@ const scenarios = {
     await room.hears("a", ["b", "c"]);
   },
 
+  async "a poor connection leaves out the largest picture"(room) {
+    await room.enter(["a", "b"]);
+    await room.color("a", "camera", 1280, 720);
+    await room.show("b", "a", "camera", 1280, 720);
+    const whole = { size: (width) => width >= 1280, most: 25_000 };
+    const smaller = { size: (width) => width > 0 && width <= 640, most: 25_000 };
+    await room.sees("b", "a", whole);
+    await room.call("a", "lower", true);
+    await room.sees("b", "a", smaller);
+    // It also holds for a camera that is turned on again.
+    await room.call("a", "stop", "camera");
+    await room.told("b", "a", "camera", "off");
+    await room.color("a", "camera", 1280, 720);
+    await room.sees("b", "a", smaller);
+    await room.call("a", "lower", false);
+    await room.sees("b", "a", whole);
+  },
+
   async "the size of the tile chooses the quality"(room) {
     await room.enter(["a", "b"]);
     await room.color("a", "camera", 1280, 720);

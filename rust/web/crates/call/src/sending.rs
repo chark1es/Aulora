@@ -13,9 +13,12 @@ use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    MediaStream, MediaStreamConstraints, MediaStreamTrack, RtcRtpTransceiver,
+    MediaStream, MediaStreamConstraints, MediaStreamTrack, RtcRtpParameters, RtcRtpTransceiver,
     RtcRtpTransceiverDirection,
 };
+
+/// What a browser gives up last when there is too little room.
+const KEEP: &str = "degradationPreference";
 
 /// Makes the track that is sent from the one that a device gives.
 pub trait Shaper {
@@ -78,6 +81,10 @@ pub struct Sending {
     pub eye: Eye,
     /// Somebody wants the picture.
     wanted: bool,
+    /// The sizes that the server asked for last. Before that, all of them are sent.
+    sizes: Option<Vec<(u8, bool)>>,
+    /// Without its largest size.
+    pub lowered: bool,
     /// The device is being opened again, under this number.
     pub awaits: Option<u32>,
     _ended: Closure<dyn FnMut()>,
@@ -118,6 +125,8 @@ impl Sending {
             info: Vec::new(),
             eye: Eye::default(),
             wanted: true,
+            sizes: None,
+            lowered: false,
             awaits: None,
             _ended: watch(&capture, mail),
             capture: Some(capture),
@@ -167,6 +176,7 @@ impl Sending {
     /// Starts over with a new connection.
     pub fn reset(&mut self) {
         self.stage = Stage::Waiting;
+        self.sizes = None;
         self.transceiver = None;
         self.sid.clear();
     }
@@ -176,8 +186,7 @@ impl Sending {
         let capture = self.capture.as_ref().ok_or(JsValue::UNDEFINED)?;
         let is_share = self.source == Source::Share;
         if is_share {
-            // The encoder keeps letters sharp instead of movement smooth.
-            js::set(&capture.track, "contentHint", &"detail".into());
+            self.hint(&capture.track);
         }
         let send = |in_steps| peer.send(&capture.track, &self.layers, in_steps);
         // Not every browser can leave out pictures.
@@ -193,6 +202,18 @@ impl Sending {
             height: capture.height,
             layers: &self.layers,
         }))
+    }
+
+    /// The encoder keeps letters sharp instead of movement smooth, or the other way round
+    /// for whoever asked for more pictures.
+    fn hint(&self, track: &MediaStreamTrack) {
+        let hint = if self.moves() { "motion" } else { "detail" };
+        js::set(track, "contentHint", &hint.into());
+    }
+
+    /// Whether movement counts for more than sharp letters.
+    fn moves(&self) -> bool {
+        self.layers.iter().any(|layer| layer.rate > 15)
     }
 
     fn release(&mut self) {
@@ -211,6 +232,11 @@ impl Sending {
 
     /// Goes on with another device, without a new offer.
     pub async fn replace(&mut self, capture: Capture, mail: &Rc<Mail>) -> Result<(), JsValue> {
+        if self.source == Source::Share {
+            // The next screen can have another size, and be shared in another way.
+            self.layers = vec![layers::share(capture.width, capture.height, capture.rate)];
+            self.hint(&capture.track);
+        }
         if let Err(error) = self.put(Some(&capture.track)).await {
             capture.stop();
             return Err(error);
@@ -220,6 +246,9 @@ impl Sending {
         self.capture = Some(capture);
         self.eye = Eye::default();
         self.awaits = None;
+        if self.source == Source::Share {
+            self.renew().await;
+        }
         Ok(())
     }
 
@@ -269,19 +298,40 @@ impl Sending {
     /// does so only with what its own picker gave, and not with what went through
     /// a filter. Call it before the offer, so that already the first picture is whole.
     pub async fn keep_size(&self) {
-        let Some(transceiver) = self
-            .transceiver
-            .as_ref()
-            .filter(|_| self.source == Source::Share)
-        else {
-            return;
+        if self.source == Source::Share && !self.moves() {
+            self.tell_encoder(|parameters| {
+                js::set(parameters, KEEP, &"maintain-resolution".into());
+            })
+            .await;
+        }
+    }
+
+    /// The same for another screen on the same track, which can be shared in another way.
+    async fn renew(&self) {
+        let keep = if self.moves() {
+            "balanced"
+        } else {
+            "maintain-resolution"
         };
-        let sender = transceiver.sender();
-        let parameters = sender.get_parameters();
-        let keep = "maintain-resolution".into();
-        js::set(&parameters, "degradationPreference", &keep);
-        // A browser that doesn't know it goes by the hint on the track.
-        let _ = JsFuture::from(sender.set_parameters_with_parameters(&parameters)).await;
+        self.tell_encoder(|parameters| {
+            js::set(parameters, KEEP, &keep.into());
+            let encodings = parameters.get_encodings().unwrap_or_default();
+            for (encoding, layer) in encodings.iter().zip(&self.layers) {
+                js::set(&encoding, "maxBitrate", &layer.bitrate.into());
+                js::set(&encoding, "maxFramerate", &layer.rate.into());
+            }
+        })
+        .await;
+    }
+
+    /// A browser that doesn't know something of it goes by the hint on the track.
+    async fn tell_encoder(&self, change: impl FnOnce(&RtcRtpParameters)) {
+        if let Some(transceiver) = &self.transceiver {
+            let sender = transceiver.sender();
+            let parameters = sender.get_parameters();
+            change(&parameters);
+            let _ = JsFuture::from(sender.set_parameters_with_parameters(&parameters)).await;
+        }
     }
 
     /// The server doesn't take this track any more.
@@ -304,8 +354,21 @@ impl Sending {
 
     /// Sends only the sizes that anybody wants. Firefox goes on sending a size
     /// that is off, so there it becomes as small as it can.
-    pub async fn choose(&mut self, sizes: &[(u8, bool)], firefox: bool) {
+    pub async fn choose(&mut self, sizes: Vec<(u8, bool)>, firefox: bool) {
         self.wanted = sizes.iter().any(|(_, wanted)| *wanted);
+        self.sizes = Some(sizes);
+        self.fit(firefox).await;
+    }
+
+    /// Leaves out the largest size, or not any more.
+    pub async fn lower(&mut self, lowered: bool, firefox: bool) {
+        if self.lowered != lowered {
+            self.lowered = lowered;
+            self.fit(firefox).await;
+        }
+    }
+
+    async fn fit(&self, firefox: bool) {
         let Some(transceiver) = &self.transceiver else {
             return;
         };
@@ -314,14 +377,20 @@ impl Sending {
         let Some(encodings) = parameters.get_encodings() else {
             return;
         };
-        choose(&encodings, &self.layers, sizes, firefox);
+        let mut on = match &self.sizes {
+            Some(sizes) => layers::wanted(&self.layers, sizes),
+            None => vec![true; self.layers.len()],
+        };
+        if self.lowered {
+            on = layers::without_largest(on);
+        }
+        choose(&encodings, &self.layers, &on, firefox);
         let _ = JsFuture::from(sender.set_parameters_with_parameters(&parameters)).await;
     }
 }
 
-fn choose(encodings: &Array, layers: &[Layer], sizes: &[(u8, bool)], firefox: bool) {
-    let wanted = layers::wanted(layers, sizes);
-    for ((encoding, layer), on) in encodings.iter().zip(layers).zip(wanted) {
+fn choose(encodings: &Array, layers: &[Layer], wanted: &[bool], firefox: bool) {
+    for ((encoding, layer), &on) in encodings.iter().zip(layers).zip(wanted) {
         js::set(&encoding, "active", &on.into());
         if firefox {
             let (scale, bitrate, rate) = if on {

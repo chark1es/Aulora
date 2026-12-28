@@ -80,6 +80,8 @@ pub enum Event {
     Speaker(String),
     /// What is done to our own voice, if anything is.
     Filter(Filter),
+    /// Whether our camera leaves out its largest picture.
+    Lower(bool),
     Listen,
     /// What the browser said about playing a track.
     Started {
