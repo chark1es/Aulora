@@ -34,5 +34,5 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **A planned meeting** is joined with `join(Target::Meeting { .. })`. Its answers go to `entered_meeting`. What one can
   do at its door, and the words for that, are in `client-connections`.
 
-The web client uses it in [`features/calls`](../../web/features/calls/src/lib.rs). The desktop's engine has its own
-copy from before the server was written, and is to move here.
+The web client uses it in its feature `aulora-web-calls`. The desktop's engine has its own copy from before the server
+was written, and is to move here.
