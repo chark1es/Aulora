@@ -7,6 +7,8 @@ use aulora_api::Id;
 use aulora_conversation::{Back, Conversation, Job, Out, Say, Step, Talks};
 use aulora_storage::Account as Owner;
 
+use crate::files::Chore;
+
 /// What an app has to do with the stores, in order. [`Stores`](crate::stores::Stores) does
 /// all of it.
 #[derive(Debug, PartialEq)]
@@ -24,6 +26,8 @@ pub enum Errand {
 
 struct Room {
     talks: Talks,
+    /// Names its store, and the folder for its copies.
+    owner: String,
     /// When to call its `tick`.
     wake: Option<u64>,
 }
@@ -32,6 +36,9 @@ struct Room {
 pub(crate) struct Rooms {
     rooms: BTreeMap<u64, Room>,
     pub errands: Vec<Errand>,
+    pub chores: Vec<Chore>,
+    /// Those whose store can't be opened. Nobody knows what was in it.
+    pub unopened: BTreeSet<u64>,
     /// What the views have to show, with the account.
     pub says: Vec<(u64, Say)>,
 }
@@ -43,6 +50,35 @@ impl Rooms {
 
     pub fn get(&self, account: u64, channel: &Id) -> Option<&Conversation> {
         self.talks(account)?.get(channel)
+    }
+
+    pub fn accounts(&self) -> Vec<u64> {
+        self.rooms.keys().copied().collect()
+    }
+
+    pub fn owner(&self, account: u64) -> Option<&str> {
+        self.rooms.get(&account).map(|room| room.owner.as_str())
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.rooms.values().any(|room| room.talks.is_busy())
+    }
+
+    pub fn stop(&mut self, account: u64, load: u64) {
+        if let Some(room) = self.rooms.get_mut(&account) {
+            room.talks.stop(load);
+        }
+    }
+
+    /// This account's store has said which copies are still needed.
+    pub fn sources(&mut self, account: u64) {
+        let known = self.rooms.get(&account);
+        if let Some(room) = known.filter(|_| !self.unopened.contains(&account)) {
+            self.chores.push(Chore::KeepOnly {
+                owner: room.owner.clone(),
+                sources: room.talks.sources().map(str::to_owned).collect(),
+            });
+        }
     }
 
     /// When something wants to happen next.
@@ -64,7 +100,11 @@ impl Rooms {
             Told::Left {
                 number, by_server, ..
             } => {
-                if self.rooms.remove(number).is_some() {
+                if let Some(Room { owner, .. }) = self.rooms.remove(number) {
+                    // Another sign-in to the same account goes on with them.
+                    if !by_server && self.rooms.values().all(|room| room.owner != owner) {
+                        self.chores.push(Chore::Clear { owner });
+                    }
                     self.errands.push(if *by_server {
                         Errand::Close(*number)
                     } else {
@@ -90,9 +130,15 @@ impl Rooms {
                 continue;
             };
             let account = number;
+            let name = owner.storage_name();
             self.errands.push(Errand::Open { account, owner });
             let (talks, first) = Talks::new(number, kept.user.clone());
-            self.rooms.insert(number, Room { talks, wake: None });
+            let room = Room {
+                talks,
+                owner: name,
+                wake: None,
+            };
+            self.rooms.insert(number, room);
             self.act(number, now, |_| first);
         }
         let there: BTreeSet<u64> = accounts.all().iter().map(|a| a.number).collect();
@@ -116,6 +162,21 @@ impl Rooms {
         };
         let step = decide(&mut room.talks);
         room.wake = step.wake.map(|after| now.ticks + after);
+        let owner = || room.owner.clone();
+        let reads = step.reads.into_iter().map(|read| Chore::Read {
+            account,
+            owner: owner(),
+            read,
+        });
+        self.chores.extend(reads);
+        let parts = step.parts.into_iter();
+        self.chores
+            .extend(parts.map(|part| Chore::Part { account, part }));
+        let frees = step.frees.into_iter().map(|source| Chore::Free {
+            owner: owner(),
+            source,
+        });
+        self.chores.extend(frees);
         let jobs = step.jobs.into_iter();
         self.errands
             .extend(jobs.map(|job| Errand::Run { account, job }));

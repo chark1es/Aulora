@@ -2,10 +2,11 @@
 //! service. The
 //! generated bridge calls these. Callbacks from views go to `aulora-ui-android`.
 //!
-//! Android calls all of them on its main thread. An error or a panic becomes a Java
+//! Android calls all but `pictures` on its main thread. An error or a panic becomes a Java
 //! exception.
 
 pub mod activity;
 pub mod main;
 pub mod net;
+pub mod pictures;
 pub mod service;

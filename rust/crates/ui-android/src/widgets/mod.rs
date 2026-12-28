@@ -35,7 +35,7 @@ const VISIBLE: jint = 0;
 const GONE: jint = 8;
 pub const GRAVITY_CENTER_VERTICAL: jint = 0x10;
 pub const GRAVITY_BOTTOM: jint = 0x50;
-const IMPORTANT_FOR_ACCESSIBILITY_NO: jint = 2;
+pub const IMPORTANT_FOR_ACCESSIBILITY_NO: jint = 2;
 const ACCESSIBILITY_LIVE_REGION_POLITE: jint = 1;
 const INPUT_METHOD_SERVICE: &str = "input_method";
 

@@ -32,7 +32,7 @@ Source baseline `2eac6599`. This is a static audit of shipped surfaces, public o
 
 ## Inventory
 
-“Port as-is” preserves behavior when the target platform ships. Aulora application code moves to Rust. See the [dependency exceptions](architecture.md#what-all-rust-covers). Desktop, both phones (including any approved Android fallback), web and browser guest entry must all pass before cutover. The proposed phone scope starts with foreground audio. “Open” requires owner review.
+“Port as-is” preserves behavior when the target platform ships. Aulora application code moves to Rust. See the [dependency exceptions](architecture.md#what-all-rust-covers). Desktop, both phones (including any approved Android fallback), web and browser guest entry must all pass before cutover. Calls on phones have everything that 1.x has, in the order of [the iPhone's plan](ios-client.md#calls). “Open” requires owner review.
 
 One row counts one independently scoped capability, including closely related actions. S means a contained UI or rule, M spans storage or multiple surfaces, L involves a protocol, complex state, platform integration or migration. Size estimates the work to preserve current behavior, even for cuts. A merge retains the feature in the named destination. Improvements name additional work. Paths are relative to the repository root, with these prefixes to keep tables narrow.
 
@@ -238,8 +238,8 @@ One row counts one independently scoped capability, including closely related ac
 | M03 Mobile search scopes for people, conversations and messages, with recent searches | `M/components/chat/SearchView.tsx`, `M/lib/search-ui.ts` | M | Port as-is |
 | M04 Camera, photos, documents, clipboard intake, native previews, playback and share/save sheet | `M/lib/attachments.ts`, `M/components/chat/ComposerAttachMenu.tsx`, `M/components/chat/AttachmentView.tsx` | L | Port as-is |
 | M05 Device pushes, local notification presentation, settings shortcut and persistent cross-server badges with target navigation | `M/lib/notifications.ts`, `M/lib/workspace-notifications.ts`, `M/lib/use-workspace-notifications.ts` | L | Port and improve — offer open-in-background for wakes from another workspace |
-| M06 Native audio routing and Bluetooth fallback, camera controls and platform-dependent screen capture | `M/lib/voice/webrtc.ts`, `M/lib/voice/media-device-choices.ts`, `apps/mobile/modules/aulora-audio-route/` | L | Port and improve — rebuild foreground audio routing and interruption handling. Defer camera and screen capture |
-| M07 iOS/Android call picture-in-picture and Android foreground call service with ongoing notification | `apps/mobile/modules/aulora-pip/`, `apps/mobile/modules/aulora-call-service/`, `M/providers/voice-provider-pip.ts` | L | Port and improve — defer PiP, background service and system calling integration beyond foreground audio |
+| M06 Native audio routing and Bluetooth fallback, camera controls and platform-dependent screen capture | `M/lib/voice/webrtc.ts`, `M/lib/voice/media-device-choices.ts`, `apps/mobile/modules/aulora-audio-route/` | L | Port and improve — rebuild audio routing and interruption handling. Camera and screen capture follow in 2.0, because 1.x has both |
+| M07 iOS/Android call picture-in-picture and Android foreground call service with ongoing notification | `apps/mobile/modules/aulora-pip/`, `apps/mobile/modules/aulora-call-service/`, `M/providers/voice-provider-pip.ts` | L | Port and improve — keep calls going in the background, on Android with a service and its notification, and add PiP. Defer system calling integration, which 1.x doesn't have |
 | M08 Touch board columns, long-press actions, move pickers and reorder buttons | `M/components/kanban/` | M | Merge into a new section — Board |
 | M09 Read-first note view, pencil editor, remote-change notices, tags, preview and history | `M/components/notes/`, `M/lib/note-draft.ts` | M | Merge into a new section — Notes |
 | M10 Fresh-install offline review workspace with mock chat, accessed through a reserved address | `apps/mobile/app/review-demo.tsx`, `M/lib/review-demo.ts` | M | Port and improve — make demo mode explicit and keep its data isolated |
@@ -331,7 +331,7 @@ The first six rows correspond to Cut verdicts. The remaining rows name losses wi
 | Python service (affects H09) | Bundled Python transcriber | Switch to Rust after quality, latency, opt-out and protocol tests. Keep transcript history. Inference runtime choice remains open. |
 | Legacy/pre-Rust client support (affects A04/A05) | 1.x workspace access after operator cutover | D9 guarantees a working replacement on every platform first. Keep update notices throughout 2.x and local bridge export. |
 | Mixed-version access (affects A02–A05) | Access to a 1.x workspace from a 2.0 client, including a legacy web fallback | D13 keeps 2.0 clients on one protocol. Users who update before their operator lose access to that workspace until the server upgrades. Show the upgrade message and keep the profile for reconnection. |
-| Advanced phone media (affects M06/M07) | Proposed deferral of camera, screen capture, background calling and PiP | Qualify foreground phone audio for launch. Track these feature gaps separately from platform availability. Browser guest join (H06) must work at cutover. |
+| Advanced phone media (affects M06/M07) | The deferral of camera, screen capture and PiP was only a proposal. The owner wants every feature of 1.x in 2.0, so it no longer holds. System calling integration stays for later | Qualify sound first, also with the phone locked, then others' pictures, the own camera, PiP and sharing the phone's screen. If sharing from an iPhone can't be done well for 2.0, the owner decides on that one point. Browser guest join (H06) must work at cutover. |
 | Direct deployment and credentials (affects T13/K10) | Direct MCP activation and pasted GitHub credentials | Keep draft tools with human deployment approval. Reconnect through OAuth and retire old credentials. |
 
 ## Gaps in the new scope
@@ -385,18 +385,21 @@ New work below is excluded from current-feature counts. The [delivery breakdown]
 | Bot messages, badges and webhook posts | R | R | R | R |
 | Bot management, source, deployment approval, MCP and webhook settings | R | D | D | R |
 | LiveKit foreground audio, mute, routing, reconnect and seat takeover | R | R | R | R |
-| Camera, video playback in calls, effects and network degradation | R | D | D | R |
-| Screen or window sharing, receiving shares and call PiP | R | D | D | R |
+| Camera, video playback in calls and network degradation | R | R | R | R |
+| Camera effects | R | D | D | R |
+| Screen sharing, receiving shares and call PiP | R | R | R | R |
+| Sharing a single window | R | U | U | R |
 | Native system audio capture | R | D | D | U |
 | Browser tab sharing with sound where supported | U | U | U | R |
-| Mobile background calling and OS call integration | U | D | D | U |
+| Calls that go on when the phone is locked or another app is in front | U | R | R | U |
+| OS call integration, such as CallKit | U | D | D | U |
 | Peer mesh and calls without LiveKit | U | U | U | U |
 
 The server runs two-way sync independently of open clients. The desktop editor handles conflict resolution. Other clients show delivery status and direct users to desktop for resolution.
 
 The [platform estimates](architecture.md#m6-m8-and-m9-work-breakdown) put M9 at **48–86 person-weeks for GPUI web** or **71–120 for Leptos**. Each includes the 12–20 week Wasm LiveKit SDK once, plus call views, V11 noise suppression, V13 segmentation and blur pending Q1, V15 browser PiP and seat takeover. The [required 2.0 floors](architecture.md#milestones-through-release) are **397–669 person-weeks** and **420–703** respectively before the maintenance reserve. Both include 1–2 weeks for the M0 Drive gate and project registration and 11–18 weeks for M4 Drive sync. Freeze the [D10 mapping and week ranges](architecture.md#d10-pace-rule) before M0a and verify both digests at Checkpoint A.
 
-The bot runner, SDK compatibility and webhooks are server responsibilities in M5. Q2 and Q4 govern interpreter distribution and compatibility. Q16 covers the mobile media deferrals. Record approval or changes and reprice the affected platform milestones before treating this matrix as a release gate.
+The bot runner, SDK compatibility and webhooks are server responsibilities in M5. Q2 and Q4 govern interpreter distribution and compatibility. Q16 is answered. Record approval or changes and reprice the affected platform milestones before treating this matrix as a release gate.
 
 ## Rewrite risks and acceptance gates
 
@@ -459,5 +462,5 @@ Q5 closed under D15. Picker and selected-file access are required in M0f. Keep t
 - **Q13** How long can offline caches remain readable without reauthorization?
 - **Q14** Which regions and storage policies are allowed for provider data, including Aulora imports and backups?
 - **Q15** Who can authorize sending transcripts to external summary services?
-- **Q16** Is foreground audio sufficient on phones for 2.0, with advanced media deferred?
+- **Q16** Answered: no. Calls on phones get everything that 1.x has, [one part after the other](ios-client.md#calls): sound that goes on when the phone is locked, others' cameras and shared screens, the own camera, PiP, and sharing the phone's screen. Only system calling such as CallKit comes later.
 - **Q17** If the Android JNI spike fails, which fallback should be approved and re-estimated?

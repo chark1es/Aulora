@@ -6,6 +6,7 @@ publish.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 aulora-api.workspace = true
+aulora-client-chat.workspace = true
 aulora-web-client.workspace = true
 aulora-web-identity.workspace = true
 aulora-web-shell.workspace = true

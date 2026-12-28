@@ -4,10 +4,13 @@ use aulora_api::{
     Code, Command, Failure,
     identity::{Confirm, GetMe, Me, path},
 };
+use aulora_web_client::new_id;
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Dialog, TextField};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
+use serde::Deserialize;
+use serde_json::Value;
 use std::cell::Cell;
 
 /// The page's one dialog for a proof.
@@ -71,11 +74,13 @@ where
     }
 }
 
-/// Runs a command and shows why, if it is refused. Without the page's
-/// connection it waits for one.
-pub async fn act<C: Command>(shell: Shell, command: &C) -> Option<C::Output> {
+const UNREADABLE: &str = "The answer couldn't be read. Try again.";
+
+/// Every command goes through here, whatever its type is, so that the client
+/// has this code once.
+async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> {
     let live = shell.live();
-    match with_proof(|| live.run(command)).await {
+    match with_proof(|| live.send(new_id(), name, args.clone())).await {
         Ok(output) => Some(output),
         Err(failure) => {
             // The page says by itself that nobody is signed in any more.
@@ -87,13 +92,39 @@ pub async fn act<C: Command>(shell: Shell, command: &C) -> Option<C::Output> {
     }
 }
 
-/// For a click: runs the command, then `done` with its output.
-pub fn run<C: Command>(shell: Shell, command: C, done: impl FnOnce(C::Output) + 'static) {
+fn run_as(shell: Shell, name: &'static str, args: Value, done: Box<dyn FnOnce(&Value)>) {
     spawn_local(async move {
-        if let Some(output) = act(shell, &command).await {
-            done(output);
+        if let Some(output) = act_as(shell, name, args).await {
+            done(&output);
         }
     });
+}
+
+fn read<C: Command>(shell: Shell, output: &Value) -> Option<C::Output> {
+    let output = C::Output::deserialize(output).ok();
+    if output.is_none() {
+        shell.tell(UNREADABLE);
+    }
+    output
+}
+
+/// Runs a command and shows why, if it is refused. Without the page's
+/// connection it waits for one.
+pub async fn act<C: Command>(shell: Shell, command: &C) -> Option<C::Output> {
+    let args = serde_json::to_value(command).unwrap_or_default();
+    let output = act_as(shell, C::NAME, args).await?;
+    read::<C>(shell, &output)
+}
+
+/// For a click: runs the command, then `done` with its output.
+pub fn run<C: Command>(shell: Shell, command: C, done: impl FnOnce(C::Output) + 'static) {
+    let args = serde_json::to_value(&command).unwrap_or_default();
+    let done = move |output: &Value| {
+        if let Some(output) = read::<C>(shell, output) {
+            done(output);
+        }
+    };
+    run_as(shell, C::NAME, args, Box::new(done));
 }
 
 #[component]

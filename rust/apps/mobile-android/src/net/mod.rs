@@ -42,7 +42,7 @@ pub fn stores(env: &mut Env, folder: Option<&Path>) -> Result<Stores<PhoneKeys>>
 }
 
 /// Has the main thread ask for news. It can be called from any thread.
-fn waker(env: &mut Env) -> Result<impl Fn() -> bool + Send + Sync + use<>> {
+pub fn waker(env: &mut Env) -> Result<impl Fn() -> bool + Send + Sync + use<>> {
     let looper = Looper::get_main_looper(env)?;
     let handler = Handler::new(env, &looper)?;
     let handler = env.new_global_ref(&handler)?;
@@ -62,12 +62,22 @@ fn load_bindings(env: &mut Env) -> Result<()> {
     }
     load!(
         AlgorithmParameterSpec,
+        Bitmap,
         ByteArrayInputStream,
+        ByteArrayOutputStream,
+        ByteBuffer,
         Certificate,
         CertificateFactory,
         Cipher,
+        CompressFormat,
+        ContentResolver,
+        ContentValues,
+        Cursor,
         GcmParameterSpec,
         Handler,
+        ImageDecoder,
+        ImageInfo,
+        ImageSource,
         InputStream,
         Key,
         KeyGenParameterSpec,
@@ -76,10 +86,16 @@ fn load_bindings(env: &mut Env) -> Result<()> {
         KeyStore,
         LoadStoreParameter,
         NetNotice,
+        OnHeaderDecodedListener,
+        OutputStream,
+        ParcelFileDescriptor,
+        PictureListener,
+        PixelSize,
         Runnable,
         SecretKey,
         TrustManager,
         TrustManagerFactory,
+        Uri,
         X509Certificate,
         X509TrustManager,
         X509TrustManagerExtensions,
@@ -89,7 +105,9 @@ fn load_bindings(env: &mut Env) -> Result<()> {
 
 /// Calls Android from this thread. A Java exception ends here, as the names of its class
 /// and of the classes of what caused it. There is none if something else went wrong.
-fn with_env<T>(call: impl FnOnce(&mut Env) -> Result<T>) -> std::result::Result<T, Vec<String>> {
+pub fn with_env<T>(
+    call: impl FnOnce(&mut Env) -> Result<T>,
+) -> std::result::Result<T, Vec<String>> {
     let Ok(vm) = JavaVM::singleton() else {
         return Err(Vec::new());
     };
