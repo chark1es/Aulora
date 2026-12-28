@@ -195,11 +195,27 @@ the message that quotes it.
 
 ## Administration
 
-[`features/workspace`](features/workspace/src/admin.rs) has the pages for people with rights over the
-workspace, and [`server.rs`](features/workspace/src/server.rs) the one that shows owners whether the server
-works and what is on it. It asks again after every event of the stream `administration`, and says from when it
-is while there is no connection. Storage limits, variables, backups, updates and the license key can only be
-changed in the desktop app so far.
+[`features/workspace`](features/workspace/src/admin.rs) has the list of the pages, who may see each, and those
+about the workspace. [One of them](features/workspace/src/features.rs) switches boards, notes and the like on, and
+says what the server lacks for each. A new server leads there from the page about mail. Four more parts are
+loaded only when somebody opens a page of theirs. One has invites, bans and the audit log. The others are:
+
+- [`features/server`](features/server/src/lib.rs), for owners: how the server is, storage limits, variables,
+  backups, updates and the license.
+- [`features/bots`](features/bots/src/lib.rs): webhooks, bots with their code, variables, rights and logs, and
+  tokens for AI clients. One bot is a part of its own, because its editor and logs weigh more than all the
+  lists. An AI client can write a revision and never deploy it, so
+  [one dialog](features/bots/src/approve.rs) shows a person every line that differs from what runs now, and
+  what the bot may do.
+
+The [audit log](features/workspace/src/log.rs) says in words what happened and what changed. On a person's page
+[one dialog](features/workspace/src/why.rs) shows what they may do, and which role or exception decides it.
+
+The words, who may do what, and the checks before a request are in
+[`aulora-client-settings`](../crates/client-settings/README.md), which has nothing of the web in it.
+[`asked.rs`](features/workspace/src/asked.rs) is what the pages have in common: it asks again after an event,
+says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
+else changes the same text meanwhile, both stand there, and the person chooses.
 
 ## Budget
 
@@ -215,27 +231,31 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 160 kB (not measured yet) |
 | Later: signing in | 30 kB (now 27 kB) |
-| Later: people and invites | 33 kB (now 22 kB) |
-| Later: settings | 43 kB (now 38 kB) |
-| Later: administration | 73 kB (now 69 kB) |
+| Later: people and invites | 37 kB (now 35 kB) |
+| Later: settings, with groups and other servers | 48 kB (now 46 kB) |
+| Later: administration | 47 kB (now 43 kB) |
+| Later: invites, bans and the audit log | 45 kB (now 36 kB) |
+| Later: the server, for its owners | 51.5 kB (now 49 kB) |
+| Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
+| Later: one bot | 65.5 kB (now 62 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
-| Later: calls | 44 kB (now 41 kB, with moderating) |
+| Later: calls | 44 kB (now 43 kB, with moderating) |
+| Later: choosing devices | 20 kB (16 kB without sharing and noise) |
+| With the first call: its engine | 45 kB (now 44 kB, with voices and the gate) |
 | With the first call: its small window | 15 kB (not measured yet) |
-| Later: choosing devices | 20 kB (not measured yet) |
-| With the first call: its engine | 45 kB (now 43 kB, with the way of a voice) |
 | With the first call: its stage | 18 kB (now 15 kB) |
-| Later: meetings | 45 kB (not measured yet) |
-| Later: who waits for a meeting or a call | 20 kB (not measured yet) |
-| Later: planning a meeting | 25 kB (not measured yet) |
-| Later: links for guests | 20 kB (not measured yet) |
-| Later: one transcript | 40 kB (not measured yet) |
-| Later: the list of transcripts | 20 kB (not measured yet) |
-| Later: settings for transcripts | 20 kB (not measured yet) |
-| Later: what the parts of meetings share | 50 kB (not measured yet) |
+| Later: meetings | 35 kB (now 33 kB) |
+| Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
+| Later: planning a meeting | 19.5 kB (now 18 kB) |
+| Later: links for guests | 17 kB (now 16 kB) |
+| Later: one transcript | 40 kB (35 kB without the text beside a call) |
+| Later: the list of transcripts | 19 kB (now 18 kB) |
+| Later: settings for transcripts | 17 kB (now 16 kB) |
+| Later: what the parts of meetings share | 52 kB (now 50 kB) |
 | Later: what calls, their stage and meetings share | 80 kB (now 61 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
@@ -255,10 +275,11 @@ first screen doesn't need into a part instead of raising it.
 What a feature tells the others belongs to the first screen, and its part fills it in: see
 [`rooms.rs`](features/calls/src/rooms.rs). Otherwise whoever asks it one thing downloads all of it.
 
-[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings, and
-administration. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
+administration, and more. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
-connection. If it can't be loaded, its page says so and offers another try.
+connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
+loaded, its page says so and offers another try.
 
 Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
 four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a

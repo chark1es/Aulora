@@ -51,6 +51,12 @@ impl Capture {
         }
     }
 
+    /// What isn't sent isn't recorded either, also before a filter.
+    pub fn enable(&self, enabled: bool) {
+        self.track.set_enabled(enabled);
+        self.device().set_enabled(enabled);
+    }
+
     /// What ends when the device is gone.
     fn device(&self) -> &MediaStreamTrack {
         let shaper = self.shaper.as_ref();
@@ -157,7 +163,7 @@ impl Sending {
 
     pub fn enable(&self, enabled: bool) {
         if let Some(capture) = &self.capture {
-            capture.track.set_enabled(enabled);
+            capture.enable(enabled);
         }
     }
 

@@ -564,6 +564,25 @@ const trial = {
     senderOf(find(name), source).track.dispatchEvent(new Event("ended"));
   },
 
+  /** Nothing can be done to a voice from now on, as in a browser that can't run it. */
+  async breaks_filter(broken) {
+    const file = broken ? "/missing.js" : "/voice.js";
+    document.querySelector("meta[name=voice]").content = file;
+  },
+
+  /** Leaves while a microphone is still being opened. */
+  async leaves_early(name, hertz) {
+    const opening = trial.speaks(name, hertz, 0.5, 0);
+    find(name).call.leave();
+    return opening;
+  },
+
+  /** Devices that listen or look. One that is muted is on, and does neither. */
+  async busy_devices() {
+    const busy = devices.filter((track) => track.readyState === "live" && track.enabled);
+    return busy.map((track) => track.kind);
+  },
+
   /** Devices that are on, which is what the browser shows its mark for. */
   async open_devices() {
     return devices.filter((track) => track.readyState === "live").map((track) => track.kind);

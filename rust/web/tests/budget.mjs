@@ -27,25 +27,34 @@ const limits = [
   // Its weights alone are 87 kB, which nothing makes smaller.
   ["When chosen: the noise network", /^quiet\..*\.wasm$/, 160_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
-  ["Later: people and invites", /^part-people\./, 33_000],
-  ["Later: settings", /^part-settings\./, 43_000],
-  ["Later: administration", /^part-admin\./, 73_000],
+  // A person's page also says why they have each right, bans for a chosen time with a
+  // reason, and removes a lost second factor.
+  ["Later: people and invites", /^part-people\./, 37_000],
+  // With their groups and the list of other servers, which took 8 kB.
+  ["Later: settings", /^part-settings\./, 48_000],
+  ["Later: administration", /^part-admin\./, 47_000],
+  ["Later: invites, bans and the log", /^part-comings\./, 45_000],
+  ["Later: the server, for its owners", /^part-server\./, 51_500],
+  ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
+  ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
   // With moderating a call, and about 5 % above what it measures.
   ["Later: calls", /^part-calls\./, 44_000],
-  ["With the first call: its small window", /^part-small\./, 15_000],
+  // With how a screen is shared and noise. Not measured yet.
   ["Later: choosing devices", /^part-devices\./, 20_000],
+  ["With the first call: its small window", /^part-small\./, 15_000],
   // With the way of a voice to transcripts, and about 5 % above what it measures.
   ["With the first call: its engine", /^part-call\./, 45_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
-  ["Later: meetings", /^part-meetings\./, 45_000],
-  ["Later: who waits for a meeting or a call", /^part-doors\./, 20_000],
-  ["Later: planning a meeting", /^part-planning\./, 25_000],
-  ["Later: links for guests", /^part-links\./, 20_000],
+  ["Later: meetings", /^part-meetings\./, 35_000],
+  ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
+  ["Later: planning a meeting", /^part-planning\./, 19_500],
+  ["Later: links for guests", /^part-links\./, 17_000],
+  // With the text beside a call. Not measured yet.
   ["Later: one transcript", /^part-transcripts\./, 40_000],
-  ["Later: the list of transcripts", /^part-library\./, 20_000],
-  ["Later: settings for transcripts", /^part-transcription\./, 20_000],
+  ["Later: the list of transcripts", /^part-library\./, 19_000],
+  ["Later: settings for transcripts", /^part-transcription\./, 17_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
@@ -59,6 +68,10 @@ const waits = {
   card: ["One card, by its link", ["board", "card"], 750_000],
   // Its stage and the engine follow whoever joins.
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
+  comings: ["Invites, bans and the log", ["comings"], USUAL],
+  server: ["The server, for its owners", ["server"], USUAL],
+  bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
+  bot: ["One bot, by its link", ["bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
   // Who waits stands above every page, and there it is loaded at once.
   meetings: ["Meetings", ["meetings", "doors"], USUAL],
@@ -116,7 +129,7 @@ const only = (parts) =>
     .map(([, { file }]) => file);
 const theirs = new Set(only(ofMeetings));
 const withCalls = only(around).filter((file) => !theirs.has(file));
-row("Later: what the parts of meetings share", sum([...theirs]), 50_000);
+row("Later: what the parts of meetings share", sum([...theirs]), 52_000);
 row("Later: what calls, their stage and meetings share", sum(withCalls), 80_000);
 console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
 const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
