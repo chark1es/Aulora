@@ -24,6 +24,10 @@ pub struct Heading<'a> {
 pub struct Frame<'local> {
     pub root: LinearLayout<'local>,
     pub header: LinearLayout<'local>,
+    pub title: TextView<'local>,
+    /// A line below the title, for buttons that would leave it no room. It scrolls sideways, and
+    /// is hidden. Say with [`Host::set_under`] that it is shown.
+    pub under: HorizontalScrollView<'local>,
     /// About something that goes on behind this screen. A tap leads to it. See
     /// [`Host::show_line`].
     pub line: Button<'local>,
@@ -51,11 +55,14 @@ impl<'local> Frame<'local> {
         view.set_background_color(env, argb(background))?;
         let pane = env.new_string(heading.title)?;
         view.set_accessibility_pane_title(env, &pane)?;
-        let header = header(env, &host.style, context, heading, &click)?;
+        let (header, title) = header(env, &host.style, context, heading, &click)?;
         // Both give way together to a keyboard. See `fit`.
         let top = LinearLayout::new(env, context)?;
         top.set_orientation(env, VERTICAL)?;
         add(env, &top, &header, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let under = HorizontalScrollView::new(env, context)?;
+        show_if(env, under.as_ref(), false)?;
+        add(env, &top, &under, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let fill = Some(host.style.palette.accent);
         let line = host
             .style
@@ -72,6 +79,8 @@ impl<'local> Frame<'local> {
         Ok(Self {
             root,
             header,
+            title,
+            under,
             line,
             click,
             back,
@@ -89,6 +98,7 @@ pub fn fit(
 ) -> Result<()> {
     let (bars, keyboard) = older::edges(env, insets)?;
     host.set_keyboard(keyboard > bars.bottom);
+    host.set_bars(env, bars)?;
     let height = older::window_height(env, &host.activity)?;
     let edges = insets::padding(bars, keyboard, height, room);
     root.set_padding(env, edges.left, edges.top, edges.right, edges.bottom)?;
@@ -97,8 +107,10 @@ pub fn fit(
         .get_child_at(env, 0)?;
     // The title is a bar of the same height, and the line under it is one control.
     let mut needed = room + host.style.bar();
-    if host.has_line() {
-        needed += host.style.px(TARGET);
+    for has_more in [host.has_line(), host.has_under()] {
+        if has_more {
+            needed += host.style.px(TARGET);
+        }
     }
     let fits = insets::title_fits(edges, bars, height, needed);
     show_if(env, &top, fits)
@@ -112,7 +124,7 @@ fn header<'local>(
     context: &Context,
     content: &Heading,
     click: &ButtonListener,
-) -> Result<LinearLayout<'local>> {
+) -> Result<(LinearLayout<'local>, TextView<'local>)> {
     let header = LinearLayout::new(env, context)?;
     header.set_gravity(env, GRAVITY_CENTER_VERTICAL)?;
     style.pad(env, header.as_ref(), 2, 1)?;
@@ -142,5 +154,5 @@ fn header<'local>(
         add(env, &titles, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
     }
     add(env, &header, &titles, 0, WRAP_CONTENT, 1.)?;
-    Ok(header)
+    Ok((header, heading))
 }

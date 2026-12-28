@@ -16,6 +16,7 @@ use crate::android::*;
 
 const TRANSPARENT: jint = 0;
 const LAYOUT_DIRECTION_RTL: jint = 1;
+const ORIENTATION_LANDSCAPE: jint = 2;
 const UI_MODE_NIGHT_MASK: jint = 0x30;
 const UI_MODE_NIGHT_YES: jint = 0x20;
 /// Drawable states. Negated, a state must be absent.
@@ -43,10 +44,14 @@ fn scheme(ui_mode: jint) -> Scheme {
 }
 
 pub struct Style {
+    pub scheme: Scheme,
+    /// That of the scheme.
     pub palette: &'static Palette,
     density: f32,
     /// Whether the system's language is written from right to left.
     pub right_to_left: bool,
+    /// The window is wider than it is high, so height is what is short.
+    pub is_wide: bool,
     pub body: Global<Typeface<'static>>,
     pub strong: Global<Typeface<'static>>,
     pub display: Global<Typeface<'static>>,
@@ -59,6 +64,7 @@ impl Style {
         let density = resources.get_display_metrics(env)?.density(env)?;
         let configuration = resources.get_configuration(env)?;
         let ui_mode = configuration.ui_mode(env)?;
+        let is_wide = configuration.orientation(env)? == ORIENTATION_LANDSCAPE;
         let right_to_left = configuration.get_layout_direction(env)? == LAYOUT_DIRECTION_RTL;
         let assets = context.get_assets(env)?;
         let mut font = |path: &str| -> Result<Global<Typeface<'static>>> {
@@ -66,10 +72,13 @@ impl Style {
             let font = Typeface::create_from_asset(env, &assets, &path)?;
             env.new_global_ref(&font)
         };
+        let scheme = scheme(ui_mode);
         Ok(Self {
-            palette: scheme(ui_mode).palette(),
+            scheme,
+            palette: scheme.palette(),
             density,
             right_to_left,
+            is_wide,
             body: font("fonts/dmsans-400.ttf")?,
             strong: font("fonts/dmsans-600.ttf")?,
             display: font("fonts/spacegrotesk-600.ttf")?,
@@ -78,6 +87,11 @@ impl Style {
 
     pub fn px(&self, dp: f32) -> jint {
         px(self.density, dp)
+    }
+
+    /// The other way round.
+    pub fn dp(&self, px: jint) -> f32 {
+        px as f32 / self.density
     }
 
     /// The height of a control with the padding of its bar, in pixels. Each part is rounded

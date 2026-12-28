@@ -25,6 +25,10 @@ pub type Role = fn(&Palette) -> Color;
 /// appearance changes, so views never need restyling. Don't store its CGColor,
 /// which stays fixed.
 pub fn color(role: Role) -> Retained<UIColor> {
+    following(move |scheme| role(scheme.palette()))
+}
+
+fn following(pick: impl Fn(Scheme) -> Color + Send + Sync + 'static) -> Retained<UIColor> {
     let provider = RcBlock::new(move |traits: NonNull<UITraitCollection>| {
         // SAFETY: UIKit passes a valid trait collection for the whole call.
         let style = unsafe { traits.as_ref().userInterfaceStyle() };
@@ -33,11 +37,11 @@ pub fn color(role: Role) -> Retained<UIColor> {
         } else {
             Scheme::Light
         };
-        let color = Retained::autorelease_ptr(fixed(role(scheme.palette())));
+        let color = Retained::autorelease_ptr(fixed(pick(scheme)));
         NonNull::new(color).expect("a retained color is never null")
     });
     // SAFETY: the provider returns a valid, autoreleased color, and captures
-    // only a function pointer, so any thread may call it.
+    // only what may be shared, so any thread may call it.
     unsafe { UIColor::colorWithDynamicProvider(&provider) }
 }
 
@@ -47,10 +51,23 @@ pub fn fixed(Color(rgb): Color) -> Retained<UIColor> {
     UIColor::colorWithRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.)
 }
 
+/// One color for light and one for dark, each `#rrggbb`. `otherwise` is for one that is missing.
+pub fn either(light: Option<&str>, dark: Option<&str>, otherwise: Role) -> Retained<UIColor> {
+    let (light, dark) = (light.and_then(parse), dark.and_then(parse));
+    following(move |scheme| {
+        let own = if scheme == Scheme::Dark { dark } else { light };
+        own.unwrap_or_else(|| otherwise(scheme.palette()))
+    })
+}
+
+fn parse(color: &str) -> Option<Color> {
+    let digits = color.strip_prefix('#').filter(|own| own.len() == 6)?;
+    u32::from_str_radix(digits, 16).ok().map(Color)
+}
+
 /// The same from `#rrggbb`.
 pub fn hex(color: &str) -> Option<Retained<UIColor>> {
-    let digits = color.strip_prefix('#').filter(|own| own.len() == 6)?;
-    Some(fixed(Color(u32::from_str_radix(digits, 16).ok()?)))
+    parse(color).map(fixed)
 }
 
 /// The app's font for a text style. It grows with the person's text size, as the system's own

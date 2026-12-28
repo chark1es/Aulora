@@ -38,7 +38,8 @@ neither, except when somebody deletes their account: then that account's part go
 its first page. Unsent messages can be copied there, and after signing in also put into their conversation, where the
 person sends them.
 
-**Whoever skipped 1.9.2** has none of these files. Phones read the older store of 1.x themselves, once. The desktop
+**Whoever skipped 1.9.2** has none of these files. On phones,
+[`aulora-from-1x-phone`](../../rust/crates/from-1x-phone/README.md) reads the older store of 1.x itself, once. The desktop
 doesn't: the updater of 1.x always goes through 1.9.2, so this only happens to somebody who installs 2.0 by hand over an
 older app. Its workspaces and unsent messages are then only in the old web view's store. So:
 

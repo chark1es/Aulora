@@ -10,7 +10,7 @@ use aulora_web_client::StreamUpdate;
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, empty, icons};
-use aulora_web_workspace::{PeoplePicker, workspace};
+use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -160,7 +160,7 @@ fn NewBoard(open: RwSignal<bool>, shell: Shell) -> impl IntoView {
                     on_change=Callback::new(move |on| private.set(on))
                 />
                 <Show when=move || private.get()>
-                    <PeoplePicker chosen=members />
+                    {choose_people(members, false)}
                 </Show>
                 <button class="button primary" type="submit">
                     "Create"

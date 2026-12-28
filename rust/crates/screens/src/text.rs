@@ -14,6 +14,17 @@ pub struct Mark {
     pub look: Look,
 }
 
+impl Mark {
+    /// The same part, with so many units more before the text.
+    pub fn after(&self, units: usize) -> Self {
+        Self {
+            from: self.from + units,
+            to: self.to + units,
+            look: self.look.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Look {
     Bold,
@@ -99,7 +110,6 @@ pub(crate) fn draw(lists: &Lists, me: &Id, body: &str, mentions: &Mentions) -> (
 }
 
 /// The same for a part of a longer text, such as one line of a list.
-#[allow(dead_code, reason = "the first section uses it")]
 pub(crate) fn draw_spans(spans: &[Span]) -> (String, Vec<Mark>) {
     let mut paper = Paper {
         text: String::new(),
