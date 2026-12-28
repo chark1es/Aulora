@@ -36,15 +36,6 @@ pub(crate) enum Asked {
         file: Id,
         revision: i64,
     },
-    Pages {
-        file: Id,
-        revision: i64,
-    },
-    PageText {
-        file: Id,
-        revision: i64,
-        page: u32,
-    },
     Edit(Id),
     Link {
         file: Id,
