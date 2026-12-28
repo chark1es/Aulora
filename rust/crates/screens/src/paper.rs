@@ -19,7 +19,10 @@ use crate::{
 
 /// What is written on a screen. Every section has its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Paper {}
+pub enum Paper {
+    /// Fields of a page of settings.
+    Setting(aulora_settings::Page, Vec<aulora_settings::Field>),
+}
 
 /// One field of a screen: the account, what is written there, and which of its fields.
 pub type At<'a> = (u64, &'a Paper, usize);
@@ -37,7 +40,7 @@ pub struct Page {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Field {
     pub label: &'static str,
-    /// Put this into the field, and then report it with [`Client::wrote`]. Nothing while it
+    /// Put this into the field, and then report it with [`Client::wrote_page`]. Nothing while it
     /// has the right text already.
     pub fill: Option<Fill>,
     /// It has several lines, and a new one doesn't save it.
@@ -86,7 +89,7 @@ impl Client {
     }
 
     /// The field has this now, because someone typed it or because of a [`Field::fill`].
-    pub fn wrote(&mut self, at: At<'_>, typing: Typing, now: Now) -> Vec<Do> {
+    pub fn wrote_page(&mut self, at: At<'_>, typing: Typing, now: Now) -> Vec<Do> {
         let part = self.sections.on_mut(at.1);
         let outcome = part.wrote(&mut self.accounts, at, typing, now);
         let mut out = self.take(outcome);

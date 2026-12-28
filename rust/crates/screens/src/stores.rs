@@ -16,7 +16,7 @@ use aulora_account::shelf::{Place, Shelf};
 use aulora_conversation::{Back, Drawer, Job};
 use aulora_storage::{Account as Owner, KeyProvider, Store};
 
-use crate::Errand;
+use crate::{Errand, setting};
 
 /// Something came from a store. Hand it to [`Client::stored`](crate::Client::stored).
 #[derive(Debug, PartialEq)]
@@ -36,12 +36,14 @@ pub enum Stored {
 #[derive(Debug, PartialEq)]
 pub enum Work {
     Chat(Job),
+    Settings(Box<setting::Job>),
 }
 
 /// What came of it.
 #[derive(Debug, PartialEq)]
 pub enum Backs {
     Chat(Vec<Back>),
+    Settings(Option<Box<setting::Back>>),
 }
 
 impl Backs {
@@ -49,6 +51,7 @@ impl Backs {
     fn is_empty(&self) -> bool {
         match self {
             Self::Chat(backs) => backs.is_empty(),
+            Self::Settings(back) => back.is_none(),
         }
     }
 }
@@ -63,6 +66,7 @@ impl Hands {
     pub fn run(&mut self, store: &mut Store, work: Work) -> Backs {
         match work {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
+            Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
         }
     }
 }

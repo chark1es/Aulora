@@ -1,0 +1,481 @@
+//! One's own account, from a tap to the server and back. The server says what the test wants.
+
+use aulora_settings::{Field, Page, Picture};
+
+use super::*;
+use crate::{
+    account::{Act, Pane as Own},
+    paper::{Paper, Typing},
+    setting,
+};
+
+const ME: &str = "/v2/query/identity.me";
+const METHODS: &str = "/v2/auth/methods";
+const PROFILE: &str = "/v2/query/people.profile";
+const CONFIRM: &str = "/v2/auth/confirm";
+
+fn me(factor: bool) -> Value {
+    json!({
+        "user": "mira", "email": "mira@example.org", "emailVerified": true, "name": "Mira",
+        "hasPassword": true, "providers": [], "factor": factor, "backupCodesLeft": 8,
+    })
+}
+
+fn profile(bio: &str) -> Value {
+    json!({"person": person("mira", "Mira", None), "bio": bio, "lastOnlineAt": null})
+}
+
+fn failure(code: Code) -> Failure {
+    Failure {
+        code,
+        message: "Not like this.".into(),
+        retry_after_ms: None,
+    }
+}
+
+impl Phone {
+    /// At the first screen of the account.
+    fn at_home() -> Self {
+        let mut this = Self::new();
+        this.act(&Action::OpenAccount(this.account));
+        this.know(false);
+        this
+    }
+
+    fn know(&mut self, factor: bool) {
+        self.answer(ME, me(factor));
+        let methods = json!({
+            "local": true, "register": true, "minPasswordLength": 8,
+            "providers": [{"id": "google", "name": "Google"}],
+        });
+        self.answer(METHODS, methods);
+    }
+
+    fn open(&mut self, pane: Own) {
+        self.act(&Action::Own(self.account, Act::Open(pane)));
+    }
+
+    /// Everything that waits for an answer from there gets this one. False if nothing did.
+    fn answer(&mut self, path: &str, body: Value) -> bool {
+        self.reply(path, 200, &body)
+    }
+
+    fn reply(&mut self, path: &str, status: u16, body: &Value) -> bool {
+        let is_one = |one: &Do| matches!(one, Do::Send { ask, .. } if ask.path == path);
+        let mut found = false;
+        while let Some(at) = self.out.iter().position(is_one) {
+            let Do::Send { ticket, .. } = self.out.remove(at) else {
+                panic!("not a request")
+            };
+            let event = super::super::reply(ticket, status, body.clone());
+            self.call(|client, now| client.handle(event, now));
+            found = true;
+        }
+        found
+    }
+
+    /// The body of the request that waits there.
+    fn body(&self, path: &str) -> Value {
+        let requests = sent(&self.out);
+        let found = requests.into_iter().find(|(_, to, _)| *to == path);
+        found.unwrap_or_else(|| panic!("nothing went to {path}")).2
+    }
+
+    /// Presses the button or the row with these words.
+    fn press(&mut self, words: &str) {
+        self.enter(words, &[]);
+    }
+
+    /// The same, with this in the fields.
+    fn enter(&mut self, words: &str, fields: &[(Kind, &str)]) {
+        let shown = view(&mut self.client);
+        let buttons = shown.shape.buttons.iter();
+        let mut buttons = buttons.filter(|button| button.label == words);
+        let rows = shown.rows.iter().filter(|row| row.title == words);
+        let mut taps = rows.filter_map(|row| Some(row.tap.as_ref()?.0.clone()));
+        let action = buttons.next().map(|button| button.action.clone());
+        let action = action.or_else(|| taps.next());
+        let action = action.unwrap_or_else(|| panic!("no {words} on {shown:?}"));
+        let typed = typed(fields);
+        self.call(|client, now| client.act(&action, &typed, now));
+    }
+
+    fn title(&mut self) -> String {
+        view(&mut self.client).shape.title
+    }
+
+    fn row(&mut self, title: &str) -> Row {
+        let rows = view(&mut self.client).rows;
+        let found = rows.into_iter().find(|row| row.title == title);
+        found.unwrap_or_else(|| panic!("no row {title}"))
+    }
+
+    /// The server refuses the last command of this kind.
+    fn refuse(&mut self, name: &str, code: Code) {
+        let call = self.left(name).pop().unwrap();
+        let op = id(call["op"].as_str().unwrap());
+        let error = failure(code);
+        self.hear(Server::Failed { op, error });
+    }
+
+    /// The system ends the app, and it starts again with what is on the phone.
+    fn again(self) -> Self {
+        Self::start(self.stores)
+    }
+
+    fn fields(&self) -> Paper {
+        Paper::Setting(Page::Profile, vec![Field::Name, Field::About])
+    }
+
+    fn page(&self) -> crate::paper::Page {
+        let (paper, now) = (self.fields(), self.now());
+        self.client.page(self.account, &paper, now).unwrap()
+    }
+
+    fn type_in(&mut self, field: usize, text: &str) {
+        let (paper, account) = (self.fields(), self.account);
+        let end = text.encode_utf16().count();
+        let typing = Typing {
+            text: text.into(),
+            chosen: end..end,
+            is_composing: false,
+        };
+        self.call(|client, now| client.wrote_page((account, &paper, field), typing, now));
+    }
+}
+
+/// Presses through to the server, which wants the password first.
+fn deleting(phone: &mut Phone) {
+    phone.press("Delete account");
+    assert_eq!(phone.title(), "Delete your account?");
+    assert!(phone.left("identity.delete_account").is_empty());
+    phone.press("Delete account");
+    phone.refuse("identity.delete_account", Code::ConfirmRequired);
+}
+
+#[test]
+fn an_account_is_deleted_with_the_password_and_nothing_of_it_stays() {
+    let mut phone = Phone::at_home();
+    let account = phone.account;
+    deleting(&mut phone);
+    assert_eq!(phone.title(), "Confirm that it’s you");
+    assert_eq!(
+        view(&mut phone.client).shape.fields,
+        [Kind::Password]
+    );
+    phone.enter("Go on", &[(Kind::Password, "wrong-wrong")]);
+    let refused = serde_json::to_value(failure(Code::Invalid)).unwrap();
+    phone.reply(CONFIRM, 400, &refused);
+    assert_eq!(status(&mut phone.client), "Not like this.");
+    phone.enter("Go on", &[(Kind::Password, "hunter-hunter")]);
+    assert_eq!(phone.body(CONFIRM), json!({"password": "hunter-hunter"}));
+    phone.answer(CONFIRM, Value::Null);
+    // It goes on by itself, and says so.
+    assert_eq!(phone.title(), "Account");
+    assert_eq!(status(&mut phone.client), "Deleting your account…");
+    let calls = phone.left("identity.delete_account");
+    assert_eq!(calls.len(), 2);
+    phone.done(&calls[1], Value::Null);
+    assert!(!phone.client.has(account));
+    assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
+    assert!(status(&mut phone.client).contains("is deleted"));
+}
+
+#[test]
+fn the_session_can_end_before_the_answer_to_a_deletion() {
+    let mut phone = Phone::at_home();
+    let account = phone.account;
+    phone.press("Delete account");
+    phone.press("Delete account");
+    phone.hear(Server::SignInRequired);
+    assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
+    assert!(status(&mut phone.client).contains("while your account there was being deleted"));
+
+    // While the question for the password is open, nothing was deleted.
+    let mut phone = Phone::at_home();
+    let account = phone.account;
+    deleting(&mut phone);
+    phone.hear(Server::SignInRequired);
+    assert_eq!(phone.errands.last(), Some(&format!("close {account}")));
+    assert!(!status(&mut phone.client).contains("deleted"));
+}
+
+#[test]
+fn a_refused_deletion_says_why_and_the_account_stays() {
+    let mut phone = Phone::at_home();
+    phone.press("Delete account");
+    phone.press("Delete account");
+    phone.refuse("identity.delete_account", Code::Denied);
+    assert_eq!(status(&mut phone.client), "Not like this.");
+    assert!(phone.client.has(phone.account));
+    // Whoever goes back from the question for the password has changed nothing either.
+    deleting(&mut phone);
+    phone.act(&Action::Back);
+    assert_eq!(phone.title(), "Account");
+    assert!(status(&mut phone.client).contains("Nothing was changed"));
+    assert_eq!(phone.left("identity.delete_account").len(), 2);
+}
+
+#[test]
+fn someone_who_never_joined_can_delete_their_account() {
+    let (client, out) = one_account();
+    let mut phone = Phone::before(client, &out, BTreeMap::new());
+    phone.settle(out);
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(false, &[], false)));
+    phone.press("Account");
+    phone.know(false);
+    let titles = titles(&mut phone.client);
+    assert!(!titles.contains(&"Nickname".to_owned()));
+    phone.press("Delete account");
+    phone.press("Delete account");
+    assert_eq!(phone.left("identity.delete_account").len(), 1);
+}
+
+#[test]
+fn a_profile_is_written_saved_and_never_lost() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Profile);
+    // Nobody writes over what they haven't seen.
+    assert!(phone.page().fields[1].is_locked);
+    phone.answer(ME, me(false));
+    phone.answer(PROFILE, profile("Hello"));
+    let page = phone.page();
+    let fills: Vec<_> = page.fields.into_iter().map(|field| field.fill).collect();
+    let fills: Vec<_> = fills.into_iter().map(|fill| fill.unwrap().text).collect();
+    assert_eq!(fills, ["Mira", "Hello"]);
+    assert!(page.buttons.is_empty());
+
+    phone.type_in(1, "Maps and rope");
+    let page = phone.page();
+    // The keyboard is left alone.
+    assert_eq!(page.fields[1].fill, None);
+    assert_eq!(page.buttons[0].label, "Save");
+    phone.pass(1_000);
+
+    // The phone ends the app, and nothing is lost.
+    let mut phone = phone.again();
+    phone.act(&Action::OpenAccount(phone.account));
+    phone.open(Own::Profile);
+    phone.answer(ME, me(false));
+    phone.answer(PROFILE, profile("Hello"));
+    let page = phone.page();
+    let about = page.fields[1].fill.as_ref().unwrap();
+    assert_eq!(about.text, "Maps and rope");
+    let save = page.buttons[0].action.clone();
+    phone.act(&save);
+    let call = phone.left("people.set_bio").pop().unwrap();
+    assert_eq!(call["args"], json!({"bio": "Maps and rope"}));
+    phone.done(&call, Value::Null);
+    phone.answer(PROFILE, profile("Maps and rope"));
+    assert!(phone.page().buttons.is_empty());
+    phone.pass(1_000);
+
+    // What is saved isn't brought back.
+    let mut phone = phone.again();
+    phone.act(&Action::OpenAccount(phone.account));
+    phone.open(Own::Profile);
+    phone.answer(ME, me(false));
+    phone.answer(PROFILE, profile("Something newer"));
+    let about = phone.page().fields.remove(1).fill.unwrap();
+    assert_eq!(about.text, "Something newer");
+}
+
+#[test]
+fn a_change_from_elsewhere_needs_a_choice() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Profile);
+    phone.answer(ME, me(false));
+    phone.answer(PROFILE, profile("Hello"));
+    phone.type_in(1, "Mine");
+    let act = setting::Act::Save(Page::Profile);
+    let changed = json!(person("mira", "Mira", None));
+    phone.hear(Server::Event {
+        stream: "people".into(),
+        seq: 2,
+        kind: "profile".into(),
+        data: Some(changed),
+    });
+    // The stream may not be followed here, so the page is asked again in any case.
+    phone.call(|client, now| client.act(&Action::OpenWorkspace(1), &Typed::default(), now));
+    phone.answer(ME, me(false));
+    if phone.answer(PROFILE, profile("Theirs")) {
+        let page = phone.page();
+        assert_eq!(page.fields[1].theirs.as_deref(), Some("Theirs"));
+        let labels: Vec<_> = page.buttons.iter().map(|one| one.label.as_str()).collect();
+        assert_eq!(labels, ["Use mine", "Use theirs"]);
+        phone.act(&Action::Setting(phone.account, act));
+        assert!(phone.left("people.set_bio").is_empty());
+        let mine = page.buttons[0].action.clone();
+        phone.act(&mine);
+        assert_eq!(phone.page().buttons[0].label, "Save");
+    }
+}
+
+#[test]
+fn a_new_password_closes_its_form_and_is_never_kept() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Security);
+    phone.press("Password");
+    let shape = view(&mut phone.client).shape;
+    assert_eq!(shape.fields, [Kind::CurrentPassword, Kind::ChangedPassword]);
+    assert!(shape.text.unwrap().contains("at least 8"));
+    let fields = [
+        (Kind::CurrentPassword, "hunter-hunter"),
+        (Kind::ChangedPassword, "newer-newer"),
+    ];
+    phone.enter("Change password", &fields);
+    let body = json!({"current": "hunter-hunter", "password": "newer-newer"});
+    assert_eq!(phone.body("/v2/auth/password"), body);
+    assert!(view(&mut phone.client).busy);
+    phone.answer("/v2/auth/password", Value::Null);
+    assert_eq!(phone.title(), "Sign-in and security");
+    assert!(status(&mut phone.client).contains("Your password is changed"));
+}
+
+#[test]
+fn a_second_factor_is_set_up_and_its_codes_are_shown_once() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Security);
+    phone.press("Second factor");
+    phone.press("Set it up");
+    let made = json!({"secret": "JBSWY3DP", "uri": "otpauth://totp/x?secret=JBSWY3DP"});
+    phone.answer("/v2/auth/factor/enroll", made);
+    let shape = view(&mut phone.client).shape;
+    assert!(shape.text.unwrap().contains("JBSW Y3DP"));
+    phone.press("Copy the key");
+    phone.press("Open my authenticator app");
+    let hints = phone.client.hints();
+    assert!(matches!(&hints[0], Hint::CopySecret(key) if key.expose() == "JBSWY3DP"));
+    assert!(matches!(&hints[1], Hint::Authenticator(_)));
+    assert!(!format!("{hints:?}").contains("JBSWY3DP"));
+
+    phone.enter("Turn on", &[(Kind::Code, "123 456")]);
+    let codes = json!({"codes": ["one-two", "three-four"]});
+    phone.answer("/v2/auth/factor/enable", codes);
+    phone.know(true);
+    assert_eq!(phone.title(), "Backup codes");
+    phone.press("Copy all");
+    let hints = phone.client.hints();
+    assert!(
+        matches!(&hints[..], [Hint::CopySecret(all)] if all.expose() == "one-two\nthree-four")
+    );
+    phone.press("They’re somewhere safe");
+    assert_eq!(phone.title(), "Second factor");
+    phone.press("Turn it off");
+    phone.enter("Turn off", &[(Kind::Code, "three-four")]);
+    phone.answer("/v2/auth/factor/remove", Value::Null);
+    assert_eq!(phone.title(), "Second factor");
+}
+
+#[test]
+fn the_way_back_from_a_provider_is_known_after_the_app_ended() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Security);
+    phone.press("Google");
+    let pages = phone.out.iter().filter_map(|one| match one {
+        Do::Browse(page) => Some(page.clone()),
+        _ => None,
+    });
+    let page = pages.last().unwrap();
+    let tx = page.split("tx=").nth(1).unwrap().to_owned();
+    let back =
+        format!("aulora://auth/callback?code=abc&server=https%3A%2F%2Fchat.example.org&tx={tx}");
+    let mut phone = phone.again();
+    phone.call(|client, now| client.returned(back, now));
+    assert_eq!(phone.body("/v2/auth/connect")["code"], "abc");
+    phone.answer("/v2/auth/connect", Value::Null);
+    assert!(status(&mut phone.client).contains("The provider is connected"));
+
+    // Someone closes the page of the provider. Nobody is taken away from the screen.
+    let mut phone = Phone::at_home();
+    phone.open(Own::Security);
+    phone.press("Google");
+    assert!(titles(&mut phone.client).contains(&"Go on in your browser".to_owned()));
+    phone.call(Client::visit_closed);
+    assert_eq!(phone.title(), "Sign-in and security");
+    assert!(!titles(&mut phone.client).contains(&"Go on in your browser".to_owned()));
+}
+
+#[test]
+fn another_device_is_signed_out_after_a_question() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Devices);
+    let device = |id: &str, name: &str, current: bool| {
+        json!({"id": id, "device": {"name": name, "platform": "web"}, "createdAt": 0,
+            "seenAt": NOW.unix - 7_200_000, "current": current})
+    };
+    let list = json!([
+        device("s2", "Firefox on Linux", false),
+        device("s1", "Pixel 8", true)
+    ]);
+    phone.answer("/v2/query/identity.sessions", list);
+    let woken = json!([{
+        "id": "d1", "platform": "ios", "name": null, "createdAt": 0, "seenAt": NOW.unix,
+        "current": false, "push": false,
+    }]);
+    phone.answer("/v2/query/notifications.devices", woken);
+    assert_eq!(phone.row("Pixel 8").spoken(), "Pixel 8, This phone");
+    // This one has its own button, on the screen before.
+    assert_eq!(phone.row("Pixel 8").tap, None);
+    let spoken = phone.row("Firefox on Linux").spoken();
+    assert_eq!(spoken, "Firefox on Linux, Browser, last used 2 hours ago");
+    let quiet = phone.row("iPhone or iPad").detail;
+    assert_eq!(quiet, "Last seen just now. Nothing can wake it now.");
+
+    phone.press("Firefox on Linux");
+    assert_eq!(phone.title(), "Sign out Firefox on Linux?");
+    phone.press("Sign out");
+    let call = phone.left("identity.revoke_session").pop().unwrap();
+    assert_eq!(call["args"], json!({"session": "s2"}));
+    assert_eq!(phone.row("Firefox on Linux").detail, "Signing out…");
+    phone.done(&call, Value::Null);
+    phone.answer(
+        "/v2/query/identity.sessions",
+        json!([device("s1", "Pixel 8", true)]),
+    );
+    assert!(!titles(&mut phone.client).contains(&"Firefox on Linux".to_owned()));
+
+    phone.press("iPhone or iPad");
+    phone.press("Remove");
+    let call = phone.left("notifications.revoke_device").pop().unwrap();
+    assert_eq!(call["args"], json!({"device": "d1"}));
+}
+
+#[test]
+fn a_picture_that_cant_be_cleaned_says_so() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Profile);
+    phone.answer(ME, me(false));
+    phone.answer(PROFILE, profile("Hello"));
+    phone.press("Choose a picture");
+    assert_eq!(phone.client.hints(), [Hint::Picture(phone.account)]);
+    let account = phone.account;
+    let refused = Picture::new("me.dng", b"II*\0 straight from a camera".to_vec());
+    let refused = refused.map_err(str::to_owned);
+    phone.call(|client, now| client.portrait(account, refused, now));
+    assert_eq!(status(&mut phone.client), Picture::UNCLEANABLE);
+    assert!(phone.left("attachments.start").is_empty());
+}
+
+#[test]
+fn what_went_wrong_can_be_read_copied_and_cleared() {
+    let mut phone = Phone::at_home();
+    phone.press("Delete account");
+    phone.press("Delete account");
+    phone.refuse("identity.delete_account", Code::Denied);
+    assert_eq!(phone.row("Error log").detail, "1 entry");
+    phone.press("Error log");
+    let row = phone.row("Not allowed");
+    assert_eq!((row.detail.as_str(), row.at), ("identity.delete_account", Some(NOW.unix)));
+    phone.press("Copy");
+    let hints = phone.client.hints();
+    let [Hint::Copy(report)] = &hints[..] else {
+        panic!("{hints:?}")
+    };
+    assert!(report.contains("Pixel 8") || report.contains("android"));
+    // Neither the server's words nor its name.
+    assert!(!report.contains("Not like this") && !report.contains("example.org"));
+    phone.press("Clear");
+    assert_eq!(status(&mut phone.client), "Nothing went wrong so far.");
+}

@@ -1184,6 +1184,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-media",
  "aulora-notices",
+ "aulora-settings",
  "aulora-storage",
  "serde",
  "serde_json",
