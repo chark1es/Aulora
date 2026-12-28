@@ -25,6 +25,9 @@ Backups, restores, updates and what an operator asks at the machine. The
   server's backups out.
 - **Requests are rows that the runner claims,** with a beat. A silent one counts as failed after two
   minutes, and a missed night is made up for.
+- **Nobody deletes an object while a replaced database is kept,** or on a held copy. Both databases use one
+  bucket, and going back would find the object missing. Every cleanup asks `may_delete_objects` first. It
+  only looks which databases exist, so it ends by itself with `restore forget`.
 - **A new version is on trial** until `auloractl` accepts it (`installation.trial_since`). The server
   itself refuses people and starts no workers, so it doesn't matter if the proxy forgets to. Coolify
   can't accept anything, so it has no trial.
