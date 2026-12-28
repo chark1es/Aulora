@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# A synthetic 1.x server moves in. It is a rehearsal, because only the last 1.x
+# release may become a real server. Nothing stays behind, so that another test
+# can follow on this machine.
+# shellcheck source=lib.sh
+. "$(dirname "$0")/lib.sh"
+api=http://localhost:8080
+old=$work/export
+
+step 'settings with the old secrets, and no start'
+mkdir -p "$old"
+cp "${EXPORT:?the export of the quick job}"/* "$old/"
+# As `bridge export` leaves them: for their owner alone.
+chmod 700 "$old"
+chmod 600 "$old"/*
+digest=$(cat "$old/digest")
+announce first
+mail_start
+answers > "$work/answers"
+cat "$old/answers" >> "$work/answers"
+ctl install --yes --no-start --answers "$work/answers"
+move() { ctl import "$old" --digest "$digest" --rehearsal; }
+
+step 'another digest is refused'
+if ctl import "$old" --digest "$(printf '0%.0s' {1..64})" --rehearsal 2> "$work/errors"; then
+  fail 'it took an export with the wrong digest'
+fi
+
+step 'an import that is killed halfway'
+halfway() {
+  [ "$(sql "SELECT count(*) FROM import_steps
+    WHERE source = 'auditLog' AND position > 1000 AND NOT finished" 2> /dev/null)" = 1 ]
+}
+move > "$work/import.log" 2>&1 &
+moving=$!
+for _ in {1..600}; do
+  if halfway; then break; fi
+  sleep 0.1
+done
+docker kill "$(docker ps -q --filter label=com.docker.compose.service=operator)"
+if wait "$moving"; then fail 'it was too fast to interrupt'; fi
+halfway || { cat "$work/import.log"; fail 'it ended somewhere else'; }
+
+# auloractl names the reason, and starts nothing.
+refuses() {
+  if ctl install --yes 2> "$work/errors"; then fail "a server started although: $1"; fi
+  grep -q "$1" "$work/errors" || { cat "$work/errors"; fail 'it was refused for another reason'; }
+  [ -z "$(compose ps --status running -q server)" ] || fail 'the server runs'
+}
+
+step 'nothing starts on it, also without auloractl'
+refuses "isn't finished"
+compose up -d server
+mail_join
+wait_for 60 'the refusal of the server itself' \
+  eval 'compose logs --no-color server | has "the import from 1.x isn.t finished"'
+if aulora health 2> /dev/null; then fail 'the server serves half an import'; fi
+compose stop server
+
+step 'the same command finishes it, and then it has to be verified'
+move
+refuses "isn't verified"
+ctl import "$old" --verify
+[ "$(sql "SELECT count(*) FROM audit_log")" -gt 100000 ]
+
+step 'a rehearsal opens only on purpose'
+refuses 'AULORA_OPEN_REHEARSAL'
+echo AULORA_OPEN_REHEARSAL=1 >> "$site/.env"
+code=0
+ctl install --yes > "$work/output" 2> "$work/errors" || code=$?
+cat "$work/output" "$work/errors"
+# It runs, and its setup can't be complete without mail.
+[ "$code" = 3 ] || fail "expected exit code 3, got $code"
+proxy_ready
+[ "$(status $api/health/ready)" = 200 ]
+[ "$(sql 'SELECT name FROM workspace')" = Ridgeline ]
+
+step 'and reaches nobody'
+sql "INSERT INTO jobs (id, kind, payload, run_at, created_at) VALUES ('due', 'core.prune', '{}', 0, 0)"
+sleep 5
+[ "$(sql "SELECT state || attempts FROM jobs WHERE id = 'due'")" = queued0 ] || fail 'a job ran'
+if aulora test-mail owner@example.com; then fail 'it sent a letter'; fi
+[ "$(mail_count)" = 0 ]
+aulora doctor > "$work/doctor" || true
+has 'it is a rehearsal of the move from 1.x' < "$work/doctor"
+
+step 'once it is open, nothing is imported any more, and it goes on'
+if move 2> "$work/errors"; then fail 'it imported over what people may have written'; fi
+server_ready
+
+step 'nothing stays behind'
+docker rm --force "$relay"
+compose --profile '*' down --volumes
+mv "$site" "$work/moved"

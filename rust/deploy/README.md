@@ -188,4 +188,5 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
 signs them with a key that ends with that job. Then three jobs run `test/` on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
-interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; TLS, the old addresses and calls.
+interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; a rehearsed
+move from 1.x, TLS, the old addresses and calls.
