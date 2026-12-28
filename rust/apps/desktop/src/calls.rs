@@ -3,7 +3,7 @@
 use crate::people::{CallsMoved, People, id_of};
 use aulora_account::Account;
 use aulora_api::{Id, calls::Call};
-use aulora_calls::{Unsent, words};
+use aulora_calls::{Service, Unsent, words};
 use aulora_media::{
     control::JoinTarget,
     engine::{CallView, Command},
@@ -252,8 +252,7 @@ impl CallsView {
             ]));
         }
         if view.elsewhere.is_some() {
-            let words = "You’re in a call on another device. Move it here?";
-            all.push(status("elsewhere", words, false));
+            all.push(status("elsewhere", words::ELSEWHERE, false));
             all.push(row(vec![
                 button("move", "Move it here", Kind::Main, Command::TakeOver),
                 button("stay", "Leave it there", Kind::Other, Command::Dismiss),
@@ -338,11 +337,12 @@ impl Render for CallsView {
                 self.call(number, call, name, joined, cx)
             })
             .collect();
-        let nothing = match calls.and_then(|calls| calls.available()) {
-            None => Some("Loading…"),
-            Some(false) => Some("This server has no calls at the moment."),
-            Some(true) if rows.is_empty() => Some("Nobody is in a call."),
-            Some(true) => None,
+        let service = calls.map_or(Service::Unknown, |calls| calls.service(&account.lists));
+        let nothing = match service {
+            Service::Unknown => Some("Loading…"),
+            Service::Off(off) => Some(off.sentence()),
+            Service::On if rows.is_empty() => Some("Nobody is in a call."),
+            Service::On => None,
         };
         let unsent = self.unsent.clone();
         page.child(

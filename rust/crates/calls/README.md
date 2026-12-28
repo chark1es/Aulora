@@ -9,7 +9,7 @@ and it doesn't know what draws them.
 | `control` | The engine's side of the server. Each request becomes an `Order` for the thread that has the accounts |
 | `exchange` | One account: follows its stream `calls`, sends what the engine asks for, and finds who waits for an answer |
 | `convert` | The server's types to the engine's, and its refusals |
-| `words` | What to say about a call, a refusal and an end. Don't write others |
+| `words` | What to say about a call, a refusal, an end and a transcript. Don't write others |
 
 **Nothing here waits.** The engine and the network have threads of their own. An app does this:
 
@@ -28,6 +28,12 @@ calls.send(number, Command::Join(target))?;
 - **`hosts` is `None`** in a build without LiveKit. `send` then says `NoEngine`.
 - **After each new connection** the stream starts from a fresh snapshot, because a server that got calls in the
   meantime has no event about that.
+- **Why a server has no calls** comes from `Exchange::service`, with the sentence for it.
+- **`Mute` and `Deafen` count from `Join` on,** also before the server has answered. Without them, `join_muted`
+  decides.
+- **The notice about a transcript** is `words::TRANSCRIBED` with `own_voice` and `unheard`. Draw all of it, then send
+  `NoticeShown`. Another transcript can begin while the same words stand there, and needs its own `NoticeShown`: send
+  it whenever its `notice` is `Missing` and the words are on screen.
 - **On phones** `hosts` is `aulora_media::phone::hosts`. Send `Command::Settings` before the first `Join`, with
   `join_muted` if the person hasn't allowed the microphone. [The engine's README](../media/README.md) says when it
   opens, and what to do about interruptions.

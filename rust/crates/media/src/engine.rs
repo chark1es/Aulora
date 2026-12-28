@@ -101,6 +101,8 @@ pub enum Command {
     OptOut(TranscriptId, bool),
     /// Tries again after [`TranscriberState::Stopped`].
     TranscribeAgain,
+    /// This and [`Self::Deafen`] count from [`Self::Join`] on, also before the server has
+    /// answered.
     Mute(bool),
     Deafen(bool),
     /// The push-to-talk key went down or up.
@@ -465,6 +467,14 @@ async fn abandon(done: Done, control: Arc<dyn CallControl>) {
     }
 }
 
+/// How someone wants to come into a call.
+#[derive(Default)]
+struct Chosen {
+    /// Nothing: as the settings say.
+    muted: Option<bool>,
+    deafened: bool,
+}
+
 struct Driver {
     hosts: Hosts,
     user: UserId,
@@ -491,6 +501,9 @@ struct Driver {
     voice: Option<Voice>,
     testing_microphone: bool,
     talking: bool,
+    /// What they chose since they asked to join. The server's answer comes later, and
+    /// their media only starts with it.
+    chosen: Chosen,
     interrupted: bool,
     /// Where the system records by itself: the microphone was opened on this
     /// connection.
@@ -569,6 +582,7 @@ impl Driver {
             voice: None,
             testing_microphone: false,
             talking: false,
+            chosen: Chosen::default(),
             interrupted: false,
             opened: false,
             hold: Arc::default(),
@@ -690,7 +704,13 @@ impl Driver {
 
     fn command(&mut self, command: Command) {
         let effects = match command {
-            Command::Join(target) => self.session.join(target),
+            Command::Join(target) => {
+                // A second pane can ask for the same call while the first still waits.
+                if !self.session.joining() {
+                    self.chosen = Chosen::default();
+                }
+                self.session.join(target)
+            }
             Command::TakeOver => self.session.take_over(),
             Command::Dismiss => {
                 self.session.dismiss();
@@ -730,15 +750,23 @@ impl Driver {
                 vec![]
             }
             Command::Mute(muted) => {
+                self.chosen.muted = Some(muted);
                 self.media.muted = muted;
                 // Nobody expects to talk while hearing nothing.
-                if !muted && self.media.deafened {
-                    self.set_deafened(false);
+                if !muted {
+                    self.chosen.deafened = false;
+                    if self.media.deafened {
+                        self.set_deafened(false);
+                    }
                 }
                 self.apply_microphone();
                 vec![]
             }
             Command::Deafen(deafened) => {
+                self.chosen.deafened = deafened;
+                if deafened {
+                    self.chosen.muted = Some(true);
+                }
                 self.set_deafened(deafened);
                 self.media.muted |= deafened;
                 self.apply_microphone();
@@ -1342,11 +1370,13 @@ impl Driver {
         if !self.rights.speak {
             self.problem(Problem::NotPermitted(Source::Microphone));
         }
+        let muted = self.chosen.muted.unwrap_or(self.settings.join_muted);
         self.media = MediaFlags {
-            muted: self.settings.join_muted || !self.rights.speak,
+            muted: muted || !self.rights.speak,
+            deafened: self.chosen.deafened,
             ..MediaFlags::default()
         };
-        self.shared.mixer.set_deafened(self.interrupted);
+        self.apply_sound();
         self.shared.mixer.set_volume(self.settings.output_volume);
         self.follow_voice();
         self.apply_microphone();
