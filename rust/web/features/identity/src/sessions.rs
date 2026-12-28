@@ -1,5 +1,5 @@
 use crate::{act, run};
-use aulora_api::identity::{RevokeOthers, RevokeSession, Session, Sessions, path};
+use aulora_api::identity::{RevokeOthers, RevokeSession, Session, Sessions};
 use aulora_web_shell::Shell;
 use aulora_web_ui::Confirm;
 use leptos::{prelude::*, task::spawn_local};
@@ -13,22 +13,7 @@ pub fn moment(at: i64) -> String {
 
 /// Ends this session and deletes what the browser kept for it.
 pub fn sign_out(shell: Shell) {
-    spawn_local(async move {
-        let revoke = async { shell.http().call::<()>(path::SIGN_OUT, &NOTHING).await };
-        let (cleared, revoked) = shell.sign_out(revoke).await;
-        // Both are worth more than a line in a log on a shared computer.
-        match (cleared, revoked) {
-            (true, Ok(())) => {}
-            (false, _) => shell.tell(
-                "Aulora couldn't confirm that everything stored in this browser is gone. \
-                 On a shared computer, clear this site's data in the browser's settings.",
-            ),
-            (true, Err(_)) => shell.tell(
-                "What was stored here is gone, but the server couldn't be reached. This \
-                 browser is still signed in until you sign out again.",
-            ),
-        }
-    });
+    spawn_local(shell.sign_out());
 }
 
 /// `{}` for the routes that take nothing.

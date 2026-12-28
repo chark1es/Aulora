@@ -71,11 +71,32 @@ fn frame(
             }
             Phase::Blocked(gate) => blocked(shell, &gate),
             Phase::SignedOut => sign_in(shell),
+            Phase::Leaving => leaving(shell),
             Phase::Open => open(shell, above),
         }}
         {told(shell)}
         <p class="quiet" role="status">{move || announcement.get()}</p>
     }
+}
+
+/// Until the server has ended the session, its cookie still opens the account.
+fn leaving(shell: Shell) -> AnyView {
+    let stuck = shell.stuck;
+    view! {
+        <main class="starting">
+            <h1>"Signing out"</h1>
+            <p role="status">
+                {move || {
+                    if stuck.get() {
+                        "What this browser stored is gone. The server can't be reached to end your session. This finishes by itself once there is a connection, also if you close this page and open it again."
+                    } else {
+                        "One moment…"
+                    }
+                }}
+            </p>
+        </main>
+    }
+    .into_any()
 }
 
 /// What [`Shell::tell`] said, wherever the reader is.

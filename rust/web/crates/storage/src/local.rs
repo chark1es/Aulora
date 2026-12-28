@@ -168,6 +168,18 @@ impl Local {
         Database::delete(&account.storage_name()).await
     }
 
+    /// Deletes a store by its [`Local::name`], without knowing whose it was. It
+    /// fails while another tab has it open.
+    pub async fn forget(name: &str) -> Result<()> {
+        Database::delete(name).await
+    }
+
+    /// What the account's store is called in this browser. Whoever knows the
+    /// server and the account can confirm it, and it says nothing else.
+    pub fn name(&self) -> String {
+        self.0.store.borrow().account().storage_name()
+    }
+
     /// Why a reload loses everything here, if it does. Say so before the
     /// reader writes something.
     pub fn memory_only(&self) -> Option<&Error> {

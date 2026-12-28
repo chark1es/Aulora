@@ -1,5 +1,5 @@
 use crate::{Kept, View, worker::Worker};
-use aulora_api::{Code, Config, Failure, Id};
+use aulora_api::{Code, Config, Id};
 use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
 use aulora_web_storage::{Local, Saving};
@@ -29,6 +29,8 @@ pub enum Phase {
     /// The version gate is closed.
     Blocked(Gate),
     SignedOut,
+    /// Someone has signed out, and the server doesn't know yet.
+    Leaving,
     Open,
 }
 
@@ -52,7 +54,10 @@ pub struct Shell {
     features: StoredValue<Rc<[Box<dyn View>]>, LocalStorage>,
     local: StoredValue<Option<Local>, LocalStorage>,
     checking: StoredValue<bool>,
-    phase: RwSignal<Phase>,
+    pub(crate) phase: RwSignal<Phase>,
+    pub(crate) leaving: StoredValue<bool>,
+    /// The server can't be told yet that someone has signed out.
+    pub(crate) stuck: RwSignal<bool>,
     config: RwSignal<Option<Config>>,
     link: RwSignal<Link>,
     user: RwSignal<Option<Id>>,
@@ -83,6 +88,8 @@ impl Shell {
             local: StoredValue::new_local(None),
             checking: StoredValue::new(false),
             phase: RwSignal::new(Phase::Starting),
+            leaving: StoredValue::new(false),
+            stuck: RwSignal::new(false),
             config: RwSignal::new(None),
             link: RwSignal::new(Link::Offline),
             user: RwSignal::new(None),
@@ -218,32 +225,6 @@ impl Shell {
         });
     }
 
-    /// Call after the server has set the session's cookie.
-    pub fn signed_in(&self) {
-        self.live().signed_in();
-    }
-
-    /// Clears this account here, then ends the session with `revoke`. The
-    /// local part happens even if the server can't be reached. Returns
-    /// whether the local data is certainly gone.
-    pub async fn sign_out(
-        self,
-        revoke: impl Future<Output = Result<(), Failure>>,
-    ) -> (bool, Result<(), Failure>) {
-        let local = self.local.with_value(Clone::clone);
-        self.local.set_value(None);
-        let cleared = match local {
-            Some(local) => local.sign_out().await,
-            None => true,
-        };
-        let revoked = revoke.await;
-        self.close();
-        // The next person begins at the start, and not where this one was.
-        self.replace(&Route::Home);
-        self.phase.set(Phase::SignedOut);
-        (cleared, revoked)
-    }
-
     // What the frame uses.
 
     pub(crate) fn phase(&self) -> Signal<Phase> {
@@ -283,6 +264,7 @@ impl Shell {
         self.show(here());
         self.live().watch(move |news| shell.hear(news));
         self.listen();
+        self.hear_other_tabs();
         self.worker.start(shell);
         self.look();
     }
@@ -300,6 +282,9 @@ impl Shell {
             match gate {
                 Gate::Open(config) => {
                     shell.config.set(Some(*config));
+                    if shell.finish_leaving() {
+                        return;
+                    }
                     shell.phase.set(Phase::Starting);
                     shell.live().start();
                 }
@@ -316,6 +301,7 @@ impl Shell {
             News::Link(link) => {
                 self.link.set(*link);
                 match link {
+                    _ if self.leaving.get_value() => self.close(),
                     Link::Online => self.phase.set(Phase::Open),
                     Link::SignedOut => {
                         // The account's stored data stays. An expired session
@@ -326,7 +312,7 @@ impl Shell {
                     Link::Offline | Link::Connecting => {}
                 }
             }
-            News::Welcome { user, .. } => self.welcome(user.clone()),
+            News::Welcome { user, .. } if !self.leaving.get_value() => self.welcome(user.clone()),
             // Only these two mean that access ended. A busy server also closes
             // streams, and that must not cost anyone a draft.
             News::Closed { stream, error }
@@ -363,8 +349,12 @@ impl Shell {
         }
     }
 
+    pub(crate) fn go_home(&self) {
+        self.replace(&Route::Home);
+    }
+
     /// Drops every view and all that they held in memory.
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         self.kept.update(Kept::clear);
         self.user.set(None);
         self.local.set_value(None);
@@ -379,8 +369,12 @@ impl Shell {
             }
             return;
         }
+        if self.user.with_untracked(Option::is_some) {
+            // Someone else, through another tab. Nothing of the last one may
+            // be shown or sent now, least of all from their outbox.
+            self.close();
+        }
         self.user.set(Some(user.clone()));
-        // The views were dropped if someone else was signed in before.
         self.show(self.route.get_untracked());
         self.open_storage(user);
     }

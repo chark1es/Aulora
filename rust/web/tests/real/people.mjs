@@ -106,6 +106,7 @@ export const test = base.extend({
     await claim(owner);
     await use(owner);
     await stage(context, "outage", { on: false });
+    await stage(context, "mute", { on: false });
     await context.close();
   },
   /** Makes a new member with their own browser: `await member("Theo Park")`. */

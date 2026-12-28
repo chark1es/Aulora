@@ -213,7 +213,12 @@ const served = (path) =>
 /** The server believes this only because the stage is a trusted proxy. Each
  * request seems to come from elsewhere, so that no test uses up a limit. */
 const somewhere = () => `10.${[...randomBytes(3)].join(".")}`;
+/** Nothing gets through: `"all"`, or `"sync"` for the sockets only. */
 let outage = false;
+/** What pages say on their sockets is lost. They still hear the server. */
+let mute = false;
+/** What pages asked for since a test looked last, also in an outage. */
+let asked = [];
 const sockets = new Set();
 
 function file(path, response) {
@@ -232,7 +237,8 @@ function file(path, response) {
 }
 
 function pass(request, response) {
-  if (outage) {
+  asked.push(request.url);
+  if (outage === "all") {
     response.writeHead(502);
     return response.end();
   }
@@ -275,8 +281,14 @@ async function control(name, request, response) {
     return json(response, own.map((letter) => letter.body));
   }
   if (name === "person") person = args;
+  if (name === "mute") mute = args.on;
+  if (name === "asked") {
+    const list = asked;
+    asked = [];
+    return json(response, list);
+  }
   if (name === "outage") {
-    outage = args.on;
+    outage = args.on && (args.only ?? "all");
     if (outage) for (const socket of sockets) socket.destroy();
   }
   // Says something to every page as if the server had. Only while it is quiet:
@@ -294,6 +306,7 @@ const front = https.createServer(
   },
 );
 front.on("upgrade", (request, socket, head) => {
+  asked.push(request.url);
   if (outage) return socket.destroy();
   const onward = net.connect(SERVER.port, SERVER.host, () => {
     const lines = [`GET ${request.url} HTTP/1.1`, `x-forwarded-for: ${somewhere()}`];
@@ -302,7 +315,10 @@ front.on("upgrade", (request, socket, head) => {
     }
     onward.write(`${lines.join("\r\n")}\r\n\r\n`);
     onward.write(head);
-    socket.pipe(onward).pipe(socket);
+    socket.on("data", (data) => {
+      if (!mute) onward.write(data);
+    });
+    onward.pipe(socket);
     sockets.add(socket);
   });
   const end = () => {

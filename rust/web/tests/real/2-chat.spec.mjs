@@ -274,14 +274,19 @@ test("a busy server costs nobody a draft or an unsent message", async ({ owner, 
   await expect(row(page, "already here")).toBeVisible();
   await expect(composer(page)).toHaveValue("still thinking");
 
-  await stage(owner.context, "outage", { on: true });
+  // Now with a message that the server can't have yet, and a draft.
+  await stage(owner.context, "mute", { on: true });
   await write(page, "waits in line");
-  await stage(owner.context, "outage", { on: false });
-  await stage(owner.context, "say", refusal(`chat:${id}`, "unavailable"));
-  await expect(row(page, "waits in line")).toHaveCount(1);
   await composer(page).fill("one more");
+  const waiting = view(page).getByRole("list", { name: "Not sent yet" });
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
   await stage(owner.context, "say", refusal(`chat:${id}`, "unavailable"));
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
+  await expect(composer(page)).toHaveValue("one more");
+  await stage(owner.context, "mute", { on: false });
   await page.reload();
+  await expect(row(page, "waits in line")).toHaveCount(1);
+  await expect(waiting).toHaveCount(0);
   await expect(composer(page)).toHaveValue("one more");
   await expect(page.getByText(/unsent message/)).toHaveCount(0);
 });

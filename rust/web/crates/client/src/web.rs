@@ -310,6 +310,13 @@ impl Live {
         self.act(|c, now| c.signed_in(now));
     }
 
+    /// Ends the connection here and now, without the server. Nothing that waits
+    /// is sent any more, and nothing connects again until
+    /// [`Live::signed_in`].
+    pub fn sign_out(&self) {
+        self.act(|c, now| c.probed(Some(false), now));
+    }
+
     /// Doesn't wait for the next try, and checks a quiet connection.
     pub fn retry(&self) {
         self.act(|c, now| c.nudge(now));

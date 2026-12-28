@@ -12,7 +12,7 @@ use aulora_api::{
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::account;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -729,17 +729,4 @@ impl Workspace {
     pub fn online(&self) -> bool {
         self.shell.link().get() == Link::Online
     }
-}
-
-/// Lets other work of the page run for a while.
-pub async fn pause(time: Duration) {
-    let promise = js_sys::Promise::new(&mut |done, _| {
-        set_timeout(
-            move || {
-                let _ = done.call0(&wasm_bindgen::JsValue::NULL);
-            },
-            time,
-        );
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
