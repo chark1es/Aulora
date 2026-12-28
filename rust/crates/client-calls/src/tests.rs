@@ -556,6 +556,23 @@ fn a_new_call_begins_muted_as_the_last_one_ended_and_without_a_camera() {
 }
 
 #[test]
+fn whoever_mutes_while_joining_is_muted_in_the_call() {
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    let quiet = Media {
+        muted: true,
+        deafened: true,
+        ..Media::default()
+    };
+    // There is no seat to say it for yet.
+    assert_eq!(session.set_media(quiet), []);
+    let effects = session.entered(1, joined(call(1)), 0);
+    assert_eq!(effects.first(), Some(&Effect::Connect(1)));
+    assert_eq!(effects.last(), Some(&media(quiet)));
+    assert!(session.is_quiet());
+}
+
+#[test]
 fn reports_come_only_from_a_connection_that_works() {
     let asked = |version| Call {
         report: true,
