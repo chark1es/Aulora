@@ -9,7 +9,7 @@ use aulora_client_board::received;
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Dialog, For, Show, TextField, Toggle};
+use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, empty, icons};
 use aulora_web_workspace::{PeoplePicker, workspace};
 use leptos::prelude::*;
 use serde::Deserialize;
@@ -80,7 +80,7 @@ pub fn boards(shell: Shell) -> AnyView {
                 </p>
             </Show>
             <Show when=move || list.with(|list| list.as_ref().is_some_and(Vec::is_empty))>
-                <p>"There is no board yet."</p>
+                {empty(icons::BOARD, "There is no board yet.")}
             </Show>
             <ul role="list" class="links" aria-label="Boards">
                 <For each=shown key=|board| (board.id.clone(), board.name.clone(), board.private) let(board)>

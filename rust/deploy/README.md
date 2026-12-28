@@ -354,22 +354,27 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   `state.held()`.
 - **A new address** needs a place in [site.conf](proxy/site.conf) unless it begins with `/v2/` or `/api/`.
   Otherwise visitors get the client's page there. A test compares it with every route of the server.
-- **The web client** is the output of `rust/web/crates/bundle`. It replaces `index.html` and `guest.html` in
-  `/srv/aulora` of the proxy's image and puts its
-  files beside them. `/call/guest` always shows `guest.html`, with a stricter policy, no referrer and no copy
-  in any cache. If `headers.json` of the bundle changes, change `page.conf`, `files.conf` or `site.conf` too:
-  `test/web.py` compares them with the real bundler, also after a change of that alone.
+- **The web client** is built by the Dockerfile with `rust/web/build.sh aulora-web web parts`, as in
+  `rust-web.yml`: change the tools in both. It is in `/srv/aulora` of the proxy's image, with a copy of each
+  asset in Brotli and one in gzip, and its licences are in `/licenses/web-client.txt`. A client that isn't
+  whole, isn't cut into parts or is over its budget stops the build. `/call/guest` always shows `guest.html`,
+  with a stricter policy, no referrer and no copy in any cache. If `headers.json` of the bundle changes, change
+  `page.conf`, `files.conf` or `site.conf` too: `test/web.py` compares them, also after a change of the bundler
+  alone.
 - **After an update**, files with a digest in their name are other files. An open tab has its own ones from the
-  service worker until somebody switches to the new version. Without one it gets a 404 that nothing
-  remembers, and the client then says that the page has to be reloaded.
+  service worker until somebody switches to the new version. A first visit or a private window has no worker, so
+  the proxy keeps the files of the three versions before in the volume `web`. It holds nothing else, needs no
+  backup and can be lost. A tab that is older still gets a 404 that nothing remembers, and the client then
+  offers to reload the page.
 - **A new setting** goes into [settings.rs](../crates/operator/src/settings.rs), the Compose files and
   SETTINGS.md. Tests compare them with the server's source.
 
 ## Tests
 
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
-signs them with a key that ends with that job. Then three jobs run `test/` on the real stack, each
+signs them with a key that ends with that job. Then four jobs run `test/` on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
 interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; an owner with
 an awkward password, a rehearsed move from 1.x, TLS, the old addresses, calls, the transcriber and the
-push relay.
+push relay; the web client in Chromium, with a guest's link and an update while a page is open. The second
+version has a client with next to nothing in it, so that all files of the first are gone from it.
