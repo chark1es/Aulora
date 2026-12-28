@@ -1,0 +1,25 @@
+# The policy of rust/deny.toml, word for word in `allow`, for this workspace's
+# own lockfile. tests/licences.rs fails if the two lists drift apart.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "aarch64-linux-android",
+]
+
+[licenses]
+allow = [
+    "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "ISC",
+    "MIT", "MPL-2.0", "NCSA", "Unicode-3.0", "Zlib",
+]
+confidence-threshold = 0.93
+# Reads target names in GLib's build script and is never linked.
+exceptions = [{ crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] }]
+
+[licenses.private]
+ignore = true
