@@ -49,7 +49,7 @@ pub(super) fn state(desk: &Desk, id: &Id) -> Option<String> {
     let words = if sheet.fresh().is_gone() {
         return age(drive, sheet.fresh());
     } else if desk.is_looking(id) {
-        "Looking whether the picture says where it was taken…"
+        "Looking whether the file says where it was taken…"
     } else if desk.is_changing(id) {
         "One moment…"
     } else {

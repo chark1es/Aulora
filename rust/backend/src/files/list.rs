@@ -279,6 +279,15 @@ fn way(state: &State, file: &File) -> (Way, Option<String>) {
             because("An edit would lose what moves in the picture."),
         );
     }
+    match file.format {
+        Format::Film => return (Way::View, because("A film can't be changed here.")),
+        Format::Sound => return (Way::View, because("A sound can't be changed here.")),
+        Format::Other => {
+            let why = "Files of this kind have no preview. Save it to open it.";
+            return (Way::Unsupported, because(why));
+        }
+        _ => {}
+    }
     // Whether this very file can be edited, a view of it says.
     let editable = edit::editor(state, file.format).is_some();
     match (editable, file.can_edit) {

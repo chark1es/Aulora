@@ -155,7 +155,7 @@ async fn a_copy_is_made_once_and_has_nothing_to_do_with_drive() {
     let google = Google::start().await;
     put(&google, "list", "List\u{7}.csv", b"a,b\n1,2\n");
     put(&google, "odd", "archive.bin", b"\xff\x00\xfe");
-    put(&google, "fake", "fake.pdf", b"no PDF");
+    put(&google, "fake", "fake.pdf", b"no PDF\0");
     put(&google, "doc", "Notes", b"synthetic");
     google.state().files.get_mut("doc").unwrap().mime =
         "application/vnd.google-apps.document".into();
@@ -193,11 +193,24 @@ async fn a_copy_is_made_once_and_has_nothing_to_do_with_drive() {
     assert!(world.act("mira", &other).await.is_err());
     assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 1);
 
-    for drive_file in ["odd", "fake", "doc"] {
-        let refused = world.act("mira", &import(&world, 2, drive_file)).await;
-        assert_eq!(refused.unwrap_err().code, Code::Invalid, "{drive_file}");
-    }
+    let refused = world.act("mira", &import(&world, 2, "doc")).await;
+    assert_eq!(refused.unwrap_err().code, Code::Invalid);
     assert_eq!(code(world.open("mira", 2).await), Code::NotFound);
+    // Every other kind of file can be copied, and only its bytes say what it is.
+    let film = b"\0\0\0\x18ftypqt  \0\0\x02\0qt  qt  ".as_slice();
+    put(&google, "film", "Lake", film);
+    picks(&world, &["odd", "fake", "film"]).await;
+    for (n, drive_file, format) in [
+        (4, "odd", Format::Other),
+        (5, "fake", Format::Other),
+        (6, "film", Format::Film),
+    ] {
+        let copied = import(&world, n, drive_file);
+        world.act("mira", &copied).await.unwrap();
+        let opened = world.open("mira", n).await.unwrap();
+        assert_eq!(opened.file.format, format, "{drive_file}");
+        assert!(opened.links.is_empty());
+    }
     // Not into a channel that they don't see.
     world
         .sql("DELETE FROM channel_members WHERE user_id = 'mira'")

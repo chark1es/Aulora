@@ -47,7 +47,10 @@ once a minute.
 **A model tells its views only when something has changed.** A view that is told can ask for more, such as pages that come
 into view, so telling it of nothing would go on for ever.
 
-**Pictures keep their place and camera data in private files.** Before one goes where others can read it, or over a file
+**Every kind of file can be added.** One that this app shows nothing of has its name, its size and Save. It is never opened
+by itself. From a folder only what the system left there for itself stays out.
+
+**Pictures, films and sounds keep their place and camera data in private files.** Before one goes where others can read it, or over a file
 that they can read, the screen asks once for all files. Nothing leaves until every question is answered. Escape adds
 nothing. PDFs and Office files aren't looked at. For a picture that is here already the server looks, also at its older
 versions, and the others can get a copy that says nothing.

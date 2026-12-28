@@ -361,7 +361,7 @@ impl Drive {
         let (act, known) = (self.hub.number(), known.as_ref());
         let refused = Changes::refusal(&self.hub, known, &change).is_some();
         if change.opens(known) && !refused {
-            self.passings.look(&mut self.hub, act, file, change);
+            self.passings.look(&mut self.hub, act, file, known, change);
         } else {
             self.changes.start(&mut self.hub, act, file, known, change);
         }
@@ -1002,6 +1002,15 @@ impl Drive {
     /// What came of [`Want::Write`].
     pub fn wrote(&mut self, load: u64, result: Result<(), String>, now: Now) -> Out {
         self.loads.wrote(&mut self.hub, load, result);
+        self.finish(now)
+    }
+
+    /// The same for a view, but the next part is the one that begins at `from`, a multiple of
+    /// [`PART`](aulora_api::attachments::PART). It is for a player, which needs the end of a file
+    /// first or goes on somewhere else. From then on only the app knows which parts it has, so no
+    /// part says that it is the last, and the app calls [`cancel`](Self::cancel) once it has all.
+    pub fn wrote_and_wants(&mut self, load: u64, from: u64, now: Now) -> Out {
+        self.loads.wants(&mut self.hub, load, from);
         self.finish(now)
     }
 

@@ -74,6 +74,8 @@ const MOST_NAMED: usize = 10;
 const MOVED: &str =
     "Somebody has saved since you opened this. Look at the versions again before you decide.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
+/// What stands in place of a film or a sound until this app plays it.
+const UNPLAYED: &str = "Save this file to play it in another app.";
 
 /// What somebody has changed while this computer can't keep it. It is nowhere but here, and a line
 /// can show its old words again, so they can be copied.
@@ -589,11 +591,9 @@ impl FileView {
         }
         self.close_both(cx);
         self.looking = revision;
-        let shown = self.sheet(cx).and_then(Sheet::shown);
-        let is_picture =
-            shown.is_some_and(|it| matches!(it.viewer, Viewer::Picture | Viewer::Pages(_)));
-        // The bytes of a picture are loaded as soon as another version is wanted.
-        if let Some(revision) = revision.filter(|_| !is_picture) {
+        // Of a picture and the like the bytes are loaded, as soon as another version is wanted.
+        let can_read = self.sheet(cx).is_some_and(Sheet::can_read);
+        if let Some(revision) = revision.filter(|_| can_read) {
             let id = self.id.clone();
             self.call(cx, |drive, now| drive.read_version(&id, revision, now));
         }
@@ -1150,6 +1150,7 @@ impl FileView {
                 None => self.drawn_picture(sheet, say, cx),
             },
             Viewer::Pages(Pdf::Server) => self.drawn_pdf(sheet, w, cx),
+            Viewer::Film | Viewer::Sound => say(UNPLAYED.into(), false),
             Viewer::Pages(_) | Viewer::Nothing => say(BROKEN.into(), false),
             Viewer::Text(_) | Viewer::Grid | Viewer::Word | Viewer::Workbook | Viewer::Deck => {
                 let Some(held) = &self.paper.held else {

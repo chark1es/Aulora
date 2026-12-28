@@ -150,6 +150,28 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - **What that doesn't take over:** formats, and whole paragraphs, rows, slides and tabs that were added, moved or deleted.
   It says what was done, and somebody does it again.
 
+## Larger files in Drive
+
+A file has at most 100 MB (`MAX_FILE` in `backend/src/files/mod.rs`), which is short for a phone's film. Uploads come in
+parts of 4 MiB and downloads go out in parts of 1 MiB, and stored files are sealed in segments of 1 MiB already. What
+holds the limit is everything between an upload and a version, which has the whole file in memory, up to three times:
+
+1. **Saving** (`attachments::take`, then `stage`, `seal` and `upload` in `files/src`). The parts of the upload would have to be
+   opened, digested and sealed one after another. The digest is an HMAC over all bytes and has to be known before the first
+   segment is sealed, because each is bound to it, so that means reading the upload twice.
+2. **Storing** (`Storage::put`). One request carries all of it. Larger ones need an upload in parts to the bucket, with
+   `If-None-Match` at its end, and somebody who takes away what was begun and never finished.
+3. **Checking it afterwards** (`load`). It is read back whole. Segment by segment does as well, and so does a restore.
+4. **The type check and the place question** (`Format::check`, `tells.rs`). Films, sounds and `other` need only a few bytes.
+   Office files, PDFs and pictures should keep today's limit, since the engines need all of it.
+5. **Copies**: restoring an older version, a copy without the place, and a file from Google Drive. The first two could share
+   the stored object or go through in parts. Google's comes in one answer of at most that size.
+6. **The time.** A save is one request, and sealing 2 GB twice takes longer than one may. It needs a job, or an answer
+   that the client asks for again.
+7. **Seats and quota.** Four changes at once hold 100 MB each. In parts, a place would cost a few MB.
+
+Then `MAX_FILE` can be 2 GB for what nothing opens, and an operator's lower upload limit counts as today.
+
 ## Drive sync (M0d slices 3a, 3b and 4)
 
 The [sync engine](files/sync/README.md) has run only against its fake, and the

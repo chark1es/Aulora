@@ -1,4 +1,5 @@
-//! What a picture says beside what can be seen: where it was taken, when and with what. A
+//! What a picture, a film or a sound says beside what can be seen and heard: where it was taken,
+//! when and with what. A
 //! client asks before others can read the file, and can have a copy that says nothing.
 use super::{
     act::{Act, author, saved, version},
@@ -24,12 +25,14 @@ const MOST_BYTES: i64 = 200 * 1024 * 1024;
 const MOST_LISTED: usize = 1_000;
 
 const NOT_CLEAN: &str = "The place and camera data can't be removed from this file.";
-const NO_PICTURE: &str = "Only pictures can be copied without place and camera data.";
+const NOT_LOOKED_AT: &str =
+    "Only pictures, films and sounds can be copied without place and camera data.";
 
-/// Whether this kind of file is looked at.
-fn is_picture(format: Format) -> bool {
+/// Whether this kind of file is looked at. Any other file can be a photo too, such as a HEIC.
+fn is_looked_at(format: Format) -> bool {
     match format {
         Format::Png | Format::Jpeg | Format::Gif | Format::Webp => true,
+        Format::Film | Format::Sound | Format::Other => true,
         Format::Docx | Format::Xlsx | Format::Pptx | Format::Pdf | Format::Text => false,
     }
 }
@@ -54,8 +57,12 @@ async fn outcome(bytes: Vec<u8>) -> (Option<Outcome>, Vec<u8>) {
     done.unwrap_or_default()
 }
 
-fn finding(outcome: Option<&Outcome>) -> Finding {
+fn finding(format: Format, outcome: Option<&Outcome>) -> Finding {
     match outcome {
+        // It isn't one of those that say such things.
+        Some(Outcome::Other) if matches!(format, Format::Sound | Format::Other) => {
+            Finding::default()
+        }
         Some(Outcome::Clean(_)) => Finding::default(),
         Some(Outcome::Cleaned(plan)) => {
             let tells = plan.tells();
@@ -65,7 +72,7 @@ fn finding(outcome: Option<&Outcome>) -> Finding {
                 unsure: false,
             }
         }
-        // It was stored as a picture, so one that nobody knows is no good sign.
+        // It was stored as a picture or a film, so one that nobody knows is no good sign.
         Some(Outcome::Other | Outcome::Uncleanable(..)) | None => Finding {
             unsure: true,
             ..Finding::default()
@@ -123,14 +130,15 @@ impl Act for api::GetTells {
             current: Finding::default(),
             older: Finding::default(),
         };
-        if !is_picture(format(state, &self.file).await?) {
+        let format = format(state, &self.file).await?;
+        if !is_looked_at(format) {
             return Ok(told);
         }
         let _room = state.files().room(&caller.user).await?;
         // The current one for itself: the list begins with the oldest, and can be cut.
         if head.retained && !head.lost {
             let bytes = version(state, &actor, &self.file, head.id).await?;
-            told.current = finding(outcome(bytes).await.0.as_ref());
+            told.current = finding(format, outcome(bytes).await.0.as_ref());
         }
         let mut versions: Vec<Revision> = Vec::new();
         loop {
@@ -149,7 +157,8 @@ impl Act for api::GetTells {
         told.older.unsure |= !whole;
         for own in picked {
             let bytes = version(state, &actor, &self.file, own.id).await?;
-            told.older = both(told.older, finding(outcome(bytes).await.0.as_ref()));
+            let found = finding(format, outcome(bytes).await.0.as_ref());
+            told.older = both(told.older, found);
         }
         Ok(told)
     }
@@ -185,8 +194,8 @@ impl Act for api::CopyClean {
         // Whoever can't read the original gets no further than this.
         let bytes = version(state, &actor, &self.file, self.revision).await?;
         let format = format(state, &self.file).await?;
-        if !is_picture(format) {
-            return Err(Error::invalid(NO_PICTURE));
+        if !is_looked_at(format) {
+            return Err(Error::invalid(NOT_LOOKED_AT));
         }
         let bytes = match outcome(bytes).await {
             (Some(Outcome::Clean(_)), bytes) => bytes,
@@ -218,10 +227,20 @@ mod tests {
     async fn what_nobody_can_look_at_never_counts_as_clean() {
         for odd in [&b""[..], b"no picture", b"\xff\xd8\xff\xe1\0"] {
             let (outcome, back) = outcome(odd.to_vec()).await;
-            assert!(finding(outcome.as_ref()).unsure, "{odd:?}");
+            for format in [Format::Jpeg, Format::Film] {
+                assert!(finding(format, outcome.as_ref()).unsure, "{odd:?}");
+            }
+            // An archive says nothing of the kind. A photo in there would.
+            assert_eq!(
+                finding(Format::Other, outcome.as_ref()).unsure,
+                odd.starts_with(b"\xff\xd8"),
+                "{odd:?}"
+            );
             assert_eq!(back, odd);
         }
-        assert!(finding(None).unsure);
+        for format in [Format::Png, Format::Film, Format::Sound, Format::Other] {
+            assert!(finding(format, None).unsure, "{format:?}");
+        }
     }
 
     fn revision(id: i64, digest: u8, length: i64) -> Revision {
@@ -284,7 +303,7 @@ mod tests {
             place: true,
             ..Finding::default()
         };
-        let all = both(place, finding(None));
+        let all = both(place, finding(Format::Png, None));
         assert!(all.place && all.unsure && !all.camera);
         assert!(both(Finding::default(), Finding::default()).is_empty());
     }

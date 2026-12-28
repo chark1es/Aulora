@@ -91,6 +91,8 @@ struct Item {
     done: bool,
     tries: u32,
     not_before: u64,
+    /// The app says which part comes next, and when it has all of them.
+    chosen: bool,
     /// The version of its record with the place in it. Nothing if that isn't written yet.
     needs: Option<u64>,
 }
@@ -105,6 +107,7 @@ impl Item {
             done: false,
             tries: 0,
             not_before: 0,
+            chosen: false,
             needs: None,
         }
     }
@@ -487,7 +490,7 @@ impl Loads {
             Ok(()) => {
                 let length = (item.kept.size - item.kept.got).min(PART);
                 (item.kept.got, item.tries) = (item.kept.got + length, 0);
-                item.done = item.kept.got >= item.kept.size;
+                item.done = !item.chosen && item.kept.got >= item.kept.size;
             }
             Err(why) => {
                 // Whatever was wrong with that file, the next try has another.
@@ -497,6 +500,18 @@ impl Loads {
                 (item.kept.got, item.kept.failed) = (0, Some(why));
             }
         }
+        self.touch(hub, number);
+    }
+
+    /// The app has the last part of something for a view, and wants the one that begins at `from`.
+    pub fn wants(&mut self, hub: &mut Hub, number: u64, from: u64) {
+        let Some(item) = self.at(number).filter(|item| item.is_view()) else {
+            return;
+        };
+        // Behind the end there is none, so it is the last one then.
+        let last = item.kept.size.saturating_sub(1);
+        (item.kept.got, item.chosen) = (from.min(last) / PART * PART, true);
+        item.tries = 0;
         self.touch(hub, number);
     }
 
@@ -605,7 +620,7 @@ impl Item {
             name: self.kept.name.clone(),
             place: self.kept.place.clone(),
             from: self.kept.got,
-            is_last: end >= self.kept.size,
+            is_last: !self.chosen && end >= self.kept.size,
             bytes,
         }));
     }

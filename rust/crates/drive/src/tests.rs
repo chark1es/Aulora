@@ -942,12 +942,12 @@ fn a_folder_is_one_batch_with_names_of_their_own() {
     let going = app.drive.uploads();
     let names: Vec<&str> = going.iter().map(|it| it.name.as_str()).collect();
     assert_eq!(names, ["Plan.txt", "Plan (Summer).txt", "film.mp4"]);
-    // The server takes no films, and says nothing about the others.
+    // None is turned away for its kind.
     let all = app.drive.batches().remove(0);
-    assert_eq!((all.number, all.files, all.failed), (batch, 3, 1));
+    assert_eq!((all.number, all.files, all.failed), (batch, 3, 0));
     app.call(|drive, now| drive.pause(batch, true, now));
     let paused = |it: &&Going| it.stage == Stage::Paused;
-    assert_eq!(app.drive.uploads().iter().filter(paused).count(), 2);
+    assert_eq!(app.drive.uploads().iter().filter(paused).count(), 3);
     app.call(|drive, now| drive.cancel(batch, now));
     assert!(app.drive.uploads().is_empty());
 }
@@ -1296,6 +1296,30 @@ fn nobody_gets_to_read_a_picture_before_it_was_looked_at() {
 }
 
 #[test]
+fn a_film_and_whatever_nothing_shows_are_looked_at_too() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let files = [("lake", "film"), ("shore", "other")].map(|(name, format)| {
+        let mut file = file(name, 1);
+        file["format"] = json!(format);
+        file
+    });
+    app.snapshot("files:user:mira", json!({"files": files, "next": null}));
+    for (name, beginning) in [
+        ("lake", "This film says where it was taken."),
+        ("shore", "This picture says where it was taken."),
+    ] {
+        let act = app.change(name, open_channel());
+        assert_eq!((app.has("GetTells"), app.has("Move")), (1, 0));
+        app.answer("GetTells", Ok(told(1, "place", "")));
+        let ask = app.drive.asks(act).unwrap();
+        assert!(ask.text.starts_with(beginning), "{ask:?}");
+        app.decide(act, Take::Leave);
+        assert_eq!(app.has("Move"), 0);
+    }
+}
+
+#[test]
 fn what_says_nothing_or_goes_to_nobody_new_is_not_asked_about() {
     let mut app = App::with_photo();
     app.change("words", open_channel());
@@ -1361,7 +1385,7 @@ fn a_picture_that_nobody_could_look_at_stays_where_it_is() {
     let mut app = App::with_photo();
     let act = app.change("boat", open_channel());
     app.answer("GetTells", no(Code::RateLimited));
-    let why = "Nothing was shared, because nobody could look at this picture. No.";
+    let why = "Nothing was shared, because nobody could look at this file. No.";
     let result = Err(why.to_owned());
     assert!(app.says.contains(&Say::Acted { act, result }));
     assert_eq!(app.has("Move"), 0);
@@ -1970,6 +1994,74 @@ fn a_new_version_is_made_of_the_one_that_somebody_saw() {
         _ => None,
     });
     assert_eq!(base, Some(1), "so the two wait for a decision");
+}
+
+#[test]
+fn a_new_version_can_be_anything_that_is_not_certainly_another_kind() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let of = |name: &str, format: &str| {
+        let mut file = file(name, 1);
+        file["format"] = json!(format);
+        file
+    };
+    // A newer server knows a format that this app doesn't.
+    let files = [
+        of("lake", "film"),
+        of("tool", "other"),
+        of("odd", "hologram"),
+    ];
+    app.snapshot("files:user:mira", json!({"files": files, "next": null}));
+    assert_eq!(
+        app.names(&Shelf::Mine).len(),
+        3,
+        "the list is there as a whole"
+    );
+    let mut replace = |file: &str, name: &str| {
+        app.with(|drive, now| drive.replace(&id(file), 1, source(name, 3), now))
+            .is_ok()
+    };
+    assert!(replace("lake", "Lake.mov") && replace("tool", "Tool.exe"));
+    assert!(replace("odd", "Plan.pdf") && !replace("lake", "Plan.pdf"));
+}
+
+#[test]
+fn a_player_gets_the_parts_that_it_wants_and_says_when_it_has_all() {
+    let mut app = App::online();
+    let mut film = file("a", 1);
+    film["format"] = json!("film");
+    film["size"] = json!(2 * PART + 5);
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    app.snapshot("files:user:mira", json!({"files": [film], "next": null}));
+    app.with(|drive, now| drive.load(&[id("a")], None, &To::View(7), now))
+        .unwrap();
+    app.answer("Content", Ok(json!("/v2/files/content/t")));
+    let next = |app: &mut App| {
+        let is_part = |want: &Want| matches!(want, Want::Write(_));
+        let Want::Write(part) = app.next(is_part) else {
+            unreachable!()
+        };
+        assert_eq!(part.to, To::View(7));
+        part
+    };
+    assert_eq!(fetch(&mut app), 0..PART);
+    let first = next(&mut app);
+    // What describes this film stands at its end.
+    app.call(|drive, now| drive.wrote_and_wants(first.load, 2 * PART, now));
+    assert_eq!(fetch(&mut app), 2 * PART..2 * PART + 5);
+    let end = next(&mut app);
+    // The one in the middle is still missing, and nobody may take it for whole.
+    assert_eq!((end.from, end.is_last), (2 * PART, false));
+    assert!(!app.drive.loads()[0].done);
+    // The address has ended meanwhile, and the same part comes again.
+    app.passes(5 * 60 * 1_000);
+    app.call(|drive, now| drive.wrote_and_wants(first.load, PART, now));
+    app.answer("Content", Ok(json!("/v2/files/content/u")));
+    assert_eq!(fetch(&mut app), PART..2 * PART);
+    let middle = next(&mut app);
+    assert_eq!((middle.from, middle.is_last), (PART, false));
+    app.call(|drive, now| drive.cancel(first.load, now));
+    assert!(app.drive.loads().is_empty() && app.has("fetch") == 0);
 }
 
 #[test]

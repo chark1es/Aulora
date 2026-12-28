@@ -1,4 +1,4 @@
-//! Files with a history: Office files, PDFs, pictures and text, and the same files in
+//! Files with a history: every kind of file, and Office files and PDFs that are the same in
 //! Google Drive. The history and the sync are in `rust/files`. This module mounts them:
 //! their tables, their jobs, who may use a file, and who hears of a change. See the
 //! README.
@@ -101,6 +101,7 @@ pub fn module() -> Module {
             include_str!("../../migrations/1314_file_notice_entries.sql"),
         )
         .migration(1315, "ended links to drive", aulora_drive_sync::ENDS)
+        .migration(1316, "files of every kind", aulora_files::ANY_FILE)
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.
         .sealed("file_keys", "sealed", LOG_KEY, "version::text")
@@ -477,5 +478,8 @@ fn to_format(format: api::Format) -> aulora_files::Format {
         api::Format::Gif => Log::Gif,
         api::Format::Webp => Log::Webp,
         api::Format::Text => Log::Text,
+        api::Format::Film => Log::Film,
+        api::Format::Sound => Log::Sound,
+        api::Format::Other => Log::Other,
     }
 }

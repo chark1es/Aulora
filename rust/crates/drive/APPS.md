@@ -39,6 +39,9 @@ bytes whenever `Disk::Read` asks, also after a restart. Give nothing if it isn't
   anew after a restart.
 
 **Memory.** Text, tables, documents and slides come as a whole in `Sheet::content`. A file has at most 100 MB.
+- **A film or a sound** plays from `To::View` while it loads. Say with `Drive::wrote_and_wants` which part comes next: the
+  one that the player waits for. Call `Drive::cancel` once all of them are here, since only the app knows that.
+- **`Format::Other` has no preview.** Show its name and size, and offer to save it. Never open one by itself.
 - Draw only the rows in view. [`look::lines` and `look::tables`](../client-edit/src/look.rs) make plain lines and cells of
   every kind. A table has all its rows and columns, up to a million and 16,384, so draw only the columns in view too.
 - Pages of a PDF aren't in here. [`pages::Column`](../client-files/src/pages.rs) says which are in view and which pictures
