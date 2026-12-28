@@ -29,7 +29,10 @@ pub enum Switch {
     Mirror,
     PushToTalk,
     JoinMuted,
+    /// In every call. A room is only seen once somebody wants that.
     JoinWithCamera,
+    /// They have read once that something can be put behind them.
+    KnowsBackgrounds,
     /// The sound of a shared screen, where the browser gives it.
     ShareSound,
 }
@@ -43,7 +46,8 @@ impl Switch {
             Self::Mirror => ("mirrorCamera", true),
             Self::PushToTalk => ("pushToTalk", false),
             Self::JoinMuted => ("joinMuted", false),
-            Self::JoinWithCamera => ("joinWithCamera", true),
+            Self::JoinWithCamera => ("joinWithCamera", false),
+            Self::KnowsBackgrounds => ("backgroundOffered", false),
             Self::ShareSound => ("streamAudio", true),
         }
     }
@@ -438,6 +442,7 @@ mod tests {
     fn what_is_damaged_is_as_if_it_had_never_been_changed() {
         for kept in [None, Some("not json"), Some("[1]")] {
             assert_eq!(Devices::read(kept), Devices::default());
+            assert!(!Devices::read(kept).is(Switch::JoinWithCamera));
         }
         let kept = r#"{"inputVolume":9,"outputVolume":"loud","noiseGateThreshold":-1,
             "videoResolution":"8k","joinMuted":"yes","cameraDeviceId":""}"#;

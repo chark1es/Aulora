@@ -26,7 +26,9 @@ const limits = [
   ["Guest page, Wasm", /^guest\..*\.wasm$/, 82_000],
   // The engine and the rules of a call. The client has them in two parts.
   // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
-  ["Guest page, later: the call", /^guest-part-/, 90_000],
+  ["Guest page, later: the call", /^guest-part-(?!cover\.)/, 90_000],
+  // The same as in the client. Not measured yet.
+  ["Guest page, when chosen: what covers a room", /^guest-part-cover\./, 9_000],
   ["Fonts", /\.ttf$/, 120_000],
   // Its weights alone are 87 kB, which nothing makes smaller. 170,306 when it was measured.
   ["When chosen: the noise network", /^quiet\..*\.wasm$/, 175_000],
