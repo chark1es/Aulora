@@ -42,6 +42,16 @@ missed too much gets a fresh snapshot, so keep snapshots bounded and page the re
 current holder can commit, or make them safe to repeat. After the last try a job stays in the
 table as `dead`.
 
+**Settings and requests.** Read variables with `state.env()` and call other servers with
+`state.outbound()`, so that tests can replace both. Outbound requests follow no redirect.
+
+**Rate limits by address.** Extract `Address`. It believes `X-Forwarded-For` only from the
+proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without that setting
+everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
+
+**Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
+tokens. It runs when a session ends and when an account is deleted.
+
 **Errors.** `Error::not_found` covers both missing and hidden. A failure's message is shown to
 people, so never put internal detail or private text in it.
 
