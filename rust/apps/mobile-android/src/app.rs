@@ -336,6 +336,17 @@ impl App {
         self.run(env, |client, now| client.cancel(room, now))
     }
 
+    /// Where the caret is in the field, as Android counts.
+    pub fn caret(self: &Rc<Self>, env: &mut Env, room: &Room, caret: Option<jint>) -> Result<()> {
+        let caret = caret.and_then(|caret| usize::try_from(caret).ok());
+        self.run(env, |client, now| client.caret(room, caret, now))
+    }
+
+    /// Takes one of the names that are offered.
+    pub fn complete(self: &Rc<Self>, env: &mut Env, room: &Room, at: usize) -> Result<()> {
+        self.run(env, |client, now| client.complete(room, at, now))
+    }
+
     /// The end of this row is the last in view.
     pub fn look(self: &Rc<Self>, env: &mut Env, room: &Room, last: Option<jlong>) -> Result<()> {
         self.run(env, |client, now| client.look(room, last, now))

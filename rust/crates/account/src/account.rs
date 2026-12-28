@@ -466,7 +466,7 @@ impl Account {
     }
 
     pub(crate) fn ask_names(&mut self, people: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
-        let needs = self.lists.ask(people);
+        let needs = self.lists.ask_all(people);
         let asks = needs.into_iter().filter_map(|need| self.ask(need, tickets));
         asks.collect()
     }

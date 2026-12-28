@@ -8,13 +8,14 @@
 pub mod chat;
 mod enter;
 mod licences;
+pub mod naming;
 pub mod panes;
 mod rooms;
 pub mod stores;
 pub mod text;
 pub mod view;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{
     Account, Accounts, Chance, Do, Event, Now, Refusal, Standing, Status, Told, explain,
@@ -141,6 +142,10 @@ pub struct Client {
     /// What the field of each room has, as far as the app said so.
     written: BTreeMap<Room, (Slot, String)>,
     problems: BTreeMap<Room, String>,
+    /// Where the caret is in the field of each room, in UTF-16 units.
+    carets: BTreeMap<Room, usize>,
+    /// The rooms where someone types a name and isn't offered all of them yet.
+    naming: BTreeSet<Room>,
     /// Where someone was in each room. Nothing means at its end.
     readings: BTreeMap<Room, Option<(i64, f32)>>,
     /// By account, from conversations that are gone.
@@ -174,6 +179,8 @@ impl Client {
             editing: BTreeMap::new(),
             written: BTreeMap::new(),
             problems: BTreeMap::new(),
+            carets: BTreeMap::new(),
+            naming: BTreeSet::new(),
             readings: BTreeMap::new(),
             rescued: vec![],
             hints: vec![],

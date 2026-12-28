@@ -333,6 +333,56 @@ fn a_message_can_be_answered_changed_and_deleted() {
 }
 
 #[test]
+fn a_name_is_offered_and_completed() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let room = phone.room();
+    let caret = |phone: &mut Phone, at: usize| {
+        phone.call(|client, now| client.caret(&room, Some(at), now));
+    };
+    let answer = |phone: &mut Phone, to: &str, body: Value| {
+        let requests = sent(&phone.out);
+        let last = requests.iter().rev().find(|(_, path, _)| *path == to);
+        let ticket = last.unwrap_or_else(|| panic!("nobody asked {to}")).0;
+        phone.call(|client, now| client.handle(reply(ticket, 200, body), now));
+    };
+    phone.write("🌲 @so ok");
+    caret(&mut phone, 6);
+    assert!(phone.board().field.offers.is_empty());
+    answer(
+        &mut phone,
+        "/v2/query/access.readers",
+        json!(["nina", "theo"]),
+    );
+    // Theo's name was asked for with their message.
+    let people = json!([
+        person("nina", "Nina Solberg", None),
+        person("theo", "Theo Park", None)
+    ]);
+    answer(&mut phone, "/v2/query/people.by_id", people);
+    let offers = phone.board().field.offers;
+    let names: Vec<_> = offers.iter().map(|one| (&*one.name, one.kind)).collect();
+    assert_eq!(names, [("@Nina Solberg", "person")]);
+
+    phone.call(|client, now| client.complete(&room, 0, now));
+    let field = phone.board().field;
+    assert_eq!(field.fill.as_deref(), Some("🌲 @Nina Solberg ok"));
+    // Behind the space after the name. The tree counts as two.
+    assert_eq!(field.caret, Some(17));
+    assert!(field.offers.is_empty());
+    phone.write("🌲 @Nina Solberg ok");
+    phone.send();
+    let call = phone.left("chat.send").remove(0);
+    assert_eq!(call["args"]["mentions"]["users"], json!(["nina"]));
+
+    phone.write("#gen");
+    caret(&mut phone, 4);
+    let offers = phone.board().field.offers;
+    assert_eq!((&*offers[0].name, offers[0].kind), ("#general", "channel"));
+    caret(&mut phone, 0);
+    assert!(phone.board().field.offers.is_empty());
+}
+
+#[test]
 fn a_link_can_be_opened_from_the_list_too() {
     let body = Some("**Look:** https://a.example/huts.".into());
     let with_link = Message {

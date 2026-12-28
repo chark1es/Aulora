@@ -110,7 +110,7 @@ fn send(phone: &Phone, text: &str) -> Outcome {
 pub fn writes(phone: &Phone) -> Outcome {
     const FIRST: &str = "The hut is open until October.";
     const SECOND: &str = "Then I’ll book it";
-    const THIRD: &str = "For two nights";
+    const THIRD: &str = "For two nights, @Mira Solen";
     signed_in(phone)?;
     open_channel(phone)?;
     said(phone, "Mira Solen", FIRST)?;
@@ -129,8 +129,15 @@ pub fn writes(phone: &Phone) -> Outcome {
     phone.picture("choices")?;
     phone.press("Reply")?;
     phone.find(&format!("Replying to You: {SECOND}"))?;
+    // The last word is a name that isn't finished.
+    phone.set_text(MESSAGE, "For two nights, @mir")?;
+    phone.press("@Mira Solen, person")?;
+    let done = phone.until("the whole name", 10, || {
+        Ok(Some(field(phone, MESSAGE)?).filter(|text| text.starts_with(THIRD)))
+    })?;
+    ensure!(done.trim_end() == THIRD, "the field holds “{done}”");
     phone.picture("reply")?;
-    send(phone, THIRD)?;
+    press_button(phone, "Send")?;
     let reply = said(phone, "You", THIRD)?;
     ensure!(
         reply
