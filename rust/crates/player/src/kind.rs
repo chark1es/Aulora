@@ -45,6 +45,15 @@ impl Kind {
         }
     }
 
+    /// How wide and high its picture is once it stands upright.
+    pub fn upright(&self) -> Option<(u32, u32)> {
+        let (wide, high) = self.stored?;
+        Some(match self.turn {
+            Turn::None | Turn::Half => (wide, high),
+            Turn::Quarter | Turn::ThreeQuarters => (high, wide),
+        })
+    }
+
     /// For "nothing here plays …".
     pub fn words(&self) -> String {
         match self.codecs.as_slice() {
@@ -400,6 +409,7 @@ mod tests {
         assert_eq!((film.ending, film.is_film), ("mp4", true));
         assert_eq!(film.words(), "H.265 video and AAC sound");
         assert_eq!((film.turn, film.stored), (Turn::Quarter, Some((640, 360))));
+        assert_eq!(film.upright(), Some((360, 640)));
         let film = of(&samples::film(b"avc1", 1, false)).unwrap();
         assert_eq!(film.turn, Turn::None);
     }

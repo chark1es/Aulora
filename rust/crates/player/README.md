@@ -14,7 +14,7 @@
    they arrive.
 2. `look_at(path)` reads the finished copy and returns its `Kind`, or why no player gets it.
    `finish(kind.ending)` gives it the right ending.
-3. `View::new(host, id, name, copy, kind, cx)` is an entity that draws the film and its controls. Drop it when
+3. `View::new(host, focus, id, name, copy, kind, cx)` is an entity that draws the film and its controls. Drop it when
    the tab closes or access ends: then it is silent, and the copy is gone.
 
 `pause_all(cx)` is for a call that begins. Only one `View` plays at a time, without any help.

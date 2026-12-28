@@ -744,6 +744,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-feature",
  "aulora-local-files",
+ "aulora-player",
  "aulora-preferences",
  "aulora-storage",
  "aulora-tokens",

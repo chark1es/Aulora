@@ -1165,6 +1165,9 @@ impl Desktop {
         if before == Some(state) {
             return;
         }
+        if state.call.active && !before.is_some_and(|it| it.call.active) {
+            aulora_player::pause_all(cx);
+        }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if before.map(|it| it.call) != Some(state.call)
             && let Some(tray) = &*self.tray.borrow()

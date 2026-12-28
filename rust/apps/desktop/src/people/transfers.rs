@@ -8,6 +8,7 @@ use aulora_local_files::{
     disk::{self, Chosen},
     picture,
 };
+use aulora_player::LocalCopy;
 use gpui::{Context, RenderImage};
 use std::{
     path::{Path, PathBuf},
@@ -52,6 +53,11 @@ pub(super) enum Sink {
         file: Id,
         /// Nothing while a part of it is being written.
         save: Arc<Mutex<Option<disk::Save>>>,
+    },
+    Play {
+        file: Id,
+        /// The same.
+        copy: Arc<Mutex<Option<LocalCopy>>>,
     },
 }
 
@@ -299,7 +305,7 @@ impl People {
         drop_images(gone.into_iter().collect(), cx);
     }
 
-    fn load(
+    pub(super) fn load(
         &mut self,
         number: u64,
         file: &Id,
@@ -395,6 +401,10 @@ impl People {
                 Some(Sink::Save { file, save }) => {
                     let (file, save) = (file.clone(), save.clone());
                     self.write_part(number, file, save, part, cx);
+                }
+                Some(Sink::Play { file, copy }) => {
+                    let (file, copy) = (file.clone(), copy.clone());
+                    self.copy_part(number, file, copy, part, cx);
                 }
                 None => {}
             }
@@ -508,7 +518,7 @@ impl People {
         }
     }
 
-    fn forget_load(&mut self, number: u64, load: u64) {
+    pub(super) fn forget_load(&mut self, number: u64, load: u64) {
         if let Some(talking) = self.talking.get_mut(&number) {
             talking.talks.stop(load);
             talking.loads.remove(&load);

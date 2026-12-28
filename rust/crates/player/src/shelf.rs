@@ -38,6 +38,7 @@ impl LocalCopy {
     /// If there is no room for one.
     pub fn begin(place: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        fs::create_dir_all(place)?;
         for _ in 0..1_000 {
             let next = NEXT.fetch_add(1, Relaxed);
             let folder = place.join(format!("{PREFIX}{}-{next}", std::process::id()));

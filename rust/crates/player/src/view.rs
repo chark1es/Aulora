@@ -8,8 +8,8 @@ use aulora_ui_gpui::{
     kit::{self, Kind as Button, Slide},
 };
 use gpui::{
-    App, Context, Div, Global, ObjectFit, Render, RenderImage, SharedString, Stateful, Task,
-    WeakEntity, Window, div, img, prelude::*, px,
+    App, Context, Div, FocusHandle, Global, ObjectFit, Render, RenderImage, SharedString, Stateful,
+    Task, WeakEntity, Window, div, img, prelude::*, px,
 };
 
 use crate::{Frame, Kind, LocalCopy, Look, Order, Player, Problem, State};
@@ -56,6 +56,8 @@ pub fn pause_all(cx: &mut App) {
 /// its copy is gone.
 pub struct View {
     host: Host,
+    /// The button that begins to play.
+    focus: FocusHandle,
     /// For the IDs of its controls.
     id: SharedString,
     name: SharedString,
@@ -71,9 +73,11 @@ pub struct View {
 }
 
 impl View {
-    /// `kind` is from [`crate::look_at`], for the finished `copy`. Nothing plays yet.
+    /// `kind` is from [`crate::look_at`], for the finished `copy`. Nothing plays yet. Its
+    /// button for that has the keyboard whenever `focus` has it.
     pub fn new(
         host: Host,
+        focus: FocusHandle,
         id: impl Into<SharedString>,
         name: impl Into<SharedString>,
         copy: LocalCopy,
@@ -94,6 +98,7 @@ impl View {
         .detach();
         let mut view = Self {
             host,
+            focus,
             id: id.into(),
             name: name.into(),
             kind,
@@ -112,6 +117,20 @@ impl View {
     /// How far it is.
     pub fn look(&self) -> &Look {
         &self.look
+    }
+
+    /// How wide and high the picture of a film is drawn. A list has to know when that changes.
+    pub fn room(&self) -> (f32, f32) {
+        if !self.kind.is_film || self.problem().is_some() {
+            return (0., 0.);
+        }
+        let shown = self.picture.as_ref().map(|picture| {
+            let size = picture.size(0);
+            (size.width.0 as f32, size.height.0 as f32)
+        });
+        let stored = self.kind.upright();
+        let stored = stored.map(|(wide, high)| (wide as f32, high as f32));
+        room(shown.or(stored).unwrap_or(SHAPE))
     }
 
     pub fn play(&mut self, cx: &mut Context<Self>) {
@@ -227,11 +246,7 @@ impl View {
 
     fn film(&self, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.host.colors(cx);
-        let shape = self.picture.as_ref().map(|picture| {
-            let size = picture.size(0);
-            (size.width.0 as f32, size.height.0 as f32)
-        });
-        let (wide, high) = room(shape.unwrap_or(SHAPE));
+        let (wide, high) = self.room();
         let does = if self.look.state == State::Playing {
             "Pause"
         } else {
@@ -291,6 +306,7 @@ impl View {
             .child(
                 kit::button(colors, self.control_id("play"), does, Button::Other, true)
                     .aria_label(format!("{does} {}", self.name))
+                    .track_focus(&self.focus)
                     .on_click(cx.listener(|this, _, _, cx| this.turn(cx))),
             )
             .children(position)
