@@ -17,7 +17,8 @@ M7](#the-trial-of-m7) showed. The preview installs as
 ### Before a release
 
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
-- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background and sharing the screen, with three videos.
+- With calls: the owner's yes, and [the forms for Google
+  Play](../../../docs/rust-redesign/phone-packages.md#googles-forms-for-calls) with three videos.
 - Notices, and what [the packages for phones](../../../docs/rust-redesign/phone-packages.md) still wait for.
 
 ## Servers and certificates
@@ -122,16 +123,22 @@ With more than one, every list has a button to switch. That lasts as long as the
 ### During a call
 
 **The usual build has no call engine,** so it says that it can't make calls. `build.sh --calls` adds it: LiveKit and
-libwebrtc, whose archive [`webrtc.py`](../../crates/media/webrtc.py) checks. The workflow *Rust Android app with calls*
-builds that for real phones and says how large it is. It also has an emulator with Android 16 call someone in a browser,
-through the real server and LiveKit ([call.rs](device/checks/call.rs)). **No real phone has made a call with it yet,**
-and `--ship` refuses it until there is a libwebrtc without H.264.
+libwebrtc, whose archive [`webrtc.py`](../../crates/media/webrtc.py) checks. It has [no
+H.264](../../crates/media/webrtc-without-h264.md#what-brings-them-in). `build.sh --ship --calls` makes the package for
+a release with calls, and only the owner says when one is handed out: `AULORA_RELEASE_CALLS` in
+[rust-release-android.yml](../../../.github/workflows/rust-release-android.yml).
 
-libwebrtc has a Java half and a C++ half, which find each other by name:
+The workflow *Rust Android app with calls* builds that very package with a throwaway key, for each kind of processor,
+and says how large it is. It also has an emulator with Android 16 call someone in a browser with it, through the real
+server and LiveKit ([call.rs](device/checks/call.rs)). **No real phone has made a call with it yet.**
+
+libwebrtc has a Java half and a C++ half, which find each other by name, and the shrinker sees neither:
 
 - [`build.rs`](build.rs) has the linker keep and export the C++ functions that Java calls.
 - [`webrtc.pro`](packaging/app/webrtc.pro) has the shrinker keep the Java classes that C++ looks for.
-- `check-apk.sh --calls` looks for both in the finished package.
+- [`check-native.py`](check-native.py) compares the halves in the finished package: every function that Java calls has
+  to be exported, and every class that C++ names has to be there. One class of LiveKit's archive never had its C++
+  half, and nothing uses it. It also looks for H.264 and for pages of 16 KB, and has [tests](test_check_native.py).
 
 What Android needs around a call is in every build:
 
@@ -215,7 +222,7 @@ for them: it can fill a conversation with synthetic messages. The phones' APK ca
 | Criterion | Evidence |
 | --- | --- |
 | Generated JNI for the activity, adapter, service and listeners | Tables in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
-| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class, method, field and callback that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
+| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, made and aligned for 16 KB pages, every class, method, field and callback that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
 | RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled, or to the button in it. A rotation keeps the place, also in the middle of a tall message |
 | Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen. A keyboard that is late can't bring back what was sent. A rotation keeps the cursor and the keyboard |
 | Accessibility | [accessibility](device/checks/accessibility.rs): every control on every screen has a name, role, state and action and is at least 48 dp, in portrait, in landscape and at the largest text size |
@@ -294,63 +301,9 @@ on an ordinary phone.
 
 ## What Google Play asks
 
-An app for Android 14 or newer has to say in the Play Console, under **App content**, why its service runs in the
-[foreground][play-services]. Each type of service has a form of its own. These answers are for calls. **Enter them only
-once calls are in the app,** because Google compares them with the app and with the videos.
-
-**Microphone.** Use case: *Background Audio Access*
-
-> Aulora has voice calls in channels and conversations. Someone joins a call by pressing a button in the app and allows
-> the microphone. The service sends what they say to the other people in that call. A notification shows the call for as
-> long as it lasts, with buttons to mute the microphone and to leave. The service starts only when someone joins, never
-> by itself, and ends with the call.
-
-*If it is deferred or interrupted:*
-
-> The others stop hearing this person in the middle of a sentence, for example when the screen turns off or they look
-> something up in another app. A call takes place now, so sending the sound later is of no use.
-
-**Media playback.** Use case: *Media Playback*
-
-> The same service plays the voices of the other people in the call that someone has joined by pressing a button. People
-> who don't allow the microphone can join too and only listen. Then the service uses this type alone. A notification
-> shows the call, with a button to leave. Nothing plays when the app is opened.
-
-*If it is deferred or interrupted:*
-
-> The person stops hearing the call as soon as the screen turns off or another app is in front, and misses what is said
-> to them.
-
-**Media projection.** Use case: *Screen sharing in a call*
-
-> Someone in a call can show the others the screen of their phone. They press a button, and Android asks each time what
-> may be seen. The service has this type only from their answer until they stop, and its notification then says that
-> others see the screen, with a button to stop. It also ends with the call. Nothing is stored.
-
-*If it is deferred or interrupted:*
-
-> The others see nothing of what the person is explaining to them at that moment, or go on seeing it after they stopped.
-
-**Videos,** one for each type, from a workspace with invented people and content:
-
-1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
-   mute, leave.
-2. Playback: join without the microphone, hear somebody, turn the screen off and on again, leave from the notification.
-3. Media projection: in a call, press **Share screen**. Android's own question has to be readable, with what someone
-   chooses in it. Go to another app, and show on a second device in the same picture that the others see it. Open the
-   notification, which says "Others see your screen.", and press **Stop sharing** there. The second device shows that
-   the screen is gone, and Android's own sign for recording goes too. Nothing private may be on the phone's home
-   screen or in its notifications.
-
-The type for phone calls isn't used. It is for apps that hand their calls to Android's own calling, which 2.0 doesn't
-do. The camera has no type either: it goes off in the background, and stays on only while the call can be seen in the
-small window.
-
-**The small window** belongs to media playback, which has a use case of its own for it: *Show Picture in Picture*. Choose
-that one as well, if the form allows several, and show the window in the second video: somebody else has their camera on,
-and it appears after going to the home screen.
-
-[play-services]: https://support.google.com/googleplay/android-developer/answer/13392821
+The answers for the Play Console are in [the packages for
+phones](../../../docs/rust-redesign/phone-packages.md#googles-forms-for-calls): why the service runs in the foreground,
+what each of its types is for, and which videos Google wants. They are for a package with calls only.
 
 ## Packaging
 
@@ -372,11 +325,13 @@ Android variants in another way:
 
 **Two forms.** Without an option it is the preview: `dev.spwnd.aulora.preview`, "Aulora Preview", with a test key and the
 trial of M7. `--ship` builds the one that replaces 1.x, and doesn't sign it. [sign.sh](sign.sh) does, and only it ever
-sees the owner's key. [The packages for phones](../../../docs/rust-redesign/phone-packages.md) has the whole way.
+sees the owner's key. With `--device-tests` too, the app stays as it ships, and the tests look for its ID. [The packages
+for phones](../../../docs/rust-redesign/phone-packages.md) has the whole way.
 
 The classes are in `dev.spwnd.aulora` in both, because the icon on people's home screens belongs to
 `dev.spwnd.aulora.MainActivity`. What the system has to know of a part that not every package has is in
-[manifests](manifests/calls.xml), and `build.sh` says which of them it adds.
+[manifests](manifests/calls.xml), and `build.sh` says which of them it adds. [asks.sh](asks.sh) has the permissions
+that a package with calls names. The checks refuse one more or one less, and any of them in a package without calls.
 
 The test key is made once and used again for later builds, so that a phone takes them as updates. CI keeps its own in the
 cache of the workflow, apart from yours. If that is ever dropped, remove the app from the phone once.
@@ -496,10 +451,10 @@ outside the network thread. LiveKit's are counted apart, because the call engine
 
 ### Calls
 
-[rust-android-calls.yml](../../../.github/workflows/rust-android-calls.yml) builds the app with LiveKit and has an
-emulator with Android 16 [call someone](device/checks/call.rs). The other person is
-[a browser with LiveKit's own client](device/server/mira.mjs), so a fault of our engine can't hide behind the same
-fault on the other side. LiveKit is behind TLS with the authority made for that run, as every phone meets it.
+[rust-android-calls.yml](../../../.github/workflows/rust-android-calls.yml) builds the app with LiveKit as it ships,
+shrunk and optimized as a whole, and has an emulator with Android 16 [call someone](device/checks/call.rs). The other
+person is [a browser with LiveKit's own client](device/server/mira.mjs), so a fault of our engine can't hide behind the
+same fault on the other side. LiveKit is behind TLS with the authority made for that run, as every phone meets it.
 
 - Someone calls from a conversation and allows the microphone. The other person comes into the same call.
 - Sound arrives there, stops being offered when the phone mutes, and comes again. Android plays the call's sound.
