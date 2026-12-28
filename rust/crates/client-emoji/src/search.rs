@@ -89,7 +89,7 @@ pub fn search(query: &str, support: &Support) -> Vec<&'static Emoji> {
             // A name of exactly these words, before longer ones with them. The names of
             // flags are "flag: Japan".
             let name = code_of(emoji.name);
-            if name == whole || name.strip_prefix("flag_") == Some(&whole) {
+            if name == whole || name.strip_prefix("flag_") == Some(whole.as_str()) {
                 rank = 1;
             }
             Some((rank, emoji))
