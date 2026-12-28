@@ -103,6 +103,22 @@ fn the_screen_copies_what_it_shows_and_clears_it() {
         assert!(copied.contains("a distinct failure"), "{copied}");
         assert_eq!(s.read(cx).feedback.announcement, "Diagnostics copied");
     });
+    // The oldest entry of a full log is on screen as well as in the report.
+    for i in 0..MAX_ENTRIES {
+        record(Level::Info, "test", format!("filler {i}"));
+    }
+    v.executor().advance_clock(at(2));
+    v.run_until_parked();
+    let report = v.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        s.read(cx).diagnostic_report(w, cx)
+    });
+    let page = tree(&mut v).to_string();
+    let lines: Vec<_> = report.lines().filter(|it| it.contains("filler")).collect();
+    assert!(lines.len() > MAX_ENTRIES / 2);
+    for line in lines {
+        assert!(page.contains(line), "{line} is only in the report");
+    }
     press(&mut v, "tab");
     press(&mut v, "tab");
     press(&mut v, "enter");

@@ -103,6 +103,6 @@ an arm to `Shell::run`.
 
 ## Diagnostics
 
-`diagnostics::record` adds to a log of 500 entries that stays in memory. Say what
+`diagnostics::record` adds to a log of 200 entries that stays in memory. Say what
 failed in general terms. Never pass it message text, names or credentials.
 Redaction is a second line of defence, not a reason to log more.

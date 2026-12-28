@@ -224,16 +224,14 @@ fn keep_crashes() {
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
-        // The payload can quote private text, so keep only the place.
+        // The payload can quote private text, so keep only the place. The log
+        // stays in memory, since nobody has seen what is in it.
         let place = panic
             .location()
             .map(|it| format!("{}:{}", it.file(), it.line()));
-        record(
-            Level::Error,
-            "crash",
-            format!("panicked at {}", place.unwrap_or_default()),
-        );
-        let _ = std::fs::write(&file, diagnostics::crash_report());
+        let crash = format!("panicked at {}", place.unwrap_or_default());
+        let _ = std::fs::write(&file, diagnostics::redact(&crash));
+        record(Level::Error, "crash", crash);
         before(panic);
     }));
 }

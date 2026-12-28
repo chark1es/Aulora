@@ -5,11 +5,14 @@
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut secret = false;
-    for piece in text.split_inclusive(char::is_whitespace) {
-        let word = piece.trim_end_matches(char::is_whitespace);
-        let space = &piece[word.len()..];
+    let pieces: Vec<_> = text.split_inclusive(char::is_whitespace).collect();
+    let mut next = 0;
+    while next < pieces.len() {
+        let mut piece = pieces[next];
+        next += 1;
+        let mut word = piece.trim_end_matches(char::is_whitespace);
         if word.is_empty() {
-            out.push_str(space);
+            out.push_str(piece);
             continue;
         }
         // Already replaced, as in an entry that is now part of a report.
@@ -19,10 +22,19 @@ pub fn redact(text: &str) -> String {
             continue;
         }
         // Keep the punctuation around a word, so the line still reads.
-        let inner = word.trim_matches(|c: char| "()[]{}<>\"'`,;".contains(c));
-        let start = word.find(inner).unwrap_or(0);
-        let (before, after) = (&word[..start], &word[start + inner.len()..]);
+        let (before, inner, mut after) = parts(word);
         out.push_str(before);
+        if is_path(inner) && after.is_empty() {
+            // `C:\Users\Jane Doe\a.txt` has a space inside.
+            let more = rest_of_path(piece, &pieces[next..]);
+            if more > 0 {
+                piece = pieces[next + more - 1];
+                word = piece.trim_end_matches(char::is_whitespace);
+                after = parts(word).2;
+                next += more;
+            }
+        }
+        let space = &piece[word.len()..];
         if secret && !inner.is_empty() {
             out.push_str("[secret]");
             // `Bearer` comes before the secret itself.
@@ -35,6 +47,37 @@ pub fn redact(text: &str) -> String {
         out.push_str(space);
     }
     out
+}
+
+/// The punctuation before a word, the word and the punctuation after it.
+fn parts(word: &str) -> (&str, &str, &str) {
+    let inner = word.trim_matches(|c: char| "()[]{}<>\"'`,;".contains(c));
+    let start = word.find(inner).unwrap_or(0);
+    (&word[..start], inner, &word[start + inner.len()..])
+}
+
+/// How many of the words after a path still belong to it: those up to the last
+/// one with a separator, in the same phrase. A few words of an error may go too.
+fn rest_of_path(path: &str, words: &[&str]) -> usize {
+    /// More than the names of people and folders usually have.
+    const MOST: usize = 5;
+    let (mut before, mut rest) = (path, 0);
+    for (i, piece) in words.iter().enumerate() {
+        let (_, inner, after) = parts(piece.trim_end_matches(char::is_whitespace));
+        // Another line, or a path or link of its own.
+        let other = !before.ends_with(' ') || is_path(inner) || inner.contains("://");
+        if other || inner.is_empty() || i >= rest + MOST {
+            break;
+        }
+        if inner.contains(['\\', '/']) {
+            rest = i + 1;
+        }
+        if !after.is_empty() || inner.ends_with(':') {
+            break;
+        }
+        before = piece;
+    }
+    rest
 }
 
 const DONE: [&str; 6] = [
@@ -203,6 +246,19 @@ mod tests {
             ),
             ("key a51H8xYzAbCdEfGh9 gone", "key [id] gone"),
             ("host=chat.example.com", "host=[host]"),
+            (
+                "open C:\\Users\\Jane Doe\\x.log: denied",
+                "open [path] denied",
+            ),
+            (
+                "'/Users/Jane van Dyk/My Files/x.log' is gone",
+                "'[path]' is gone",
+            ),
+            (
+                "copy /home/eli/a to /home/eli/b, then n/a",
+                "copy [path] to [path], then n/a",
+            ),
+            ("in /tmp/a\nsrc/lib.rs:7", "in [path]\nsrc/lib.rs:7"),
         ] {
             assert_eq!(redact(from), to);
         }

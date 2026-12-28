@@ -5,9 +5,6 @@ use crate::features::{Feature, Host, Manifest, Screen};
 use aulora_workspace::Route;
 use std::rc::Rc;
 
-/// Rows drawn at once. The report has every entry.
-const SHOWN: usize = 200;
-
 pub struct DiagnosticsFeature;
 
 impl Feature for DiagnosticsFeature {
@@ -144,8 +141,9 @@ impl DiagnosticsView {
                     .text_size(fs(FontSize::Tiny))
                     .text_color(c(colors.text_muted))
                     .child(
-                        "Kept in memory on this device. Message text, names, addresses, \
-                         links, file paths, IDs and keys are removed.",
+                        "Kept in memory on this device. Aulora doesn’t log message text or \
+                         names, and removes the addresses, links, file paths, IDs and keys \
+                         it recognizes. Read the report before you share it.",
                     ),
             )
     }
@@ -155,10 +153,9 @@ impl Render for DiagnosticsView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.host.colors(cx);
         let state = self.host.state(w, cx);
-        let (version, entries) = log(|log| {
-            let skip = log.entries.len().saturating_sub(SHOWN);
-            let lines: Vec<_> = log.entries.iter().skip(skip).cloned().collect();
-            (log.version, lines)
+        let (version, dropped, entries) = log(|log| {
+            let entries: Vec<_> = log.entries.iter().cloned().collect();
+            (log.version, log.dropped, entries)
         });
         self.version = version;
         let empty = entries.is_empty();
@@ -186,6 +183,9 @@ impl Render for DiagnosticsView {
                             .text_color(c(colors.text_muted))
                             .child(line.to_owned())
                     }))
+                    .when(dropped > 0, |x| {
+                        x.child(format!("{dropped} older entries dropped"))
+                    })
                     .when(empty, |x| {
                         x.child("Nothing has gone wrong since Aulora started.")
                     })
