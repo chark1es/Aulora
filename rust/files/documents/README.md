@@ -146,6 +146,16 @@ As for [the other edits](../README.md#independent-checks), in the same run.
 part has a type, and reads the paragraphs against a list written by hand.
 `looks.py` asks LibreOffice how the text, paragraphs and tables look.
 
+**The acceptance corpus** is whole synthetic files: a letter with styles, a
+header, a table in a table, a comment, a note, a picture, a field and an unknown
+part; a presentation with a master, layouts, notes, a group, a table, a picture,
+sections and transitions; and a workbook with several sheets, formulas across
+them, a named range, merged cells and a chart. Each is edited, and
+`pages.sh` has LibreOffice print it before and after and PDFium draw the pages.
+A page the edit wasn't about must be the same to the pixel, and one it was about
+must differ. Rotated, scanned and mixed-size PDFs are in
+[the PDF engine's own checks](../pdf/README.md#checks).
+
 `../fuzz.sh documents 60` fuzzes packages, and structural edits of any document
 body: what is written must pass the editor's own check.
 

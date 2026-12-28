@@ -158,6 +158,13 @@ jobs:
           documents/oracle/run.sh "$AULORA_DOCUMENTS_OUT" 600 | tee "$RUNNER_TEMP/oracle.log"
           python3 -I documents/oracle/verdict.py "$RUNNER_TEMP/oracle.log" "$AULORA_DOCUMENTS_OUT"
 
+      - name: Print the acceptance corpus and compare its pages
+        env:
+          AULORA_PAGES_OUT: /tmp/aulora-pages
+        run: |
+          cargo test --locked -p aulora-documents --test acceptance -- --ignored
+          documents/oracle/pages.sh "$AULORA_PAGES_OUT"
+
   pdf:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
