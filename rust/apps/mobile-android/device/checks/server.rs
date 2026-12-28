@@ -554,7 +554,6 @@ pub(super) fn signed_in(phone: &Phone) -> Outcome {
     lists(phone)
 }
 
-/// Nothing of the account is left, also in the next process.
 /// Two buttons stand beside the title. With letters twice as large they would push it out, so
 /// they go below it.
 pub fn keeps_the_title(phone: &Phone) -> Outcome {
@@ -610,6 +609,7 @@ pub fn explains_calls(phone: &Phone) -> Outcome {
     phone.set_text(MESSAGE, "")
 }
 
+/// Nothing of the account is left, also in the next process.
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     press_button(phone, "Account")?;
