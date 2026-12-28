@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::{Shell, pause};
-use aulora_web_ui::{Choice, Dialog, Show, TextField};
+use aulora_web_ui::{Choice, Dialog, Show, TextField, set_back};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -39,6 +39,8 @@ struct Core {
     /// One question at a time. What happens meanwhile is asked for once more.
     asking: StoredValue<bool>,
     again: StoredValue<bool>,
+    /// A command of this page has just worked, and the next answer knows of it.
+    clicked: StoredValue<bool>,
     /// Which one is the newest, so that only one of them goes on asking.
     turn: StoredValue<u32>,
     /// Whether anyone looks at the page. Nobody asks again while nobody does.
@@ -57,6 +59,7 @@ impl Core {
             last: StoredValue::new(None),
             asking: StoredValue::new(false),
             again: StoredValue::new(false),
+            clicked: StoredValue::new(false),
             turn: StoredValue::new(0),
             seen: StoredValue::new(None),
             problem: RwSignal::new(None),
@@ -142,7 +145,9 @@ impl Core {
             if self.asking.try_get_value().is_none() {
                 return;
             }
-            let goes_on = match answer.and_then(|answer| self.found(answer)) {
+            let answer = answer.and_then(|answer| self.found(answer));
+            let fresh = answer.is_ok();
+            let goes_on = match answer {
                 Ok(goes_on) => {
                     self.problem.try_set(None);
                     self.at.try_set(Some(js_sys::Date::now() as i64));
@@ -157,6 +162,12 @@ impl Core {
             if self.again.try_get_value() == Some(true) {
                 self.again.try_set_value(false);
                 continue;
+            }
+            // The browser has changed the box with the click. If somebody else has set it back
+            // meanwhile, the answer is the same as before, and nothing else would draw it.
+            if fresh && self.clicked.try_get_value() == Some(true) {
+                self.clicked.try_set_value(false);
+                set_back();
             }
             self.asking.try_set_value(false);
             if !goes_on {
@@ -300,6 +311,7 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Asked<T> {
         let core = self.core;
         run(core.shell, command, move |output| {
             done(output);
+            core.clicked.try_set_value(true);
             core.load();
         });
     }
