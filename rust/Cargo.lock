@@ -752,6 +752,7 @@ dependencies = [
  "aulora-client-files",
  "aulora-conversation",
  "aulora-feature",
+ "aulora-from-1x",
  "aulora-preferences",
  "aulora-storage",
  "aulora-tokens",
@@ -831,6 +832,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-from-1x"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

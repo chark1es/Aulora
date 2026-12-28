@@ -5,6 +5,7 @@ mod desktop;
 mod disk;
 mod instance;
 mod motion;
+mod past;
 mod people;
 mod picture;
 mod session;
