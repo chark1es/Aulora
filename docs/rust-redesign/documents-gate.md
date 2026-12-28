@@ -117,7 +117,7 @@ Where the tests are:
 | --- | --- |
 | UTF-8 with its line ends | Proved: `engines`, `an_opened_file_is_saved_as_it_was`, `a_new_line_takes_the_form_of_those_around_it`. In the app: `a_text_from_windows_is_typed_into_and_keeps_its_line_ends` ◦. Until 28 December letters behind a new line got into the wrong place there |
 | Undo | By code for text: the field has it. For the cells of a CSV file as for Office files |
-| Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over` ◦, `words_are_found_in_the_cells_of_a_table` ◦ |
+| Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over` ◦, `words_are_found_in_the_cells_of_a_table` ◦. Curly quotes, a joined ﬁ and hyphens at the end of a line are found as somebody types them, in PDFs too: `rules`, `what_a_program_writes_is_found_as_somebody_types_it` ◦ |
 | A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text`. A first line such as `sep=;`, which Excel reads, is no row: `the_line_that_names_the_delimiter_is_no_row` ◦ |
 | Nothing in a file is ever run | By code: no engine has anything that could |
 

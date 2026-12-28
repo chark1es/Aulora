@@ -109,3 +109,5 @@ As for [highlights](../README.md#pdf-checks), and in the same run:
 Acrobat, Preview and browser viewers, and printing, still need someone to look.
 Changing an annotation that is in the file, filling in forms,
 vertical text, right-to-left order, and text that only a font program explains.
+A file that says it is PDF/A still says so with a mark in it, although a mark can
+be more than that standard allows.

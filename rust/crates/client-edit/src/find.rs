@@ -1,5 +1,6 @@
 //! Finding words in what is on screen: a text, the lines of a document and the cells of tables.
-//! Large and small letters are the same, as in the search of a PDF.
+//! Large and small letters are the same, and so is what a program writes in another way than a
+//! keyboard does, such as curly quotes.
 
 use std::ops::Range;
 
@@ -12,13 +13,36 @@ pub const MOST: usize = 10_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Phrase(Vec<char>);
 
+/// A letter as somebody would type it to look for it: small, with straight quotes, and a joined
+/// `ﬁ` as two. Nothing for a hyphen that shows only at the end of a line.
+pub fn folded(letter: char) -> impl Iterator<Item = char> {
+    let (typed, own) = match letter {
+        '\u{2018}'..='\u{201b}' | '\u{2bc}' => ("'", None),
+        '\u{201c}'..='\u{201f}' => ("\"", None),
+        // Hyphens that aren't the one of the keyboard, and spaces at which no line ends.
+        '\u{2010}' | '\u{2011}' => ("-", None),
+        '\u{a0}' | '\u{2007}' | '\u{2009}' | '\u{202f}' => (" ", None),
+        '\u{ad}' => ("", None),
+        '\u{fb00}' => ("ff", None),
+        '\u{fb01}' => ("fi", None),
+        '\u{fb02}' => ("fl", None),
+        '\u{fb03}' => ("ffi", None),
+        '\u{fb04}' => ("ffl", None),
+        '\u{fb05}' | '\u{fb06}' => ("st", None),
+        letter => ("", Some(letter)),
+    };
+    typed
+        .chars()
+        .chain(own.into_iter().flat_map(char::to_lowercase))
+}
+
 /// A small letter, and the bytes of the one that it was. One letter can become two.
 type Folded = (char, usize, usize);
 
 impl Phrase {
     /// Nothing if there are no words.
     pub fn new(words: &str) -> Option<Self> {
-        let all: Vec<char> = words.trim().chars().flat_map(char::to_lowercase).collect();
+        let all: Vec<char> = words.trim().chars().flat_map(folded).collect();
         (!all.is_empty()).then_some(Self(all))
     }
 
@@ -33,7 +57,7 @@ impl Phrase {
         room.clear();
         for (at, letter) in line.char_indices() {
             let (from, to) = (start + at, start + at + letter.len_utf8());
-            room.extend(letter.to_lowercase().map(|small| (small, from, to)));
+            room.extend(folded(letter).map(|small| (small, from, to)));
         }
         let mut at = 0;
         while found.len() < MOST && at + self.0.len() <= room.len() {
@@ -150,6 +174,23 @@ mod tests {
         let dotted = "x\u{130}y";
         let found = phrase("\u{130}y").in_text(dotted);
         assert_eq!((found.len(), found[0].clone()), (1, 1..4));
+    }
+
+    #[test]
+    fn what_a_program_writes_is_found_as_somebody_types_it() {
+        let text = "They don\u{2019}t \u{201c}\u{fb01}nd\u{201d} 10\u{a0}000 ti\u{ad}les";
+        for (words, there) in [
+            ("don't", "don\u{2019}t"),
+            ("\"find\"", "\u{201c}\u{fb01}nd\u{201d}"),
+            ("don\u{2019}t", "don\u{2019}t"),
+            ("10 000", "10\u{a0}000"),
+            ("tiles", "ti\u{ad}les"),
+        ] {
+            let found = phrase(words).in_text(text);
+            assert_eq!(found.len(), 1, "{words}");
+            assert_eq!(&text[found[0].clone()], there);
+        }
+        assert!(Phrase::new("\u{ad}").is_none());
     }
 
     #[test]

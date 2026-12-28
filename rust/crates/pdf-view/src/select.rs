@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use aulora_api::files::PageText;
+use aulora_client_edit::find;
 
 /// Left, top, right and bottom.
 pub type Area = [f32; 4];
@@ -133,21 +134,19 @@ pub fn step(text: &PageText, at: usize, on: bool) -> usize {
     }
 }
 
-/// Small letters, one space for every gap, and nothing for the hyphens that a line may end with.
+/// Letters as somebody types them, one space for every gap, and nothing for the hyphens that a
+/// line may end with.
 /// Each has the number of the letter that it comes from.
 fn folded(text: &str) -> Vec<(char, usize)> {
     let mut folded: Vec<(char, usize)> = vec![];
     for (at, letter) in text.chars().enumerate() {
-        if letter == '\u{ad}' {
-            continue;
-        }
         if letter.is_whitespace() {
             if folded.last().is_some_and(|(last, _)| *last != ' ') {
                 folded.push((' ', at));
             }
             continue;
         }
-        folded.extend(letter.to_lowercase().map(|small| (small, at)));
+        folded.extend(find::folded(letter).map(|typed| (typed, at)));
     }
     folded
 }
@@ -249,6 +248,8 @@ mod tests {
         assert_eq!(find(&page, "e"), [2..3, 12..13]);
         assert!(find(&page, "  ").is_empty() && find(&page, "roofs").is_empty());
         assert_eq!(find(&self::page("aaaa"), "aa"), [0..2, 2..4]);
+        let page = self::page("don\u{2019}t \u{fb01}nd");
+        assert_eq!(find(&page, "'t find"), std::slice::from_ref(&(3..9)));
     }
 
     #[test]
