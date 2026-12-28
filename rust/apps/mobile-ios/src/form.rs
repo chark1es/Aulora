@@ -111,8 +111,12 @@ fn prepare(field: &UITextField, kind: Kind) {
                 UIKeyboardType::EmailAddress,
                 Some(UITextContentTypeUsername),
             ),
-            Kind::Password => (UIKeyboardType::Default, Some(UITextContentTypePassword)),
-            Kind::NewPassword => (UIKeyboardType::Default, Some(UITextContentTypeNewPassword)),
+            Kind::Password | Kind::CurrentPassword => {
+                (UIKeyboardType::Default, Some(UITextContentTypePassword))
+            }
+            Kind::NewPassword | Kind::ChangedPassword => {
+                (UIKeyboardType::Default, Some(UITextContentTypeNewPassword))
+            }
             Kind::Name => (UIKeyboardType::Default, Some(UITextContentTypeName)),
             Kind::Workspace => (UIKeyboardType::Default, None),
             // Nobody's password manager has it.
@@ -126,7 +130,7 @@ fn prepare(field: &UITextField, kind: Kind) {
     };
     input::set_keyboard(field, keyboard);
     input::set_content(field, content);
-    input::set_secret(field, matches!(kind, Kind::Password | Kind::NewPassword));
+    input::set_secret(field, kind.is_secret());
     input::set_correction(field, UITextAutocorrectionType::No);
     let capitals = match kind {
         Kind::Name | Kind::Workspace => UITextAutocapitalizationType::Words,
@@ -263,7 +267,7 @@ impl Form {
                     .constraintGreaterThanOrEqualToConstant(TARGET),
             );
             column.addArrangedSubview(&field);
-            if matches!(kind, Kind::Password | Kind::NewPassword) {
+            if kind.is_secret() {
                 column.addArrangedSubview(&reveal(&field, mtm));
             }
             fields.push((*kind, field));

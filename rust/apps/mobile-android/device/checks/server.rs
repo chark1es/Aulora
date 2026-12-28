@@ -524,11 +524,20 @@ pub fn explains_calls(phone: &Phone) -> Outcome {
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     press_button(phone, "Account")?;
+    phone.press("Devices, Where you’re signed in, and what gets notices")?;
     phone.until("this phone in the list of devices", 20, || {
         let nodes = phone.app()?;
         let found = nodes.iter().any(|n| n.label().ends_with(", This phone"));
         Ok(found.then_some(()))
     })?;
+    phone.press("Back")?;
+    phone.settled()?;
+    // Whoever looks for the end of their account finds a question first.
+    phone.press("Delete account, For good, with everything that is only yours")?;
+    phone.find("Delete your account?")?;
+    phone.picture("delete-account")?;
+    press_button(phone, "Cancel")?;
+    phone.settled()?;
     // What others made is listed there too, with the words of each licence.
     phone.press("Licences, What others made that is in this app")?;
     let first = phone.find_start("androidx.activity:activity, ")?;

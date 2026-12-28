@@ -30,6 +30,7 @@ aulora-from-1x = { path = "../../crates/from-1x" }
 aulora-for-you = { path = "../../crates/for-you" }
 aulora-media = { path = "../../crates/media", default-features = false }
 aulora-preferences = { path = "../../crates/preferences" }
+aulora-settings-desktop = { path = "../../crates/settings-desktop" }
 aulora-prose = { path = "../../crates/prose" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
@@ -41,6 +42,7 @@ async-channel = "2"
 jiff = "0.2.46"
 # Small pictures of what someone sends, and those in messages. GPUI has it already.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+aulora-local-files = { path = "../../crates/local-files" }
 aulora-client-emoji = { path = "../../crates/client-emoji" }
 aulora-client-files = { path = "../../crates/client-files" }
 # The settings for notices, as they are kept.

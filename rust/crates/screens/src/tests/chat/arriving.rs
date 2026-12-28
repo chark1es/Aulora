@@ -469,7 +469,7 @@ fn recommends(version: &str) -> Gate {
 #[test]
 fn a_server_can_ask_for_a_newer_app_while_someone_is_signed_in() {
     let mut phone = Phone::with(vec![]);
-    phone.client.runs("2.1.0");
+    phone.client.version("2.1.0");
     phone.write("half a thought");
     // Not again with every connection, but some time later.
     phone.out.clear();
@@ -511,7 +511,7 @@ fn a_server_can_ask_for_a_newer_app_while_someone_is_signed_in() {
 #[test]
 fn a_recommended_version_is_a_row_and_stops_nobody() {
     let mut phone = Phone::with(vec![]);
-    phone.client.runs("2.1.0");
+    phone.client.version("2.1.0");
     phone.act(&Action::Back);
     let before = titles(&mut phone.client);
     phone.ticks += 11 * 60 * 1000;
@@ -610,4 +610,22 @@ fn a_notice_leads_past_the_list_of_earlier_messages() {
     assert_ne!(view(&mut phone.client).shape.title, TITLE);
     // They only looked at the list, so all of it is still there.
     assert_eq!(left.count(), 4);
+}
+
+#[test]
+fn the_choices_of_1x_count_and_stay_until_everyone_has_them() {
+    let text = r#"{"format": "aulora-choices-handoff", "version": 1, "voice": {"joinMuted": true},
+        "sounds": {"enabled": true, "volume": 0.3, "events": {"message": false}}}"#;
+    let mut phone = Phone::new();
+    phone.client.use_notices(None, 0);
+    let mut is_done = false;
+    phone.call(|client, now| {
+        let (out, done) = client.choices_from_1x(Some(text), now);
+        is_done = done;
+        out
+    });
+    let sounds = phone.client.notice_settings().unwrap().sounds;
+    assert!(!sounds.message && sounds.mention && sounds.volume == 30);
+    // The app can end before any of that is on its disk.
+    assert!(!is_done);
 }

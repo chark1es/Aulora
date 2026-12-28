@@ -16,7 +16,8 @@ use crate::{android::*, app::App};
 
 /// The longest side of a picture on a screen of its own, in pixels.
 const LARGE: jint = 2048;
-/// The number of the button beside a password, before those of the form.
+/// The number of the button beside the first password, before those of the form. The next one is
+/// one lower.
 const REVEAL: jint = FIRST_BUTTON - 1;
 const SHOW: &str = "Show password";
 const HIDE: &str = "Hide password";
@@ -31,7 +32,7 @@ pub struct Form {
     picture: Option<(Key, Global<ImageView<'static>>)>,
     fields: Vec<(Kind, Global<EditText<'static>>)>,
     buttons: Buttons,
-    reveal: Option<Reveal>,
+    reveals: Vec<Reveal>,
 }
 
 /// Lets someone read the password that they type.
@@ -73,8 +74,8 @@ fn input(kind: Kind) -> (jint, &'static str) {
         // It stands above a list instead.
         Kind::Search => (TEXT, ""),
         Kind::Email => (TEXT | 0x20, "username"),
-        Kind::Password => (TEXT | 0x80, "password"),
-        Kind::NewPassword => (TEXT | 0x80, "newPassword"),
+        Kind::Password | Kind::CurrentPassword => (TEXT | 0x80, "password"),
+        Kind::NewPassword | Kind::ChangedPassword => (TEXT | 0x80, "newPassword"),
         Kind::Name => (TEXT | 0x60 | CAPITAL_WORDS, "personName"),
         Kind::Workspace => (TEXT | CAPITAL_WORDS, ""),
         // Neither the keyboard nor a password manager should learn it.
@@ -135,7 +136,7 @@ impl Form {
             picture = Some((key, env.new_global_ref(&image)?));
         }
         let mut fields = Vec::new();
-        let mut reveal = None;
+        let mut reveals = Vec::new();
         for kind in &shape.fields {
             let (input_type, autofill) = input(*kind);
             let typed = app.typed(*kind);
@@ -143,10 +144,11 @@ impl Form {
                 style.form_field(env, context, kind.label(), &typed, input_type, autofill)?;
             add(env, &column, &field, MATCH_PARENT, WRAP_CONTENT, 0.)?;
             style.gap_below(env, context, &column)?;
-            if matches!(kind, Kind::Password | Kind::NewPassword) {
-                let button = style.button(env, context, REVEAL, SHOW, None, &frame.click)?;
+            if kind.is_secret() {
+                let id = REVEAL - reveals.len() as jint;
+                let button = style.button(env, context, id, SHOW, None, &frame.click)?;
                 add(env, &column, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-                reveal = Some(Reveal {
+                reveals.push(Reveal {
                     field: env.new_global_ref(&field)?,
                     button: env.new_global_ref(&button)?,
                     is_shown: Cell::new(false),
@@ -166,7 +168,7 @@ impl Form {
             picture,
             fields,
             buttons,
-            reveal,
+            reveals,
             base: Base::new(env, frame)?,
         })
     }
@@ -223,7 +225,8 @@ impl Screen for Form {
     }
 
     fn click(&self, env: &mut Env, host: &Host, id: jint, _: &View) -> Result<()> {
-        if let Some(reveal) = self.reveal.as_ref().filter(|_| id == REVEAL) {
+        let mut reveals = self.reveals.iter().zip((0..=REVEAL).rev());
+        if let Some((reveal, _)) = reveals.find(|(_, own)| *own == id) {
             return reveal.turn(env, host);
         }
         let Some(action) = self.buttons.action(id) else {

@@ -880,9 +880,11 @@ dependencies = [
  "aulora-feature",
  "aulora-for-you",
  "aulora-from-1x",
+ "aulora-local-files",
  "aulora-media",
  "aulora-preferences",
  "aulora-prose",
+ "aulora-settings-desktop",
  "aulora-storage",
  "aulora-tokens",
  "aulora-ui-connections",
@@ -1075,6 +1077,19 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower-http",
+]
+
+[[package]]
+name = "aulora-local-files"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-clean",
+ "aulora-client-files",
+ "aulora-conversation",
+ "gpui",
+ "image",
 ]
 
 [[package]]
@@ -1293,6 +1308,7 @@ dependencies = [
  "aulora-from-1x-phone",
  "aulora-media",
  "aulora-notices",
+ "aulora-settings",
  "aulora-storage",
  "serde",
  "serde_json",
@@ -1310,6 +1326,37 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+]
+
+[[package]]
+name = "aulora-settings"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-clean",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-settings-desktop"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-settings",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "qrcodegen",
+ "serde_json",
 ]
 
 [[package]]
@@ -7342,6 +7389,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"

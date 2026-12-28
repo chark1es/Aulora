@@ -597,6 +597,19 @@ impl Client {
         out
     }
 
+    /// Hands on what someone chose for this phone in 1.x: the `choices` of [`Disk::found`]. Call it
+    /// at every start, also with nothing. True once everything of it was on the disk already when
+    /// the app started. Only then may 1.x's text go, with [`Disk::took_choices`].
+    pub fn choices_from_1x(&mut self, text: Option<&str>, now: Now) -> (Vec<Do>, bool) {
+        let out = text.map_or_else(Vec::new, |text| self.sounds_from_1x(text, now));
+        // An empty one can't be read, today or later.
+        let sounds = self.has_sounds_of_1x() || text.is_none_or(str::is_empty);
+        // The calls take their part of the same text: `self.calls_from_1x(text)` belongs here, and
+        // says the same. Until it does, the text has to stay for them.
+        let calls = false;
+        (out, sounds && calls)
+    }
+
     /// The page about 1.x's messages that lies on everything.
     pub(crate) fn earlier(&self) -> Option<View> {
         let at = self.arriving.cover.last()?;
@@ -791,11 +804,6 @@ impl Client {
     pub(crate) fn is_too_old(&self) -> bool {
         let here = self.panes.here();
         here.is_some_and(|here| self.arriving.is_too_old(*here))
-    }
-
-    /// The version of this app, to compare with what a server recommends.
-    pub fn runs(&mut self, version: &'static str) {
-        self.arriving.own = version;
     }
 
     /// Looks for the conversation of an unsent message, and puts the text into its field.

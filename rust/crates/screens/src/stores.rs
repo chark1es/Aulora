@@ -19,6 +19,7 @@ use aulora_storage::{Account as Owner, KeyProvider, Store};
 use crate::{
     Errand,
     arriving::{Look, Looked},
+    setting,
 };
 
 /// Something came from a store. Hand it to [`Client::stored`](crate::Client::stored).
@@ -42,6 +43,7 @@ pub enum Stored {
 pub enum Work {
     Chat(Job),
     Arriving(Look),
+    Settings(Box<setting::Job>),
 }
 
 /// What came of it.
@@ -49,6 +51,7 @@ pub enum Work {
 pub enum Backs {
     Chat(Vec<Back>),
     Arriving(Looked),
+    Settings(Option<Box<setting::Back>>),
 }
 
 impl Backs {
@@ -57,6 +60,7 @@ impl Backs {
         match self {
             Self::Chat(backs) => backs.is_empty(),
             Self::Arriving(_) => false,
+            Self::Settings(back) => back.is_none(),
         }
     }
 }
@@ -72,6 +76,7 @@ impl Hands {
         match work {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
             Work::Arriving(look) => Backs::Arriving(look.run(store)),
+            Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
         }
     }
 }

@@ -39,8 +39,8 @@ pub use self::{
     naming::{nameable, named},
     post::{Leave, Post},
     search::{Archives, Fill, Find, Found, Index, Next, Search},
-    shelf::{Edge, Keep, Kept, Shelf, Unfinished},
-    talks::{Say, Step, Talks},
+    shelf::{Edge, Keep, Kept, Shelf, Unfinished, has_unsent_words},
+    talks::{Pressed, Say, Step, Talks},
 };
 
 /// Two clocks. `ticks` is in milliseconds, from any start, and never goes back. `server` is
