@@ -9,7 +9,7 @@ use aulora_api::{
     access::{Audit, AuditEntry, Cursor, GetSettings, UpdateSettings},
 };
 use aulora_client_settings::{
-    audit::{GROUPS, Speaker, Thing, about, details},
+    audit::{GROUPS, Kind, Speaker, about, details},
     features::UNCHANGED,
     words::action,
 };
@@ -22,16 +22,16 @@ use leptos::prelude::*;
 struct Names;
 
 impl Speaker for Names {
-    fn name(&self, thing: Thing<'_>) -> Option<String> {
+    fn name(&self, kind: Kind, id: &Id) -> Option<String> {
         let workspace = workspace();
-        match thing {
-            Thing::Person(id) => Some(workspace.name(id)),
-            Thing::Role(id) => workspace.roles().with(|roles| {
+        match kind {
+            Kind::Person => Some(workspace.name(id)),
+            Kind::Role => workspace.roles().with(|roles| {
                 let role = roles.iter().find(|role| role.id == *id)?;
                 Some(role.name.clone())
             }),
-            Thing::Channel(id) => workspace.channel(id).map(|one| workspace.title(&one)),
-            Thing::Category(id) => workspace.categories().with(|all| {
+            Kind::Channel => workspace.channel(id).map(|one| workspace.title(&one)),
+            Kind::Category => workspace.categories().with(|all| {
                 let category = all.iter().find(|category| category.id == *id)?;
                 Some(category.name.clone())
             }),
