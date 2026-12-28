@@ -70,7 +70,7 @@ mail with `mail::enqueue` inside the transaction.
 their rows.
 
 **Data from 1.x.** Implement `Import` for your parts of the old tables. [The import
-guide](../../docs/rust-redesign/import.md#add-a-features-importer) shows how, and lists what is missing.
+guide](../../docs/rust-redesign/import.md#add-an-importer-for-a-feature) shows how, and lists what is missing.
 
 **Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
 tokens. It runs when a session ends and when an account is deleted.

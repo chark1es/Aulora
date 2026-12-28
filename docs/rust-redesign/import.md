@@ -3,7 +3,7 @@
 `aulora import` copies the [final 1.x export](bridge-export.md) into an empty 2.0 database, once.
 The code is in [`rust/backend/src/import`](../../rust/backend/src/import/mod.rs).
 
-Until every feature has [brought its importer](#add-a-features-importer) and the last 1.x release is
+Until every feature has [brought its importer](#add-an-importer-for-a-feature) and the last 1.x release is
 known, only rehearsals can finish. [What is still missing](#who-imports-what) is listed below.
 
 ## Procedure
@@ -96,7 +96,7 @@ Such a database never becomes a real server. To look at it, start the server wit
 - **Two answers for each permission.** Verification asks 2.0 what everyone may do in each channel. It
   compares that with a second copy of the 1.x rules, which reads the export and not the database.
 
-## Add a feature's importer
+## Add an importer for a feature
 
 1. Find your tables in [`tables.rs`](../../rust/backend/src/import/tables.rs). Several features can
    each take a part of one table. Change the line if a part should belong to someone else.
