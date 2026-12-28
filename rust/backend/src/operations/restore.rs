@@ -59,7 +59,7 @@ impl Report {
 
 /// Compares what the database names with what the backup holds.
 fn compare(wanted: &BTreeMap<String, Reference>, manifest: &Manifest, report: &mut Report) {
-    for (key, reference) in wanted {
+    for (key, reference) in wanted.iter().filter(|(_, reference)| !reference.given_up) {
         match manifest.objects.get(key) {
             None => report
                 .problems
@@ -592,7 +592,7 @@ impl<'a> Restore<'a> {
         let wanted = references(&mut db).await?;
         drop(db);
         let mut gone_for_good = Vec::new();
-        for (key, reference) in &wanted {
+        for (key, reference) in wanted.iter().filter(|(_, reference)| !reference.given_up) {
             let bytes = there.get(key.as_str()).copied();
             // The files with a history are read whole, below.
             let whole = bytes.is_some_and(|b| reference.bytes.is_none_or(|want| want == b));
@@ -804,11 +804,20 @@ mod tests {
         let reference = |sha: &str| Reference {
             sha256: Some(sha.into()),
             bytes: Some(3),
+            given_up: false,
         };
+        let given_up = |sha: &str| Reference {
+            given_up: true,
+            ..reference(sha)
+        };
+        // Nothing is wrong with these, but the second one counts again if it is right.
+        assert!(!given_up("aa").wrong(None) && !given_up("aa").wrong(Some(("bb", 3))));
+        assert!(reference("aa").wrong(None) && !reference("aa").wrong(Some(("aa", 3))));
         let wanted = [
             ("good".to_owned(), reference("aa")),
             ("altered".to_owned(), reference("bb")),
             ("lost".to_owned(), reference("cc")),
+            ("given up".to_owned(), given_up("dd")),
         ]
         .into();
         let mut report = Report::default();

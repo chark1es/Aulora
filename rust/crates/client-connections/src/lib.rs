@@ -10,6 +10,7 @@ pub mod connect;
 pub mod day;
 pub mod event;
 pub mod github;
+pub mod invite;
 pub mod meeting;
 pub mod patch;
 pub mod words;
