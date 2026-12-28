@@ -246,6 +246,17 @@ fn keep_crashes() {
     }));
 }
 
+/// What every window relies on. Call this before the first one opens.
+fn prepare(cx: &mut App) {
+    init(cx);
+    // Linux has no dialogs of its own. macOS would put the keyboard on the
+    // answer that loses the work, so ask in the same way everywhere.
+    use_own_dialogs(cx);
+    // By default GPUI quits outside macOS once no window is open, even if
+    // one is still opening. `Windows` waits for it instead.
+    cx.set_quit_mode(QuitMode::Explicit);
+}
+
 fn main() {
     if aulora_ui_gpui::report_build_info(cfg!(debug_assertions)) {
         return;
@@ -291,13 +302,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     session::install();
     application.run(move |cx: &mut App| {
-        init(cx);
-        if cfg!(target_os = "linux") {
-            use_own_dialogs(cx);
-        }
-        // By default GPUI quits outside macOS once no window is open, even if
-        // one is still opening. `Windows` waits for it instead.
-        cx.set_quit_mode(QuitMode::Explicit);
+        prepare(cx);
         let default = if std::env::var_os("M0B_XVFB").is_some()
             && std::env::var_os("M0B_MEASURE").is_some()
         {
@@ -348,4 +353,32 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        Empty, KeyUpEvent, Keystroke, PromptButton, PromptLevel, TestAppContext, VisualTestContext,
+    };
+
+    #[gpui::test]
+    fn questions_start_at_the_safe_answer_on_every_system(cx: &mut TestAppContext) {
+        cx.update(prepare);
+        let window = cx.add_window(|_, _| Empty);
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        let mut answer = view.update(|window, cx| {
+            let answers = [PromptButton::cancel("Cancel"), PromptButton::new("Quit")];
+            window.prompt(PromptLevel::Warning, "Quit?", None, &answers, cx)
+        });
+        view.run_until_parked();
+        assert!(!view.has_pending_prompt(), "the system would ask");
+        assert_eq!(answer.try_recv(), Ok(None));
+        view.simulate_keystrokes("enter");
+        view.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        view.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(Some(0)));
+    }
 }

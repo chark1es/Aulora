@@ -1,13 +1,14 @@
 //! Questions that hold everything else, such as what to do with unsaved work.
-//! macOS and Windows have dialogs for that. Linux has none, and the one GPUI
-//! draws there answers only to the mouse, so the shell brings its own.
+//! Linux has no dialogs for that, and the one GPUI draws there answers only to
+//! the mouse. On macOS GPUI gives the keyboard to the last answer that isn't
+//! Cancel, which is the one that loses work. So the shell brings its own.
 use super::*;
 
 #[cfg(test)]
 mod tests;
 
 /// Shows the questions of `Window::prompt` as the shell's own dialogs. Call
-/// this after [`init`] where the system has no dialogs.
+/// this after [`init`].
 pub fn use_own_dialogs(cx: &mut App) {
     cx.set_prompt_builder(ask);
 }
