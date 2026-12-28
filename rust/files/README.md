@@ -8,7 +8,8 @@ layer and no UI.
 The [`aulora-documents`](documents/src/lib.rs) crate makes
 [targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits),
 and [`aulora-pdf`](pdf/src/lib.rs) adds
-[highlights to PDFs](#pdf-highlights). [`aulora-sync`](sync/README.md) is the
+[highlights to PDFs](#pdf-highlights). [`aulora-plain`](plain/README.md) edits
+images, text, Markdown, CSV and code. [`aulora-sync`](sync/README.md) is the
 first part of two-way Google Drive sync, run only against a fake of Drive.
 
 The owner authorised starting this server work before Checkpoint B
@@ -38,8 +39,13 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo deny --config ../deny.toml check licenses
 ```
 
-Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`
-and `-p aulora-pdf` need no services. `-p aulora-sync` needs both.
+Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`,
+`-p aulora-pdf` and `-p aulora-plain` need no services. `-p aulora-sync` needs
+both. CI runs each of those engines in a job of its own.
+
+`./fuzz.sh ENGINE SECONDS` runs an engine's fuzz targets with a nightly compiler
+and `cargo-fuzz`. [CI](../../.github/workflows/rust-files-fuzz.yml) gives each a
+minute on a pull request and half an hour twice a week.
 
 [The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
 `docker run` lines.

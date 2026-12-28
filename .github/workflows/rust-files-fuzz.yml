@@ -1,0 +1,56 @@
+name: Rust files fuzzing
+
+on:
+  schedule:
+    - cron: "17 3 * * 1,4"
+  pull_request:
+    paths:
+      - "rust/files/documents/**"
+      - "rust/files/pdf/**"
+      - "rust/files/plain/**"
+      - "rust/files/fuzz.sh"
+      - ".github/workflows/rust-files-fuzz.yml"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds for each target
+        default: "1800"
+
+concurrency:
+  group: rust-files-fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 340 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [documents, pdf, plain]
+    env:
+      FUZZ_TOOLCHAIN: nightly-2026-12-01
+      SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '1800' }}
+      ENGINE: ${{ matrix.engine }}
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-fuzz@0.13.1
+      - run: ./fuzz.sh "$ENGINE" "$SECONDS_EACH"
+      # Synthetic by construction: the fuzzer made them.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-${{ matrix.engine }}
+          path: rust/files/${{ matrix.engine }}/fuzz/artifacts
+          if-no-files-found: ignore
