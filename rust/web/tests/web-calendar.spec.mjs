@@ -286,3 +286,17 @@ withHall("without Google the calendar still has the meetings", async ({ page, ha
   await expect(view(page)).toContainText("Connect Google Calendar to see your events");
   await expect(button(page, "Ask Google now")).toHaveCount(0);
 });
+
+withHall("a calendar with very much in it says what is missing", async ({ page, hall }) => {
+  await hall.opens();
+  await hall.answer("calendar.list", [{ ...work, limited: true }]);
+  await hall.events([event("e1", "Standup", at("09:00"), at("09:15"))], { limited: true });
+  await start(page, `/calendar/day/${DAY}`);
+  await expect(view(page)).toContainText("Only its events nearest to today are kept");
+  // Fewer days wouldn't show more.
+  await expect(view(page)).not.toContainText("Look at fewer days");
+  await button(page, "Calendars").click();
+  await expect(dialog(page, "Calendars")).toContainText(
+    "Only the events nearest to today are kept.",
+  );
+});
