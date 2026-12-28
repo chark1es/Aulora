@@ -9,7 +9,7 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 | Workspaces, and the channels and conversations of each | The same. Names, topics and order, without unread counts |
 | Signed-in devices, and signing them out | The same |
 | Channels, conversations and threads: reading, writing, replies, reactions, edits, pins, drafts and the outbox | Written, with host tests and a check with the real server |
-| Searching all messages. The index is on the phone, which fills it while the search is open | The same |
+| Searching all messages. The index is on the phone. While the app is in front, it fills slowly on a connection that isn't metered and with a battery that isn't saved, and quickly while the search is open | The same |
 | The licences of what others made, under Account | The same |
 | Joining a workspace with an invite link or code, or without one where that is allowed | The same |
 

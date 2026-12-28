@@ -56,5 +56,10 @@ While someone types `@` or `#`, `Field::offers` has names that fit. An app tells
 `search`, and `searched` says what is in it. Each result is a row whose `at` says when it was, in the phone's own
 way of writing that.
 
+The index on the phone is filled a channel at a time, the newest first, and only while the app is in front. While the
+search is open that is quick. Otherwise it is slow, for the workspace that is shown, and only if the phone can spare
+it: tell `limits(metered, saving, now)` whenever either may have changed. On an iPhone those are the network path's
+`isExpensive` or `isConstrained`, and Low Power Mode.
+
 Texts say “this phone”. An app passes in only what it says about a certificate whose issuer the phone doesn't
 know, because that names the system's settings.

@@ -519,9 +519,30 @@ fn lost_access_hands_the_words_back_and_leaves_nothing() {
 }
 
 #[test]
+fn the_index_takes_its_time_until_someone_searches() {
+    let mut app = App::online();
+    let channels = || vec![(id("c"), Some(60))];
+    app.call(|talks, accounts, now| talks.read_ahead(accounts, channels(), true, now));
+    app.has("c", 100, window(50..=60, true, false));
+    app.pass(2_900);
+    assert!(!app.is_asked("chat.archive"));
+    app.call(|talks, accounts, now| talks.read_ahead(accounts, channels(), true, now));
+    app.pass(100);
+    assert!(app.is_asked("chat.archive"));
+    app.answer("chat.archive", &json!({"messages": [], "before": 50}));
+    app.pass(1_000);
+    assert!(!app.is_asked("chat.archive"));
+    app.call(|talks, accounts, now| talks.read_ahead(accounts, channels(), false, now));
+    app.pass(1_000);
+    assert!(app.is_asked("chat.archive"));
+}
+
+#[test]
 fn the_search_finds_what_nobody_has_opened() {
     let mut app = App::online();
-    app.call(|talks, accounts, now| talks.read_ahead(accounts, vec![(id("c"), Some(60))], now));
+    app.call(|talks, accounts, now| {
+        talks.read_ahead(accounts, vec![(id("c"), Some(60))], false, now)
+    });
     let follows = |app: &App| {
         let mut frames = app.frames.iter();
         frames.any(|frame| frame["type"] == "subscribe" && frame["stream"] == "chat:c")

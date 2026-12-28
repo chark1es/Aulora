@@ -15,10 +15,22 @@ use crate::{
 
 /// Someone who types goes on within this time. Each search asks the server.
 pub(crate) const PAUSE: u64 = 300;
+/// How long the app is left alone before the index is filled without a search.
+pub(crate) const SETTLE: u64 = 10_000;
+/// Between two rounds of that, if there is something new.
+const AGAIN: u64 = 60_000;
 /// Of a message in the list of results, in characters.
 const SHOWN: usize = 160;
 /// What stands before the word that was found.
 const BEFORE: usize = 40;
+
+/// An account whose index is filled.
+pub(crate) struct Ahead {
+    /// When that was last begun, or when it became possible.
+    since: u64,
+    /// Whether it is slow, and the channels that it was given.
+    ran: Option<(bool, Vec<(Id, Option<i64>)>)>,
+}
 
 #[derive(Default)]
 pub(crate) struct Finding {
@@ -58,9 +70,10 @@ impl Client {
             .act(account, now, |talks| talks.more_results(now))
     }
 
-    /// When the next search begins.
+    /// When the next search begins, or the index can be filled.
     pub(crate) fn finding_wake(&self) -> Option<u64> {
-        self.finding.values().filter_map(|one| one.at).min()
+        let finding = self.finding.values().filter_map(|one| one.at);
+        finding.chain(self.ahead_wake).min()
     }
 
     pub(crate) fn find_due(&mut self, now: Now) -> Vec<Do> {
@@ -100,36 +113,70 @@ impl Client {
         self.accounts.ask_names(account, authors)
     }
 
-    /// Fills the index while the search is open and the app in front, and forgets the
-    /// results once it is closed.
+    /// What the phone says of itself: whether its connection is `metered`, and whether it is
+    /// `saving` its battery. Until an app has said so, both count as true. Tell it whenever
+    /// either may have changed.
+    pub fn limits(&mut self, metered: bool, saving: bool, now: Now) -> Vec<Do> {
+        self.is_spare = !metered && !saving;
+        let mut out = vec![];
+        self.settled(&mut out, now);
+        out
+    }
+
+    /// Fills the index of the search, a channel at a time and the newest first. While the
+    /// search is open that is quick, whatever it costs. Otherwise it is slow, only for the
+    /// workspace that is shown, and only if data and battery are to spare. Nothing runs while
+    /// the app isn't in front. Also forgets the results of a search that is closed.
     pub(crate) fn look_ahead(&mut self, now: Now) -> Vec<Do> {
         let mut out = vec![];
-        let accounts = &self.accounts;
-        for account in accounts
-            .all()
-            .iter()
-            .map(|one| one.number)
-            .collect::<Vec<_>>()
-        {
+        self.ahead_wake = None;
+        let numbers: Vec<u64> = self.accounts.all().iter().map(|one| one.number).collect();
+        for account in numbers {
             let is_open = self.panes.open(&account).contains(&Pane::Search);
             if !is_open && self.finding.remove(&account).is_some() {
                 let forget = |talks: &mut Talks| talks.look_for("", vec![], now);
                 out.extend(self.rooms.act(account, now, forget));
             }
+            let is_spare = self.is_spare && self.panes.here() == Some(&account);
             let own = self.accounts.account(account);
-            let online = own.filter(|own| own.is_online() && self.is_shown && is_open);
-            let channels = online.map(Account::readable).unwrap_or_default();
+            let own = own.filter(|own| own.is_online() && self.is_shown);
+            let own = own.filter(|_| is_open || is_spare);
+            let channels = own.map(Account::readable).unwrap_or_default();
             if channels.is_empty() {
-                if self.ahead.remove(&account) {
+                // Also one that hasn't begun.
+                if let Some(Ahead { ran: Some(_), .. }) = self.ahead.remove(&account) {
                     let accounts = &mut self.accounts;
                     let rest = |talks: &mut Talks| talks.rest(accounts, now);
                     out.extend(self.rooms.act(account, now, rest));
                 }
-            } else if self.ahead.insert(account) {
-                let accounts = &mut self.accounts;
-                let run = |talks: &mut Talks| talks.read_ahead(accounts, channels, now);
-                out.extend(self.rooms.act(account, now, run));
+                continue;
             }
+            let slow = !is_open;
+            let ahead = self.ahead.entry(account).or_insert_with(|| Ahead {
+                since: now.ticks,
+                ran: None,
+            });
+            let due = match &ahead.ran {
+                // What someone looks at comes first after a start.
+                None if slow => ahead.since + SETTLE,
+                Some((was_slow, given)) if *was_slow == slow => {
+                    if *given == channels {
+                        continue;
+                    }
+                    ahead.since + AGAIN
+                }
+                _ => now.ticks,
+            };
+            if due > now.ticks {
+                let next = self.ahead_wake.map_or(due, |other| other.min(due));
+                self.ahead_wake = Some(next);
+                continue;
+            }
+            ahead.since = now.ticks;
+            ahead.ran = Some((slow, channels.clone()));
+            let accounts = &mut self.accounts;
+            let run = |talks: &mut Talks| talks.read_ahead(accounts, channels, slow, now);
+            out.extend(self.rooms.act(account, now, run));
         }
         out
     }

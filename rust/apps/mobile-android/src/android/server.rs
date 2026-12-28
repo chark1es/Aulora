@@ -90,8 +90,12 @@ bind! { Cipher => "javax.crypto.Cipher",
 bind! { NetworkCallback => "android.net.ConnectivityManager$NetworkCallback", }
 bind! { ConnectivityManager => "android.net.ConnectivityManager",
     methods {
+        fn is_active_network_metered() -> jboolean,
         fn register_default_network_callback(callback: NetworkCallback, handler: Handler),
     },
+}
+bind! { PowerManager => "android.os.PowerManager",
+    methods { fn is_power_save_mode() -> jboolean },
 }
 
 bind! { Build => "android.os.Build",
