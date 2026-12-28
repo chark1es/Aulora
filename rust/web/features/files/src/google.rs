@@ -11,13 +11,13 @@ use aulora_api::{
     Id, Query,
     connections::Connections,
     files::{
-        Action, AddGoogle, DriveLink, FilePlace, GetGoogleFiles, GetLink, GetNotices, GetPicked,
-        GetTerms, GoogleFile, GoogleKind, Import, Link, Notice, Picked, PickedUse, RemoveGoogle,
-        Terms,
+        Action, AddGoogle, DriveHistory, DriveLink, FilePlace, GetDriveHistory, GetGoogleFiles,
+        GetLink, GetNotices, GetPicked, GetTerms, GoogleFile, GoogleKind, Import, Link, Notice,
+        Picked, PickedUse, RemoveGoogle, Terms,
     },
 };
 use aulora_client_files::{
-    link::{Standing, standing, waits_for_holder},
+    link::{Standing, depth, standing, waits_for_holder},
     save::Work,
 };
 use aulora_web_client::{Link as Line, StreamUpdate, Subscription};
@@ -166,11 +166,8 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
             Standing::Waiting => "The link to Google Drive has stopped until somebody looks at it.",
             Standing::Stopped => "The link to Google Drive has ended.",
         };
-        let purge = link.early_purge.then(|| {
-            "The next upload can make Google Drive delete old versions of this file earlier than \
-             usual."
-                .to_owned()
-        });
+        // An ended link says nothing true about Google Drive any more.
+        let history = (stands != Standing::Stopped).then(|| depth(&link.history));
         let copy = link.copy.map(|copy| {
             format!(
                 "Your version is in Google Drive as “{}”, beside the other one.",
@@ -182,7 +179,7 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
         let more = more
             .chain(gaps.map(|gap| gap.detail))
             .chain(copy)
-            .chain(purge);
+            .chain(history);
         let more = more.filter(|line| !line.is_empty());
         let more = more.map(|line| view! { <li>{line}</li> }).collect_view();
         let decides = matches!(stands, Standing::Gaps | Standing::Waiting)
@@ -221,6 +218,8 @@ struct Desk {
     /// What somebody wants to link, and what they have to read before that.
     linking: RwSignal<Option<Picked>>,
     terms: RwSignal<Option<Terms>>,
+    /// How many versions of it Google has, or why nobody can say it. They have to read that too.
+    history: RwSignal<Option<Result<DriveHistory, String>>>,
     asks: RwSignal<bool>,
     /// The document that is open.
     open: RwSignal<Option<GoogleFile>>,
@@ -312,6 +311,7 @@ impl Desk {
         self.linking.set(Some(pick));
         self.asks.set(true);
         self.terms.set(None);
+        self.ask_history();
         spawn_local(async move {
             match self.shell.http().ask(&GetTerms {}).await {
                 Ok(terms) => {
@@ -325,8 +325,41 @@ impl Desk {
         });
     }
 
+    fn ask_history(self) {
+        self.history.set(None);
+        let Some(pick) = self.linking.get_untracked() else {
+            return;
+        };
+        let question = GetDriveHistory {
+            connection: pick.connection,
+            drive_file: pick.drive_file,
+        };
+        spawn_local(async move {
+            let http = self.shell.http();
+            let found = http.call(GetDriveHistory::PATH, &question).await;
+            // Somebody can want to link another file by now.
+            let is_it = |now: &Option<Picked>| {
+                now.as_ref()
+                    .is_some_and(|now| now.drive_file == question.drive_file)
+            };
+            if self.linking.try_with_untracked(is_it) == Some(true) {
+                self.history
+                    .set(Some(found.map_err(|failure| failure.message)));
+            }
+        });
+    }
+
+    /// Whether everything is there that somebody agrees to.
+    fn is_ready(self) -> bool {
+        let has_history = |history: &Option<Result<_, _>>| matches!(history, Some(Ok(_)));
+        self.terms.with(Option::is_some) && self.history.with(has_history)
+    }
+
     /// The person has read what is in the dialog.
     fn link(self) {
+        if !untrack(|| self.is_ready()) {
+            return;
+        }
         let (pick, terms) = (self.linking.get_untracked(), self.terms.get_untracked());
         let (Some(pick), Some(terms), Some(file)) = (pick, terms, new_file()) else {
             return;
@@ -380,6 +413,7 @@ fn shelf(shell: Shell, inside: Inside) -> AnyView {
         changes: Changes::new(shell),
         linking: RwSignal::new(None),
         terms: RwSignal::new(None),
+        history: RwSignal::new(None),
         asks: RwSignal::new(false),
         open: RwSignal::new(None),
     };
@@ -526,6 +560,23 @@ fn Lists(desk: Desk) -> impl IntoView {
         let text = terms.text.into_iter();
         Some(text.map(|line| view! { <p>{line}</p> }).collect_view())
     };
+    let history = move || match desk.history.get()? {
+        Ok(history) => Some(view! { <p>{depth(&history)}</p> }.into_any()),
+        Err(why) => Some(
+            view! {
+                <p class="problem" role="alert">
+                    {format!("Google Drive didn't say how many versions it has. {why}")}
+                </p>
+                <div class="actions">
+                    <button class="button" type="button" on:click=move |_| desk.ask_history()>
+                        "Try again"
+                    </button>
+                </div>
+            }
+            .into_any(),
+        ),
+    };
+    let loads = move || desk.terms.with(Option::is_none) || desk.history.with(Option::is_none);
     view! {
         <Show when=waits>
             <p class="hint" role="status">
@@ -574,18 +625,19 @@ fn Lists(desk: Desk) -> impl IntoView {
             </ul>
         </Show>
         <Dialog open=desk.asks title="Keep this file the same here and in Google Drive">
-            <Show when=move || desk.terms.with(Option::is_none)>
+            <Show when=loads>
                 <p class="hint" role="status">
                     "Loading…"
                 </p>
             </Show>
             {terms}
+            {history}
             <div class="actions">
                 <button
                     class="button primary"
                     type="button"
                     aria-disabled=move || {
-                        (desk.terms.with(Option::is_none) || desk.busy.get()).to_string()
+                        (!desk.is_ready() || desk.busy.get()).to_string()
                     }
                     on:click=move |_| desk.link()
                 >

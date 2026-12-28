@@ -263,26 +263,8 @@ viewport in the page, one stop for Tab, and the arrow keys inside.
 
 ### Google Drive with a real account
 
-The tests play what Google would answer, so they prove nothing about Google. Somebody with an account has to do this once
-before a release, in a browser on a computer and on a phone. It takes about half an hour. The wider checks of what
-Aulora writes to Google are [a list of their own](../../docs/rust-redesign/google-account-checks.md).
-
-**You need** a server with `GOOGLE_DRIVE_CLIENT_ID` and `GOOGLE_DRIVE_CLIENT_SECRET`, a Google account without
-private files, a Word file and a Google Doc in it, and the desktop app for step 7.
-
-| # | Do this | You should see |
-| --- | --- | --- |
-| 1 | Open "Files" before anything is connected | The lists have no "Google Drive" |
-| 2 | **Connect.** In the settings, open the page of connected accounts, connect Google Drive, and pick the Word file on Google's page | Google asks for access to the files that you pick, and for no others. Back in Aulora you confirm, and the page names your account. "Files" has "Google Drive" now, without a reload |
-| 3 | **Pick** the Google Doc too, with "Pick more files" on the same page | Google's page for choosing again. Under "Files", "Google Drive", both stand below "Picked files" with a day until they end, and nothing else of your Drive |
-| 4 | **Open.** For the Google Doc, press "Put it on your list", then "Read" | Its text as at Google. Colors and fonts can differ, and the page says so |
-| 5 | For the Word file, press "Keep both the same", read the terms, and press "Link this file" | The terms are there before the button works. The file opens, and says "Linked to Google Drive. Both are kept the same." |
-| 6 | **Someone changes it at Google.** Upload a new version of the Word file there, and keep Aulora open | Within some minutes Aulora shows the new text without a reload, and "Versions" has one more. Change the Google Doc too: its text follows while you read it |
-| 7 | **Conflict.** Upload one version at Google and another one in Aulora within a few seconds | "A decision is needed" with both versions, and either can be saved to disk. Google Drive has a second file, "… (Aulora conflict).docx". The desktop app offers the decision. After it, both sides are the same again, and the browser says so |
-| 8 | **Disconnect** on the page of connected accounts | It says how many linked files this ends before you agree. Then "Files" has no "Google Drive". The Word file is still here with all of its versions, and says that its link has ended. In Google Drive nothing is gone |
-| 9 | Connect the same account again | Nothing is kept the same before you pick it again |
-
-If a step shows something else, note the step and the words on the screen. Never note a token, or an address that has one.
+The tests play what Google would answer, so they prove nothing about Google. Somebody with an account has to try it once
+before a release, and [one list](../../docs/rust-redesign/google-account-checks.md) has all of it, for every client.
 
 ## Administration
 

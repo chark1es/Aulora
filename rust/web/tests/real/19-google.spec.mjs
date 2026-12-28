@@ -22,7 +22,7 @@ const connected = [
 // The service worker would ask by itself, and the test couldn't answer.
 test.use({ serviceWorkers: "block" });
 
-/** Answers these paths of the server. A function gets what was asked. */
+/** Answers these paths of the server. A function gets what was asked, and can say `refused`. */
 async function played(owner, answers) {
   const asked = [];
   for (const [path, answer] of Object.entries(answers)) {
@@ -30,7 +30,8 @@ async function played(owner, answers) {
       const body = route.request().postDataJSON();
       asked.push([path, body]);
       const json = typeof answer === "function" ? await answer(body, route) : answer;
-      await route.fulfill({ json });
+      const failure = { code: "unavailable", message: json?.refused };
+      await route.fulfill(json?.refused ? { status: 503, json: failure } : { json });
     });
   }
   return (path) => asked.filter(([own]) => own === path).map(([, body]) => body);
@@ -53,7 +54,10 @@ test("picked files, one's documents and notices are in one place", async ({ owne
       id: "d1", name: "Winter plan", kind: "document", modifiedAt: NOW, addedAt: NOW, connected: true,
     },
   ];
+  const history = { versions: 7, pinned: 2, unpinned: 5, headroom: 178, earlyPurge: false };
+  const answers = [{ refused: "Google is busy." }, history];
   const asked = await played(owner, {
+    "/v2/files/drive/history": () => answers.shift(),
     "/v2/query/connections.list": connected,
     "/v2/files/drive/picked": [
       pick("Tides.docx", "link"),
@@ -102,12 +106,22 @@ test("picked files, one's documents and notices are in one place", async ({ owne
   await press(view(page), "Back to the list");
   await expect(own).toBeVisible();
 
-  // Nothing is linked before all of the terms were there to read.
+  // Nothing is linked before the terms and Google's numbers were there to read.
   await press(picks, "Keep both the same: Tides.docx");
   const dialog = page.getByRole("dialog", { name: /^Keep this file the same/ });
   await expect(dialog).toContainText("Old versions stay pinned.");
+  await expect(dialog.getByRole("alert")).toContainText("Google is busy.");
+  const agree = dialog.getByRole("button", { name: "Link this file" });
+  await expect(agree).toHaveAttribute("aria-disabled", "true");
+  await agree.click({ force: true });
+  await press(dialog, "Try again");
+  await expect(dialog).toContainText("Google Drive has at least 7 versions of this file.");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(agree).toHaveAttribute("aria-disabled", "false");
   expect(asked("/v2/files/drive/link")).toEqual([]);
-  await press(dialog, "Link this file");
+  const which = { connection: "c1", driveFile: "Tides.docx" };
+  expect(asked("/v2/files/drive/history")).toEqual([which, which]);
+  await agree.click();
   await expect(heading(page)).toHaveText("Not available");
   const [link] = asked("/v2/files/drive/link");
   expect(link).toMatchObject({ driveFile: "Tides.docx", agreed: "t7", place: { kind: "private" } });
@@ -128,7 +142,8 @@ test("a linked file says how its link stands", async ({ owner }) => {
   await owner.post("/v2/files/new", { file, once, name, format: "text", place });
   const link = {
     state: "stopped", reasons: ["the file's audience changed: review it"], notices: [],
-    audience: "a1", revision: 1, pinned: 3, headroom: 100, earlyPurge: true, copy: null,
+    audience: "a1", revision: 1, copy: null,
+    history: { versions: 9, pinned: 3, unpinned: 6, headroom: 100, earlyPurge: true },
     gaps: [{ id: 1, reason: "G8", detail: "Version 4 may be missing.", reviewed: false }],
   };
   await played(owner, {
@@ -142,7 +157,7 @@ test("a linked file says how its link stands", async ({ owner }) => {
   const stands = view(page).getByRole("region", { name: "Google Drive" });
   await expect(stands).toContainText("has stopped until somebody looks at it");
   await expect(stands).toContainText("Version 4 may be missing.");
-  await expect(stands).toContainText("delete old versions of this file earlier");
+  await expect(stands).toContainText("delete old ones earlier than after 30 days");
   await expect(stands).toContainText("You can settle this in the desktop app.");
   // The server names no audience to anybody but the person whose account it is.
   link.audience = null;
