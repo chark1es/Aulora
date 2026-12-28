@@ -215,11 +215,13 @@ mod tests {
         for _ in 0..AT_ONCE {
             turns.push(usage.turn(&mira).await.unwrap());
         }
-        let next = timeout(Duration::from_millis(50), usage.turn(&mira));
-        assert!(next.await.is_err(), "it waits");
-        usage.turn(&theo).await.unwrap();
+        let next = || timeout(Duration::from_millis(50), usage.turn(&mira));
+        assert!(next().await.is_err(), "it waits");
+        let _theirs = usage.turn(&theo).await.unwrap();
+        // One that is given back is one more, and not two.
         turns.pop();
-        usage.turn(&mira).await.unwrap();
+        let _again = usage.turn(&mira).await.unwrap();
+        assert!(next().await.is_err());
     }
 
     #[test]

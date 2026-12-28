@@ -458,6 +458,69 @@ pub fn text_change(old: &str, new: &str) -> Option<Edits> {
     }]))
 }
 
+/// A text as a field shows it: every line break is one `\n`, however the file writes it.
+pub fn with_plain_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// How the line that `at` is in ends, or else the one before it. The server has the same rule for
+/// a break that somebody types.
+fn break_at(text: &str, at: usize) -> &'static str {
+    const BREAKS: [char; 2] = ['\r', '\n'];
+    let after = text[at..].find(BREAKS).map(|next| at + next);
+    let found = after.or_else(|| {
+        let last = text[..at].rfind(BREAKS)?;
+        Some(last - usize::from(text[..=last].ends_with("\r\n")))
+    });
+    match found.map(|found| &text[found..]) {
+        Some(rest) if rest.starts_with("\r\n") => "\r\n",
+        Some(rest) if rest.starts_with('\r') => "\r",
+        _ => "\n",
+    }
+}
+
+/// Where a place of the text with plain breaks is in the text itself.
+fn place_of(text: &str, plain: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    for _ in 0..plain {
+        at += if bytes[at..].starts_with(b"\r\n") {
+            2
+        } else {
+            1
+        };
+    }
+    at
+}
+
+/// The step that somebody has typed, and the text after it. `text` is what the server has with all
+/// steps until now, and `shown` what stands in the field, which knows only one kind of break.
+/// Nothing if both say the same.
+///
+/// The step has to be in the server's own words. If it had a `\n` where the server puts `\r\n`,
+/// all that is typed behind it would land in the wrong place.
+pub fn typed_change(text: &str, shown: &str) -> Result<Option<(Edits, String)>, &'static str> {
+    let old = with_plain_breaks(text);
+    let Some((range, typed)) = differ(&old, shown) else {
+        return Ok(None);
+    };
+    let (start, end) = (place_of(text, range.start), place_of(text, range.end));
+    let new = typed.replace('\n', break_at(text, start));
+    let after = [&text[..start], &new, &text[end..]].concat();
+    if with_plain_breaks(&after) != shown {
+        return Err(
+            "Two different line breaks would become one there. Change the line as a whole.",
+        );
+    }
+    let edit = TextEdit {
+        start,
+        end,
+        seen: text[start..end].to_owned(),
+        new,
+    };
+    Ok(Some((Edits::Text(vec![edit]), after)))
+}
+
 /// A text with these steps in it, such as those that weren't saved before a restart. Nothing if
 /// they don't fit.
 pub fn with_steps(text: &str, edits: &Edits) -> Option<String> {
@@ -722,6 +785,43 @@ mod tests {
         assert_eq!(with_steps("one", &edits).as_deref(), Some("öne"));
         // Somebody else has changed it since.
         assert_eq!(with_steps("two", &edits), None);
+    }
+
+    #[test]
+    fn what_is_typed_has_the_line_breaks_of_the_file() {
+        let step = |text: &str, shown: &str| {
+            let (edits, after) = typed_change(text, shown).unwrap().unwrap();
+            let Edits::Text(mut steps) = edits else {
+                panic!("not a text");
+            };
+            let own = steps.remove(0);
+            assert_eq!(
+                with_steps(text, &Edits::Text(vec![own.clone()])).unwrap(),
+                after
+            );
+            assert_eq!(with_plain_breaks(&after), shown);
+            ((own.start, own.end, own.seen, own.new), after)
+        };
+        // Enter in the second line, a letter behind it, and one in the line after that.
+        let (own, text) = step("one\r\ntwo\r\nthree\r\n", "one\ntw\no\nthree\n");
+        assert_eq!(own, (7, 7, String::new(), "\r\n".into()));
+        let (own, text) = step(&text, "one\ntw\nxo\nthree\n");
+        assert_eq!(own, (9, 9, String::new(), "x".into()));
+        let (own, text) = step(&text, "one\ntw\nxo\nthree!\n");
+        assert_eq!(
+            (own.0, text.as_str()),
+            (18, "one\r\ntw\r\nxo\r\nthree!\r\n")
+        );
+        // Two lines become one again.
+        let (own, _) = step(&text, "one\ntwxo\nthree!\n");
+        assert_eq!(own, (7, 9, "\r\n".into(), String::new()));
+        // Every line keeps its own break, and one without any gets the one before.
+        assert_eq!(step("a\nb\r\nc\n", "a\nb1\n2\nc\n").1, "a\nb1\r\n2\r\nc\n");
+        assert_eq!(step("a\rb", "a\nb\nc").1, "a\rb\rc");
+        assert_eq!(step("ü", "ü\n").1, "ü\n");
+        assert_eq!(typed_change("a\r\nb", "a\nb"), Ok(None));
+        // One `\r` and one `\n` with nothing between them would be a single break.
+        assert!(typed_change("a\rb\nc", "a\n\nc").is_err());
     }
 
     #[test]
