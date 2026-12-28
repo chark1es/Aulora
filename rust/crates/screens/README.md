@@ -229,9 +229,10 @@ and nothing leaves the app before the answer.
 **Until a picture is there,** `standing::stand_in` makes a tiny one from `File::blurhash`, as a file that the system reads.
 Draw it as large as the real one.
 
-**Playing.** A film or a sound plays in the row of its message, and on the file's own screen. It begins with the first
-parts and loads the rest meanwhile. The part that the player waits for comes next. The file's bytes decide whether a
-player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its name or what the server says.
+**Playing.** A film or a sound plays in the row of its message, and on the file's own screen. One of Drive plays on the
+screen of the file. It begins with the first parts and loads the rest meanwhile. The part that the player waits for comes
+next. The file's bytes decide whether a player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its name
+or what the server says.
 
 1. `File::plays` in a row says how far it is. `Stage::press` is its button: Play, Stop or Try again. `Stage::words` is
    what it says beside that.

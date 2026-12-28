@@ -532,7 +532,7 @@ impl Talk {
                 set_text(env, &text, words)?;
                 add(env, &place, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
             }
-            if let Some((_, label)) = stage.press(self.room.account, &file.id) {
+            if let Some((_, label)) = stage.press(self.room.account, &What::message(&file.id)) {
                 let button = style.button(env, context, id, label, None, &click)?;
                 name(env, button.as_ref(), &format!("{label} {}", file.name))?;
                 add(env, &place, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
@@ -541,7 +541,7 @@ impl Talk {
             let Some(track) = &track else { continue };
             let most = style.px(PREVIEW) as f32;
             let spot = Spot {
-                file: (self.room.account, file.id.clone()),
+                file: (self.room.account, What::message(&file.id)),
                 name: Some(&file.name),
                 most: Some((most, most)),
             };
@@ -562,7 +562,7 @@ impl Talk {
         let file = usize::try_from(at).ok().and_then(|at| files.nth(at));
         let press = file.and_then(|file| {
             let stage = file.plays.as_ref()?;
-            stage.press(self.room.account, &file.id)
+            stage.press(self.room.account, &What::message(&file.id))
         });
         match press {
             Some((does, _)) => self.app.act(env, &does, &Typed::default()),

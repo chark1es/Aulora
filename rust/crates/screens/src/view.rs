@@ -150,11 +150,11 @@ pub enum Action {
     Jump(Room, Jump),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
-    /// Loads a film or a sound of a message, and plays it.
-    Play(u64, Id),
+    /// Loads a film or a sound of a message or of Drive, and plays it.
+    Play(u64, What),
     StopPlaying,
     /// Shows the film that plays as large as the window. The iPhone's player has that itself.
-    Watch(u64, Id),
+    Watch(u64, What),
     /// Opens the file of a message that was just saved in another app.
     OpenSaved(u64, Id),
     /// The pinned messages of a channel, and more of them.
@@ -340,7 +340,7 @@ pub struct Shape {
     pub picture: Option<(u64, What)>,
     /// The film or the sound of [`Client::track`](crate::Client::track) plays here. It is a form
     /// with a player above everything else.
-    pub plays: Option<(u64, Id)>,
+    pub plays: Option<(u64, What)>,
     /// Only that film is here, as large as the window, with the player's controls over it.
     pub is_film: bool,
     /// Someone writes here, for this account. The app draws the fields and the buttons from

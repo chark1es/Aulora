@@ -2,6 +2,7 @@
 
 use aulora_account::Bytes;
 use aulora_api::{
+    attachments::PART,
     documents::{CellContent, Content, Grid, Text, TextKind},
     files::FilePlace,
 };
@@ -14,6 +15,7 @@ use crate::{
     files::{Chore, Lost, Part, Picked},
     paper::Paper,
     pictures::What,
+    playing::Came,
 };
 
 const MINE: &str = "files:user:mira";
@@ -313,6 +315,114 @@ fn a_picture_comes_in_its_own_bytes() {
     };
     assert_eq!(phone.parts(), [whole]);
     assert!(!phone.client.is_busy());
+}
+
+/// The screen of a film in Drive, which is larger than two parts.
+fn at_a_film() -> (Phone, What) {
+    let mut film = file("Lake.mp4", "film", "theo");
+    film["size"] = json!(10_000_000);
+    let mut phone = Phone::new();
+    phone.open_file(&film);
+    phone.client.chores();
+    (phone, What::Drive(id("Lake"), 4))
+}
+
+fn buttons(phone: &mut Phone) -> Vec<String> {
+    let buttons = view(&mut phone.client).shape.buttons;
+    buttons.into_iter().map(|button| button.label).collect()
+}
+
+#[test]
+fn a_film_of_drive_plays_while_it_loads() {
+    let (mut phone, film) = at_a_film();
+    assert_eq!(buttons(&mut phone), ["Play", "Save", "Details"]);
+    let shape = view(&mut phone.client).shape;
+    assert_eq!(shape.text.as_deref(), Some("Video, 10 MB"));
+    let load = phone.play_it(&film);
+    assert_eq!(status(&mut phone.client), "Loading, 0% of 10 MB");
+    assert_eq!(buttons(&mut phone), ["Stop", "Save", "Details"]);
+    phone.answer("/v2/query/files.content", json!("/v2/files/content/x"));
+    assert_eq!(phone.part_comes(), 0..PART);
+    let [part] = &phone.parts()[..] else {
+        panic!("not one part")
+    };
+    assert_eq!((part.load, part.is_last), (load, false));
+    // What describes this film stands at its end, so that comes next.
+    let came = Came {
+        track: None,
+        done: PART,
+        next: Some(2 * PART),
+    };
+    phone.came(load, Ok(came));
+    assert_eq!(status(&mut phone.client), "Loading, 40% of 10 MB");
+    assert_eq!(phone.part_comes(), 2 * PART..10_000_000);
+    let track = phone.arrives(load, Some(PART));
+    let plays = Some((phone.account, film.clone()));
+    assert_eq!(view(&mut phone.client).shape.plays, plays);
+    assert_eq!(phone.client.track(), Some(&track));
+    assert!(phone.client.may_play());
+
+    // As large as the window it is the same player.
+    phone.act(&Action::Watch(phone.account, film.clone()));
+    let shape = view(&mut phone.client).shape;
+    assert!(shape.is_film && shape.buttons.is_empty() && shape.plays == plays);
+    assert!(phone.client.may_play());
+    phone.act(&Action::Back);
+    // Somebody saves another version. What plays goes on, on the same screen.
+    let mut newer = file("Lake.mp4", "film", "theo");
+    newer["revision"] = json!(5);
+    let news = json!({"file": newer, "conflicts": []});
+    phone.hear(snapshot("file:Lake", news));
+    assert_eq!(view(&mut phone.client).shape.plays, plays);
+
+    assert_eq!(phone.part_comes(), PART..2 * PART);
+    phone.arrives(load, None);
+    assert!(phone.client.may_play() && phone.client.track() == Some(&track));
+    phone.client.chores();
+    // It goes with its screen. All of it was here, so nothing has to be stopped.
+    phone.act(&Action::Back);
+    assert!(phone.client.track().is_none() && phone.parts().is_empty());
+}
+
+#[test]
+fn a_film_ends_with_the_right_to_see_the_file() {
+    let (mut phone, film) = at_a_film();
+    let load = phone.play_it(&film);
+    phone.answer("/v2/query/files.content", json!("/v2/files/content/x"));
+    phone.part_comes();
+    phone.arrives(load, Some(PART));
+    phone.client.chores();
+    phone.hear(Server::Closed {
+        stream: "file:Lake".into(),
+        error: own::failure(Code::Denied),
+    });
+    assert!(phone.client.track().is_none() && !phone.client.may_play());
+    let account = phone.account;
+    // Whatever waits for the rest of it is let go.
+    let chores = phone.client.chores();
+    assert!(
+        chores.contains(&Chore::Drop { account, load }),
+        "{chores:?}"
+    );
+    assert!(view(&mut phone.client).shape.plays.is_none());
+}
+
+#[test]
+fn any_other_file_has_a_name_and_can_be_saved() {
+    let mut phone = Phone::new();
+    let mut tool = file("Tool.exe", "hologram", "theo");
+    tool["size"] = json!(2_000);
+    let mut about = opened(&tool);
+    about["way"] = json!("unsupported");
+    about["reason"] = json!("Files of this kind have no preview. Save it to open it.");
+    phone.drive(Act::Open(Of::File(id("Tool"))));
+    assert!(phone.answer(OPEN, about));
+    assert_eq!(phone.title(), "Tool.exe");
+    assert_eq!(buttons(&mut phone), ["Save", "Details"]);
+    let spoken = phone.spoken().join(" ");
+    assert!(spoken.contains("File, 2 kB") && spoken.contains("Save it to open it."));
+    // Nothing of it is asked for before that.
+    assert!(!sent(&phone.out).iter().any(|(_, to, _)| *to == VIEW));
 }
 
 #[test]

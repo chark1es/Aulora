@@ -7,9 +7,9 @@ use std::{
     rc::Rc,
 };
 
-use aulora_api::Id;
 use aulora_media_kind::Kind;
 use aulora_screens::{
+    pictures::What,
     playing::{clock, spoken_clock},
     view::{Action, Typed},
 };
@@ -38,7 +38,7 @@ thread_local! {
 /// Where the controls stand.
 pub struct Spot<'a> {
     /// The file, by its account.
-    pub file: (u64, Id),
+    pub file: (u64, What),
     /// Said after Play and Pause where several files stand together.
     pub name: Option<&'a str>,
     /// How much room a film has, in pixels. Nothing if it is elsewhere, as large as the window.
@@ -46,7 +46,7 @@ pub struct Spot<'a> {
 }
 
 pub struct Controls {
-    file: (u64, Id),
+    file: (u64, What),
     name: String,
     /// Only the full screen has none beside it.
     is_full: bool,

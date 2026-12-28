@@ -475,7 +475,12 @@ fn words(phone: &mut Phone) -> Vec<String> {
 impl Phone {
     /// Presses Play, and returns the number of the load.
     fn play(&mut self, file: &str) -> u64 {
-        self.act(&Action::Play(self.account, id(file)));
+        self.play_it(&What::message(&id(file)))
+    }
+
+    /// The same for a file of Drive.
+    pub(super) fn play_it(&mut self, file: &What) -> u64 {
+        self.act(&Action::Play(self.account, file.clone()));
         let chores = self.client.chores();
         // It comes before the first part, or that would be lost. Another film can go first.
         let fetches = chores.iter().filter_map(|chore| match chore {
@@ -491,7 +496,7 @@ impl Phone {
     }
 
     /// So much of it is here, and it is a film.
-    fn arrives(&mut self, load: u64, next: Option<u64>) -> Track {
+    pub(super) fn arrives(&mut self, load: u64, next: Option<u64>) -> Track {
         let film = samples::film(b"avc1", 1, false);
         let kind = look_at(&mut std::io::Cursor::new(film)).unwrap();
         let place = std::env::temp_dir().join(format!("aulora-films-{}", std::process::id()));
@@ -510,13 +515,13 @@ impl Phone {
         track
     }
 
-    fn came(&mut self, load: u64, what: Result<Came, String>) {
+    pub(super) fn came(&mut self, load: u64, what: Result<Came, String>) {
         let account = self.account;
         self.call(|client, now| client.loaded_track(account, load, what, now));
     }
 
     /// The part that was asked for, answered.
-    fn part_comes(&mut self) -> std::ops::Range<u64> {
+    pub(super) fn part_comes(&mut self) -> std::ops::Range<u64> {
         let is_one = |one: &Do| matches!(one, Do::Fetch { .. });
         let at = self.out.iter().position(is_one).expect("a part is wanted");
         let Do::Fetch { ticket, range, .. } = self.out.remove(at) else {
@@ -537,7 +542,9 @@ impl Phone {
     fn in_the_row(&mut self) -> (Stage, Option<&'static str>) {
         let file = self.rows().remove(0).files.remove(0);
         let stage = file.plays.unwrap();
-        let label = stage.press(self.account, &file.id).map(|(_, label)| label);
+        let label = stage
+            .press(self.account, &What::message(&file.id))
+            .map(|(_, label)| label);
         (stage, label)
     }
 }
@@ -553,7 +560,8 @@ fn a_film_is_loaded_when_someone_presses_play_and_goes_with_its_screen() {
     assert_eq!(words(&mut phone), ["Stop", "Save"]);
     let track = phone.arrives(load, None);
     let shape = view(&mut phone.client).shape;
-    assert_eq!(shape.plays, Some((phone.account, id("a1"))));
+    let film = What::message(&id("a1"));
+    assert_eq!(shape.plays, Some((phone.account, film)));
     assert_eq!(phone.client.track(), Some(&track));
     assert!(phone.client.may_play());
     // Another app is in front, and it doesn't go on by itself behind that.
@@ -590,7 +598,7 @@ fn it_plays_in_the_row_of_its_message() {
     // It goes on on the file's own screen, and as large as the window.
     phone.does("m1", Does::OpenFile(id("a1")));
     assert!(phone.client.may_play());
-    phone.act(&Action::Watch(phone.account, id("a1")));
+    phone.act(&Action::Watch(phone.account, What::message(&id("a1"))));
     let shape = view(&mut phone.client).shape;
     assert!(shape.is_film && shape.buttons.is_empty() && phone.client.may_play());
     phone.act(&Action::Back);
@@ -666,7 +674,7 @@ fn only_one_of_them_plays() {
     phone.does("m1", Does::OpenFile(id("a2")));
     // The other one is still open below, and waits.
     assert!(!phone.client.may_play());
-    phone.act(&Action::Play(phone.account, id("a2")));
+    phone.act(&Action::Play(phone.account, What::message(&id("a2"))));
     let chores = phone.client.chores();
     let account = phone.account;
     assert!(

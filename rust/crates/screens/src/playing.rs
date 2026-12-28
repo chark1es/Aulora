@@ -1,5 +1,5 @@
-//! The film or the sound that someone plays, in the row of its message or on its own screen. There
-//! is one at most, so a new one ends the last one by itself. It is loaded into a copy of its own,
+//! The film or the sound that someone plays, in the row of its message or on its own screen, or one
+//! of Drive on the screen of the file. There is one at most, so a new one ends the last one by itself. It is loaded into a copy of its own,
 //! and its bytes decide whether a player of the system gets it. That begins as soon as the parts
 //! are here that it needs, and says which one it waits for. The copy has no name on the disk, and
 //! is gone with whoever plays it.
@@ -12,9 +12,10 @@ use aulora_conversation::About;
 use aulora_media_kind::{Coming, Kind, Refused};
 
 use crate::{
-    Client, Pane,
+    Client, Pane, drive,
     files::{Chore, Kind as Of, size},
-    view::{Action, Shape, View},
+    pictures::What,
+    view::{Action, Button, Shape, View},
 };
 
 const UNKNOWN: &str = "Aulora can’t play this kind of file. Save it to open it in another app.";
@@ -69,7 +70,7 @@ pub enum Stage {
 impl Stage {
     /// What the button of it does, and what it is called. Once the player has it, its button is
     /// the player's own: Play or Pause, without the client.
-    pub fn press(&self, account: u64, file: &Id) -> Option<(Action, &'static str)> {
+    pub fn press(&self, account: u64, file: &What) -> Option<(Action, &'static str)> {
         let play = || Action::Play(account, file.clone());
         match self {
             Self::Idle => Some((play(), "Play")),
@@ -141,7 +142,9 @@ enum State {
 
 pub(crate) struct Playing {
     account: u64,
-    file: Id,
+    file: What,
+    /// All of it, in bytes.
+    size: u64,
     /// The screen that someone began it on.
     place: Pane,
     /// Until all of it is here.
@@ -154,9 +157,24 @@ pub(crate) struct Playing {
 impl Playing {
     /// Whether this screen shows it: where it began, or one of the file itself.
     fn is_on(&self, pane: &Pane) -> bool {
-        let is_own = |own: &Id| *own == self.file;
-        *pane == self.place
-            || matches!(pane, Pane::File(_, own) | Pane::Film(_, own) if is_own(own))
+        let is_own = match (&self.file, pane) {
+            (What::Message(file, _), Pane::File(_, own) | Pane::Film(_, own)) => file == own,
+            (
+                What::Drive(file, _),
+                Pane::Drive(drive::Pane::File(own) | drive::Pane::Film(own)),
+            ) => file == own,
+            _ => false,
+        };
+        is_own || *pane == self.place
+    }
+
+    /// Whether it is this one. A newer version of a file in Drive doesn't end the one that plays.
+    fn is(&self, account: u64, file: &What) -> bool {
+        let is_same = match (&self.file, file) {
+            (What::Drive(own, _), What::Drive(other, _)) => own == other,
+            (own, other) => own == other,
+        };
+        self.account == account && is_same
     }
 }
 
@@ -186,7 +204,7 @@ impl Client {
     }
 
     /// Someone presses Play, in the row of a message or on the screen of the file.
-    pub(crate) fn play(&mut self, account: u64, file: &Id, now: Now) -> Vec<Do> {
+    pub(crate) fn play(&mut self, account: u64, file: &What, now: Now) -> Vec<Do> {
         if self.is_in_call() {
             self.tell(IN_CALL);
             return vec![];
@@ -200,12 +218,7 @@ impl Client {
         let (Some(owner), Some(size), Some(place)) = (owner, size, place) else {
             return vec![];
         };
-        let mut load = None;
-        let out = self.files(account, now, |talks, accounts| {
-            let (number, step) = talks.load(accounts, file, Variant::Original, now);
-            load = Some(number);
-            step
-        });
+        let (load, out) = self.load(account, file, 0, now);
         if let Some(load) = load {
             // Before its first part, which can be among the chores already.
             let fetch = Chore::Fetch {
@@ -218,6 +231,7 @@ impl Client {
             self.playing = Some(Playing {
                 account,
                 file: file.clone(),
+                size,
                 place,
                 load: Some(load),
                 is_early: false,
@@ -228,10 +242,17 @@ impl Client {
     }
 
     /// Nothing if it isn't there any more, or this person may not see it.
-    fn size_of(&self, account: u64, file: &Id) -> Option<u64> {
-        match self.rooms.talks(account)?.file(file) {
-            About::Here(file) => Some(file.size),
-            _ => None,
+    fn size_of(&self, account: u64, file: &What) -> Option<u64> {
+        match file {
+            What::Message(file, Variant::Original) => match self.rooms.talks(account)?.file(file) {
+                About::Here(file) => Some(file.size),
+                _ => None,
+            },
+            What::Drive(file, _) => {
+                let drive = self.sections.drive.of(account)?.drive();
+                u64::try_from(drive.file(file)?.file()?.size).ok()
+            }
+            What::Message(..) | What::Page(..) => None,
         }
     }
 
@@ -242,10 +263,21 @@ impl Client {
         }
     }
 
+    /// Nobody asks for the rest of it any more.
+    fn leave_load(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+        if drive::is_load(load) {
+            return self.leave_of_drive(account, load, now);
+        }
+        self.rooms.stop(account, load);
+        vec![]
+    }
+
     /// The rest needn't come any more. A player that waits for it is let go.
     fn end_load(&mut self, account: u64, load: Option<u64>) {
         if let Some(load) = load {
-            self.rooms.stop(account, load);
+            // This can come from what goes through everything that waits, which sends it too.
+            let out = self.leave_load(account, load, self.now);
+            self.owed.extend(out);
             self.rooms.chores.push(Chore::Drop { account, load });
         }
     }
@@ -289,6 +321,9 @@ impl Client {
         };
         if let Some(next) = next {
             // Whoever waits for a part decides which one comes.
+            if drive::is_load(load) {
+                return self.wants_of_drive(account, load, next, now);
+            }
             return self.files(account, now, |talks, accounts| {
                 talks.wrote_and_wants(accounts, load, next, now)
             });
@@ -296,8 +331,7 @@ impl Client {
         if let Some(own) = &mut self.playing {
             own.load = None;
         }
-        self.rooms.stop(account, load);
-        let mut out = vec![];
+        let mut out = self.leave_load(account, load, now);
         self.settled(&mut out, now);
         out
     }
@@ -349,50 +383,66 @@ impl Client {
         }
     }
 
-    /// Nothing for a file that no player could have.
+    /// Of a file in a message. Nothing for one that no player could have.
     pub(crate) fn how_it_plays(&self, account: u64, file: &Id, kind: Option<Of>) -> Option<Stage> {
         kind.filter(|kind| matches!(kind, Of::Video | Of::Sound))?;
-        let own = self.playing.as_ref();
-        let own = own.filter(|own| own.account == account && own.file == *file);
-        Some(match own.map(|own| &own.state) {
-            None => Stage::Idle,
-            Some(State::Loading(done) | State::Waiting(done)) => {
+        Some(self.stage(account, &What::message(file)))
+    }
+
+    fn stage(&self, account: u64, file: &What) -> Stage {
+        let own = self.playing.as_ref().filter(|own| own.is(account, file));
+        let Some(own) = own else { return Stage::Idle };
+        match &own.state {
+            State::Loading(done) | State::Waiting(done) => {
                 // In steps of ten, because a screen reader says each of them.
-                let all = self.size_of(account, file).unwrap_or_default();
-                let tenths = u128::from(*done) * 10 / u128::from(all.max(1));
-                Stage::Loading(format!("Loading, {}% of {}", tenths.min(9) * 10, size(all)))
+                let tenths = u128::from(*done) * 10 / u128::from(own.size.max(1));
+                let all = size(own.size);
+                Stage::Loading(format!("Loading, {}% of {all}", tenths.min(9) * 10))
             }
-            Some(State::There(_)) => Stage::There,
-            Some(State::Failed(why)) => Stage::Failed(why.clone()),
-        })
+            State::There(_) => Stage::There,
+            State::Failed(why) => Stage::Failed(why.clone()),
+        }
+    }
+
+    /// Puts the button and the player onto the screen of a film or a sound in Drive.
+    pub(crate) fn with_player(&self, account: u64, file: &What, view: &mut View) {
+        let stage = self.stage(account, file);
+        if let Some((does, label)) = stage.press(account, file) {
+            let button = match stage {
+                Stage::Idle => Button::main(does, label),
+                _ => Button::other(does, label),
+            };
+            view.shape.buttons.insert(0, button);
+        }
+        if let Some(words) = stage.words() {
+            view.status = Some(words.to_owned());
+        }
+        // The version that plays, also if there is a newer one by now. It stays the same screen.
+        let own = self.playing.as_ref().filter(|_| stage == Stage::There);
+        view.shape.plays = own.map(|own| (account, own.file.clone()));
     }
 
     /// Another number for a message whenever its film or its sound is further. Zero for all that
     /// play nothing.
     pub(crate) fn plays_look(&self, account: u64, files: &[Id]) -> u64 {
         let own = self.playing.as_ref();
-        let own = own.filter(|own| own.account == account && files.contains(&own.file));
-        let Some(own) = own else { return 0 };
-        let look = self.how_it_plays(account, &own.file, Some(Of::Sound));
+        let own = own.filter(|own| own.account == account);
+        let Some(What::Message(file, _)) = own.map(|own| &own.file) else {
+            return 0;
+        };
+        if !files.contains(file) {
+            return 0;
+        }
+        let look = self.how_it_plays(account, file, Some(Of::Sound));
         let mut hasher = DefaultHasher::new();
-        (&own.file, look).hash(&mut hasher);
+        (file, look).hash(&mut hasher);
         hasher.finish()
     }
 
     /// The film alone, as large as the window. Where nothing plays, the file's own screen says
     /// why.
     pub(crate) fn film(&self, account: u64, file: &Id, notice: Option<String>) -> View {
-        let mut view = self.file(account, file, notice);
-        if view.shape.plays.is_some() {
-            view.shape = Shape {
-                title: view.shape.title,
-                goes_back: true,
-                plays: view.shape.plays,
-                is_film: true,
-                ..Shape::default()
-            };
-        }
-        view
+        alone(self.file(account, file, notice))
     }
 
     /// Ends it once its screens are closed, or this person may not see the file any more.
@@ -406,6 +456,20 @@ impl Client {
             self.stop_playing();
         }
     }
+}
+
+/// Only the film of such a screen, if one plays there.
+pub(crate) fn alone(mut view: View) -> View {
+    if view.shape.plays.is_some() {
+        view.shape = Shape {
+            title: view.shape.title,
+            goes_back: true,
+            plays: view.shape.plays,
+            is_film: true,
+            ..Shape::default()
+        };
+    }
+    view
 }
 
 #[cfg(test)]

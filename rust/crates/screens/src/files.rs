@@ -716,7 +716,8 @@ impl Client {
         let is_there = stage == Some(Stage::There);
         if let Some(stage) = &stage {
             status = stage.words().map(str::to_owned);
-            buttons.extend(stage.press(account, id).map(|(does, label)| match stage {
+            let press = stage.press(account, &What::message(id));
+            buttons.extend(press.map(|(does, label)| match stage {
                 Stage::Idle => Button::main(does, label),
                 _ => Button::other(does, label),
             }));
@@ -745,7 +746,7 @@ impl Client {
                 is_list: false,
                 spot: None,
                 picture: (file.kind == Some(Kind::Picture)).then(|| (account, What::message(id))),
-                plays: is_there.then(|| (account, id.clone())),
+                plays: is_there.then(|| (account, What::message(id))),
                 ..Shape::default()
             },
             status: notice.or(status),

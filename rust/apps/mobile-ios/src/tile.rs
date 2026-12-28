@@ -4,6 +4,7 @@ use std::rc::Rc;
 use aulora_api::Id;
 use aulora_screens::chat::{Does, Room};
 use aulora_screens::files::{File, fit};
+use aulora_screens::pictures::What;
 use aulora_screens::playing::Stage as How;
 use aulora_screens::standing::stand_in;
 use aulora_screens::view::{Action, Typed};
@@ -155,7 +156,7 @@ impl Tile {
             pin(&words, &line, f64::from(tokens::space(2)), mtm);
             column.addArrangedSubview(&line);
         }
-        if let Some((does, title)) = plays.press(self.account, &self.file.id) {
+        if let Some((does, title)) = plays.press(self.account, &What::message(&self.file.id)) {
             let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
             look.setBaseForegroundColor(Some(&color(|p| p.accent_text)));
             letter(&look);

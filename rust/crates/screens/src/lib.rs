@@ -1070,8 +1070,13 @@ impl Client {
             }
             Action::Play(account, file) => return self.play(*account, file, now),
             Action::Watch(account, file) => {
-                self.panes
-                    .push(*account, Pane::Film(*account, file.clone()));
+                let film = match file {
+                    What::Message(file, _) => Pane::Film(*account, file.clone()),
+                    What::Drive(file, _) | What::Page(file, ..) => {
+                        Pane::Drive(drive::Pane::Film(file.clone()))
+                    }
+                };
+                self.panes.push(*account, film);
                 return vec![];
             }
             Action::StopPlaying => {

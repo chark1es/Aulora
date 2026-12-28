@@ -1033,6 +1033,25 @@ impl Desk {
         }
     }
 
+    /// The same, and a player wants the part next that begins at `from`.
+    pub fn wants(
+        &mut self,
+        accounts: &mut Accounts,
+        (load, from): (u64, u64),
+        now: Now,
+    ) -> Outcome {
+        let state = self.loads.get_mut(load).map(|load| &mut load.state);
+        let Some(State::Coming(part)) = state else {
+            return Outcome::default();
+        };
+        match part.take() {
+            Some(part) => self.call(accounts, now, |drive, now| {
+                drive.wrote_and_wants(part, from, now)
+            }),
+            None => Outcome::default(),
+        }
+    }
+
     /// Nobody wants the rest any more.
     pub fn stop(&mut self, accounts: &mut Accounts, load: u64, now: Now) -> Outcome {
         if self.loads.remove(load).is_none() {
@@ -1550,7 +1569,12 @@ impl Pane {
             }
             Self::Handing(load) => wanted.handing.push(*load),
             Self::Moving | Self::Transfer(_) => {}
-            Self::File(_) | Self::About(_) | Self::Row(..) | Self::Page(..) | Self::Sharing(_) => {}
+            Self::File(_)
+            | Self::Film(_)
+            | Self::About(_)
+            | Self::Row(..)
+            | Self::Page(..)
+            | Self::Sharing(_) => {}
         }
         if let Some(file) = self.file()
             && !wanted.files.contains(file)

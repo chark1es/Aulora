@@ -1,7 +1,7 @@
 //! The offline demo for the stores, with the real client and nothing in between.
 
 use super::*;
-use crate::files::Chore;
+use crate::{files::Chore, pictures::What};
 
 impl Phone {
     /// Without any account, and with a server only in the phone itself.
@@ -151,7 +151,7 @@ fn the_demo_has_a_film_and_a_sound_that_come_whole() {
         let shape = view(&mut phone.client).shape;
         let words: Vec<_> = shape.buttons.iter().map(|b| b.label.as_str()).collect();
         assert_eq!(words, ["Play", "Save"], "{}", shape.title);
-        phone.act(&Action::Play(phone.account, id(file)));
+        phone.act(&Action::Play(phone.account, What::message(&id(file))));
         let parts = phone
             .client
             .chores()

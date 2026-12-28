@@ -52,6 +52,7 @@ use crate::{
     chat::Hint,
     files::Page,
     pictures::What,
+    playing,
     rows::List,
     sections::Outcome,
     view::{Action, Badge, Button, Kind, Row, Shape, Spot, View, Wide},
@@ -64,6 +65,8 @@ pub enum Pane {
     Home,
     List(Place),
     File(Id),
+    /// The film of it that plays, as large as the window.
+    Film(Id),
     /// What is known about a file, and what someone can do with it.
     About(Id),
     /// Everything in one row of a table: the file, the table and the row.
@@ -160,6 +163,7 @@ impl Pane {
                 | Self::Handing(_)
                 | Self::Transfer(_)
                 | Self::Linking(_)
+                | Self::Film(_)
                 | Self::Ending(..)
         )
     }
@@ -181,6 +185,7 @@ impl Pane {
     fn file(&self) -> Option<&Id> {
         match self {
             Self::File(id)
+            | Self::Film(id)
             | Self::About(id)
             | Self::Row(id, ..)
             | Self::Page(id, _)
@@ -536,6 +541,14 @@ fn state(desk: &Desk, sheet: &Sheet) -> Option<String> {
     }
 }
 
+/// The version of this file that a player can get, if it is a film or a sound.
+fn playable(desk: &Desk, id: &Id) -> Option<What> {
+    let sheet = desk.drive().file(id)?;
+    let (file, shown) = (sheet.file()?, sheet.shown()?);
+    let plays = shown.bytes && matches!(shown.viewer, Viewer::Film | Viewer::Sound);
+    plays.then(|| What::Drive(id.clone(), file.revision))
+}
+
 fn opened(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> View {
     let number = account.number;
     let drive = desk.drive();
@@ -560,14 +573,16 @@ fn opened(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> Vie
     let more = open(number, Pane::About(id.clone()));
     buttons.push(Button::other(more, "Details"));
     let detail = format!("{}, {}", sort(file), weight(file));
-    if shown.is_some_and(|shown| shown.viewer == Viewer::Picture) {
+    let picture = shown.is_some_and(|shown| shown.viewer == Viewer::Picture);
+    let picture = picture.then(|| (number, What::Drive(id.clone(), file.revision)));
+    if picture.is_some() || playable(desk, id).is_some() {
         return View {
             shape: Shape {
                 title,
                 text: Some(detail),
                 buttons,
                 goes_back: true,
-                picture: Some((number, What::Drive(id.clone(), file.revision))),
+                picture,
                 ..Shape::default()
             },
             status,
@@ -792,7 +807,7 @@ impl Client {
         let mut view = match pane {
             Pane::Home => home(own, numbers, desk),
             Pane::List(place) => shelf(own, numbers, desk, place),
-            Pane::File(file) => opened(own, numbers, desk, file),
+            Pane::File(file) | Pane::Film(file) => opened(own, numbers, desk, file),
             Pane::About(file) => {
                 let offset: Offset<'_> = &self.zone.offset;
                 let when = (crate::people::time(own, now), offset);
@@ -827,6 +842,14 @@ impl Client {
                 whole_row(own, numbers, (doc, *table, *row), what)
             }
         };
+        if let Pane::File(file) | Pane::Film(file) = pane
+            && let Some(what) = playable(desk, file)
+        {
+            self.with_player(account, &what, &mut view);
+        }
+        if let Pane::Film(_) = pane {
+            view = playing::alone(view);
+        }
         view.status = notice.or(view.status);
         Some(view)
     }
@@ -986,12 +1009,34 @@ impl Client {
         out
     }
 
-    pub(crate) fn stop_of_drive(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+    /// A player has the last part, and wants the one that begins at `from`.
+    pub(crate) fn wants_of_drive(
+        &mut self,
+        account: u64,
+        load: u64,
+        from: u64,
+        now: Now,
+    ) -> Vec<Do> {
+        let Some(desk) = self.sections.drive.of_mut(account) else {
+            return vec![];
+        };
+        let outcome = desk.wants(&mut self.accounts, (load, from), now);
+        let mut out = self.take(outcome);
+        self.settled(&mut out, now);
+        out
+    }
+
+    /// Only stops it. What comes of that still has to go through [`Client::settled`].
+    pub(crate) fn leave_of_drive(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
         let Some(desk) = self.sections.drive.of_mut(account) else {
             return vec![];
         };
         let outcome = desk.stop(&mut self.accounts, load, now);
-        let mut out = self.take(outcome);
+        self.take(outcome)
+    }
+
+    pub(crate) fn stop_of_drive(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+        let mut out = self.leave_of_drive(account, load, now);
         self.settled(&mut out, now);
         out
     }
