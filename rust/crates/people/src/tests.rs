@@ -206,8 +206,9 @@ impl App {
             });
         }
         // The names in the lists aren't what these tests are about.
+        let own = ["people.sections", "people.directory", "people.note"];
         self.waiting
-            .retain(|(_, name, _)| name.starts_with("people.d"));
+            .retain(|(_, name, _)| own.contains(&name.as_str()));
     }
 
     fn event(&mut self, stream: &str, kind: &str, data: Value) {

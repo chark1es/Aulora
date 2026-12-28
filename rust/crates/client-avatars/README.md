@@ -11,6 +11,9 @@ Every app draws it by itself from a text that never changes. Nothing is stored o
 `svg(text)` returns an SVG file with 100 by 100 units and no background. People get a circle, and workspaces a square
 whose corners are rounded by 30 % of its width, both on the colour `surface-3`.
 
+`drawing(text)` returns the same picture as shapes, for an app that can't draw SVG: circles and paths with their colour,
+the body first and then the eyes.
+
 The rules and numbers are those of [Blobatar](https://blobatar.dev) 2.7.0, which 1.x uses, so everybody keeps their
 picture. Its licence is in [`LICENSE-blobatar.txt`](LICENSE-blobatar.txt). Its movements and expressions aren't here.
 

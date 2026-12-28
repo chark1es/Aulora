@@ -84,7 +84,7 @@ fn another_device_never_loses_its_words_unasked() {
     app.people.insist_note(&id("theo"));
     app.save_note();
     assert_eq!(app.last("people.write_note").1["body"], "mine");
-    app.fail("people.write_note", Code::Unavailable);
+    app.fail("people.write_note", Code::Expired);
     // It may have worked, so the server is asked, and the words stay.
     assert!(app.note().problem.unwrap().contains("may have worked"));
     assert_eq!(app.asked(), ["people.note"]);

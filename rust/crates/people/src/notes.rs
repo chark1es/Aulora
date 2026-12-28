@@ -140,9 +140,8 @@ impl Note {
 
     fn has(&mut self, text: String) {
         // The server removes a note of mere spaces.
-        let is_same = |draft: &Draft| {
-            draft.text == text || (text.is_empty() && draft.text.trim().is_empty())
-        };
+        let is_same =
+            |draft: &Draft| draft.text == text || (text.is_empty() && draft.text.trim().is_empty());
         if self.draft.as_ref().is_some_and(is_same) {
             self.draft = None;
         }
