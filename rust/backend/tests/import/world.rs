@@ -49,15 +49,6 @@ macro_rules! stubs {
 stubs! {
     Storage = "files", "_storage";
     ServerFiles = "files", "server";
-    ServerAdmin = "admin", "server";
-    InstanceFiles = "files", "instanceSettings";
-    InstancePeople = "people", "instanceSettings";
-    InstanceAdmin = "admin", "instanceSettings";
-    Overrides = "admin", "envOverrides";
-    Backups = "admin", "backups";
-    ReportKeys = "admin", "licenseReportKeys";
-    Activity = "admin", "licenseActivity";
-    UsageMonths = "admin", "licenseUsageMonths";
     Profiles = "people", "members";
     Messages = "chat", "messages";
     Participants = "chat", "threadParticipants";
@@ -251,6 +242,7 @@ impl World {
                 "factors" => "- 'totp_secret' - 'backup_codes'",
                 "encryption_keys" => "- 'key_check'",
                 "channels" => "- 'name'",
+                "license" => "- 'key_sealed'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

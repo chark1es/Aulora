@@ -4,6 +4,7 @@
 //! **For other features.** Call [`record`] when a member shows presence or
 //! sends a message. Never ask whether there is a license before you let
 //! someone do something.
+mod import;
 mod proof;
 mod refresh;
 mod report;
@@ -395,7 +396,7 @@ impl Answer for GetLicense {
 }
 
 pub fn module() -> Module {
-    Module::new()
+    let module = Module::new()
         .migration(
             1510,
             "licensing",
@@ -413,7 +414,8 @@ pub fn module() -> Module {
             Router::new()
                 .route(path::KEY, post(set_key))
                 .route(path::VERIFY, post(verify)),
-        )
+        );
+    import::importers(module)
 }
 
 #[cfg(test)]

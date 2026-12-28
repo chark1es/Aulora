@@ -19,6 +19,7 @@ mod target;
 
 pub use check::Problems;
 pub use fields::{Mask, Ms, Whole};
+pub(crate) use identity::oldest;
 pub use report::Report;
 pub use run::{Interrupted, run, verify};
 pub use source::{Manifest, Source};

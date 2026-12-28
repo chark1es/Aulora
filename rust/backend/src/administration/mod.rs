@@ -7,6 +7,7 @@
 mod backups;
 mod checkup;
 mod counts;
+mod import;
 mod jobs;
 mod overview;
 mod settings;
@@ -45,7 +46,7 @@ impl Stream for Feed {
 }
 
 pub fn module() -> Module {
-    Module::new()
+    let module = Module::new()
         .migration(
             1500,
             "administration",
@@ -62,5 +63,6 @@ pub fn module() -> Module {
         .command::<SetStorage>()
         .job::<checkup::Checkup>()
         .job::<checkup::Now>()
-        .routes(Router::new().route(path::SETTINGS, post(settings::change)))
+        .routes(Router::new().route(path::SETTINGS, post(settings::change)));
+    import::importers(module)
 }

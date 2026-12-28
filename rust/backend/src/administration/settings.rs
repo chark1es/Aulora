@@ -38,7 +38,7 @@ enum Kind {
 }
 
 /// Which ones are secret is said once, in the operator's list of settings.
-struct Variable {
+pub(super) struct Variable {
     key: &'static str,
     kind: Kind,
 }
@@ -67,7 +67,7 @@ static CATALOG: [Variable; 8] = [
 /// address that an owner typed.
 const RELAY: [&str; 2] = ["PUSH_RELAY_URL", "PUSH_RELAY_TOKEN"];
 
-fn context(key: &str) -> Context {
+pub(super) fn context(key: &str) -> Context {
     Context::new(scope::ENV_OVERRIDE).record(key)
 }
 
@@ -231,7 +231,7 @@ impl Handle for SetStorage {
     }
 }
 
-fn known(key: &str) -> Result<&'static Variable> {
+pub(super) fn known(key: &str) -> Result<&'static Variable> {
     CATALOG
         .iter()
         .find(|variable| variable.key == key)
@@ -240,7 +240,7 @@ fn known(key: &str) -> Result<&'static Variable> {
 
 /// The value as it is stored, or what is wrong with it. The message never
 /// repeats the value.
-fn normalized(variable: &Variable, raw: &str) -> Result<String> {
+pub(super) fn normalized(variable: &Variable, raw: &str) -> Result<String> {
     let value = raw.trim();
     let bad = |message: String| Err(Error::invalid(format!("{}: {message}", variable.key)));
     if value.is_empty() || value.len() > MAX_VALUE || value.chars().any(char::is_control) {

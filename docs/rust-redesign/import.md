@@ -71,7 +71,7 @@ import can't run or be verified again.
 | Part | Meaning |
 | --- | --- |
 | Rejected rows | Damage. Verification fails until you add `--accept-rejected <number>` with their exact number |
-| Leftovers | Rows that 1.x didn't use either, such as a password whose account is gone |
+| Leftovers | Rows that nobody misses, each with its reason, such as a password whose account is gone |
 | References to something that is gone | The row is there without the part that named it |
 | People for whom something changes as announced | [Changes from 1.x](changes-from-1x.md#import) explains each |
 | People for whom something changes, and shouldn't | Always stops the move |
@@ -152,24 +152,31 @@ impl Import for Reactions {
 
 Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
-permissions, bans, invites, the audit log and the key registry.
+permissions, bans, invites, the audit log, the key registry, the commercial license with its reports,
+and the server's other settings with the storage limits.
 
 | Feature | Still has to import |
 | --- | --- |
 | chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
-| files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
-| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
+| files | `_storage`, `files`, the logo in `server` |
+| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs` |
 | meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
 | board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
 | github | `kanbanGithub` |
 | notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |
 | bots | Code and tokens in `bots`, `botFiles`, `botLogs`, `botMcpTokens`, `webhooks` |
-| admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report
 counts its rows. A table that isn't in `tables.rs` stops the import.
 
 `threadParticipants` can be incomplete, so rebuild it from the messages.
+
+**The license** stays with the installation, because the workspace keeps its ID. An import, its verification
+and a rehearsal never ask the licensing server. The real server asks when it starts, and sends the reports
+that 1.x still owed.
+
+**The push relay in the panel** stays behind, and the report says why: 1.x only showed it, and here it could
+stop push that works. Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as on the old server.
 
 ## Before the real move
 

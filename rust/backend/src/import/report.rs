@@ -266,7 +266,7 @@ impl fmt::Display for Report {
         }
         for (kind, title) in [
             ("rejected", "Rejected rows"),
-            ("left", "Leftovers that 1.x didn't use either"),
+            ("left", "Leftovers that nobody misses"),
             ("unresolved", "References to something that is gone"),
             ("noted", "Good to know"),
             ("expected", "People for whom something changes as announced"),
