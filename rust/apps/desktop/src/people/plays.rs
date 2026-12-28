@@ -216,7 +216,7 @@ impl People {
                 }
                 let Some(next) = next else { return };
                 this.talk(number, cx, |talks, accounts, now| {
-                    talks.go_on(accounts, load, next, now)
+                    talks.wrote_and_wants(accounts, load, next, now)
                 });
             });
         })

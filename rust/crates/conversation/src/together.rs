@@ -1649,12 +1649,12 @@ fn a_download_comes_in_parts_and_asks_for_a_new_address() {
     });
     app.fetched(206, vec![7; usize::try_from(PART).unwrap()]);
     assert!(!app.parts.remove(0).is_last);
-    app.call(|talks, accounts, now| talks.go_on(accounts, load, PART, now));
+    app.call(|talks, accounts, now| talks.wrote_and_wants(accounts, load, PART, now));
     assert_eq!(app.fetches[0].2, Some(PART..SIZE));
     app.fetched(206, vec![7; 5]);
     let end = app.parts.remove(0);
     assert_eq!((end.from, end.is_last), (PART, false));
-    app.call(|talks, accounts, now| talks.go_on(accounts, load, 0, now));
+    app.call(|talks, accounts, now| talks.wrote_and_wants(accounts, load, 0, now));
     assert_eq!(app.fetches[0].2, Some(0..PART));
     app.fetched(206, vec![7; usize::try_from(PART).unwrap()]);
     let first = app.parts.remove(0);
