@@ -8,7 +8,7 @@ pub const SCHEME: &str = "aulora";
 const MAX_NAME: usize = 32;
 const MAX_ID: usize = 128;
 /// Longer than any valid link, so a hostile one is refused before parsing.
-const MAX_LINK: usize = 1024;
+pub const MAX_LINK: usize = 1024;
 
 /// Why a route or link was refused. The text of a link is never repeated,
 /// since it can come from any web page.

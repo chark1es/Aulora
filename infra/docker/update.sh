@@ -92,6 +92,10 @@ apply_plan() {
   fi
   if [ "$apply" = "fast-forward" ]; then
     is_release_tag "$tag" || { fail "refusing tag: $tag"; return 1; }
+    [ "${tag%%.*}" = "v${source%%.*}" ] || {
+      fail "refusing to go from $source to $tag: a new major version is no update"
+      return 1
+    }
     log "fast-forwarding to $tag"
     GIT_TERMINAL_PROMPT=0 git -C "$REPO" fetch --tags --force origin
     git -C "$REPO" rev-parse --verify "${tag}^{commit}" >/dev/null 2>&1 || {

@@ -1,9 +1,15 @@
 //! M0a desktop shell. Optional synthetic M0b stream.
+#[cfg(target_os = "linux")]
+mod activation;
 mod assets;
 mod board;
 mod chat;
 mod commands;
 pub mod diagnostics;
+mod dialog;
+#[cfg(target_os = "linux")]
+pub use activation::activate_with;
+pub use dialog::use_own_dialogs;
 mod document;
 mod drafts;
 pub mod features;
@@ -12,19 +18,19 @@ mod input;
 mod layout;
 mod lookup;
 mod menus;
-pub use menus::{CallState, MenuState, RunCommand, dock_menu, menu_bar, menu_keys};
+pub use menus::{CallState, MenuState, RunCommand, bind_menu_keys, dock_menu, menu_bar};
 mod navigation;
 mod notes;
 mod overlay;
 mod schedule;
 pub mod settings;
-pub use commands::{CloseRequested, QuitRequested};
+pub use commands::{CloseRequested, QuitRequested, Which, Work};
 use overlay::{Menu, Opener, Popup};
 mod preview;
 pub mod profile;
 mod replay;
 mod restore;
-pub use restore::MoveToWindow;
+pub use restore::{MAX_LAYOUT, MoveToWindow};
 mod rows;
 use rows::{ListState, list};
 mod scale;
@@ -200,7 +206,12 @@ struct Views {
     tabs: HashMap<Tab, FocusHandle>,
     closes: HashMap<Tab, FocusHandle>,
     routes: HashMap<Tab, Tab>,
+    /// What screens have named their tabs. See [`Shell::tab_title`].
+    titles: HashMap<Tab, SharedString>,
     screens: HashMap<Tab, std::rc::Rc<dyn features::Screen>>,
+    /// Which screen each tab has now, by a number that is never used again.
+    mounts: HashMap<Tab, u64>,
+    mounted: u64,
     editors: HashMap<Tab, drafts::Editor>,
     drafts: HashMap<drafts::DraftKey, SharedString>,
     replies: HashMap<drafts::DraftKey, SharedString>,
@@ -239,6 +250,7 @@ pub struct Shell {
     query: Entity<input::TextInput>,
     search: Entity<input::TextInput>,
     lookup: lookup::Search,
+    copies: lookup::Copies,
     views: Views,
     shared_chat: Option<Entity<drafts::SharedChat>>,
     profile: Entity<profile::Profile>,
@@ -246,6 +258,10 @@ pub struct Shell {
     notes: Entity<Vec<aulora_notes::Notes>>,
     schedules: Entity<Vec<aulora_schedule::Schedule>>,
     move_pending: bool,
+    /// Unsaved work that someone has agreed to lose.
+    let_go: Vec<commands::Work>,
+    /// The question about unsaved work is on screen, so don't ask it twice.
+    asking: bool,
     /// The pane command came from an arrow key, which stops at the edge.
     arrow_pane: bool,
     /// The next frame moves focus to the active tab, whose place was taken.
@@ -259,10 +275,11 @@ pub struct Shell {
     context: Opener,
     server: usize,
     sessions: HashMap<usize, Session>,
+    /// The saved lines of servers that weren't there when it was restored.
+    absent: Vec<String>,
     directory_overlay: Option<Tab>,
-    call: bool,
-    muted: bool,
-    deafened: bool,
+    /// Shared by every window, like the profile. There is one call at a time.
+    call: Entity<CallState>,
     feedback: Feedback,
     divider: FocusHandle,
     tick: thread::Endpoint,
@@ -273,9 +290,16 @@ pub struct Shell {
     // Session sends follow the common fixture, separately for each server.
     reactions: Entity<chat::Reactions>,
     design_tail: Vec<Vec<chat::Message>>,
+    /// A run with `--reader`, whose keys insert invented messages.
+    reader: bool,
     incoming: bool,
     prepended: bool,
     server_list: bool,
+    tiles: [FocusHandle; FEATURES.len()],
+    rail_column: navigation::Column,
+    server_tiles: Vec<FocusHandle>,
+    join_server: FocusHandle,
+    server_column: navigation::Column,
     theme: Theme,
     /// What the operating system uses, kept current for [`Theme::System`].
     system: Scheme,
@@ -339,8 +363,11 @@ impl Shell {
         })
         .detach();
         cx.observe_window_activation(window, |this, w, cx| {
-            if !w.is_window_active() && this.menu().is_some() {
-                this.dismiss(w, cx);
+            if !w.is_window_active() {
+                this.lookup.left();
+                if this.menu().is_some() {
+                    this.dismiss(w, cx);
+                }
             }
             this.live_activation(w, cx);
         })
@@ -352,6 +379,14 @@ impl Shell {
         let input = input::composer(cx, "Message #design-review");
         window.focus(&input.focus_handle(cx), cx);
         let live = chat::Connection::open(cx);
+        let trace = trace::Trace::from_env();
+        let messages = if live.is_some() {
+            vec![]
+        } else if trace.as_ref().is_some_and(trace::Trace::long) {
+            chat::long_history(chat::LONG)
+        } else {
+            chat::fixture()
+        };
         let mut shell = Self {
             workspace: fixture::workspace(),
             saved_ratio: INITIAL_RATIO,
@@ -364,6 +399,7 @@ impl Shell {
             query: Self::observe_popups(window, cx),
             search: Self::search_field(window, cx),
             lookup: lookup::Search::default(),
+            copies: Default::default(),
             views: Views::default(),
             shared_chat: None,
             profile: cx.new(|_| profile::Profile::default()),
@@ -371,6 +407,8 @@ impl Shell {
             notes: cx.new(|_| Default::default()),
             schedules: cx.new(|_| Default::default()),
             move_pending: false,
+            asking: false,
+            let_go: Vec::new(),
             arrow_pane: false,
             refocus: false,
             held: false,
@@ -379,10 +417,13 @@ impl Shell {
             context: Opener::new(cx),
             server: 0,
             sessions: HashMap::new(),
+            absent: Vec::new(),
             directory_overlay: None,
-            call: true,
-            muted: false,
-            deafened: false,
+            // The sample starts in one.
+            call: cx.new(|_| CallState {
+                active: true,
+                ..Default::default()
+            }),
             feedback: Feedback::default(),
             input,
             divider: cx.focus_handle().tab_stop(true),
@@ -390,18 +431,26 @@ impl Shell {
             anchor: Default::default(),
             reactions: cx.new(|_| Default::default()),
             design_tail: Default::default(),
-            messages: live.as_ref().map_or_else(chat::fixture, |_| vec![]),
+            messages,
             live,
+            // Select the reader diagnosis.
+            // nosemgrep: rust.lang.security.args.args
+            reader: std::env::args().any(|s| s == "--reader"),
             incoming: false,
             prepended: false,
             server_list: false,
+            tiles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            rail_column: Default::default(),
+            server_tiles: Vec::new(),
+            join_server: cx.focus_handle().tab_stop(true),
+            server_column: Default::default(),
             theme: Theme::default(),
             system: Self::observe_system(window, cx),
             resizing: None,
             nested: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             #[cfg(test)]
             frames: 0,
-            trace: trace::Trace::from_env(),
+            trace,
             observer: None,
         };
         shell.fit_servers(SERVERS.len(), cx);
@@ -419,10 +468,9 @@ impl Shell {
     // keeps its own selection, filter, editor and scroll position.
     fn observe_work(&self, cx: &mut Context<Self>) {
         cx.observe(&self.reactions, |_, _, cx| cx.notify()).detach();
-        cx.observe(&self.profile, |shell, profile, cx| {
-            let count = profile.read(cx).servers.len();
-            shell.fit_servers(count, cx);
-            shell.leave_samples(cx);
+        cx.observe(&self.call, |_, _, cx| cx.notify()).detach();
+        cx.observe(&self.profile, |shell, _, cx| {
+            shell.follow_profile(cx);
             cx.notify();
         })
         .detach();
@@ -494,15 +542,19 @@ impl Shell {
                     .update(cx, |field, cx| field.record_composition(w, cx))
             }
             // Print a diagnostic for the active accessibility tree.
-            // nosemgrep: rust.lang.security.args.args
-            "f10" if std::env::args().any(|s| s == "--reader") => {
+            "f10" if self.reader => {
                 if let Some(snapshot) = w.debug_a11y_tree_json().filter(|_| w.is_a11y_active()) {
                     println!("{snapshot}");
                 } else {
                     eprintln!("Accessibility inactive. Enable the platform reader first.");
                 }
             }
-            "f8" | "f9" if self.input.focus_handle(cx).is_focused(w) => {
+            // Only in the offline fixture. A live row needs a delivery state.
+            "f8" | "f9"
+                if self.reader
+                    && self.live.is_none()
+                    && self.input.focus_handle(cx).is_focused(w) =>
+            {
                 self.reader_message(key == "f8", cx)
             }
             _ => return false,

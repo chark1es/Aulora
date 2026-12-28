@@ -152,3 +152,13 @@ test("release docs mention the additive owner list", () => {
   const releases = readFileSync(join(REPO_ROOT, "docs", "releases.md"), "utf8");
   assert.match(releases, /ownerIds|multiple owners/i);
 });
+
+test("setup and the backup runner pass values to `convex env set` through stdin", () => {
+  for (const script of ["setup/entrypoint.sh", "backup/entrypoint.sh"]) {
+    const lines = readFileSync(join(DOCKER_DIR, script), "utf8")
+      .split("\n")
+      .filter((line) => /^\s*[^#\s].*convex env set/.test(line));
+    assert.equal(lines.length, 1, script);
+    assert.match(lines[0], /printf '%s' "\$\w+" \| convex env set \S+ >\/dev\/null$/);
+  }
+});

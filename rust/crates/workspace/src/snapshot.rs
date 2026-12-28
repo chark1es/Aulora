@@ -7,18 +7,31 @@ use std::fmt::Write;
 use std::str::SplitWhitespace;
 
 impl Workspace {
-    pub fn snapshot(&self, mut tab: impl FnMut(TabId) -> String) -> Option<String> {
+    pub fn snapshot(&self, tab: impl FnMut(TabId) -> String) -> Option<String> {
+        self.snapshot_of(|_| true, tab)
+    }
+
+    /// Leaves out the tabs that `keep` refuses. The active tab of each leaf
+    /// always stays, so the panes stay as they are.
+    pub fn snapshot_of(
+        &self,
+        keep: impl Fn(TabId) -> bool,
+        mut tab: impl FnMut(TabId) -> String,
+    ) -> Option<String> {
         fn write_node(
             node: &Node,
             out: &mut String,
+            keep: &impl Fn(TabId) -> bool,
             tab: &mut impl FnMut(TabId) -> String,
         ) -> Option<()> {
             match node {
                 Node::Leaf(leaf) => {
-                    let active = leaf.tabs.iter().position(|id| *id == leaf.active)?;
-                    write!(out, " L {} {active} {}", leaf.id.0, leaf.tabs.len()).ok()?;
-                    for id in &leaf.tabs {
-                        let token = tab(*id);
+                    let kept = |id: &TabId| *id == leaf.active || keep(*id);
+                    let tabs: Vec<_> = leaf.tabs.iter().copied().filter(kept).collect();
+                    let active = tabs.iter().position(|id| *id == leaf.active)?;
+                    write!(out, " L {} {active} {}", leaf.id.0, tabs.len()).ok()?;
+                    for id in tabs {
+                        let token = tab(id);
                         if token.is_empty() || token.contains(char::is_whitespace) {
                             return None;
                         }
@@ -33,8 +46,8 @@ impl Workspace {
                     second,
                 } => {
                     write!(out, " S {ratio}").ok()?;
-                    write_node(first, out, tab)?;
-                    write_node(second, out, tab)?;
+                    write_node(first, out, keep, tab)?;
+                    write_node(second, out, keep, tab)?;
                 }
                 Node::Split {
                     axis: Axis::Vertical,
@@ -44,53 +57,102 @@ impl Workspace {
             Some(())
         }
         let mut out = self.focused.0.to_string();
-        write_node(&self.root, &mut out, &mut tab)?;
+        write_node(&self.root, &mut out, &keep, &mut tab)?;
         Some(out)
     }
 
     /// The callback assigns fresh IDs. Stage any external work until the
     /// complete tree has been accepted, including its final focus target.
+    ///
+    /// Another version may have had more panes. The tabs of those beyond the
+    /// limit join the last one that fits, with focus if they had it.
     pub fn from_snapshot(source: &str, mut tab: impl FnMut(&str) -> Option<TabId>) -> Option<Self> {
+        let mut words = source.split_whitespace();
+        let focused = words.next()?.parse().ok()?;
         let mut reader = Reader {
-            words: source.split_whitespace(),
-            panes: [false; MAX_LEAVES],
+            words,
+            focused,
+            splits: 0,
+            ids: Vec::new(),
             tabs: HashSet::new(),
+            spare: Vec::new(),
+            moved: None,
         };
-        let focused = LeafId(reader.words.next()?.parse().ok()?);
-        let root = reader.node(0, &mut tab)?;
-        if reader.words.next().is_some() || root.leaf(focused).is_none() {
+        let mut root = reader.node(&mut tab)??;
+        if reader.words.next().is_some() || !reader.ids.contains(&focused) {
             return None;
         }
+        // IDs double as the names of the panes, so they stay within the limit.
+        let kept = &reader.ids[..reader.ids.len().min(MAX_LEAVES)];
+        let mut free = (0..MAX_LEAVES as u64).filter(|id| !kept.contains(id));
+        let mut last = LeafId(0);
+        let mut focus = None;
+        root.each(&mut |leaf| {
+            if leaf.id.0 == focused {
+                focus = Some(leaf.active);
+            }
+            if leaf.id.0 >= MAX_LEAVES as u64
+                && let Some(id) = free.next()
+            {
+                leaf.id = LeafId(id);
+            }
+            last = leaf.id;
+        });
+        let end = root.leaf_mut(last)?;
+        end.tabs.extend(reader.spare);
+        if let Some(active) = reader.moved {
+            end.active = active;
+        }
+        let focused = root.owner(focus.or(reader.moved)?)?;
         Some(Self { root, focused })
     }
 }
 
+/// More panes than any version has had. This only bounds a damaged file.
+const MOST: usize = 32;
+
 struct Reader<'a> {
     words: SplitWhitespace<'a>,
-    panes: [bool; MAX_LEAVES],
+    focused: u64,
+    /// Also bounds how deep the tree goes.
+    splits: usize,
+    /// Every leaf in the file, from left to right.
+    ids: Vec<u64>,
     tabs: HashSet<TabId>,
+    /// Tabs of the leaves that don't fit.
+    spare: Vec<TabId>,
+    /// The active tab of the focused leaf, if that is one of them.
+    moved: Option<TabId>,
 }
 
 impl Reader<'_> {
-    fn node(&mut self, depth: usize, tab: &mut impl FnMut(&str) -> Option<TabId>) -> Option<Node> {
+    /// `Some(None)` for a part of the tree with nothing left in it.
+    fn node(&mut self, tab: &mut impl FnMut(&str) -> Option<TabId>) -> Option<Option<Node>> {
         match self.words.next()? {
-            "S" if depth + 1 < MAX_LEAVES => {
+            "S" => {
                 let ratio = self.words.next()?.parse::<f32>().ok()?;
-                if !(0.0..=1.0).contains(&ratio) {
+                self.splits += 1;
+                if !(0.0..=1.0).contains(&ratio) || self.splits >= MOST {
                     return None;
                 }
-                Some(Node::Split {
-                    axis: Axis::Horizontal,
-                    ratio,
-                    first: Box::new(self.node(depth + 1, tab)?),
-                    second: Box::new(self.node(depth + 1, tab)?),
+                let (first, second) = (self.node(tab)?, self.node(tab)?);
+                Some(match (first, second) {
+                    (Some(first), Some(second)) => Some(Node::Split {
+                        axis: Axis::Horizontal,
+                        ratio,
+                        first: Box::new(first),
+                        second: Box::new(second),
+                    }),
+                    (one, None) | (None, one) => one,
                 })
             }
             "L" => {
-                let id: usize = self.words.next()?.parse().ok()?;
-                if std::mem::replace(self.panes.get_mut(id)?, true) {
+                let id: u64 = self.words.next()?.parse().ok()?;
+                if self.ids.contains(&id) || self.ids.len() == MOST {
                     return None;
                 }
+                let fits = self.ids.len() < MAX_LEAVES;
+                self.ids.push(id);
                 let selected: usize = self.words.next()?.parse().ok()?;
                 let count: usize = self.words.next()?.parse().ok()?;
                 if selected >= count {
@@ -105,11 +167,19 @@ impl Reader<'_> {
                     }
                     tabs.push(view);
                 }
-                Some(Node::Leaf(Leaf {
-                    id: LeafId(id as u64),
-                    active: tabs[selected],
+                let active = tabs[selected];
+                if !fits {
+                    if id == self.focused {
+                        self.moved = Some(active);
+                    }
+                    self.spare.extend(tabs);
+                    return Some(None);
+                }
+                Some(Some(Node::Leaf(Leaf {
+                    id: LeafId(id),
+                    active,
                     tabs,
-                }))
+                })))
             }
             _ => None,
         }
@@ -139,6 +209,58 @@ mod tests {
             restored.snapshot(|id| (id.0 - 20).to_string()).unwrap(),
             encoded
         );
+        let ids = |w: &Workspace| -> Vec<Vec<TabId>> {
+            let leaves = w.root().leaves();
+            leaves.iter().map(|leaf| leaf.tabs().to_vec()).collect()
+        };
+        assert_eq!(ids(&w).len(), 4);
+        // Every pane keeps its active tab, whatever else is left out.
+        let least = w.snapshot_of(|_| false, |id| id.0.to_string()).unwrap();
+        let least = Workspace::from_snapshot(&least, |s| s.parse().ok().map(TabId)).unwrap();
+        let active: Vec<_> = w
+            .root()
+            .leaves()
+            .iter()
+            .map(|it| vec![it.active()])
+            .collect();
+        assert_eq!(ids(&least), active);
+        assert_eq!(least.focused(), w.focused());
+    }
+
+    #[test]
+    fn panes_beyond_the_limit_join_the_last_one() {
+        let read = |source: &str| {
+            let w = Workspace::from_snapshot(source, |s| s.parse().ok().map(TabId)).unwrap();
+            let panes: Vec<_> = w
+                .root()
+                .leaves()
+                .iter()
+                .map(|leaf| {
+                    (
+                        leaf.id.0,
+                        leaf.tabs().iter().map(|it| it.0).collect::<Vec<_>>(),
+                    )
+                })
+                .collect();
+            // It is a tree like any other from here on.
+            let saved = w.snapshot(|id| id.0.to_string()).unwrap();
+            let again = Workspace::from_snapshot(&saved, |s| s.parse().ok().map(TabId));
+            assert_eq!(again.unwrap().root(), w.root());
+            (panes, w.focused().0, w.current().active().0)
+        };
+        let five =
+            "S 0.5 S 0.5 L 0 0 1 10 L 1 1 2 11 12 S 0.5 S 0.5 L 4 0 1 13 L 2 0 1 14 L 3 0 2 15 16";
+        let panes = vec![
+            (0, vec![10]),
+            (1, vec![11, 12]),
+            // An ID beyond the limit gets one that is free.
+            (3, vec![13]),
+            (2, vec![14, 15, 16]),
+        ];
+        assert_eq!(read(&format!("1 {five}")), (panes.clone(), 1, 12));
+        assert_eq!(read(&format!("4 {five}")), (panes.clone(), 3, 13));
+        // Focus goes along with the tab that had it.
+        assert_eq!(read(&format!("3 {five}")), (panes, 2, 15));
     }
 
     #[test]
@@ -152,7 +274,6 @@ mod tests {
             "0 S NaN L 0 0 1 1 L 1 0 1 2",
             "0 S 0.5 L 0 0 1 1 L 0 0 1 2",
             "0 L 0 0 2 7 7",
-            "0 S 0.5 L 0 0 1 1 L 4 0 1 2",
             "0 S 0.5 S 0.5 S 0.5 S 0.5",
         ] {
             assert!(
