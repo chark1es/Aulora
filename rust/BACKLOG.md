@@ -318,9 +318,10 @@ these are called, and this is best done together with it.
 
 ## Many devices at once (M5 benchmark)
 
-A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most, and
-[all goals are met](evidence/m5/devices.md). Still to be measured: how long it takes until all devices have opened what
-they follow after an update of the server. Put the label `rust-devices` on a pull request, and record the numbers there.
+A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most, and after an update of the server they
+have opened everything again after 3.4 seconds. [One goal is missed by a little](evidence/m5/devices.md): meanwhile
+somebody else waits 521 ms (95%) and not 500. Still to be measured: the same with messages in the channels, different
+rights, and the questions that an app asks when it starts. The label `rust-devices` on a pull request measures it.
 
 ## Half-sent messages on many sockets
 
