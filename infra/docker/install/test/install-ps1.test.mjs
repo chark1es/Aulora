@@ -220,8 +220,9 @@ test("install.ps1 moves a clone to the newest release of 1.x, not to 2.0", { ski
   mkdirSync(bin);
   writeFileSync(join(bin, "docker"), "#!/bin/sh\necho 2.24.6\n", { mode: 0o755 });
   const script = join(clone, "install.ps1");
-  const args = ["-NoProfile", "-NonInteractive", "-File", script, "-Email", EMAIL, "-NoStart"];
-  const result = spawnSync("pwsh", args, {
+  // It starts again from the release, and must not take the name for an option then.
+  const command = `& '${script}' -Name '-A team-' -Email '${EMAIL}' -NoStart; exit $LASTEXITCODE`;
+  const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -234,4 +235,8 @@ test("install.ps1 moves a clone to the newest release of 1.x, not to 2.0", { ski
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /checking out release v1\.10\.0/);
   assert.equal(git(clone, "describe", "--tags", "--exact-match"), "v1.10.0");
+  const text = readFileSync(join(dir, "settings.env"), "utf8");
+  assert.match(text, /^WORKSPACE_NAME="-A team-"\r?$/m);
+  assert.match(text, /^INSTANCE_NAME=a-team\r?$/m);
+  assert.ok(text.includes(`OWNER_EMAIL=${EMAIL}`));
 });

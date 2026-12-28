@@ -93,12 +93,25 @@ function Initialize-ReleaseCheckout {
   & git -C $Root -c advice.detachedHead=false checkout --quiet --detach "refs/tags/$latest"
   if ($LASTEXITCODE -ne 0) { Write-InstallError "could not check out $latest" }
   # The checkout replaced this script; run the release's installer instead.
-  $forward = foreach ($entry in $ScriptParameters.GetEnumerator()) {
-    # Not as an argument, where quotes could get lost and others could read it.
-    if ($entry.Key -eq "OwnerPassword") { $env:AULORA_OWNER_PASSWORD = $entry.Value; continue }
-    "-$($entry.Key)"
-    if ($entry.Value -isnot [System.Management.Automation.SwitchParameter]) { [string]$entry.Value }
+  # Values go through the environment. As an argument, one that starts with "-" would be
+  # an option, quotes could get lost, and others could read the password.
+  $variables = @{
+    Name          = "AULORA_WORKSPACE_NAME"
+    Instance      = "AULORA_INSTANCE_NAME"
+    Email         = "AULORA_OWNER_EMAIL"
+    OwnerPassword = "AULORA_OWNER_PASSWORD"
+    Port          = "AULORA_WEB_PORT"
+    SiteUrl       = "AULORA_SITE_URL"
   }
+  $forward = @(foreach ($entry in $ScriptParameters.GetEnumerator()) {
+    $variable = $variables[$entry.Key]
+    if ($variable) {
+      [Environment]::SetEnvironmentVariable($variable, $entry.Value)
+    } elseif ($entry.Value) {
+      "-$($entry.Key)"
+      if ($entry.Value -isnot [System.Management.Automation.SwitchParameter]) { [string]$entry.Value }
+    }
+  })
   $env:AULORA_INSTALL_REEXEC = "1"
   & (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $Root "install.ps1") @forward
   exit $LASTEXITCODE
