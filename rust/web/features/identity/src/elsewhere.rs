@@ -66,7 +66,6 @@ pub(crate) fn OtherServers(shell: Shell) -> impl IntoView {
     };
     view! {
         <section class="stack" aria-label="Other servers">
-            <h2>"Other servers"</h2>
             <p class="hint">
                 "Links to other Aulora servers that you use. They stand on the left and are kept in this browser. You sign in to each by itself."
             </p>

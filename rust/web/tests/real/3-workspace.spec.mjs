@@ -84,7 +84,7 @@ test("other servers are links, taken over from 1.x", async ({ owner }) => {
       localStorage.setItem("aulora.profiles.v1", JSON.stringify(saved));
     }
   }, saved);
-  const page = await owner.open("/settings");
+  const page = await owner.open("/settings/servers");
   const asked = [];
   page.on("request", (one) => asked.push(new URL(one.url()).hostname));
   const list = view(page).getByRole("list", { name: "Other servers" });
@@ -113,6 +113,24 @@ test("other servers are links, taken over from 1.x", async ({ owner }) => {
   await page.reload();
   await expect(list.getByRole("link")).toHaveText(["Open Trail"]);
   expect(asked.filter((host) => host !== "localhost")).toEqual([]);
+});
+
+test("the settings are in groups, each with an address", async ({ owner }) => {
+  const page = await owner.open("/settings");
+  const groups = view(page).getByRole("navigation", { name: "Settings" });
+  await expect(groups.getByRole("link", { name: "Your account" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await groups.getByRole("link", { name: "Appearance" }).click();
+  await expect(page).toHaveURL(/\/settings\/appearance$/);
+  await expect(heading(page)).toHaveText("Appearance");
+  await expect(page).toHaveTitle("Appearance · Aulora");
+  await expect(view(page).getByRole("radio", { name: "Light" })).toBeVisible();
+  await page.goBack();
+  await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
+  await page.goto("/settings/nothing");
+  await expect(view(page).getByText("There are no such settings.")).toBeVisible();
 });
 
 test("a role is made and given to someone", async ({ owner, member }) => {
