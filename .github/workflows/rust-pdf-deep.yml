@@ -10,10 +10,6 @@ on:
       seconds:
         description: Seconds of damaged files
         default: "7200"
-  # Only until it has run once. Before it is on `main` it can't be started by hand.
-  pull_request:
-    paths:
-      - ".github/workflows/rust-pdf-deep.yml"
 
 concurrency:
   group: rust-pdf-deep-${{ github.ref }}
@@ -82,7 +78,7 @@ jobs:
       - run: ./real.sh real
       - name: Damage them
         env:
-          HOW_LONG: ${{ github.event_name == 'pull_request' && '1200' || inputs.seconds || '7200' }}
+          HOW_LONG: ${{ inputs.seconds || '7200' }}
         run: |
           target/release/examples/long_fuzz target/release/aulora-pdf-worker "$AULORA_PDFIUM" "$HOW_LONG" found real/files/*.pdf | tee damaged.md
       - run: cat damaged.md >> "$GITHUB_STEP_SUMMARY"
