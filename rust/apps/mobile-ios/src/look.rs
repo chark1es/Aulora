@@ -114,8 +114,7 @@ define_class!(
     unsafe impl UIScrollViewDelegate for Look {
         #[unsafe(method_id(viewForZoomingInScrollView:))]
         fn zoomed(&self, _: &UIScrollView) -> Option<Retained<UIView>> {
-            let image = self.ivars().parts.get()?.image.clone();
-            Some(Retained::into_super(image))
+            self.zoomed_view()
         }
 
         #[unsafe(method(scrollViewDidZoom:))]
@@ -147,6 +146,11 @@ impl Look {
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
         this.dress();
         this
+    }
+
+    fn zoomed_view(&self) -> Option<Retained<UIView>> {
+        let image = self.ivars().parts.get()?.image.clone();
+        Some(Retained::into_super(image))
     }
 
     fn dress(&self) {

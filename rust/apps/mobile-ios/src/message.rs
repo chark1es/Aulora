@@ -7,7 +7,7 @@ use aulora_screens::chat::{Room, Said, State, Text};
 use aulora_screens::files::File;
 use aulora_screens::text::{Look, Mark};
 use aulora_tokens as tokens;
-use aulora_ui_uikit::theme::{Role, code, color, font, label, string, strong};
+use aulora_ui_uikit::theme::{Role, code, color, font, label, slanted, string, strong};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -17,11 +17,11 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     NSBackgroundColorAttributeName, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSObliquenessAttributeName,
-    NSUnderlineStyle, NSUnderlineStyleAttributeName, UIAccessibilityTraitButton,
-    UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
-    UILayoutConstraintAxis, UIStackView, UIStackViewAlignment, UITableViewCell,
-    UITableViewCellSelectionStyle, UITableViewCellStyle, UIView,
+    NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSUnderlineStyle,
+    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIFontTextStyleBody,
+    UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel, UILayoutConstraintAxis, UIStackView,
+    UIStackViewAlignment, UITableViewCell, UITableViewCellSelectionStyle, UITableViewCellStyle,
+    UIView,
 };
 
 use crate::tile::Tile;
@@ -132,24 +132,28 @@ fn rich(words: &str, marks: &[Mark], ink: Role) -> Retained<NSMutableAttributedS
         }
     };
     // SAFETY: constants on every iOS.
-    let (body, face, inks, back, line, slant) = unsafe {
+    let (body, face, inks, back, line) = unsafe {
         (
             UIFontTextStyleBody,
             NSFontAttributeName,
             NSForegroundColorAttributeName,
             NSBackgroundColorAttributeName,
             NSUnderlineStyleAttributeName,
-            NSObliquenessAttributeName,
         )
     };
     put(face, &font(body), 0, length);
     put(inks, &color(ink), 0, length);
     for Mark { from, to, look } in marks {
         let put = |name: &NSAttributedStringKey, value: &AnyObject| put(name, value, *from, *to);
+        // Whether all of it looks like that too. The font of an inner mark replaces an outer one.
+        let within = |look: &Look| {
+            let mut outer = marks.iter().filter(|outer| outer.look == *look);
+            outer.any(|outer| outer.from <= *from && outer.to >= *to)
+        };
         match look {
+            Look::Bold if within(&Look::Italic) => put(face, &slanted(body, true)),
             Look::Bold => put(face, &strong(body)),
-            // The app has no slanted font of its own.
-            Look::Italic => put(slant, &NSNumber::new_f64(0.2)),
+            Look::Italic => put(face, &slanted(body, within(&Look::Bold))),
             Look::Code => {
                 put(face, &code(body));
                 put(back, &color(|p| p.surface_2));

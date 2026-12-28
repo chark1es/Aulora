@@ -19,7 +19,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSIndexPath, NSInteger, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSIndexPath, NSInteger, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
@@ -605,8 +605,7 @@ impl Talk {
     /// The caret, in UTF-16 units. Nothing is completed in a selection.
     fn caret(&self) -> Option<usize> {
         let field = &self.parts()?.field;
-        let range = field.selectedRange();
-        (field.isFirstResponder() && range.length == 0).then_some(range.location)
+        input::caret(field).filter(|_| field.isFirstResponder())
     }
 
     /// Makes the field as high as its text, within bounds.
@@ -697,7 +696,7 @@ impl Talk {
             parts.field.setText(Some(&words));
             let end = words.len_utf16();
             let caret = caret.map_or(end, |caret| caret.min(end));
-            parts.field.setSelectedRange(NSRange::new(caret, 0));
+            input::set_caret(&parts.field, caret);
             self.fit();
             app::wrote(&ivars.room, text);
         }

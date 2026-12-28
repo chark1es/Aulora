@@ -24,7 +24,7 @@ mod ios {
     use objc2_foundation::{NSString, ns_string};
     use objc2_ui_kit::{
         UIApplication, UIApplicationDelegate, UIColor, UIKeyboardType, UILabel, UIResponder,
-        UITextField, UIViewController, UIWindow,
+        UITextField, UITextView, UIViewController, UIWindow,
     };
 
     /// What an earlier start wrote, and whether this one could write.
@@ -45,7 +45,13 @@ mod ios {
         input::set_secret(&field, true);
         input::end_composition(&field);
         let keyboard = input::keyboard(&field) == Some(UIKeyboardType::EmailAddress);
-        if keyboard && input::is_secret(&field) == Some(true) {
+        // The field for messages is another class. The first sign counts twice in UTF-16.
+        let area = UITextView::new(mtm);
+        area.setText(Some(ns_string!("😀 hello")));
+        input::set_caret(&area, 3);
+        if input::caret(&area) != Some(3) {
+            ns_string!("A text view has its caret somewhere else")
+        } else if keyboard && input::is_secret(&field) == Some(true) {
             ns_string!("Ready")
         } else {
             ns_string!("A text field forgets what it is told")

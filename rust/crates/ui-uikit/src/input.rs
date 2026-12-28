@@ -9,9 +9,10 @@ use std::mem::transmute;
 use objc2::ffi::objc_msgSend;
 use objc2::runtime::{AnyObject, Bool, Sel};
 use objc2::{Encode, msg_send, sel};
+use objc2_foundation::NSInteger;
 use objc2_ui_kit::{
     UIKeyboardType, UIReturnKeyType, UITextAutocapitalizationType, UITextAutocorrectionType,
-    UITextContentType, UITextField,
+    UITextContentType, UITextField, UITextInput, UITextView,
 };
 
 fn knows(object: &AnyObject, what: Sel) -> bool {
@@ -113,5 +114,28 @@ pub fn end_composition(field: &AnyObject) {
             >(send);
             send(field, what);
         }
+    }
+}
+
+/// Where the caret is, in UTF-16 units. Nothing if something is selected.
+///
+/// `UITextView` has a property for that too, but iOS 26 has replaced it, and its successor
+/// isn't on older ones. This way works on all of them.
+pub fn caret(field: &UITextView) -> Option<usize> {
+    let selected = field.selectedTextRange()?;
+    if !selected.isEmpty() {
+        return None;
+    }
+    let start = field.beginningOfDocument();
+    usize::try_from(field.offsetFromPosition_toPosition(&start, &selected.start())).ok()
+}
+
+/// Puts the caret there, if the text is that long.
+pub fn set_caret(field: &UITextView, at: usize) {
+    let start = field.beginningOfDocument();
+    let place = field.positionFromPosition_offset(&start, at as NSInteger);
+    let range = place.and_then(|place| field.textRangeFromPosition_toPosition(&place, &place));
+    if let Some(range) = range {
+        field.setSelectedTextRange(Some(&range));
     }
 }

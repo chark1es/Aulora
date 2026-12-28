@@ -6,6 +6,7 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2_core_foundation::CGAffineTransform;
 use objc2_foundation::{
     NSAttributedStringKey, NSDictionary, NSInteger, NSMutableDictionary, NSString, ns_string,
 };
@@ -61,12 +62,44 @@ pub fn strong(style: &UIFontTextStyle) -> Retained<UIFont> {
     scaled(ns_string!("DMSans-SemiBold"), style)
 }
 
+/// The same for words that are set apart. The app has no slanted font of its own, so it slants
+/// this one.
+pub fn slanted(style: &UIFontTextStyle, is_strong: bool) -> Retained<UIFont> {
+    let name = if is_strong {
+        ns_string!("DMSans-SemiBold")
+    } else {
+        ns_string!("DMSans-Regular")
+    };
+    made(name, style, |font| {
+        let slant = CGAffineTransform {
+            a: 1.,
+            b: 0.,
+            c: 0.2,
+            d: 1.,
+            tx: 0.,
+            ty: 0.,
+        };
+        // SAFETY: both take nothing.
+        let (font, size) = unsafe { (font.fontDescriptor(), font.pointSize()) };
+        UIFont::fontWithDescriptor_size(&font.fontDescriptorWithMatrix(slant), size)
+    })
+}
+
 /// The same for code. Every iPhone has this font.
 pub fn code(style: &UIFontTextStyle) -> Retained<UIFont> {
     scaled(ns_string!("Menlo-Regular"), style)
 }
 
 fn scaled(name: &NSString, style: &UIFontTextStyle) -> Retained<UIFont> {
+    made(name, style, |font| font)
+}
+
+/// Changes the font before it learns to grow with the text size.
+fn made(
+    name: &NSString,
+    style: &UIFontTextStyle,
+    change: impl FnOnce(Retained<UIFont>) -> Retained<UIFont>,
+) -> Retained<UIFont> {
     // The size that the metrics expect is the one at the standard text size.
     // SAFETY: a constant on every iOS.
     let large = unsafe { UIContentSizeCategoryLarge };
@@ -76,7 +109,7 @@ fn scaled(name: &NSString, style: &UIFontTextStyle) -> Retained<UIFont> {
     // SAFETY: takes nothing.
     let size = unsafe { system.pointSize() };
     match UIFont::fontWithName_size(name, size) {
-        Some(font) => UIFontMetrics::metricsForTextStyle(style).scaledFontForFont(&font),
+        Some(font) => UIFontMetrics::metricsForTextStyle(style).scaledFontForFont(&change(font)),
         // Without the files. Text in another font is better than none.
         None => UIFont::preferredFontForTextStyle(style),
     }
