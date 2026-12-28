@@ -10,7 +10,7 @@ use wasm_bindgen::prelude::*;
 fn features() -> Vec<Box<dyn View>> {
     vec![
         Box::new(aulora_web_chat::Chat),
-        Box::new(Later(aulora_web_board::Boards, parts::BOARD)),
+        Box::new(Later(parts::BOARDS, parts::BOARD)),
         Box::new(Later(aulora_web_notes::Notes, parts::NOTES)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
@@ -49,6 +49,7 @@ pub fn start() {
             parts::SIGN_IN,
             parts::PREFERENCES,
             parts::PEOPLE,
+            parts::CARD,
             parts::NOTES,
             parts::BOARD,
         ],

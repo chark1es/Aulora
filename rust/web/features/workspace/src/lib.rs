@@ -22,6 +22,7 @@ pub use picker::{NewConversation, PeoplePicker};
 pub use text::{body, document, named};
 
 use aulora_web_shell::Shell;
+use aulora_web_ui::Show;
 use leptos::{prelude::*, task::spawn_local};
 
 /// Once, after `aulora_web_identity::begin`.

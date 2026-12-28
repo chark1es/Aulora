@@ -26,7 +26,7 @@ mod worker;
 pub use {
     draft::Draft,
     frame::{Options, run},
-    part::{Draw, Later, Loading, Part, later},
+    part::{Draw, Later, Loading, Part, later, piece},
     session::pause,
     shell::{Phase, Shell, Storage},
     theme::ThemePicker,

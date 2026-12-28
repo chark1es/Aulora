@@ -99,7 +99,8 @@ impl Drag {
         let at = (f64::from(event.client_x()), f64::from(event.client_y()));
         let ours = self.held.with_untracked(|held| {
             held.as_ref().is_some_and(|held| {
-                let far = (at.0 - held.from.0).hypot(at.1 - held.from.1) >= START;
+                let (x, y) = (at.0 - held.from.0, at.1 - held.from.1);
+                let far = x * x + y * y >= START * START;
                 held.pointer == event.pointer_id() && (held.dragging || far)
             })
         });

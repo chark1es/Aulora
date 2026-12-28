@@ -2,7 +2,7 @@
 use crate::{model::Open, tile::priority_name};
 use aulora_api::{Id, board::Priority};
 use aulora_client_board::Filter;
-use aulora_web_ui::{Dialog, TextField, Toggle};
+use aulora_web_ui::{Dialog, For, Show, TextField, Toggle};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
 use std::collections::BTreeSet;

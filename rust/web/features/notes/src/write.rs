@@ -18,7 +18,7 @@ use aulora_client_notes::{
     folded, lines, mark,
 };
 use aulora_web_shell::{Draft, Storage, pause};
-use aulora_web_ui::{TextField, fresh_id};
+use aulora_web_ui::{Show, TextField, fresh_id};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;

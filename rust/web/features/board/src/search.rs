@@ -6,7 +6,7 @@ use aulora_api::{
     board::{BoardSummary, CardHit, Priority, SearchCards},
 };
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{TextField, Toggle, fresh_id};
+use aulora_web_ui::{Show, TextField, Toggle, fresh_id};
 use leptos::{prelude::*, task::spawn_local};
 
 #[derive(Clone, PartialEq)]

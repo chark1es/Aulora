@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_client_chat::{Names, Token};
 use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Draft, Route};
-use aulora_web_ui::{Composer, Confirm, Dialog, TextArea};
+use aulora_web_ui::{Composer, Confirm, Dialog, For, Show, TextArea};
 use aulora_web_workspace::{Naming, Suggestions, named, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 use std::collections::BTreeSet;

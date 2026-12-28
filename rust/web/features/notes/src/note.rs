@@ -12,6 +12,7 @@ use aulora_client_chat::document::Tick;
 use aulora_web_client::Link;
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_ui::Show;
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
 

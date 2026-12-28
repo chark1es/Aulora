@@ -4,7 +4,7 @@ use crate::card::{NOTES, Unsaved, Whole, draft_place};
 use aulora_client_board::{Change, Writing};
 use aulora_client_chat::document::{Tick, ticked};
 use aulora_web_shell::Draft;
-use aulora_web_ui::TextField;
+use aulora_web_ui::{Show, TextField};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 

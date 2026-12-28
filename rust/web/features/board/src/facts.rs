@@ -14,7 +14,7 @@ use aulora_client_board::{
 };
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
-use aulora_web_ui::{Choice, Dialog, TextField, Toggle, fresh_id};
+use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
 use aulora_web_workspace::{PeoplePicker, workspace};
 use leptos::prelude::*;
 use std::{collections::BTreeSet, time::Duration};
@@ -84,8 +84,9 @@ pub fn Facts(whole: Whole) -> impl IntoView {
     let begins = Callback::new(move |day: String| set(&day, start_of(&day), Change::Start));
     let ends = Callback::new(move |day: String| set(&day, due_on(&day), Change::Due));
     let lasts = Callback::new(move |text: String| {
-        let wanted = text.parse::<f64>().ok();
-        whole.apply(Change::Estimate(wanted));
+        // Rust's own reader brings 13 kB of tables that nothing else here needs.
+        let wanted = js_sys::Number::parse_float(&text);
+        whole.apply(Change::Estimate(wanted.is_finite().then_some(wanted)));
     });
     let day =
         |at: Memo<Option<i64>>| Signal::derive(move || at.get().map(day_of).unwrap_or_default());

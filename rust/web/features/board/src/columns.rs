@@ -3,7 +3,7 @@ use crate::{
     drag::Drag,
     filter::FilterBar,
     model::Open,
-    panel::CardPanel,
+    panel::Opened,
     settings::SettingsButton,
     tile::{Tile, focus_card, focus_move},
 };
@@ -13,11 +13,11 @@ use aulora_api::{
 };
 use aulora_client_board::{Filter, Slot, Step};
 use aulora_web_identity::run;
-use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{Dialog, TextField};
+use aulora_web_shell::{Part, Place, Route, Shell, piece};
+use aulora_web_ui::{Dialog, For, Show, TextField};
 use leptos::prelude::*;
 
-pub fn board(shell: Shell, place: Place, id: Id) -> AnyView {
+pub fn board(shell: Shell, place: Place, id: Id, part: Part) -> AnyView {
     let open = Open::new(shell, &id);
     let drag = Drag::new(open);
     let filter = RwSignal::new(Filter::default());
@@ -115,7 +115,11 @@ pub fn board(shell: Shell, place: Place, id: Id) -> AnyView {
                 </div>
                 {move || {
                     let board = id.get_value();
-                    card.get().map(|card| view! { <CardPanel open board card moving /> })
+                    card.get()
+                        .map(|card| {
+                            provide_context(Opened { open, board, card, moving });
+                            piece(shell, part, "sheet")
+                        })
                 }}
             </div>
             <MoveDialog open moving />

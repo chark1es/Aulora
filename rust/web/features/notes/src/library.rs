@@ -13,7 +13,7 @@ use aulora_api::{
 use aulora_client_notes::{Branch, Which};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::fresh_id;
+use aulora_web_ui::{For, Show, fresh_id};
 use aulora_web_workspace::workspace;
 use leptos::{ev::DragEvent, prelude::*};
 

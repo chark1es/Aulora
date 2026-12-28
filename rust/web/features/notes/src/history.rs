@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use aulora_web_identity::{act, moment};
 use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::Confirm;
+use aulora_web_ui::{Confirm, For, Show};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 

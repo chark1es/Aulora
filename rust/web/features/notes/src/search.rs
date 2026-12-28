@@ -4,7 +4,7 @@ use aulora_api::{
     notes::{NoteHit, SearchNotes},
 };
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Dialog, TextField};
+use aulora_web_ui::{Dialog, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
 #[component]
