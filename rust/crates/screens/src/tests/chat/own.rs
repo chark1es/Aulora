@@ -675,12 +675,18 @@ fn whoever_leaves_reads_first_that_something_is_half_written() {
         assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
     }
 
-    // Without a connection the phone knows no channels, and says no more than it knows.
-    let stores = phone.stores.into_iter();
-    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
-    let (client, out) = one_account();
-    let mut phone = Phone::before(client, &out, stores.collect());
-    phone.settle(out);
+    // It is found without a connection too, in the channels that the phone has kept.
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
+    phone.act(&Action::OpenAccount(phone.account));
+    for words in leaves {
+        assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
+    }
+
+    // If nothing is found then, there can be a channel that this phone doesn't know of.
+    let mut phone = Phone::at_home();
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
     phone.act(&Action::OpenAccount(phone.account));
     for words in leaves {
         let text = asks(&mut phone, words);

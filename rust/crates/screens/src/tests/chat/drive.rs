@@ -858,6 +858,33 @@ fn whoever_goes_back_from_the_question_adds_nothing() {
 }
 
 #[test]
+fn whoever_signs_out_hears_of_files_that_are_not_in_drive_yet() {
+    const LOST: &str = "Files that aren’t in Drive yet will be lost.";
+    let asks = |phone: &mut Phone| {
+        phone.act(&Action::OpenAccount(phone.account));
+        let text = own::asks(phone, "Sign out");
+        phone.act(&Action::Back);
+        text
+    };
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let mine = Goes::New(FilePlace::Private);
+    phone.hand_over(&mine, "lake.jpg").unwrap();
+    assert!(asks(&mut phone).starts_with(LOST));
+    // With something else beside it, both are meant.
+    phone.write("Half a thought");
+    assert!(asks(&mut phone).starts_with("Whatever you haven’t sent or saved"));
+
+    // A file that waits for an answer is lost too.
+    let mut phone = Phone::new();
+    let file = phone.hand_over(&general(), "lake.jpg").unwrap();
+    let finding = PLACE;
+    phone.copied(Copied::Looked { file, finding });
+    assert_eq!(phone.title(), "Before others can see it");
+    phone.act(&Action::OpenAccount(phone.account));
+    assert!(own::asks(&mut phone, "Sign out").starts_with(LOST));
+}
+
+#[test]
 fn a_file_has_one_next_version_at_a_time() {
     let mut phone = Phone::new();
     phone.copying();

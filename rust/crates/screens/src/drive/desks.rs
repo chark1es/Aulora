@@ -19,7 +19,7 @@ use aulora_storage::{Account as Owner, Store};
 
 use super::{
     Goes, Pane, Text,
-    adding::{Adding, Settled},
+    adding::{self, Adding, Settled},
     changing::{CLEANED, Doing, MOST_IN_NAME, known_name},
     loads::{Loads, State},
     paging::Paging,
@@ -1177,6 +1177,27 @@ impl Desks {
                 desk.carried(accounts, step, now)
             }
         }
+    }
+}
+
+impl Desks {
+    /// Whether this phone has something for Drive that the server doesn't have, and that goes with
+    /// the account: a file on its way, one that waits for an answer, or a change. Nothing until the
+    /// store has said what an earlier run left.
+    pub(crate) fn has_unsaved(&self, account: u64) -> Option<bool> {
+        let desk = self.of(account)?;
+        let is_sent = |own: &Going| matches!(own.stage, Stage::Done(_));
+        let uploads = desk.drive().uploads();
+        let mut coming = desk.adding.items();
+        let mut names = desk.names.iter();
+        let has = uploads.iter().any(|own| !is_sent(own))
+            || coming.any(|(_, item)| !matches!(item.state, adding::State::Lost(_)))
+            || !desk.acts.is_empty()
+            || names.any(|(file, name)| {
+                let known = desk.known(file).map(known_name);
+                known.as_ref() != Some(name)
+            });
+        (has || desk.drive().is_ready()).then_some(has)
     }
 }
 
