@@ -16,7 +16,7 @@ use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
     Code, Failure, Server,
     access::Permission,
-    attachments::Discard,
+    attachments::{Discard, PART},
     chat::{ChannelSnapshot, Located, Mentions, Reaction, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
@@ -1674,6 +1674,104 @@ fn a_film_plays_in_its_row_until_a_call_begins_or_its_message_goes(cx: &mut Test
     stage.page(cx);
     cx.run_until_parked();
     assert!(!player.is_open() && !copy.exists());
+}
+
+/// Somebody plays a film that comes in three parts and describes itself at its end. Its first
+/// part and its last are here now, and it returns the one between them.
+fn half_a_film(stage: &mut Stage, cx: &mut TestAppContext) -> Vec<u8> {
+    use aulora_player::fixtures;
+    // From here on no player of this computer is asked.
+    assert!(fixtures::played().is_empty());
+    let part = usize::try_from(PART).unwrap();
+    let film = fixtures::samples::long_film(2 * part);
+    let theirs = Message {
+        attachments: vec![id("f1")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![theirs], 1, cx);
+    stage.name_everyone(cx);
+    let about = json!([{"id": "f1", "uploader": "theo", "size": film.len(), "name": "lake.mp4",
+        "mime": "video/mp4", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/attachments/content/f1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    stage.page(cx);
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    part_comes(stage, 206, film[..part].to_vec(), cx);
+    assert!(fixtures::played().is_empty());
+    // Another part has another length, so it would be refused.
+    part_comes(stage, 206, film[2 * part..].to_vec(), cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    film[part..2 * part].to_vec()
+}
+
+fn part_comes(stage: &mut Stage, status: u16, bytes: Vec<u8>, cx: &mut TestAppContext) {
+    stage.wait("the question for a part", cx, |this, _| {
+        !this.fetches.is_empty()
+    });
+    let event = Event::Fetched {
+        ticket: stage.fetches.remove(0),
+        status,
+        bytes: Some(Bytes(bytes)),
+    };
+    stage.happens(event, cx);
+}
+
+#[gpui::test]
+fn a_film_begins_before_all_of_it_is_here(cx: &mut TestAppContext) {
+    use aulora_player::{Order, fixtures};
+    let mut stage = Stage::new(cx);
+    let rest = half_a_film(&mut stage, cx);
+    let player = fixtures::played().remove(0);
+    assert_eq!(player.orders().last(), Some(&Order::Play));
+    assert!(stage.page(cx).contains("Loading, "));
+    assert_eq!(stage.focused(cx), "Pause lake.mp4");
+    part_comes(&mut stage, 206, rest, cx);
+    stage.wait("the rest of it", cx, |this, cx| {
+        !this.page(cx).contains("Loading, ")
+    });
+    // It goes on as if nothing had happened.
+    assert_eq!((fixtures::played().len(), player.is_open()), (1, true));
+    assert!(player.orders().is_empty());
+}
+
+#[gpui::test]
+fn a_film_that_only_plays_as_a_whole_begins_once_it_is_here(cx: &mut TestAppContext) {
+    use aulora_player::{Look, Order, Problem, fixtures};
+    let mut stage = Stage::new(cx);
+    let rest = half_a_film(&mut stage, cx);
+    let first = fixtures::played().remove(0);
+    first.says(Look {
+        problem: Some(Problem::Missing("H.264 video".into())),
+        ..Look::default()
+    });
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    // Nobody can say yet whether that is true.
+    let page = stage.page(cx);
+    assert!(!page.contains("nothing that plays") && page.contains("Loading, "));
+    part_comes(&mut stage, 206, rest, cx);
+    stage.wait("another try", cx, |_, _| fixtures::played().len() == 2);
+    let second = fixtures::played().remove(1);
+    assert!(second.orders().contains(&Order::Play) && second.is_open());
+    assert!(second.path().ends_with("Aulora.mp4") && !first.is_open());
+}
+
+#[gpui::test]
+fn a_film_that_breaks_off_says_why(cx: &mut TestAppContext) {
+    use aulora_player::fixtures;
+    let mut stage = Stage::new(cx);
+    half_a_film(&mut stage, cx);
+    let player = fixtures::played().remove(0);
+    let refusal = json!({"code": "denied", "message": "You can’t read this file."});
+    part_comes(&mut stage, 403, refusal.to_string().into_bytes(), cx);
+    stage.wait("the reason", cx, |this, cx| {
+        this.page(cx).contains("You can’t read this file.")
+    });
+    assert_eq!(stage.focused(cx), "Try again lake.mp4");
+    assert!(!player.is_open() && !player.path().exists());
 }
 
 #[gpui::test]

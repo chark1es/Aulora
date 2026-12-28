@@ -8,7 +8,7 @@ use aulora_local_files::{
     disk::{self, Chosen},
     picture,
 };
-use aulora_player::LocalCopy;
+use aulora_player::Coming;
 use gpui::{Context, RenderImage};
 use std::{
     path::{Path, PathBuf},
@@ -56,8 +56,7 @@ pub(super) enum Sink {
     },
     Play {
         file: Id,
-        /// The same.
-        copy: Arc<Mutex<Option<LocalCopy>>>,
+        coming: Coming,
     },
 }
 
@@ -407,9 +406,9 @@ impl People {
                     let (file, save) = (file.clone(), save.clone());
                     self.write_part(number, file, save, part, cx);
                 }
-                Some(Sink::Play { file, copy }) => {
-                    let (file, copy) = (file.clone(), copy.clone());
-                    self.copy_part(number, file, copy, part, cx);
+                Some(Sink::Play { file, coming }) => {
+                    let (file, coming) = (file.clone(), coming.clone());
+                    self.copy_part(number, file, coming, part, cx);
                 }
                 None => {}
             }

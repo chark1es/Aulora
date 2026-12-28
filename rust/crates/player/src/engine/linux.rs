@@ -2,15 +2,19 @@
 //! so the app starts without it. All of it lives in one thread, see `thread`.
 
 use std::{
-    ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void},
-    path::Path,
+    ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_ulong, c_void},
+    io,
     ptr::{null, null_mut},
-    sync::OnceLock,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
 };
 
 use libloading::Library;
 
-use crate::{Engine, Frame, Kind, Look, Order, Problem, State, WIDE};
+use super::Input;
+use crate::{Engine, Frame, Kind, Look, Order, Problem, State, WIDE, coming::Reader};
 
 /// Any of its objects.
 type Object = *mut c_void;
@@ -30,6 +34,20 @@ const MESSAGE_ERROR: c_int = 1 << 1;
 const MESSAGE_ELEMENT: c_int = 1 << 15;
 /// The first picture is there, or the one of a new place.
 const MESSAGE_THERE: c_int = 1 << 21;
+
+/// `source-setup` of the player: itself, its source, and what is ours.
+type SourceThere = unsafe extern "C" fn(Object, Object, *mut c_void);
+type LetGo = unsafe extern "C" fn(*mut c_void);
+type LetGoClosure = unsafe extern "C" fn(*mut c_void, *mut c_void);
+
+/// `GstAppSrcCallbacks`, which has had this size in all versions 1.x.
+#[repr(C)]
+struct Callbacks {
+    need: Option<unsafe extern "C" fn(Object, c_uint, *mut c_void)>,
+    enough: Option<unsafe extern "C" fn(Object, *mut c_void)>,
+    seek: Option<unsafe extern "C" fn(Object, u64, *mut c_void) -> c_int>,
+    _more: [*mut c_void; 4],
+}
 
 /// The beginning of a message, which has been the same in all versions 1.x.
 #[repr(C)]
@@ -102,8 +120,13 @@ library! {
     core gst_structure_get_int(Object, *const c_char, *mut c_int) -> c_int;
     core gst_buffer_get_size(Object) -> usize;
     core gst_buffer_extract(Object, usize, *mut c_void, usize) -> usize;
+    core gst_buffer_new_allocate(Object, usize, *mut c_void) -> Object;
+    core gst_buffer_fill(Object, usize, *const c_void, usize) -> usize;
     app gst_app_sink_try_pull_sample(Object, u64) -> Object;
     app gst_app_sink_try_pull_preroll(Object, u64) -> Object;
+    app gst_app_src_set_callbacks(Object, *const Callbacks, *mut c_void, Option<LetGo>);
+    app gst_app_src_push_buffer(Object, Object) -> c_int;
+    app gst_app_src_end_of_stream(Object) -> c_int;
     help gst_is_missing_plugin_message(*mut Message) -> c_int;
     help gst_missing_plugin_message_get_description(*mut Message) -> *mut c_char;
     object g_object_set_property(Object, *const c_char, *const Value);
@@ -111,6 +134,9 @@ library! {
     object g_value_init(*mut Value, usize) -> *mut Value;
     object g_value_set_object(*mut Value, Object);
     object g_value_unset(*mut Value);
+    object g_signal_connect_data(
+        Object, *const c_char, SourceThere, *mut c_void, Option<LetGoClosure>, c_int
+    ) -> c_ulong;
     glib g_free(*mut c_void);
 }
 
@@ -132,8 +158,131 @@ fn gst() -> Option<&'static Gst> {
     found.as_ref()
 }
 
+/// Gives the player the parts of a file as they come. GStreamer asks from a thread of its own,
+/// which may wait.
+struct Feeder {
+    gst: &'static Gst,
+    reader: Reader,
+    at: AtomicU64,
+}
+
+/// What it gets if it names no number, and the most at once. A description isn't larger.
+const SOME: usize = 64 * 1024;
+const MOST: usize = 64 * 1024 * 1024;
+
+impl Feeder {
+    /// The next bytes. None are left at the end.
+    fn next(&self, wanted: usize) -> io::Result<Vec<u8>> {
+        let at = self.at.load(Relaxed);
+        let rest = self.reader.size().saturating_sub(at);
+        let rest = usize::try_from(rest).unwrap_or(usize::MAX);
+        let mut bytes = vec![0; wanted.min(MOST).min(rest)];
+        let count = self.reader.fill(at, &mut bytes)?;
+        self.at.store(at + count as u64, Relaxed);
+        Ok(bytes)
+    }
+}
+
+/// The player has made its source. It reads like a file, at any place.
+unsafe extern "C" fn source_there(_: Object, source: Object, feeder: *mut c_void) {
+    // SAFETY: `feeder` is the one of `Feeder::give`, and lives as long as the player. The
+    // source is live, copies the callbacks, and gives its own share back with `let_go`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        let own = feeder.cast_const().cast::<Feeder>();
+        let Feeder { gst, reader, .. } = &*own;
+        let Ok(size) = CString::new(reader.size().to_string()) else {
+            return;
+        };
+        gst.set(source, c"stream-type", c"random-access");
+        gst.set(source, c"size", &size);
+        Arc::increment_strong_count(own);
+        let callbacks = Callbacks {
+            need: Some(needs),
+            enough: None,
+            seek: Some(goes),
+            _more: [null_mut(); 4],
+        };
+        (gst.gst_app_src_set_callbacks)(source, &raw const callbacks, feeder, Some(let_go));
+    }
+}
+
+unsafe extern "C" fn needs(source: Object, wanted: c_uint, feeder: *mut c_void) {
+    // SAFETY: `feeder` lives until `let_go`, which comes after the last of these calls. The
+    // buffer is new, as large as what is written into it, and the source takes it over.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        let feeder = &*feeder.cast_const().cast::<Feeder>();
+        let gst = feeder.gst;
+        let wanted = match wanted {
+            0 | c_uint::MAX => SOME,
+            wanted => wanted as usize,
+        };
+        let bytes = match feeder.next(wanted) {
+            // The player is on its way to another place, and asks again from there. If the
+            // file ended here, it would believe that.
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => return,
+            bytes => bytes.unwrap_or_default(),
+        };
+        if bytes.is_empty() {
+            (gst.gst_app_src_end_of_stream)(source);
+            return;
+        }
+        let buffer = (gst.gst_buffer_new_allocate)(null_mut(), bytes.len(), null_mut());
+        if buffer.is_null() {
+            (gst.gst_app_src_end_of_stream)(source);
+            return;
+        }
+        (gst.gst_buffer_fill)(buffer, 0, bytes.as_ptr().cast(), bytes.len());
+        (gst.gst_app_src_push_buffer)(source, buffer);
+    }
+}
+
+unsafe extern "C" fn goes(_: Object, to: u64, feeder: *mut c_void) -> c_int {
+    // SAFETY: as above.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let feeder = unsafe { &*feeder.cast_const().cast::<Feeder>() };
+    feeder.at.store(to, Relaxed);
+    1
+}
+
+unsafe extern "C" fn let_go(feeder: *mut c_void) {
+    // SAFETY: the share that `source_there` or `Feeder::give` has made, once.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { Arc::decrement_strong_count(feeder.cast_const().cast::<Feeder>()) };
+}
+
+unsafe extern "C" fn let_go_closure(feeder: *mut c_void, _: *mut c_void) {
+    // SAFETY: as above.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { let_go(feeder) };
+}
+
+impl Feeder {
+    /// From then on `playbin` reads from here.
+    fn give(self: &Arc<Self>, playbin: Object) {
+        let own = Arc::into_raw(self.clone()).cast_mut().cast();
+        // SAFETY: a live player, and its own signal with the arguments that it has. The share
+        // goes back with the signal.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            (self.gst.g_signal_connect_data)(
+                playbin,
+                c"source-setup".as_ptr(),
+                source_there,
+                own,
+                Some(let_go_closure),
+                0,
+            );
+        }
+        self.gst.set(playbin, c"uri", c"appsrc://");
+    }
+}
+
 pub struct Linux {
     gst: &'static Gst,
+    /// If the file is still coming.
+    feeder: Option<Arc<Feeder>>,
     /// The whole player, and the end where pictures come out. The player owns the second.
     playbin: Object,
     pictures: Object,
@@ -193,14 +342,19 @@ impl Gst {
 }
 
 impl Linux {
-    pub fn open(path: &Path, kind: &Kind) -> Result<Self, Problem> {
+    pub fn open(input: Input, kind: &Kind) -> Result<Self, Problem> {
         let gst = gst().ok_or(Problem::Nothing)?;
-        let path = path.to_str().and_then(|path| CString::new(path).ok());
-        let path = path.ok_or(Problem::Unread)?;
-        // SAFETY: a whole path that ends with a zero. It returns nothing for any other.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let address = unsafe { (gst.gst_filename_to_uri)(path.as_ptr(), null_mut()) };
-        let address = gst.text(address).ok_or(Problem::Unread)?;
+        let (address, reader) = match input {
+            Input::File(path) => {
+                let path = path.to_str().and_then(|path| CString::new(path).ok());
+                let path = path.ok_or(Problem::Unread)?;
+                // SAFETY: a whole path that ends with a zero. It returns nothing for any other.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                let address = unsafe { (gst.gst_filename_to_uri)(path.as_ptr(), null_mut()) };
+                (Some(gst.text(address).ok_or(Problem::Unread)?), None)
+            }
+            Input::Parts(reader) => (None, Some(reader)),
+        };
         let playbin = gst.make(c"playbin").ok_or(Problem::Nothing)?;
         // SAFETY: new elements belong to nobody. This one is ours until `drop`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -208,8 +362,13 @@ impl Linux {
         // SAFETY: a live element. The bus is ours too.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let bus = unsafe { (gst.gst_element_get_bus)(playbin) };
+        let feeder = reader.map(|reader| {
+            let at = AtomicU64::new(0);
+            Arc::new(Feeder { gst, reader, at })
+        });
         let mut opened = Self {
             gst,
+            feeder,
             playbin,
             pictures: null_mut(),
             bus,
@@ -224,7 +383,12 @@ impl Linux {
         };
         // Without the subtitles, since those would be drawn into the picture.
         gst.set(playbin, c"flags", c"video+audio+soft-volume+deinterlace");
-        gst.set(playbin, c"uri", &address);
+        if let Some(address) = &address {
+            gst.set(playbin, c"uri", address);
+        }
+        if let Some(feeder) = &opened.feeder {
+            feeder.give(playbin);
+        }
         let sink = if kind.is_film {
             c"appsink"
         } else {
@@ -278,10 +442,14 @@ impl Linux {
             return;
         }
         self.has_ended = false;
+        if let Some(feeder) = &self.feeder {
+            // It can't go anywhere while it waits for a part of the old place.
+            feeder.reader.turn();
+        }
         let to = (to * SECOND) as i64;
         // SAFETY: a live element and plain numbers. The end stays where it is.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe {
+        let goes = unsafe {
             (self.gst.gst_element_seek)(
                 self.playbin,
                 self.speed,
@@ -291,7 +459,11 @@ impl Linux {
                 to,
                 SEEK_NONE,
                 -1,
-            );
+            )
+        };
+        if goes == 0 && self.feeder.is_some() && self.problem.is_none() {
+            // It has lost its place. The view begins again once all of it is here.
+            self.problem = Some(Problem::Broken);
         }
     }
 
@@ -472,5 +644,46 @@ impl Drop for Linux {
             (self.gst.gst_object_unref)(self.bus);
             (self.gst.gst_object_unref)(self.playbin);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{coming::tests::while_it_comes, kind::samples};
+    use std::{
+        io::Cursor,
+        time::{Duration, Instant},
+    };
+
+    /// CI installs GStreamer and sets this, so that nobody takes a missing player for a success.
+    const MUST: &str = "AULORA_GSTREAMER";
+
+    #[test]
+    fn a_sound_is_there_while_it_comes() {
+        if gst().is_none() {
+            assert!(std::env::var_os(MUST).is_none(), "GStreamer isn't here");
+            return;
+        }
+        let sound = samples::silence();
+        let kind = crate::known(&mut Cursor::new(&sound)).unwrap();
+        let look = while_it_comes("gstreamer", &sound, 1_000, move |reader| {
+            let mut player = Linux::open(Input::Parts(reader), &kind).unwrap();
+            let begins = Instant::now();
+            loop {
+                let look = player.look();
+                if look.state != State::Opening || look.problem.is_some() {
+                    return look;
+                }
+                assert!(begins.elapsed() < Duration::from_secs(40), "{look:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        assert_eq!((look.state, look.problem), (State::Paused, None));
+        assert!(
+            (look.length.unwrap() - 0.25).abs() < 0.01,
+            "{:?}",
+            look.length
+        );
     }
 }

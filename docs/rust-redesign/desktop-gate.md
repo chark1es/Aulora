@@ -125,7 +125,7 @@ and Windows, without a real display. No test here has seen a graphics card, a sc
 | Files are chosen, sent, shown and saved, and an upload goes on after a restart | Proved: `files_are_chosen_sent_shown_and_saved`, `an_upload_and_its_message_go_on_after_a_restart` |
 | A photo doesn't say where it was taken | Proved: `someone_is_asked_before_a_place_can_leave` |
 | Sound and films | The controls are proved with a made-up player: `a_film_plays_in_its_row_until_a_call_begins_or_its_message_goes`. **What each system plays, and how smoothly: nothing.** Owner |
-| A film that plays while it loads | The order of its parts and what is drawn are proved ◦. Each system's own part has a test that reads a file through it ◦. A real film: Owner |
+| A film that plays while it loads | The order of its parts, what is shown, and a second try once all is here are proved: `a_film_begins_before_all_of_it_is_here` ◦, `a_film_that_only_plays_as_a_whole_begins_once_it_is_here` ◦. Each system reads a short sound in parts ◦, Windows only if CI's computer has Media Foundation. A real film: Owner |
 | Search over all that someone may read, also unopened conversations | Proved: `the_search_finds_what_nobody_has_opened`, `a_message_is_found_from_anywhere_and_opens_in_its_place` |
 | Conversations, groups, joining, profiles and invites | Proved: `a_channel_can_be_found_and_joined`, `a_group_begins_with_whoever_is_chosen`, `whoever_wrote_a_message_has_a_page`, `an_invite_says_what_it_is_good_for_before_someone_joins` ◦ |
 | Moving channels with the mouse | Proved with made-up mouse events: `a_channel_goes_where_somebody_lets_go_of_it` ◦. How it feels: Owner |
