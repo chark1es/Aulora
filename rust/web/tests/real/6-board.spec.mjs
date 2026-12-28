@@ -56,6 +56,34 @@ withBoard("a board is made, found and filled", async ({ owner, trail }) => {
   await expect.poll(() => titles(page, "Backlog")).toEqual(["Order salt", "Check the plough"]);
 });
 
+withBoard("a new card stays in sight until the server has it", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}`);
+  const own = column(page, "Backlog");
+  const field = own.getByRole("textbox", { name: "Title of the new card" });
+  const coming = own.getByRole("list", { name: "Cards on their way" });
+  await own.getByRole("button", { name: "Add a card" }).click();
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  for (const title of ["Sweep the hut", "Oil the hinges"]) {
+    await field.fill(title);
+    await field.press("Enter");
+    // It leaves the field at once, so the next one can't be glued to it.
+    await expect(field).toHaveValue("");
+    await expect(coming).toContainText(title);
+  }
+  await expect(coming.getByText("Adding…")).toHaveCount(2);
+  await stage(owner.context, "outage", { on: false });
+  await expect.poll(() => titles(page, "Backlog")).toEqual(["Sweep the hut", "Oil the hinges"]);
+  await expect(coming).toHaveCount(0);
+  // One that is refused comes back with the reason.
+  const long = "x".repeat(201);
+  await field.fill(long);
+  await field.press("Enter");
+  await expect(own.getByRole("alert")).toContainText("title");
+  await expect(field).toHaveValue(long);
+  expect(await titles(page, "Backlog")).toEqual(["Sweep the hut", "Oil the hinges"]);
+});
+
 withBoard("two people move cards at the same time", async ({ owner, member, trail }) => {
   const theo = await worker(owner, member);
   const [mine, theirs] = [
