@@ -1,0 +1,1481 @@
+//! Boards with a real store in memory, and a server that says what the test wants it to.
+
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+
+use aulora_account::Bytes;
+use aulora_api::{
+    Code, Failure, Id,
+    access::{Cursor, Me, Permission, Permissions},
+    attachments::Started,
+    board::{
+        Board, BoardChange, BoardSnapshot, BoardSummary, Card, CardChange, CardHit, CardPage,
+        CardSnapshot, CardSummary, ChecklistItem, Column, ColumnOrder, Comment, CommentChange,
+        CommentPage, Label, Priority, SearchCards, Timer, UpdateCard,
+    },
+};
+use aulora_api_client::{Link, News};
+use aulora_client_board::{Change, Filter, Slot, Step, Writing};
+use aulora_storage::{
+    Account, Clock, KeyError, MemoryBackend, Options, SecretVault, Store, VaultKeys,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+use crate::*;
+
+pub(crate) const START: i64 = 1_800_000_000_000;
+
+pub(crate) fn id(text: &str) -> Id {
+    Id::new(text).unwrap()
+}
+
+pub(crate) fn board() -> Board {
+    let column = |id: &str, wip_limit| Column {
+        id: id.into(),
+        name: format!("The {id}"),
+        wip_limit,
+    };
+    Board {
+        id: id("b"),
+        name: "Trail".into(),
+        description: String::new(),
+        columns: vec![column("todo", None), column("doing", Some(2))],
+        labels: vec![Label {
+            id: "wood".into(),
+            name: "Wood".into(),
+            color: "#15803d".into(),
+        }],
+        private: false,
+        members: vec![],
+        creator: id("mira"),
+        archived: false,
+        created_at: 1,
+        updated_at: 1,
+        revision: 1,
+        damaged: false,
+    }
+}
+
+pub(crate) fn summary(name: &str, column: &str) -> CardSummary {
+    CardSummary {
+        id: id(name),
+        column: column.into(),
+        title: format!("Card {name}"),
+        priority: Priority::None,
+        labels: vec![],
+        assignees: vec![],
+        start_at: None,
+        due_at: None,
+        estimate_minutes: None,
+        has_notes: false,
+        checklist_done: 0,
+        checklist_total: 0,
+        links: 0,
+        files: 0,
+        timer: Timer {
+            tracked_ms: 0,
+            running: None,
+        },
+        archived: false,
+        creator: id("mira"),
+        created_at: 1,
+        updated_at: 1,
+        revision: 1,
+        damaged: false,
+    }
+}
+
+pub(crate) fn snapshot() -> BoardSnapshot {
+    BoardSnapshot {
+        board: board(),
+        cards: vec![
+            summary("c1", "todo"),
+            summary("c2", "todo"),
+            summary("c3", "doing"),
+        ],
+    }
+}
+
+fn card() -> Card {
+    Card {
+        board: id("b"),
+        summary: summary("c1", "todo"),
+        notes: "Bring nails".into(),
+        checklist: vec![ChecklistItem {
+            id: "rope".into(),
+            text: "Rope".into(),
+            done: false,
+        }],
+        github_links: vec![],
+        links: vec![],
+        files: vec![],
+    }
+}
+
+fn comment(name: &str, author: &str, body: &str) -> Comment {
+    Comment {
+        id: id(name),
+        author: id(author),
+        body: Some(body.into()),
+        at: 5,
+        updated_at: 5,
+    }
+}
+
+pub(crate) fn whole(card: Card) -> CardSnapshot {
+    CardSnapshot {
+        card,
+        comments: CommentPage {
+            comments: vec![comment("k1", "noor", "Which ladder?")],
+            next: None,
+        },
+        activity: vec![],
+    }
+}
+
+pub(crate) fn listed(name: &str) -> BoardSummary {
+    BoardSummary {
+        id: id(name),
+        name: format!("Board {name}"),
+        private: false,
+        archived: false,
+        updated_at: 1,
+    }
+}
+
+fn person(permissions: &[Permission]) -> Me {
+    Me {
+        user: id("mira"),
+        owner: false,
+        nickname: None,
+        roles: vec![],
+        timeout_until: None,
+        permissions: Permissions::of(permissions),
+        sections: vec![],
+    }
+}
+
+fn everything() -> Me {
+    person(&[
+        Permission::ViewKanban,
+        Permission::EditKanban,
+        Permission::CommentKanban,
+        Permission::ManageKanban,
+        Permission::AttachFiles,
+    ])
+}
+
+pub(crate) fn failure(code: Code, why: &str) -> Failure {
+    Failure {
+        code,
+        message: why.into(),
+        retry_after_ms: None,
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Time(pub(crate) Arc<AtomicU64>);
+
+impl Clock for Time {
+    fn unix_ms(&self) -> u64 {
+        START as u64 + self.0.load(Relaxed)
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::from_millis(self.0.load(Relaxed))
+    }
+}
+
+#[derive(Default)]
+struct Vault(Mutex<BTreeMap<String, Vec<u8>>>);
+
+impl SecretVault for Vault {
+    fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError> {
+        let found = self.0.lock().unwrap().get(name).cloned();
+        Ok(found.map(Zeroizing::new))
+    }
+
+    fn write(&self, name: &str, secret: &[u8]) -> Result<(), KeyError> {
+        self.0.lock().unwrap().insert(name.into(), secret.into());
+        Ok(())
+    }
+
+    fn delete(&self, name: &str) -> Result<(), KeyError> {
+        self.0.lock().unwrap().remove(name);
+        Ok(())
+    }
+}
+
+pub(crate) fn device(time: &Time) -> Store {
+    let mut store = Store::open_with_clock(
+        MemoryBackend::default(),
+        VaultKeys(Vault::default()),
+        Account::new("https://chat.example.org", "mira").unwrap(),
+        Options::default(),
+        time.clone(),
+    )
+    .unwrap();
+    store.authorize().unwrap();
+    store
+}
+
+/// Mira's device.
+struct Rig {
+    boards: Boards,
+    cabinet: Cabinet,
+    store: Store,
+    time: Time,
+    /// What nobody has done yet. The store works at once.
+    wants: Vec<Want>,
+    says: Vec<Say>,
+    wake: Option<u64>,
+    ids: u32,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let time = Time::default();
+        let store = device(&time);
+        let (boards, first) = Boards::new(id("mira"));
+        let mut this = Self {
+            boards,
+            cabinet: Cabinet::default(),
+            store,
+            time,
+            wants: vec![],
+            says: vec![],
+            wake: None,
+            ids: 0,
+        };
+        this.take(first);
+        this
+    }
+
+    /// Online, with every right, two boards, and the first one open.
+    fn ready() -> Self {
+        let mut this = Self::new();
+        this.enter();
+        this.open();
+        this.hears_board(1, snapshot());
+        this.quiet();
+        this
+    }
+
+    fn enter(&mut self) {
+        self.hear(News::Link(Link::Online));
+        self.call(|boards, now| boards.set_rights(Some(&everything()), now));
+        self.arrives("boards", 1, vec![listed("b"), listed("other")]);
+    }
+
+    fn open(&mut self) {
+        self.call(|boards, now| boards.open(&id("b"), now));
+    }
+
+    fn open_card(&mut self) {
+        self.call(|boards, now| boards.open_card(&id("c1"), None, now));
+        self.arrives("card:c1", 1, whole(card()));
+        self.quiet();
+    }
+
+    /// The app ends and starts again on the same device, without a connection.
+    fn restart(&mut self) {
+        let (boards, first) = Boards::new(id("mira"));
+        self.boards = boards;
+        self.cabinet = Cabinet::default();
+        self.quiet();
+        self.take(first);
+    }
+
+    fn quiet(&mut self) {
+        self.wants.clear();
+        self.says.clear();
+    }
+
+    fn now(&self) -> Now {
+        let ticks = self.time.0.load(Relaxed);
+        Now {
+            ticks,
+            server: START + ticks as i64,
+        }
+    }
+
+    fn take(&mut self, out: Out) {
+        self.says.extend(out.says);
+        self.wake = out.wake;
+        for want in out.wants {
+            if let Want::Store(job) = want {
+                if let Some(back) = self.cabinet.run(&mut self.store, job) {
+                    let out = self.boards.back(back, self.now());
+                    self.take(out);
+                }
+            } else {
+                self.wants.push(want);
+            }
+        }
+    }
+
+    fn call(&mut self, call: impl FnOnce(&mut Boards, Now) -> Out) {
+        while self.boards.needs_ids() {
+            self.ids += 1;
+            self.boards.supply(id(&format!("new{}", self.ids)));
+        }
+        let now = self.now();
+        let out = call(&mut self.boards, now);
+        self.take(out);
+    }
+
+    fn hear(&mut self, news: News) {
+        self.call(|boards, now| boards.hear(&news, now));
+    }
+
+    fn arrives(&mut self, stream: &str, head: i64, data: impl Serialize) {
+        self.hear(News::Snapshot {
+            stream: stream.into(),
+            head,
+            data: serde_json::to_value(data).unwrap(),
+        });
+        self.hear(News::Ready {
+            stream: stream.into(),
+        });
+    }
+
+    fn hears_board(&mut self, head: i64, snapshot: BoardSnapshot) {
+        self.arrives("board:b", head, snapshot);
+    }
+
+    fn event(&mut self, stream: &str, seq: i64, kind: &str, data: impl Serialize) {
+        self.hear(News::Event {
+            stream: stream.into(),
+            seq,
+            kind: kind.into(),
+            data: Some(serde_json::to_value(data).unwrap()),
+        });
+    }
+
+    fn closes(&mut self, stream: &str) {
+        self.hear(News::Closed {
+            stream: stream.into(),
+            error: failure(Code::Denied, "Not here."),
+        });
+    }
+
+    fn cut(&mut self) {
+        self.hear(News::Link(Link::Offline));
+    }
+
+    fn waits(&mut self, ms: u64) {
+        self.time.0.fetch_add(ms, Relaxed);
+        self.call(Boards::tick);
+    }
+
+    /// The change that waits for the server.
+    fn sent(&mut self) -> (u64, Act) {
+        let at = self.wants.iter();
+        let mut at = at.enumerate().filter_map(|(at, want)| {
+            let is_change = matches!(want, Want::Change { .. });
+            is_change.then_some(at)
+        });
+        let at = at.next().unwrap_or_else(|| panic!("{:?}", self.wants));
+        match self.wants.remove(at) {
+            Want::Change { act, act_on } => (act, *act_on),
+            _ => unreachable!(),
+        }
+    }
+
+    fn sends_nothing(&self) {
+        let change = |want: &Want| matches!(want, Want::Change { .. } | Want::Ask { .. });
+        assert!(!self.wants.iter().any(change), "{:?}", self.wants);
+    }
+
+    fn asked(&mut self) -> (u64, Question) {
+        let is_ask = |want: &Want| matches!(want, Want::Ask { .. });
+        let at = self.wants.iter().position(is_ask);
+        match self
+            .wants
+            .remove(at.unwrap_or_else(|| panic!("{:?}", self.wants)))
+        {
+            Want::Ask { ask, question } => (ask, question),
+            _ => unreachable!(),
+        }
+    }
+
+    fn done(&mut self, act: u64, output: impl Serialize) {
+        let output = serde_json::to_value(output).unwrap();
+        self.call(|boards, now| boards.done(act, Ok(output), now));
+    }
+
+    fn refuses(&mut self, act: u64, code: Code, why: &str) {
+        self.call(|boards, now| boards.done(act, Err(failure(code, why)), now));
+    }
+
+    fn answers(&mut self, ask: u64, answer: impl Serialize) {
+        let answer = serde_json::to_string(&answer).unwrap();
+        self.call(|boards, now| boards.answered(ask, Ok(answer), now));
+    }
+
+    fn write(&mut self, spot: Spot, text: &str) {
+        self.call(|boards, now| boards.write(&id("c1"), &spot, text.into(), now));
+    }
+
+    fn save(&mut self, spot: Spot) {
+        self.call(|boards, now| boards.save(&id("c1"), &spot, now));
+    }
+
+    fn change(&mut self, change: Change) {
+        self.call(|boards, now| boards.change(&id("c1"), change, now));
+    }
+
+    fn column(&self, column: &str) -> Vec<String> {
+        let open = self.boards.board(&id("b")).unwrap();
+        let rows = open.rows(column, &Filter::default());
+        let name = |row: Row| match row.key {
+            Key::Card(card) => card.to_string(),
+            Key::New(number) => open.new_card(number).unwrap().title.clone(),
+        };
+        rows.into_iter().map(name).collect()
+    }
+
+    fn sheet(&self) -> &Sheet {
+        self.boards.card(&id("c1")).unwrap()
+    }
+
+    fn state(&self, spot: &Spot) -> Option<&FormState> {
+        self.sheet().form(spot).map(|form| &form.state)
+    }
+
+    fn told(&self) -> Vec<&str> {
+        let told = self.says.iter().filter_map(|say| match say {
+            Say::Tell(why) => Some(why.as_str()),
+            _ => None,
+        });
+        told.collect()
+    }
+
+    fn rescued(&self) -> Vec<(&str, &str)> {
+        let all = self.says.iter().filter_map(|say| match say {
+            Say::Rescue(words) => Some(words),
+            _ => None,
+        });
+        let all = all.flatten();
+        all.map(|one| (one.what.as_str(), one.text.as_str()))
+            .collect()
+    }
+}
+
+fn updated(act: &Act) -> &UpdateCard {
+    match act {
+        Act::UpdateCard(change) => change,
+        other => panic!("{other:?}"),
+    }
+}
+
+// Opening, restarts and the connection.
+
+#[test]
+fn a_board_is_there_after_a_restart_and_says_how_old_it_is() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.event(
+        "board:b",
+        2,
+        "column",
+        ColumnOrder {
+            column: "todo".into(),
+            cards: vec![id("c2"), id("c1")],
+        },
+    );
+    rig.waits(60_000);
+    rig.cut();
+    let last = START + 60_000;
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(*open.fresh(), Fresh::Old(last));
+
+    rig.time.0.fetch_add(3_600_000, Relaxed);
+    rig.restart();
+    assert_eq!(*rig.boards.fresh(), Fresh::Old(last));
+    assert_eq!(rig.boards.list().len(), 2);
+    rig.open();
+    assert_eq!(rig.column("todo"), ["c2", "c1"]);
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(*open.fresh(), Fresh::Old(last));
+    // Only what came since is asked for.
+    let follows = |rig: &Rig, wanted: &str| {
+        rig.wants.iter().find_map(|want| match want {
+            Want::Follow { stream, from } if stream == wanted => Some(*from),
+            _ => None,
+        })
+    };
+    assert_eq!(follows(&rig, "board:b"), Some(Some(2)));
+
+    // The whole card is there too, by nothing but its ID.
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    assert_eq!(rig.sheet().card().unwrap().notes, "Bring nails");
+    assert_eq!(rig.sheet().comments().len(), 1);
+    assert!(matches!(rig.sheet().fresh(), Fresh::Old(_)));
+
+    rig.hear(News::Link(Link::Online));
+    rig.hear(News::Ready {
+        stream: "board:b".into(),
+    });
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(*open.fresh(), Fresh::Now);
+}
+
+#[test]
+fn a_card_from_a_link_finds_its_board() {
+    let mut rig = Rig::new();
+    rig.enter();
+    rig.quiet();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    assert_eq!(*rig.sheet().fresh(), Fresh::Loading);
+    assert_eq!(rig.sheet().board(), None);
+    rig.arrives("card:c1", 1, whole(card()));
+    assert_eq!(rig.sheet().board(), Some(&id("b")));
+    // Its board is needed for its columns, its labels and what one may do there.
+    rig.hears_board(1, snapshot());
+    let now = rig.now();
+    let may = rig
+        .boards
+        .may_card(&id("c1"), now, |rights, card| rights.edit(card));
+    assert_eq!(may, Ok(()));
+    rig.quiet();
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    assert!(rig.boards.board(&id("b")).is_none(), "nobody needs it");
+    let left = |stream: &str| rig.wants.contains(&Want::Leave(stream.into()));
+    assert!(left("card:c1") && left("board:b"));
+}
+
+#[test]
+fn a_stream_that_is_late_costs_nobody_anything() {
+    let mut rig = Rig::ready();
+    rig.waits(5000);
+    rig.hear(News::Delayed {
+        stream: "board:b".into(),
+        error: failure(Code::Unavailable, "Later."),
+    });
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(*open.fresh(), Fresh::Old(START + 5000));
+    assert_eq!(rig.column("todo"), ["c1", "c2"]);
+    rig.hear(News::Ready {
+        stream: "board:b".into(),
+    });
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(*open.fresh(), Fresh::Now);
+}
+
+#[test]
+fn an_event_that_comes_twice_counts_once() {
+    let mut rig = Rig::ready();
+    let change = |title: &str| CardChange {
+        id: id("c1"),
+        card: Some(CardSummary {
+            title: title.into(),
+            ..summary("c1", "todo")
+        }),
+    };
+    rig.event("board:b", 2, "card", change("Old"));
+    rig.event("board:b", 3, "card", change("New"));
+    rig.event("board:b", 2, "card", change("Old"));
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(open.card(&id("c1")).unwrap().title, "New");
+}
+
+#[test]
+fn only_a_row_that_looks_different_has_another_revision() {
+    let mut rig = Rig::ready();
+    let rows = |rig: &Rig| {
+        let open = rig.boards.board(&id("b")).unwrap();
+        open.rows("todo", &Filter::default())
+    };
+    let before = rows(&rig);
+    let change = CardChange {
+        id: id("c1"),
+        card: Some(CardSummary {
+            title: "Other".into(),
+            ..summary("c1", "todo")
+        }),
+    };
+    rig.event("board:b", 2, "card", change);
+    let after = rows(&rig);
+    assert_ne!(before[0], after[0]);
+    assert_eq!(before[1], after[1]);
+    // Another name of a label can be on any card.
+    let mut other = board();
+    other.revision = 2;
+    rig.event("board:b", 3, "board", other);
+    assert_ne!(rows(&rig)[1], after[1]);
+}
+
+#[test]
+fn other_roles_ask_for_the_list_again_from_the_start() {
+    let mut rig = Rig::ready();
+    let mut me = everything();
+    rig.call(|boards, now| boards.set_rights(Some(&me), now));
+    assert!(rig.wants.is_empty(), "nothing is different");
+    me.roles = vec![id("ranger")];
+    rig.call(|boards, now| boards.set_rights(Some(&me), now));
+    let follow = Want::Follow {
+        stream: "boards".into(),
+        from: None,
+    };
+    assert_eq!(rig.wants, [Want::Leave("boards".into()), follow]);
+    assert_eq!(rig.boards.list().len(), 2, "it stays until then");
+}
+
+// Moves.
+
+#[test]
+fn a_move_shows_at_once_and_goes_back_if_it_is_refused() {
+    let mut rig = Rig::ready();
+    rig.call(|boards, now| boards.step(&id("c1"), Step::Right, now));
+    assert_eq!(rig.column("doing"), ["c3", "c1"]);
+    let spoken = Say::Speak("Card c1: The doing, 2 of 2".into());
+    assert!(rig.says.contains(&spoken), "{:?}", rig.says);
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert!(open.is_waiting(&id("c1")));
+    assert!(rig.boards.is_busy());
+
+    let (act, sent) = rig.sent();
+    assert_eq!(sent.name(), "board.move_card");
+    rig.refuses(act, Code::Conflict, "That column is full.");
+    assert_eq!(rig.told(), ["That column is full."]);
+    assert_eq!(rig.column("todo"), ["c1", "c2"]);
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert!(!open.is_waiting(&id("c1")));
+    assert!(!rig.boards.is_busy());
+}
+
+#[test]
+fn a_step_that_leads_nowhere_says_so() {
+    let mut rig = Rig::ready();
+    rig.call(|boards, now| boards.step(&id("c1"), Step::Up, now));
+    assert!(matches!(rig.says.last(), Some(Say::Speak(_))));
+    rig.sends_nothing();
+    let to = |column: &str| Slot {
+        column: column.into(),
+        before: None,
+    };
+    rig.call(|boards, now| boards.go(&id("c1"), to("doing"), now));
+    rig.quiet();
+    rig.call(|boards, now| boards.go(&id("c2"), to("doing"), now));
+    assert_eq!(rig.told(), ["That column is full."]);
+    rig.sends_nothing();
+}
+
+#[test]
+fn without_the_right_nothing_moves_and_the_reason_is_told() {
+    let mut rig = Rig::ready();
+    let me = person(&[Permission::ViewKanban]);
+    rig.call(|boards, now| boards.set_rights(Some(&me), now));
+    rig.quiet();
+    rig.call(|boards, now| boards.step(&id("c1"), Step::Right, now));
+    rig.change(Change::Priority(Priority::High));
+    rig.call(|boards, now| boards.archive_card(&id("c1"), true, now));
+    rig.call(|boards, now| boards.delete_board(&id("b"), now));
+    rig.sends_nothing();
+    assert_eq!(rig.told(), ["Your roles don’t allow this."]);
+    assert_eq!(rig.column("todo"), ["c1", "c2"]);
+}
+
+// Changes of a card.
+
+#[test]
+fn a_change_goes_over_what_somebody_else_did_meanwhile() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.change(Change::Priority(Priority::High));
+    let shown = rig.sheet().card().unwrap();
+    assert_eq!(shown.summary.priority, Priority::High);
+    let (act, _) = rig.sent();
+    rig.refuses(act, Code::Conflict, "Someone else changed this card.");
+    let (ask, question) = rig.asked();
+    assert_eq!(question.name(), "board.card");
+    let mut theirs = card();
+    theirs.summary.title = "Fix the roof".into();
+    theirs.summary.revision = 4;
+    rig.answers(ask, theirs);
+    let (act, again) = rig.sent();
+    assert_eq!(updated(&again).revision, 4);
+    assert_eq!(updated(&again).priority, Some(Priority::High));
+    rig.done(act, 5);
+    let shown = rig.sheet().card().unwrap();
+    assert_eq!(shown.summary.priority, Priority::High);
+    assert_eq!(shown.summary.title, "Fix the roof");
+    assert!(rig.told().is_empty());
+    assert!(!rig.boards.is_busy());
+}
+
+#[test]
+fn a_conflict_about_something_else_gives_its_reason() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.change(Change::Label("wood".into(), true));
+    let (act, _) = rig.sent();
+    rig.refuses(act, Code::Conflict, "One of the labels is gone.");
+    let (ask, _) = rig.asked();
+    rig.answers(ask, card());
+    assert_eq!(rig.told(), ["One of the labels is gone."]);
+    assert!(rig.sheet().card().unwrap().summary.labels.is_empty());
+    rig.sends_nothing();
+}
+
+#[test]
+fn others_can_not_be_quicker_forever() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.change(Change::Priority(Priority::Low));
+    for revision in 2..7 {
+        let (act, _) = rig.sent();
+        rig.refuses(act, Code::Conflict, "Too old.");
+        let (ask, _) = rig.asked();
+        let mut theirs = card();
+        theirs.summary.revision = revision;
+        rig.answers(ask, theirs);
+    }
+    assert_eq!(rig.told().len(), 1);
+    rig.sends_nothing();
+    assert!(!rig.boards.is_busy());
+}
+
+#[test]
+fn one_change_goes_after_the_other() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.change(Change::Priority(Priority::High));
+    rig.change(Change::Person(id("mira"), true));
+    let (act, _) = rig.sent();
+    rig.sends_nothing();
+    rig.done(act, 2);
+    let (act, second) = rig.sent();
+    assert_eq!(updated(&second).revision, 2);
+    assert_eq!(updated(&second).assignees, Some(vec![id("mira")]));
+    // The view closes, and the change still counts.
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    assert!(rig.boards.card(&id("c1")).is_some());
+    rig.done(act, 3);
+    assert!(rig.boards.card(&id("c1")).is_none());
+}
+
+#[test]
+fn a_change_from_the_board_asks_for_the_card_first() {
+    let mut rig = Rig::ready();
+    rig.change(Change::Person(id("mira"), true));
+    let (ask, question) = rig.asked();
+    assert_eq!(question.name(), "board.card");
+    let mut now = card();
+    now.summary.assignees = vec![id("noor")];
+    now.summary.revision = 3;
+    rig.answers(ask, now);
+    let (act, sent) = rig.sent();
+    let people = updated(&sent).assignees.clone().unwrap();
+    assert_eq!(people, [id("noor"), id("mira")], "nobody is thrown out");
+    rig.done(act, 4);
+    assert!(!rig.boards.is_busy());
+}
+
+#[test]
+fn the_same_text_of_two_people_has_to_be_decided() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Notes, "Bring nails and tar");
+    let mut theirs = card();
+    theirs.notes = "Bring screws".into();
+    theirs.summary.revision = 2;
+    rig.event("card:c1", 2, "card", &theirs);
+    assert_eq!(rig.state(&Spot::Notes), Some(&FormState::Contested));
+    assert_eq!(rig.sheet().text(&Spot::Notes), "Bring nails and tar");
+    assert_eq!(rig.sheet().saved(&Spot::Notes), Some("Bring screws"));
+    // Saving alone doesn't decide it.
+    rig.save(Spot::Notes);
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.replace(&id("c1"), &Spot::Notes, now));
+    assert_eq!(rig.state(&Spot::Notes), Some(&FormState::Saving));
+    let (act, sent) = rig.sent();
+    let notes = updated(&sent).notes.as_deref();
+    assert_eq!(notes, Some("Bring nails and tar"));
+    assert_eq!(updated(&sent).revision, 2);
+    rig.done(act, 3);
+    assert_eq!(rig.state(&Spot::Notes), None);
+    assert_eq!(rig.sheet().text(&Spot::Notes), "Bring nails and tar");
+}
+
+#[test]
+fn a_refused_text_stays_with_its_reason() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Title, " ");
+    rig.save(Spot::Title);
+    assert!(matches!(
+        rig.state(&Spot::Title),
+        Some(FormState::Refused(_))
+    ));
+    rig.write(Spot::Title, "Mend the roof");
+    rig.save(Spot::Title);
+    let (act, _) = rig.sent();
+    // More is typed while it is on its way.
+    rig.write(Spot::Title, "Mend the roof today");
+    rig.refuses(act, Code::Invalid, "That title is too long.");
+    let refused = FormState::Refused("That title is too long.".into());
+    assert_eq!(rig.state(&Spot::Title), Some(&refused));
+    assert_eq!(rig.sheet().text(&Spot::Title), "Mend the roof today");
+    let shown = rig.sheet().card().unwrap();
+    assert_eq!(
+        shown.summary.title, "Card c1",
+        "the card says what is saved"
+    );
+    rig.call(|boards, now| boards.discard(&id("c1"), &Spot::Title, now));
+    assert_eq!(rig.sheet().text(&Spot::Title), "Card c1");
+}
+
+#[test]
+fn a_new_line_of_the_checklist_leaves_an_empty_field() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::NewItem, "Ladder ");
+    rig.save(Spot::NewItem);
+    let (act, sent) = rig.sent();
+    let lines = updated(&sent).checklist.as_ref().unwrap();
+    assert_eq!(lines[1].text, "Ladder");
+    assert_eq!(rig.sheet().card().unwrap().checklist.len(), 2);
+    rig.done(act, 2);
+    assert_eq!(rig.sheet().text(&Spot::NewItem), "");
+    // Somebody else removes a line that is being changed.
+    rig.write(Spot::Item("rope".into()), "Long rope");
+    let mut theirs = card();
+    theirs.checklist.clear();
+    theirs.summary.revision = 3;
+    rig.event("card:c1", 2, "card", theirs);
+    rig.save(Spot::Item("rope".into()));
+    rig.sends_nothing();
+    let state = rig.state(&Spot::Item("rope".into()));
+    assert!(matches!(state, Some(FormState::Refused(_))), "{state:?}");
+    assert_eq!(rig.sheet().text(&Spot::Item("rope".into())), "Long rope");
+}
+
+#[test]
+fn two_windows_share_what_someone_writes() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    rig.call(|boards, now| boards.open(&id("b"), now));
+    rig.write(Spot::Notes, "Bring tar");
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    assert_eq!(rig.sheet().text(&Spot::Notes), "Bring tar");
+    rig.call(|boards, now| boards.close(&id("b"), now));
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    assert!(rig.boards.card(&id("c1")).is_none());
+    assert!(rig.boards.board(&id("b")).is_some(), "one window has it");
+}
+
+#[test]
+fn what_someone_wrote_is_there_after_a_restart() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Notes, "Bring tar");
+    rig.write(Spot::Comment, "I have a ladder");
+    let new_card = BoardSpot::NewCard("todo".into());
+    rig.call(|boards, now| boards.write_board(&id("b"), &new_card, "Paint".into(), now));
+    assert_eq!(rig.wake, Some(500));
+    rig.waits(500);
+    rig.restart();
+    rig.open();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    assert_eq!(rig.sheet().text(&Spot::Notes), "Bring tar");
+    assert_eq!(rig.sheet().text(&Spot::Comment), "I have a ladder");
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(open.text(&new_card), "Paint");
+
+    // Somebody else changed the description while this device was off.
+    let mut theirs = card();
+    theirs.notes = "Bring screws".into();
+    theirs.summary.revision = 2;
+    rig.arrives("card:c1", 9, whole(theirs));
+    assert_eq!(rig.state(&Spot::Notes), Some(&FormState::Contested));
+}
+
+#[test]
+fn a_change_without_a_connection_waits_and_says_so() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.cut();
+    rig.quiet();
+    rig.change(Change::Priority(Priority::High));
+    assert!(rig.boards.is_busy(), "the app asks before it ends");
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert!(open.is_waiting(&id("c1")));
+    let (act, _) = rig.sent();
+    rig.hear(News::Link(Link::Online));
+    rig.done(act, 2);
+    assert!(!rig.boards.is_busy());
+}
+
+// Comments.
+
+#[test]
+fn a_comment_stays_in_its_field_until_the_server_has_it() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let send = |rig: &mut Rig| {
+        rig.call(|boards, now| boards.comment(&id("c1"), vec![id("noor")], now));
+    };
+    send(&mut rig);
+    rig.sends_nothing();
+    rig.write(Spot::Comment, "@Noor the long one");
+    send(&mut rig);
+    send(&mut rig);
+    let (act, sent) = rig.sent();
+    rig.sends_nothing();
+    let Act::AddComment(sent) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(sent.mentions, [id("noor")]);
+    rig.refuses(act, Code::RateLimited, "Slow down.");
+    let refused = FormState::Refused("Slow down.".into());
+    assert_eq!(rig.state(&Spot::Comment), Some(&refused));
+    send(&mut rig);
+    let (act, _) = rig.sent();
+    rig.done(act, "k2");
+    assert_eq!(rig.sheet().text(&Spot::Comment), "");
+    assert_eq!(rig.state(&Spot::Comment), None);
+}
+
+#[test]
+fn a_comment_that_was_on_its_way_when_the_app_ended_is_not_sent_twice() {
+    for arrived in [true, false] {
+        let mut rig = Rig::ready();
+        rig.open_card();
+        rig.write(Spot::Comment, "The long one");
+        rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
+        rig.waits(500);
+        rig.restart();
+        rig.enter();
+        rig.open();
+        rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+        assert_eq!(rig.state(&Spot::Comment), Some(&FormState::Unsure));
+        let mut now = whole(card());
+        if arrived {
+            now.comments
+                .comments
+                .insert(0, comment("k2", "mira", "The long one"));
+        }
+        rig.arrives("card:c1", 2, now);
+        let left = (!arrived).then_some(&FormState::Unsure);
+        assert_eq!(rig.state(&Spot::Comment), left);
+    }
+}
+
+#[test]
+fn only_ones_own_comments_can_be_changed_and_older_ones_can_be_loaded() {
+    let mut rig = Rig::ready();
+    let me = person(&[Permission::ViewKanban, Permission::CommentKanban]);
+    rig.call(|boards, now| boards.set_rights(Some(&me), now));
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    let mut found = whole(card());
+    let own = comment("k2", "mira", "Mine");
+    found.comments.comments.insert(0, own);
+    let before = Cursor {
+        at: 5,
+        id: "k1".into(),
+    };
+    found.comments.next = Some(before.clone());
+    rig.arrives("card:c1", 1, found);
+    rig.quiet();
+    rig.call(|boards, now| boards.delete_comment(&id("c1"), &id("k1"), now));
+    assert_eq!(rig.told(), ["Your roles don’t allow this."]);
+    let spot = Spot::EditComment(id("k2"));
+    rig.write(spot.clone(), "Mine, better");
+    rig.save(spot.clone());
+    let (act, sent) = rig.sent();
+    assert_eq!(sent.name(), "board.edit_comment");
+    rig.done(act, Value::Null);
+    assert_eq!(rig.state(&spot), None);
+
+    assert!(rig.sheet().has_older());
+    rig.quiet();
+    rig.call(|boards, now| boards.load_older(&id("c1"), now));
+    rig.call(|boards, now| boards.load_older(&id("c1"), now));
+    let (ask, _) = rig.asked();
+    rig.sends_nothing();
+    let page = CommentPage {
+        comments: vec![comment("k0", "tam", "First")],
+        next: None,
+    };
+    rig.answers(ask, page);
+    assert_eq!(rig.sheet().comments().len(), 3);
+    assert!(!rig.sheet().has_older());
+}
+
+// Access that ends.
+
+#[test]
+fn when_access_ends_everything_goes_and_the_words_come_back_once() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Comment, "I have a ladder");
+    rig.waits(500);
+    rig.change(Change::Priority(Priority::High));
+    rig.call(|boards, now| boards.find_cards(1, wanted("c1"), now));
+    let (ask, _) = rig.asked();
+    let hits = vec![CardHit {
+        board: id("b"),
+        card: summary("c1", "todo"),
+    }];
+    rig.answers(ask, CardPage { hits, next: None });
+    let (act, _) = rig.sent();
+    rig.quiet();
+
+    rig.closes("board:b");
+    rig.closes("card:c1");
+    let words = [("Comment on “Card c1”", "I have a ladder")];
+    assert_eq!(rig.rescued(), words);
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert!(open.fresh().is_gone() && open.board().is_none());
+    assert!(rig.column("todo").is_empty());
+    let sheet = rig.sheet();
+    assert!(sheet.fresh().is_gone() && sheet.card().is_none());
+    assert!(sheet.comments().is_empty());
+    assert_eq!(sheet.text(&Spot::Comment), "");
+    assert!(rig.boards.search(1).unwrap().hits.is_empty());
+    // An answer that is still on its way is for nobody.
+    rig.quiet();
+    rig.refuses(act, Code::Denied, "Not here.");
+    assert!(rig.told().is_empty());
+    rig.write(Spot::Comment, "More");
+    rig.waits(5000);
+
+    rig.restart();
+    rig.open();
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(*open.fresh(), Fresh::Loading, "nothing of it is left");
+    rig.call(|boards, now| boards.open_card(&id("c1"), Some(&id("b")), now));
+    assert_eq!(rig.sheet().text(&Spot::Comment), "");
+    assert!(rig.sheet().card().is_none());
+}
+
+#[test]
+fn a_board_that_comes_back_opens_again_by_itself() {
+    let mut rig = Rig::ready();
+    rig.closes("board:b");
+    let gone = |board| BoardChange { id: id("b"), board };
+    rig.event("boards", 2, "board", gone(None));
+    assert_eq!(rig.boards.list().len(), 1);
+    rig.quiet();
+    rig.event("boards", 3, "board", gone(Some(listed("b"))));
+    let follow = Want::Follow {
+        stream: "board:b".into(),
+        from: None,
+    };
+    assert_eq!(rig.wants, [follow]);
+    rig.hears_board(9, snapshot());
+    assert_eq!(rig.column("todo"), ["c1", "c2"]);
+}
+
+#[test]
+fn boards_that_went_while_the_device_was_off_leave_it_too() {
+    let mut rig = Rig::ready();
+    rig.call(|boards, now| boards.close(&id("b"), now));
+    rig.restart();
+    rig.hear(News::Link(Link::Online));
+    rig.arrives("boards", 8, vec![listed("other")]);
+    rig.cut();
+    rig.open();
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(*open.fresh(), Fresh::Loading);
+}
+
+#[test]
+fn whoever_leaves_the_workspace_keeps_nothing() {
+    let mut rig = Rig::ready();
+    rig.closes("workspace");
+    rig.call(|boards, now| boards.set_rights(None, now));
+    assert!(rig.boards.list().is_empty() && rig.boards.fresh().is_gone());
+    assert!(rig.column("todo").is_empty());
+    rig.restart();
+    assert!(rig.boards.list().is_empty());
+    assert_eq!(*rig.boards.fresh(), Fresh::Loading);
+}
+
+#[test]
+fn a_deleted_card_gives_its_words_back() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Notes, "Bring tar");
+    rig.closes("card:c1");
+    assert_eq!(rig.rescued(), [("Description on “Card c1”", "Bring tar")]);
+    let deleted = CardChange {
+        id: id("c1"),
+        card: None,
+    };
+    rig.event("board:b", 2, "card", deleted);
+    assert_eq!(rig.column("todo"), ["c2"]);
+}
+
+// New cards and settings.
+
+#[test]
+fn new_cards_can_be_typed_one_after_the_other() {
+    let mut rig = Rig::ready();
+    let spot = BoardSpot::NewCard("todo".into());
+    let add = |rig: &mut Rig, title: &str| {
+        let spot = BoardSpot::NewCard("todo".into());
+        rig.call(|boards, now| boards.write_board(&id("b"), &spot, title.into(), now));
+        rig.call(|boards, now| boards.save_board(&id("b"), &spot, now));
+    };
+    add(&mut rig, "Paint");
+    add(&mut rig, "https://github.com/acme/app/issues/12");
+    assert_eq!(rig.boards.board(&id("b")).unwrap().text(&spot), "");
+    assert_eq!(rig.column("todo")[2], "Paint");
+    let (first, _) = rig.sent();
+    let (second, sent) = rig.sent();
+    let Act::CreateCard(sent) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(sent.title, "acme/app #12");
+    let link = "https://github.com/acme/app/issues/12";
+    assert_eq!(sent.github_link.as_deref(), Some(link));
+    rig.done(second, "c5");
+    rig.refuses(first, Code::Conflict, "That column is full.");
+    let open = rig.boards.board(&id("b")).unwrap();
+    let rows = open.rows("todo", &Filter::default());
+    let Key::New(number) = rows[2].key else {
+        panic!("{rows:?}");
+    };
+    let problem = open.new_card(number).unwrap().problem.as_deref();
+    assert_eq!(problem, Some("That column is full."));
+    rig.call(|boards, now| boards.retry_card(&id("b"), number, now));
+    let (act, _) = rig.sent();
+    rig.refuses(act, Code::Conflict, "That column is full.");
+    rig.call(|boards, now| boards.drop_card(&id("b"), number, now));
+    assert_eq!(rig.column("todo"), ["c1", "c2"]);
+}
+
+#[test]
+fn a_setting_waits_for_the_board_that_was_newer() {
+    let mut rig = Rig::ready();
+    let limit = Setting::Limit {
+        id: "doing".into(),
+        limit: Some(5),
+    };
+    rig.call(|boards, now| boards.set(&id("b"), limit, now));
+    let (act, _) = rig.sent();
+    rig.refuses(act, Code::Conflict, "Someone else changed this board.");
+    rig.sends_nothing();
+    let mut theirs = board();
+    theirs.name = "Long trail".into();
+    theirs.revision = 2;
+    rig.event("board:b", 2, "board", theirs);
+    let (act, sent) = rig.sent();
+    let Act::UpdateBoard(sent) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((sent.revision, sent.name), (2, None));
+    rig.done(act, 3);
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(open.board().unwrap().columns[1].wip_limit, Some(5));
+    assert!(rig.told().is_empty());
+}
+
+#[test]
+fn a_conflict_about_the_board_itself_is_told_after_a_moment() {
+    let mut rig = Rig::ready();
+    let color = Setting::ColorLabel {
+        id: "wood".into(),
+        color: "#1d4ed8".into(),
+    };
+    rig.call(|boards, now| boards.set(&id("b"), color, now));
+    let (act, _) = rig.sent();
+    rig.refuses(act, Code::Conflict, "That can’t be now.");
+    assert!(rig.told().is_empty());
+    let wake = rig.wake.unwrap();
+    rig.waits(wake);
+    assert_eq!(rig.told(), ["That can’t be now."]);
+    assert!(!rig.boards.is_busy());
+}
+
+#[test]
+fn a_column_with_cards_stays_and_says_why() {
+    let mut rig = Rig::ready();
+    let remove = Setting::RemoveColumn { id: "todo".into() };
+    rig.call(|boards, now| boards.set(&id("b"), remove, now));
+    rig.sends_nothing();
+    assert!(rig.told()[0].contains("still has cards"));
+}
+
+#[test]
+fn a_name_that_two_people_write_has_to_be_decided() {
+    let mut rig = Rig::ready();
+    let write = |rig: &mut Rig, text: &str| {
+        let text = text.to_owned();
+        rig.call(|boards, now| boards.write_board(&id("b"), &BoardSpot::Name, text, now));
+    };
+    write(&mut rig, " Short trail ");
+    rig.call(|boards, now| boards.save_board(&id("b"), &BoardSpot::Name, now));
+    let (act, _) = rig.sent();
+    rig.done(act, 2);
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert_eq!(open.form(&BoardSpot::Name), None);
+    assert_eq!(open.board().unwrap().name, "Short trail");
+
+    write(&mut rig, "Mine");
+    let mut theirs = board();
+    theirs.name = "Theirs".into();
+    theirs.revision = 3;
+    rig.event("board:b", 2, "board", theirs);
+    let form = |rig: &Rig| {
+        let open = rig.boards.board(&id("b")).unwrap();
+        open.form(&BoardSpot::Name).map(|form| form.state.clone())
+    };
+    assert_eq!(form(&rig), Some(FormState::Contested));
+    rig.call(|boards, now| boards.discard_board(&id("b"), &BoardSpot::Name, now));
+    assert_eq!(form(&rig), None);
+}
+
+#[test]
+fn a_new_board_opens_once_it_is_made() {
+    let mut rig = Rig::ready();
+    let make = |rig: &mut Rig| {
+        rig.call(|boards, now| boards.create_board(" Huts ", true, vec![id("noor")], now));
+    };
+    make(&mut rig);
+    make(&mut rig);
+    let (act, sent) = rig.sent();
+    rig.sends_nothing();
+    let Act::CreateBoard(sent) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(sent.name, "Huts");
+    rig.done(act, "b9");
+    assert!(rig.says.contains(&Say::MadeBoard(id("b9"))));
+}
+
+// Searches.
+
+fn wanted(text: &str) -> SearchCards {
+    SearchCards {
+        text: text.into(),
+        board: None,
+        assignees: vec![],
+        unassigned: false,
+        labels: vec![],
+        priorities: vec![],
+        archived: false,
+        before: None,
+    }
+}
+
+#[test]
+fn a_search_goes_on_page_by_page_and_an_old_answer_does_not_count() {
+    let mut rig = Rig::ready();
+    rig.call(|boards, now| boards.find_cards(1, wanted("ro"), now));
+    let (old, _) = rig.asked();
+    rig.call(|boards, now| boards.find_cards(1, wanted("roof"), now));
+    let (ask, _) = rig.asked();
+    let hit = |card: &str| CardHit {
+        board: id("b"),
+        card: summary(card, "todo"),
+    };
+    let next = Cursor {
+        at: 3,
+        id: "c1".into(),
+    };
+    rig.answers(
+        old,
+        CardPage {
+            hits: vec![hit("c2")],
+            next: None,
+        },
+    );
+    let search = rig.boards.search(1).unwrap();
+    assert!(search.hits.is_empty() && search.is_busy);
+    rig.answers(
+        ask,
+        CardPage {
+            hits: vec![hit("c1")],
+            next: Some(next.clone()),
+        },
+    );
+    assert!(rig.boards.search(1).unwrap().has_more());
+    rig.call(|boards, now| boards.find_more(1, now));
+    rig.call(|boards, now| boards.find_more(1, now));
+    let (ask, question) = rig.asked();
+    rig.sends_nothing();
+    let Question::SearchCards(question) = question else {
+        panic!("{question:?}");
+    };
+    assert_eq!(
+        (question.text.as_str(), question.before),
+        ("roof", Some(next))
+    );
+    let why = failure(Code::Unavailable, "There is no connection.");
+    rig.call(|boards, now| boards.answered(ask, Err(why), now));
+    let search = rig.boards.search(1).unwrap();
+    assert_eq!(search.hits.len(), 1, "what was found stays");
+    assert!(search.problem.is_some() && search.has_more());
+}
+
+// Files.
+
+fn picked(size: u64) -> Picked {
+    Picked {
+        source: "copy-1".into(),
+        name: "plan.pdf".into(),
+        mime: "application/pdf".into(),
+        size,
+        modified: None,
+        dimensions: None,
+        thumbnail_size: None,
+    }
+}
+
+impl Rig {
+    fn attach(&mut self) -> u64 {
+        let mut file = None;
+        self.call(|boards, now| {
+            let (number, out) = boards.attach(&id("c1"), picked(4), now);
+            file = number;
+            out
+        });
+        file.unwrap()
+    }
+
+    fn reads(&mut self) -> Read {
+        let is_read = |want: &Want| matches!(want, Want::Read(_));
+        let at = self.wants.iter().position(is_read);
+        match self
+            .wants
+            .remove(at.unwrap_or_else(|| panic!("{:?}", self.wants)))
+        {
+            Want::Read(read) => read,
+            _ => unreachable!(),
+        }
+    }
+
+    fn put(&mut self) -> u64 {
+        let puts = self.wants.iter().filter_map(|want| match want {
+            Want::Put { put, .. } => Some(*put),
+            _ => None,
+        });
+        puts.last().unwrap()
+    }
+
+    fn going(&self) -> Going {
+        self.boards.uploads(&id("c1"))[0].going.clone()
+    }
+}
+
+fn started() -> Started {
+    Started {
+        id: id("u1"),
+        part_size: 10,
+        parts: 1,
+    }
+}
+
+#[test]
+fn a_file_goes_up_and_then_onto_the_card() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.attach();
+    let (act, sent) = rig.sent();
+    let Act::Start(sent) = sent else {
+        panic!("{sent:?}");
+    };
+    let place = aulora_api::attachments::Place::Board(id("b"));
+    assert_eq!((sent.place, sent.size), (place, 4));
+    rig.done(act, started());
+    let read = rig.reads();
+    assert_eq!((read.source.as_str(), read.bytes.clone()), ("copy-1", 0..4));
+    rig.call(|boards, now| boards.read(read, Some(Bytes(vec![0; 4])), now));
+    let put = rig.put();
+    rig.call(|boards, now| boards.arrived(put, Ok(()), now));
+    let (act, sent) = rig.sent();
+    assert_eq!(sent.name(), "attachments.finish");
+    assert!(rig.boards.is_busy());
+    rig.done(act, "u1");
+    let (act, sent) = rig.sent();
+    let Act::AttachFile(sent) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((sent.card, sent.file), (id("c1"), id("u1")));
+    rig.done(act, Value::Null);
+    assert!(rig.boards.uploads(&id("c1")).is_empty());
+    assert!(rig.wants.contains(&Want::Free("copy-1".into())));
+
+    // The card has it now, and its name is asked for.
+    let mut now = card();
+    now.files = vec![id("u1")];
+    rig.quiet();
+    rig.event("card:c1", 2, "card", now);
+    let (ask, question) = rig.asked();
+    assert_eq!(question.name(), "attachments.get");
+    let about = json!([{
+        "id": "u1", "uploader": "mira", "size": 4, "name": "plan.pdf",
+        "mime": "application/pdf", "dimensions": null, "blurhash": null,
+        "createdAt": 1, "url": "/v2/attachments/content?t=x", "thumbnailUrl": null,
+    }]);
+    rig.answers(ask, about);
+    let file = rig.sheet().file(&id("u1")).unwrap().unwrap();
+    assert_eq!(file.name.as_deref(), Some("plan.pdf"));
+}
+
+#[test]
+fn a_file_waits_for_the_connection_and_goes_on() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.cut();
+    let file = rig.attach();
+    rig.sends_nothing();
+    let waiting = Going::Sending {
+        done: 0,
+        all: 4,
+        waits: true,
+    };
+    assert_eq!(rig.going(), waiting);
+    rig.hear(News::Link(Link::Online));
+    let (act, _) = rig.sent();
+    rig.done(act, started());
+    let read = rig.reads();
+    // The part breaks off, and is read again.
+    rig.call(|boards, now| boards.read(read, Some(Bytes(vec![0; 4])), now));
+    let put = rig.put();
+    let why = failure(Code::Unavailable, "Later.");
+    rig.call(|boards, now| boards.arrived(put, Err(why), now));
+    assert!(matches!(rig.going(), Going::Sending { waits: true, .. }));
+    rig.waits(1000);
+    let read = rig.reads();
+    // Someone changed the file on the device meanwhile.
+    rig.call(|boards, now| boards.read(read, Some(Bytes(vec![0; 3])), now));
+    assert!(matches!(rig.going(), Going::Failed(_)));
+    assert!(!rig.boards.is_busy());
+    let (_, sent) = rig.sent();
+    assert_eq!(sent.name(), "attachments.discard");
+    rig.call(|boards, now| boards.stop(file, now));
+    assert!(rig.boards.uploads(&id("c1")).is_empty());
+}
+
+#[test]
+fn a_change_of_the_notes_by_a_click_is_a_change_like_any_other() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.change(Change::Notes(Writing {
+        base: "Bring nails".into(),
+        text: "Bring nails, done".into(),
+    }));
+    let mut theirs = card();
+    theirs.notes = "Bring screws".into();
+    theirs.summary.revision = 2;
+    let (act, _) = rig.sent();
+    rig.refuses(act, Code::Conflict, "Too old.");
+    let (ask, _) = rig.asked();
+    rig.answers(ask, theirs);
+    assert_eq!(rig.told().len(), 1, "theirs stays, and that is said");
+    assert_eq!(rig.sheet().card().unwrap().notes, "Bring screws");
+}

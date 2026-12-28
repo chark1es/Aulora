@@ -1,0 +1,483 @@
+//! What a device keeps of boards, and everything that works on its store, for an app that
+//! keeps the store in a thread of its own.
+//!
+//! All of a board is under the board's own stream, also what is kept of its cards and what
+//! someone wrote there. So it goes at once when access to the board ends.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use aulora_api::{
+    Id,
+    board::{
+        Activity, Board, BoardChange, BoardSnapshot, BoardSummary, Card, CardChange, CardSnapshot,
+        CardSummary, ColumnOrder, Comment, CommentPage,
+    },
+};
+use aulora_storage::{Change, Collection, DraftSave, Edge, Event, Record, Result, Store};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{LIST, board_stream, card::FileInfo};
+
+/// Boards, columns and summaries of cards, as [`Piece`]. Chat has 16.
+const PIECES: Collection = custom(17);
+/// Whole cards that someone opened, as [`KeptCard`]. Its time is its revision.
+const CARDS: Collection = custom(18);
+/// When the server last said that a stream is current.
+const SEEN: Collection = custom(19);
+
+/// More than the server allows on one board, or boards in a workspace.
+const ALL: usize = 2000;
+/// How many whole cards of a board are kept. The oldest go first.
+const KEPT_CARDS: usize = 40;
+
+const fn custom(number: u8) -> Collection {
+    match Collection::custom(number) {
+        Some(collection) => collection,
+        None => panic!("a number from 16 to 199"),
+    }
+}
+
+/// One record of [`PIECES`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Piece {
+    /// Of the list.
+    Listed(BoardSummary),
+    Board(Box<Board>),
+    Card(Box<CardSummary>),
+    Order(ColumnOrder),
+}
+
+impl Piece {
+    fn key(&self) -> String {
+        match self {
+            Self::Listed(board) => board.id.to_string(),
+            Self::Board(_) => "board".to_owned(),
+            Self::Card(card) => card_key(&card.id),
+            Self::Order(order) => format!("column/{}", order.column),
+        }
+    }
+}
+
+fn card_key(card: &Id) -> String {
+    format!("card/{card}")
+}
+
+/// What an event does to the store. An event that this version doesn't know still counts.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Edit {
+    Nothing,
+    Put(Piece),
+    /// Of the list.
+    Unlist(Id),
+    DropCard(Id),
+}
+
+impl From<&BoardChange> for Edit {
+    fn from(change: &BoardChange) -> Self {
+        match &change.board {
+            Some(board) => Self::Put(Piece::Listed(board.clone())),
+            None => Self::Unlist(change.id.clone()),
+        }
+    }
+}
+
+impl From<&CardChange> for Edit {
+    fn from(change: &CardChange) -> Self {
+        match &change.card {
+            Some(card) => Self::Put(Piece::Card(Box::new(card.clone()))),
+            None => Self::DropCard(change.id.clone()),
+        }
+    }
+}
+
+/// A whole card, as it was when someone last had it open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct KeptCard {
+    pub card: Card,
+    pub comments: Vec<Comment>,
+    /// There are older comments that aren't kept.
+    pub older: bool,
+    pub activity: Vec<Activity>,
+    pub files: Vec<FileInfo>,
+    /// When that was, at the server.
+    pub at: i64,
+}
+
+impl KeptCard {
+    pub(crate) fn snapshot(self) -> CardSnapshot {
+        CardSnapshot {
+            card: self.card,
+            comments: CommentPage {
+                comments: self.comments,
+                next: None,
+            },
+            activity: self.activity,
+        }
+    }
+}
+
+/// What the store has of a stream, as of `at`, up to the event `cursor`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Kept<T> {
+    pub cursor: i64,
+    pub at: i64,
+    pub what: T,
+}
+
+/// Where words are kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Words {
+    Board,
+    Card(Id),
+}
+
+impl Words {
+    fn slot(&self) -> String {
+        match self {
+            Self::Board => "texts".to_owned(),
+            Self::Card(card) => format!("{card}/texts"),
+        }
+    }
+}
+
+/// Work for [`Cabinet::run`]. Do it in the order in which it was handed out.
+#[derive(Debug, PartialEq)]
+pub struct Job(pub(crate) Work);
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Work {
+    OpenList,
+    Open(Id),
+    /// A whole card of this board, and what someone wrote on it.
+    OpenCard {
+        board: Id,
+        card: Id,
+    },
+    /// On which of these boards a card is.
+    Find {
+        card: Id,
+        boards: Vec<Id>,
+    },
+    Snapshot {
+        stream: String,
+        head: i64,
+        at: i64,
+        pieces: Vec<Piece>,
+    },
+    Event {
+        stream: String,
+        seq: i64,
+        edit: Edit,
+    },
+    /// Everything up to its cursor is current at this time.
+    Seen {
+        stream: String,
+        at: i64,
+    },
+    KeepCard(Box<KeptCard>),
+    Words {
+        board: Id,
+        of: Words,
+        text: String,
+    },
+    /// Only these boards are for this person.
+    Retain(Vec<Id>),
+    Purge(Id),
+    /// No board is.
+    PurgeAll,
+}
+
+/// What came of a [`Job`], for [`Boards::back`](crate::Boards::back).
+#[derive(Debug, PartialEq)]
+pub struct Back(pub(crate) Came);
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Came {
+    List(Option<Kept<Vec<BoardSummary>>>),
+    Board {
+        board: Id,
+        kept: Option<Box<Kept<BoardSnapshot>>>,
+        words: String,
+    },
+    Card {
+        card: Id,
+        kept: Option<Box<KeptCard>>,
+        words: String,
+    },
+    Found {
+        card: Id,
+        board: Id,
+    },
+}
+
+fn put<T: Serialize>(collection: Collection, key: String, revision: i64, body: &T) -> Change {
+    Change::Put {
+        collection,
+        record: Record {
+            key,
+            revision,
+            // It would be visible, and nothing here needs an order.
+            position: 0,
+            body: serde_json::to_vec(body).unwrap_or_default(),
+        },
+        search: None,
+    }
+}
+
+fn seen(at: i64) -> Change {
+    put(SEEN, "seen".to_owned(), at, &at)
+}
+
+impl Edit {
+    fn change(&self, revision: i64) -> Vec<Change> {
+        let delete = |collection, key| Change::Delete {
+            collection,
+            key,
+            revision,
+        };
+        match self {
+            Self::Nothing => vec![],
+            Self::Put(piece) => vec![put(PIECES, piece.key(), revision, piece)],
+            Self::Unlist(board) => vec![delete(PIECES, board.to_string())],
+            Self::DropCard(card) => vec![
+                delete(PIECES, card_key(card)),
+                Change::Delete {
+                    collection: CARDS,
+                    key: card.to_string(),
+                    // Its records have times for revisions. It never comes back.
+                    revision: i64::MAX,
+                },
+            ],
+        }
+    }
+}
+
+/// The records of a snapshot, for [`Work::Snapshot`].
+pub(crate) fn pieces(snapshot: &BoardSnapshot) -> Vec<Piece> {
+    let mut orders: BTreeMap<&str, Vec<Id>> = BTreeMap::new();
+    for card in snapshot.cards.iter().filter(|card| !card.archived) {
+        orders
+            .entry(&card.column)
+            .or_default()
+            .push(card.id.clone());
+    }
+    let orders = orders.into_iter().map(|(column, cards)| {
+        Piece::Order(ColumnOrder {
+            column: column.to_owned(),
+            cards,
+        })
+    });
+    let cards = snapshot.cards.iter();
+    [Piece::Board(Box::new(snapshot.board.clone()))]
+        .into_iter()
+        .chain(cards.map(|card| Piece::Card(Box::new(card.clone()))))
+        .chain(orders)
+        .collect()
+}
+
+/// Each column from top to bottom, as the server sends it.
+fn assembled(pieces: Vec<Piece>) -> Option<BoardSnapshot> {
+    let mut board = None;
+    let mut cards = BTreeMap::new();
+    let mut orders = vec![];
+    for piece in pieces {
+        match piece {
+            Piece::Listed(_) => {}
+            Piece::Board(own) => board = Some(*own),
+            Piece::Card(card) => {
+                cards.insert(card.id.clone(), *card);
+            }
+            Piece::Order(order) => orders.push(order),
+        }
+    }
+    let mut sorted = vec![];
+    for order in orders {
+        let here = |card: &&Id| cards.get(*card).is_some_and(|c| c.column == order.column);
+        let known: Vec<Id> = order.cards.iter().filter(here).cloned().collect();
+        sorted.extend(known.iter().filter_map(|card| cards.remove(card)));
+    }
+    sorted.extend(cards.into_values());
+    Some(BoardSnapshot {
+        board: board?,
+        cards: sorted,
+    })
+}
+
+fn parse<T: DeserializeOwned>(record: &Record) -> Option<T> {
+    serde_json::from_slice(&record.body).ok()
+}
+
+/// All of a stream. Nothing if this device has nothing, or can't read it.
+fn read(store: &Store, stream: &str) -> Option<Kept<Vec<Piece>>> {
+    let cursor = store.cursor(stream).ok()??;
+    let records = store.records(stream, PIECES, Edge::Oldest, ALL).ok()?;
+    // Without one of them, the rest would look whole and isn't.
+    let what = records.iter().map(parse).collect::<Option<Vec<Piece>>>()?;
+    let at = store.record(stream, SEEN, "seen").ok()??;
+    Some(Kept {
+        cursor,
+        at: parse(&at)?,
+        what,
+    })
+}
+
+/// Lives beside the store of one account.
+#[derive(Default)]
+pub struct Cabinet {
+    /// The revision of each draft, by stream and slot.
+    words: BTreeMap<(String, String), u64>,
+}
+
+impl Cabinet {
+    /// Can wait for the disk, so never call it where something is drawn.
+    pub fn run(&mut self, store: &mut Store, job: Job) -> Option<Back> {
+        let came = match job.0 {
+            Work::OpenList => {
+                let kept = read(store, LIST).map(|kept| Kept {
+                    cursor: kept.cursor,
+                    at: kept.at,
+                    what: kept
+                        .what
+                        .into_iter()
+                        .filter_map(|piece| match piece {
+                            Piece::Listed(board) => Some(board),
+                            _ => None,
+                        })
+                        .collect(),
+                });
+                Came::List(kept)
+            }
+            Work::Open(board) => {
+                let stream = board_stream(&board);
+                trim(store, &stream);
+                let kept = read(store, &stream).and_then(|kept| {
+                    Some(Box::new(Kept {
+                        cursor: kept.cursor,
+                        at: kept.at,
+                        what: assembled(kept.what)?,
+                    }))
+                });
+                let words = self.text(store, stream, Words::Board.slot());
+                Came::Board { board, kept, words }
+            }
+            Work::OpenCard { board, card } => {
+                let stream = board_stream(&board);
+                let kept = store.record(&stream, CARDS, card.as_str()).ok().flatten();
+                let kept = kept.as_ref().and_then(parse).map(Box::new);
+                let words = self.text(store, stream, Words::Card(card.clone()).slot());
+                Came::Card { card, kept, words }
+            }
+            Work::Find { card, boards } => {
+                let key = card_key(&card);
+                let has = |board: &Id| {
+                    let found = store.record(&board_stream(board), PIECES, &key);
+                    matches!(found, Ok(Some(_)))
+                };
+                let board = boards.into_iter().find(has)?;
+                Came::Found { card, board }
+            }
+            work => {
+                // Without it, the next start asks the server for more.
+                let _ = self.keep(store, work);
+                return None;
+            }
+        };
+        Some(Back(came))
+    }
+
+    fn keep(&mut self, store: &mut Store, work: Work) -> Result<()> {
+        match work {
+            Work::Snapshot {
+                stream,
+                head,
+                at,
+                pieces,
+            } => {
+                let pieces = pieces
+                    .iter()
+                    .map(|piece| put(PIECES, piece.key(), head, piece));
+                let changes: Vec<Change> = pieces.chain([seen(at)]).collect();
+                store.snapshot(&stream, head, &changes)
+            }
+            Work::Event { stream, seq, edit } => {
+                let changes = edit.change(seq);
+                // After a gap, the next start asks for everything since.
+                let _ = store.apply(&stream, &[Event { seq, changes }])?;
+                Ok(())
+            }
+            Work::Seen { stream, at } => store.history(&stream, i64::MAX, &[seen(at)]),
+            Work::KeepCard(kept) => {
+                let stream = board_stream(&kept.card.board);
+                let key = kept.card.summary.id.to_string();
+                store.history(&stream, i64::MAX, &[put(CARDS, key, kept.at, &kept)])
+            }
+            Work::Words { board, of, text } => {
+                self.write(store, board_stream(&board), of.slot(), &text)
+            }
+            Work::Retain(boards) => {
+                let streams: Vec<String> = boards.iter().map(board_stream).collect();
+                let streams: BTreeSet<&str> = streams.iter().map(String::as_str).collect();
+                // It is hidden at once, and the store tries again by itself to erase it.
+                let _ = store.retain("board:", &streams);
+                self.words
+                    .retain(|(stream, _), _| streams.contains(stream.as_str()));
+                Ok(())
+            }
+            Work::Purge(board) => {
+                let stream = board_stream(&board);
+                let _ = store.purge(&[&stream]);
+                self.words.retain(|(own, _), _| *own != stream);
+                Ok(())
+            }
+            Work::PurgeAll => {
+                let _ = store.purge(&[LIST]);
+                let _ = store.retain("board:", &BTreeSet::new());
+                self.words.clear();
+                Ok(())
+            }
+            Work::OpenList | Work::Open(_) | Work::OpenCard { .. } | Work::Find { .. } => Ok(()),
+        }
+    }
+
+    fn text(&mut self, store: &Store, stream: String, slot: String) -> String {
+        let found = store.draft(&stream, &slot).unwrap_or_default();
+        self.words.insert((stream, slot), found.revision);
+        found.text
+    }
+
+    fn write(&mut self, store: &mut Store, stream: String, slot: String, text: &str) -> Result<()> {
+        let key = (stream, slot);
+        let base = self.words.get(&key).copied().unwrap_or_default();
+        let mut saved = store.save_draft(&key.0, &key.1, base, text)?;
+        if let DraftSave::Conflict(other) = saved {
+            // What is being typed wins.
+            saved = store.save_draft(&key.0, &key.1, other.revision, text)?;
+        }
+        if let DraftSave::Saved(revision) = saved {
+            self.words.insert(key, revision);
+        }
+        Ok(())
+    }
+}
+
+/// Forgets the whole cards that nobody has opened for longest.
+fn trim(store: &mut Store, stream: &str) {
+    let Ok(mut held) = store.records(stream, CARDS, Edge::Oldest, ALL) else {
+        return;
+    };
+    if held.len() <= KEPT_CARDS {
+        return;
+    }
+    let at = |record: &Record| parse::<KeptCard>(record).map_or(0, |kept| kept.at);
+    held.sort_by_cached_key(|record| std::cmp::Reverse(at(record)));
+    let old = held.split_off(KEPT_CARDS);
+    let old: Vec<Change> = old
+        .into_iter()
+        .map(|record| Change::Delete {
+            collection: CARDS,
+            key: record.key,
+            revision: record.revision + 1,
+        })
+        .collect();
+    let _ = store.history(stream, i64::MAX, &old);
+}
