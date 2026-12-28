@@ -132,11 +132,12 @@ pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
 /// same conversation.
 pub(crate) async fn talk_to(users: Vec<Id>) -> bool {
     let shell = workspace().shell();
+    let from = shell.route().get_untracked();
     let group = users.len() > 1;
     let Some(channel) = act(shell, &OpenDirect { users, group }).await else {
         return false;
     };
-    shell.go(&Route::Channel(channel));
+    shell.follow(from.as_ref(), &Route::Channel(channel));
     true
 }
 

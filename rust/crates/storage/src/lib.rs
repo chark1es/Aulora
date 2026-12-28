@@ -20,6 +20,7 @@ mod search;
 mod sqlite;
 mod store;
 mod tokens;
+mod unicode;
 
 pub use account::Account;
 pub use clock::Clock;
@@ -50,3 +51,6 @@ pub use search::{
 #[cfg(not(target_family = "wasm"))]
 pub use sqlite::{SqliteBackend, StepHook};
 pub use store::{Cleared, Options, Persistence, SignedOut, Store};
+pub use unicode::Unicode;
+#[cfg(feature = "unicode-tables")]
+pub use unicode::UnicodeTables;

@@ -1,6 +1,7 @@
 use crate::{
     database::{Database, Loaded, call, sleep},
     journal::{self, Journal},
+    unicode::BrowserUnicode,
     vault::{self, Vault},
 };
 use aulora_storage::{
@@ -139,11 +140,12 @@ impl Local {
             Err(error) => return Err(error),
         };
         let keys = VaultKeys(vault.clone());
-        let options = Options::default();
+        let (options, letters) = (Options::default(), BrowserUnicode::default());
         let store = match backend {
-            Some(b) => Store::open_with_clock(b, keys, account, options, PageClock),
+            Some(b) => Store::open_with(b, keys, account, options, PageClock, letters),
             None => {
-                Store::open_with_clock(MemoryBackend::default(), keys, account, options, PageClock)
+                let b = MemoryBackend::default();
+                Store::open_with(b, keys, account, options, PageClock, letters)
             }
         }?;
         let local = Self(Rc::new(Inner {
