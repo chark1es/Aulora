@@ -128,7 +128,9 @@ is a format's number. A colour from the theme isn't told as a colour.
 
 **When cells move, so does everything that names them:** formulas on every
 sheet, defined names, charts, pictures, merged cells, conditional formats,
-validations, links, filters and page breaks. A reference to what was taken out
+validations, links, filters and page breaks. On the other sheets that includes
+lists to choose from, sparklines and newer conditional formats, which Excel keeps
+apart, columns of tables, and shapes that show a cell. A reference to what was taken out
 becomes `#REF!`. Shared formulas in the sheet are written out one by one.
 
 A stored result is kept if its formula reads the same cells as before. It is
@@ -151,6 +153,8 @@ listed in `stale_caches`.
 - Merging over a table, or cells of which any but the first holds something.
 - Changing the order of sheets while a formula reads a span of them.
 - Removing a sheet that anything else names, or the only one in sight.
+- Renaming a sheet, or moving its rows or columns, while a button or a list box
+  on any sheet uses its cells.
 
 ## What names something that isn't there
 

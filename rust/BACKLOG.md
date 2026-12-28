@@ -325,3 +325,10 @@ know them. A common domain of the project's would work, but every sign-in would 
 
 **Proposal:** don't build them. Take `Return::Link` and `/auth/return` out before 2.0, because no client asks for them,
 and note at A09 that they were dropped. An operator who builds their own apps could add them later.
+
+## Phones have no backgrounds in calls
+
+1.x has a blur and pictures behind the person only in the browser and on computers, and so has 2.0. On a phone the
+camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
+`crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
+picture as computers do.
