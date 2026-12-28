@@ -104,6 +104,9 @@ pub struct Account {
     deletion: Option<Id>,
     /// Nobody knows how that went, and the session goes on. So somebody has to ask.
     unclear: bool,
+    /// That question is on its way. What comes before its answer can be from before the
+    /// deletion, and proves nothing.
+    asking: bool,
     /// The server has deleted the account.
     deleted: bool,
     live: Connection,
@@ -135,6 +138,7 @@ impl Account {
             over: false,
             deletion: None,
             unclear: false,
+            asking: false,
             deleted: false,
             live: Connection::native(random),
             socket: None,
@@ -688,7 +692,7 @@ impl Account {
     /// The server has just taken this session. Without an operation on its way, nothing is
     /// deleted any more.
     pub(crate) fn is_there(&mut self) {
-        if self.deletion.is_none() {
+        if self.deletion.is_none() && !self.asking {
             self.kept.deleting = false;
         }
     }
@@ -697,7 +701,13 @@ impl Account {
     /// but that can be hours later, and the session could end before for another reason.
     pub(crate) fn clear_up(&mut self, tickets: &mut Tickets) -> Option<Do> {
         let asks = std::mem::take(&mut self.unclear) && !self.over;
+        self.asking |= asks;
         asks.then(|| self.send(query(&GetMe {}), Asked::StillThere(self.number), tickets))
+    }
+
+    /// That question has an answer, or will never have one.
+    pub(crate) fn has_asked(&mut self) {
+        self.asking = false;
     }
 
     /// Everything but the answers to this account's own work goes to the app too.

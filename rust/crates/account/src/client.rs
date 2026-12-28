@@ -405,16 +405,19 @@ impl Accounts {
             ),
             Asked::StillThere(number) => self.with(
                 |account| account.number == number,
-                |account, tickets| match answer(reply) {
-                    Ok(_) => {
-                        account.is_there();
-                        vec![]
+                |account, tickets| {
+                    account.has_asked();
+                    match answer(reply) {
+                        Ok(_) => {
+                            account.is_there();
+                            vec![]
+                        }
+                        Err(failure) if failure.code == Code::SignInRequired => {
+                            account.unauthorized(now.ticks, tickets)
+                        }
+                        // Still nobody knows, until the server says anything else.
+                        Err(_) => vec![],
                     }
-                    Err(failure) if failure.code == Code::SignInRequired => {
-                        account.unauthorized(now.ticks, tickets)
-                    }
-                    // Still nobody knows, until the server says anything else.
-                    Err(_) => vec![],
                 },
             ),
             Asked::SignOut => {

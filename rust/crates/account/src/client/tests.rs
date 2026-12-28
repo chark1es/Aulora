@@ -468,6 +468,39 @@ fn a_deletion_that_failed_costs_no_draft_later() {
         hear(&mut all, socket, Server::SignInRequired);
         assert_eq!(why(&mut all), [Gone::PerhapsDeleted], "{code:?}");
 
+        // What was on its way before the deletion proves nothing, whoever says first that the
+        // session is over.
+        let own = || Server::Snapshot {
+            stream: "user:mira".into(),
+            head: 1,
+            data: user(true, &[], false),
+        };
+        for by_answer in [true, false] {
+            let (mut all, socket, ticket) = unclear();
+            hear(&mut all, socket, own());
+            assert!(all.all()[0].kept.deleting);
+            if by_answer {
+                let error = Failure {
+                    code: Code::SignInRequired,
+                    message: "Sign in.".into(),
+                    retry_after_ms: None,
+                };
+                let refused = Reply {
+                    status: 401,
+                    body: serde_json::to_string(&error).unwrap(),
+                };
+                let refused = Event::Replied {
+                    ticket,
+                    reply: Some(refused),
+                    refused: None,
+                };
+                all.handle(refused, NOW);
+            } else {
+                hear(&mut all, socket, Server::SignInRequired);
+            }
+            assert_eq!(why(&mut all), [Gone::PerhapsDeleted], "{code:?}");
+        }
+
         // Nobody answers, so it stays open until the server says something else.
         let (mut all, socket, ticket) = unclear();
         let silence = Event::Replied {
@@ -477,12 +510,7 @@ fn a_deletion_that_failed_costs_no_draft_later() {
         };
         all.handle(silence, NOW);
         assert!(all.all()[0].kept.deleting);
-        let own = Server::Snapshot {
-            stream: "user:mira".into(),
-            head: 1,
-            data: user(true, &[], false),
-        };
-        assert_eq!(marked(&hear(&mut all, socket, own)), Some(false));
+        assert_eq!(marked(&hear(&mut all, socket, own())), Some(false));
         hear(&mut all, socket, Server::SignInRequired);
         assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
     }
