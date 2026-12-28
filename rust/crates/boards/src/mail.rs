@@ -53,6 +53,15 @@ impl Mail {
         matches!(&self.what, What::Comment(comment) if comment.card == *card)
     }
 
+    /// What it says, for as long as only this has it and not the outbox.
+    pub(crate) fn loose(&self) -> Option<(&Id, &str)> {
+        let text = match &self.what {
+            What::Card(card) => &card.title,
+            What::Comment(comment) => &comment.body,
+        };
+        (!self.stored).then_some((&self.id, text.as_str()))
+    }
+
     fn posting(&self) -> Option<Posting> {
         fn args<C: Command>(command: &C) -> Option<(&'static str, serde_json::Value)> {
             Some((C::NAME, serde_json::to_value(command).ok()?))

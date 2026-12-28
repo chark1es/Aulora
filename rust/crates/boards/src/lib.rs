@@ -19,6 +19,7 @@ mod settings;
 mod tests;
 #[cfg(test)]
 mod together;
+mod unsaved;
 mod uploads;
 mod words;
 
@@ -37,7 +38,7 @@ pub use aulora_conversation::{Added, Asker, Changer, Going, Now, Picked};
 
 pub use self::{
     boards::Boards,
-    cabinet::{Back, Cabinet, Job},
+    cabinet::{Back, Cabinet, Job, has_unsaved},
     card::{FileInfo, NewComment, Sheet},
     carrier::{Carrier, Step},
     forms::{Form, FormState},
