@@ -400,3 +400,48 @@ async fn tokens_have_limits_and_go_with_their_creator() {
     assert_eq!(count(&server, "SELECT count(*) FROM mcp_tokens").await, 0);
     server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_reads_no_channel_through_a_bot() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    let join = format!(
+        "INSERT INTO channel_members VALUES ('secret', '{}', 1)",
+        bot.user
+    );
+    sql(&server, &join).await;
+    sql(&server, "UPDATE bots SET status_message = 'quoted words'").await;
+    let (_, token) = issue(&server, "admin", McpScope::Write, None)
+        .await
+        .unwrap();
+    let id = &bot.id;
+    for (name, args) in [
+        ("read_logs", json!({"botId": id})),
+        (
+            "write_files",
+            json!({"botId": id, "files": [{"path": "a.ts", "content": "x"}]}),
+        ),
+        (
+            "set_env",
+            json!({"botId": id, "set": [{"name": "KEY", "value": "x"}]}),
+        ),
+        ("update_bot", json!({"botId": id, "language": "python"})),
+    ] {
+        let refused = tool(&server, &token, name, args).await.unwrap_err();
+        assert!(refused.contains("you can't read"), "{name}: {refused}");
+    }
+    for (name, args) in [
+        ("list_bots", json!({})),
+        ("get_bot", json!({"botId": id})),
+        // And this has to work.
+        ("update_bot", json!({"botId": id, "description": "Paused"})),
+        ("update_bot", json!({"botId": id, "enabled": false})),
+    ] {
+        let shown = tool(&server, &token, name, args).await.unwrap().to_string();
+        assert!(!shown.contains("quoted words"), "{name}: {shown}");
+    }
+    assert!(!look(&server, id).await.enabled);
+    server.close().await;
+}

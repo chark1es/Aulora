@@ -93,14 +93,6 @@ pub fn slanted(style: &UIFontTextStyle, is_strong: bool) -> Retained<UIFont> {
     })
 }
 
-/// For letters inside a picture, which has a size of its own and doesn't grow with the text.
-pub fn lettering(size: f64) -> Retained<UIFont> {
-    UIFont::fontWithName_size(ns_string!("DMSans-SemiBold"), size).unwrap_or_else(|| {
-        // SAFETY: a constant on every iOS.
-        font(unsafe { UIFontTextStyleHeadline })
-    })
-}
-
 /// The same for code. Every iPhone has this font.
 pub fn code(style: &UIFontTextStyle) -> Retained<UIFont> {
     scaled(ns_string!("Menlo-Regular"), style)

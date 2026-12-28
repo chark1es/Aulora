@@ -20,6 +20,7 @@ mod plan;
 mod shapes;
 mod sheets;
 mod slides;
+mod whole;
 
 use super::{
     act::{Act, author},

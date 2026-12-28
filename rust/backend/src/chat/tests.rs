@@ -1,7 +1,7 @@
 //! What other features call. Commands are tested in `tests/chat`.
 use super::*;
 use crate::{
-    Result, execute, modules, run_next,
+    Result, View, execute, modules, run_next,
     support::{Fixture, call, server_with},
 };
 use aulora_api::{
@@ -326,5 +326,49 @@ async fn nothing_can_be_attached_until_a_feature_checks_it() {
     assert_eq!(code(run(&server, "mira", &with).await), Code::Invalid);
     let without = message("general", "without it");
     run(&server, "mira", &without).await.unwrap();
+    server.close().await;
+}
+
+/// A socket asks for all channels at once, and before anything is sent for each by itself.
+/// The two must never disagree.
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_for_all_channels_agrees_with_asking_for_each() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bits = |permission| Permissions::of(&[permission]).bits();
+    let (sees, reads) = (bits(Permission::ViewChannel), bits(Permission::ReadHistory));
+    sqlx::raw_sql(&format!(
+        "INSERT INTO categories (id, name, position) VALUES ('k', 'k', 0);
+         INSERT INTO channels (id, kind, category_id, private, dm_key, created_at) VALUES
+            ('hers', 'text', NULL, true, NULL, 1), ('hidden', 'text', 'k', false, NULL, 1),
+            ('unread', 'text', NULL, false, NULL, 1), ('direct', 'dm', NULL, false, 'dm:mira', 1);
+         INSERT INTO channel_members VALUES ('hers', 'mira', 1), ('direct', 'mira', 1);
+         INSERT INTO overrides VALUES ('k', NULL, 'team', NULL, 0, {sees}),
+            (NULL, 'unread', 'everyone', NULL, 0, {reads}),
+            (NULL, 'hidden', NULL, 'theo', {sees}, 0);"
+    ))
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+    let keys = [
+        "general", "random", "old", "hers", "hidden", "unread", "direct", "missing", "",
+    ];
+    let keys = keys.map(str::to_owned);
+    let mut kinds = std::collections::HashSet::new();
+    for user in ["mira", "theo", "bot", "hook"] {
+        let (caller, _) = server.sign_in(user).await;
+        for prefix in ["chat", "activity"] {
+            let (entry, _) = server.state.registry().stream(prefix).unwrap();
+            let mut view = View::open(&server.state, &caller).await.unwrap();
+            let all = (entry.allowed)(&mut view, &keys).await.unwrap();
+            for (key, at_once) in keys.iter().zip(all) {
+                let alone = (entry.authorize)(&mut view, key).await.is_ok();
+                assert_eq!(at_once, alone, "{user} {prefix}:{key}");
+                kinds.insert((prefix, at_once));
+            }
+        }
+    }
+    assert_eq!(kinds.len(), 4, "the fixture shows too little");
     server.close().await;
 }

@@ -27,6 +27,7 @@ fn a_call_that_nobody_answers_was_missed() {
     let mut app = App::start();
     app.ring(call("k", "dm", 1, &["mira"], &["theo"]));
     app.pass(10_000);
+    app.waits("missedCall", "k", "missed", Some("theo"));
     app.hang_up("k");
     assert_eq!(app.sees(), [("Missed call from Theo Park", "")]);
     assert_eq!(app.badge().0, 1);
@@ -36,6 +37,22 @@ fn a_call_that_nobody_answers_was_missed() {
     app.call(|notices, accounts, now| notices.see(accounts, number, "missed:k", now));
     assert_eq!(app.badge().0, 0);
     assert!(app.screen.is_empty());
+}
+
+#[test]
+fn calls_of_one_person_are_one_entry_and_one_notice() {
+    let mut app = App::start();
+    for own in ["k", "l", "n"] {
+        app.ring(call(own, "dm", 1, &["mira"], &["theo"]));
+        app.pass(10_000);
+        app.waits("missedCall", own, "missed", Some("theo"));
+        app.hang_up(own);
+    }
+    assert_eq!(app.sees(), [("Missed call from Theo Park", "")]);
+    assert!(app.screen[0].id.ends_with("missed:n"));
+    assert_eq!(app.badge().0, 1);
+    app.list();
+    assert_eq!(app.rows(), ["* 3 missed calls from Theo Park"]);
 }
 
 #[test]

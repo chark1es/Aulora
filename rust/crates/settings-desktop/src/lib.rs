@@ -35,6 +35,28 @@ pub fn register() {
     });
 }
 
+/// Where this account changes a channel, if it may.
+pub fn channel(server: &str, channel: &Id, cx: &App) -> Option<Route> {
+    allowed(server, &Page::Channel(channel.clone()), cx)
+}
+
+/// The same for a category.
+pub fn category(server: &str, category: &Id, cx: &App) -> Option<Route> {
+    allowed(server, &Page::Category(category.clone()), cx)
+}
+
+/// Where it makes new channels and categories.
+pub fn channels(server: &str, cx: &App) -> Option<Route> {
+    allowed(server, &Page::Channels, cx)
+}
+
+fn allowed(server: &str, page: &Page, cx: &App) -> Option<Route> {
+    let access = account(server, cx)?;
+    let now = access.server_time(cx);
+    page.seen_by(access.workspace(cx)?, now).ok()?;
+    route_to(page)
+}
+
 /// Pages that belong together, with a list of them at the side.
 struct Pages {
     id: &'static str,

@@ -225,6 +225,30 @@ fn a_decision_that_cannot_be_stored_blocks_the_next_send() -> Result<()> {
 }
 
 #[test]
+fn what_follows_an_operation_takes_its_place_in_one_step() -> Result<()> {
+    let device = Device::new();
+    let mut store = queue(&device, &["reply", "later"])?;
+    due(&mut store, 1);
+    let answer = store.succeed("reply", 7, &submission("copy", "design"));
+    assert_eq!(answer, Some(Outcome::Acknowledged(7)));
+    // The answer can come twice.
+    let again = store.succeed("reply", 7, &submission("copy", "design"));
+    assert_eq!(again, None);
+    drop(store);
+    let mut store = device.open()?;
+    assert_eq!(operation_ids(&store), ["copy", "later"]);
+    assert_eq!(due(&mut store, 1), ["send copy 1", "send later 1"]);
+    // What can't be an operation is left out, and the first one is done.
+    for next in [submission("later", "design"), submission("other", "maps")] {
+        store.enqueue(&submission("last", "design"))?;
+        let answer = store.succeed("last", 9, &next);
+        assert_eq!(answer, Some(Outcome::Acknowledged(9)));
+        assert_eq!(operation_ids(&store), ["copy", "later"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn limits_and_ids_are_checked() -> Result<()> {
     let device = Device::new();
     let mut store = device.open()?;

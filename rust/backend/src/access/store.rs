@@ -631,9 +631,39 @@ pub(crate) async fn readable_channels(
     now: i64,
 ) -> Result<Vec<Id>> {
     let person = person(db, user, now).await?;
-    let mut seen = seen(db, &person).await?;
+    let read = read(db, &person).await?;
+    Ok(read.into_iter().map(|place| place.id).collect())
+}
+
+async fn read(db: &mut PgConnection, person: &Person) -> Result<Vec<Place>> {
+    let mut seen = seen(db, person).await?;
     seen.retain(|(place, permissions)| place.reads(*permissions));
-    Ok(seen.into_iter().map(|(place, _)| place.id).collect())
+    Ok(seen.into_iter().map(|(place, _)| place).collect())
+}
+
+/// Where a bot reads messages and the other account doesn't. Ask it before somebody
+/// gets to act as the bot, because they read with it. A bot that is switched off counts
+/// as if it were on. The second is whether it is a conversation.
+pub(crate) async fn reads_beyond(
+    db: &mut PgConnection,
+    bot: &Id,
+    other: &Id,
+    now: i64,
+) -> Result<Vec<(Id, bool)>> {
+    let mut bot = person(db, bot, now).await?;
+    if bot.bot.is_none() {
+        return Ok(Vec::new());
+    }
+    bot.member = true;
+    bot.banned = false;
+    let read = read(db, &bot).await?;
+    let theirs = readable_channels(db, other, now).await?;
+    let theirs: HashSet<Id> = theirs.into_iter().collect();
+    Ok(read
+        .into_iter()
+        .filter(|place| !theirs.contains(&place.id))
+        .map(|place| (place.id, place.kind.is_direct()))
+        .collect())
 }
 
 /// Everyone who sees a channel, bots included. Not all of them can read it.

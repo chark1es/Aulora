@@ -27,6 +27,10 @@ pub struct Folder {
     pub name: String,
     /// Among its siblings.
     pub position: i32,
+    /// Goes up when its name or place changes. What a device kept from before there was one
+    /// has none.
+    #[serde(default)]
+    pub revision: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +41,10 @@ pub struct Tag {
     pub name: String,
     /// `#rrggbb`.
     pub color: String,
+    /// Goes up when its name or color changes. What a device kept from before there was one
+    /// has none.
+    #[serde(default)]
+    pub revision: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,13 +195,18 @@ requests! { Command:
         #[serde(default)]
         parent: Option<Id>,
     }
-    RenameFolder("notes.rename_folder") -> () {
+    /// Returns the new revision. If someone else renamed or moved the folder since
+    /// `revision`, nothing changes and the answer is a conflict.
+    RenameFolder("notes.rename_folder") -> i64 {
         folder: Id,
+        revision: i64,
         name: String,
     }
-    /// To the end of another folder, or of the top level. Never into itself.
-    MoveFolder("notes.move_folder") -> () {
+    /// To the end of another folder, or of the top level. Never into itself. The revision
+    /// is as with [`RenameFolder`].
+    MoveFolder("notes.move_folder") -> i64 {
         folder: Id,
+        revision: i64,
         parent: Option<Id>,
     }
     /// Only an empty one. Archived notes count.
@@ -235,9 +248,10 @@ requests! { Command:
         name: String,
         color: String,
     }
-    /// Fields left out stay as they are.
-    UpdateTag("notes.update_tag") -> () {
+    /// Fields left out stay as they are. The revision is as with [`RenameFolder`].
+    UpdateTag("notes.update_tag") -> i64 {
         tag: Id,
+        revision: i64,
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
