@@ -6,8 +6,13 @@ import { PORT, pause } from "./stage.mjs";
 const PAGE = `http://localhost:${PORT}/`;
 
 async function playwright(name, options) {
+  const began = Date.now();
+  // The last of these lines names what hangs.
+  const step = (what) => console.log(`${name}, ${Date.now() - began} ms: ${what}`);
   const { [name]: type } = await import("@playwright/test");
-  const browser = await type.launch(options);
+  step("starting it");
+  const browser = await type.launch({ ...options, timeout: 30_000 });
+  step(`opening the page in version ${browser.version()}`);
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
   const noise = [];
   page.on("pageerror", (error) => noise.push(String(error)));
@@ -16,7 +21,9 @@ async function playwright(name, options) {
   });
   await page.goto(PAGE);
   await page.waitForSelector("body[data-loaded]");
+  step("clicking");
   await page.click("#begin");
+  step("getting the page ready");
   const about = await page.evaluate(() => window.begun);
   return {
     about: { ...about, version: browser.version() },
@@ -98,6 +105,16 @@ async function safari() {
   };
 }
 
+const firefox = () =>
+  playwright("firefox", {
+    firefoxUserPrefs: {
+      "media.navigator.streams.fake": true,
+      "media.navigator.permission.disabled": true,
+      "media.autoplay.default": 0,
+      "media.autoplay.blocking_policy": 0,
+    },
+  });
+
 export const open = {
   chromium: () =>
     playwright("chromium", {
@@ -122,15 +139,8 @@ export const open = {
         "--autoplay-policy=no-user-gesture-required",
       ],
     }),
-  firefox: () =>
-    playwright("firefox", {
-      firefoxUserPrefs: {
-        "media.navigator.streams.fake": true,
-        "media.navigator.permission.disabled": true,
-        "media.autoplay.default": 0,
-        "media.autoplay.blocking_policy": 0,
-      },
-    }),
-  webkit: () => playwright("webkit", {}),
+  firefox,
+  /** The same on a computer without any sound output. The workflow sees to that. */
+  "firefox-silent": firefox,
   safari,
 };

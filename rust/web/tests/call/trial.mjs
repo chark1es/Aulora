@@ -568,6 +568,24 @@ const scenarios = {
     for (const [name, who] of [["a", "b"], ["b", "a"]]) await next.hears(name, [who]);
   },
 
+  async "a browser that never begins to play"(room) {
+    const tab = room.tabs[0];
+    await tab.run("sticks", true);
+    await room.enter(["a", "b"]);
+    await room.tone("b");
+    const is = (sound) =>
+      until(`a is told about the sound: ${sound}`, async () => {
+        const now = await room.do("a", "look");
+        return now.sound === sound || now.sound;
+      });
+    await is("nothing");
+    await room.state("a", "connected");
+    await tab.run("sticks", false);
+    await room.call("a", "listen");
+    await is("plays");
+    await room.hears("a", ["b"]);
+  },
+
   async "the right to speak, taken and given"(room) {
     await room.pair();
     const permit = (allowed) =>
@@ -585,6 +603,38 @@ const scenarios = {
     await room.tone("a");
     await room.color("a");
     await room.both();
+  },
+};
+
+/**
+ * On a computer without a sound output. The page's own tones need one, so
+ * these use the browser's false devices and count what arrives.
+ */
+const silent = {
+  async "a call without a sound output"(room) {
+    const began = Date.now();
+    await room.enter(["a", "b"]);
+    const took = Date.now() - began;
+    if (took > 10_000) throw new Error(`joining took ${took} ms`);
+    for (const [name, who] of [["a", "b"], ["b", "a"]]) {
+      await room.call(name, "microphone", true);
+      await room.call(name, "camera", true, 640, 360, 15);
+      await room.show(name, who, "camera", 640, 360);
+    }
+    for (const [name, who] of [["a", "b"], ["b", "a"]]) {
+      await until(`${name} gets sound and pictures`, async () => {
+        const got = await room.do(name, "receives");
+        return (got.audio > 0 && got.video > 0) || got;
+      });
+      await room.sees(name, who, { color: null });
+    }
+    // The browser either plays into nothing, or the reader is told.
+    await pause(7_000);
+    const { sound } = await room.do("a", "look");
+    if (!["plays", "nothing"].includes(sound)) throw new Error(`the sound is ${sound}`);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    return `joined in ${took} ms, and the page was told: ${sound}`;
   },
 };
 
@@ -674,6 +724,8 @@ try {
   const wanted = process.env.ONLY ?? "";
   const list = names.includes("chromium-picker")
     ? Object.entries(extras)
+    : names.includes("firefox-silent")
+    ? Object.entries(silent)
     : [...Object.entries(scenarios), ...(names.length === 1 ? Object.entries(extras) : [])];
   const began = Date.now();
   for (const [name, scenario] of list) {

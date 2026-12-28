@@ -138,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browsers: [chromium, firefox, chromium+firefox, chromium-picker]
+        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent]
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
@@ -173,6 +173,19 @@ jobs:
               rust/web/node_modules/.bin/playwright install --with-deps "$browser"
             fi
           done
+      # A runner has no sound output, and Firefox needs one to play or to make
+      # tones. Only one job goes without, to see that a call works there too.
+      - name: Give the browsers something to play to
+        if: contains(matrix.browsers, 'firefox') && matrix.browsers != 'firefox-silent'
+        run: |
+          sudo apt-get install -y pulseaudio
+          export XDG_RUNTIME_DIR=$RUNNER_TEMP/session
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=trial
+          pactl set-default-sink trial
+          pactl info
       - name: Try it
         working-directory: rust/web
         env:

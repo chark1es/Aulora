@@ -9,10 +9,17 @@ const devices = [];
 let audio;
 
 // To find the elements that the engine plays sound with.
+// `stuck` makes a browser that never begins to play, as one may do on a
+// computer without a sound output.
+let stuck = false;
 window.Audio = class extends window.Audio {
   constructor() {
     super();
     sounds.push(this);
+  }
+
+  play() {
+    return stuck ? new Promise(() => {}) : super.play();
   }
 };
 
@@ -36,7 +43,7 @@ class Person {
     this.identity = identity;
     this.name = name;
     this.log = [];
-    this.now = { state: "", people: {}, tracks: {}, mine: {}, speaking: {}, blocked: false };
+    this.now = { state: "", people: {}, tracks: {}, mine: {}, speaking: {}, sound: "plays" };
     this.grants = 0;
     this.pictures = new Map();
     this.made = new Map();
@@ -103,8 +110,9 @@ class Person {
     this.now.mine[source] = state;
   }
 
-  blocked() {
-    this.now.blocked = true;
+  sound(sound) {
+    this.note("sound", sound);
+    this.now.sound = sound;
   }
 }
 
@@ -178,11 +186,26 @@ function senderOf(person, source) {
 const trial = {
   /** After a click, so that the browser allows sound. */
   async ready() {
-    await init();
-    audio = new AudioContext();
-    await audio.resume();
-    const list = (await media?.enumerateDevices()) ?? [];
+    const steps = [];
+    /** One step, whose name is in the answer if it doesn't end. */
+    const step = async (name, work, otherwise) => {
+      const began = performance.now();
+      let late = false;
+      const limit = later(8_000).then(() => {
+        late = true;
+        return otherwise;
+      });
+      const result = await Promise.race([Promise.resolve().then(work), limit]);
+      steps.push(`${name} ${late ? "NEVER ENDED" : `${Math.round(performance.now() - began)} ms`}`);
+      return result;
+    };
+    await step("engine", () => init());
+    audio = await step("audio context", () => new AudioContext());
+    // Without a sound output this may never end, and only the tones need it.
+    await step("sound output", () => audio.resume());
+    const list = (await step("devices", () => media?.enumerateDevices(), [])) ?? [];
     return {
+      steps,
       agent: navigator.userAgent,
       calls: typeof RTCPeerConnection === "function",
       devices: Boolean(media?.getUserMedia),
@@ -335,7 +358,27 @@ const trial = {
     return devices.slice(before).map((track) => track.kind);
   },
 
+  async sticks(on) {
+    stuck = on;
+  },
+
+  /** Whether pictures and sound arrive, without anything that needs an output. */
+  async receives(name) {
+    const [, receiving] = find(name).call.connections();
+    const read = async () => {
+      const entries = await stats(receiving, "inbound-rtp");
+      const sum = (kind) =>
+        entries.filter((each) => each.kind === kind).reduce((all, each) => all + each.packetsReceived, 0);
+      return { audio: sum("audio"), video: sum("video") };
+    };
+    const before = await read();
+    await later(500);
+    const after = await read();
+    return { audio: after.audio - before.audio, video: after.video - before.video };
+  },
+
   async clear() {
+    stuck = false;
     for (const person of people.values()) {
       person.call.leave();
       for (const made of person.made.values()) made.end();
