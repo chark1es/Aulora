@@ -571,7 +571,7 @@ impl Client {
     /// Shows the first step of adding a workspace, which covers everything else.
     fn begin(&mut self) {
         self.typed = Typed::default();
-        self.arriving.linked = None;
+        self.arriving.begin();
         self.has_others = !self.accounts.all().is_empty();
         self.owed.extend(self.accounts.begin());
     }

@@ -5,18 +5,18 @@ use std::{
     thread,
 };
 
-use aulora_from_1x::Past;
-use aulora_from_1x_phone::{Store, find, leave};
+use aulora_from_1x_phone::{Left, Store, find, leave, took_choices};
 
 enum Order {
     Look,
     Leave { messages: bool },
+    TookChoices,
 }
 
 /// It ends with this. Nothing here waits for the disk.
 pub struct Disk {
     orders: Sender<Order>,
-    found: Receiver<Past>,
+    found: Receiver<Left>,
 }
 
 impl Disk {
@@ -38,15 +38,18 @@ impl Disk {
                     Order::Look if is_found => {}
                     Order::Look => {
                         // Or else it is asked again: nobody may have unlocked the phone yet.
-                        if let Ok(past) = find(&store, &theirs, &ours) {
+                        if let Ok(left) = find(&store, &theirs, &ours) {
                             is_found = true;
-                            let _ = sender.send(past);
+                            let _ = sender.send(left);
                             wake();
                         }
                     }
                     // What stays behind is asked for again at the next start.
                     Order::Leave { messages } => {
                         let _ = leave(&store, &ours, messages);
+                    }
+                    Order::TookChoices => {
+                        let _ = took_choices(&ours);
                     }
                 }
             }
@@ -63,9 +66,15 @@ impl Disk {
         let _ = self.orders.send(Order::Look);
     }
 
-    /// For [`Client::found_past`](crate::Client::found_past), once.
-    pub fn found(&self) -> Option<Past> {
+    /// What there is of 1.x, once in each run. Its `past` is for
+    /// [`Client::found_past`](crate::Client::found_past).
+    pub fn found(&self) -> Option<Left> {
         self.found.try_recv().ok()
+    }
+
+    /// This app has the choices of 1.x on its own disk now. Until then they come at every start.
+    pub fn took_choices(&self) {
+        let _ = self.orders.send(Order::TookChoices);
     }
 
     /// Does what [`Hint::Leave1x`](crate::chat::Hint::Leave1x) asks for.
@@ -103,7 +112,7 @@ mod tests {
         disk.look();
         disk.look();
         woke.recv_timeout(Duration::from_secs(30)).unwrap();
-        assert_eq!(disk.found().unwrap().work().count(), 1);
+        assert_eq!(disk.found().unwrap().past.work().count(), 1);
         disk.leave(true);
         for _ in 0..300 {
             if !fs::read_to_string(&manifest).unwrap().contains("made-up") {

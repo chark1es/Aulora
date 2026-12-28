@@ -9,11 +9,14 @@ use std::{
 use aulora_from_1x::{Past, Places};
 
 mod android;
+mod choices;
 mod convert;
 mod iphone;
 
 const PROFILES: &str = "aulora.profiles.v1";
 const ACTIVE: &str = "aulora.activeProfile.v1";
+const VOICE: &str = "aulora.voiceSettings.v1";
+const SOUNDS: &str = "aulora.soundSettings.v1";
 const OUTBOX: &str = "aulora/outbox/";
 const DRAFT: &str = "aulora/draft/";
 /// Cookies, tokens, and a sign-in that was on its way.
@@ -24,10 +27,14 @@ const FOLDER: &str = "migration/v1";
 const READ: &str = "1x-is-read";
 /// The same for the sign-ins in it, which are gone.
 const OVER: &str = "1x-is-over";
+/// Ours, apart from the messages, because it can be needed for longer.
+const CHOICES: &str = "choices.json";
 
 /// Whether 2.0 wants what is under this key.
 fn is_wanted(key: &str) -> bool {
-    key == PROFILES || key == ACTIVE || key.starts_with(OUTBOX) || key.starts_with(DRAFT)
+    [PROFILES, ACTIVE, VOICE, SOUNDS].contains(&key)
+        || key.starts_with(OUTBOX)
+        || key.starts_with(DRAFT)
 }
 
 fn is_sign_in(key: &str) -> bool {
@@ -36,6 +43,20 @@ fn is_sign_in(key: &str) -> bool {
 
 /// Keys with their values, in the order of the keys. It can hold messages, so never print it.
 type Entries = Vec<(String, String)>;
+
+fn value<'a>(entries: &'a Entries, key: &str) -> Option<&'a str> {
+    let found = entries.iter().find(|(own, _)| own == key);
+    found.map(|(_, value)| value.as_str())
+}
+
+/// What there is of 1.x.
+pub struct Left {
+    pub past: Past,
+    /// What somebody chose for calls and sounds on this phone, as the text of `choices.json`. It
+    /// comes at every start until [`took_choices`]. Nothing if there is none, and empty if there
+    /// is something that nobody can read.
+    pub choices: Option<String>,
+}
 
 /// Where 1.x keeps everything.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +133,7 @@ impl Store {
 ///
 /// If something can't be read now, such as before somebody has unlocked the phone once. Ask
 /// again at the next start.
-pub fn find(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Past> {
+pub fn find(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Left> {
     let read = ours.join(READ);
     let is_read = read.try_exists()?;
     if !is_read {
@@ -126,7 +147,29 @@ pub fn find(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Past> {
     if !is_read {
         fs::write(read, "")?;
     }
-    Ok(past)
+    let choices = text_of(&ours.join(CHOICES))?;
+    Ok(Left { past, choices })
+}
+
+/// 2.0 has the choices on its own disk now, so our copy goes. It does no harm to call it again.
+///
+/// # Errors
+///
+/// If it can still be there. Then it comes once more at the next start.
+pub fn took_choices(ours: &Path) -> io::Result<()> {
+    match fs::remove_file(ours.join(CHOICES)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Nothing if there is no such file. Whatever isn't text is as good as an empty one.
+fn text_of(path: &Path) -> io::Result<Option<String>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(String::from_utf8(bytes).unwrap_or_default())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The person has seen or copied everything of 1.x, so its sign-ins go. With `messages`,
@@ -158,12 +201,28 @@ pub fn leave(store: &Store, ours: &Path, messages: bool) -> io::Result<()> {
 /// and don't look at the files before that.
 fn hand_over(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Found> {
     let (entries, is_damaged) = match store.read() {
-        Ok(entries) => (entries.unwrap_or_default(), false),
-        Err(Problem::Damaged) => (vec![], true),
+        Ok(entries) => (entries, false),
+        Err(Problem::Damaged) => (None, true),
         Err(Problem::NotNow(error)) => return Err(error),
     };
     let (from, to) = (theirs.join(FOLDER), ours.join(FOLDER));
     fs::create_dir_all(&to)?;
+    let choices = match &entries {
+        // Empty if nobody can say what was chosen.
+        Some(entries) => Some(choices::file(entries).unwrap_or_default()),
+        None => {
+            let theirs = text_of(&from.join(CHOICES))?;
+            let theirs = match theirs {
+                None => text_of(&from.join(format!("{CHOICES}.new")))?,
+                theirs => theirs,
+            };
+            theirs.or_else(|| is_damaged.then(String::new))
+        }
+    };
+    if let Some(choices) = choices {
+        replace(ours, CHOICES, &choices)?;
+    }
+    let entries = entries.unwrap_or_default();
     let mut found = false;
     for (name, text) in [
         ("profiles.json", convert::profiles(&entries)),
