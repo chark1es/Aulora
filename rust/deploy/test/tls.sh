@@ -502,6 +502,42 @@ transcriber() {
 }
 part 'a transcriber, once somebody turns it on' transcriber
 
+push_relay() {
+  about() { aulora doctor > "$work/doctor" || true; grep ' push relay: ' "$work/doctor"; }
+  about | has '^off .*Phones get no notifications while they sleep'
+  if ctl push-relay on 2> "$work/refused"; then fail 'it starts without a key'; fi
+  has 'without a key' < "$work/refused"
+  # A key as Apple gives them. It opens nothing.
+  openssl ecparam -genkey -name prime256v1 -noout | openssl pkcs8 -topk8 -nocrypt > "$work/apple.p8"
+  cp "$site/.env" "$work/env"
+  key=$(awk '{ printf "%s\\n", $0 }' "$work/apple.p8")
+  printf 'APNS_KEY_ID=synthetic\nAPNS_TEAM_ID=synthetic\nAPNS_KEY_P8="%s"\n' "$key" >> "$site/.env"
+  ctl push-relay on
+  answers() { about | has '^ok .*answers and takes the token'; }
+  wait_for 30 'the push relay' answers
+  relay=$(compose ps -q push-relay)
+  facts=$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.Config.User}}' "$relay")
+  [ "$facts" = '268435456 true [ALL] node' ] || fail "it isn't locked down: $facts"
+  [ -z "$(docker port "$relay")" ] || fail 'it is open to the outside'
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$relay" | has UNIFIEDPUSH; then
+    fail 'this version must not serve UnifiedPush'
+  fi
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(compose ps -q server)" | has APNS_; then
+    fail 'the server has the key of Apple'
+  fi
+  compose stop push-relay
+  about | has "^BROKEN .*can't be reached"
+
+  step 'and off again'
+  ctl push-relay off
+  [ -z "$(docker ps -aq --filter label=com.docker.compose.service=push-relay)" ] || fail 'it is still there'
+  [ -z "$(setting PUSH_RELAY_TOKEN)" ]
+  [ -n "$(setting APNS_KEY_ID)" ] || fail 'the keys are gone'
+  about | has '^off '
+  cp "$work/env" "$site/.env"
+}
+part 'a push relay, once somebody has a key for it' push_relay
+
 away() {
   compose stop server
   [ "$(code https://team.example.com:8443/v2/config)" = 503 ]

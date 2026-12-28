@@ -301,6 +301,18 @@ impl fmt::Display for Report {
                 writeln!(f, "  {sentence}")?;
             }
         }
+        let bots = self
+            .of_kind("noted")
+            .filter(|note| note.feature == "bots" && note.table == "bots");
+        let still = bots.count();
+        if still > 0 {
+            writeln!(
+                f,
+                "\nBots that stand still after the move: {still}. The old server ran their programs, \
+                 and 2.0 comes without anything that does. \"Good to know\" names them. Run them \
+                 elsewhere, or tell people that they will be silent."
+            )?;
+        }
         if self.verified {
             return writeln!(
                 f,

@@ -65,17 +65,29 @@ impl Ticket {
     /// Whether the session that asked for it still stands. Signing out ends every
     /// address at once.
     pub(crate) async fn stands(&self, db: &mut PgConnection, now: i64) -> Result<()> {
-        sqlx::query(
-            "SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1
-                AND s.user_id = $2 AND s.revoked_at IS NULL AND s.expires_at > $3
-                AND u.disabled_at IS NULL",
-        )
-        .bind(self.session.as_str())
-        .bind(self.user.as_str())
-        .bind(now)
-        .fetch_optional(db)
-        .await?
-        .map(drop)
-        .ok_or_else(ended)
+        match stands(db, &self.user, &self.session, now).await? {
+            true => Ok(()),
+            false => Err(ended()),
+        }
     }
+}
+
+/// Whether this person is still signed in with this session.
+pub(super) async fn stands(
+    db: &mut PgConnection,
+    user: &Id,
+    session: &Id,
+    now: i64,
+) -> Result<bool> {
+    let found = sqlx::query(
+        "SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1
+            AND s.user_id = $2 AND s.revoked_at IS NULL AND s.expires_at > $3
+            AND u.disabled_at IS NULL",
+    )
+    .bind(session.as_str())
+    .bind(user.as_str())
+    .bind(now)
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
 }

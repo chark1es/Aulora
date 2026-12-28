@@ -3,6 +3,8 @@
 
 use std::{cell::Cell, fmt::Write};
 
+use jni::sys::jint;
+
 #[derive(Default)]
 pub struct Counts {
     /// Activities that started, over the life of the process.
@@ -19,6 +21,8 @@ pub struct Counts {
     pub back_moved: Cell<u64>,
     pub back_cancelled: Cell<u64>,
     pub back_taken: Cell<u64>,
+    /// Where a new activity last put the cursor back, counted as Android counts.
+    pub caret: Cell<u64>,
     screens: Cell<u64>,
 }
 
@@ -32,6 +36,11 @@ pub fn count(what: impl Fn(&Counts) -> &Cell<u64>) {
         let counter = what(counts);
         counter.set(counter.get() + 1);
     });
+}
+
+/// Notes where the cursor went. A place says nothing about the text.
+pub fn caret_at(place: jint) {
+    COUNTS.with(|counts| counts.caret.set(place.max(0).unsigned_abs().into()));
 }
 
 /// Every screen holds one, so that a screen nobody released can be counted.
@@ -67,6 +76,7 @@ pub fn report(more: &[(&str, u64)]) -> String {
             ("back_moved", &counts.back_moved),
             ("back_cancelled", &counts.back_cancelled),
             ("back_taken", &counts.back_taken),
+            ("caret", &counts.caret),
         ];
         let known = known.map(|(name, value)| (name, value.get()));
         for (name, value) in known.iter().chain(more) {

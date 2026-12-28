@@ -74,7 +74,8 @@ pub struct Account {
     pub kept: Kept,
     pub lists: Lists,
     counts: Counts,
-    /// Whether a window is shown.
+    /// Whether counts are asked for: a window is shown, or the app hears everything without
+    /// one.
     awake: bool,
     /// The devices that are signed in to this account, once someone looks at them.
     pub sessions: Option<Vec<identity::Session>>,
@@ -256,12 +257,18 @@ impl Account {
         self.act(now, tickets, |live, _| live.expired(live.session()))
     }
 
-    /// No window is shown. The account's own stream goes on.
-    pub(crate) fn background(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
-        self.awake = false;
+    /// No window is shown. The account's own stream goes on, and so do its calls, for an app that
+    /// follows them: they ring, and one can be running. With `hears` everything else does too.
+    /// Nobody is at this device either way, which the server has to know: it decides about
+    /// presence, and about whether the person's phone rings.
+    pub(crate) fn background(&mut self, hears: bool, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.awake = hears;
+        if hears {
+            return self.act(now, tickets, |live, _| live.activity(false));
+        }
         let own = self.own_stream();
         self.act(now, tickets, |live, _| {
-            let mut effects = live.background(&[own.as_str()]);
+            let mut effects = live.background(&[own.as_str(), "calls"]);
             effects.extend(live.activity(false));
             effects
         })

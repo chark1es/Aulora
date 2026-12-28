@@ -31,14 +31,6 @@ const DECORATION: Type = Type(
 const CONTEXT: Type = Type("android.content.Context", "Context");
 const DRAWABLE: Type = Type("android.graphics.drawable.Drawable", "Drawable");
 
-const NAMED: Library = Library {
-    ty: Type("", ""),
-    is: &[],
-    constructors: &[],
-    methods: &[],
-    fields: &[],
-};
-
 pub const LIBRARIES: &[Library] = &[
     Library {
         ty: RECYCLER,

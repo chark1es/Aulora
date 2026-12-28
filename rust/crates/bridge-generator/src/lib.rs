@@ -12,6 +12,7 @@
 mod androidx;
 mod app;
 mod device;
+mod google;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -131,7 +132,7 @@ impl Stub {
         let types = self.methods.iter().flat_map(|m| m.params).map(|p| p.ty);
         types
             .chain([self.parent])
-            .all(|ty| !ty.0.starts_with("androidx."))
+            .all(|ty| !ty.0.starts_with("androidx.") && !ty.0.starts_with("com.google."))
     }
 }
 
@@ -157,8 +158,20 @@ struct Library {
     is: &'static [Type],
     constructors: &'static [&'static [Param]],
     methods: &'static [Method],
+    /// Those of the class itself.
+    statics: &'static [Method],
     fields: &'static [Param],
 }
+
+/// A class whose members Rust doesn't call. `Library { ty, methods, .. NAMED }` adds some.
+const NAMED: Library = Library {
+    ty: Type("", ""),
+    is: &[],
+    constructors: &[],
+    methods: &[],
+    statics: &[],
+    fields: &[],
+};
 
 /// One crate's Java classes, their bindings and their keep rules. The crate holds the
 /// Rust functions that the classes call.
