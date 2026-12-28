@@ -73,7 +73,7 @@ impl Rooms {
                 }
                 vec![]
             }
-            Told::Unsaved | Told::Untold => vec![],
+            Told::Returned { .. } | Told::Unsaved | Told::Untold => vec![],
         }
     }
 

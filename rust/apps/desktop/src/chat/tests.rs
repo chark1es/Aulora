@@ -15,6 +15,7 @@ use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
     Code, Failure, Server,
     access::Permission,
+    attachments::Discard,
     chat::{ChannelSnapshot, Located, Mentions, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
@@ -688,6 +689,37 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
     assert!(page.contains("Where do we meet?"), "{page}");
     let there = stage.focused(cx);
     assert!(there.contains("At the boat house"), "{there}");
+}
+
+#[gpui::test]
+fn other_features_use_the_account_of_their_tab(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    cx.update(|cx| {
+        assert!(access.is_online(cx));
+        assert!(aulora_feature::account("elsewhere", cx).is_none());
+    });
+    let waits = |stage: &Stage, cx: &mut TestAppContext| {
+        let number = access.number();
+        cx.update(|cx| stage.people.read(cx).unsent_mark(number).is_some())
+    };
+    assert!(!waits(&stage, cx));
+    let discard = Discard { id: id("a1") };
+    cx.update(|cx| access.post("board:b1", &discard, None, cx).detach());
+    stage.wait("the change", cx, |this, _| {
+        !this.left("attachments.discard").is_empty()
+    });
+    // Whoever signs out now is asked first.
+    assert!(waits(&stage, cx));
+    let op = stage.left("attachments.discard")[0]["op"].clone();
+    let done = Server::Done {
+        op: id(op.as_str().unwrap()),
+        output: Value::Null,
+    };
+    stage.hear(done, cx);
+    stage.wait("its end", cx, |this, cx| !waits(this, cx));
+    assert!(cx.update(|cx| access.posted(cx).is_empty()));
 }
 
 #[gpui::test]

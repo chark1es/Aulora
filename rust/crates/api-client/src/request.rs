@@ -39,7 +39,7 @@ impl Request {
         }
     }
 
-    pub(crate) fn post(path: &'static str, body: &impl Serialize) -> Self {
+    pub fn post(path: &'static str, body: &impl Serialize) -> Self {
         // The wire types are plain structs of text, which always have a JSON form.
         let body = serde_json::to_string(body).unwrap_or_default();
         Self {
