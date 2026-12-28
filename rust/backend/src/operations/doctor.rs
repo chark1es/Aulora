@@ -83,6 +83,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.push(documents);
     let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
     findings.push(smtp(state, sign_in).await);
+    findings.extend(letters(state).await);
     findings.extend([relayed, livekit]);
     findings.extend(turn);
     findings.extend(accounts(state).await);
@@ -311,15 +312,40 @@ async fn documents(state: &State) -> Finding {
     finding("documents", level, said)
 }
 
+/// What became of real letters. The relay can take the sign-in and still refuse
+/// them, and nobody misses a letter that they don't expect.
+async fn letters(state: &State) -> Option<Finding> {
+    // A second try has failed too, so it wasn't just a moment.
+    let failing: Option<(i64, String)> = sqlx::query_as(
+        "SELECT count(*), (array_agg(error ORDER BY run_at DESC))[1] FROM jobs
+         WHERE kind = 'mail.send' AND state <> 'dead' AND attempts > 1 AND error IS NOT NULL
+         HAVING count(*) > 0",
+    )
+    .fetch_optional(state.pool())
+    .await
+    .ok()?;
+    let (count, why) = failing?;
+    let level = if count < 3 {
+        Level::Warning
+    } else {
+        Level::Broken
+    };
+    Some(finding(
+        "letters",
+        level,
+        format!("{count} couldn't be sent yet and are tried again. The last reason: {why}"),
+    ))
+}
+
 async fn smtp(state: &State, sign_in: bool) -> Finding {
     match mail::reach(state, sign_in).await {
         Ok(seen) => finding(
             "mail",
             Level::Ok,
             match seen {
-                Seen::Answers => "the relay answers. It needs no sign-in",
+                Seen::Answers => "the relay takes our sender, and needs no sign-in",
                 Seen::Greets => "the relay answers, and it accepted the last sign-in",
-                Seen::SignedIn => "the relay answers and accepts the sign-in",
+                Seen::SignedIn => "the relay accepts the sign-in and our sender",
                 Seen::Unasked => {
                     "Resend is set up. Only a test mail shows whether it takes the key"
                 }

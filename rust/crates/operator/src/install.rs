@@ -428,6 +428,12 @@ impl Installer<'_> {
         }
         complete(&mut env, options.unattended, machine)?;
         if let Some(certificate) = &options.certificate {
+            // The proxy that runs has read the old one, and nothing would start it
+            // again for a file that changed.
+            let starts = !options.dry_run && !options.no_start;
+            if starts && old.get("AULORA_TLS") == Some("on") && self.runs("proxy") {
+                renew_certificate(machine, self.folder, Some(certificate))?;
+            }
             take_certificate(&mut env, self.folder, certificate, !options.dry_run)?;
             offer_tls(&mut env);
         }
@@ -477,8 +483,45 @@ impl Installer<'_> {
         {
             bail!("{why}");
         }
+        if !old.is_empty() {
+            self.pass_on_the_password()?;
+        }
         self.start()?;
         self.open(env)
+    }
+
+    fn runs(&self, service: &str) -> bool {
+        let running = ["compose", "ps", "--status", "running", "-q", service];
+        let running = self.machine.docker(&running, None);
+        running.is_ok_and(|id| !id.is_empty())
+    }
+
+    /// Postgres takes its administrator's password from the settings only for an
+    /// empty volume. Afterwards somebody has to tell it, and inside its container it
+    /// asks for none. The other roles get theirs from `setup`.
+    fn pass_on_the_password(&self) -> anyhow::Result<()> {
+        let machine = self.machine;
+        machine.docker(&["compose", "up", "-d", "--wait", "postgres"], None)?;
+        // Its container has the setting, so the password is in no argument.
+        let sql = "SET log_min_error_statement = panic; SET log_statement = 'none';\n\
+                   \\getenv new POSTGRES_PASSWORD\n\
+                   ALTER ROLE postgres PASSWORD :'new';\n";
+        let psql = [
+            "compose",
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-U",
+            "postgres",
+            "-qX",
+            "-v",
+            "ON_ERROR_STOP=1",
+        ];
+        machine
+            .docker(&psql, Some(sql))
+            .context("Postgres didn't take POSTGRES_PASSWORD")?;
+        Ok(())
     }
 
     /// New secrets for old volumes would lock the server out of its own data.
@@ -911,6 +954,39 @@ mod tests {
         let folder = PathBuf::from(env.get("AULORA_TLS_DIR").unwrap());
         assert!(folder.is_absolute());
         crate::env_file::check_private(&folder.join("tls.key")).unwrap();
+    }
+
+    #[test]
+    fn a_second_run_reaches_what_reads_a_value_only_once() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        let source = Temporary::create();
+        let (chain, key) = (source.0.path().join("c.pem"), source.0.path().join("k.pem"));
+        std::fs::write(&chain, "-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, "-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let mut options = answers(&[]);
+        options.certificate = Some((chain, key));
+        run(&fake, &place.0, &options).unwrap();
+        assert_eq!(fake.count("psql"), 0, "it is new");
+        assert_eq!(fake.count("-s reload"), 0);
+
+        let runs = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else if call.contains("ps --status running -q proxy") {
+                "id".into()
+            } else {
+                String::new()
+            })
+        });
+        run(&runs, &place.0, &options).unwrap();
+        assert_eq!(runs.count("-s reload"), 1);
+        let whole = |call: &String| call == "compose up -d";
+        let start = runs.calls.borrow().iter().position(whole).unwrap();
+        assert!(runs.position("psql") < start);
+        let password = place.0.load().unwrap();
+        let password = password.get("POSTGRES_PASSWORD").unwrap();
+        assert!(!runs.calls.borrow().join(" ").contains(password));
     }
 
     #[test]

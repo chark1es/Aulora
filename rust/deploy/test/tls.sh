@@ -225,6 +225,13 @@ relayed_over_tls
   fail 'the relay was restarted, which ends calls'
 [ "$(stat -c %a "$site/tls/tls.key")" = 600 ]
 
+step 'a renewed certificate through the installer reaches both too'
+issue third
+ctl install --yes --cert "$work/third.pem" --key "$work/third.key"
+wait_for 20 'the third certificate' both_offer "$work/third.pem"
+[ "$(docker inspect -f '{{.State.StartedAt}}' "$(compose ps -q coturn)")" = "$started" ] ||
+  fail 'the relay was restarted, which ends calls'
+
 step 'a transcriber, once somebody turns it on'
 ctl transcriber on
 knock() { python3 -I "$here/voice.py" team.example.com 8443 "$work/authority.pem"; }

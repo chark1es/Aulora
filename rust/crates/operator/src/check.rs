@@ -3,11 +3,11 @@
 use crate::{
     env_file::{EnvFile, check_private},
     host::{Folder, Machine},
-    import, settings,
+    import, settings, vault,
 };
 use anyhow::{Context, bail, ensure};
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use url::Url;
 
 /// Docker is there, runs, and its Compose plugin is new enough.
@@ -260,6 +260,31 @@ fn backups(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<()> {
     }
 }
 
+/// The services that still run with other settings than the files have now. A
+/// service reads them only when it is made, so `docker compose restart` after a
+/// change does nothing.
+fn stale(machine: &dyn Machine) -> anyhow::Result<Vec<String>> {
+    let running = machine.docker(&["compose", "ps", "--quiet"], None)?;
+    let running: Vec<&str> = running.split_whitespace().collect();
+    if running.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Compose keeps a digest of what it made a container from, and tells it again.
+    let format = "{{index .Config.Labels \"com.docker.compose.service\"}} \
+                  {{index .Config.Labels \"com.docker.compose.config-hash\"}}";
+    let inspect = [&["inspect", "--format", format][..], &running].concat();
+    let made = machine.docker(&inspect, None)?;
+    let wanted = machine.docker(&["compose", "config", "--hash", "*"], None)?;
+    let pairs = |text: &str| -> BTreeMap<String, String> {
+        let pairs = text.lines().filter_map(|line| line.trim().split_once(' '));
+        pairs.map(|(a, b)| (a.to_owned(), b.to_owned())).collect()
+    };
+    let wanted = pairs(&wanted);
+    let differs = |(name, digest): &(String, String)| wanted.get(name).is_some_and(|w| w != digest);
+    let made = pairs(&made).into_iter().filter(differs);
+    Ok(made.map(|(name, _)| name).collect())
+}
+
 /// The address from outside: name, certificate, proxy and the right server.
 /// `Some` if it leads to this server, which isn't ready, and says why.
 fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<Option<String>> {
@@ -343,6 +368,23 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
     };
     tell("settings", list(problems(&env), ""), true);
     tell("names", list(unknown(&env), "nothing reads these: "), false);
+    match stale(machine) {
+        Ok(services) if services.is_empty() => {}
+        Ok(services) => tell(
+            "changed settings",
+            Err(anyhow::anyhow!(
+                "these run without the last changes: {}. Run auloractl install",
+                services.join(", ")
+            )),
+            false,
+        ),
+        Err(e) => tell("changed settings", Err(e), false),
+    }
+    if vault::is_closed(machine, &env) {
+        let why = "it is closed. The server goes on until its next start and then waits. Run \
+                   auloractl vault unseal";
+        tell("vault", Err(anyhow::anyhow!(why)), false);
+    }
     tell("backup disk", backups(machine, &env), false);
     let address = reached(machine, &env);
     if let Ok(Some(why)) = &address {
@@ -417,6 +459,26 @@ mod tests {
             assert!(error.contains(words), "{status}: {error}");
             assert!(!error.contains("can't be reached"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_service_with_old_settings_is_named() {
+        use crate::host::fake::Fake;
+        let fake = Fake::new(|call| {
+            Ok(if call == "compose ps --quiet" {
+                "id1\nid2\nid3".into()
+            } else if call.starts_with("inspect") {
+                assert!(call.ends_with("id1 id2 id3"));
+                "server aaa\nproxy bbb\nleftover ccc".into()
+            } else if call == "compose config --hash *" {
+                "backup zzz\nproxy bbb\nserver other".into()
+            } else {
+                String::new()
+            })
+        });
+        assert_eq!(stale(&fake).unwrap(), ["server"]);
+        let nothing = Fake::new(|_| Ok(String::new()));
+        assert_eq!(stale(&nothing).unwrap(), Vec::<String>::new());
     }
 
     #[test]

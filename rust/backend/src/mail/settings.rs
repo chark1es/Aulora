@@ -14,7 +14,7 @@ pub(crate) struct Config {
     pub(super) sender: Sender,
     pub(super) relay: Relay,
     /// Of the saved settings. The environment has none.
-    revision: Option<String>,
+    pub(super) revision: Option<String>,
 }
 
 pub(super) enum Relay {

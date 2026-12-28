@@ -560,7 +560,7 @@ pub const SETTINGS: &[Setting] = &[
         "POSTGRES_PASSWORD",
         MADE,
         &[To::Postgres, To::Owner],
-        "The bundled Postgres's administrator. Only the setup and operator containers get it.",
+        "The bundled Postgres's administrator. Only the setup and operator containers get it. After a change run `auloractl install`, because Postgres itself reads it only once.",
     ),
     secret(
         DATABASE,
@@ -1178,7 +1178,8 @@ pub fn markdown() -> String {
         "# Settings\n\n\
          <!-- Written by `aulora settings` from rust/crates/operator/src/settings.rs. -->\n\n\
          They live in the `.env` file next to `compose.yaml`. After a change run \
-         `docker compose up -d` there.\n\n\
+         `docker compose up -d` there. It starts again exactly what needs the change, and \
+         `docker compose restart` doesn't. `auloractl check` names what still runs without it.\n\n\
          🔒 marks a secret. Aulora never shows or logs one.\n",
     );
     let mut group = "";

@@ -335,6 +335,9 @@ pub fn run(
     );
     env.save(&folder.env())?;
     machine.say(&format!("Took over {}", names(taken.iter().copied())));
+    if !fresh {
+        machine.say("What runs here has the old settings until you run auloractl install");
+    }
     Ok(())
 }
 

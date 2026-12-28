@@ -2,7 +2,7 @@
 
 <!-- Written by `aulora settings` from rust/crates/operator/src/settings.rs. -->
 
-They live in the `.env` file next to `compose.yaml`. After a change run `docker compose up -d` there.
+They live in the `.env` file next to `compose.yaml`. After a change run `docker compose up -d` there. It starts again exactly what needs the change, and `docker compose restart` doesn't. `auloractl check` names what still runs without it.
 
 🔒 marks a secret. Aulora never shows or logs one.
 
@@ -109,7 +109,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `POSTGRES_PASSWORD` 🔒 | generated | The bundled Postgres's administrator. Only the setup and operator containers get it. |
+| `POSTGRES_PASSWORD` 🔒 | generated | The bundled Postgres's administrator. Only the setup and operator containers get it. After a change run `auloractl install`, because Postgres itself reads it only once. |
 | `AULORA_DB_OWNER_PASSWORD` 🔒 | generated | The role that owns the tables and migrates them. The server never gets it. |
 | `AULORA_DB_SERVER_PASSWORD` 🔒 | generated | The role that serves. It can't change tables or the guard of second factors. |
 | `AULORA_DB_BACKUP_PASSWORD` 🔒 | generated | The role that reads everything for backups. |

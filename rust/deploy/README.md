@@ -189,10 +189,15 @@ auloractl go-live
 
 ## When something is wrong
 
-`auloractl check` looks at this machine, the settings and the public address, and runs `aulora doctor`
+`auloractl check` looks at this machine, the settings and the public address, names services that still run
+with older settings, and runs `aulora doctor`
 in the server: database, roles, keys, jobs, storage, mail, push relay, LiveKit, relay and backups. Each
 line says what to do. `docker compose exec server /aulora help` lists the rest, such as `jobs`,
 `setup-token`, `recover-factor` and `rotate-key`.
+
+**Mail.** `auloractl install` ends with a real letter, and so does `auloractl test-mail <address>`. `doctor`,
+and the owners' overview once a day and after each change, sign in at the relay and name the sender, and
+send nothing. They also say if real letters fail. Only a letter shows whether it arrives.
 
 ## Coolify
 
@@ -204,8 +209,8 @@ starts its work and lets people in at once, and nothing brings the old one back 
 
 ## The bundled Vault
 
-`auloractl vault setup` makes a root key that only Vault can open, under a new key version. The old key
-stays for old data. Move `vault-unseal.json` to another machine, because whoever has it and `.env` has
+`auloractl vault setup` makes a root key that only Vault can open, under a new key version, and lets the
+server use it. The old key stays for old data. Move `vault-unseal.json` to another machine, because whoever has it and `.env` has
 the key. After a restart, Vault stays closed until `auloractl vault unseal`. The server waits for it: it
 answers everything with 503, says why at `/health/ready` and in `doctor`, and serves within seconds once
 Vault is open. The same goes for any key manager that can't be reached. If it refuses the token or

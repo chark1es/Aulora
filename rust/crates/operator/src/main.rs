@@ -217,7 +217,14 @@ fn run() -> anyhow::Result<()> {
         host.show(&[&run[..], more].concat())
     };
     match words[..] {
-        ["install"] => install::run(&host, &folder, &args.options()?),
+        ["install"] => {
+            let options = args.options()?;
+            install::run(&host, &folder, &options)?;
+            if options.dry_run || options.no_start {
+                return Ok(());
+            }
+            service::refresh(folder.path())
+        }
         ["push-keys"] => {
             let (public, private) = push::new_keys()?;
             println!("{}={public}\n{}={private}", push::PUBLIC, push::PRIVATE);

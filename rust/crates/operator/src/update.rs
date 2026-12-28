@@ -11,6 +11,7 @@ use crate::{
     host::{Folder, Machine, download},
     import,
     release::{self, MANIFEST_URL, Release},
+    vault,
 };
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -306,6 +307,7 @@ impl Updater<'_> {
 
     /// Waits until the server is ready and lets people in.
     pub fn gate(&self) -> anyhow::Result<()> {
+        vault::reopen(self.machine, self.folder);
         self.wait(&["health", "--open"], 1)
     }
 

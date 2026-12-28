@@ -121,6 +121,34 @@ cp "$site/.env" "$work/before"
 ctl install --yes
 cmp "$site/.env" "$work/before"
 
+step 'changed settings reach exactly what needs them'
+named() { sed -n 's/^warning *changed settings: .*: \(.*\)\. Run.*/\1/p' "$work/check"; }
+looks() { ctl check > "$work/check" || { cat "$work/check"; fail 'something is broken'; }; }
+looks
+[ -z "$(named)" ] || fail "they are called old in a fresh installation: $(named)"
+before=$(compose ps -q proxy postgres minio | sort)
+echo SEND_RATE_LIMIT=25 >> "$site/.env"
+looks
+[ "$(named)" = server ] || fail "expected the server: $(named)"
+# It keeps what it was made with.
+compose restart server
+server_ready
+looks
+[ "$(named)" = server ]
+ctl install --yes
+looks
+[ -z "$(named)" ]
+[ "$(compose ps -q proxy postgres minio | sort)" = "$before" ] || fail 'others were started again'
+
+step 'and so do new passwords, also those that a service reads only once'
+for name in POSTGRES_PASSWORD AULORA_DB_OWNER_PASSWORD AULORA_DB_SERVER_PASSWORD \
+  AULORA_DB_BACKUP_PASSWORD S3_SECRET_KEY; do
+  sed -i "s/^$name=.*/$name=$(openssl rand -hex 32)/" "$site/.env"
+done
+ctl install --yes
+proxy_ready
+ctl backup
+
 step 'the doctor'
 aulora doctor || fail 'something is broken in a fresh installation'
 aulora jobs
