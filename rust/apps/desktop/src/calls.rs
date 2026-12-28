@@ -236,7 +236,7 @@ impl Calling {
             && let Some(speakers) = self.speakers.clone()
         {
             let device = calls.settings().output_device_id.clone();
-            self.ringing = Some(Ringing::start(speakers, device));
+            self.ringing = Some(Ringing::start(speakers, device, 1.));
         }
     }
 

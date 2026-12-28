@@ -102,15 +102,15 @@ impl Cue {
 pub struct Ringing(Arc<AtomicBool>);
 
 impl Ringing {
-    /// Plays on `device`, or on the system's own without one or if it is gone. A computer
-    /// without any sound stays quiet. It returns at once.
+    /// Plays on `device`, or on the system's own without one or if it is gone. `volume` is
+    /// from 0 to 1. A computer without any sound stays quiet. It returns at once.
     #[must_use]
-    pub fn start(host: Arc<dyn AudioHost>, device: Option<String>) -> Self {
+    pub fn start(host: Arc<dyn AudioHost>, device: Option<String>, volume: f32) -> Self {
         let over = Arc::new(AtomicBool::new(false));
         let own = Arc::clone(&over);
         let started = thread::Builder::new()
             .name("ringing".into())
-            .spawn(move || play(&*host, device.as_deref(), &own));
+            .spawn(move || play(&*host, device.as_deref(), volume.clamp(0.0, 1.0), &own));
         if let Err(error) = started {
             log::warn!("can't ring: {error}");
         }
@@ -124,7 +124,7 @@ impl Drop for Ringing {
     }
 }
 
-fn play(host: &dyn AudioHost, device: Option<&str>, over: &AtomicBool) {
+fn play(host: &dyn AudioHost, device: Option<&str>, volume: f32, over: &AtomicBool) {
     let devices = host.devices();
     let default = devices.default_output.as_deref();
     let device = pick(device, &devices.outputs, default);
@@ -141,7 +141,7 @@ fn play(host: &dyn AudioHost, device: Option<&str>, over: &AtomicBool) {
     let mut at = 0;
     while !over.load(Ordering::Acquire) && !stream.broken.get() {
         while feed.slots() >= 2 {
-            let sample = ringtone(at, stream.rate);
+            let sample = volume * ringtone(at, stream.rate);
             // There is room for both.
             let _ = feed.push(sample);
             let _ = feed.push(sample);
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn it_rings_until_it_is_dropped() {
         let audio = Arc::new(ToneAudio::new(440.0));
-        let ringing = Ringing::start(audio.clone(), Some("gone".into()));
+        let ringing = Ringing::start(audio.clone(), Some("gone".into()), 1.0);
         let end = Instant::now() + Duration::from_secs(10);
         while audio.heard(523.25) < 0.005 {
             assert!(Instant::now() < end, "nothing rang");
