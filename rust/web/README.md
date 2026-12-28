@@ -200,6 +200,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: settings | 43 kB (now 38 kB) |
 | Later: administration | 73 kB (now 69 kB) |
 | Later: connected accounts | 41.5 kB (39.4 kB when measured) |
+| Later: the calendar | 70 kB (not measured yet) |
 | Later: GitHub | 70 kB (not measured yet) |
 | Later: GitHub under messages | 25 kB (not measured yet) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
@@ -274,6 +275,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`features/identity`](features/identity/src/lib.rs) | Signing in, the account's settings, and the server's mail and sign-in settings |
 | [`features/connections`](features/connections/src/lib.rs) | Accounts at GitHub, Google Calendar and Google Drive, and an owner's GitHub App. Other sections ask [`links()`](features/connections/src/model.rs) what is connected |
 | [`features/github`](features/github/src/lib.rs) | What waits at GitHub, repositories, issues and pull requests, a card made from one, and what is [under messages](features/github/src/cards.rs) with a link |
+| [`features/calendar`](features/calendar/src/lib.rs) | A day, a week, a month or a list with the events at Google and the meetings, and the form for an event |
 | [`features/workspace`](features/workspace/src/lib.rs) | Joining, people, channels, roles, invites and the audit log |
 | [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |

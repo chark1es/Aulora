@@ -93,3 +93,9 @@ part!(github, draw_github_list, GITHUB_LIST, |shell, _| {
 part!(github_cards, draw_github_cards, GITHUB_CARDS, |shell, _| {
     aulora_web_github::cards(shell)
 });
+part!(
+    calendar,
+    draw_calendar,
+    CALENDAR,
+    feature!(aulora_web_calendar::Calendar)
+);

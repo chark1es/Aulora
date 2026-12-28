@@ -328,6 +328,7 @@ name = "aulora-web"
 version = "2.0.0"
 dependencies = [
  "aulora-web-board",
+ "aulora-web-calendar",
  "aulora-web-chat",
  "aulora-web-connections",
  "aulora-web-github",
@@ -366,6 +367,26 @@ dependencies = [
  "aulora-web-theme",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "aulora-web-calendar"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-connections",
+ "aulora-web-client",
+ "aulora-web-connections",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
