@@ -201,7 +201,7 @@ with 60, because the numbers of the trial are for text. Above 15, movement count
 own. After 9 seconds without a pause the largest picture is left out, and after 9 more the camera goes off. Undo
 holds for the rest of the call, as in 1.x, and so does turning the camera on again by hand.
 
-**The text during a call** (H08) stands beside the stage for whoever may read transcripts, and below it on narrow
+**The text during a call** (H08) stands beside the stage for whoever may read transcripts, and above it on narrow
 pages. It follows the end until somebody scrolls back. When the transcript ends, or its reader leaves the call,
 the page offers it to them. In 1.x that offer went away after 15 seconds. Here it stays until it is read or dismissed.
 
