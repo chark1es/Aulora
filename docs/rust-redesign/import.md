@@ -47,6 +47,12 @@ before it goes on, which can take minutes.
 of work, and during a large one it prints every ten seconds how many of its messages are written. That
 number starts after they are sorted, and at 100% they are still checked and their mentions stored.
 
+**A long history** takes one to one and a half minutes for each million messages to be connected, after they
+were read. On a machine of GitHub's with 5,000,000 messages, half of them in one channel, that took 6.5
+minutes, and checking them as a whole 38 seconds. Postgres needed 4 GB of disk for temporary files meanwhile,
+beside the 3 GB of the messages. The workflow
+[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures it.
+
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
 bytes are done, how many there are and the speed, when the current file is done. A file is never held in
