@@ -20,10 +20,10 @@ pub(crate) use sweep::{GRACE_MS, NoBackup};
 #[allow(unused_imports)]
 pub(crate) use upload::{max_bytes, set_max_bytes};
 
-use crate::{Ctx, Error, Handle, Module, Result, State, access};
+use crate::{Ctx, Error, Handle, Module, Result, State, access, people};
 use aulora_api::{
     Id,
-    attachments::{self as api, Place, SetLogo},
+    attachments::{self as api, Place, SetAvatar, SetLogo},
 };
 use axum::{
     Router,
@@ -49,6 +49,7 @@ pub fn module() -> Module {
         .command::<api::Finish>()
         .command::<api::Discard>()
         .command::<api::SetLogo>()
+        .command::<api::SetAvatar>()
         .query::<api::Get>()
         .query::<api::GetProgress>()
         .query::<api::GetLimits>()
@@ -67,8 +68,19 @@ const LOGO: Holder<'static> = Holder {
     feature: "workspace",
     id: "logo",
 };
-/// As in 1.x.
-const MAX_LOGO: u64 = 4 * 1024 * 1024;
+/// For the logo and for a person's picture, as in 1.x.
+const MAX_PICTURE: u64 = 4 * 1024 * 1024;
+
+/// Refuses what every browser can't show, by what its bytes are.
+fn picture(state: &State, row: &store::Row) -> Result<()> {
+    let mime = store::open(state, store::MIME, row.mime.as_deref());
+    if row.size <= MAX_PICTURE && mime.is_some_and(|mime| content::picture(&mime)) {
+        return Ok(());
+    }
+    Err(Error::invalid(
+        "It has to be a PNG, JPEG, GIF, WebP or AVIF picture of at most 4 MB.",
+    ))
+}
 
 impl Handle for SetLogo {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
@@ -80,15 +92,41 @@ impl Handle for SetLogo {
             return Ok(());
         };
         let row = store::lock(ctx.db(), id).await?;
-        let mime = store::open(&ctx.state, store::MIME, row.mime.as_deref());
-        let picture = mime.is_some_and(|mime| content::picture(&mime));
-        if !picture || row.size > MAX_LOGO {
-            return Err(Error::invalid(
-                "A logo has to be a PNG, JPEG, GIF, WebP or AVIF picture of at most 4 MB.",
-            ));
-        }
+        picture(&ctx.state, &row)?;
         let logo = std::slice::from_ref(id);
         attach(ctx.db(), &user, LOGO, &Place::Workspace, logo, now).await
+    }
+}
+
+impl Handle for SetAvatar {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        let (user, now) = (ctx.user()?, ctx.now);
+        let before: Option<String> =
+            sqlx::query_scalar("SELECT avatar FROM profiles WHERE user_id = $1")
+                .bind(user.as_str())
+                .fetch_optional(ctx.db())
+                .await?
+                .flatten();
+        // Takes the policy lock, so it comes before the file. An error undoes it.
+        people::set_avatar(ctx, Some(&self.attachment)).await?;
+        let row = store::lock(ctx.db(), &self.attachment).await?;
+        if row.uploader != user || row.place != Place::Profile || !row.ready {
+            return Err(Error::not_found());
+        }
+        picture(&ctx.state, &row)?;
+        // The sweep takes the one from before, unless something still shows it. If another
+        // device was faster, it finds that one a day later.
+        sqlx::query("UPDATE attachments SET idle_since = 0 WHERE id = $1 AND id <> $2")
+            .bind(before)
+            .bind(self.attachment.as_str())
+            .execute(ctx.db())
+            .await?;
+        sqlx::query("UPDATE attachments SET idle_since = $2 WHERE id = $1")
+            .bind(self.attachment.as_str())
+            .bind(now)
+            .execute(ctx.db())
+            .await?;
+        Ok(())
     }
 }
 

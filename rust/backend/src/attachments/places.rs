@@ -1,6 +1,6 @@
 //! Who may read and add files in each place. The feature that owns a kind of
 //! place answers for it, with one line in [`check`].
-use crate::{Ctx, Error, Result, access};
+use crate::{Ctx, Error, Result, access, people};
 use access::{Permission, Scope};
 use aulora_api::{Id, attachments::Place};
 use sqlx::PgConnection;
@@ -107,14 +107,17 @@ pub(super) async fn finished(_ctx: &mut Ctx, _place: &Place, _file: &Id) -> Resu
 }
 
 /// Whether something shows this file, though `attachment_uses` doesn't know: a card
-/// (`board::is_shown`) or a profile (`people::is_avatar`). Whoever deletes a file asks.
-pub(super) async fn shown(db: &mut PgConnection, _place: &Place, file: &Id) -> Result<bool> {
+/// (`board::is_shown`, once it is here) or a profile. Whoever deletes a file asks. The
+/// logo is held like the files of a message.
+pub(super) async fn shown(db: &mut PgConnection, place: &Place, file: &Id) -> Result<bool> {
     #[cfg(test)]
     if pretended(db, file).await? {
         return Ok(true);
     }
-    let _ = (db, file);
-    Ok(false)
+    match place {
+        Place::Profile => people::is_avatar(db, file).await,
+        _ => Ok(false),
+    }
 }
 
 /// Stands in for a feature with a list of its own: the table `test_shown`, if a test
