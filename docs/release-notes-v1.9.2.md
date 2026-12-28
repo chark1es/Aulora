@@ -63,6 +63,7 @@ docker compose --profile turn up -d --no-deps coturn
 - **A computer or phone that is too old for Aulora 2 keeps this app.** It says what the new one needs and opens the workspace in a browser.
 - The app leaves your workspaces, unsent messages and settings such as volume and theme for Aulora 2. The chosen microphone, speaker and camera have to be chosen again there.
 - **Export unsent messages** saves what you haven't sent as a file.
+- **If your server came from 1.4.1 or older only recently,** it still reads through its old messages, 500 a minute. For a million messages that is 33 hours. You notice nothing of it, and nothing is missing. If you want to move before it is done, `bridge prepare` does the rest right away and says how long it takes.
 - Owners can freeze and export their server for the move. [How to move](https://github.com/chark1es/Aulora/blob/main/docs/moving-to-2.md)
 - Updates of 1.x never lead to Aulora 2 by themselves.
 
