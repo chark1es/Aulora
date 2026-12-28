@@ -146,7 +146,8 @@ test("an invitation isn't lost while the server can't be reached", async ({ page
   await visit.opens();
   await visit.is("pending");
   const discovery = "**/.well-known/aulora-v2.json";
-  await page.route(discovery, (route) => route.abort());
+  let isThere = false;
+  await page.route(discovery, (route) => (isThere ? route.continue() : route.abort()));
   await page.goto(`/call/guest#${code}`);
   await expect(heading(page)).toHaveText("The server can't be reached");
   expect(page.url()).not.toContain("agu_");
@@ -155,7 +156,7 @@ test("an invitation isn't lost while the server can't be reached", async ({ page
   await expect(heading(page)).toHaveText("The server can't be reached");
   await page.reload();
   await expect(heading(page)).toHaveText("The server can't be reached");
-  await page.unroute(discovery);
+  isThere = true;
   await button(page, "Try again").click();
   await expect(heading(page)).toHaveText("Roof repairs");
   // The form outlives a reload too. Once the code was used, nothing has it any more.
