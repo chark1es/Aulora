@@ -14,6 +14,7 @@ mod files;
 mod github;
 mod license;
 mod meetings;
+mod memory;
 mod people;
 // Memory is measured as Linux counts it.
 #[cfg(target_os = "linux")]

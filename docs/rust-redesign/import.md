@@ -47,11 +47,31 @@ before it goes on, which can take minutes.
 of work, and during a large one it prints every ten seconds how many of its messages are written. That
 number starts after they are sorted, and at 100% they are still checked and their mentions stored.
 
-**A long history** takes one to one and a half minutes for each million messages to be connected, after they
-were read. On a machine of GitHub's with 5,000,000 messages, half of them in one channel, that took 6.5
-minutes, and checking them as a whole 38 seconds. Postgres needed 4 GB of disk for temporary files meanwhile,
-beside the 3 GB of the messages. The workflow
-[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures it.
+**A long history** is first read and stored, and then connected: each message gets its place, its thread and
+its quote. Verification reads all of it again and compares it. One machine of GitHub's with 4 processors and
+16 GB of memory needed this for sealed messages, half of them in one channel:
+
+| | 1,000,000 messages | 5,000,000 messages |
+| --- | --- | --- |
+| Checking the export | 4 seconds | 13 seconds |
+| Reading and storing | 45 seconds | 4.3 minutes |
+| Connecting | 63 seconds | 7 minutes |
+| Verification | 72 seconds | 6.5 minutes |
+| **Together** | **3 minutes** | **18 minutes** |
+| Most disk at one moment | 3.1 GB | 10.8 GB |
+| Memory of the import | 30 MiB | 45 MiB |
+
+Postgres took 244 MiB of memory of its own at most.
+
+**Don't reckon with a straight line beyond that.** With 5,000,000 messages, connecting took a third longer for
+each one than with 1,000,000, reading 15% and verification 9%. Nobody has measured more yet. A slower disk takes
+longer too, and reactions, files and everything else come on top. Your own rehearsal tells it best. The workflow
+[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures the messages.
+
+**Leave room on the disk of Postgres:** 3 GB for each million messages, and 2 GB for its log. That is half as
+much again as 5,000,000 messages needed. While they are connected, the disk holds them twice, and up to 3 GB of
+temporary files. A full disk stops the import. Make room, and run the same command again. **If you archive the
+log of Postgres,** the archive grows far more: by 42 GB for these 5,000,000 messages.
 
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
@@ -75,7 +95,8 @@ Nothing is written until all of this is right, and every problem is listed at on
 - every key version, by opening real content with it, and `BETTER_AUTH_SECRET` with a second factor
 - an owner for each table, and an importer for each part of it
 - the file storage, if the export has stored files
-- an empty database, or one with an unfinished import of the same export.
+- an empty database, or one with an unfinished import of the same export
+- no `AULORA_OPEN_REHEARSAL=1` without `--rehearsal`.
 
 The server refuses to start on an import that is unfinished or unverified. Once it has started, the
 import can't run or be verified again.
@@ -90,7 +111,7 @@ import can't run or be verified again.
 | References to something that is gone | The row is there without the part that named it |
 | People for whom something changes as announced | [Changes from 1.x](changes-from-1x.md#import) explains each |
 | People for whom something changes, and shouldn't | Always stops the move |
-| Differences | The database isn't what the export says. Always stops the move |
+| Differences | The database isn't what the export says. Always stops the move. After 1,000 in one table the rest of it isn't compared |
 
 It holds IDs and reasons, the email addresses of people for whom something changes, and the names of bots
 that ran on the old server. **Those stand still:** run them elsewhere, or deploy them if the server has a
@@ -104,7 +125,10 @@ database.
 `--rehearsal` accepts any 1.x build and goes on without the missing importers. All other checks stay.
 Such a database never becomes a real server. To look at it, start the server with
 `AULORA_OPEN_REHEARSAL=1`. It then runs no jobs and is held like a restored copy, so it sends no mail and
-reaches no other service. The same holds while it is verified.
+reaches no other service. Its backups stay on its machine. The same holds while it is verified.
+
+**If somebody forgets `--rehearsal`,** the database is a real one. With `AULORA_OPEN_REHEARSAL=1` no server
+opens it, because that would write to everybody.
 
 ## How it works
 
@@ -161,6 +185,8 @@ impl Import for Reactions {
   statistics there: the tables were just filled, and the server's role may not analyze them. Join by one
   unique ID and compare everything else after the join. With a channel, board or account in the condition
   too, Postgres may merge by that alone and compare all of its rows with each other.
+- **Look up many IDs with `.persistent(false)`** if the table grows during the import, such as `import_rows`.
+  Postgres could otherwise go on with a plan from when the table was small, and read all of it for each batch.
 - **In `compare`,** read only what belongs to the rows of the batch. A query over a whole note or account
   would run again for each batch of it.
 - **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.

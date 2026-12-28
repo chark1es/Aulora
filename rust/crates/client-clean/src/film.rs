@@ -124,14 +124,23 @@ pub struct About<'a> {
     pub sound: bool,
 }
 
+/// What the handler says that a track is. One that ends before says nothing: what stands
+/// behind it belongs to nobody, so it can be zeros in the cleaned film.
+async fn handled(source: &mut Source, media: &[Part]) -> Result<[u8; 4], Why> {
+    let handler = find(media, b"hdlr").ok_or(Why::Damaged)?;
+    if handler.end - handler.body < 12 {
+        return Err(Why::Damaged);
+    }
+    source.array(handler.body + 8).await
+}
+
 /// The kind of a track, as its handler says.
 async fn kind_of(source: &mut Source, track: &Part) -> Result<[u8; 4], Why> {
     let mut unused = Edits::default();
     let parts = list(source, track.body..track.end, &mut unused).await?;
     let media = find(&parts, b"mdia").ok_or(Why::Damaged)?;
     let media = list(source, media.body..media.end, &mut unused).await?;
-    let handler = find(&media, b"hdlr").ok_or(Why::Damaged)?;
-    source.array(handler.body + 8).await
+    handled(source, &media).await
 }
 
 /// Whether there is something to hear and nothing to see.
@@ -200,8 +209,7 @@ async fn track(
     let parts = list(source, track.body..track.end, &mut own).await?;
     let media = find(&parts, b"mdia").ok_or(Why::Damaged)?;
     let media = list(source, media.body..media.end, &mut own).await?;
-    let handler = find(&media, b"hdlr").ok_or(Why::Damaged)?;
-    let kind: [u8; 4] = source.array(handler.body + 8).await?;
+    let kind = handled(source, &media).await?;
     let info = match find(&media, b"minf") {
         Some(info) => list(source, info.body..info.end, &mut own).await?,
         None => Vec::new(),

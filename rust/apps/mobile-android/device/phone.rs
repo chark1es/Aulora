@@ -494,13 +494,21 @@ impl Phone {
         })
     }
 
-    /// The same, for a screen that may have no list.
+    /// The same, for a screen that may have no list, or one with nothing in it. Rows can still be
+    /// on their way, so that has to last.
     pub fn settled_or_empty(&self) -> Outcome<Vec<Node>> {
-        if self.app()?.iter().any(Node::is_list) {
-            self.settled()
-        } else {
-            Ok(Vec::new())
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            let nodes = self.app()?;
+            if nodes.iter().any(|node| node.row.is_some()) {
+                return self.settled();
+            }
+            if !nodes.iter().any(Node::is_list) {
+                break;
+            }
+            sleep(Duration::from_millis(80));
         }
+        Ok(Vec::new())
     }
 
     /// Replaces a field's text, as a screen reader's dictation does.
