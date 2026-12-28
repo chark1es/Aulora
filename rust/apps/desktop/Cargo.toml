@@ -30,6 +30,7 @@ async-channel = "2"
 jiff = "0.2.46"
 # Small pictures of what someone sends, and those in messages. GPUI has it already.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+aulora-client-emoji = { path = "../../crates/client-emoji" }
 aulora-client-files = { path = "../../crates/client-files" }
 zeroize = "1"
 

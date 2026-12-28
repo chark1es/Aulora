@@ -597,6 +597,7 @@ dependencies = [
  "anyhow",
  "aulora-api",
  "aulora-bot",
+ "aulora-client-emoji",
  "aulora-crypto",
  "aulora-documents",
  "aulora-drive-sync",
@@ -699,6 +700,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-emoji"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
@@ -738,6 +743,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-emoji",
  "aulora-client-files",
  "aulora-storage",
  "serde",
@@ -781,6 +787,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-emoji",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-desktop-notes",

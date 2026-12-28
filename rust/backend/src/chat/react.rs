@@ -25,6 +25,12 @@ const MAX_EMOJIS: usize = 50;
 const MAX_EMOJI: usize = 64;
 const PAGE: usize = 100;
 
+/// Everything that a picker offers, and also newer ones that this server doesn't know.
+fn can_be_emoji(text: &str) -> bool {
+    let odd = |c: char| c.is_whitespace() || c.is_control();
+    (1..=MAX_EMOJI).contains(&text.len()) && !text.contains(odd)
+}
+
 /// How many emojis a message has, and the row of this one.
 async fn find(
     state: &State,
@@ -52,8 +58,7 @@ impl Handle for React {
         let channel = channel_of(ctx.db(), &self.message).await?;
         let scope = Scope::Channel(channel.clone());
         require(ctx.db(), &user, Permission::AddReactions, &scope, now).await?;
-        let odd = |c: char| c.is_whitespace() || c.is_control();
-        if !(1..=MAX_EMOJI).contains(&self.emoji.len()) || self.emoji.contains(odd) {
+        if !can_be_emoji(&self.emoji) {
             return Err(Error::invalid("That isn't an emoji."));
         }
         // Two people who add the same emoji have to share its row.
@@ -163,5 +168,33 @@ impl Answer for Reactors {
             items: items.collect::<Result<_>>()?,
             next: rows.next,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aulora_client_emoji::{Tone, all};
+
+    #[test]
+    fn every_emoji_of_the_picker_can_be_a_reaction() {
+        for emoji in all() {
+            let mut texts = vec![emoji.with(None)];
+            for first in Tone::ALL {
+                texts.push(emoji.with(Some(first)));
+                texts.extend(
+                    Tone::ALL
+                        .map(|second| emoji.with_two(first, second))
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+            for text in texts {
+                assert!(can_be_emoji(&text), "{}", emoji.name);
+            }
+        }
+        for odd in ["", " ", "a b", "a\n", &"👍".repeat(17)] {
+            assert!(!can_be_emoji(odd), "{odd:?}");
+        }
     }
 }
