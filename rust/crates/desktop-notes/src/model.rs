@@ -127,6 +127,20 @@ impl Model {
         }
     }
 
+    /// Jump asks for the titles while it is drawn. They come behind it: until then it has what
+    /// this computer knows.
+    pub fn need_titles(this: &Entity<Self>, cx: &App) {
+        let open = |book: &Notebook| book.is_library_open();
+        if this.read(cx).book().is_none_or(open) {
+            return;
+        }
+        let this = this.downgrade();
+        cx.spawn(async move |cx| {
+            let _ = this.update(cx, |this, cx| this.with(cx, Notebook::open_library));
+        })
+        .detach();
+    }
+
     /// Nothing once the account is gone.
     pub fn book(&self) -> Option<&Notebook> {
         self.runner.as_ref().map(Runner::book)

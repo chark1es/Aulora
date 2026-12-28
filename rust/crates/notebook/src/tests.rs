@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    keeper::{Came, Found, Work},
+    keeper::{Came, Kept, Work},
     *,
 };
 
@@ -114,7 +114,9 @@ impl Hand {
             wake: None,
         };
         this.take(out);
-        this.call(|book, now| book.back(vec![Back(Came::Opened(Box::default()))], now));
+        this.call(|book, now| book.back(vec![Back(Came::Opened(vec![]))], now));
+        this.call(Notebook::open_library);
+        this.call(|book, now| book.back(vec![Back(Came::Library(None))], now));
         this.hear(&News::Link(Link::Online));
         this.may(&ALL);
         this.hear(&News::Snapshot {
@@ -688,11 +690,21 @@ fn a_kept_library_says_how_old_it_is() {
         whole: true,
         me: Some(me(&ALL)),
     };
-    let found = Found {
-        library: Some((7, about, library(vec![summary("a", 1)]))),
-        unsaved: vec![],
+    let kept = Kept {
+        cursor: 7,
+        about,
+        library: library(vec![summary("a", 1)]),
     };
-    let out = book.back(vec![Back(Came::Opened(Box::new(found)))], now);
+    assert!(
+        book.back(vec![Back(Came::Opened(vec![]))], now)
+            .wants
+            .is_empty()
+    );
+    let out = book.open_library(now);
+    assert_eq!(out.wants, [Want::Keep(Job(Work::Library))]);
+    // Whoever else needs it changes nothing.
+    assert!(book.open_library(now).wants.is_empty());
+    let out = book.back(vec![Back(Came::Library(Some(Box::new(kept))))], now);
     // It goes on from there, instead of getting everything again.
     assert_eq!(out.wants, [Want::Follow(Some(7))]);
     assert_eq!(book.state(), State::Here);
@@ -720,4 +732,43 @@ fn notes_that_nobody_may_see_are_never_followed_twice() {
     hand.may(&ALL);
     assert_eq!(hand.wants, [Want::Follow(None)]);
     assert_eq!(hand.book.state(), State::Loading);
+}
+
+/// The start costs nothing but a look into the store, and what isn't saved is all that leaves.
+#[test]
+fn a_start_sends_only_what_is_not_saved() {
+    for unsaved in [false, true] {
+        let (book, _) = Notebook::new(id("mira"));
+        let mut hand = Hand {
+            book,
+            ticks: 0,
+            wants: vec![],
+            says: vec![],
+            wake: None,
+        };
+        let before = note("a", 1, "one");
+        let mut editing = aulora_client_notes::Editing::new(&before);
+        editing.text.body = "one two".into();
+        let left = if unsaved {
+            vec![(id("a"), editing)]
+        } else {
+            vec![]
+        };
+        hand.call(|book, now| book.back(vec![Back(Came::Opened(left))], now));
+        hand.hear(&News::Link(Link::Online));
+        hand.may(&ALL);
+        if !unsaved {
+            assert!(hand.wants.is_empty(), "{:?}", hand.wants);
+            continue;
+        }
+        assert!(matches!(&hand.wants[..], [Want::Ask { .. }]));
+        hand.answer(&before);
+        let (act, update) = hand.update();
+        assert_eq!(update.body.as_deref(), Some("one two"));
+        hand.done(act, Ok(json!(2)));
+        assert_eq!(hand.book.unsaved().count(), 0);
+        let more = |want: &Want| !matches!(want, Want::Keep(_));
+        assert!(!hand.wants.iter().any(more), "{:?}", hand.wants);
+        assert!(!hand.book.is_library_open());
+    }
 }

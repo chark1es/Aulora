@@ -103,6 +103,8 @@ impl Library {
             enters: None,
             _follows: follows,
         };
+        this.model
+            .update(cx, |model, cx| model.with(cx, Notebook::open_library));
         this.follow_search(cx);
         this.fill(cx);
         this

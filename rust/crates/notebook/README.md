@@ -43,6 +43,9 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 | shows the history | `Page::history` with `entries`, `compared`, `problem` | `look_back`, `compare`, `stop_comparing`, `restore`, `look_away` |
 | searches | `search` with `hits` and `words::found` | `look_for`, `look_further` |
 
+- **A start looks only into the store of the device.** What isn't saved there is asked for and sent, and nothing
+  else. Call `open_library` when somebody opens Notes, or when something needs the titles. Opening a note and
+  searching do it by themselves.
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
 - **A field takes the text over** when `Page::version` is another one than before. Typing doesn't change it, so a
   caret stays where it is. The version also moves when somebody else's change came in.

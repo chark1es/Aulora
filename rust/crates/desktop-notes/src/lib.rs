@@ -38,8 +38,9 @@ pub fn register(rescue: impl Fn(Vec<String>, &mut App) + 'static, cx: &mut App) 
     add(Notes);
 }
 
-/// Begins with the notes of a server, by its ID in the shell, before anybody opens them. What
-/// an earlier start couldn't save is saved then. Nothing happens if they are there already.
+/// Saves what an earlier start couldn't, on a server by its ID in the shell. If there is
+/// nothing like that in this computer's store, no request is made: the notes themselves come
+/// when somebody needs them. It can be called again at any time.
 pub fn attend(server: &str, cx: &mut App) {
     if let Some(access) = account(server, cx) {
         Model::of(&access, cx);
@@ -92,6 +93,9 @@ impl Feature for Notes {
 
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
         let model = account(server, cx).and_then(|access| Model::known(&access, cx));
+        if let Some(model) = &model {
+            Model::need_titles(model, cx);
+        }
         let book = model.as_ref().and_then(|model| model.read(cx).book());
         let notes = book.map(|book| book.list(&Which::All)).unwrap_or_default();
         let notes = notes.into_iter().take(JUMP);

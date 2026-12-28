@@ -174,6 +174,8 @@ impl Notebook {
     /// Someone types this into the search. Empty ends it.
     pub fn look_for(&mut self, text: &str, now: Now) -> Out {
         let mut out = Out::default();
+        // For the titles, until the server has answered.
+        self.want_library(&mut out);
         self.search
             .set(text, self.shelves.as_ref(), self.online, now);
         out.say(Say::Found);

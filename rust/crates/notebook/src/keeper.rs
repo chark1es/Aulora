@@ -66,7 +66,9 @@ pub(crate) enum Changed {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Work {
+    /// Finds what an earlier start couldn't save, and nothing else.
     Open,
+    Library,
     /// Takes the place of everything that was kept, except for what isn't saved.
     Snapshot {
         head: i64,
@@ -98,16 +100,19 @@ pub(crate) enum Work {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Came {
-    Opened(Box<Found>),
+    Opened(Vec<(Id, Editing)>),
+    Library(Option<Box<Kept>>),
     Read(Id, Option<Box<Note>>),
     Drafted { note: Id, mark: u64, kept: bool },
 }
 
-/// What an earlier start left here.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Found {
-    pub library: Option<(i64, About, Library)>,
-    pub unsaved: Vec<(Id, Editing)>,
+/// The library as this device had it last.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Kept {
+    /// The last event that is in it.
+    pub cursor: i64,
+    pub about: About,
+    pub library: Library,
 }
 
 /// Lives beside the store of one account.
@@ -123,7 +128,8 @@ impl Keeper {
     /// Can wait for the disk, so never call it where something is drawn.
     pub fn run(&mut self, store: &mut Store, job: Job) -> Vec<Back> {
         let came = match job.0 {
-            Work::Open => Some(Came::Opened(Box::new(self.open(store)))),
+            Work::Open => Some(Came::Opened(self.open(store))),
+            Work::Library => Some(Came::Library(library(store).map(Box::new))),
             Work::Read(note) => {
                 let found = store.record(STREAM, BODIES, note.as_str()).ok().flatten();
                 let found = found.and_then(|record| read(&record));
@@ -172,7 +178,7 @@ impl Keeper {
         came.map(Back).into_iter().collect()
     }
 
-    fn open(&mut self, store: &Store) -> Found {
+    fn open(&mut self, store: &Store) -> Vec<(Id, Editing)> {
         let open = store.draft(STREAM, OPEN).unwrap_or_default();
         self.open = open.revision;
         let open: Vec<Id> = serde_json::from_str(&open.text).unwrap_or_default();
@@ -186,10 +192,7 @@ impl Keeper {
                 unsaved.push((note, editing));
             }
         }
-        Found {
-            library: library(store),
-            unsaved,
-        }
+        unsaved
     }
 
     /// The list of drafts names one before it is there, and until it is gone. So a crash
@@ -255,7 +258,7 @@ fn all<T: DeserializeOwned>(store: &Store, collection: Collection) -> Option<Vec
 }
 
 /// Nothing if this device has none, or can't read it.
-fn library(store: &Store) -> Option<(i64, About, Library)> {
+fn library(store: &Store) -> Option<Kept> {
     let cursor = store.cursor(STREAM).ok()??;
     let about = store.record(STREAM, ABOUT, LIBRARY).ok()??;
     let mut library = Library {
@@ -269,7 +272,11 @@ fn library(store: &Store) -> Option<(i64, About, Library)> {
     for note in &mut library.notes {
         note.tags.retain(|tag| tags.contains(tag));
     }
-    Some((cursor, read(&about)?, library))
+    Some(Kept {
+        cursor,
+        about: read(&about)?,
+        library,
+    })
 }
 
 /// Positions can be seen without the key, so all of these are the same.

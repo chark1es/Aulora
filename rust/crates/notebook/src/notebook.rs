@@ -8,12 +8,12 @@ use aulora_api::{
     notes::{GetNote, Library, ListNotes, Note, NoteSummary, SearchNotes, Tag},
 };
 use aulora_api_client::{Link, News};
-use aulora_client_notes::{Branch, Shelves, Which};
+use aulora_client_notes::{Branch, Editing, Shelves, Which};
 
 use crate::{
     Back, Doing, Now, Out, Page, Question, Rescued, STREAM, Say, Search, Want,
     acts::Acting,
-    keeper::{About, Came, Changed, Found, Work},
+    keeper::{About, Came, Changed, Kept, Work},
     words,
 };
 
@@ -76,6 +76,10 @@ pub struct Notebook {
     barred: bool,
     /// The device has said what it has.
     opened: bool,
+    /// Somebody needs the library. Before that, only what isn't saved is worth a request.
+    wanted: bool,
+    /// The device was asked for the library that it has.
+    fetching: bool,
     pub(crate) shelves: Option<Shelves>,
     places: OnceCell<Places>,
     version: u64,
@@ -99,7 +103,9 @@ pub struct Notebook {
 }
 
 impl Notebook {
-    /// The notes of the account that belongs to `me`.
+    /// The notes of the account that belongs to `me`. It looks for what an earlier start
+    /// couldn't save, and sends exactly that. The rest begins with
+    /// [`Notebook::open_library`].
     pub fn new(me: Id) -> (Self, Out) {
         let this = Self {
             me,
@@ -107,6 +113,8 @@ impl Notebook {
             state: State::Loading,
             barred: false,
             opened: false,
+            wanted: false,
+            fetching: false,
             shelves: None,
             places: OnceCell::new(),
             version: 0,
@@ -240,7 +248,7 @@ impl Notebook {
         } else if self.state == State::Hidden && !self.barred {
             self.state = State::Loading;
             out.say(Say::Library);
-            if self.opened {
+            if self.opened && self.wanted {
                 out.wants.push(Want::Follow(None));
             }
         }
@@ -441,7 +449,8 @@ impl Notebook {
         let mut out = Out::default();
         for back in backs {
             match back.0 {
-                Came::Opened(found) => self.found(*found, now, &mut out),
+                Came::Opened(unsaved) => self.found(unsaved, now, &mut out),
+                Came::Library(kept) => self.unpacked(kept.map(|kept| *kept), &mut out),
                 Came::Read(note, kept) => self.recalled(&note, kept.map(|kept| *kept), &mut out),
                 Came::Drafted { note, mark, kept } => self.drafted(&note, mark, kept, &mut out),
             }
@@ -451,9 +460,9 @@ impl Notebook {
     }
 
     /// An earlier start left this.
-    fn found(&mut self, found: Found, now: Now, out: &mut Out) {
+    fn found(&mut self, unsaved: Vec<(Id, Editing)>, now: Now, out: &mut Out) {
         self.opened = true;
-        for (note, editing) in found.unsaved {
+        for (note, editing) in unsaved {
             // Someone can have written in it already, in this instant.
             let page = self.pages.entry(note.clone()).or_default();
             if !page.is_unsaved() {
@@ -479,9 +488,49 @@ impl Notebook {
             self.lose(out);
             return;
         }
+        if self.wanted {
+            self.unpack(out);
+        }
+    }
+
+    /// Somebody opens Notes, or something needs the titles. It can be called as often as
+    /// there is a reason: only the first time does anything.
+    pub fn open_library(&mut self, now: Now) -> Out {
+        let mut out = Out::default();
+        self.want_library(&mut out);
+        self.finish(out, now)
+    }
+
+    /// Whether anybody has needed the library since the start.
+    pub fn is_library_open(&self) -> bool {
+        self.wanted
+    }
+
+    pub(crate) fn want_library(&mut self, out: &mut Out) {
+        if !std::mem::replace(&mut self.wanted, true) && self.opened {
+            self.unpack(out);
+        }
+    }
+
+    fn unpack(&mut self, out: &mut Out) {
+        if self.state != State::Hidden {
+            self.fetching = true;
+            out.keep(Work::Library);
+        }
+    }
+
+    /// What this device has of the library. The server adds what is new since.
+    fn unpacked(&mut self, kept: Option<Kept>, out: &mut Out) {
+        // Access has ended meanwhile, and this is from before.
+        if !std::mem::take(&mut self.fetching) {
+            return;
+        }
         let mut from = None;
-        if let Some((cursor, about, library)) = found.library
-            && self.shelves.is_none()
+        if let Some(Kept {
+            cursor,
+            about,
+            library,
+        }) = kept
         {
             from = about.whole.then_some(cursor);
             self.seen = cursor;
@@ -491,7 +540,6 @@ impl Notebook {
             }
             self.shelves = Some(Shelves::new(library));
             self.state = State::Here;
-            self.sort_out();
             self.changed(out);
         }
         out.wants.push(Want::Follow(from));
@@ -505,7 +553,7 @@ impl Notebook {
         self.state = State::Hidden;
         self.shelves = None;
         (self.fresh, self.at, self.trouble) = (false, None, None);
-        self.rest_at = None;
+        (self.rest_at, self.fetching) = (None, false);
         self.asks.clear();
         self.acts.clear();
         self.search = Search::default();

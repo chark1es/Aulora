@@ -521,7 +521,7 @@ impl Desktop {
         };
         let profile = people.read(cx).profile();
         for server in &profile.servers {
-            // What an earlier start couldn't save doesn't wait for somebody to open Notes.
+            // Sends what an earlier start couldn't save, and loads nothing else.
             aulora_desktop_notes::attend(&server.id, cx);
         }
         let shown = self.servers.borrow().as_ref() == Some(&profile);

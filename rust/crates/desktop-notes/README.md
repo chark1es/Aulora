@@ -15,8 +15,9 @@ everything, also for the phones.
 | [`details`](src/details.rs) | Beside a note: its folder, tags and links, or its history |
 | [`compare`](src/compare.rs) | What differs between two texts |
 
-The app calls `register` once, and `attend` for each server that somebody is signed in to. From then on what an
-earlier start couldn't save is saved, whether or not anybody opens Notes.
+The app calls `register` once, and `attend` for each server that somebody is signed in to. That only looks into the
+store of this computer: if an earlier start couldn't save something, exactly that is sent. The library comes when
+somebody opens Notes, searches, or opens Jump, which has the titles that changed last.
 
 ## Routes
 

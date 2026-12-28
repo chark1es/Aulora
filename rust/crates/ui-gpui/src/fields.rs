@@ -428,6 +428,53 @@ mod tests {
         });
     }
 
+    /// Prints how long a key takes, with a screen reader and without one. The backlog says
+    /// what is too much. Only a release build says anything about the app.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_a_key_takes_in_the_longest_note() {
+        struct Page(Field);
+        impl Render for Page {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.set_rows(20, cx);
+                let field = self.0.show(Scheme::Dark.palette(), w, cx);
+                div().size_full().child(field)
+            }
+        }
+        let line = "A line of a long note, as long as people write them. ";
+        let long: String = line.repeat(2_000).chars().take(99_000).collect();
+        // A paragraph of about 300 characters, and then the next one.
+        let paragraph = line.repeat(6);
+        let text = long.replace(&paragraph, &format!("{}\n", paragraph.trim_end()));
+        for reader in [false, true] {
+            let (mut shell, _) = crate::tests::shell();
+            let window = shell.cx.open_window(size(px(900.), px(700.)), |w, cx| {
+                let field = Field::editor("page", "Page", cx);
+                field.set_value(text.clone(), cx);
+                w.focus(&field.focus_handle(cx), cx);
+                Page(field)
+            });
+            let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
+            if reader {
+                v.simulate_accessibility_activation();
+            }
+            v.run_until_parked();
+            let mut times: Vec<_> = (0..40)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    v.simulate_input("x");
+                    v.update(|w, cx| w.draw(cx).clear(cx));
+                    start.elapsed()
+                })
+                .collect();
+            times.sort();
+            println!(
+                "screen reader: {reader}, a key: {:?} in the middle, {:?} at most",
+                times[20], times[39]
+            );
+        }
+    }
+
     #[test]
     fn enter_in_a_field_for_messages_is_for_what_is_around_it() {
         struct Around(Field, usize);

@@ -122,6 +122,8 @@ impl Notebook {
         if page.note.is_none() {
             out.keep(Work::Read(note.clone()));
         }
+        // Its events say when somebody else changes it.
+        self.want_library(&mut out);
         out.say(Say::Note(note.clone()));
         self.go(note, now, &mut out);
         self.finish(out, now)

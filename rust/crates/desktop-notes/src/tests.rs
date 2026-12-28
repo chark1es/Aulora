@@ -11,7 +11,7 @@ use aulora_feature::{
     Access, account,
     fixtures::{Played, SERVER, id, workspace},
 };
-use aulora_notebook::State;
+use aulora_notebook::{Notebook, State};
 use gpui::{Context, Entity, TestAppContext};
 use serde_json::json;
 
@@ -75,6 +75,15 @@ impl Stage {
         cx.update(|cx| attend(SERVER, cx));
         cx.run_until_parked();
         let model = cx.update(|cx| Model::known(&access, cx).unwrap());
+        // Nothing is unsaved, so nothing was asked for.
+        cx.update(|cx| {
+            let server = server.read(cx);
+            let about = |frame: &&serde_json::Value| frame["stream"] == "notes";
+            assert!(server.frames.iter().find(about).is_none());
+            assert!(!server.is_asked("notes.note"));
+        });
+        cx.update(|cx| model.update(cx, |model, cx| model.with(cx, Notebook::open_library)));
+        cx.run_until_parked();
         let this = Self {
             server,
             access,

@@ -151,6 +151,7 @@ impl App {
     /// Connected, with this library and all rights.
     fn with(library: &Library) -> Self {
         let mut this = Self::new();
+        this.call(Notebook::open_library);
         this.welcome(START);
         this.belongs(true);
         this.has(10, library);
@@ -533,6 +534,7 @@ fn access_that_ends_leaves_only_the_own_words() {
     app.pass(60_000);
     assert!(app.command("notes.update").is_none());
     app.restart();
+    app.call(Notebook::open_library);
     assert_eq!(app.book().unsaved().count(), 0);
     assert!(app.book().list(&Which::All).is_empty());
     assert_eq!(app.rescued(), Vec::<&str>::new());
@@ -672,6 +674,7 @@ fn two_thousand_notes_come_and_stay() {
     assert!(app.book().is_whole());
     assert_eq!(app.book().places().all, 2000);
     app.restart();
+    app.call(Notebook::open_library);
     assert_eq!(app.book().places().all, 2000);
     let list = app.book().list(&Which::All);
     assert_eq!(list[0].title, "Newer");

@@ -38,6 +38,10 @@ fn library(notes: &[NoteSummary], cx: &mut TestAppContext) -> Stage {
         Permission::DeleteNotes,
     ]));
     stage.snapshot("workspace", 2, place, cx);
+    let server = stage.server(cx);
+    let link = format!("aulora://open/{server}/notes");
+    cx.update(|cx| stage.desktop.follow(&link, cx));
+    // Only now somebody needs it.
     stage.wait("the stream of the notes", cx, |this, _| {
         let own = |frame: &Value| frame["type"] == "subscribe" && frame["stream"] == "notes";
         this.frames.iter().any(own)
@@ -45,9 +49,6 @@ fn library(notes: &[NoteSummary], cx: &mut TestAppContext) -> Stage {
     let folder = json!({"id": "trips", "parent": null, "name": "Trips", "position": 0});
     let library = json!({"folders": [folder], "tags": [], "notes": notes, "next": null});
     stage.snapshot("notes", 10, library, cx);
-    let server = stage.server(cx);
-    let link = format!("aulora://open/{server}/notes");
-    cx.update(|cx| stage.desktop.follow(&link, cx));
     stage.wait("the library", cx, |this, cx| {
         this.page(cx).contains("Folders and tags")
     });
