@@ -342,6 +342,15 @@ impl<S: ObjectStore> Files<S> {
     }
 }
 
+/// What a new file is to be created as that somebody takes for `format`: see
+/// [`Format::settled`]. The same bytes always give the same, so a repeat finds its save.
+pub async fn settled(format: Format, bytes: &[u8]) -> Result<Format, Error> {
+    let owned = bytes.to_vec();
+    tokio::task::spawn_blocking(move || format.settled(&owned))
+        .await
+        .map_err(|_| Error::Invalid("content could not be checked"))
+}
+
 /// Parsing is CPU work on untrusted bytes: off the runtime, and in no
 /// transaction.
 async fn check(format: Format, bytes: &[u8]) -> Result<(), Error> {

@@ -41,7 +41,9 @@ pub(crate) async fn untold(db: &mut PgConnection) -> Result<Vec<Item>, Error> {
              coalesce(g.operation, c.branch, 'gap:'||g.id), g.operation, g.reason||' '||g.detail,
              NULL, 0
            FROM drive_gaps g LEFT JOIN drive_captures c
-             ON c.link_id=g.link_id AND c.revision_id=g.revision_id)
+             ON c.link_id=g.link_id AND c.revision_id=g.revision_id
+           -- Somebody was told once that these are only in Drive from then on.
+           WHERE g.detail<>'pin-reserve')
          SELECT i.id, i.link_id, i.subject, i.operation, i.line, i.author FROM items i
          WHERE NOT EXISTS (SELECT FROM drive_notice_items n WHERE n.item=i.id)
          AND NOT EXISTS (SELECT FROM drive_owed o WHERE o.link_id=i.link_id

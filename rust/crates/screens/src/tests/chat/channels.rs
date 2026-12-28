@@ -192,6 +192,28 @@ fn whoever_may_not_make_channels_any_more_keeps_the_words() {
 }
 
 #[test]
+fn nobody_closes_a_channel_without_reading_who_stays_in_it() {
+    let mut phone = Phone::manager();
+    phone.channels(Of::Edit(id("general")));
+    phone.answer(OVERRIDES, json!([]));
+    assert!(phone.row("Private channel").tap.is_none());
+    phone.answer("/v2/query/access.staying", json!(["mira", "theo"]));
+    phone.answer(
+        "/v2/query/people.by_id",
+        json!([person("theo", "Theo Park", None)]),
+    );
+    phone.press("Private channel");
+    assert_eq!(phone.title(), "Make private: general?");
+    let text = view(&mut phone.client).shape.text.unwrap();
+    assert!(text.contains("stay in it: You and Theo Park."), "{text}");
+    phone.press("Make private");
+    assert_eq!(
+        phone.args("access.set_private"),
+        json!({"channel": "general", "private": true, "members": []})
+    );
+}
+
+#[test]
 fn a_name_is_saved_without_the_rights_that_are_half_done() {
     let place = Place::Channel(id("general"));
     let mut phone = Phone::manager();

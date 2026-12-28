@@ -360,7 +360,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one bot | 65.5 kB (now 62 kB) |
 | Later: connected accounts | 31 kB (now 29 kB) |
 | Later: the calendar | 54 kB (now 51 kB) |
-| Later: dialogs of the calendar | 47 kB (38 kB before answers to invitations and changes of series) |
+| Later: dialogs of the calendar | 51 kB (38 kB before answers to invitations and changes of series) |
 | Later: GitHub | 84 kB (now 82 kB, and 76 kB before it kept refused comments) |
 | Later: GitHub under messages | 28 kB (now 27 kB) |
 | Later: boards | 80 kB (now 47 kB) |
@@ -393,7 +393,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: lists of files | 30 kB (now 28 kB) |
 | Later: the pages of a PDF | 26 kB (now 25 kB) |
 | Later: documents and slides | 22 kB (now 20 kB) |
-| Later: tables | 27.3 kB (now 27 kB) |
+| Later: tables | 31.5 kB (27 kB before it wrote numbers as their format says, and not measured since) |
 | Later: the versions of a file | 15.5 kB (now 14 kB) |
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |

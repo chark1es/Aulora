@@ -3,13 +3,19 @@
 //! nothing, and sends nothing. See the README.
 
 pub mod canvas;
+pub mod cells;
+pub mod compare;
 pub mod dates;
 pub mod find;
 pub mod format;
 pub mod grid;
 pub mod look;
 pub mod marks;
+pub mod meanwhile;
+pub mod numbers;
 pub mod picture;
 pub mod read;
+pub mod region;
 pub mod structure;
 pub mod told;
+pub mod typed;

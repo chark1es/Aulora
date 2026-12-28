@@ -323,6 +323,10 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 - An animated GIF is only shown, because an edit would lose its animation.
 - Formulas are worked out as Excel does. The app says where LibreOffice shows something else, and
   where a result can't be told.
+- **Numbers in a workbook are shown as they have to be typed,** by the region of the device: `1.234,50` in
+  Germany and `1,234.50` in the United States. Everywhere else the app writes numbers and days in one way for
+  everybody. Both are on purpose: with one way for workbooks too, a cell would show a number that means
+  another one when somebody types it.
 - Each file is read by a process of its own. Together these use at most half of the server's memory, and
   never more than 2 GiB. On a small server large files wait for each other. `DOCUMENT_MEMORY_MB` sets
   another limit.
@@ -346,6 +350,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | Invisible people were woken while they used the app. | They aren't, like everyone else. | People who are invisible | Nothing |
 | A `#channel` mention also woke people who couldn't read the message. | They have to be able to read it when it is delivered. | Members of a mentioned channel without access to the other one | Nothing |
 | Every reply in a thread woke everyone who had joined the channel. | **You hear of a reply if you follow its thread, or if you are named in it.** You follow a thread once you begin it, write in it or are named in it. To follow another one, open it and choose **Follow**. To hear of every reply in a channel, set that channel to **All messages** in its notification settings. If you unfollow a thread, you hear of it only when a reply names you or your role, and then you follow it again. Muted channels stay quiet. | People who read threads along without writing in them. After an import, a channel with settings of its own from 1.x, such as one that was hidden, usually counts as set to all messages, so nothing gets quieter there. | Tell people about it, because their phones get quieter |
+| At the level "mentions", an ordinary message in a conversation woke nobody. | **It does, with one person and in a group.** The choice is called **What is meant for you**: mentions, conversations and calls. A conversation can still be muted or set to **Nothing**. | People who chose "mentions". They hear more than before | Nothing |
 | Whoever wrote the first message of a thread had it in their list of threads only if they replied or were named, too. | It is in their list from the next reply on. | People who begin threads | Nothing |
 | Someone who was named in a public channel that they hadn't joined wasn't woken. | They are, if they can read it. | People who are mentioned there | Nothing |
 | `@everyone` asked for `ViewChannel`. | It asks for `ReadHistory`, like all messages. | People who see a channel and can't read it | Nothing |

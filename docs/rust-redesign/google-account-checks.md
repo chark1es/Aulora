@@ -84,16 +84,16 @@ over some days:
 
 | What | Demanded by |
 | --- | --- |
-| Ten saves by B during ten uploads by A, on each kind of drive. Aulora has to find and keep all ten by itself | Checkpoint C, 10 of 10 |
+| Ten saves by B during ten uploads by A, on each kind of drive. Aulora has to find and keep all ten by itself. This, the next two and the 1,000 files are [one command](../../rust/files/sync/google/README.md#with-real-accounts) | Checkpoint C, 10 of 10 |
 | The file in Drive stays as it is until the last part of an upload, and how long the last check and the upload lie apart, by size | D16 |
 | The eight kinds of failures, one at a time | Checkpoint C, 8 of 8 |
 | No new pins from reading alone. At 200 pins, what Google answers | D17 |
 | Calls for old versions on a shared drive, and whether Changes shows picked and app-made files | [A10 and the other open points](../../rust/files/sync/google/README.md#owed-live) |
 | 1,000 linked files, limits, and how late changes arrive | M0f |
 
-## One decision
+## Google's places for old versions
 
-A file that is saved often on both sides uses up Google's places for old versions. By our measurement with made-up files,
-a busy day costs 6 of the 180 that Aulora takes, so they last for 16 to 30 such days. After that a version that somebody
-replaces in the same moment can be lost, and Aulora says so. [The backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4)
-has the ways out.
+A file that is saved often on both sides uses them up. Aulora takes up to 120 of the 200 for every version that it can
+still get, and [60 more](../../rust/files/sync/README.md#what-a-busy-file-costs-in-pins) only for those that its own saves
+may have replaced. The person whose Google account it is reads that once, when it begins. Nothing is ever deleted from
+Google's history, and nobody has to decide anything.

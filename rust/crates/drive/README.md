@@ -16,7 +16,7 @@ The rules for a single file are in [`aulora-client-files`](../client-files/READM
 | [`Sheet`](src/file.rs) | An open file: content, versions, conflicts, links, and what isn't saved. The pages of a PDF have a view of their own |
 | [`Change`](src/changes.rs), [`saves`](src/saves.rs) | A new name, place or reader; and new content, which has to arrive exactly once |
 | [`uploads`](src/uploads.rs), [`loads`](src/loads.rs) | Files on their way, in either direction |
-| [`Telling`](src/telling.rs) | Which question comes before others can read a picture that somebody adds |
+| [`Telling`](src/telling.rs) | Which question comes before others can read a picture or a film that somebody adds |
 | [`passing`](src/passing.rs) | The same for one that is here already: the server looks at it, and `Drive::change` waits for the answer |
 | [`Referred`](src/refers.rs) | What a file is called that something else leads to, such as a card |
 | [`Google`](src/google.rs), [`Doc`](src/docs.rs) | Picks, links and notices; and open Google Docs, Sheets and Slides |
@@ -62,7 +62,7 @@ Lists, files and Google documents are opened by each view and closed by each. Al
 - **Whoever may only read from now on keeps what they typed.** Before anything of a file goes, `Open` has to say that they
   can't read it any more.
 - **Two versions of a file on the device never end up in one upload.** It is read once more before a file is made of it.
-- **Nobody new reads a picture that says where it was taken,** unless the person wants that. `Drive::change` can't be used
+- **Nobody new reads a picture or a film that says where it was taken,** unless the person wants that. `Drive::change` can't be used
   without the question. If nobody could look at the file, nothing is shared.
 - **When access ends, everything goes at once,** on screen and on the device. Only `News::Closed`, "not found" and
   "denied" mean that. A lost connection never does.

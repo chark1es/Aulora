@@ -2,8 +2,8 @@
 //! model must then be. The two are compared when the result is read again.
 
 use super::model::{
-    self, Align, Block, CellModel, ListItem, Lists, ParagraphModel, RowModel, TableModel,
-    TextFormat, WordModel,
+    self, Addresses, Align, Block, CellModel, ListItem, Lists, ParagraphModel, RowModel,
+    TableModel, TextFormat, WordModel,
 };
 use super::props::{self, Kind, NO_PREFIX};
 use super::tables::{self, SECTION, Table, removable};
@@ -11,11 +11,11 @@ use super::{WordEdit, lists, runs};
 use crate::{
     Expected, Plan, Refusal,
     draft::{Draft, append},
-    parts::Parts,
+    parts::{self, Parts},
     shown::Shown,
-    text::Locked,
+    text::{Locked, Runs},
     word::{self, Body},
-    xml::{Ns, Splices, Xml, escape_value},
+    xml::{Ns, Splices, Xml, escape_value, writable},
 };
 use std::ops::Range;
 
@@ -24,6 +24,44 @@ const NO_RANGE: Refusal = Refusal("the range isn't in the paragraph");
 const TRACKED: Refusal = Refusal("the range crosses a tracked change");
 const UNORDERED: Refusal = Refusal("the paragraph's markup is out of order");
 const HIDDEN: Refusal = Refusal("part of the document stands where this editor can't show it");
+
+const LINKED: Refusal = Refusal("a part of that text is a link already");
+/// Browsers and Office take no more.
+const LONGEST: usize = 2048;
+
+/// What the engine has to know to make a link or to take one away.
+#[derive(Default)]
+struct Linking {
+    /// The new relationship, and the namespace that it is named in.
+    id: Option<String>,
+    space: String,
+    /// The character styles that make a text look like a link.
+    styles: Vec<String>,
+}
+
+/// How a new link looks, as Word shows it. A style for it may not be there.
+fn link_look() -> TextFormat {
+    TextFormat {
+        underline: Some(true),
+        color: Some("0563C1".to_owned()),
+        ..TextFormat::default()
+    }
+}
+
+/// Only what leads to a page or to a person. Anything else could start a program.
+fn addressed(target: &str) -> Result<(), Refusal> {
+    let lower = target.to_ascii_lowercase();
+    let mut kinds = ["https://", "http://", "mailto:"].into_iter();
+    let rest = kinds.find_map(|kind| lower.strip_prefix(kind));
+    let sound = |c: char| writable(c) && !c.is_control() && !c.is_whitespace();
+    if rest.is_none_or(str::is_empty) || !target.chars().all(sound) {
+        return Err(Refusal("a link leads to https://, http:// or mailto:"));
+    }
+    if target.len() > LONGEST {
+        return Err(Refusal("the address is too long"));
+    }
+    Ok(())
+}
 
 /// The document part and what stands in it.
 struct Editing<'a, 'x> {
@@ -104,6 +142,159 @@ impl<'a, 'x> Editing<'a, 'x> {
         runs::locked(found, range)?;
         for (node, made) in runs::formatted(self.xml, found, range, format, clear)? {
             out.replace(self.xml.nodes[node].span.clone(), made);
+        }
+        Ok(())
+    }
+
+    fn link(
+        &self,
+        index: usize,
+        range: &Range<usize>,
+        linking: &Linking,
+        out: &mut Splices,
+    ) -> Result<(), Refusal> {
+        let (paragraph, found) = (self.body.paragraphs[index].0, &self.body.runs[index]);
+        if range.is_empty() {
+            return Err(NO_RANGE);
+        }
+        let all = model::links(self.xml, paragraph, found, &Addresses::new()).into_iter();
+        let touched = all.filter(|(_, link)| link.start < range.end && range.start < link.end);
+        let touched: Vec<_> = touched.collect();
+        match (&linking.id, touched.as_slice()) {
+            (None, []) => Err(Refusal("no link is there")),
+            (None, all) => all.iter().try_for_each(|(node, link)| {
+                self.unlink(*node, &(link.start..link.end), found, linking, out)
+            }),
+            (Some(id), [(node, link)]) if link.start <= range.start && range.end <= link.end => {
+                runs::locked(found, &(link.start..link.end))?;
+                self.relink(*node, id, linking, out)
+            }
+            (Some(id), []) => self.new_link(paragraph, range, id, linking, found, out),
+            _ => Err(LINKED),
+        }
+    }
+
+    /// The prefix to name a relationship with, and what declares it if nothing does yet.
+    fn link_prefix(&self, node: usize, linking: &Linking) -> (String, String) {
+        let scope = self.xml.scope(node);
+        let known = scope
+            .iter()
+            .filter(|(prefix, (ns, _))| *ns == Ns::Link && !prefix.is_empty());
+        if let Some(prefix) = known.map(|(prefix, _)| *prefix).min() {
+            return (prefix.to_owned(), String::new());
+        }
+        // One that means something else has to go on meaning that.
+        let mut free = (0..).map(|n| {
+            if n == 0 {
+                "r".to_owned()
+            } else {
+                format!("r{n}")
+            }
+        });
+        let prefix = free.find(|prefix| !scope.contains_key(prefix.as_str()));
+        let prefix = prefix.unwrap_or_default();
+        let declared = format!(" xmlns:{prefix}=\"{}\"", linking.space);
+        (prefix, declared)
+    }
+
+    fn new_link(
+        &self,
+        paragraph: usize,
+        range: &Range<usize>,
+        id: &str,
+        linking: &Linking,
+        found: &Runs,
+        out: &mut Splices,
+    ) -> Result<(), Refusal> {
+        runs::locked(found, range)?;
+        let own = &self.xml.nodes[paragraph];
+        let (prefix, declared) = self.link_prefix(paragraph, linking);
+        let name = format!("{}hyperlink", own.prefix());
+        let open = format!("<{name}{declared} {prefix}:id=\"{}\">", escape_value(id));
+        let close = format!("</{name}>");
+        let look = link_look();
+        let made = runs::wrapped(self.xml, found, range, (&look, false), (&open, &close))?;
+        for (node, made) in made {
+            if !own.children.contains(&node) {
+                let why = "a link can't begin, end or go through a control or a change";
+                return Err(Refusal(why));
+            }
+            out.replace(self.xml.nodes[node].span.clone(), made);
+        }
+        Ok(())
+    }
+
+    /// Another address for a link that is there.
+    fn relink(
+        &self,
+        node: usize,
+        id: &str,
+        linking: &Linking,
+        out: &mut Splices,
+    ) -> Result<(), Refusal> {
+        let element = &self.xml.nodes[node];
+        let (prefix, declared) = self.link_prefix(node, linking);
+        let new = format!("{declared} {prefix}:id=\"{}\"", escape_value(id));
+        let at = element.span.start + 1 + element.qname.len();
+        out.replace(at..at, new);
+        let old = [
+            (Ns::Link, "id"),
+            (Ns::Word, "anchor"),
+            (Ns::None, "anchor"),
+            (Ns::Word, "docLocation"),
+            (Ns::None, "docLocation"),
+        ];
+        for (ns, name) in old {
+            if let Some(attribute) = self.xml.find_attribute(node, ns, name) {
+                out.replace(attribute.span.clone(), "");
+            }
+        }
+        Ok(())
+    }
+
+    /// Leaves the text of a link, without the look of one.
+    fn unlink(
+        &self,
+        node: usize,
+        range: &Range<usize>,
+        found: &Runs,
+        linking: &Linking,
+        out: &mut Splices,
+    ) -> Result<(), Refusal> {
+        runs::locked(found, range)?;
+        let (xml, element) = (self.xml, &self.xml.nodes[node]);
+        // What stands in it may need a name that only it explains. The text itself needs none.
+        let used = |name: &str| {
+            xml.descendants(node).any(|n| {
+                let own = &xml.nodes[n];
+                xml.source[own.span.start..own.content.start].contains(name)
+            })
+        };
+        let declared = xml.declared(node);
+        let needed = declared.split("xmlns").skip(1).any(|one| {
+            let name = one
+                .strip_prefix(':')
+                .and_then(|rest| rest.split('=').next());
+            name.is_none_or(|name| used(&format!("{}:", name.trim())))
+        });
+        if needed {
+            return Err(NO_PREFIX);
+        }
+        out.replace(element.span.start..element.content.start, "");
+        out.replace(element.content.end..element.span.end, "");
+        for run in runs::listed(found) {
+            let inside = element.span.contains(&xml.nodes[run.node].span.start);
+            let own = xml.child(run.node, Ns::Word, "rPr").filter(|_| inside);
+            let Some(own) = own else { continue };
+            let mut sets: Vec<props::Set> = vec![("color", None), ("u", None)];
+            let style = xml.child(own, Ns::Word, "rStyle");
+            let style = style.and_then(|style| xml.own(style, "val"));
+            if style.is_some_and(|style| linking.styles.iter().any(|own| own == style)) {
+                sets.push(("rStyle", None));
+            }
+            let p = xml.nodes[run.node].prefix();
+            let made = props::rebuilt(xml, Some(own), p, Kind::Run, &sets)?;
+            out.replace(xml.nodes[own].span.clone(), made);
         }
         Ok(())
     }
@@ -323,6 +514,26 @@ pub(crate) fn plan(parts: &Parts, main: usize, edit: &WordEdit) -> Result<Option
     let name = parts.name(main);
     let mut draft = Draft::new(parts);
     let mut number = None;
+    let mut linking = Linking::default();
+    if let WordEdit::Link { target, .. } = edit {
+        let is = |style: &&model::Style| {
+            let name = style.name.to_ascii_lowercase();
+            style.kind == "character" && ["hyperlink", "followedhyperlink"].contains(&name.as_str())
+        };
+        let styles = expected.styles.iter().filter(is);
+        let styles = styles.map(|style| style.id.clone());
+        linking.styles = styles.collect();
+        let space = if draft.strict()? {
+            parts::STRICT
+        } else {
+            parts::TRANSITIONAL
+        };
+        space.trim_end_matches('/').clone_into(&mut linking.space);
+        if !target.is_empty() {
+            addressed(target)?;
+            linking.id = Some(draft.link_outside(&name, "hyperlink", target)?);
+        }
+    }
     if let WordEdit::FormatParagraph {
         paragraph,
         list: Some(list),
@@ -349,9 +560,12 @@ pub(crate) fn plan(parts: &Parts, main: usize, edit: &WordEdit) -> Result<Option
         if addressed != (editing.body.paragraphs.len(), editing.body.tables.len()) {
             return Err(HIDDEN);
         }
-        followed = make(&editing, edit, number.as_deref(), out)?;
+        followed = make(&editing, edit, number.as_deref(), &linking, out)?;
         Ok(())
     })?;
+    if matches!(edit, WordEdit::Link { .. }) {
+        forget(&mut draft, &name, &parts.text(main)?)?;
+    }
     expect(&mut expected, edit, followed)?;
     let plan = draft.plan(Vec::new(), Expected::Word(expected))?;
     if plan.replace.is_empty() && plan.add.is_empty() {
@@ -359,6 +573,23 @@ pub(crate) fn plan(parts: &Parts, main: usize, edit: &WordEdit) -> Result<Option
     }
     word::allowed(parts, main)?;
     Ok(Some(plan))
+}
+
+/// Takes away the addresses that nothing leads to any more: whoever gets the file could still
+/// read them.
+fn forget(draft: &mut Draft, name: &str, before: &str) -> Result<(), Refusal> {
+    let now = draft.text(name)?;
+    let links = draft.links(name)?.into_iter();
+    for link in links.filter(|link| link.kind == "hyperlink") {
+        let named = |text: &str| {
+            let mut quotes = ['"', '\''].iter();
+            quotes.any(|q| text.contains(&format!("{q}{}{q}", link.id)))
+        };
+        if named(before) && !named(&now) {
+            draft.unlink(name, &link.id)?;
+        }
+    }
+    Ok(())
 }
 
 /// The elements that an edit takes away. None for one that takes nothing away, and for a place
@@ -392,6 +623,7 @@ fn make(
     editing: &Editing,
     edit: &WordEdit,
     number: Option<&str>,
+    linking: &Linking,
     out: &mut Splices,
 ) -> Result<bool, Refusal> {
     match edit {
@@ -408,6 +640,19 @@ fn make(
                 return Err(NO_RANGE);
             }
             editing.format_text(*paragraph, &(*start..*end), (format, *clear), out)?;
+        }
+        WordEdit::Link {
+            paragraph,
+            seen,
+            start,
+            end,
+            ..
+        } => {
+            editing.paragraph(*paragraph, Some(seen))?;
+            if start > end || *end > seen.chars().count() {
+                return Err(NO_RANGE);
+            }
+            editing.link(*paragraph, &(*start..*end), linking, out)?;
         }
         WordEdit::FormatParagraph {
             paragraph,
@@ -582,9 +827,11 @@ fn reshown<T>(found: &mut ParagraphModel, change: impl FnOnce(&mut Shown) -> T) 
         text: std::mem::take(&mut found.text),
         locked: std::mem::take(&mut found.locked),
         runs: std::mem::take(&mut found.runs),
+        links: std::mem::take(&mut found.links),
     };
     let made = change(&mut shown);
     (found.text, found.locked, found.runs) = (shown.text, shown.locked, shown.runs);
+    found.links = shown.links;
     made
 }
 
@@ -595,6 +842,7 @@ fn blank(like: Option<&ParagraphModel>) -> Block {
         text: String::new(),
         locked: Vec::new(),
         runs: Vec::new(),
+        links: Vec::new(),
         style: like.and_then(|l| l.style.clone()),
         align: like.and_then(|l| l.align),
         list: like.and_then(|l| l.list),
@@ -660,6 +908,18 @@ fn expect(model: &mut WordModel, edit: &WordEdit, followed: bool) -> Result<(), 
                 shown.format(&(*start..*end), format, *clear);
             });
         }
+        WordEdit::Link {
+            paragraph: index,
+            start,
+            end,
+            target,
+            ..
+        } => {
+            let found = paragraph(model, *index)?;
+            reshown(found, |shown| {
+                shown.link(&(*start..*end), target, &link_look());
+            });
+        }
         WordEdit::FormatParagraph {
             paragraph: index,
             style,
@@ -694,6 +954,7 @@ fn expect(model: &mut WordModel, edit: &WordEdit, followed: bool) -> Result<(), 
                     text: rest.text,
                     locked: rest.locked,
                     runs: rest.runs,
+                    links: rest.links,
                     ..found.clone()
                 };
                 blocks.insert(place + 1, Block::Paragraph(after));
@@ -709,6 +970,7 @@ fn expect(model: &mut WordModel, edit: &WordEdit, followed: bool) -> Result<(), 
                     text: next.text,
                     locked: next.locked,
                     runs: next.runs,
+                    links: next.links,
                 };
                 reshown(found, |shown| shown.join(next));
             }

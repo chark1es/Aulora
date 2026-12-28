@@ -6,7 +6,7 @@ use super::{
     edit::{self, Author, Change, Changed, Refusal},
     engines, format_of, from_log,
     host::{access, actor, fork_access, open_name},
-    log, pages,
+    images, log, pages,
     rights::{self, Hold},
     to_format,
 };
@@ -22,7 +22,7 @@ use aulora_api::{
     documents::TextKind,
     files::{self as api, Action, Decision, Edited, Once, Saved, Side, Viewed},
 };
-use aulora_files::{Actor, Choice, Fork, Receipt};
+use aulora_files::{Actor, Choice, Fork, Receipt, detect, settled};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State as Shared},
@@ -79,12 +79,18 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::Decide>(router);
     router = route::<api::GetLink>(router);
     router = route::<api::GetPages>(router);
+    router = route::<api::GetImages>(router);
     router = route::<api::GetPageText>(router);
     router = route::<api::GetTells>(router);
     router = route::<api::CopyClean>(router);
+    router = route::<api::CopyDrawn>(router);
     router
         .layer(DefaultBodyLimit::max(MOST_JSON))
         .route(&format!("{}/{{token}}", api::CONTENT), get(download))
+        .route(
+            &format!("{}/{{token}}/image", api::CONTENT),
+            get(images::image),
+        )
         .route(
             &format!("{}/{{token}}/{{page}}/{{width}}", api::CONTENT),
             get(pages::picture),
@@ -121,12 +127,15 @@ impl Act for api::Create {
         let actor = author(state, caller, &self.once)?;
         let _room = state.files().room(&caller.user).await?;
         let bytes = uploaded(state, caller, &self.upload).await?;
+        let format = settled(to_format(self.format), &bytes)
+            .await
+            .map_err(from_log)?;
         let command = aulora_files::Create {
             file: self.file.to_string(),
             save: self.once.save.to_string(),
             epoch: self.once.epoch,
             name: self.name.trim().to_owned(),
-            format: to_format(self.format),
+            format,
             access: access(&caller.user, &self.place, &self.people),
         };
         let done = log(state).await?.create(&actor, command, &bytes).await;
@@ -205,13 +214,13 @@ impl Act for api::Restore {
 }
 
 /// What a file is, and the editor that this server has for it.
-struct Edits {
-    format: api::Format,
+pub(super) struct Edits {
+    pub(super) format: api::Format,
     kind: TextKind,
-    editor: std::sync::Arc<dyn edit::Editor>,
+    pub(super) editor: std::sync::Arc<dyn edit::Editor>,
 }
 
-async fn editor(state: &State, file: &Id) -> Result<Edits> {
+pub(super) async fn editor(state: &State, file: &Id) -> Result<Edits> {
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT format, name FROM files WHERE id = $1")
             .bind(file.as_str())
@@ -461,12 +470,83 @@ impl Act for api::View {
     }
 }
 
+/// One version made of both: the bytes of one side with these steps. Or what came of the same
+/// request before.
+async fn made_of_both(
+    state: &State,
+    actor: &Actor,
+    caller: &Caller,
+    resolve: &api::Resolve,
+    (side, edits): (Side, &aulora_api::documents::Edits),
+) -> Result<std::result::Result<Vec<u8>, Saved>> {
+    let (log, save) = (log(state).await?, &resolve.once.save);
+    let sides = (resolve.conflict, resolve.head, resolve.tip, side);
+    let asked = serde_json::to_vec(&(&caller.user, sides, edits))?;
+    let digest = log.digests().tag("resolve", &asked);
+    if let Some(Edited::Saved { saved, .. }) = edited(state, &resolve.file, save, &digest).await? {
+        return Ok(Err(saved));
+    }
+    if actor.epoch != resolve.once.epoch {
+        return Err(from_log(aulora_files::Error::Expired));
+    }
+    engine_turn(state, caller).await?;
+    let edit = api::Edit {
+        file: resolve.file.clone(),
+        once: resolve.once.clone(),
+        base: match side {
+            Side::Current => resolve.head,
+            Side::Other => resolve.tip,
+        },
+        edits: edits.clone(),
+        beside: false,
+    };
+    let _room = state.files().room(&caller.user).await?;
+    let (_, made) = make(state, actor, caller, &edit, None).await?;
+    let made = made.map_err(refused)?;
+    // The log's receipt says whether the save came to something. This says what was asked.
+    sqlx::query(
+        "INSERT INTO file_edits VALUES ($1, $2, $3, TRUE, $4)
+         ON CONFLICT (file_id, save_id) DO UPDATE SET stale_charts = excluded.stale_charts",
+    )
+    .bind(resolve.file.as_str())
+    .bind(save.as_str())
+    .bind(&digest)
+    .bind(made.stale_charts)
+    .execute(state.pool())
+    .await?;
+    Ok(Ok(made.bytes))
+}
+
 impl Act for api::Resolve {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
-        let _room = state.files().room(&caller.user).await?;
+        // One after another, as for edits: a repeat waits for the first and gets its answer.
+        let mut turn = None;
         let mut merged = None;
+        if let Decision::Edited { side, edits } = &self.decision {
+            // Nobody has the server work on a file that they may not change.
+            let right = {
+                let mut db = state.pool().acquire().await?;
+                let file = self.file.as_str();
+                rights::reads(&mut db, &caller.user, file, Hold::No, state.now()).await?
+            };
+            if !right.edit {
+                return Err(Error::denied());
+            }
+            turn = Some(state.files().turn(format!("edit:{}", self.file)).await?);
+            match made_of_both(state, &actor, caller, &self, (*side, edits)).await? {
+                Ok(bytes) => merged = Some(bytes),
+                Err(done) => {
+                    return Ok(Saved {
+                        conflict: None,
+                        ..done
+                    });
+                }
+            }
+        }
+        let _room = state.files().room(&caller.user).await?;
         let choice = match self.decision {
+            Decision::Edited { .. } => Choice::Merged,
             Decision::Keep {
                 side: Side::Current,
             } => Choice::Head,
@@ -507,6 +587,7 @@ impl Act for api::Resolve {
             conflict: None,
             ..saved(done.map_err(from_log)?)?
         };
+        drop(turn);
         // For a linked file the decision goes to Drive.
         drive::wake(state, &self.file).await?;
         Ok(done)
@@ -549,9 +630,11 @@ async fn download(
             .await?;
     let name = super::host::open_name(&state, file, &name);
     let format = to_format(format_of(&format)?);
+    // Never what somebody says that a film is. Anything else has just the one.
+    let found = detect(bytes.start()).filter(|_| format.is_media());
     let sending = serve::Sending {
         name: name.as_deref(),
-        mime: format.mime(),
+        mime: found.unwrap_or(format.mime()),
         size,
         range: range.clone(),
         inline: true,

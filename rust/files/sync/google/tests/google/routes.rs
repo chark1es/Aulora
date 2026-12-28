@@ -13,6 +13,9 @@ fn segments(path: &str) -> Vec<&str> {
 }
 
 pub fn route(origin: &str, state: &mut State, asked: &Asked, take: Option<usize>) -> Answer {
+    if asked.method == "POST" && asked.path == "/token" {
+        return token(state, asked);
+    }
     let auth = asked.headers.get("authorization");
     let token = auth.and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
     if !token.is_some_and(|t| state.tokens.iter().any(|known| known == t)) {
@@ -62,6 +65,23 @@ pub fn route(origin: &str, state: &mut State, asked: &Asked, take: Option<usize>
             state.violations.push(format!("{method} {}", asked.path));
             Err(refuse(404, "notFound"))
         }
+    }
+}
+
+/// The first token for a refresh token that begins like this. Not a part of Drive.
+fn token(state: &State, asked: &Asked) -> Answer {
+    let form = String::from_utf8_lossy(&asked.body);
+    let wanted = [
+        "grant_type=refresh_token",
+        "refresh_token=synthetic-",
+        "client_id=",
+    ];
+    match wanted.iter().all(|part| form.contains(part)) {
+        true => {
+            let body = json!({ "access_token": state.tokens[0], "expires_in": 3600 });
+            Ok(answer(200, Some(body)))
+        }
+        false => Err(refuse(400, "invalid_grant")),
     }
 }
 
@@ -244,6 +264,11 @@ fn rename(state: &mut State, asked: &Asked, file: &str) -> Answer {
     reach(state, asked, file)?;
     let body = asked.json();
     let names: Vec<&String> = body.as_object().unwrap().keys().collect();
+    if names == ["trashed"] {
+        let file = state.files.get_mut(file).unwrap();
+        file.trashed = body["trashed"] == true;
+        return Ok(answer(200, Some(json!({ "id": file.id }))));
+    }
     if names != ["name"] {
         state
             .violations

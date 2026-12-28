@@ -107,7 +107,7 @@ impl One {
             } else if message.mentions.everyone || message.mentions.here {
                 Reason::Broadcast
             } else if joined {
-                Reason::Message
+                Reason::unnamed(place.kind.is_direct(), false)
             } else {
                 continue;
             };
@@ -123,7 +123,7 @@ impl One {
             return;
         }
         for (message, reason) in fresh {
-            let kind = if reason == Reason::Message {
+            let kind = if reason.is_unnamed() {
                 Kind::Message
             } else {
                 Kind::Mention
@@ -155,14 +155,14 @@ impl One {
                 book.is_some_and(|book| !book.is_decided(&id, server))
             })
             .collect();
-        let (Some((first, _)), Some((last, _))) = (new.first(), new.last()) else {
+        let (Some((first, _)), Some((last, reason))) = (new.first(), new.last()) else {
             return;
         };
-        let named = new.iter().any(|(_, reason)| *reason != Reason::Message);
+        let named = new.iter().any(|(_, reason)| !reason.is_unnamed());
         let (kind, reason) = if named {
             (Kind::Mention, Reason::Mention)
         } else {
-            (Kind::Message, Reason::Message)
+            (Kind::Message, *reason)
         };
         let place = Place::Channel {
             channel: channel.clone(),
@@ -264,9 +264,9 @@ impl One {
     pub(super) fn thread(&mut self, view: ThreadView, from: i64, mentioned: bool, cx: &mut Cx<'_>) {
         let root = view.root;
         let account = cx.accounts.account(self.number);
-        let channel = account.and_then(|own| own.lists().channel(&root.channel));
-        let Some(channel) = channel else { return };
-        let joined = channel.joined || channel.kind.is_direct();
+        if account.is_none_or(|own| own.lists().channel(&root.channel).is_none()) {
+            return;
+        }
         let news = view.replies.messages.into_iter();
         let news: Vec<Message> = news.filter(|one| is_news(one, &self.me)).collect();
         // What names this person comes before what only came last.
@@ -279,7 +279,8 @@ impl One {
                 // They have seen it elsewhere.
                 true if !mentioned => continue,
                 true => Reason::Mention,
-                false if joined && view.following => Reason::Message,
+                // That is enough. Nobody has to join a channel for one of its threads.
+                false if view.following => Reason::Message,
                 false => continue,
             };
             self.reply(&root.channel, &root.id, reason, message, cx);

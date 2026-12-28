@@ -58,6 +58,7 @@ itself; a style's own is told with the style.
 
 | `WordEdit` | Does |
 | --- | --- |
+| `Link` | Lets a range lead to a page or an address for mail, changes the link that it is in, or takes links away with their address |
 | `FormatText` | Bold, italic, underline, strike, size, colour and font for a range, cutting runs where it starts and ends; or clears them |
 | `FormatParagraph` | Style, alignment, bulleted or numbered list and its level |
 | `SplitParagraph`, `JoinParagraphs`, `RemoveParagraph` | What Enter, Backspace at the start and deleting a line need |
@@ -86,7 +87,10 @@ and otherwise starts one of its own.
 `Document::deck` gives the slides in the order shown, with each one's layout,
 and every shape from back to front: its kind, geometry, fill, line and text. A
 placeholder that says nothing of where it is gets the place its layout or master
-gives it, marked `inherited`. A colour from the theme isn't told as a colour.
+gives it, marked `inherited`. A colour from the theme isn't told as `fill`, since an
+edit would write it out. `shade` says how it looks, as `background` does for what is
+behind the slide, and both are only for showing. `Document::image` gives the bytes of
+a picture by the name of its part.
 
 | `SlideEdit` | Does |
 | --- | --- |
@@ -132,6 +136,11 @@ validations, links, filters and page breaks. On the other sheets that includes
 lists to choose from, sparklines and newer conditional formats, which Excel keeps
 apart, columns of tables, and shapes that show a cell. A reference to what was taken out
 becomes `#REF!`. Shared formulas in the sheet are written out one by one.
+
+**A new text takes the place of the whole cell's, in one format.** What was bold in
+only a part of it isn't any more, as after typing over a cell in Excel.
+`Document::parted` names the cells that have such texts, so that a client can say so
+before.
 
 A stored result is kept if its formula reads the same cells as before. It is
 dropped if a range it reads grew, shrank or went, if it asks where a cell is, or
@@ -192,6 +201,10 @@ part has a type, and reads the paragraphs against a list written by hand.
 If LibreOffice goes away while it reads a file, a fresh one gets the same file
 once more. A second failure counts as the file's. If the second reading works,
 the case passes, and the run has a warning with its name.
+
+**For the real Word, Excel and PowerPoint,** which no workflow has, `tests/owner.rs`
+makes a folder of files, each edited in one way, with a page that says what to
+see in them. The workflow keeps it as `files-for-word-excel-powerpoint`.
 
 **The acceptance corpus** is whole synthetic files: a letter with styles, a
 header, a table in a table, a comment, a note, a picture, a field and an unknown

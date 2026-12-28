@@ -116,7 +116,6 @@ others are busy, on all clients. None of it has met the real Google yet.
 | Which runtime may ship for transcripts and backgrounds (Q1) | A transcriber in Rust, and backgrounds on the web | Before 2.0, or it keeps the Python program |
 | Answers to the other [open questions](feature-audit.md#open-questions-for-the-product-owner) | Each one before the feature it affects | As they come up |
 | A Google test project with two test accounts | Live Drive sync, the picker, Docs, Sheets, Slides and the calendar | Before real files are linked |
-| A choice about Drive's 200 protected versions per file. Keeping replaced versions uses them up for good: [6 a day on a busy test file](../../rust/files/sync/README.md#what-a-busy-file-costs-in-pins), so it runs out in 16 to 30 such days | Drive sync | Before real files are linked |
 | A GitHub App for tests, and a Windows computer with Microsoft Office | Checking GitHub, and edited Office files | Before 2.0 |
 | [Keys, names and channels in the stores](releasing-2.md#what-only-the-owner-can-provide) | The release | Before the first preview |
 

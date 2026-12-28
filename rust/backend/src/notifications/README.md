@@ -55,15 +55,24 @@ narrower circle must name only the people in it.
 2. Not whoever is at one of their devices, because they see it there. A call rings everywhere. `@here` is
    only for those who are connected, not hiding it, and away from the device.
 3. The level, mute and broadcast setting of the channel, then of the workspace. Someone who is only in a
-   mentioned channel hears of it by the settings of that channel.
+   mentioned channel hears of it by the settings of that channel. At the level `mentions` they hear what is
+   meant for them. A message in a conversation, with one person or with a group, is, and one in a channel or a
+   thread isn't. [`heard.json`](../../../crates/api/fixtures/heard.json) has a row for each case, and the clients
+   are tested with the same one.
 4. Do Not Disturb silences broadcasts and comments on cards that one follows, and more if the person
    wants that.
 5. A reply in a thread that names nobody is only for those who follow it: they wrote in it, began it, were
    named in it or chose to. And for those who set this channel to `all`, which isn't the same as `all` for
    the workspace. Someone who unfollowed it hears only of replies that name them, directly or
-   through a role. Being named makes them follow it again, which chat decides.
+   through a role. Being named makes them follow it again, which chat decides. Following is enough: nobody has to
+   join a channel for one of its threads.
 6. Someone who switched off reviews or lost connections hears nothing of those.
 7. Whoever may see it at that moment.
+
+**Everything of a channel is only for those who have joined it.** So whoever sets a channel to `all` joins it in the
+same transaction, and somebody in a timeout, who can't join, can't choose that either. Whoever makes a channel is in it
+from the start. When somebody leaves, or is removed, [`left`](preferences.rs) lets the channel follow the workspace
+again. The levels `mentions` and `nothing` stay, or leaving would make a quiet channel louder.
 
 ## For you
 

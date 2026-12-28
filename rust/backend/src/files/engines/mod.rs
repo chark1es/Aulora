@@ -68,6 +68,11 @@ enum Ask {
     /// What keeps the worker in, without any file.
     Guard,
     View,
+    Image {
+        part: String,
+    },
+    /// The marks of a PDF drawn into its pages.
+    Drawn,
     Edit {
         edits: Edits,
         by: String,
@@ -160,13 +165,39 @@ pub async fn examine_workers(state: &State) -> (WorkerHealth, String) {
 
 impl Editor for Engines {
     fn edits(&self, format: Format) -> bool {
-        // Its frames would be lost.
-        format != Format::Gif
+        match format {
+            Format::Docx | Format::Xlsx | Format::Pptx | Format::Pdf => true,
+            Format::Png | Format::Jpeg | Format::Webp | Format::Text => true,
+            // Its frames would be lost.
+            Format::Gif => false,
+            // No program on the server ever opens one of these.
+            Format::Film | Format::Sound | Format::Other => false,
+        }
     }
 
     fn view(&self, format: Format, kind: TextKind, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Refusal> {
         let ask = Ask::View;
         Ok(self.ask(&Task { format, kind, ask }, &[bytes])?.0)
+    }
+
+    fn image(&self, format: Format, part: &str, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let task = Task {
+            format,
+            kind: TextKind::Text,
+            ask: Ask::Image { part: part.into() },
+        };
+        let found = self.ask(&task, &[bytes])?.0.pop();
+        found.ok_or(Refusal::No("the engine gave nothing back".into()))
+    }
+
+    fn drawn(&self, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let task = Task {
+            format: Format::Pdf,
+            kind: TextKind::Text,
+            ask: Ask::Drawn,
+        };
+        let found = self.ask(&task, &[bytes])?.0.pop();
+        found.ok_or(Refusal::No("the editor gave nothing back".into()))
     }
 
     fn apply(&self, change: &Change) -> Result<Changed, Refusal> {
@@ -203,6 +234,9 @@ pub(super) fn blank(format: Format) -> Result<Vec<u8>, Refusal> {
         Format::Png | Format::Jpeg | Format::Gif | Format::Webp => {
             Err(Refusal::No("a picture can't be made empty".into()))
         }
+        Format::Film | Format::Sound | Format::Other => Err(Refusal::No(
+            "a file of this kind can't be made empty".into(),
+        )),
     }
 }
 

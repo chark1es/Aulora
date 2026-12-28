@@ -14,12 +14,13 @@ pub const NEW: [(Format, &str, &str); 5] = [
 ];
 
 /// What a chosen file becomes, by its ending, and by what the device says it is if the ending
-/// says nothing. `None` if the server takes no such file. It checks the content itself.
-pub fn format(name: &str, mime: &str) -> Option<Format> {
+/// says nothing. The server takes every file and looks at the content itself, so it can become
+/// something else there.
+pub fn format(name: &str, mime: &str) -> Format {
     let ending = name
         .rsplit_once('.')
         .map(|(_, end)| end.to_ascii_lowercase());
-    Some(match ending.as_deref() {
+    match ending.as_deref() {
         Some("docx") => Format::Docx,
         Some("xlsx") => Format::Xlsx,
         Some("pptx") => Format::Pptx,
@@ -33,6 +34,8 @@ pub fn format(name: &str, mime: &str) -> Option<Format> {
             | "yaml" | "yml" | "xml" | "html" | "css" | "js" | "ts" | "tsx" | "jsx" | "rs" | "py"
             | "sh" | "sql" | "ini" | "c" | "h" | "cpp" | "java" | "go" | "rb" | "swift" | "kt",
         ) => Format::Text,
+        Some("mp4" | "m4v" | "mov" | "webm") => Format::Film,
+        Some("mp3" | "m4a" | "wav" | "ogg" | "oga" | "opus" | "flac") => Format::Sound,
         _ => match mime {
             "application/pdf" => Format::Pdf,
             "image/png" => Format::Png,
@@ -40,9 +43,24 @@ pub fn format(name: &str, mime: &str) -> Option<Format> {
             "image/gif" => Format::Gif,
             "image/webp" => Format::Webp,
             _ if mime.starts_with("text/") => Format::Text,
-            _ => return None,
+            _ if mime.starts_with("video/") => Format::Film,
+            _ if mime.starts_with("audio/") => Format::Sound,
+            _ => Format::Other,
         },
-    })
+    }
+}
+
+/// Whether a chosen file can be a new version of one that has the format `own`. The server judges
+/// by the content, so only what is certainly another kind is turned away before it is sent.
+pub fn can_replace(own: Format, new: Format) -> bool {
+    let is_media = |format| matches!(format, Format::Film | Format::Sound);
+    own == new || [own, new].contains(&Format::Other) || is_media(own) && is_media(new)
+}
+
+/// What systems leave in folders for themselves. Nobody means these when they choose a folder.
+pub fn is_clutter(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "thumbs.db" | "desktop.ini" | "ehthumbs.db") || name.starts_with('.')
 }
 
 /// With the folder's name a file's own has to stay below what file systems take.
@@ -84,17 +102,50 @@ mod tests {
 
     #[test]
     fn a_format_is_told_by_the_ending() {
-        assert_eq!(format("Plan.DOCX", ""), Some(Format::Docx));
-        assert_eq!(format("a.b.jpeg", "text/plain"), Some(Format::Jpeg));
-        assert_eq!(format("notes.md", ""), Some(Format::Text));
-        // Without an ending that says something, the device's word counts.
-        assert_eq!(format("README", "text/plain"), Some(Format::Text));
-        assert_eq!(format("scan", "application/pdf"), Some(Format::Pdf));
-        assert_eq!(format("film.mp4", "video/mp4"), None);
-        assert_eq!(format("old.doc", "application/msword"), None);
-        for (own, _, ending) in NEW {
-            assert_eq!(format(&format!("New.{ending}"), ""), Some(own));
+        for (name, mime, wanted) in [
+            ("Plan.DOCX", "", Format::Docx),
+            ("a.b.jpeg", "text/plain", Format::Jpeg),
+            ("notes.md", "", Format::Text),
+            // Without an ending that says something, the device's word counts.
+            ("README", "text/plain", Format::Text),
+            ("scan", "application/pdf", Format::Pdf),
+            ("film.mp4", "video/mp4", Format::Film),
+            ("Lake.MOV", "", Format::Film),
+            ("walk.mkv", "video/x-matroska", Format::Film),
+            ("Waves.wav", "", Format::Sound),
+            ("old.doc", "application/msword", Format::Other),
+            ("Lake.heic", "image/heic", Format::Other),
+            ("archive", "", Format::Other),
+        ] {
+            assert_eq!(format(name, mime), wanted, "{name}");
         }
+        for (own, _, ending) in NEW {
+            assert_eq!(format(&format!("New.{ending}"), ""), own);
+        }
+    }
+
+    #[test]
+    fn only_what_is_certainly_another_kind_is_no_new_version() {
+        use Format::{Docx, Film, Other, Pdf, Sound};
+        for (own, new) in [
+            (Pdf, Pdf),
+            // A voice can come in the container of a film.
+            (Sound, Film),
+            (Other, Pdf),
+            // Its ending says nothing, so the server looks.
+            (Film, Other),
+        ] {
+            assert!(can_replace(own, new), "{own:?} by {new:?}");
+        }
+        assert!(!can_replace(Pdf, Docx) && !can_replace(Film, Pdf));
+    }
+
+    #[test]
+    fn a_folder_comes_without_what_the_system_left_there() {
+        for name in [".DS_Store", "._Lake.jpg", "Thumbs.db", "desktop.ini"] {
+            assert!(is_clutter(name), "{name}");
+        }
+        assert!(!is_clutter("Lake.db") && !is_clutter("thumbs.db.zip"));
     }
 
     #[test]

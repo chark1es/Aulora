@@ -68,7 +68,60 @@ fn a_workbook_reads_as_sheets_and_formats() {
 }
 
 #[test]
-fn dates_that_have_only_a_number_say_what_they_are() {
+fn a_text_with_two_looks_is_known_and_one_with_one_isnt() {
+    let run = |look: &str, text: &str| format!("<r>{look}<t>{text}</t></r>");
+    let bold = "<rPr><b/></rPr>";
+    let two = run("", "high ") + &run(bold, "at noon");
+    let one = run(bold, "low ") + &run(bold, "at six") + &run("", "");
+    let inline =
+        |at: &str, item: &str| format!("<c r=\"{at}\" t=\"inlineStr\"><is>{item}</is></c>");
+    let rows = [
+        row(
+            1,
+            &["A1", "B1", "C1"].map(|at| {
+                let number = usize::from(at.as_bytes()[0] - b'A');
+                format!("<c r=\"{at}\" t=\"s\"><v>{number}</v></c>")
+            }),
+        ),
+        // Without its address, and a number that is no text.
+        row(
+            2,
+            &[
+                "<c><v>1</v></c>".into(),
+                inline("B2", &two),
+                inline("C2", &one),
+            ],
+        ),
+    ];
+    let plain = sheet("", &row(1, &[worded("A1", "calm")]), "");
+    let mut book = Book::new(vec![
+        ("Tides", sheet("", &rows.concat(), "")),
+        ("Wind", plain.clone()),
+    ]);
+    book.shared_strings(&["calm", "TWO", "ONE"]);
+    let texts = &mut book.parts[0].1;
+    *texts = texts
+        .replace("<t>TWO</t>", &two)
+        .replace("<t>ONE</t>", &one);
+    let before = book.build();
+    let parted = |bytes: &[u8]| {
+        let found = open(Format::Xlsx, bytes).parted().unwrap();
+        let sorted = |own: std::collections::HashSet<String>| {
+            let mut own: Vec<String> = own.into_iter().collect();
+            own.sort();
+            own
+        };
+        found.into_iter().map(sorted).collect::<Vec<_>>()
+    };
+    assert_eq!(parted(&before), [vec!["B1", "B2"], vec![]]);
+    assert_eq!(
+        parted(&Book::new(vec![("Wind", plain)]).build()),
+        [Vec::<String>::new()]
+    );
+}
+
+#[test]
+fn formats_that_have_only_a_number_say_what_they_are() {
     let mut book = Book::new(vec![("Data", sheet("", "", ""))]);
     let as_usual = model(&book.build());
     assert!(!as_usual.from_1904);
@@ -79,6 +132,7 @@ fn dates_that_have_only_a_number_say_what_they_are() {
         ("22", Some("yyyy-mm-dd h:mm")),
         ("46", Some("[h]:mm:ss")),
         ("2", Some("0.00")),
+        ("39", Some("#,##0.00_);(#,##0.00)")),
         // A currency, which every system writes in its own way.
         ("44", None),
     ] {

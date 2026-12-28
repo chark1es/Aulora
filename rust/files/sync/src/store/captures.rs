@@ -5,7 +5,7 @@ use crate::{
     Error,
     rules::{
         account::{Item, Unheld},
-        capture::{Loss, again_after},
+        capture::{Loss, again_after, near_a_write},
         place::precedes,
     },
     store,
@@ -142,6 +142,26 @@ pub(crate) async fn wanted(
         .await?;
     let found = row.as_ref().map(wanted_of).transpose()?;
     Ok(needed(db, link, found.into_iter().collect()).await?.pop())
+}
+
+/// Whether one of the last places for pins may go to this revision: a write of ours may have
+/// displaced it, or will once somebody has decided, or it holds up pushes. The caller holds the
+/// link's lock.
+pub(crate) async fn is_reserved(
+    db: &mut PgConnection,
+    link: &store::Link,
+    wanted: &Wanted,
+) -> Result<bool, Error> {
+    let about = &wanted.about;
+    if about.candidate_of.is_some()
+        || link.divergence.is_some()
+        || store::doubted(db, &link.id).await?.contains(&about.id)
+    {
+        return Ok(true);
+    }
+    // One that a listing showed only after the push was over is no candidate of it.
+    let writes = store::written(db, &link.id).await?;
+    Ok(near_a_write(about.modified.as_deref(), &writes))
 }
 
 /// An inspection that has not listed the file yet.

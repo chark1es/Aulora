@@ -20,10 +20,14 @@ use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, o
 use aulora_feature::{Access, Sending};
 use aulora_local_files::{disk, download, picture};
 use gpui::{
-    App, Context, Entity, EventEmitter, Global, RenderImage, SharedString, Subscription, Task,
+    App, AppContext as _, Context, Entity, EventEmitter, Global, RenderImage, SharedString,
+    Subscription, Task,
 };
 
-use crate::adding::{Adding, Batch, Chosen, Goal, gather};
+use crate::{
+    adding::{Adding, Batch, Chosen, Goal, gather},
+    album::Album,
+};
 
 /// This app has editors, and the server draws pages of a PDF for it.
 const CAN: Can = Can {
@@ -312,6 +316,9 @@ impl Files {
             self.touch(work, cx);
         }
         let changed = !step.says.is_empty();
+        if step.says.contains(&Say::Moving) {
+            self.miss_pictures(cx);
+        }
         for say in step.says {
             cx.emit(Heard(say));
         }
@@ -482,6 +489,18 @@ impl Files {
         view
     }
 
+    /// A view whose picture doesn't come any more says so.
+    fn miss_pictures(&mut self, cx: &App) {
+        let loads = self.drive(cx).map(Drive::loads).unwrap_or_default();
+        for load in loads.into_iter().filter(|load| load.failed.is_some()) {
+            if let To::View(view) = load.to
+                && let Some(picture) = self.pictures.get_mut(&view)
+            {
+                *picture = Picture::Failed;
+            }
+        }
+    }
+
     pub fn close_picture(&mut self, view: u64, cx: &mut Context<Self>) {
         let_go(self.pictures.remove(&view), cx);
         let loads = self.drive(cx).map(Drive::loads).unwrap_or_default();
@@ -494,6 +513,12 @@ impl Files {
 
     pub fn picture(&self, view: u64) -> Option<&Picture> {
         self.pictures.get(&view)
+    }
+
+    /// The pictures of a presentation, for a view that shows this version of it.
+    pub fn album(&self, file: &Id, revision: i64, cx: &mut App) -> Entity<Album> {
+        let (access, file) = (self.access.clone(), file.clone());
+        cx.new(|cx| Album::new(access, file, revision, cx))
     }
 
     // What someone adds.

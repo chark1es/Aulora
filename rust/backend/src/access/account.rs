@@ -7,7 +7,7 @@ use super::{
 use crate::{
     Cleanup, Ctx, Error, Result,
     identity::{group_role_map, ways_in},
-    new_id,
+    new_id, notifications,
 };
 use aulora_api::{
     Code, Id,
@@ -288,6 +288,7 @@ pub(super) async fn end_membership(ctx: &mut Ctx, user: &Id) -> Result<()> {
     .bind(user.as_str())
     .execute(ctx.db())
     .await?;
+    notifications::left(ctx, &[user.to_string()], None).await?;
     sqlx::query("DELETE FROM members WHERE user_id = $1")
         .bind(user.as_str())
         .execute(ctx.db())

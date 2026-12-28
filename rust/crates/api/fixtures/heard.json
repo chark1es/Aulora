@@ -1,0 +1,20 @@
+[
+  {"case": "a message in a conversation, for whoever wants everything", "where": "dm", "thread": false, "named": false, "everywhere": "all", "here": null, "muted": false, "dnd": null, "heard": true},
+  {"case": "a message in a conversation with one person", "where": "dm", "thread": false, "named": false, "everywhere": "mentions", "here": null, "muted": false, "dnd": null, "heard": true},
+  {"case": "a message in a conversation with a group", "where": "group", "thread": false, "named": false, "everywhere": "mentions", "here": null, "muted": false, "dnd": null, "heard": true},
+  {"case": "a message in a channel", "where": "channel", "thread": false, "named": false, "everywhere": "mentions", "here": null, "muted": false, "dnd": null, "heard": false},
+  {"case": "a message in a channel, for whoever wants everything", "where": "channel", "thread": false, "named": false, "everywhere": "all", "here": null, "muted": false, "dnd": null, "heard": true},
+  {"case": "a message in a channel that names them", "where": "channel", "thread": false, "named": true, "everywhere": "mentions", "here": null, "muted": false, "dnd": null, "heard": true},
+  {"case": "a conversation in a workspace that is to be silent", "where": "dm", "thread": false, "named": false, "everywhere": "nothing", "here": null, "muted": false, "dnd": null, "heard": false},
+  {"case": "only that conversation is to be silent", "where": "dm", "thread": false, "named": false, "everywhere": "mentions", "here": "nothing", "muted": false, "dnd": null, "heard": false},
+  {"case": "only that conversation says what is meant for them", "where": "dm", "thread": false, "named": false, "everywhere": "nothing", "here": "mentions", "muted": false, "dnd": null, "heard": true},
+  {"case": "a muted conversation", "where": "dm", "thread": false, "named": false, "everywhere": "mentions", "here": null, "muted": true, "dnd": null, "heard": false},
+  {"case": "a muted group", "where": "group", "thread": false, "named": false, "everywhere": "mentions", "here": null, "muted": true, "dnd": null, "heard": false},
+  {"case": "do not disturb, which leaves conversations alone at first", "where": "dm", "thread": false, "named": false, "everywhere": "mentions", "here": null, "muted": false, "dnd": "broadcasts", "heard": true},
+  {"case": "do not disturb for everything but calls", "where": "dm", "thread": false, "named": false, "everywhere": "mentions", "here": null, "muted": false, "dnd": "allButCalls", "heard": false},
+  {"case": "do not disturb for everything", "where": "group", "thread": false, "named": false, "everywhere": "mentions", "here": null, "muted": false, "dnd": "everything", "heard": false},
+  {"case": "a reply in a thread of a conversation", "where": "dm", "thread": true, "named": false, "everywhere": "mentions", "here": null, "muted": false, "dnd": null, "heard": false},
+  {"case": "a reply in a thread of a group", "where": "group", "thread": true, "named": false, "everywhere": "mentions", "here": null, "muted": false, "dnd": null, "heard": false},
+  {"case": "a reply in a thread that names them", "where": "dm", "thread": true, "named": true, "everywhere": "mentions", "here": null, "muted": false, "dnd": null, "heard": true},
+  {"case": "a reply in a thread, for whoever wants everything there", "where": "dm", "thread": true, "named": false, "everywhere": "mentions", "here": "all", "muted": false, "dnd": null, "heard": true}
+]

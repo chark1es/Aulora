@@ -20,6 +20,7 @@ pub use engine::SyntheticDrive;
 pub use engine::{
     Affected, Capture, CopyStatus, Delivery, Engine, GapNote, Ids, Inbox, LinkStatus, Notice,
     Outcome, Pick, Pins, Planted, Repicked, Setup, Time, Unreached, end_grants, grants_stop,
+    links_of,
 };
 pub use store::{Ending, JobKind, LinkState, waiting_since};
 

@@ -3,19 +3,23 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
+    sync::Arc,
 };
 
 use crate::{
     dates::{EARLY, Moment, moment},
-    format::{Marks, of_cell, of_paragraph, of_text},
+    format::{Marks, of_cell, of_style},
     grid::Area,
+    numbers,
+    region::Region,
+    typed::{Around, field, read, told},
 };
 
 use aulora_api::documents::{
-    Block, CellContent, CellResult, Content, Edits, GridEdit, ListKind, Paragraph, SheetEdit,
-    SlideEdit, TextEdit, Word, WordEdit,
+    Block, CellContent, CellFormat, CellResult, Content, Edits, GridEdit, Horizontal, Link,
+    ListKind, Paragraph, Run, SheetEdit, SlideEdit, TextEdit, TextFormat, Word, WordEdit,
 };
 
 /// Where a line is, in the words of an edit.
@@ -54,7 +58,67 @@ pub struct Line {
     pub look: Look,
     /// Why it can't be changed here.
     pub locked: Option<String>,
+    /// How it looks where a part says nothing else.
     pub marks: Marks,
+    pub parts: Vec<Part>,
+}
+
+/// Letters that say something of their own look, counted in bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub range: Range<usize>,
+    pub format: TextFormat,
+}
+
+/// The runs with a line under each link, which can have that from a style that isn't told.
+fn underlined(runs: &[Run], links: &[Link]) -> Vec<Run> {
+    let mut all = vec![];
+    for run in runs {
+        let piece = |start: usize, end: usize, format: TextFormat| Run { start, end, format };
+        let mut at = run.start;
+        for link in links {
+            let (start, end) = (link.start.max(at), link.end.min(run.end));
+            if start >= end {
+                continue;
+            }
+            all.push(piece(at, start, run.format.clone()));
+            let underline = run.format.underline.or(Some(true));
+            all.push(piece(
+                start,
+                end,
+                TextFormat {
+                    underline,
+                    ..run.format.clone()
+                },
+            ));
+            at = end;
+        }
+        all.push(piece(at, run.end, run.format.clone()));
+    }
+    all
+}
+
+/// The server counts letters, and what is drawn counts bytes.
+fn parts(text: &str, runs: &[Run], links: &[Link]) -> Vec<Part> {
+    let runs = underlined(runs, links);
+    let own = |run: &&Run| run.start < run.end && run.format != TextFormat::default();
+    let mut own = runs.iter().filter(own).peekable();
+    if own.peek().is_none() {
+        return vec![];
+    }
+    let mut ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    ends.push(text.len());
+    let byte = |at: usize| ends[at.min(ends.len() - 1)];
+    let mut done = 0;
+    let all = own.filter_map(|run| {
+        let range = byte(run.start).max(done)..byte(run.end);
+        done = done.max(range.end);
+        (!range.is_empty()).then(|| Part {
+            range,
+            format: run.format.clone(),
+        })
+    });
+    all.collect()
 }
 
 fn plain(text: &str, look: Look) -> Line {
@@ -64,6 +128,7 @@ fn plain(text: &str, look: Look) -> Line {
         look,
         locked: None,
         marks: Marks::default(),
+        parts: vec![],
     }
 }
 
@@ -80,6 +145,7 @@ fn paragraph(of: &Paragraph, heading: Option<u8>, cell: bool, marks: Marks) -> L
         look,
         locked: of.locked.first().map(|locked| locked.reason.clone()),
         marks,
+        parts: parts(&of.text, &of.runs, &of.links),
     }
 }
 
@@ -126,7 +192,8 @@ pub fn lines(content: &Content) -> Vec<Line> {
                             text: own.text.clone(),
                             look,
                             locked: own.locked.first().map(|locked| locked.reason.clone()),
-                            marks: of_text(&own.runs),
+                            marks: Marks::default(),
+                            parts: parts(&own.text, &own.runs, &[]),
                         });
                     }
                 }
@@ -146,7 +213,7 @@ fn block_lines(
 ) {
     match block {
         Block::Paragraph(own) => {
-            let marks = of_paragraph(word, own.style.as_ref(), &own.runs);
+            let marks = of_style(word, own.style.as_ref());
             all.push(paragraph(own, heading(own.style.as_ref()), cell, marks));
         }
         Block::Table(table) => {
@@ -170,6 +237,8 @@ pub struct Table {
     cells: HashMap<(usize, usize), TableCell>,
     /// What stands in all others of a CSV file, which can have millions of them.
     texts: Texts,
+    region: Region,
+    from_1904: bool,
 }
 
 /// The texts of many cells one behind the other, since each of them alone would need far more
@@ -230,15 +299,22 @@ impl Texts {
 pub struct TableCell {
     /// What it shows.
     pub shown: String,
-    /// What stands in the field for changing it.
-    pub typed: String,
     /// What it holds, for a sheet. Nothing for a cell that was never filled.
     pub holds: Option<CellContent>,
     /// What to say about its result.
     pub note: Option<String>,
     pub locked: bool,
     pub marks: Marks,
+    /// All that is said of its look, for a workbook.
+    pub format: Option<Arc<CellFormat>>,
+    /// Which side it is on. Without a word it is the left.
+    pub side: Option<Horizontal>,
+    /// Its text looks one way in one part and another way in the next.
+    pub is_parted: bool,
 }
+
+const PARTED: &str =
+    "Parts of this text look different. If you change it, all of it gets one look.";
 
 /// `B7` as the row and column, from zero.
 pub fn place(at: &str) -> Option<(usize, usize)> {
@@ -273,7 +349,8 @@ pub fn name_of(row: usize, column: usize) -> String {
     format!("{}{}", letters(column), row + 1)
 }
 
-fn words(content: &CellContent) -> String {
+/// What a cell holds, as it is: a formula, or a number without its format.
+pub fn words(content: &CellContent) -> String {
     match content {
         CellContent::Empty => String::new(),
         CellContent::Number(number) => number.to_string(),
@@ -289,16 +366,20 @@ fn cell(
     holds: &CellContent,
     result: Option<&CellResult>,
     format: Option<&str>,
+    region: Region,
     from_1904: bool,
 ) -> TableCell {
-    let typed = words(holds);
+    let words = |content: &CellContent| match content {
+        CellContent::Number(number) => region.number(*number),
+        content => words(content),
+    };
     let (mut shown, mut note) = match result {
         Some(CellResult::Known { value, differs }) => {
             let note = (!differs.is_empty()).then(|| differs.join(" "));
             (words(value), note)
         }
-        Some(CellResult::Unknown { why }) => (typed.clone(), Some(why.clone())),
-        None => (typed.clone(), None),
+        Some(CellResult::Unknown { why }) => (words(holds), Some(why.clone())),
+        None => (words(holds), None),
     };
     let value = match result {
         Some(CellResult::Known { value, .. }) => Some(value),
@@ -311,42 +392,73 @@ fn cell(
             Some(Moment::Early) => {
                 note = Some(note.map_or(EARLY.into(), |note: String| format!("{note} {EARLY}")));
             }
-            None => {}
+            None => {
+                if let Some(own) = numbers::number(*number, format, region) {
+                    shown = own;
+                }
+            }
         }
     }
+    // Where the format doesn't say it, numbers are to the right.
+    let side = match value {
+        Some(CellContent::Number(_)) => Some(Horizontal::Right),
+        Some(CellContent::Bool(_) | CellContent::Error(_)) => Some(Horizontal::Center),
+        _ => None,
+    };
     TableCell {
         shown,
-        typed,
         holds: Some(holds.clone()),
         note,
         locked: *holds == CellContent::Unreadable,
         marks: Marks::default(),
+        format: None,
+        side,
+        is_parted: false,
     }
 }
 
-/// The sheets of a workbook, or the one table of a CSV file.
-pub fn tables(content: &Content) -> Vec<Table> {
+/// A cell with the look that its format gives it.
+fn dressed(cell: TableCell, format: Option<&Arc<CellFormat>>) -> TableCell {
+    let side = format.and_then(|format| format.align);
+    TableCell {
+        marks: of_cell(format.map(|format| &**format)),
+        side: side
+            .filter(|side| *side != Horizontal::General)
+            .or(cell.side),
+        format: format.cloned(),
+        ..cell
+    }
+}
+
+/// The sheets of a workbook, or the one table of a CSV file, as people write numbers there. The
+/// texts of a CSV file are shown as they are.
+pub fn tables(content: &Content, region: Region) -> Vec<Table> {
     match content {
         Content::Workbook(book) => {
             let sheets = book.sheets.iter().enumerate();
+            // Many cells have the same one.
+            let formats: Vec<_> = book.formats.iter().cloned().map(Arc::new).collect();
             let shown = sheets.filter(|(_, sheet)| sheet.cells && !sheet.hidden);
             let table = |(at, sheet): (usize, &aulora_api::documents::Sheet)| {
-                let mut table = Table::new(sheet.name.clone());
+                let mut table = Table::new(sheet.name.clone(), region);
+                table.from_1904 = book.from_1904;
                 let cells = book.cells.iter().filter(|cells| cells.sheet == at);
+                let parted = cells.clone().flat_map(|cells| &cells.parted);
+                let parted: HashSet<&str> = parted.map(String::as_str).collect();
                 for own in cells.flat_map(|cells| &cells.cells) {
                     let Some((row, column)) = place(&own.at) else {
                         continue;
                     };
-                    let format = book.formats.get(own.format as usize);
-                    let cell = TableCell {
-                        marks: of_cell(format),
-                        ..cell(
-                            &own.holds,
-                            own.result.as_ref(),
-                            format.and_then(|format| format.number.as_deref()),
-                            book.from_1904,
-                        )
-                    };
+                    let format = formats.get(own.format as usize);
+                    let cell = cell(
+                        &own.holds,
+                        own.result.as_ref(),
+                        format.and_then(|format| format.number.as_deref()),
+                        region,
+                        book.from_1904,
+                    );
+                    let mut cell = dressed(cell, format);
+                    cell.is_parted = parted.contains(own.at.as_str());
                     table.put(row, column, cell);
                 }
                 table
@@ -354,7 +466,7 @@ pub fn tables(content: &Content) -> Vec<Table> {
             shown.map(table).collect()
         }
         Content::Grid(grid) => {
-            let mut table = Table::new(String::new());
+            let mut table = Table::new(String::new(), region);
             // One without any cells is a row all the same.
             table.rows = grid.rows.len();
             table.columns = grid.rows.iter().map(Vec::len).max().unwrap_or(0);
@@ -368,14 +480,123 @@ pub fn tables(content: &Content) -> Vec<Table> {
 }
 
 impl Table {
-    pub fn new(name: String) -> Self {
+    /// An empty one.
+    pub fn new(name: String, region: Region) -> Self {
         Self {
             name,
             rows: 0,
             columns: 0,
             cells: HashMap::new(),
             texts: Texts::default(),
+            region,
+            from_1904: false,
         }
+    }
+
+    pub fn region(&self) -> Region {
+        self.region
+    }
+
+    fn around<'a>(&self, cell: Option<&'a TableCell>) -> Around<'a> {
+        let format = cell.and_then(|cell| cell.format.as_ref());
+        Around {
+            format: format.and_then(|format| format.number.as_deref()),
+            is_number: cell.is_some_and(|cell| matches!(cell.holds, Some(CellContent::Number(_)))),
+            region: self.region,
+            from_1904: self.from_1904,
+        }
+    }
+
+    /// What stands in the field for changing a cell.
+    pub fn typed(&self, row: usize, column: usize) -> String {
+        let cell = self.get(row, column);
+        let cell = cell.as_deref();
+        let Some(own) = cell else {
+            return String::new();
+        };
+        match &own.holds {
+            Some(holds) => field(holds, self.around(cell)),
+            None => own.shown.clone(),
+        }
+    }
+
+    /// What somebody should know before they change what is in this cell.
+    pub fn warning(&self, row: usize, column: usize) -> Option<&'static str> {
+        let cell = self.cells.get(&(row, column))?;
+        cell.is_parted.then_some(PARTED)
+    }
+
+    /// Shows what somebody has typed into a cell before the server has said what it comes to. For
+    /// a workbook it says what became of the text, if that reads differently, and which steps
+    /// make a text of it after all.
+    pub fn type_in(
+        &mut self,
+        (row, column): (usize, usize),
+        text: &str,
+        is_book: bool,
+    ) -> Option<(String, Edits)> {
+        let old = self.get(row, column).map(Cow::into_owned);
+        let old = old.unwrap_or_default();
+        if !is_book {
+            let shown = text.to_owned();
+            self.put(
+                row,
+                column,
+                TableCell {
+                    shown,
+                    note: None,
+                    ..old
+                },
+            );
+            return None;
+        }
+        let around = self.around(Some(&old));
+        let read = read(text, around);
+        let became = told(text, &read, around).map(|words| {
+            let had = around.format.unwrap_or("General").to_owned();
+            let had = read.format.is_some().then_some(had);
+            let kept = CellContent::Text(text.to_owned());
+            let steps = self.steps((row, column), read.content.clone(), kept, had);
+            (words, Edits::Workbook(steps))
+        });
+        let format = match (&read.format, &old.format) {
+            (Some(number), format) => {
+                let own = format.as_ref().map(|own| (**own).clone());
+                Some(Arc::new(CellFormat {
+                    number: Some(number.clone()),
+                    ..own.unwrap_or_default()
+                }))
+            }
+            (None, format) => format.clone(),
+        };
+        let number = format.as_ref().and_then(|format| format.number.as_deref());
+        let new = cell(&read.content, None, number, self.region, self.from_1904);
+        self.put(row, column, dressed(new, format.as_ref()));
+        became
+    }
+
+    fn steps(
+        &self,
+        (row, column): (usize, usize),
+        seen: CellContent,
+        content: CellContent,
+        number: Option<String>,
+    ) -> Vec<SheetEdit> {
+        let set = SheetEdit::Set {
+            sheet: self.name.clone(),
+            cell: name_of(row, column),
+            seen,
+            content,
+        };
+        let format = number.map(|number| SheetEdit::FormatCells {
+            sheet: self.name.clone(),
+            range: name_of(row, column),
+            format: CellFormat {
+                number: Some(number),
+                ..CellFormat::default()
+            },
+        });
+        std::iter::once(set).chain(format).collect()
     }
 
     pub fn put(&mut self, row: usize, column: usize, cell: TableCell) {
@@ -400,6 +621,24 @@ impl Table {
                 }
             }
         }
+    }
+
+    /// The cells of a sheet that hold something there, from the first to the last.
+    pub fn held_in(&self, area: &Area) -> Vec<((usize, usize), &TableCell)> {
+        let is = |cell: &TableCell| !matches!(cell.holds, None | Some(CellContent::Empty));
+        let mut all: Vec<_> = if area.count() <= self.cells.len() {
+            let rows = area.rows.clone();
+            let places = rows.flat_map(|row| area.columns.clone().map(move |column| (row, column)));
+            let cells = places.filter_map(|place| Some((place, self.cells.get(&place)?)));
+            cells.filter(|(_, cell)| is(cell)).collect()
+        } else {
+            let cells = self.cells.iter().map(|(place, cell)| (*place, cell));
+            cells
+                .filter(|(place, cell)| area.has(*place) && is(cell))
+                .collect()
+        };
+        all.sort_unstable_by_key(|(place, _)| *place);
+        all
     }
 
     /// Each cell that shows something, with its row and column, in no order.
@@ -427,43 +666,12 @@ impl Table {
         let text = self.texts.get(row, column)?;
         Some(Cow::Owned(TableCell {
             shown: text.to_owned(),
-            typed: text.to_owned(),
             ..TableCell::default()
         }))
     }
 }
 
-/// What somebody means by what they type into a cell.
-pub fn meant(text: &str) -> CellContent {
-    let trimmed = text.trim();
-    if text.is_empty() {
-        CellContent::Empty
-    } else if let Some(formula) = trimmed.strip_prefix('=').filter(|rest| !rest.is_empty()) {
-        CellContent::Formula(formula.to_owned())
-    } else if let Some(number) = number(trimmed) {
-        CellContent::Number(number)
-    } else {
-        match trimmed.to_ascii_uppercase().as_str() {
-            "TRUE" => CellContent::Bool(true),
-            "FALSE" => CellContent::Bool(false),
-            _ => CellContent::Text(text.to_owned()),
-        }
-    }
-}
-
-/// Only what reads the same as a number again. `007` and a telephone number stay text.
-fn number(text: &str) -> Option<f64> {
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    let whole = digits.split('.').next().unwrap_or_default();
-    let plain = digits.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-    let padded = whole.len() > 1 && whole.starts_with('0');
-    let short = digits.len() <= 15;
-    (plain && !whole.is_empty() && !padded && short)
-        .then(|| text.parse().ok())
-        .flatten()
-}
-
-/// The step that sets a cell. Nothing if it holds that already.
+/// The steps that set a cell. Nothing if it holds that already.
 pub fn cell_change(
     content: &Content,
     table: &Table,
@@ -472,23 +680,26 @@ pub fn cell_change(
 ) -> Option<Edits> {
     let old = table.get(row, column);
     let old = old.as_deref();
-    let typed = old.map(|cell| cell.typed.as_str()).unwrap_or_default();
+    let typed = table.typed(row, column);
     if typed == new || old.is_some_and(|cell| cell.locked) {
         return None;
     }
     match content {
-        Content::Workbook(_) => Some(Edits::Workbook(vec![SheetEdit::Set {
-            sheet: table.name.clone(),
-            cell: name_of(row, column),
-            seen: old
-                .and_then(|cell| cell.holds.clone())
-                .unwrap_or(CellContent::Empty),
-            content: meant(new),
-        }])),
+        Content::Workbook(_) => {
+            let seen = old.and_then(|cell| cell.holds.clone());
+            let seen = seen.unwrap_or(CellContent::Empty);
+            let read = read(new, table.around(old));
+            // The same in other words, such as `1.50`.
+            if read.content == seen && read.format.is_none() {
+                return None;
+            }
+            let steps = table.steps((row, column), seen, read.content, read.format);
+            Some(Edits::Workbook(steps))
+        }
         Content::Grid(_) if old.is_some() => Some(Edits::Grid(vec![GridEdit::Set {
             row,
             column,
-            seen: typed.to_owned(),
+            seen: typed,
             value: new.to_owned(),
         }])),
         _ => None,
@@ -648,6 +859,7 @@ mod tests {
             text: text.into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: style.map(Into::into),
             align: None,
             list: None,
@@ -659,7 +871,7 @@ mod tests {
         let row = |cells: &[&str]| cells.iter().map(|&own| own.to_owned()).collect();
         let rows = vec![row(&["", ""]), row(&["", "a"]), row(&[]), row(&["b"])];
         let grid = Content::Grid(aulora_api::documents::Grid { rows });
-        let table = &mut tables(&grid)[0];
+        let table = &mut tables(&grid, Region::default())[0];
         assert_eq!(table.filled(9), [1, 3]);
         assert_eq!(table.filled(1), [1]);
         let cell = TableCell {
@@ -742,12 +954,14 @@ mod tests {
             cells: vec![Cells {
                 sheet: 0,
                 cells: vec![sum],
+                parted: vec![],
             }],
             from_1904: false,
         });
-        let table = tables(&book).remove(0);
+        let table = tables(&book, Region::default()).remove(0);
         let cell = table.get(1, 1).unwrap();
-        assert_eq!((cell.shown.as_str(), cell.typed.as_str()), ("4.5", "=A1*2"));
+        assert_eq!(cell.shown, "4.5");
+        assert_eq!(table.typed(1, 1), "=A1*2");
         assert_eq!(cell_change(&book, &table, (1, 1), "=A1*2"), None);
         let set = |at, new: &str| match cell_change(&book, &table, at, new) {
             Some(Edits::Workbook(mut all)) => match all.remove(0) {
@@ -795,17 +1009,27 @@ mod tests {
         let book = Content::Workbook(Workbook {
             sheets: vec![sheet],
             formats: vec![],
-            cells: vec![Cells { sheet: 0, cells }],
+            cells: vec![Cells {
+                sheet: 0,
+                cells,
+                parted: vec!["XEZ900000".into()],
+            }],
             from_1904: false,
         });
-        let table = tables(&book).remove(0);
+        let mut table = tables(&book, Region::default()).remove(0);
         assert_eq!((table.rows, table.columns), (900_000, 16_380));
         assert_eq!(table.get(899_999, 16_379).unwrap().shown, "last");
         assert_eq!(table.get(5, 5), None);
+
+        // Whoever changes a text with two looks is told before, and it has one from then on.
+        assert_eq!((table.warning(0, 0), table.warning(5, 5)), (None, None));
+        assert_eq!(table.warning(899_999, 16_379), Some(PARTED));
+        table.type_in((899_999, 16_379), "the end", true);
+        assert_eq!(table.warning(899_999, 16_379), None);
     }
 
     #[test]
-    fn a_date_is_shown_as_one_and_typed_as_its_number() {
+    fn a_date_is_shown_and_typed_as_one() {
         let day = CellFormat {
             number: Some("yyyy-mm-dd".into()),
             ..CellFormat::default()
@@ -839,27 +1063,32 @@ mod tests {
         let mut book = Workbook {
             sheets: vec![sheet],
             formats: vec![CellFormat::default(), day],
-            cells: vec![Cells { sheet: 0, cells }],
+            cells: vec![Cells {
+                sheet: 0,
+                cells,
+                parted: vec![],
+            }],
             from_1904: true,
         };
         let shown = |book: &Workbook, column| {
-            let table = tables(&Content::Workbook(book.clone())).remove(0);
-            table.get(0, column).unwrap().into_owned()
+            let table = tables(&Content::Workbook(book.clone()), Region::default()).remove(0);
+            let typed = table.typed(0, column);
+            (table.get(0, column).unwrap().into_owned(), typed)
         };
-        let first = shown(&book, 0);
-        assert_eq!(first.shown, "2026-12-28");
-        assert_eq!((first.typed.as_str(), first.note), ("44922", None));
-        let next = shown(&book, 1);
+        let (first, typed) = shown(&book, 0);
+        assert_eq!((first.shown.as_str(), first.note), ("2026-12-28", None));
+        assert_eq!(typed, "2026-12-28");
+        let (next, typed) = shown(&book, 1);
         assert_eq!(
-            (next.shown.as_str(), next.typed.as_str()),
+            (next.shown.as_str(), typed.as_str()),
             ("2026-12-29", "=A1+1")
         );
-        assert_eq!(shown(&book, 2).shown, "soon");
+        assert_eq!(shown(&book, 2).0.shown, "soon");
         // The same numbers mean other days where the count begins in 1900.
         book.from_1904 = false;
-        assert_eq!(shown(&book, 0).shown, "2022-12-27");
+        assert_eq!(shown(&book, 0).0.shown, "2022-12-27");
         book.cells[0].cells[0].holds = CellContent::Number(12.);
-        let early = shown(&book, 0);
+        let early = shown(&book, 0).0;
         assert_eq!(early.shown, "12");
         assert_eq!(early.note.as_deref(), Some(EARLY));
     }
@@ -874,7 +1103,7 @@ mod tests {
                 vec!["c".into()],
             ],
         });
-        let mut table = tables(&grid).remove(0);
+        let mut table = tables(&grid, Region::default()).remove(0);
         assert_eq!((table.columns, table.rows), (2, 4));
         let shown = |table: &Table, row, column| table.get(row, column).map(|it| it.shown.clone());
         for (row, column, text) in [
@@ -904,18 +1133,57 @@ mod tests {
     }
 
     #[test]
-    fn what_is_typed_into_a_cell_means_what_it_looks_like() {
-        assert_eq!(meant("-1.5"), CellContent::Number(-1.5));
-        assert_eq!(meant("0"), CellContent::Number(0.));
-        for text in ["007", "+49 30 1234", "1e5", "nan", ".5", "1.2.3", "="] {
-            assert_eq!(meant(text), CellContent::Text(text.into()), "{text}");
-        }
-        assert_eq!(meant("true"), CellContent::Bool(true));
+    fn what_is_typed_shows_what_it_became_and_can_be_a_text_after_all() {
+        let sheet = Sheet {
+            name: "Tides".into(),
+            hidden: false,
+            cells: true,
+            columns: vec![],
+            rows: vec![],
+            merged: vec![],
+            frozen: (0, 0),
+        };
+        let book = Content::Workbook(Workbook {
+            sheets: vec![sheet],
+            ..Workbook::default()
+        });
+        let mut table = tables(&book, Region::of("de_DE")).remove(0);
+        let set = |seen, content| SheetEdit::Set {
+            sheet: "Tides".into(),
+            cell: "B2".into(),
+            seen,
+            content,
+        };
+        let format = |number: &str| SheetEdit::FormatCells {
+            sheet: "Tides".into(),
+            range: "B2".into(),
+            format: CellFormat {
+                number: Some(number.into()),
+                ..CellFormat::default()
+            },
+        };
+        let quarter = CellContent::Number(0.25);
+        let steps = vec![set(CellContent::Empty, quarter.clone()), format("0%")];
+        let change = cell_change(&book, &table, (1, 1), "25%");
+        assert_eq!(change, Some(Edits::Workbook(steps)));
+        let (words, back) = table.type_in((1, 1), "25%", true).unwrap();
+        assert_eq!(words, "25%, which is the number 0,25");
+        let cell = table.get(1, 1).unwrap().into_owned();
         assert_eq!(
-            meant("=SUM(A1:A2)"),
-            CellContent::Formula("SUM(A1:A2)".into())
+            (cell.shown.as_str(), table.typed(1, 1)),
+            ("25%", "25%".into())
         );
-        assert_eq!(meant(""), CellContent::Empty);
+        assert_eq!(cell.side, Some(Horizontal::Right));
+        // As text it is what was typed, and the cell looks as before.
+        let text = CellContent::Text("25%".into());
+        let steps = vec![set(quarter, text), format("General")];
+        assert_eq!(back, Edits::Workbook(steps));
+        assert!(table.type_in((1, 1), "'25%", true).is_none());
+        assert_eq!(table.get(1, 1).unwrap().shown, "25%");
+        // The same number in other words changes nothing.
+        table.type_in((2, 2), "1,5", true);
+        assert_eq!(table.typed(2, 2), "1,5");
+        assert_eq!(cell_change(&book, &table, (2, 2), "1,50"), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@ and which number the app's icon has. It has no view, thread, clock, network or f
 
 **Owner:** the notices worker. Rules about levels, mutes and Do Not Disturb are in
 [`aulora_api::notifications`](../api/src/notifications.rs), and the server uses the same ones for pushes.
+[`heard.json`](../api/fixtures/heard.json) says who hears of which message, and both are tested with it.
 
 | Part | What it does |
 | --- | --- |
@@ -97,3 +98,7 @@ In that process nobody knows the channels, so the title has only the person's na
 
 A reply that names nobody is announced in threads that someone follows, and in all threads of a channel that they
 set to all messages by itself. That is the rule for pushes, too. Notes have no notices.
+
+The messages of a channel are only for those who have joined it. A thread that someone follows is announced in any case.
+Whoever chooses all messages joins the channel with that, and the server does both at once. `Chosen::joins` says so
+before anyone makes that choice: show its words beside it, and don't offer it while that is `Refused`.

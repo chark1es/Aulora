@@ -30,16 +30,17 @@ end after five minutes and with the session. Access is checked when the ticket i
 used, and before each part of 4 MiB. One part that was already on its way can still arrive after
 someone loses access.
 
-**Memory is bounded, whoever reads.** Each download has at most one part in memory, and needs a place for it: 32
-in all, and 6 for each person (`DOWNLOADS` in [`mod.rs`](mod.rs), and [`seats.rs`](../seats.rs), which Drive uses
-too). Whoever takes nothing for 30 seconds loses the place, and the connection ends. A player asks for the rest by
+**Memory is bounded, whoever reads.** Each download has at most one part in memory, and needs a place for it: 32 in
+all, and 6 for each person (`DOWNLOADS` in [`mod.rs`](mod.rs), and [`seats.rs`](../seats.rs), which Drive uses too).
+Whoever takes less than 64 KiB in 30 seconds loses the place, and the connection ends. A player asks for the rest by
 itself. A request waits up to 30 seconds for a place, and then hears `unavailable` with a pause, after which every
 client tries again. The logo is in memory once for everybody, because visitors without an account load it. One from
-1.x that is too large for that needs a place. A visitor has as many as a person, and with IPv6 all of a /56 together
-have twice as many and all of a /48 four times as many, but never more than three quarters of all places.
+1.x that is too large for that needs a place, and visitors have 8 of their own, so that no stranger takes one from
+people who have signed in. A visitor has as many as a person, and no network has more than three quarters of them.
 
 Parts that come in have places of their own, 24 in all and 6 for each person, so uploads and downloads never wait for
-each other. Nothing of a part is read before it has one. Whoever sends nothing for 30 seconds loses it.
+each other. Nothing of a part is read before it has one. Each 64 KiB of it have 30 seconds to arrive. Whoever is slower
+loses the place, also if a byte comes now and then.
 
 The server serves one range per request. Only pictures, sound and video whose bytes are what they say
 are shown in a page. Everything else, SVG and HTML included, is sent as bytes to save, and no response

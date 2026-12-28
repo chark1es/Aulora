@@ -1,6 +1,7 @@
 //! Files with a history on a real server: the log over this server's members, roles and
 //! channels, with a store in memory.
 mod drive;
+mod images;
 mod live;
 mod native;
 mod picked;
@@ -590,7 +591,7 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
     world.server.close().await;
 }
 
-/// No client offers it yet. Whoever builds one can rely on this.
+/// For a client that writes the file itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_version_made_of_both_ends_the_conflict() {
     let Some(world) = world().await else { return };
@@ -619,6 +620,86 @@ async fn a_version_made_of_both_ends_the_conflict() {
     assert_eq!(world.act("mira", &right).await.unwrap(), done);
     assert_eq!(world.read("theo", 1).await, pdf("both"));
     assert_eq!(world.open("theo", 1).await.unwrap().file.conflicts, 0);
+    world.server.close().await;
+}
+
+/// A client has compared both, and says with which one the new version begins and what goes over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_is_made_of_both_by_the_server_s_own_editor() {
+    let Some(world) = world().await else { return };
+    let create = Create {
+        file: file(1),
+        once: once(&world, "make"),
+        name: "Plan.txt".into(),
+        format: Format::Text,
+        place: open_channel(),
+        people: vec![],
+        upload: world.upload_own("mira", b"one\r\ntwo\r\nthree\r\n").await,
+    };
+    let made = world.act("mira", &create).await.unwrap();
+    let (hers, theirs) = (b"ONE\r\ntwo\r\nthree\r\n", b"one\r\ntwo\r\nTHREE\r\n");
+    let first = world.save_as("mira", 1, "a", made.head, hers).await;
+    let first = first.unwrap();
+    let stale = world.save_as("theo", 1, "b", made.head, theirs).await;
+    let stale = stale.unwrap();
+    let step = |start: usize, seen: &str, new: &str| {
+        Edits::Text(vec![aulora_api::documents::TextEdit {
+            start,
+            end: start + seen.len(),
+            seen: seen.into(),
+            new: new.into(),
+        }])
+    };
+    let both = |save: &str, head: i64, side: Side, edits: Edits| Resolve {
+        file: file(1),
+        once: once(&world, save),
+        conflict: stale.conflict.unwrap(),
+        head,
+        tip: stale.revision,
+        decision: Decision::Edited { side, edits },
+    };
+    let third = || step(10, "three\r\n", "THREE\n");
+    // Steps that don't fit change nothing, and neither does who may not change the file.
+    let wrong = both("wrong", first.head, Side::Current, step(10, "seven", "x"));
+    let refused = world.act("mira", &wrong).await.unwrap_err();
+    assert_eq!(refused.code, Code::Invalid);
+    let right = both("both", first.head, Side::Current, third());
+    let outside = world.act("stranger", &right).await;
+    assert!(outside.is_err());
+    // Somebody has added a version meanwhile. It isn't written over.
+    let newer = world.save_as(
+        "theo",
+        1,
+        "c",
+        first.head,
+        b"ONE\r\ntwo\r\nthree\r\nfour\r\n",
+    );
+    let newer = newer.await.unwrap();
+    let late = world.act("mira", &right).await.unwrap_err();
+    assert_eq!(late.code, Code::Conflict);
+    assert_eq!(
+        world.read("theo", 1).await,
+        b"ONE\r\ntwo\r\nthree\r\nfour\r\n"
+    );
+    assert_eq!(world.open("theo", 1).await.unwrap().file.conflicts, 1);
+
+    // The new version begins with the current one, so the line stays.
+    let right = both("again", newer.head, Side::Current, third());
+    let done = world.act("mira", &right).await.unwrap();
+    assert_eq!((done.head, done.conflict), (done.revision, None));
+    assert_eq!(
+        world.read("theo", 1).await,
+        b"ONE\r\ntwo\r\nTHREE\r\nfour\r\n"
+    );
+    assert_eq!(world.open("theo", 1).await.unwrap().file.conflicts, 0);
+    // The answer was lost. Nothing is made twice, and the same name asks for nothing else.
+    assert_eq!(world.act("mira", &right).await.unwrap(), done);
+    let other = both("again", newer.head, Side::Other, step(0, "one", "ONE"));
+    assert!(world.act("mira", &other).await.is_err());
+    assert_eq!(
+        world.open("mira", 1).await.unwrap().file.revision,
+        done.head
+    );
     world.server.close().await;
 }
 
@@ -1058,7 +1139,7 @@ async fn each_kind_of_file_is_what_it_says() {
         assert_eq!(opened.reason.is_none(), way == Way::EditOriginal);
         assert_eq!(world.get(&opened.url.unwrap(), None).await.body, bytes);
     }
-    // A page isn't a picture, an archive isn't a Word file, and an ID is 128 bits.
+    // A page isn't a picture, and an ID is 128 bits.
     let upload = world.upload_own("mira", b"<script>").await;
     let mut create = Create {
         file: file(4),
@@ -1069,11 +1150,22 @@ async fn each_kind_of_file_is_what_it_says() {
         people: vec![],
         upload,
     };
-    for format in [Format::Png, Format::Docx, Format::Pdf] {
-        create.format = format;
-        let refused = world.act("mira", &create).await.unwrap_err();
-        assert_eq!(refused.code, Code::Invalid);
+    for (n, format) in [(6, Format::Png), (7, Format::Docx), (8, Format::Pdf)] {
+        (create.file, create.format) = (file(n), format);
+        world.act("mira", &create).await.unwrap();
+        // It is kept, and nothing opens it as what it isn't.
+        let opened = world.open("theo", n).await.unwrap();
+        assert_eq!(
+            (opened.way, opened.file.format),
+            (Way::Unsupported, Format::Other)
+        );
+        let got = world.get(&opened.url.unwrap(), None).await;
+        assert_eq!(got.headers["content-type"], "application/octet-stream");
     }
+    // Over a picture nobody saves what is none.
+    let saved = world.open("mira", 2).await.unwrap().file.revision;
+    let refused = world.save_as("mira", 2, "page", saved, b"<script>").await;
+    assert_eq!(refused.unwrap_err().code, Code::Invalid);
     create.format = Format::Text;
     create.file = id("short");
     assert_eq!(
@@ -1087,6 +1179,119 @@ async fn each_kind_of_file_is_what_it_says() {
     create.file = file(9);
     let taken = world.act("vera", &create).await.unwrap_err();
     assert_eq!(taken.code, Code::NotFound);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn films_and_other_files_are_kept_and_only_ever_handed_out() {
+    let Some(world) = world().await else { return };
+    let film = [
+        b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2".as_slice(),
+        &[7; 100],
+    ]
+    .concat();
+    let wave = [b"RIFF\x24\0\0\0WAVEfmt ".as_slice(), &[7; 40]].concat();
+    let program = b"MZ\0\0<script>alert(1)</script>".to_vec();
+    // Whatever somebody says that it is, the bytes decide.
+    let odd = "text/html\r\nx: y \"Übung\".exe";
+    let cases = [
+        (
+            1,
+            "Lake.mp4",
+            Format::Film,
+            &film,
+            Format::Film,
+            "video/mp4",
+        ),
+        (
+            2,
+            "Lake.zip",
+            Format::Other,
+            &film,
+            Format::Film,
+            "video/mp4",
+        ),
+        (
+            3,
+            "Waves.mp4",
+            Format::Film,
+            &wave,
+            Format::Sound,
+            "audio/wav",
+        ),
+        (4, "Tool.mp4", Format::Film, &program, Format::Other, ""),
+        (5, "Tool.exe", Format::Other, &program, Format::Other, ""),
+    ];
+    for (n, name, claimed, bytes, format, mime) in cases {
+        let create = Create {
+            file: file(n),
+            once: once(&world, "c"),
+            name: name.into(),
+            format: claimed,
+            place: open_channel(),
+            people: vec![],
+            upload: world.upload_own("mira", bytes).await,
+        };
+        let made = world.act("mira", &create).await.unwrap();
+        // The answer was lost, and it is asked again.
+        assert_eq!(world.act("mira", &create).await.unwrap(), made);
+        let opened = world.open("theo", n).await.unwrap();
+        assert_eq!(opened.file.format, format, "{name}");
+        assert!(opened.reason.is_some() && opened.way != Way::EditOriginal);
+        let url = opened.url.unwrap();
+        let got = world.get(&url, None).await;
+        assert!(got.body == *bytes, "{name}");
+        let is_shown = !mime.is_empty();
+        let sent = if is_shown {
+            mime
+        } else {
+            "application/octet-stream"
+        };
+        assert_eq!(got.headers["content-type"], sent, "{name}");
+        let how = got.headers["content-disposition"].to_str().unwrap();
+        assert_eq!(how.starts_with("inline"), is_shown, "{how}");
+        assert_eq!(how.starts_with("attachment"), !is_shown, "{how}");
+        assert_eq!(got.headers["x-content-type-options"], "nosniff");
+        let policy = got.headers["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("sandbox") && policy.contains("default-src 'none'"));
+        // A player asks for a part from the middle, and gets the same type.
+        let part = world.get(&url, Some("bytes=9-12")).await;
+        assert_eq!((part.status, &part.body[..]), (206, &bytes[9..13]));
+        assert_eq!(part.headers["content-type"], sent);
+        // No program on the server opens it, neither to look nor to change something.
+        let view = View {
+            file: file(n),
+            revision: made.head,
+            part: 0,
+        };
+        let refused = world.act("theo", &view).await.unwrap_err();
+        assert_eq!(refused.code, Code::Invalid, "{name}");
+    }
+
+    // A name says nothing to the browser but how the file is called.
+    let rename = Rename {
+        file: file(5),
+        name: odd.replace(['\r', '\n'], ""),
+    };
+    world.run("mira", rename).await.unwrap();
+    let url = world.open("theo", 5).await.unwrap().url.unwrap();
+    let got = world.get(&url, None).await;
+    let how = got.headers["content-disposition"].to_str().unwrap();
+    assert!(how.starts_with("attachment; filename=\"text_htmlx_ y __bung_.exe\""));
+    assert!(got.headers.get("x").is_none());
+
+    // Any bytes are a new version of any other file, and only a film is one of a film.
+    let base = world.open("mira", 5).await.unwrap().file.revision;
+    let saved = world.save_as("theo", 5, "s1", base, &film).await.unwrap();
+    assert_eq!(world.read("vera", 5).await, film);
+    let opened = world.open("vera", 5).await.unwrap();
+    assert_eq!(
+        (opened.file.format, opened.file.revision),
+        (Format::Other, saved.head)
+    );
+    let base = world.open("mira", 1).await.unwrap().file.revision;
+    let refused = world.save_as("mira", 1, "s1", base, &program).await;
+    assert_eq!(refused.unwrap_err().code, Code::Invalid);
     world.server.close().await;
 }
 

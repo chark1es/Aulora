@@ -12,14 +12,15 @@ use std::{
 };
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 /// How long a request waits for its place. Then the client hears when to come back.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
-/// Whoever takes or sends nothing for so long is gone, or keeps others waiting.
+/// So long each [`PIECE`] may take, on its way in or out. Whoever is slower is gone, or keeps
+/// others waiting. A byte now and then doesn't count as going on.
 pub(crate) const STALLED: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
-/// Bytes go out in pieces of this size.
+/// Bytes go out in pieces of this size, and those that come in are timed by it.
 const PIECE: usize = 64 * 1024;
 /// So many of them are on their way to one reader. It has to be less than what the HTTP layer
 /// takes before it waits for the network: only then does it hear that the answer has ended.
@@ -31,6 +32,9 @@ const SMALL: usize = 64 * 1024;
 /// network, so that somebody who is slow, or means harm, doesn't stand in everybody's way.
 pub(crate) struct Seats {
     all: Arc<Semaphore>,
+    /// Those of everybody whom only an address is known of. The same as `all`, unless they have
+    /// some of their own.
+    visitors: Arc<Semaphore>,
     each: usize,
     /// What the widest network has at most.
     most: usize,
@@ -51,12 +55,22 @@ pub(crate) enum Who<'a> {
 
 impl Seats {
     pub(crate) fn new(all: usize, each: usize) -> Self {
+        let all_of_them = Arc::new(Semaphore::new(all));
         Self {
-            all: Arc::new(Semaphore::new(all)),
+            visitors: all_of_them.clone(),
+            all: all_of_them,
             each,
             most: (all / 4 * 3).max(each),
             own: Mutex::default(),
         }
+    }
+
+    /// Gives visitors so many places of their own. A stranger can come from many networks, and
+    /// then still takes nothing from people who have signed in.
+    pub(crate) fn with_visitors(mut self, visitors: usize) -> Self {
+        self.visitors = Arc::new(Semaphore::new(visitors));
+        self.most = (visitors / 4 * 3).max(self.each);
+        self
     }
 
     /// The places of this name, which has `times` as many as one person. Always the same number
@@ -90,13 +104,14 @@ impl Seats {
     }
 
     async fn take_as(&self, who: Who<'_>) -> Result<Seat> {
-        let names: Vec<(String, u32)> = match who {
-            Who::One(name) => vec![(name.to_owned(), 1)],
+        let (names, all): (Vec<(String, u32)>, _) = match who {
+            Who::One(name) => (vec![(name.to_owned(), 1)], &self.all),
             // No account has a name like this.
-            Who::From(address) => address
-                .networks()
-                .map(|(network, times)| (format!("from:{network}"), times))
-                .collect(),
+            Who::From(address) => {
+                let networks = address.networks();
+                let names = networks.map(|(network, times)| (format!("from:{network}"), times));
+                (names.collect(), &self.visitors)
+            }
         };
         let wait = async {
             let mut places = Vec::with_capacity(names.len() + 1);
@@ -106,7 +121,7 @@ impl Seats {
                 let place = self.of(name, *times).acquire_owned().await;
                 places.push(place.map_err(anyhow::Error::from)?);
             }
-            let place = self.all.clone().acquire_owned().await;
+            let place = all.clone().acquire_owned().await;
             places.push(place.map_err(anyhow::Error::from)?);
             Ok::<_, Error>(Seat { _places: places })
         };
@@ -125,7 +140,7 @@ pub(crate) struct Sent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Broken {
     TooLarge,
-    /// The connection ended, or nothing came for a while.
+    /// The connection ended, or it was too slow.
     Gone,
     /// There was no place for it in time.
     Busy,
@@ -142,11 +157,41 @@ impl From<Broken> for Error {
     }
 }
 
-async fn next(from: &mut BodyDataStream) -> Result<Option<Bytes>, Broken> {
-    match timeout(STALLED, from.next()).await {
-        Ok(None) => Ok(None),
-        Ok(Some(Ok(bytes))) => Ok(Some(bytes)),
-        Ok(Some(Err(_))) | Err(_) => Err(Broken::Gone),
+/// A request on its way in, however small the parts are that it comes in.
+struct Coming<'a> {
+    from: &'a mut BodyDataStream,
+    /// What is still missing of the [`PIECE`] that has to be here by then.
+    missing: usize,
+    until: Instant,
+}
+
+impl<'a> Coming<'a> {
+    fn new(from: &'a mut BodyDataStream) -> Self {
+        Self {
+            from,
+            missing: PIECE,
+            until: Instant::now() + STALLED,
+        }
+    }
+
+    /// The time begins again, for the next piece.
+    fn go_on(&mut self) {
+        self.missing = PIECE;
+        self.until = Instant::now() + STALLED;
+    }
+
+    async fn next(&mut self) -> Result<Option<Bytes>, Broken> {
+        match timeout_at(self.until, self.from.next()).await {
+            Ok(None) => Ok(None),
+            Ok(Some(Ok(bytes))) => {
+                self.missing = self.missing.saturating_sub(bytes.len());
+                if self.missing == 0 {
+                    self.go_on();
+                }
+                Ok(Some(bytes))
+            }
+            Ok(Some(Err(_))) | Err(_) => Err(Broken::Gone),
+        }
     }
 }
 
@@ -159,14 +204,17 @@ pub(crate) async fn collect(
     who: Who<'_>,
 ) -> Result<Sent, Broken> {
     let mut from = body.into_data_stream();
+    let mut coming = Coming::new(&mut from);
     let (mut bytes, mut place) = (Vec::new(), None);
-    while let Some(more) = next(&mut from).await? {
+    while let Some(more) = coming.next().await? {
         let size = bytes.len() + more.len();
         if size > most {
             return Err(Broken::TooLarge);
         }
         if size > SMALL && place.is_none() {
             place = Some(seats.take_as(who).await.map_err(|_| Broken::Busy)?);
+            // Waiting for it wasn't the sender's fault.
+            coming.go_on();
         }
         bytes.extend_from_slice(&more);
     }
@@ -175,8 +223,9 @@ pub(crate) async fn collect(
 
 /// The rest of a request whose length is known, for whoever has a place already.
 pub(crate) async fn fill(from: &mut BodyDataStream, size: usize) -> Result<Vec<u8>, Broken> {
+    let mut coming = Coming::new(from);
     let mut bytes = Vec::with_capacity(size);
-    while let Some(more) = next(from).await? {
+    while let Some(more) = coming.next().await? {
         if bytes.len() + more.len() > size {
             return Err(Broken::TooLarge);
         }
@@ -188,9 +237,10 @@ pub(crate) async fn fill(from: &mut BodyDataStream, size: usize) -> Result<Vec<u
 /// Reads up to so many bytes and throws them away. An answer can get lost if the connection
 /// ends before the request was read.
 pub(crate) async fn drain(from: &mut BodyDataStream, most: usize) {
+    let mut coming = Coming::new(from);
     let mut read = 0;
     while read <= most
-        && let Ok(Some(bytes)) = next(from).await
+        && let Ok(Some(bytes)) = coming.next().await
     {
         read += bytes.len();
     }
@@ -345,6 +395,24 @@ mod tests {
         assert!(sends("2001:db8:2::1").await);
     }
 
+    #[tokio::test]
+    async fn strangers_take_no_place_of_people_who_signed_in() {
+        let seats = Seats::new(4, 2).with_visitors(4);
+        // From as many networks as it takes.
+        let strangers = || (0..9).map(|n| format!("203.0.113.{n}"));
+        let taken = places(&seats, strangers()).await;
+        assert_eq!(taken.len(), 4);
+        let soon = |who| timeout(Duration::from_millis(50), seats.take(who));
+        let mut own = Vec::new();
+        for who in ["mira", "mira", "theo", "theo"] {
+            own.push(soon(who).await.expect("a stranger has it").unwrap());
+        }
+        assert!(soon("sam").await.is_err(), "these are all");
+        // And the other way round.
+        drop(taken);
+        assert_eq!(places(&seats, strangers()).await.len(), 4);
+    }
+
     /// Sends these pieces, and then nothing more, without an end.
     fn stops_after(pieces: usize) -> Body {
         let sent = stream::iter((0..pieces).map(|_| Ok::<_, io::Error>(vec![7_u8; PIECE])));
@@ -381,6 +449,46 @@ mod tests {
         assert_eq!(sent.err(), Some(Broken::Gone));
         assert!(begun.elapsed() >= STALLED);
         assert!(seats.take("theo").await.is_ok());
+    }
+
+    /// Sends so much at once, and then a byte now and then, without an end.
+    fn drips_after(size: usize) -> Body {
+        let first = stream::iter([Ok::<_, io::Error>(vec![7_u8; size])]);
+        let drops = stream::repeat(()).then(|()| async {
+            tokio::time::sleep(STALLED / 6).await;
+            Ok(vec![7_u8])
+        });
+        Body::from_stream(first.chain(drops))
+    }
+
+    #[tokio::test]
+    async fn a_byte_now_and_then_keeps_no_place() {
+        let seats = Seats::new(1, 1);
+        let size = SMALL + 1024;
+        let sent = collect(drips_after(size), 10 * PIECE, &seats, Who::One("mira"));
+        let sent = timeout(3 * STALLED, sent).await.expect("it goes on");
+        assert_eq!(sent.err(), Some(Broken::Gone));
+        assert!(seats.take("theo").await.is_ok());
+        // The same for a part of an upload.
+        let mut from = drips_after(size).into_data_stream();
+        let filled = timeout(3 * STALLED, fill(&mut from, 10 * PIECE)).await;
+        assert_eq!(filled.expect("it goes on").err(), Some(Broken::Gone));
+    }
+
+    #[tokio::test]
+    async fn a_slow_connection_may_take_its_time_for_all_of_it() {
+        let seats = Seats::new(1, 1);
+        let slow = stream::iter(0..3).then(|_| async {
+            tokio::time::sleep(STALLED / 2).await;
+            Ok::<_, io::Error>(vec![7_u8; PIECE])
+        });
+        let sent = collect(
+            Body::from_stream(slow),
+            10 * PIECE,
+            &seats,
+            Who::One("mira"),
+        );
+        assert_eq!(sent.await.unwrap().bytes.len(), 3 * PIECE);
     }
 
     #[tokio::test]

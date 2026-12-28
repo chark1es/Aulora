@@ -687,11 +687,12 @@ R12 left open what ends an owed item once step 4 exists. Building step 4 settled
 | D16, D17 rule 6 | The disclosure before linking also says that somebody who loses the original can go on seeing the conflicted copy for up to 90 minutes: 60 to learn of it, 30 to act. It takes longer if Drive does not answer or refuses, or no worker runs. Nothing is added to the copy in between once Aulora knows. An end set on the original beforehand has no such window. |
 | R14, R16 | A revision seen as head only below the pair is owed because a push of ours may have displaced it at an unproven version. It hangs off that push's base, with G7 "ambiguous placement". |
 | I17 | G2 needs three "not found" answers over at least 11 minutes, with the file in reach each time. |
+| D17 rule 5 | **The last 60 places** (lead decision, 28 December 2026). From a lower bound of 120 on, a new pin is requested only for a revision that a write of Aulora's may have displaced or that holds up pushes: a candidate of a push, one that may be newer than the pair, any while an open divergence waits, and one whose `modifiedTime` lies within two minutes of a push that may have written, or can't be read. The time only ever adds a revision. Any other gets G5 with reason `pin-reserve` and no pin request. It stays in Drive's history as without Aulora. The grant holder is told once for each link, not for each gap. Nothing is deleted or unpinned. |
 | I20 | G3 covers an unreadable pin state. G4 covers a file too large for the log, and G6 bytes that the log refuses. |
 
 **One accepted inference.** "Before U" in R14 rests on the head read that closes a bracket. If that read is stale, U may already be displaced. It decides only which G7 a capture carries, never whether the revision is captured.
 
-**What it costs.** Any revision that only a listing ever showed is pinned, even if the next save of the same Drive user displaced it and no write of Aulora's did. Nothing Drive returns tells the two apart. [The sync README](../../rust/files/sync/README.md#what-a-busy-file-costs-in-pins) has the measured number.
+**What it costs.** Any revision that only a listing ever showed is pinned, even if the next save of the same Drive user displaced it and no write of Aulora's did. Nothing Drive returns tells the two apart. [The sync README](../../rust/files/sync/README.md#what-a-busy-file-costs-in-pins) has the measured number, and rule 5 above keeps the last 60 places from it.
 
 ## Corrections to the plan
 

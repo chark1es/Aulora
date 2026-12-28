@@ -138,6 +138,38 @@ both!(choosing_what_drive_has_sends_nothing, |shared| {
     assert_eq!(world.fake.calls(Kind::StartUpload), sent);
 });
 
+/// The links that somebody who opens the file is shown.
+async fn shown(world: &World) -> Vec<String> {
+    let mut db = world.base.pool.acquire().await.unwrap();
+    let links = aulora_drive_sync::links_of(&mut db, &world.file);
+    links.await.unwrap()
+}
+
+// A finished copy is stopped for good. Shown with the file, it would ask for something that
+// nobody can do.
+both!(
+    a_copy_is_out_of_the_way_once_somebody_has_decided,
+    |shared| {
+        let world = diverged(shared).await;
+        let copy = world.copy().await;
+        assert!(copy.status().await.is_copy && !world.status().await.is_copy);
+        let both = [world.link.clone(), copy.link.clone()];
+        assert_eq!(shown(&world).await, both);
+        assert!(!world.status().await.copy.unwrap().over);
+        world.resolve(Choice::Head).await;
+        world.run().await;
+        converged(&world, A).await;
+        assert_eq!(shown(&world).await, both[..1]);
+        assert!(world.status().await.copy.unwrap().over);
+        // The next conflict takes the same one up again.
+        world.fake.edit(&world.drive_file, &pdf("synthetic-B2"));
+        world.save(&pdf("synthetic-A2")).await;
+        world.sync().await;
+        assert_eq!(shown(&world).await, both);
+        assert!(!world.status().await.copy.unwrap().over);
+    }
+);
+
 both!(keeping_both_forks_a_file_with_no_link, |shared| {
     let world = diverged(shared).await;
     let fork = format!("{:032x}", 0xf0_u32);

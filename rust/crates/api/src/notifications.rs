@@ -14,8 +14,8 @@ pub const REGISTER_DEVICE: &str = "/v2/push/device";
 pub enum Level {
     #[default]
     All,
-    /// Mentions, calls and what else is meant for this person. Not the comments
-    /// on a card that they follow.
+    /// What is meant for this person: mentions, conversations, calls and the like. Not
+    /// the other messages of a channel or thread, nor comments on a card that they follow.
     Mentions,
     Nothing,
 }
@@ -63,8 +63,10 @@ pub enum Dnd {
 /// Why something concerns a person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reason {
-    /// It was said in a channel that they are in.
+    /// It was said in a channel that they are in, or in a thread that they follow.
     Message,
+    /// It was said in a conversation with them, outside of its threads.
+    Direct,
     /// They are named, or it is only for them.
     Mention,
     /// `@everyone` or `@here`, and nothing else names them.
@@ -72,6 +74,23 @@ pub enum Reason {
     /// Something new on a card that they have or made. The quietest of all.
     Follow,
     Call,
+}
+
+impl Reason {
+    /// Why a message concerns someone whom it doesn't name. `direct` is a conversation, with
+    /// one person or with a group.
+    pub fn unnamed(direct: bool, in_thread: bool) -> Self {
+        if direct && !in_thread {
+            Self::Direct
+        } else {
+            Self::Message
+        }
+    }
+
+    /// Whether it is an ordinary message, which nobody is named in.
+    pub fn is_unnamed(self) -> bool {
+        matches!(self, Self::Message | Self::Direct)
+    }
 }
 
 /// What applies in one place. The server decides about wakes with it. Clients
@@ -424,7 +443,9 @@ macro_rules! requests {
 requests! { Command:
     /// Without a level, a channel follows the workspace and the workspace is
     /// at [`Level::All`]. If a channel is set to that itself, every reply in its threads
-    /// is announced as well, and not only those in threads that the person follows.
+    /// is announced as well, and not only those in threads that the person follows. With that
+    /// they join a channel that they aren't in yet, because nothing of it is announced to anybody
+    /// else, and a timeout refuses it. Whoever leaves the channel follows the workspace again.
     SetLevel("notifications.set_level") -> () {
         channel: Option<Id>,
         level: Option<Level>,
@@ -587,18 +608,19 @@ mod tests {
 
     #[test]
     fn each_level_and_do_not_disturb_have_their_reasons() {
-        use Reason::{Broadcast, Call, Mention, Message};
+        use Reason::{Broadcast, Call, Direct, Mention, Message};
+        const ALL: [Reason; 5] = [Message, Direct, Mention, Broadcast, Call];
         let wanted = |chosen| {
             let place = Effective::of(&level(chosen), None, NOW);
-            [Message, Mention, Broadcast, Call].map(|reason| place.wants(reason))
+            ALL.map(|reason| place.wants(reason))
         };
-        assert_eq!(wanted(Level::All), [true; 4]);
-        assert_eq!(wanted(Level::Mentions), [false, true, true, true]);
-        assert_eq!(wanted(Level::Nothing), [false; 4]);
-        let silent = |dnd: Dnd| [Message, Mention, Broadcast, Call].map(|r| dnd.silences(r));
-        assert_eq!(silent(Dnd::Broadcasts), [false, false, true, false]);
-        assert_eq!(silent(Dnd::AllButCalls), [true, true, true, false]);
-        assert_eq!(silent(Dnd::Everything), [true; 4]);
+        assert_eq!(wanted(Level::All), [true; 5]);
+        assert_eq!(wanted(Level::Mentions), [false, true, true, true, true]);
+        assert_eq!(wanted(Level::Nothing), [false; 5]);
+        let silent = |dnd: Dnd| ALL.map(|reason| dnd.silences(reason));
+        assert_eq!(silent(Dnd::Broadcasts), [false, false, false, true, false]);
+        assert_eq!(silent(Dnd::AllButCalls), [true, true, true, true, false]);
+        assert_eq!(silent(Dnd::Everything), [true; 5]);
     }
 
     #[test]

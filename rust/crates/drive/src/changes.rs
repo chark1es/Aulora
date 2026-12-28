@@ -46,7 +46,7 @@ impl Change {
         }
     }
 
-    /// Whether somebody could read a picture after it who can't now. Also if nobody knows.
+    /// Whether somebody could read a picture, a film or the like after it who can't now. Also if nobody knows.
     pub(crate) fn opens(&self, file: Option<&File>) -> bool {
         let (place, people) = match self {
             Self::Move(place) => (Some(place), None),

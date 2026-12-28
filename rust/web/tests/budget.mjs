@@ -59,9 +59,8 @@ const limits = [
   ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: connected accounts", /^part-connections\./, 31_000],
   ["Later: the calendar", /^part-calendar\./, 54_000],
-  // It was 38 kB before answers to invitations and changes of series. Set this to the measured
-  // size and 3 % with the first build that has them.
-  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 47_000],
+  // It was 38 kB before answers to invitations and changes of series. Measured at 50,450.
+  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 51_210],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
   // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
   ["Later: GitHub", /^part-github\./, 84_200],
@@ -108,7 +107,9 @@ const limits = [
   ["Later: lists of files", /^part-files\./, 30_000],
   ["Later: the pages of a PDF", /^part-pages\./, 26_000],
   ["Later: documents and slides", /^part-paper\./, 22_000],
-  ["Later: tables", /^part-sheet\./, 27_300],
+  // It was about 27,000 before it showed numbers as the format of their cell says. This is an estimate:
+  // make it 1.5 % above what the job `size` measures.
+  ["Later: tables", /^part-sheet\./, 31_500],
   ["Later: the versions of a file", /^part-versions\./, 15_500],
   ["Later: name, place and people of a file", /^part-file_dialog\./, 22_500],
   ["Later: what a search for files finds", /^part-hits\./, 9_000],
@@ -135,16 +136,18 @@ const waits = {
   // It is a group of the settings, and stands on their page.
   connections: ["Connected accounts", ["settings", "connections"], 787_300],
   // They open over the days, like a card over its board.
-  calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], 766_700],
+  calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], 780_200],
   // They open beside what is said about the file.
   paper: ["A document, by its link", ["file", "paper"], USUAL],
   sheet: ["A table, by its link", ["file", "paper", "sheet"], 726_100],
   versions: ["A file with its versions", ["file", "versions"], USUAL],
-  file_dialog: ["A file with its dialog", ["file", "file_dialog"], USUAL],
+  file_dialog: ["A file with its dialog", ["file", "file_dialog"], 713_500],
   hits: ["A search for files", ["files", "hits"], USUAL],
   google: ["Google Drive", ["files", "google"], 715_500],
   pages: ["A PDF, by its link", ["file", "pages"], USUAL],
   // Its stage and the engine follow whoever joins.
+  // Nobody opens only the engine. It comes with the stage.
+  call: ["The engine of a call", ["call"], 710_800],
   stage: ["A call, by its link", ["calls", "stage", "call"], 807_800],
   comings: ["Invites, bans and the log", ["comings"], USUAL],
   server: ["The server, for its owners", ["server"], USUAL],
