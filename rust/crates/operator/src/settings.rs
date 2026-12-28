@@ -1529,6 +1529,22 @@ mod tests {
     }
 
     #[test]
+    fn every_service_has_limits_with_a_setting_each() {
+        for file in [COMPOSE, COOLIFY] {
+            for (service, block) in services(file) {
+                let setting = crate::limits::setting(service).unwrap();
+                for (key, end) in [("mem_limit", "MEMORY_LIMIT"), ("cpus", "CPUS")] {
+                    let name = format!("{setting}_{end}");
+                    let default = find(&name).unwrap().default;
+                    let line = format!("    {key}: ${{{name}:-{default}}}\n");
+                    assert!(block.contains(&line), "{service} lacks {line}");
+                }
+                assert!(block.contains("    cpu_shares: "), "{service}");
+            }
+        }
+    }
+
+    #[test]
     fn every_foreign_image_is_pinned() {
         for file in [COMPOSE, COOLIFY] {
             for line in file.lines() {

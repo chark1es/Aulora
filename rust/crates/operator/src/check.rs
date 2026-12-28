@@ -3,7 +3,9 @@
 use crate::{
     env_file::{EnvFile, check_private},
     host::{Folder, Machine},
-    import, settings, vault,
+    import,
+    limits::{self, Usage},
+    settings, vault,
 };
 use anyhow::{Context, bail, ensure};
 use serde_json::Value;
@@ -180,6 +182,17 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         }
     }
     problems.extend(crate::push::problems(env));
+    for name in env.names() {
+        let limit = name
+            .strip_suffix("_MEMORY_LIMIT")
+            .or(name.strip_suffix("_CPUS"));
+        let ours = limit.is_some_and(|start| limits::SERVICES.iter().any(|(_, s)| *s == start));
+        if let Some(value) = get(name).filter(|_| ours)
+            && let Some(why) = limits::malformed(name, value)
+        {
+            problems.push(format!("{name} {why}"));
+        }
+    }
     let profiles = get("COMPOSE_PROFILES").unwrap_or_default();
     let on = |name: &str| profiles.split(',').any(|profile| profile.trim() == name);
     if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
@@ -285,6 +298,45 @@ fn stale(machine: &dyn Machine) -> anyhow::Result<Vec<String>> {
     Ok(made.map(|(name, _)| name).collect())
 }
 
+/// Services that reached a limit, or that ended and were started again. The server
+/// looks at itself, in `aulora doctor`.
+fn strained(machine: &dyn Machine) -> anyhow::Result<Vec<String>> {
+    let running = machine.docker(&["compose", "ps", "--quiet"], None)?;
+    let running: Vec<&str> = running.split_whitespace().collect();
+    if running.is_empty() {
+        return Ok(Vec::new());
+    }
+    let format = "{{.Id}} {{index .Config.Labels \"com.docker.compose.service\"}} \
+                  {{.RestartCount}}";
+    let facts = machine.docker(
+        &[&["inspect", "--format", format][..], &running].concat(),
+        None,
+    )?;
+    let mut found = Vec::new();
+    for line in facts.lines() {
+        let [id, service, restarts] = line.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        if restarts != "0" {
+            found.push(format!(
+                "{service} ended and was started again, {restarts} times. See: docker compose \
+                 logs {service}"
+            ));
+        }
+        let Some(setting) = limits::setting(service).filter(|_| service != "server") else {
+            continue;
+        };
+        // An image without any program can't say it.
+        let read = [&["exec", id, "cat"][..], &limits::FILES].concat();
+        let usage = machine.docker(&read, None).ok();
+        let usage = usage.and_then(|text| Usage::parse(&text));
+        if let Some(problem) = usage.and_then(|usage| usage.problem(setting)) {
+            found.push(format!("{service}: {problem}"));
+        }
+    }
+    Ok(found)
+}
+
 /// The address from outside: name, certificate, proxy and the right server.
 /// `Some` if it leads to this server, which isn't ready, and says why.
 fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<Option<String>> {
@@ -379,6 +431,10 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
             false,
         ),
         Err(e) => tell("changed settings", Err(e), false),
+    }
+    match strained(machine) {
+        Ok(found) => tell("limits", list(found, ""), false),
+        Err(e) => tell("limits", Err(e), false),
     }
     if vault::is_closed(machine, &env) {
         let why = "it is closed. The server goes on until its next start and then waits. Run \
@@ -479,6 +535,33 @@ mod tests {
         assert_eq!(stale(&fake).unwrap(), ["server"]);
         let nothing = Fake::new(|_| Ok(String::new()));
         assert_eq!(stale(&nothing).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_service_that_reached_its_limit_is_named() {
+        use crate::host::fake::Fake;
+        let fake = Fake::new(|call| {
+            Ok(if call == "compose ps --quiet" {
+                "id1 id2 id3".into()
+            } else if call.starts_with("inspect") {
+                "id1 postgres 0\nid2 minio 2\nid3 server 0".into()
+            } else if call.starts_with("exec id1 cat /sys/fs/cgroup/memory.max") {
+                "1073741824\noom_kill 1\nanon 5\n".into()
+            } else if call.starts_with("exec id3") {
+                panic!("the server looks at itself")
+            } else {
+                anyhow::bail!("it has no cat")
+            })
+        });
+        let found = strained(&fake).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("postgres") && found[0].contains("POSTGRES_MEMORY_LIMIT"));
+        assert!(found[1].contains("minio") && found[1].contains("2 times"));
+        let mut env = EnvFile::default();
+        let before = problems(&env).len();
+        env.set("POSTGRES_MEMORY_LIMIT", "2gb");
+        env.set("MINIO_CPUS", "2");
+        assert_eq!(problems(&env).len(), before + 1);
     }
 
     #[test]
