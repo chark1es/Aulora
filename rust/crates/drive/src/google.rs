@@ -32,7 +32,7 @@ pub struct Google {
     picks: Option<Vec<Picked>>,
     picking: bool,
     terms: Option<Terms>,
-    /// Of the picked file that somebody may link, by Drive's ID. Nothing if Drive didn't say.
+    /// Of the picked file that somebody may link, by Drive's ID. Or why Drive doesn't say.
     history: Option<(String, Result<DriveHistory, String>)>,
     affected: Option<Vec<AffectedLink>>,
     notices: Vec<Notice>,
