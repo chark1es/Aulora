@@ -26,7 +26,7 @@ use crate::{
         device::{AudioHost, Device, DeviceError, DeviceList},
         isolation::Disabled,
     },
-    camera::{CameraHost, CameraPath, EffectProvider, OpenCamera},
+    camera::{CameraHost, CameraPath, EffectProvider, OpenCamera, SelfView},
     control::{
         CallControl, CallId, CallKind, CallSnapshot, ChannelId, ClientId, Generation, Grant,
         JoinTarget, Joined, MediaFlags, Participant, PutOut, Refusal, Rights, SeatIdentity,
@@ -177,6 +177,9 @@ pub enum Problem {
     /// because sending the room unblurred is worse. Say so and ask. After a yes, set
     /// [`Settings::background_shown`], and turn it on again.
     BackgroundUnavailable,
+    /// This computer can't cover the background fast enough. The camera is off, and nobody
+    /// has seen the room. Turning it on tries again.
+    BackgroundTooSlow,
     /// The server doesn't let us send this, or no longer.
     NotPermitted(Source),
     /// The media server didn't take it, so others don't get it. The engine keeps
@@ -195,7 +198,7 @@ impl Problem {
         match self {
             Self::Microphone(_) => 0,
             Self::Speaker(_) => 1,
-            Self::Camera(_) | Self::BackgroundUnavailable => 2,
+            Self::Camera(_) | Self::BackgroundUnavailable | Self::BackgroundTooSlow => 2,
             Self::Share(_) => 3,
             Self::ShareSound(_) => 4,
             Self::Connection(_) => Self::CONNECTION,
@@ -361,6 +364,8 @@ enum Done {
     Microphone(u64, Result<Arc<dyn AudioSink>, TransportError>),
     CameraSink(u64, u64, Result<Arc<dyn VideoSink>, TransportError>),
     CameraOpen(u64, Result<OpenCamera, DeviceError>),
+    /// This computer can't cover the background fast enough.
+    CameraSlow(u64),
     Cameras(Vec<Device>),
     ShareSinks(u64, u64, Result<ShareSinks, TransportError>),
     /// The share goes out in another codec from now on.
@@ -1000,6 +1005,14 @@ impl Driver {
                 }
                 vec![]
             }
+            Done::CameraSlow(request) => {
+                if request == self.camera_request && self.uses_camera() {
+                    self.set_camera(false);
+                    self.test_camera(false);
+                    self.problem(Problem::BackgroundTooSlow);
+                }
+                vec![]
+            }
             Done::Cameras(cameras) => {
                 self.cameras = cameras;
                 vec![]
@@ -1599,7 +1612,7 @@ impl Driver {
             self.problem(Problem::NotPermitted(Source::Camera));
             return;
         }
-        if on && !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
+        if on && !self.covers_background() {
             self.problem(Problem::BackgroundUnavailable);
             return;
         }
@@ -1624,6 +1637,13 @@ impl Driver {
         self.shared.tiles.blank(&TileKey::OwnCamera);
     }
 
+    /// Returns false if the person's background has to be covered and can't be.
+    fn covers_background(&self) -> bool {
+        let anew = !self.uses_camera();
+        let effects = &*self.hosts.effects;
+        self.camera_path.apply(&self.settings, effects, anew)
+    }
+
     fn uses_camera(&self) -> bool {
         self.media.camera || self.testing_camera
     }
@@ -1633,7 +1653,7 @@ impl Driver {
         if on == self.testing_camera || on && self.session.call().is_some() {
             return;
         }
-        if on && !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
+        if on && !self.covers_background() {
             self.problem(Problem::BackgroundUnavailable);
             return;
         }
@@ -1655,10 +1675,15 @@ impl Driver {
         let size = camera_encoding(self.settings.video_resolution, Stage::Full).capture;
         let path = self.camera_path.clone();
         let shared = Arc::clone(&self.shared);
+        let done = self.done.clone();
         self.block(move || {
             drop(old);
+            let mut told = false;
             let sink = Box::new(move |frame: &mut I420Frame| {
-                path.picture(frame, |view| shared.tiles.push(&TileKey::OwnCamera, view));
+                let show = |view: &SelfView<'_>| shared.tiles.push(&TileKey::OwnCamera, view);
+                if path.picture(frame, show) && !std::mem::replace(&mut told, true) {
+                    let _ = done.send(Done::CameraSlow(request));
+                }
             });
             Done::CameraOpen(request, host.open(id.as_deref(), size, sink))
         });
@@ -1837,7 +1862,7 @@ impl Driver {
         if !self.uses_camera() {
             return;
         }
-        if !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
+        if !self.covers_background() {
             self.set_camera(false);
             self.test_camera(false);
             self.problem(Problem::BackgroundUnavailable);

@@ -12,7 +12,6 @@ use aulora_api::{
     chat::{MarkRead, Message, Pins},
 };
 use aulora_web_identity::run;
-use aulora_web_notices::ChannelNotices;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Dialog, For, Icon, IconButton, Menu, MenuItem, Show, icon, icons};
 use aulora_web_workspace::{LateDialog, copy, late, workspace};
@@ -275,12 +274,7 @@ impl ChannelMenu {
         let shell = workspace().shell();
         (move || {
             self.about.get().map(|id| {
-                let named = Signal::derive(move || format!("Notifications of {}", self.title()));
-                let channel = id.clone();
                 view! {
-                    <Dialog open=self.notices title=named>
-                        <ChannelNotices shell channel=channel.clone() />
-                    </Dialog>
                     <Search open=self.searching channel=Some(id.clone()) />
                     {late_message(
                         shell,
@@ -289,6 +283,15 @@ impl ChannelMenu {
                             open: self.pins,
                             channel: id.clone(),
                             show,
+                        },
+                    )}
+                    {late_message(
+                        shell,
+                        vec![self.notices],
+                        Late::Notices {
+                            open: self.notices,
+                            channel: id.clone(),
+                            title: Signal::derive(move || self.title()),
                         },
                     )}
                     {late(LateDialog::ChannelPeople {

@@ -202,7 +202,7 @@ pub fn menu_bar(state: MenuState) -> Vec<gpui::Menu> {
             "Window",
             vec![named("Minimize", "minimize"), named("Zoom", "zoom-window")],
         ),
-        bar("Help", vec![item("diagnostics")]),
+        bar("Help", vec![item("updates"), item("diagnostics")]),
     ]
 }
 

@@ -42,6 +42,14 @@ regexTarget = "line"
 regexes = ['const PASSWORD = "a-long-Fixture-passphrase-1";']
 
 [[allowlists]]
+description = "The same made-up password in the first version of a helper for the checks of calls, a synthetic fixture"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/apps/mobile-android/device/server/mira\.mjs$']
+regexTarget = "line"
+regexes = ['password: "a-long-Fixture-passphrase-1",']
+
+[[allowlists]]
 description = "The same made-up password in the first version of a helper for the iPhone's checks, a synthetic fixture"
 targetRules = ["generic-api-key"]
 condition = "AND"

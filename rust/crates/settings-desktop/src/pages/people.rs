@@ -1,5 +1,6 @@
 //! Roles, members, invites, bans and the audit log.
 
+use aulora_account::Lists;
 use aulora_api::{
     Id,
     access::{
@@ -11,7 +12,14 @@ use aulora_api::{
     identity::RecoverFactor,
     people::{GetProfile, Person},
 };
-use aulora_settings::{Field, Filter, May, NewInvite, Page, Why, parse_rights, words};
+use aulora_settings::{
+    Field, Filter, May, NewInvite, Page, Why, parse_rights,
+    terms::{BANS, TIMEOUTS, bad_code, uses},
+    words::{
+        self,
+        audit::{self, Speaker},
+    },
+};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
@@ -26,8 +34,7 @@ use crate::{
     when::{day, moment},
 };
 
-const HOUR: i64 = 60 * 60 * 1000;
-const DAY: i64 = 24 * HOUR;
+const DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// The highest first.
 fn all_roles(view: &View, form: &Form) -> Vec<Role> {
@@ -354,7 +361,7 @@ fn moderation(view: &mut View, form: &mut Form, member: &MemberView, name: &str,
             },
         ));
     } else {
-        for (words, time) in [("1 hour", HOUR), ("1 day", DAY), ("1 week", 7 * DAY)] {
+        for (words, time) in TIMEOUTS {
             let command = time_out(Some(time));
             buttons.push(button(
                 format!("timeout.{time}"),
@@ -387,6 +394,11 @@ fn moderation(view: &mut View, form: &mut Form, member: &MemberView, name: &str,
     );
     form.row("kick", "Remove from the workspace", "", vec![kick]);
 
+    // Nothing is chosen for them, because the longest one is for good.
+    let long = view.picked("ban").and_then(|words| {
+        let mut all = BANS.into_iter();
+        all.find(|(own, _)| *own == words)
+    });
     if bans.is_ok() {
         form.own(
             view,
@@ -394,20 +406,36 @@ fn moderation(view: &mut View, form: &mut Form, member: &MemberView, name: &str,
             "Reason for a ban, if you want to give one",
             None,
         );
+        form.choice(
+            "ban.long",
+            "How long a ban lasts",
+            &BANS.map(|(words, _)| (words, words)),
+            long.map_or("", |(words, _)| words),
+            Ok(()),
+            |view, value, cx| {
+                view.pick("ban", value.to_owned(), cx);
+            },
+        );
     }
+    let detail = match long {
+        Some((words, _)) => format!("How long: {}.", words.to_lowercase()),
+        None if bans.is_ok() => "Choose first how long.".to_owned(),
+        None => String::new(),
+    };
     let mut buttons = vec![];
-    for (words, time) in [("Ban for a week", Some(7 * DAY)), ("Ban for good", None)] {
-        let banned = user.clone();
+    // Without the right the button is there with the reason.
+    let long = long.or(bans.is_err().then_some(BANS[0]));
+    if let Some((words, time)) = long {
         buttons.push(asked(
-            words,
-            words,
+            "ban",
+            "Ban",
             bans,
-            format!("Ban {name}?"),
+            format!("Ban {name}? {words}."),
             "They are removed, and no invite lets them back in.",
             move |view, cx| {
                 let reason = view.value("reason", cx).trim().to_owned();
                 let command = BanUser {
-                    user: banned.clone(),
+                    user: user.clone(),
                     reason: (!reason.is_empty()).then_some(reason),
                     duration_ms: time,
                 };
@@ -415,7 +443,7 @@ fn moderation(view: &mut View, form: &mut Form, member: &MemberView, name: &str,
             },
         ));
     }
-    form.row("ban", "Ban", "", buttons);
+    form.row("ban", "Ban", detail, buttons);
 }
 
 fn owners(view: &mut View, form: &mut Form, member: &MemberView, name: &str) {
@@ -649,17 +677,29 @@ fn new_invite(view: &mut View, form: &mut Form) {
         },
     );
     let make: Act = Rc::new(|view, _, cx| {
+        let kind = match view.picked("invite") {
+            Some("email") => InviteKind::Email,
+            Some("code") => InviteKind::Code,
+            _ => InviteKind::Link,
+        };
+        let code = view.value("code", cx);
+        if kind == InviteKind::Code
+            && let Some(problem) = bad_code(&code)
+        {
+            return view.say(problem, cx);
+        }
+        // A mail works once, whatever was typed before for something else.
+        let max_uses = match uses(&view.value("uses", cx)) {
+            _ if kind == InviteKind::Email => None,
+            Ok(uses) => uses,
+            Err(problem) => return view.say(problem, cx),
+        };
         let now = view.server_time(cx);
         let text = |key: &str| Some(view.value(key, cx)).filter(|text| !text.trim().is_empty());
         let new = NewInvite {
-            kind: match view.picked("invite") {
-                Some("email") => InviteKind::Email,
-                Some("code") => InviteKind::Code,
-                _ => InviteKind::Link,
-            },
-            code: text("code"),
-            // Something that is no number isn't sent, and the server's default counts.
-            max_uses: text("uses").and_then(|uses| uses.trim().parse().ok()),
+            kind,
+            code: Some(code),
+            max_uses,
             expires: match view.picked("expires") {
                 Some("day") => Expiry::At(now + DAY),
                 Some("month") => Expiry::At(now + 30 * DAY),
@@ -795,18 +835,30 @@ pub fn bans(view: &mut View, form: &mut Form) {
     form.more(view, &question);
 }
 
-/// Groups of actions, by how their names begin.
-const GROUPS: [(&str, &str); 9] = [
-    ("", "Everything"),
-    ("member.", "Members"),
-    ("role.", "Roles"),
-    ("channel.", "Channels"),
-    ("invite.", "Invites"),
-    ("bot.", "Bots"),
-    ("webhook.", "Webhooks"),
-    ("server.", "Workspace"),
-    ("instance.", "Server"),
-];
+/// Says the names as they are now.
+struct Names<'a>(&'a Lists);
+
+impl Speaker for Names<'_> {
+    fn name(&self, kind: audit::Kind, id: &Id) -> Option<String> {
+        let Self(lists) = self;
+        match kind {
+            audit::Kind::Person => lists.name_of(id).map(str::to_owned),
+            audit::Kind::Role => {
+                let role = lists.roles().iter().find(|role| role.id == *id)?;
+                Some(role.name.clone())
+            }
+            audit::Kind::Channel => lists.channel(id).map(|channel| lists.title(channel)),
+            audit::Kind::Category => {
+                let mut all = lists.categories().iter();
+                Some(all.find(|category| category.id == *id)?.name.clone())
+            }
+        }
+    }
+
+    fn time(&self, at: i64) -> String {
+        moment(at)
+    }
+}
 
 pub fn audit(view: &mut View, form: &mut Form) {
     let page = Page::Audit;
@@ -815,7 +867,7 @@ pub fn audit(view: &mut View, form: &mut Form) {
     form.choice(
         "group",
         "What",
-        &GROUPS,
+        &audit::GROUPS.map(|(words, group)| (group, words)),
         &action,
         Ok(()),
         |view, value, cx| {
@@ -879,26 +931,15 @@ pub fn audit(view: &mut View, form: &mut Form) {
             Some(actor) => called(view, actor, form.cx),
             None => "The server".into(),
         };
-        let target = entry.target.as_deref();
-        let person = target.and_then(Id::new);
         let known = about(view, form.cx, |account, _| {
-            let person = person.as_ref()?;
-            let channel = account
-                .lists
-                .channel(person)
-                .and_then(|one| one.name.clone());
-            channel.or(account.lists.name_of(person).map(str::to_owned))
+            let names = Names(&account.lists);
+            (audit::about(entry, &names), audit::details(entry, &names))
         });
-        let known = known.ok().flatten();
+        let (target, lines) = known.unwrap_or_default();
         let mut detail = vec![moment(entry.at)];
-        detail.extend(known.or(target.map(str::to_owned)));
-        if entry
-            .metadata
-            .as_object()
-            .is_some_and(|all| !all.is_empty())
-        {
-            detail.push(entry.metadata.to_string());
-        }
+        // Whatever has no name any more is still told apart by its ID.
+        detail.extend(target.or(entry.target.clone()));
+        detail.extend(lines);
         let words = format!("{by}: {}", words::action(&entry.action));
         form.row(&entry.id, words, detail.join(" · "), vec![]);
     }

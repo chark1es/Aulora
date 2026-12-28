@@ -154,6 +154,18 @@ pub fn run<C: Command>(shell: Shell, command: C, done: impl FnOnce(C::Output) + 
     run_as(shell, C::NAME, args, Box::new(done));
 }
 
+/// Deletes the account. Whatever comes of it, the shell clears this browser if the account is
+/// or may be gone.
+pub(crate) fn delete_account(shell: Shell) {
+    spawn_local(async move {
+        if let Err(failure) = with_proof(|| shell.delete_account()).await
+            && failure.code != Code::SignInRequired
+        {
+            shell.tell(failure.message);
+        }
+    });
+}
+
 #[component]
 pub(crate) fn Prove(shell: Shell) -> impl IntoView {
     let prover = PROVER.get().expect("begin ran first");

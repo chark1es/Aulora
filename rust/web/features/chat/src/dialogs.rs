@@ -9,7 +9,10 @@ use crate::{
     search::{Hits, Hunt},
 };
 use aulora_api::Id;
+use aulora_web_notices::ChannelNotices;
 use aulora_web_shell::{Shell, on_first_use};
+use aulora_web_ui::Dialog;
+use aulora_web_workspace::workspace;
 use leptos::prelude::*;
 
 /// What the part has to draw. It finds this in the context.
@@ -21,6 +24,13 @@ pub(crate) enum Late {
         open: RwSignal<bool>,
         channel: Id,
         show: Callback<Id>,
+    },
+    /// How much someone hears of a channel.
+    Notices {
+        open: RwSignal<bool>,
+        channel: Id,
+        /// What the channel is called.
+        title: Signal<String>,
     },
     /// What can be done with one message, correcting it, and deleting it.
     /// In a box, because it is many times as large as the others.
@@ -42,6 +52,20 @@ pub fn dialog() -> AnyView {
             channel,
             show,
         }) => view! { <PinList open channel show /> }.into_any(),
+        Some(Late::Notices {
+            open,
+            channel,
+            title,
+        }) => {
+            let shell = workspace().shell();
+            let title = Signal::derive(move || format!("Notifications of {}", title.get()));
+            view! {
+                <Dialog open title>
+                    <ChannelNotices shell channel=channel.clone() />
+                </Dialog>
+            }
+            .into_any()
+        }
         Some(Late::Message(actions)) => {
             let actions = *actions;
             view! { <MessageDialogs actions /> }.into_any()

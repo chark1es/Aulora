@@ -81,6 +81,7 @@ These were checked because they may look like changes.
 | A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
 | Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
 | Tokens let an old connection of the same person in. | Each entry has an identity of its own, and the earlier one is refused. | Nobody | Nothing |
+| A picture of one's own could stand behind one in calls. | It still can. The desktop app doesn't bring it along, because 1.x keeps it to itself. The room is blurred until they choose it once more, and the settings say so. | People who had such a picture in the desktop app | Nothing |
 | A call could last without its media server. | It ends after five minutes, if neither the server nor any app in it reaches LiveKit. | People in a call during a long outage | Nothing |
 
 ### New
@@ -222,6 +223,16 @@ sign-in stops the move.
 | A profile picture or logo could be an SVG. | It is a PNG now, up to 512 pixels wide or high, and 1024 for the logo. Its words are set in DM Sans if they were text. One with letters outside the Latin alphabet, another picture in it or unusual parts stays an SVG, which can be saved but isn't shown. | People with such a picture. The report names each stored file and says what became of it. | Upload it again as PNG if it isn't shown or looks wrong. |
 | A mail with an invite could still be waiting. | Nobody sends it, and the list says so. | People who were invited shortly before the move. | Make a new invite, or finish the queue before the move. |
 | Several bans of one person could exist, and any of them counted. | One remains, the one that lasts longest. | Nobody. | Nothing. |
+
+## Moving to the new app
+
+[The handoff](client-handoff.md) has what 1.9.2 leaves for 2.0, and how the apps read it.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| The apps could use a server at an address with a path, such as `https://example.com/team`, if a proxy was made for it. | A server has a host of its own, or a port. | People with such a workspace. The desktop names it and says to ask for the new address. | Give the server a host of its own before the move. |
+| The apps could use `http://` in the local network and over Tailscale. | Only for a server on the same device. Everything else needs `https://`. | The same | [Set up a certificate](../../rust/deploy/README.md#tls-and-addresses). |
+| Every version read its own store. | The desktop reads only what 1.9.2 has written down. | Whoever installs 2.0 by hand over an older app. The first page says how to get workspaces and unsent messages back. | Tell people to update to 1.9.2 first. |
 
 ## Chat
 
