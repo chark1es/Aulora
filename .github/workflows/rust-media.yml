@@ -1,23 +1,13 @@
 name: Rust call engine
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/crates/media/**"
-      - "rust/crates/person/**"
-      - "rust/m0e/**"
-      - "rust/deny.toml"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-media.yml"
-  pull_request:
-    paths:
-      - "rust/crates/media/**"
-      - "rust/crates/person/**"
-      - "rust/m0e/**"
-      - "rust/deny.toml"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-media.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
+    inputs:
+      quick:
+        description: Only what rust-quick.yml wants for each push
+        type: boolean
+        default: false
   merge_group:
   workflow_dispatch:
     inputs:
@@ -99,7 +89,7 @@ jobs:
 
   desktop:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -155,7 +145,7 @@ jobs:
   phones:
     # Compiles the foreground sound of the phones. Nothing runs here.
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -205,7 +195,7 @@ jobs:
     # A real LiveKit server with synthetic media. The full runs on real devices
     # are the owner's: see rust/m0e/README.md.
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

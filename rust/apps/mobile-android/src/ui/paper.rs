@@ -14,11 +14,17 @@ use aulora_screens::{
     view::{self, Action, Row, Typed},
 };
 use aulora_tokens::{Size, space};
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
-use jni::{Env, errors::Result, refs::Global, sys::jint};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jfloat, jint},
+};
 
 use super::{
     FIRST_BUTTON,
+    page::PageTouches,
     parts::{Buttons, Line, NAMES, Names},
     row::{self, Faces, Ids},
     say_status, status_line,
@@ -209,12 +215,10 @@ struct Saved {
     line: Line,
     /// How much of the screen it takes. The sentence can need several lines.
     height: Cell<jint>,
-    /// Says when it has its place on the screen.
-    layout: Global<LayoutListener<'static>>,
 }
 
 impl Saved {
-    fn new(env: &mut Env, host: &Host, number: jint, root: &LinearLayout) -> Result<Self> {
+    fn new(env: &mut Env, host: &Host, root: &LinearLayout) -> Result<Self> {
         let style = &host.style;
         let context: &Context = host.activity.as_ref();
         let place = LinearLayout::new(env, context)?;
@@ -229,15 +233,10 @@ impl Saved {
         own.set_minimum_height(env, least)?;
         add(env, &place, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         add(env, root, &place, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        let layout = LayoutListener::new(env, host.id, number)?;
-        let root: &View = root.as_ref();
-        root.get_view_tree_observer(env)?
-            .add_on_global_layout_listener(env, &layout)?;
         Ok(Self {
             place: env.new_global_ref(&place)?,
             line: Line::new(env, &text)?,
             height: Cell::new(least),
-            layout: env.new_global_ref(&layout)?,
         })
     }
 
@@ -298,8 +297,7 @@ pub struct PaperScreen {
     /// There are as many as there ever were rows.
     views: RefCell<Vec<Global<View<'static>>>>,
     faces: Faces,
-    later: Global<Later<'static>>,
-    waiting: Cell<bool>,
+    touches: PageTouches,
     /// Someone has just opened it, and wasn't sent into a field yet.
     is_new: Cell<bool>,
     /// The field to go to, once the window can open the keyboard.
@@ -323,19 +321,13 @@ impl PaperScreen {
             goes_back: shape.goes_back,
         };
         let frame = Frame::new(env, host, number, &heading, style.palette.bg)?;
-        let scroll = ScrollView::new(env, context)?;
-        add(env, &frame.root, &scroll, MATCH_PARENT, 0, 1.)?;
         let all = LinearLayout::new(env, context)?;
         all.set_orientation(env, VERTICAL)?;
-        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
-        let group: &ViewGroup = scroll.as_ref();
-        let child: &View = all.as_ref();
-        group.add_view(env, child, &layout)?;
-
         let written = LinearLayout::new(env, context)?;
         written.set_orientation(env, VERTICAL)?;
         style.pad(env, written.as_ref(), 4, 2)?;
         add(env, &all, &written, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let touches = PageTouches::on(env, host, number, (&frame.root, &all), &written)?;
         let status = status_line(env, host)?;
         style.pad(env, status.as_ref(), 0, 2)?;
         add(env, &written, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
@@ -353,13 +345,12 @@ impl PaperScreen {
         add(env, &all, &column, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let is_long = page.fields.last().is_some_and(|field| field.is_long);
         let saved = if is_long {
-            Some(Saved::new(env, host, number, &frame.root)?)
+            Some(Saved::new(env, host, &frame.root)?)
         } else {
             None
         };
         let formats = new_formats(env, host, &frame.click)?;
         add(env, &frame.root, &formats, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        let later = Later::new(env, host.id, number)?;
         Ok(Self {
             app,
             at: shape.paper.clone(),
@@ -374,8 +365,7 @@ impl PaperScreen {
             rows: RefCell::default(),
             views: RefCell::default(),
             faces: Faces::default(),
-            later: env.new_global_ref(&later)?,
-            waiting: Cell::new(false),
+            touches,
             is_new: Cell::new(true),
             goes_to: Cell::new(None),
             base: Base::new(env, frame)?,
@@ -434,10 +424,7 @@ impl PaperScreen {
     /// The caret and the word that is being composed come after the text, so this waits for
     /// them.
     fn soon(&self, env: &mut Env) -> Result<()> {
-        if !self.waiting.replace(true) {
-            self.base.root.post(env, &self.later)?;
-        }
-        Ok(())
+        self.touches.soon(env)
     }
 
     fn show_rows(&self, env: &mut Env, host: &Host, new: Vec<Row>) -> Result<()> {
@@ -510,6 +497,19 @@ impl PaperScreen {
         self.rows.borrow().get(at).cloned()
     }
 
+    /// What the row or the button with this name does, wherever it is now.
+    fn named(&self, env: &mut Env, name: i64, is_more: bool) -> Result<Option<Action>> {
+        let row = {
+            let rows = self.rows.borrow();
+            rows.iter().find(|row| row.id == name).cloned()
+        };
+        match row {
+            Some(row) if is_more => Ok(row.more),
+            Some(row) => Ok(row.tap.map(|(action, _)| action)),
+            None => self.buttons.named(env, name, self.touches.across()),
+        }
+    }
+
     fn act(&self, env: &mut Env, action: &Action) -> Result<()> {
         // What was typed last belongs to it.
         self.tell(env)?;
@@ -547,6 +547,27 @@ impl Screen for PaperScreen {
         {
             self.base.root.request_apply_insets(env)?;
         }
+        let rows = self.rows.borrow();
+        let views = self.views.borrow();
+        let views = views.iter().map(|view| &**view);
+        let rows = rows.iter().map(|row| row.id).zip(views);
+        let column: &View = self.column.as_ref();
+        self.touches
+            .laid_out(env, &self.buttons, Some(column), rows)
+    }
+
+    fn touched(
+        &self,
+        env: &mut Env,
+        _: &Host,
+        action: jint,
+        place: (jfloat, jfloat),
+    ) -> Result<Goes> {
+        self.touches.touched(env, action, place)
+    }
+
+    fn page_scrolled(&self, _: &mut Env, by: jint) -> Result<()> {
+        self.touches.scrolled(by);
         Ok(())
     }
 
@@ -577,13 +598,7 @@ impl Screen for PaperScreen {
 
     fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
         let told = self.tell(env);
-        self.base.root.remove_callbacks(env, &self.later)?;
-        if let Some(saved) = &self.saved {
-            self.base
-                .root
-                .get_view_tree_observer(env)?
-                .remove_on_global_layout_listener(env, &saved.layout)?;
-        }
+        self.touches.close(env)?;
         self.base.close(env, host)?;
         told
     }
@@ -593,6 +608,19 @@ impl Screen for PaperScreen {
     }
 
     fn click(&self, env: &mut Env, _: &Host, id: jint, _: &View) -> Result<()> {
+        // What is below the page doesn't move with it.
+        match id {
+            UNDO | REDO => return self.undo(env, id == REDO),
+            FIRST_FORMAT..FIRST_NAME => return self.mark(env, id - FIRST_FORMAT),
+            _ => {}
+        }
+        let is_name = (FIRST_NAME..FIRST_ROW).contains(&id);
+        if let Some(name) = self.touches.take(is_name) {
+            return match self.named(env, name, id >= FIRST_MORE)? {
+                Some(action) => self.act(env, &action),
+                None => Ok(()),
+            };
+        }
         let action = match id {
             FIRST_MORE.. => self.row(id - FIRST_MORE).and_then(|row| row.more),
             FIRST_ROW..FIRST_MORE => {
@@ -610,8 +638,6 @@ impl Screen for PaperScreen {
                 self.tell(env)?;
                 return self.app.take_offer(env, &self.at, at, &name);
             }
-            UNDO | REDO => return self.undo(env, id == REDO),
-            FIRST_FORMAT..FIRST_NAME => return self.mark(env, id - FIRST_FORMAT),
             _ => self.buttons.action(id),
         };
         match action {
@@ -621,9 +647,13 @@ impl Screen for PaperScreen {
     }
 
     fn hold(&self, env: &mut Env, _: &Host, view: &View) -> Result<bool> {
-        let row = self.row(view.get_id(env)? - FIRST_ROW);
+        let hit = self.row(view.get_id(env)? - FIRST_ROW);
+        let row = self.touches.meant().row(hit.as_ref(), &self.rows.borrow());
         match row.and_then(|row| row.more) {
-            Some(action) => self.act(env, &action).map(|()| true),
+            Some(action) => {
+                self.touches.take(false);
+                self.act(env, &action).map(|()| true)
+            }
             None => Ok(false),
         }
     }
@@ -633,12 +663,16 @@ impl Screen for PaperScreen {
     }
 
     fn later(&self, env: &mut Env) -> Result<()> {
-        self.waiting.set(false);
+        let is_free = self.touches.later(env)?;
         if let Some(at) = self.goes_to.take() {
             self.go_to(env, at)?;
         }
         self.tell(env)?;
-        self.app.load_pictures(env)
+        self.app.load_pictures(env)?;
+        if is_free {
+            Host::refresh_all(env)?;
+        }
+        Ok(())
     }
 
     fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
@@ -665,7 +699,11 @@ impl Screen for PaperScreen {
         if page.starts_in.is_some() && self.is_new.replace(false) {
             self.goes_to.set(page.starts_in);
         }
-        self.buttons.show(env, host, &page.buttons)?;
+        // They stay for a finger, and the fields go on.
+        let holds = self.touches.holds();
+        if !holds {
+            self.buttons.show(env, host, &page.buttons)?;
+        }
         if self.has_formats.replace(page.has_marks) != page.has_marks {
             show_if(env, self.formats.as_ref(), page.has_marks)?;
             self.base.root.request_apply_insets(env)?;
@@ -675,7 +713,9 @@ impl Screen for PaperScreen {
         };
         say_status(env, &self.status, view.status.as_deref())?;
         self.buttons.wait(env, view.busy)?;
-        self.show_rows(env, host, view.rows)?;
+        if !holds {
+            self.show_rows(env, host, view.rows)?;
+        }
         self.faces.arrive(env, &self.app)?;
         self.soon(env)
     }

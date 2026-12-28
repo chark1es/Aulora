@@ -9,11 +9,12 @@ use std::{
 
 use aulora_api::{Id, board::MAX_COLUMNS};
 use aulora_screens::{
+    aim::Meant,
     board::{Wall as Shown, Walled},
     view::{self, Action, Typed},
 };
 use aulora_tokens::{Color, Size};
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
@@ -21,7 +22,7 @@ use jni::{
     sys::{jfloat, jint, jlong},
 };
 
-use super::{FIRST_BUTTON, parts::Buttons, say_status, status_line};
+use super::{FIRST_BUTTON, parts::Buttons, say_status, status_line, touches::Touches};
 use crate::{android::*, app::App};
 
 /// Every card, the button at its end, and the one that makes a card.
@@ -46,6 +47,7 @@ pub struct Wall {
     account: u64,
     board: Id,
     list: List,
+    touches: Touches,
     status: Global<TextView<'static>>,
     /// What the filter leaves out.
     sifted: Global<TextView<'static>>,
@@ -116,7 +118,7 @@ impl Wall {
         add(env, &frame.root, &sifted, MATCH_PARENT, WRAP_CONTENT, 0.)?;
 
         let list = List::new(env, host, number, &frame.root, &shape.title, false)?;
-        list.watch_touches(env, host, number)?;
+        let touches = Touches::on(env, host, number, &list)?;
         let button = style.button(env, context, ADD, "Add a card", None, &frame.click)?;
         show_if(env, button.as_ref(), false)?;
         add(env, &frame.root, &button, MATCH_PARENT, WRAP_CONTENT, 0.)?;
@@ -126,6 +128,7 @@ impl Wall {
             account,
             board: board.clone(),
             list,
+            touches,
             status: env.new_global_ref(&status)?,
             sifted: env.new_global_ref(&sifted)?,
             strip: env.new_global_ref(&strip)?,
@@ -145,10 +148,18 @@ impl Wall {
         self.app.walled(self.account, &self.board, &column, at)
     }
 
-    /// The card that this view is, or is in.
+    /// The card that somebody meant who touched this view: the one that it is, or is in, or
+    /// another one if they have just moved. Nothing if that one is gone.
     fn card_of(&self, env: &mut Env, view: &View) -> Result<Option<Walled>> {
-        let at = self.list.position(env, view)?;
+        let at = match self.touches.meant() {
+            Meant::Now => self.list.position(env, view)?,
+            Meant::Row(id) => self.place(id),
+        };
         Ok(at.and_then(|at| self.card(at)))
+    }
+
+    fn place(&self, id: jlong) -> Option<usize> {
+        self.keys.borrow().iter().position(|key| key.0 == id)
     }
 
     fn act(&self, env: &mut Env, action: Option<Action>) -> Result<()> {
@@ -168,6 +179,7 @@ impl Wall {
         };
         self.app
             .show_column(env, (self.account, &self.board), &head.column)?;
+        self.touches.begin_anew();
         say(env, self.list.view(), &head.spoken)
     }
 
@@ -248,12 +260,16 @@ impl Screen for Wall {
             _ if id >= FIRST_NAME => return self.go_to(env, (id - FIRST_NAME) as usize),
             _ => self.buttons.action(id),
         };
+        self.touches.take();
         self.act(env, action)
     }
 
     fn hold(&self, env: &mut Env, _: &Host, view: &View) -> Result<bool> {
         let more = self.card_of(env, view)?.and_then(|card| card.more);
         let does = more.is_some();
+        if does {
+            self.touches.take();
+        }
         self.act(env, more)?;
         Ok(does)
     }
@@ -264,7 +280,8 @@ impl Screen for Wall {
         host: &Host,
         action: jint,
         (x, y): (jfloat, jfloat),
-    ) -> Result<bool> {
+    ) -> Result<Goes> {
+        let goes = self.touches.touched(env, &self.list, action, y)?;
         match (action, self.touch.get()) {
             (DOWN, _) => self.touch.set(Some((x, y))),
             (MOVE, Some((from_x, from_y))) => {
@@ -278,12 +295,12 @@ impl Screen for Wall {
                     if let Some(to) = to {
                         self.go_to(env, to)?;
                     }
-                    return Ok(true);
+                    return Ok(Goes::Nowhere);
                 }
             }
             _ => {}
         }
-        Ok(false)
+        Ok(goes)
     }
 
     fn rows(&self) -> usize {
@@ -363,13 +380,27 @@ impl Screen for Wall {
     }
 
     fn scroll_state(&self, env: &mut Env, state: jint) -> Result<()> {
+        let id = |at| self.row_id(at);
+        self.touches.scroll_state(env, &self.list, state, id)?;
         self.list.scroll_state(env, state)
+    }
+
+    fn scrolled(&self, env: &mut Env) -> Result<()> {
+        self.touches.scrolled();
+        self.list.scrolled(env, false)?;
+        self.list.soon(env)
+    }
+
+    fn later(&self, env: &mut Env) -> Result<()> {
+        self.list.ready();
+        self.touches.later(env, &self.list, |at| self.row_id(at))
     }
 
     fn laid_out(&self, env: &mut Env, host: &Host) -> Result<()> {
         let rows = self.rows();
-        let place = |id| self.keys.borrow().iter().position(|key| key.0 == id);
-        self.list.laid_out(env, &host.style, rows, place)
+        self.list
+            .laid_out(env, &host.style, rows, |id| self.place(id))?;
+        self.touches.laid_out(env, &self.list, |at| self.row_id(at))
     }
 
     fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {

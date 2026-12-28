@@ -7,55 +7,12 @@ name: Rust Android app with calls
 #
 # rust-android.yml checks the app without LiveKit. So this is only for what calls are made of.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/apps/mobile-android/Cargo.toml"
-      - "rust/apps/mobile-android/build.rs"
-      - "rust/apps/mobile-android/build.sh"
-      - "rust/apps/mobile-android/check-apk.sh"
-      - "rust/apps/mobile-android/device/checks/call.rs"
-      - "rust/apps/mobile-android/device/server/**"
-      - "rust/apps/mobile-android/ndk.sh"
-      - "rust/apps/mobile-android/manifests/calls.xml"
-      - "rust/apps/mobile-android/packaging/**"
-      - "rust/apps/mobile-android/src/call.rs"
-      - "rust/apps/mobile-android/src/camera.rs"
-      - "rust/apps/mobile-android/src/canvas.rs"
-      - "rust/apps/mobile-android/src/screen.rs"
-      - "rust/apps/mobile-android/src/small.rs"
-      - "rust/apps/mobile-android/src/ui/call.rs"
-      - "rust/apps/mobile-android/src/ui/stage.rs"
-      - "rust/crates/calls/**"
-      - "rust/crates/media/**"
-      - "rust/crates/screens/src/calling.rs"
-      - ".github/workflows/rust-android-calls.yml"
-  pull_request:
-    paths:
-      - "rust/apps/mobile-android/Cargo.toml"
-      - "rust/apps/mobile-android/build.rs"
-      - "rust/apps/mobile-android/build.sh"
-      - "rust/apps/mobile-android/check-apk.sh"
-      - "rust/apps/mobile-android/device/checks/call.rs"
-      - "rust/apps/mobile-android/device/server/**"
-      - "rust/apps/mobile-android/ndk.sh"
-      - "rust/apps/mobile-android/manifests/calls.xml"
-      - "rust/apps/mobile-android/packaging/**"
-      - "rust/apps/mobile-android/src/call.rs"
-      - "rust/apps/mobile-android/src/camera.rs"
-      - "rust/apps/mobile-android/src/canvas.rs"
-      - "rust/apps/mobile-android/src/screen.rs"
-      - "rust/apps/mobile-android/src/small.rs"
-      - "rust/apps/mobile-android/src/ui/call.rs"
-      - "rust/apps/mobile-android/src/ui/stage.rs"
-      - "rust/crates/calls/**"
-      - "rust/crates/media/**"
-      - "rust/crates/screens/src/calling.rs"
-      - ".github/workflows/rust-android-calls.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: rust-android-calls-${{ github.ref }}
+  group: rust-android-calls-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -150,7 +107,7 @@ jobs:
       - run: cargo build --locked -p aulora-backend --bin aulora
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server
+          name: android-calls-server
           path: rust/target/debug/aulora
           if-no-files-found: error
           retention-days: 7
@@ -194,7 +151,7 @@ jobs:
           bun-version: 1.4.4
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: server
+          name: android-calls-server
           path: rust/target/server
       - name: Install the pinned SDK packages and the emulator
         run: |

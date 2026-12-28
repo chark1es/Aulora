@@ -33,8 +33,8 @@ It ends before `publish` and keeps `release-files` and `release-images` for 30 d
 
 1. somebody starts it on a **tag** `aulora-2.…` of a commit on `main`,
 2. and **types that tag**,
-3. **every workflow has passed on exactly that commit**. Those with path filters may not have run there:
-   `plan` prints the command for each,
+3. **every workflow has passed on exactly that commit, by its own name**. Only `CI` runs there by itself, and the
+   nightly "Rust tests" don't count. `plan` prints the command for each. Start them all once the tag exists,
 4. the environment `rust-release` **has a reviewer**. GitHub makes a missing environment by itself and lets
    everything pass, so `plan` asks for the reviewer first,
 5. that person **agrees**, after they have seen the files. Only then does a job see the signing key.

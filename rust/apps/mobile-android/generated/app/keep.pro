@@ -3,6 +3,7 @@
 -keep class dev.spwnd.aulora.ui.RowAdapter { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.ScrollListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.SwipeListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.ui.PageScroll { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.ButtonListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.CopyListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.SearchListener { <init>(...); native <methods>; }

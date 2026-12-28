@@ -1,28 +1,14 @@
 name: Rust iPhone app with a server
 
-# The app in a simulator, against the real server. It takes long and Macs are few, so it runs
-# when the checks or what starts the server change, on main, and by hand. rust-ios.yml is the
-# quick one, for each change of the app.
+# The app in a simulator, against the real server. It takes long and Macs are few.
+# rust-ios.yml is the quicker one.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/apps/mobile-ios/**"
-      - "rust/crates/screens/**"
-      - "rust/crates/ui-uikit/**"
-      - ".github/workflows/rust-ios-server.yml"
-  pull_request:
-    paths:
-      - "rust/apps/mobile-ios/device/**"
-      - "rust/apps/mobile-android/device/server/people.mjs"
-      - "rust/apps/mobile-android/device/server/photo.mjs"
-      - "rust/web/tests/certificate.sh"
-      - "rust/web/tests/real/stage.mjs"
-      - ".github/workflows/rust-ios-server.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: rust-ios-server-${{ github.ref }}
+  group: rust-ios-server-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

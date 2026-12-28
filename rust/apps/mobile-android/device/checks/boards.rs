@@ -18,7 +18,7 @@ const TITLE: &str = "Title";
 const DESCRIPTION: &str = "Description";
 
 /// Another name each time, because the same server is there for the next run too.
-fn once(name: &str) -> String {
+pub(super) fn once(name: &str) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_secs());
     format!("{name} {}", now % 100_000)

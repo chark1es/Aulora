@@ -12,7 +12,7 @@ use jni::{
 };
 
 use crate::{
-    android::{Activity, Bundle, Intent, MainActivity, PrintWriter},
+    android::{Activity, Bundle, Intent, MainActivity, MotionEvent, PrintWriter},
     app::{self, App},
     call, notices,
 };
@@ -206,6 +206,20 @@ pub fn on_back_pressed<'local>(
     match app::running().and_then(|app| app.host(id)) {
         Some(host) => host.go_back(env),
         None => Ok(()),
+    }
+}
+
+/// Before anything in the window gets it.
+pub fn dispatch_touch_event<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+    touch: MotionEvent<'local>,
+) -> Result<jboolean> {
+    match app::running() {
+        Some(app) => app.keeps(env, id, &touch),
+        None => Ok(false),
     }
 }
 

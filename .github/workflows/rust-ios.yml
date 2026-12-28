@@ -1,19 +1,10 @@
 name: Rust iPhone app
 
-# Only for changes to the iPhone app itself, because Macs are few. rust-shell.yml compiles and
-# lints it for every other change.
+# The app in a simulator, without a server. The job `shell` in rust-shell.yml compiles and lints
+# it too, on a Mac.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/apps/mobile-ios/**"
-      - "rust/crates/ui-uikit/**"
-      - ".github/workflows/rust-ios.yml"
-  pull_request:
-    paths:
-      - "rust/apps/mobile-ios/**"
-      - "rust/crates/ui-uikit/**"
-      - ".github/workflows/rust-ios.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:

@@ -9,11 +9,12 @@ use std::{
 };
 
 use aulora_screens::{
+    aim::Meant,
     reacting::{Cell, Picker, Row, SEARCH, Section, Tone, find},
     view::{self, Action, Typed},
 };
 use aulora_tokens::Size;
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
@@ -21,7 +22,7 @@ use jni::{
     sys::{jfloat, jint, jlong},
 };
 
-use super::{say_status, status_line};
+use super::{say_status, status_line, touches::Touches};
 use crate::{android::*, app::App};
 
 const TONES: jint = 100;
@@ -78,6 +79,7 @@ pub struct Emojis {
     number: jint,
     base: Base,
     list: List,
+    touches: Touches,
     status: Global<TextView<'static>>,
     field: Global<EditText<'static>>,
     tones: Global<Button<'static>>,
@@ -178,6 +180,7 @@ impl Emojis {
         show_if(env, nothing.as_ref(), false)?;
         add(env, &frame.root, &nothing, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let list = List::new(env, host, number, &frame.root, "Emojis", false)?;
+        let touches = Touches::on(env, host, number, &list)?;
 
         // As wide as an emoji in the phone's own text size, and never too small for a finger.
         let sample = style.text(env, context, Size::Title, palette.text, &style.body)?;
@@ -189,6 +192,7 @@ impl Emojis {
             app,
             number,
             list,
+            touches,
             status: env.new_global_ref(&status)?,
             field: env.new_global_ref(&field)?,
             tones: env.new_global_ref(&tones)?,
@@ -218,7 +222,11 @@ impl Emojis {
     /// The emoji in a cell. Asked at once, because the list reuses its rows for others.
     fn emoji(&self, env: &mut Env, view: &View, id: jint) -> Result<Option<Cell>> {
         let column = usize::try_from(id - FIRST_CELL).unwrap_or(usize::MAX);
-        let Some(row) = self.list.position(env, view)? else {
+        let row = match self.touches.meant() {
+            Meant::Now => self.list.position(env, view)?,
+            Meant::Row(id) => self.place(id),
+        };
+        let Some(row) = row else {
             return Ok(None);
         };
         let found = self.app.picker(|picker| {
@@ -458,10 +466,14 @@ impl Screen for Emojis {
                     None => Ok(()),
                 }
             }
-            FIRST_CELL..FIRST_SECTION => match self.emoji(env, view, id)? {
-                Some(cell) => self.app.pick_emoji(env, &cell.text),
-                None => Ok(()),
-            },
+            FIRST_CELL..FIRST_SECTION => {
+                let cell = self.emoji(env, view, id)?;
+                self.touches.take();
+                match cell {
+                    Some(cell) => self.app.pick_emoji(env, &cell.text),
+                    None => Ok(()),
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -477,8 +489,20 @@ impl Screen for Emojis {
         if choices.len() < 2 {
             return Ok(false);
         }
+        self.touches.take();
         self.open_panel(env, host, Panel::Choices(choices))?;
         Ok(true)
+    }
+
+    /// Every touch on the list, before its rows get it. They get all of it.
+    fn touched(
+        &self,
+        env: &mut Env,
+        _: &Host,
+        action: jint,
+        (_, y): (jfloat, jfloat),
+    ) -> Result<Goes> {
+        self.touches.touched(env, &self.list, action, y)
     }
 
     fn text_changed(&self, env: &mut Env, _: &Host, text: String) -> Result<()> {
@@ -574,10 +598,13 @@ impl Screen for Emojis {
     }
 
     fn scroll_state(&self, env: &mut Env, state: jint) -> Result<()> {
+        let id = |at| self.row_id(at);
+        self.touches.scroll_state(env, &self.list, state, id)?;
         self.list.scroll_state(env, state)
     }
 
     fn scrolled(&self, env: &mut Env) -> Result<()> {
+        self.touches.scrolled();
         self.list.scrolled(env, false)?;
         self.list.soon(env)
     }
@@ -586,11 +613,14 @@ impl Screen for Emojis {
         let rows = self.rows();
         self.list
             .laid_out(env, &host.style, rows, |id| self.place(id))?;
+        self.touches
+            .laid_out(env, &self.list, |at| self.row_id(at))?;
         self.list.soon(env)
     }
 
     fn later(&self, env: &mut Env) -> Result<()> {
         self.list.ready();
+        self.touches.later(env, &self.list, |at| self.row_id(at))?;
         self.fit(env)?;
         self.mark(env)
     }
@@ -608,6 +638,8 @@ impl Screen for Emojis {
             return Ok(());
         }
         self.round.set(self.round.get() + 1);
+        // Only whoever looks at them brings others, with a search, a skin tone or a turned phone.
+        self.touches.begin_anew();
         self.list.changed(env)?;
         self.show_sections(env, host)?;
         let tone = new.tone.map_or("none".into(), tone_name);

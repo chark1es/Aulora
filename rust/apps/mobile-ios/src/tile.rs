@@ -15,6 +15,7 @@ use objc2_ui_kit::{
 };
 
 use crate::app::{self, Preview};
+use crate::touches;
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -88,7 +89,11 @@ impl Tile {
             message.clone(),
             Does::OpenFile(file.id.clone()),
         );
-        let tap = move || app::act(&open, &Typed::default());
+        let tap = move || {
+            if let Some(open) = touches::tap(Some(open.clone())) {
+                app::act(&open, &Typed::default());
+            }
+        };
         frame.addAction_forControlEvents(
             &action("", None, tap, mtm),
             UIControlEvents::TouchUpInside,
