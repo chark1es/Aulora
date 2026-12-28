@@ -20,7 +20,8 @@ use block2::{RcBlock, StackBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    sel,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSIndexPath, NSInteger, NSItemProvider, NSMutableAttributedString,
@@ -168,22 +169,7 @@ define_class!(
             path: &NSIndexPath,
             _: NSPoint,
         ) -> Option<Retained<UIContextMenuConfiguration>> {
-            let card = self.card(path)?.card?;
-            let mtm = self.mtm();
-            let account = self.ivars().account;
-            let build = RcBlock::new(move |_: NonNull<NSArray<UIMenuElement>>| -> *mut UIMenu {
-                let menu = card_menu(account, &card, mtm);
-                menu.map_or(null_mut(), Retained::autorelease_return)
-            });
-            // SAFETY: a valid block, which UIKit copies and calls on the main thread.
-            Some(unsafe {
-                UIContextMenuConfiguration::configurationWithIdentifier_previewProvider_actionProvider(
-                    None,
-                    null_mut(),
-                    RcBlock::as_ptr(&build),
-                    mtm,
-                )
-            })
+            self.menu_at(path)
         }
     }
 
@@ -195,14 +181,7 @@ define_class!(
             _: &ProtocolObject<dyn UIDragSession>,
             path: &NSIndexPath,
         ) -> Retained<NSArray<UIDragItem>> {
-            let Some(card) = self.card(path).filter(|card| card.card.is_some()) else {
-                return NSArray::new();
-            };
-            let title = string(&card.tile.title);
-            let title = ProtocolObject::from_ref(&*title);
-            let provider = NSItemProvider::initWithObject(NSItemProvider::alloc(), title);
-            let item = UIDragItem::initWithItemProvider(self.mtm().alloc(), &provider);
-            NSArray::from_retained_slice(&[item])
+            self.lift(path)
         }
 
         /// Nothing of a board leaves Aulora by accident.
@@ -335,6 +314,38 @@ impl Wall {
             own.keys.iter().position(|(own, _)| *own == id)?
         };
         app::walled(ivars.account, &ivars.board, &column, now)
+    }
+
+    /// What a long press on this row opens. Nothing on a card that is only being made.
+    fn menu_at(&self, path: &NSIndexPath) -> Option<Retained<UIContextMenuConfiguration>> {
+        let card = self.card(path)?.card?;
+        let mtm = self.mtm();
+        let account = self.ivars().account;
+        let build = RcBlock::new(move |_: NonNull<NSArray<UIMenuElement>>| -> *mut UIMenu {
+            let menu = card_menu(account, &card, mtm);
+            menu.map_or(null_mut(), Retained::autorelease_return)
+        });
+        // SAFETY: a valid block, which UIKit copies and calls on the main thread.
+        Some(unsafe {
+            UIContextMenuConfiguration::configurationWithIdentifier_previewProvider_actionProvider(
+                None,
+                null_mut(),
+                RcBlock::as_ptr(&build),
+                mtm,
+            )
+        })
+    }
+
+    /// What a finger takes along from this row.
+    fn lift(&self, path: &NSIndexPath) -> Retained<NSArray<UIDragItem>> {
+        let Some(card) = self.card(path).filter(|card| card.card.is_some()) else {
+            return NSArray::new();
+        };
+        let title = string(&card.tile.title);
+        let title = ProtocolObject::from_ref(&*title);
+        let provider = NSItemProvider::initWithObject(NSItemProvider::alloc(), title);
+        let item = UIDragItem::initWithItemProvider(self.mtm().alloc(), &provider);
+        NSArray::from_retained_slice(&[item])
     }
 
     /// False if `view` is another screen.
@@ -510,7 +521,7 @@ impl Wall {
     /// The buttons with the names of the columns.
     fn name_columns(&self, parts: &Parts, wall: Option<&Shown>) {
         let mtm = self.mtm();
-        for old in parts.heads.arrangedSubviews() {
+        for old in parts.heads.arrangedSubviews().to_vec() {
             old.removeFromSuperview();
         }
         // SAFETY: constants on every iOS.
@@ -523,11 +534,12 @@ impl Wall {
             } else {
                 UIButtonConfiguration::plainButtonConfiguration(mtm)
             };
-            look.setBaseForegroundColor(Some(&if is_here {
+            let ink = if is_here {
                 color(|p| p.text)
             } else {
                 color(|p| p.text_muted)
-            }));
+            };
+            look.setBaseForegroundColor(Some(&ink));
             look.setTitle(Some(&string(&format!("{}  {}", head.name, head.count))));
             let run = weakly(self, move |wall: &Self| wall.go_to(at));
             let tap = action(&head.name, None, run, mtm);
