@@ -16,7 +16,7 @@ use aulora_feature::{
 use gpui::{App, Entity, TestAppContext};
 use serde_json::{Value, json};
 
-use crate::model::{Model, Said, Saving};
+use crate::model::{Model, Said, Saving, unsaved_mark};
 
 fn card(name: &str, column: &str) -> Value {
     json!({
@@ -147,6 +147,45 @@ fn words_that_have_no_place_any_more_stay_until_someone_let_go(cx: &mut TestAppC
     assert_eq!(stage.count("todo", cx), 0);
     stage.model.update(cx, |model, cx| model.forget_rescued(cx));
     assert!(words(cx).is_empty());
+}
+
+#[gpui::test]
+fn the_question_before_signing_out_hears_of_every_letter(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.open(cx);
+    let number = cx.update(|cx| account(SERVER, cx).unwrap().number());
+    let mark = |cx: &mut TestAppContext| cx.update(|cx| unsaved_mark(number, cx));
+    assert_eq!(mark(cx), None);
+    let spot = BoardSpot::NewCard("todo".into());
+    let write = |text: &'static str, cx: &mut TestAppContext| {
+        stage.with(cx, |boards, now| {
+            boards.write_board(&id("b1"), &spot, text.into(), now)
+        });
+    };
+    write("Paint", cx);
+    let first = mark(cx);
+    assert!(first.is_some());
+    write("Paint the hut", cx);
+    assert!(mark(cx).is_some() && mark(cx) != first);
+    assert_eq!(cx.update(|cx| unsaved_mark(number + 1, cx)), None);
+    // Its board goes. The words stay until someone has copied them.
+    stage
+        .server
+        .update(cx, |server, cx| server.close("board:b1", cx));
+    cx.run_until_parked();
+    assert!(mark(cx).is_some());
+    stage.model.update(cx, |model, cx| model.forget_rescued(cx));
+    assert_eq!(mark(cx), None);
+}
+
+#[gpui::test]
+fn asking_for_what_is_unsaved_opens_no_boards(cx: &mut TestAppContext) {
+    let server = cx.update(Played::start);
+    let number = cx.update(|cx| account(SERVER, cx).unwrap().number());
+    assert_eq!(cx.update(|cx| unsaved_mark(number, cx)), None);
+    cx.run_until_parked();
+    let follows = |frame: &Value| frame["stream"] == "boards";
+    assert!(!cx.update(|cx| server.read(cx).frames.iter().any(follows)));
 }
 
 #[gpui::test]

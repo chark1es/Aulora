@@ -2,7 +2,8 @@
 //! happens. This carries it out over what the app gives to features.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -18,8 +19,8 @@ use aulora_client_chat::outbox::Posted;
 use aulora_feature::Access;
 use aulora_local_files::disk::{self, Chosen};
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription,
-    Task, WeakEntity,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, SharedString,
+    Subscription, Task, WeakEntity,
 };
 
 const NOT_SAVED: &str = "This file couldn’t be saved there.";
@@ -56,11 +57,43 @@ pub struct Model {
     _hears: [Subscription; 2],
 }
 
+/// The model of each account that has one, by its number.
+#[derive(Default)]
+struct Known(HashMap<u64, WeakEntity<Model>>);
+impl Global for Known {}
+
+/// Stands for what someone wrote on the boards of this account and the server doesn't have, also
+/// without a tab. Another number after each change. It opens nothing: what nobody has looked at
+/// since the start is only in the store, and [`has_unsaved`](aulora_boards::has_unsaved) finds
+/// it.
+pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
+    let model = cx.try_global::<Known>()?.0.get(&account)?.upgrade()?;
+    model.read(cx).unsaved_mark(cx)
+}
+
 impl Model {
     /// The one of this account, which every tab shares.
     pub fn of(access: &Access, cx: &mut App) -> Entity<Self> {
         let own = access.clone();
-        access.share("boards", cx, move |cx| Self::new(own, cx))
+        let model = access.share("boards", cx, move |cx| Self::new(own, cx));
+        let known = &mut cx.default_global::<Known>().0;
+        known.retain(|_, model| model.upgrade().is_some());
+        known.insert(access.number(), model.downgrade());
+        model
+    }
+
+    /// With the words that have no place any more, until someone has dealt with them.
+    fn unsaved_mark(&self, cx: &App) -> Option<u64> {
+        let written = self.boards(cx).and_then(Boards::unsaved_mark);
+        if written.is_none() && self.rescued.is_empty() {
+            return None;
+        }
+        let mut mark = DefaultHasher::new();
+        written.hash(&mut mark);
+        for one in &self.rescued {
+            (&one.what, &one.text).hash(&mut mark);
+        }
+        Some(mark.finish())
     }
 
     fn new(access: Access, cx: &mut Context<Self>) -> Self {
