@@ -280,7 +280,7 @@ impl<'a> Seen<'a> {
         let detail = "What others made that is in this app";
         let licences = Action::OpenLicences(number);
         list.tap("licences", "Licences", detail, licences, "Open");
-        list.heading("The end");
+        list.heading("Leaving");
         let question = self.ask(
             "Delete your account?".into(),
             &format!(

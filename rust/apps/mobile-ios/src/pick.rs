@@ -131,11 +131,7 @@ impl Sheet {
     }
 }
 
-fn photos(
-    chooser: &Chooser,
-    most: usize,
-    has_films: bool,
-) -> Option<Retained<UIViewController>> {
+fn photos(chooser: &Chooser, most: usize, has_films: bool) -> Option<Retained<UIViewController>> {
     // Zero would be any number of them.
     let most = most.max(1) as NSInteger;
     // PHPickerConfigurationAssetRepresentationModeCurrent. The app makes the JPEG itself.

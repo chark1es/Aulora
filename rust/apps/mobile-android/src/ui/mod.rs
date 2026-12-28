@@ -60,12 +60,7 @@ pub fn is_same(old: &view::Shape, new: &view::Shape) -> bool {
 
 /// Android can refuse, such as while the app isn't in front. `is_secret` keeps what is copied
 /// out of the preview that Android shows of it.
-pub fn set_clipboard(
-    env: &mut Env,
-    context: &Context,
-    text: &str,
-    is_secret: bool,
-) -> Result<()> {
+pub fn set_clipboard(env: &mut Env, context: &Context, text: &str, is_secret: bool) -> Result<()> {
     // The value of `ClipDescription.EXTRA_IS_SENSITIVE`. Before Android 13, nothing reads it.
     const SENSITIVE: &str = "android.content.extra.IS_SENSITIVE";
     let name = env.new_string(CLIPBOARD_SERVICE)?;
