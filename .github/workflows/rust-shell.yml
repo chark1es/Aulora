@@ -11,6 +11,7 @@ on:
       - "!rust/web/**"
       - "!rust/crates/media/**"
       - "!rust/m0e/**"
+      - "!rust/pdf-pages/**"
       - "!rust/BACKLOG.md"
       - ".github/workflows/rust-shell.yml"
   pull_request:
@@ -22,6 +23,7 @@ on:
       - "!rust/web/**"
       - "!rust/crates/media/**"
       - "!rust/m0e/**"
+      - "!rust/pdf-pages/**"
       - "!rust/BACKLOG.md"
       - ".github/workflows/rust-shell.yml"
   merge_group:

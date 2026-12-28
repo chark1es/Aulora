@@ -1,0 +1,122 @@
+# PDF pages, drawn by PDFium in a process of its own
+
+A trial. It answers whether the desktop app can show PDFs like this. Nothing ships from here yet.
+[`aulora-pdf`](../files/pdf/README.md) keeps reading and marking files on the server.
+
+```rust
+let mut pages = Pages::open(&setup, &bytes, None)?;    // one process for one file
+pages.sizes();                                         // of every page, in points
+let tile = pages.tile(0, 2.0, area)?;                  // blue, green, red, 255
+let text = pages.text(0)?;                             // letters, and where each one is
+```
+
+| File | What is in it |
+| --- | --- |
+| [`pages.rs`](src/pages.rs) | The app's side: one open file, its limits, and what went wrong |
+| [`process`](src/process/mod.rs) | Starting and ending the process on each system |
+| [`worker.rs`](src/worker.rs), [`pdfium.rs`](src/pdfium.rs) | The process's side, and the 18 functions of PDFium that it calls |
+| [`guard`](src/guard/mod.rs) | What the process gives up before it sees a file |
+| [`trial.rs`](src/bin/trial.rs), [`synthetic.rs`](src/synthetic.rs) | The measurement, and the harmless and hostile files for it |
+
+- **One process for each open file.** It is started without the app's variables, loads PDFium, closes
+  itself, and only then gets the file. When it ends or is ended, the app says so and goes on.
+- **Pipes, not shared memory.** A tile of 1,024 pixels is 4 MB. Shared memory would save a copy, and give a
+  process that was taken over something that the app reads while it changes. The measured times include the pipe.
+- **Nothing that comes back is believed.** Lengths, sizes and places are checked. PDFium's answer is a picture
+  and text, and never anything to open or to run.
+- **Text** has a place for every letter, in points from the top left corner of the page as it is shown. That is
+  enough to select, to search and to tell screen readers. The order is the one in which the page draws.
+- **No fonts of the system.** Fonts inside the file are used, and PDFium's own ones for the standard names. A
+  file that names another font without bringing it along looks different than in a reader that finds it. For
+  letters outside of the Latin alphabet it can show nothing.
+- **No forms, scripts or links.** The build has no JavaScript and no XFA. Fields of forms show what is stored
+  in the file.
+
+## What keeps the process in
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| By | Landlock, seccomp, limits | The system's sandbox, allowing nothing | AppContainer without capabilities, in a job |
+| Files of the person | No | No | No |
+| Network | No | No | No |
+| Starting programs | No | No | No |
+| Memory | Limited by the system | The app looks every 20 ms and ends it | Limited by the system |
+| Time | The app ends it | The app ends it | The app ends it |
+| A forbidden call | Ends the process | Only fails | Only fails |
+
+**What isn't prevented:**
+
+- **All systems:** using the processor for as long as an answer may take. A wrong picture or text of the file
+  itself. A flaw in the kernel, which the process still talks to.
+- **Linux:** without seccomp or Landlock, as on an old kernel, less of this holds. `Guard::closed` is false if
+  neither works, and the app must then not open PDFs. Only x86-64 and ARM64 have the seccomp filter.
+- **macOS:** a file can pass the memory limit for a moment. `sandbox_init` has been called deprecated by Apple
+  for years. Chromium and others depend on it, and there is no other way for a helper that isn't an app.
+- **Windows:** the process can read what every AppContainer can, such as Windows itself and Program Files. It
+  can still make calls into the window system, because PDFium's library needs it to load. Another program that
+  the app starts at the same moment could inherit the pipes, and the app would then wait for that one too.
+
+## Where PDFium comes from
+
+Version 162.0.8230.0, pinned in [`pdfium.sha256`](pdfium.sha256) for six systems. [`fetch.sh`](fetch.sh)
+unpacks nothing with another checksum.
+
+| | Ready-made, from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) | Built in our CI |
+| --- | --- | --- |
+| Trust | One maintainer and GitHub. Each archive has a signed statement of the commit and workflow that built it, and CI checks that | Google's source and us |
+| Work | A checksum for each update | Chromium's tools, a large checkout and a build for each of six systems |
+| Settings | Theirs: no JavaScript, no XFA. Everything else as PDFium has it | Ours, such as fewer image formats and stricter compiler checks |
+| Updates | Within days of each Chromium version | When we find the time |
+| Size | 3.8 to 4.2 MB for each system, with licences | Not measured |
+
+**Recommendation: the ready-made builds.** Security fixes arrive with little work, and the sandbox is there for
+the case that PDFium has a flaw or is one. Keep a copy of the pinned archives with our releases, so that nobody
+can take them away. Build it ourselves if the project stops, its statements are missing, or we need a setting.
+
+The app doesn't use the crate `pdfium-render`, which the architecture names: 18 functions are less than it brings
+along, and the process has to decide what is loaded before it closes itself.
+
+## What the trial has to show
+
+The workflow [Rust PDF pages](../../.github/workflows/rust-pdf-pages.yml) measures each system and writes a table
+into its summary. The runners are virtual and shared, so a missed time asks for a look on a real computer.
+
+| What | Has to be |
+| --- | --- |
+| Start, open a small file and draw it | 95% within 300 ms |
+| Draw a page 1,200 pixels high, and read its text | 95% within 50 ms each |
+| Open 1,000 pages | 1 s |
+| Memory of the process after all 1,000 | 300 MiB |
+| Added to the download | 6 MB |
+| Hostile and damaged files | None does more than end its own process |
+| Reaching a file, the network or a program | Refused everywhere |
+
+**We would drop it if:**
+
+1. a file reaches anything outside of its process on any of the three systems, and it can't be closed;
+2. the AppContainer or macOS's sandbox doesn't work in the packaged, signed app, or a store or virus scanner
+   rejects it;
+3. a page takes longer than 100 ms, or starting longer than half a second, on the reference computers;
+4. common files look wrong without the system's fonts, and we can't bring along fonts that fix it;
+5. nobody provides fixed builds within two weeks of a flaw that is being used.
+
+Then the app shows no pages: it lists marks and text from our own engine, and offers to save the file.
+
+## Not tried yet
+
+- The packaged app: signing PDFium's library on macOS, and the rights for the container on Windows in an
+  installation for one person. The workflow sets those rights by hand.
+- Real files. The trial makes its own, and has none with unusual fonts, scans or thousands of pictures.
+- Fuzzing for longer than a few hundred files.
+- Printing, and files with a password, which the interface has but no test.
+
+## Checks
+
+```sh
+./fetch.sh linux-x64 pdfium
+export AULORA_PDFIUM="$PWD/pdfium/lib/libpdfium.so"
+cargo test --locked
+cargo run --release --locked --bin trial -- "$AULORA_PDFIUM"
+```
+
+Without `AULORA_PDFIUM` most tests are skipped, except in CI, where they fail.
