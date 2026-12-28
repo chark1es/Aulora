@@ -8,8 +8,8 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, SharedString, Stateful, Subscription, WeakEntity, Window, prelude::*,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Modifiers,
+    SharedString, Stateful, Subscription, WeakEntity, Window, prelude::*,
 };
 
 /// Which step is on screen. Another one starts at its first field.
@@ -393,7 +393,7 @@ impl SignIn {
     }
 
     fn colors(&self, cx: &App) -> &'static aulora_tokens::Palette {
-        let shell = self.shell.read_with(cx, |shell, _| shell.palette());
+        let shell = self.shell.read_with(cx, |shell, _| shell.cover_colors());
         shell.unwrap_or(aulora_tokens::Scheme::Dark.palette())
     }
 
