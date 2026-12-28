@@ -1,8 +1,5 @@
 //! Incoming webhooks: an address with a secret that posts texts into a channel.
-use crate::{
-    Command, Id, Query,
-    bots::{Author, requests},
-};
+use crate::{Command, Id, Query, bots::Author};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_PER_CHANNEL: usize = 10;
