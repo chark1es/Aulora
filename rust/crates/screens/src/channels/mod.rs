@@ -237,7 +237,14 @@ fn gone() -> View {
     }
 }
 
-fn menu(account: &Account, numbers: &mut Numbers, desk: &Desk, settings: &Settings, id: &Id, now: Now) -> View {
+fn menu(
+    account: &Account,
+    numbers: &mut Numbers,
+    desk: &Desk,
+    settings: &Settings,
+    id: &Id,
+    now: Now,
+) -> View {
     let Some(channel) = account.lists.channel(id) else {
         return gone();
     };
@@ -259,12 +266,18 @@ fn menu(account: &Account, numbers: &mut Numbers, desk: &Desk, settings: &Settin
         let copy = action(number, Act::CopyLink(id.clone()));
         list.tap("link", "Copy link", "", copy, "Copy");
     }
-    if settings.sees(account, &Page::Channel(id.clone()), now).is_ok() {
+    if settings
+        .sees(account, &Page::Channel(id.clone()), now)
+        .is_ok()
+    {
         let to = open(number, Pane::Edit(id.clone()));
         list.tap("edit", "Edit channel", "", to, "Open");
     }
     let mut view = listing(title, list);
-    view.shape.text = channel.topic.clone().filter(|topic| !topic.trim().is_empty());
+    view.shape.text = channel
+        .topic
+        .clone()
+        .filter(|topic| !topic.trim().is_empty());
     view.busy = desk.people.is_acting(id);
     view
 }
@@ -288,7 +301,7 @@ fn manage(account: &Account, numbers: &mut Numbers, settings: &Settings, now: No
     let mut categories: Vec<&Category> = account.lists.categories().iter().collect();
     categories.sort_by_key(|one| (one.position, &one.id));
     let is_known = |id: &Id| categories.iter().any(|one| one.id == *id);
-    let mut add = |list: &mut List<'_>, category: Option<&Id>| {
+    let add = |list: &mut List<'_>, category: Option<&Id>| {
         for one in &channels {
             // One whose category isn't here stands with those that have none.
             let own = one.category.as_ref().filter(|id| is_known(id));
@@ -304,11 +317,21 @@ fn manage(account: &Account, numbers: &mut Numbers, settings: &Settings, now: No
     list.heading("Channels");
     add(&mut list, None);
     for category in &categories {
-        let row = list.row(&format!("heading {}", category.id), category.name.as_str(), "");
+        let row = list.row(
+            &format!("heading {}", category.id),
+            category.name.as_str(),
+            "",
+        );
         row.is_heading = true;
         if sees {
             let to = open(number, Pane::Category(category.id.clone()));
-            list.tap(&format!("category {}", category.id), "Edit this category", "", to, "Open");
+            list.tap(
+                &format!("category {}", category.id),
+                "Edit this category",
+                "",
+                to,
+                "Open",
+            );
         }
         add(&mut list, Some(&category.id));
     }
@@ -346,7 +369,13 @@ fn problem(settings: &Settings, page: &Page) -> Option<String> {
     problem.map(str::to_owned)
 }
 
-fn making(account: &Account, numbers: &mut Numbers, desk: &Desk, settings: &Settings, now: Now) -> View {
+fn making(
+    account: &Account,
+    numbers: &mut Numbers,
+    desk: &Desk,
+    settings: &Settings,
+    now: Now,
+) -> View {
     let (number, new) = (account.number, &desk.making);
     let mut list = List::new(account, numbers, "new channel".into());
     list.heading("Kind");
@@ -367,7 +396,9 @@ fn making(account: &Account, numbers: &mut Numbers, desk: &Desk, settings: &Sett
     list.heading("Place");
     // Somebody can have deleted it meanwhile.
     let known = account.lists.categories().iter();
-    let known = known.map(|one| &one.id).find(|id| Some(*id) == new.category.as_ref());
+    let known = known
+        .map(|one| &one.id)
+        .find(|id| Some(*id) == new.category.as_ref());
     let pick = categories(account, known, Act::In);
     let place = category_name(account, known);
     list.tap("category", "Category", place, pick, "Choose");
@@ -393,7 +424,12 @@ fn making_state(account: &Account, settings: &Settings, command: &str, now: Now,
     };
 }
 
-fn making_category(account: &Account, numbers: &mut Numbers, settings: &Settings, now: Now) -> View {
+fn making_category(
+    account: &Account,
+    numbers: &mut Numbers,
+    settings: &Settings,
+    now: Now,
+) -> View {
     let list = List::new(account, numbers, "new category".into());
     let paper = Paper::People(Text::NewCategory);
     let mut view = writing(account.number, "New category", paper, list);
@@ -432,12 +468,30 @@ fn edit(account: &Account, numbers: &mut Numbers, settings: &Settings, id: &Id, 
         list.tap("people", "Who is in it", "", to, "Open");
     }
     let to = open(number, Pane::Blocked(id.clone()));
-    list.tap("blocked", "Blocked people", "They can’t see this channel", to, "Open");
+    list.tap(
+        "blocked",
+        "Blocked people",
+        "They can’t see this channel",
+        to,
+        "Open",
+    );
     let to = open(number, Pane::Rights(Place::Channel(id.clone())));
-    list.tap("rights", "Rights of roles", "What each role may do here", to, "Open");
+    list.tap(
+        "rights",
+        "Rights of roles",
+        "What each role may do here",
+        to,
+        "Open",
+    );
     let chosen = channel.category.as_ref();
     let pick = categories(account, chosen, |category| Act::Move(id.clone(), category));
-    list.tap("category", "Category", category_name(account, chosen), pick, "Choose");
+    list.tap(
+        "category",
+        "Category",
+        category_name(account, chosen),
+        pick,
+        "Choose",
+    );
     if channel.archived {
         let act = action(number, Act::Archive(id.clone(), false));
         list.tap("archive", "Restore channel", "", act, "Restore");
@@ -450,16 +504,28 @@ fn edit(account: &Account, numbers: &mut Numbers, settings: &Settings, id: &Id, 
             true,
             Act::Archive(id.clone(), true),
         );
-        list.tap("archive", "Archive channel", "", asks, "Archive").is_danger = true;
+        list.tap("archive", "Archive channel", "", asks, "Archive")
+            .is_danger = true;
     }
     let fields = vec![Field::Name, Field::About];
-    let mut view = writing(number, "Edit channel", Paper::Setting(page.clone(), fields), list);
+    let mut view = writing(
+        number,
+        "Edit channel",
+        Paper::Setting(page.clone(), fields),
+        list,
+    );
     view.busy = settings.is_busy(&page);
     view.status = problem(settings, &page);
     view
 }
 
-fn category(account: &Account, numbers: &mut Numbers, settings: &Settings, id: &Id, now: Now) -> View {
+fn category(
+    account: &Account,
+    numbers: &mut Numbers,
+    settings: &Settings,
+    id: &Id,
+    now: Now,
+) -> View {
     let page = Page::Category(id.clone());
     if settings.sees(account, &page, now).is_err() {
         return gone();
@@ -478,7 +544,8 @@ fn category(account: &Account, numbers: &mut Numbers, settings: &Settings, id: &
         true,
         Act::DeleteCategory(id.clone()),
     );
-    list.tap("delete", "Delete category", "", asks, "Delete").is_danger = true;
+    list.tap("delete", "Delete category", "", asks, "Delete")
+        .is_danger = true;
     let paper = Paper::Setting(page.clone(), vec![Field::Name]);
     let mut view = writing(number, "Edit category", paper, list);
     view.busy = settings.is_busy(&page);
@@ -526,15 +593,22 @@ fn choosing(
     if is_here {
         let act = |user: &Id| {
             let turns = !chosen.contains(user);
-            action(number, if blocks {
-                Act::Block(id.clone(), user.clone(), turns)
-            } else {
-                Act::Let(id.clone(), user.clone(), turns)
-            })
+            action(
+                number,
+                if blocks {
+                    Act::Block(id.clone(), user.clone(), turns)
+                } else {
+                    Act::Let(id.clone(), user.clone(), turns)
+                },
+            )
         };
         people::choice(account, &desk.people, &chosen, act, &mut list);
     }
-    let title = if blocks { "Blocked people" } else { "Who is in it" };
+    let title = if blocks {
+        "Blocked people"
+    } else {
+        "Who is in it"
+    };
     let mut view = listing(title, list);
     view.shape.fields = vec![Kind::Find];
     view.busy = settings.is_busy(&page) || desk.people.is_acting(id);
@@ -567,9 +641,7 @@ impl Client {
             Pane::NewCategory => making_category(own, numbers, settings, now),
             Pane::Edit(id) => edit(own, numbers, settings, id, now),
             Pane::Category(id) => category(own, numbers, settings, id, now),
-            Pane::People(_) | Pane::Blocked(_) => {
-                choosing(own, numbers, desk, settings, pane, now)
-            }
+            Pane::People(_) | Pane::Blocked(_) => choosing(own, numbers, desk, settings, pane, now),
             Pane::Rights(place) => rights::roles(own, numbers, settings, place, now),
             Pane::Role(place, role) => rights::role(own, numbers, settings, place, role, now),
             Pane::Colors => colors::list(own, numbers, settings, now),
@@ -592,7 +664,8 @@ impl Client {
             Act::Open(pane) => {
                 // What a menu leads to takes its place.
                 self.panes.cut_in(&account, is_menu);
-                self.panes.push(account, crate::Pane::Channels(pane.clone()));
+                self.panes
+                    .push(account, crate::Pane::Channels(pane.clone()));
                 vec![]
             }
             Act::Do(channel, offer) => {
@@ -614,9 +687,11 @@ impl Client {
             Act::NewPrivate(private) => self.make(account, now, |new| new.private = *private),
             Act::Create => self.create_channel(account, now),
             Act::CreateCategory => {
-                let desk = self.sections.people.of(account);
-                let name = desk.map(|desk| desk.making.category_name.trim().to_owned());
-                let name = name.unwrap_or_default();
+                let Some(desk) = self.sections.people.of_mut(account) else {
+                    return vec![];
+                };
+                desk.creating = Some(CreateCategory::NAME);
+                let name = desk.making.category_name.trim().to_owned();
                 self.change(account, &Page::Channels, CreateCategory { name }, now)
             }
             Act::Private(channel, private) => {
@@ -741,26 +816,43 @@ impl Client {
             roles: vec![],
             overrides: vec![],
         };
+        if let Some(desk) = self.sections.people.of_mut(account) {
+            desk.creating = Some(CreateChannel::NAME);
+        }
         self.with_settings(account, now, |settings, accounts, now| {
             settings.make_channel(accounts, command, now)
         })
     }
 
-    /// Whatever was made is there, so nobody has to write it again.
-    pub(crate) fn made_channel(&mut self, account: u64, now: Now) {
-        if let Some(desk) = self.sections.people.of_mut(account) {
-            let category_name = std::mem::take(&mut desk.making.category_name);
-            desk.making = Making {
-                category_name,
-                ..Making::default()
+    /// Whatever was made is there, so nobody has to write it again. What the server refused
+    /// stays in the fields.
+    pub(crate) fn follow_making(&mut self, now: Now) {
+        for account in self.sections.people.accounts() {
+            let Some(settings) = self.sections.setting.of(account) else {
+                continue;
             };
-            desk.remember(now);
-        }
-    }
-
-    pub(crate) fn made_category(&mut self, account: u64, now: Now) {
-        if let Some(desk) = self.sections.people.of_mut(account) {
-            desk.making.category_name.clear();
+            let Some(desk) = self.sections.people.of_mut(account) else {
+                continue;
+            };
+            let over = |name: &mut &'static str| !settings.is_doing(&Page::Channels, *name);
+            let Some(made) = desk.creating.take_if(over) else {
+                continue;
+            };
+            if settings.problem(&Page::Channels).is_some() {
+                continue;
+            }
+            if made == CreateCategory::NAME {
+                desk.making.category_name.clear();
+                self.panes.cut_in(&account, |pane| {
+                    matches!(pane, crate::Pane::Channels(Pane::NewCategory))
+                });
+            } else {
+                let category_name = std::mem::take(&mut desk.making.category_name);
+                desk.making = Making {
+                    category_name,
+                    ..Making::default()
+                };
+            }
             desk.remember(now);
         }
     }

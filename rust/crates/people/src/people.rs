@@ -31,6 +31,9 @@ pub(crate) const NEWER: &str =
 /// How long to wait before a question that the server couldn't answer is asked again.
 const AGAIN: u64 = 5_000;
 
+/// How long to wait for others before people beside messages are asked for.
+const GATHER: u64 = 100;
+
 /// Whether to ask again after this, and when.
 pub(crate) fn pause(failure: &Failure) -> Option<u64> {
     let passes = matches!(failure.code, Code::Unavailable | Code::RateLimited);
@@ -464,14 +467,19 @@ impl People {
     }
 
     fn look(&mut self, accounts: &mut Accounts, now: Now, step: &mut Step) {
-        if self.look_again.is_some_and(|at| at > now.ticks) {
-            return;
-        }
-        self.look_again = None;
         let is_asked = |user: &Id| self.looks.iter().any(|(_, asked)| asked.contains(user));
         let wanted = self.shown.iter();
         let wanted = wanted.filter(|user| self.known.lacks(user) && !is_asked(user));
         let wanted: Vec<Id> = wanted.cloned().collect();
+        if wanted.is_empty() {
+            self.look_again = None;
+            return;
+        }
+        // Whoever scrolls shows others all the time, and they are one question.
+        if *self.look_again.get_or_insert(now.ticks + GATHER) > now.ticks {
+            return;
+        }
+        self.look_again = None;
         for some in wanted.chunks(MAX_LOOKUP) {
             let users = some.to_vec();
             let asked = accounts.ask(self.number, &PeopleById { users });

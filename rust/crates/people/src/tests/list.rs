@@ -253,8 +253,10 @@ fn whoever_leaves_is_gone_at_once_and_so_is_everybody_for_someone_outside() {
 fn people_beside_messages_are_asked_for_once() {
     let mut app = App::new();
     let shown = || [id("ana"), id("gone")];
+    app.call(|people, accounts, now| people.show(accounts, [id("ana")], now));
     app.call(|people, accounts, now| people.show(accounts, shown(), now));
-    app.call(|people, accounts, now| people.show(accounts, shown(), now));
+    assert!(app.waiting.is_empty());
+    app.pass(100);
     assert_eq!(app.asked(), ["people.by_id"]);
     // Something stands for them until then.
     let drawn = Picture::Drawn("aulora:user:ana".into());
@@ -268,6 +270,7 @@ fn people_beside_messages_are_asked_for_once() {
     );
     // The server doesn't know the other one, and isn't asked again.
     app.call(|people, accounts, now| people.show(accounts, shown(), now));
+    app.pass(1_000);
     assert!(app.waiting.is_empty());
 }
 
@@ -275,6 +278,7 @@ fn people_beside_messages_are_asked_for_once() {
 fn what_someone_says_ends_when_they_said() {
     let mut app = App::new();
     app.call(|people, accounts, now| people.show(accounts, [id("ana")], now));
+    app.pass(100);
     let mut ana = person("ana", "idle", 1);
     ana["presence"]["text"] = json!({"text": " At lunch ", "until": START + 10_000});
     app.answer("people.by_id", 200, &json!([ana]));
@@ -284,7 +288,7 @@ fn what_someone_says_ends_when_they_said() {
     };
     assert_eq!(shown(&app), "Away · At lunch");
     assert_eq!(app.wake, Some(10_000));
-    app.pass(10_000);
+    app.pass(9_900);
     assert_eq!(shown(&app), "Away");
 }
 

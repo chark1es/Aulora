@@ -75,7 +75,13 @@ pub(super) fn offer(
         let until = member.timeout_until;
         if let Some(until) = until.filter(|until| *until > time(account, now)) {
             let end = action(number, Act::TimeOut(user.clone(), None));
-            let row = list.tap("timeout", "End the timeout", "It ends by itself", end, "End");
+            let row = list.tap(
+                "timeout",
+                "End the timeout",
+                "It ends by itself",
+                end,
+                "End",
+            );
             row.at = Some(until);
         } else {
             let options = TIMEOUTS.iter().map(|(label, time)| {
@@ -186,7 +192,13 @@ pub(super) fn bans(
         }
     }
     if seen.more {
-        list.tap("more", "Show more", "", action(number, Act::MoreBans), "Show");
+        list.tap(
+            "more",
+            "Show more",
+            "",
+            action(number, Act::MoreBans),
+            "Show",
+        );
     }
     let is_empty = list.rows.is_empty();
     let mut view = listing("Bans", None, list);
@@ -262,9 +274,10 @@ impl Client {
             duration_ms,
         };
         // Their profile below says what comes of it. The reason stays until they are gone.
-        self.panes.cut_in(&account, |pane| {
-            matches!(pane, crate::Pane::People(Pane::Ban(own)) if own == user)
-        });
+        self.panes.cut_in(
+            &account,
+            |pane| matches!(pane, crate::Pane::People(Pane::Ban(own)) if own == user),
+        );
         self.moderate(account, Permission::Ban, user, command, now)
     }
 

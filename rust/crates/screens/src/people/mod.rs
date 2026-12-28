@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use self::desks::{Desk, Desks, SLOT, Wanted};
 use crate::{
-    Client, Numbers,
+    Client, Numbers, channels,
     paper::Paper,
     rows::List,
     view::{Action, Button, Face, Kind, Row, Shape, Sign, Spot, View},
@@ -74,9 +74,9 @@ impl Text {
     fn most(&self, field: usize) -> usize {
         match self {
             Self::Note(_) => MAX_NOTE,
-            Self::Reason(_) => crate::channels::MAX_REASON,
-            Self::NewChannel if field == 1 => crate::channels::MAX_TOPIC,
-            Self::NewChannel | Self::NewCategory => crate::channels::MAX_NAME,
+            Self::Reason(_) => channels::MAX_REASON,
+            Self::NewChannel if field == 1 => channels::MAX_TOPIC,
+            Self::NewChannel | Self::NewCategory => channels::MAX_NAME,
         }
     }
 }
@@ -198,8 +198,20 @@ pub(crate) fn rows(account: &Account, numbers: &mut Numbers) -> Vec<Row> {
     }
     let mut list = List::new(account, numbers, "people".into());
     let number = account.number;
-    list.tap("members", "Members", "", open(number, Pane::Members), "Open");
-    list.tap("new", "New conversation", "", open(number, Pane::New), "Open");
+    list.tap(
+        "members",
+        "Members",
+        "",
+        open(number, Pane::Members),
+        "Open",
+    );
+    list.tap(
+        "new",
+        "New conversation",
+        "",
+        open(number, Pane::New),
+        "Open",
+    );
     list.rows
 }
 
@@ -249,11 +261,12 @@ fn line(parts: &[&str]) -> String {
     parts.collect::<Vec<_>>().join(" · ")
 }
 
+/// Whether they are there is in their face, which a screen reader reads too.
 fn describe(account: &Account, people: &People, person: &Person, now: i64) -> String {
     let presence = people.presence(&person.user);
-    let presence = presence.map(|presence| words::presence(presence, now));
+    let saying = presence.and_then(|presence| words::saying(presence, now));
     let standing = words::standing(person, account.lists.roles(), now);
-    line(&[presence.as_deref().unwrap_or_default(), &standing])
+    line(&[saying.unwrap_or_default(), &standing])
 }
 
 /// What a list of people says about itself.
@@ -349,7 +362,12 @@ pub(crate) fn choice(
         let called = known.unwrap_or_else(|| account.lists.called(user));
         add(user, called, true);
     }
-    for person in people.listed(Of::Choice).groups.iter().flat_map(|g| &g.people) {
+    for person in people
+        .listed(Of::Choice)
+        .groups
+        .iter()
+        .flat_map(|g| &g.people)
+    {
         let is_new = !chosen.contains(&person.user);
         if is_new && Choosing::offers(person, &account.kept.user) {
             add(&person.user, name(person), false);
@@ -399,7 +417,9 @@ fn profile(
     let found = seen.value;
     // The stream is faster than the answer.
     let person = people.person(user).or(found.map(|profile| &profile.person));
-    let called = person.map_or_else(|| account.lists.called(user), name).to_owned();
+    let called = person
+        .map_or_else(|| account.lists.called(user), name)
+        .to_owned();
     let mut list = List::new(account, numbers, format!("profile {user}"));
     let is_here = person.is_some_and(|person| person.member.is_some());
     if let Some(person) = person {
@@ -424,9 +444,21 @@ fn profile(
         }
     }
     if is_me {
-        list.tap("status", "Status", "What others see", open(number, Pane::Status), "Open");
+        list.tap(
+            "status",
+            "Status",
+            "What others see",
+            open(number, Pane::Status),
+            "Open",
+        );
     } else if is_here {
-        list.tap("talk", "Message", "", action(number, Act::Talk(user.clone())), "Open");
+        list.tap(
+            "talk",
+            "Message",
+            "",
+            action(number, Act::Talk(user.clone())),
+            "Open",
+        );
     }
     if !is_me {
         let note = people.note(user);
@@ -453,7 +485,11 @@ fn profile(
         Some(problem.to_owned())
     } else if found.is_none() {
         let offline = "You’re offline, so there is nothing more to see here.";
-        let words = if settings.is_online() { "Loading…" } else { offline };
+        let words = if settings.is_online() {
+            "Loading…"
+        } else {
+            offline
+        };
         Some(words.to_owned())
     } else {
         None
@@ -496,6 +532,36 @@ fn note(account: &Account, desk: &Desk, about: &Id) -> View {
 }
 
 impl Client {
+    /// Adds the people and what someone can do with a channel to the first screen of a workspace.
+    pub(crate) fn dress(&mut self, number: u64, view: &mut View) {
+        let now = self.now;
+        let Some(account) = self.accounts.account(number) else {
+            return;
+        };
+        let desk = self.sections.people.of(number);
+        let settings = self.sections.setting.of(number);
+        let (Some(desk), Some(settings)) = (desk, settings) else {
+            return;
+        };
+        if account.lists.standing() != Standing::Member {
+            return;
+        }
+        for row in &mut view.rows {
+            let Some((Action::OpenChannel(_, channel), _)) = &row.tap else {
+                continue;
+            };
+            let channel = channel.clone();
+            row.more = Some(channels::menu_of(number, &channel));
+            dress(account, &desk.people, &channel, now, row);
+        }
+        let mut own = rows(account, &mut self.numbers);
+        own.extend(channels::rows(account, &mut self.numbers, settings, now));
+        // Below the sections, and above the channels.
+        let first = view.rows.iter().position(|row| row.is_heading);
+        let at = first.unwrap_or(view.rows.len());
+        view.rows.splice(at..at, own);
+    }
+
     /// Lets the people of an account decide something, and passes on what they want.
     pub(crate) fn with_people(
         &mut self,
@@ -621,6 +687,12 @@ impl Client {
             let Some(own) = self.accounts.account(account) else {
                 continue;
             };
+            if own.lists.standing() == Standing::Outside {
+                // Nothing about anybody there may stay in sight.
+                self.panes.cut_in(&account, |pane| {
+                    matches!(pane, crate::Pane::People(_) | crate::Pane::Channels(_))
+                });
+            }
             let me = &own.kept.user;
             if self.panes.here() == Some(&account) {
                 // Those beside the conversations on the first screen.

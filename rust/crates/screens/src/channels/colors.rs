@@ -19,7 +19,12 @@ fn parts(Color(all): Color) -> [u8; 3] {
     [red, green, blue]
 }
 
-pub(super) fn list(account: &Account, numbers: &mut Numbers, settings: &Settings, now: Now) -> View {
+pub(super) fn list(
+    account: &Account,
+    numbers: &mut Numbers,
+    settings: &Settings,
+    now: Now,
+) -> View {
     let number = account.number;
     let Ok(rights) = settings.rights(account, now) else {
         return gone();
@@ -30,7 +35,13 @@ pub(super) fn list(account: &Account, numbers: &mut Numbers, settings: &Settings
     for role in roles.into_iter().filter(|role| rights.role(role).is_ok()) {
         let detail = role.color.as_deref().unwrap_or("No color");
         let to = open(number, Pane::Color(role.id.clone()));
-        let row = list.tap(&format!("role {}", role.id), role.name.as_str(), detail, to, "Open");
+        let row = list.tap(
+            &format!("role {}", role.id),
+            role.name.as_str(),
+            detail,
+            to,
+            "Open",
+        );
         row.color.clone_from(&role.color);
     }
     let is_empty = list.rows.is_empty();

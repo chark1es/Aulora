@@ -8,14 +8,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
-use aulora_api::{Command, Id, access::Permission, identity::DeleteAccount, people::{MAX_BIO, MAX_STATUS_TEXT}};
+use aulora_api::{
+    Command, Id,
+    access::Permission,
+    identity::DeleteAccount,
+    people::{GetStatus, MAX_BIO, MAX_STATUS_TEXT},
+};
 use aulora_api_client::{Secret, sign_in::PendingVisit};
 use aulora_settings::{Field, Page, Say, Settings, Step};
 use aulora_storage::Store;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Client, Errand, Pane, account,
+    Client, Errand, Pane, account, channels,
+    chat::Room,
     input::Held,
     paper::{self, At, Paper, Typing},
     sections::{Outcome, Part},
@@ -621,7 +627,11 @@ impl Desk {
     fn page(&self, account: &Account, page: &Page, fields: &[Field], now: Now) -> paper::Page {
         let settings = &self.settings;
         let (mut changed, mut contested, mut over) = (false, false, false);
-        let may = self.may_write(account, page, now) && account::is_known(settings, account, page);
+        let mut may =
+            self.may_write(account, page, now) && account::is_known(settings, account, page);
+        if fields.contains(&Field::Status) {
+            may &= settings.answer(&GetStatus {}).value.is_some();
+        }
         let shown = fields.iter().map(|field| {
             let written = settings.field(account, page, field);
             changed |= written.changed;

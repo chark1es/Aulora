@@ -61,7 +61,9 @@ impl Level {
 }
 
 fn grants(account: &Account, settings: &Settings, page: &Page, role: &Id) -> Grants {
-    let text = settings.field(account, page, &Field::ForRole(role.clone())).text;
+    let text = settings
+        .field(account, page, &Field::ForRole(role.clone()))
+        .text;
     Grants::parse(&text).unwrap_or_default()
 }
 
@@ -97,7 +99,13 @@ pub(super) fn roles(
             more => format!("{more} rights are different here"),
         };
         let to = open(account.number, Pane::Role(place.clone(), role.id.clone()));
-        let row = list.tap(&format!("role {}", role.id), role.name.as_str(), detail, to, "Open");
+        let row = list.tap(
+            &format!("role {}", role.id),
+            role.name.as_str(),
+            detail,
+            to,
+            "Open",
+        );
         row.color.clone_from(&role.color);
     }
     let mut view = listing("Rights of roles", list);

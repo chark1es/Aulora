@@ -1,8 +1,10 @@
 //! Conversations, with a store in memory that answers at once.
 
 mod calling;
+mod channels;
 mod files;
 mod own;
+mod people;
 mod reacting;
 mod sharing;
 
@@ -66,6 +68,8 @@ struct Phone {
     account: u64,
     socket: u64,
     ticks: u64,
+    /// Of the last event that a test made up.
+    seq: i64,
     /// Everything that left, since someone looked.
     out: Vec<Do>,
     errands: Vec<String>,
@@ -80,6 +84,7 @@ impl Phone {
             stores,
             socket: socket(out),
             ticks: 0,
+            seq: 1,
             out: vec![],
             errands: vec![],
         }

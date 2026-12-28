@@ -101,11 +101,11 @@ impl Client {
         let settings = self.sections.setting.of(account);
         let made = settings.and_then(|settings| settings.revealed(&Page::Invites));
         if let Some(link) = made.and_then(|made| made.texts.first()) {
-            let link = link.expose().to_owned();
+            let link = link.clone();
             let hint = if shares {
                 Hint::Share(link)
             } else {
-                Hint::Copy(link)
+                Hint::CopySecret(link)
             };
             self.hints.push(hint);
         }

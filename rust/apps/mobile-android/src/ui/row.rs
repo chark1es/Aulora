@@ -19,7 +19,7 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::{parts::mark, written};
+use super::{avatar, parts::mark, written};
 use crate::{android::*, app::App};
 
 // The parts of a row, from its start.
@@ -204,7 +204,17 @@ impl Faces {
         let style = &host.style;
         let palette = style.palette;
         let parts = env.new_cast_local_ref::<ViewGroup>(view)?;
-        let behind = color(&face.color).unwrap_or(palette.surface_3);
+        let side = style.px(FACE_SIDE);
+        // The letters stand there only if Android can't paint the generated picture.
+        let generated = match avatar::of(env, face, side) {
+            Ok(painted) => Some(painted),
+            Err(_) => {
+                env.exception_clear();
+                None
+            }
+        };
+        let behind = color(&face.color).filter(|_| generated.is_none());
+        let behind = behind.unwrap_or(palette.surface_3);
         let round = if face.is_square {
             // As in 1.x: 30 % of its width.
             style.px(FACE_SIDE * 0.3)
@@ -222,13 +232,19 @@ impl Faces {
         // The picture gets the shape of what is behind it.
         picture.set_clip_to_outline(env, true)?;
         let picture = env.cast_local::<ImageView>(picture)?;
-        let key = face.key(style.px(FACE_SIDE));
+        let key = face.key(side);
         let found = key.as_ref().and_then(|key| app.picture(key));
-        match &found {
-            Some(found) => picture.set_image_bitmap(env, &***found)?,
-            None => picture.set_image_bitmap(env, Bitmap::null())?,
+        match (&found, &generated) {
+            (Some(found), _) => picture.set_image_bitmap(env, &***found)?,
+            // Also until the uploaded one has come.
+            (None, Some(generated)) => picture.set_image_bitmap(env, &***generated)?,
+            (None, None) => picture.set_image_bitmap(env, Bitmap::null())?,
         }
-        show_if(env, picture.as_ref(), found.is_some())?;
+        show_if(
+            env,
+            picture.as_ref(),
+            found.is_some() || generated.is_some(),
+        )?;
         if let Some(key) = key.filter(|_| found.is_none()) {
             let picture = env.new_global_ref(&picture)?;
             self.0.borrow_mut().insert(row, (key, picture));

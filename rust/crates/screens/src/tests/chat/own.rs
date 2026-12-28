@@ -25,7 +25,7 @@ fn profile(bio: &str) -> Value {
     json!({"person": person("mira", "Mira", None), "bio": bio, "lastOnlineAt": null})
 }
 
-fn failure(code: Code) -> Failure {
+pub(super) fn failure(code: Code) -> Failure {
     Failure {
         code,
         message: "Not like this.".into(),
@@ -56,11 +56,11 @@ impl Phone {
     }
 
     /// Everything that waits for an answer from there gets this one. False if nothing did.
-    fn answer(&mut self, path: &str, body: Value) -> bool {
+    pub(super) fn answer(&mut self, path: &str, body: Value) -> bool {
         self.reply(path, 200, &body)
     }
 
-    fn reply(&mut self, path: &str, status: u16, body: &Value) -> bool {
+    pub(super) fn reply(&mut self, path: &str, status: u16, body: &Value) -> bool {
         let is_one = |one: &Do| matches!(one, Do::Send { ask, .. } if ask.path == path);
         let mut found = false;
         while let Some(at) = self.out.iter().position(is_one) {
@@ -75,19 +75,19 @@ impl Phone {
     }
 
     /// The body of the request that waits there.
-    fn body(&self, path: &str) -> Value {
+    pub(super) fn body(&self, path: &str) -> Value {
         let requests = sent(&self.out);
         let found = requests.into_iter().find(|(_, to, _)| *to == path);
         found.unwrap_or_else(|| panic!("nothing went to {path}")).2
     }
 
     /// Presses the button or the row with these words.
-    fn press(&mut self, words: &str) {
+    pub(super) fn press(&mut self, words: &str) {
         self.enter(words, &[]);
     }
 
     /// The same, with this in the fields.
-    fn enter(&mut self, words: &str, fields: &[(Kind, &str)]) {
+    pub(super) fn enter(&mut self, words: &str, fields: &[(Kind, &str)]) {
         let shown = view(&mut self.client);
         let buttons = shown.shape.buttons.iter();
         let mut buttons = buttons.filter(|button| button.label == words);
@@ -100,18 +100,18 @@ impl Phone {
         self.call(|client, now| client.act(&action, &typed, now));
     }
 
-    fn title(&mut self) -> String {
+    pub(super) fn title(&mut self) -> String {
         view(&mut self.client).shape.title
     }
 
-    fn row(&mut self, title: &str) -> Row {
+    pub(super) fn row(&mut self, title: &str) -> Row {
         let rows = view(&mut self.client).rows;
         let found = rows.into_iter().find(|row| row.title == title);
         found.unwrap_or_else(|| panic!("no row {title}"))
     }
 
     /// The server refuses the last command of this kind.
-    fn refuse(&mut self, name: &str, code: Code) {
+    pub(super) fn refuse(&mut self, name: &str, code: Code) {
         let call = self.left(name).pop().unwrap();
         let op = id(call["op"].as_str().unwrap());
         let error = failure(code);
@@ -119,7 +119,7 @@ impl Phone {
     }
 
     /// The system ends the app, and it starts again with what is on the phone.
-    fn again(self) -> Self {
+    pub(super) fn again(self) -> Self {
         let stores = self.stores.into_iter();
         // Only the store itself outlives the app.
         let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
@@ -297,7 +297,7 @@ fn a_change_from_elsewhere_needs_a_choice() {
     assert_eq!(page.fields[1].theirs.as_deref(), Some("Theirs"));
     let labels: Vec<_> = page.buttons.iter().map(|one| one.label.as_str()).collect();
     assert_eq!(labels, ["Use mine", "Use theirs"]);
-    let save = setting::Act::Save(Page::Profile);
+    let save = setting::Act::Save(Page::Profile, vec![Field::Name, Field::About]);
     phone.act(&Action::Setting(phone.account, save));
     assert!(phone.left("people.set_bio").is_empty());
     phone.act(&page.buttons[0].action);

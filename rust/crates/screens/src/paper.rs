@@ -22,6 +22,8 @@ use crate::{
 pub enum Paper {
     /// Fields of a page of settings.
     Setting(aulora_settings::Page, Vec<aulora_settings::Field>),
+    /// Something about people, or a channel that someone makes.
+    People(crate::people::Text),
 }
 
 /// One field of a screen: the account, what is written there, and which of its fields.

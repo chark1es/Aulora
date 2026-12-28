@@ -80,7 +80,8 @@ define_class!(
         fn view_did_appear(&self, animated: bool) {
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
-            if self.ivars().was_seen.replace(true) || !app::searched().is_empty() {
+            let opens = self.search().is_some_and(Kind::opens_keyboard);
+            if self.ivars().was_seen.replace(true) || !opens || !app::searched().is_empty() {
                 return;
             }
             if let Some(search) = self.navigationItem().searchController() {

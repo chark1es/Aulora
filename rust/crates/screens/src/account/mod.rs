@@ -27,6 +27,7 @@ use crate::{
     chat::Hint,
     log::Log,
     paper::Paper,
+    people,
     rows::List,
     signing_out, state,
     view::{Action, Button, Face, Kind, Row, Shape, Spot, Typed, View},
@@ -339,6 +340,9 @@ impl<'a> Seen<'a> {
         let user = self.account.kept.user.clone();
         let profile = self.settings.answer(&GetProfile { user });
         let mut list = self.list(numbers, "profile");
+        let status = people::Act::Open(people::Pane::Status);
+        let status = Action::People(self.account.number, status);
+        list.tap("status", "Status", "What others see", status, "Open");
         list.heading("Your picture");
         let formats = "PNG, JPEG, GIF, WebP or AVIF. Where it was taken is removed from it.";
         let choose = self.act(Act::ChoosePicture);

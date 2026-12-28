@@ -49,10 +49,17 @@ pub(crate) struct Desk {
     pub choosing: Choosing,
     pub reasons: BTreeMap<Id, String>,
     pub making: Making,
+    /// The command that makes a channel or a category now.
+    pub creating: Option<&'static str>,
     wanted: Wanted,
     wake: Option<u64>,
     held: BTreeMap<(Text, usize), Held>,
     keeper: Keeper,
+}
+
+/// It is only there until the conversation is.
+fn is_choosing(pane: &crate::Pane) -> bool {
+    matches!(pane, crate::Pane::People(Pane::New))
 }
 
 impl Desk {
@@ -62,6 +69,7 @@ impl Desk {
             choosing: Choosing::default(),
             reasons: BTreeMap::new(),
             making: Making::default(),
+            creating: None,
             wanted: Wanted::default(),
             wake: None,
             held: BTreeMap::new(),
@@ -99,9 +107,7 @@ impl Desk {
                 Say::Tell(text) => out.tells.push(text),
                 Say::Open(channel) => {
                     self.choosing = Choosing::default();
-                    out.closes.push((account, |pane| {
-                        matches!(pane, crate::Pane::People(Pane::New))
-                    }));
+                    out.closes.push((account, is_choosing));
                     let room = Room {
                         account,
                         channel,
@@ -187,7 +193,11 @@ impl Desk {
                     }
                     buttons.push(Button::other(button(Act::UndoNote), "Discard changes"));
                     if let Some(field) = fields.first_mut().filter(|_| is_short) {
-                        let words = if note.saving { "Saving…" } else { "Not saved yet." };
+                        let words = if note.saving {
+                            "Saving…"
+                        } else {
+                            "Not saved yet."
+                        };
                         field.state = Some((words.to_owned(), false));
                     }
                 }
@@ -296,13 +306,7 @@ impl Desks {
     }
 
     /// The store of an account has something to say.
-    pub fn back(
-        &mut self,
-        accounts: &mut Accounts,
-        account: u64,
-        what: What,
-        now: Now,
-    ) -> Outcome {
+    pub fn back(&mut self, accounts: &mut Accounts, account: u64, what: What, now: Now) -> Outcome {
         let Some(desk) = self.0.get_mut(&account) else {
             return Outcome::default();
         };
