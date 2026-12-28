@@ -1223,3 +1223,21 @@ notices = "LICENSE and NOTICE in the Gradle distribution"
 obligations = "Build tools for the Android packages only. They bring about 230 libraries of their own, such as gRPC, netty and protobuf for the plugin's test tools. Nothing of them is in the app."
 review = "reviewed"
 included = false
+
+[[component]]
+name = "Unicode emoji data"
+source = "https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt and https://github.com/unicode-org/cldr (common/annotations and annotationsDerived, en.xml)"
+version = "Emoji 18.0 and CLDR release-49-1, pinned by digest in crates/client-emoji/data/generate.py"
+license = "Unicode-3.0"
+notices = "crates/client-emoji/licenses/UNICODE.txt"
+obligations = "Ship the copyright and permission notice with crates/client-emoji/src/emoji.txt and every client that contains it."
+review = "reviewed"
+
+[[component]]
+name = "gemoji"
+source = "https://github.com/github/gemoji (db/emoji.json, the :codes: only)"
+version = "ee6e06c648e85d601756b573d356327d4e51031d"
+license = "MIT"
+notices = "crates/client-emoji/licenses/GEMOJI.txt"
+obligations = "Ship the copyright and permission notice with every client that contains the codes."
+review = "reviewed"

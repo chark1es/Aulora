@@ -35,6 +35,7 @@ const OUTER: [u32; 8] = [
 // programs made it. A player may expect those two.
 const SCALE: u32 = 0x002a_d7b1;
 const DURATION: u32 = 0x4489;
+const DATE: u32 = 0x4461;
 const MUXER: u32 = 0x4d80;
 const WRITER: u32 = 0x5741;
 
@@ -117,6 +118,12 @@ fn blank(part: &Element, edits: &mut Edits) -> Result<(), Why> {
     edits.zeros(body..part.end)
 }
 
+/// Makes it blank, and looks at what it told.
+async fn hide(source: &mut Source, part: &Element, edits: &mut Edits) -> Result<(), Why> {
+    source.listen(part.body..part.end).await?;
+    blank(part, edits)
+}
+
 async fn list(source: &mut Source, outer: &Element) -> Result<Vec<Element>, Why> {
     let (mut all, mut at) = (Vec::new(), outer.body);
     while at < outer.end {
@@ -135,7 +142,12 @@ async fn info(source: &mut Source, part: &Element, edits: &mut Edits) -> Result<
         match part.id {
             SCALE | DURATION => {}
             MUXER | WRITER => edits.zeros(part.body..part.end)?,
-            _ => blank(&part, edits)?,
+            _ => {
+                if part.id == DATE {
+                    source.tells.camera = true;
+                }
+                hide(source, &part, edits).await?;
+            }
         }
     }
     Ok(())
@@ -144,12 +156,12 @@ async fn info(source: &mut Source, part: &Element, edits: &mut Edits) -> Result<
 async fn tracks(source: &mut Source, part: &Element, edits: &mut Edits) -> Result<(), Why> {
     for track in list(source, part).await? {
         if track.id != TRACK {
-            blank(&track, edits)?;
+            hide(source, &track, edits).await?;
             continue;
         }
         for part in list(source, &track).await? {
             if matches!(part.id, TRACK_NAME | CHECKSUM) {
-                blank(&part, edits)?;
+                hide(source, &part, edits).await?;
             } else if part.id == TRACK_KIND
                 && part.end > part.body
                 && source.byte(part.end - 1).await? == DATA
@@ -224,7 +236,7 @@ pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
             }
             CLUSTER if next.open => at = cluster(source, next.body, segment.end).await?,
             CLUSTER => {}
-            _ => blank(&next, &mut edits)?,
+            _ => hide(source, &next, &mut edits).await?,
         }
     }
     if shown {

@@ -3,7 +3,11 @@ mod chat;
 mod desktop;
 mod instance;
 mod motion;
+#[cfg(test)]
+mod notes;
 mod people;
+#[cfg(test)]
+mod services;
 mod session;
 #[cfg(test)]
 mod settings_tests;
