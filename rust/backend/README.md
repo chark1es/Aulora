@@ -37,7 +37,8 @@ with other content is a conflict. A refused command leaves nothing behind.
 
 - Check access inside the command, every time. Being signed in proves only who it is.
 - Lock policy rows first, then your rows by table and key. Streams are locked on commit.
-- A frame has at most 256 KB. Set `LARGE` for a command that carries a whole document.
+- A frame has at most 256 KB. Set `Command::LARGE` in `aulora-api` for a command that carries a whole
+  document, so that clients know it too.
 - Announce changes with `ctx.emit`. Event data is stored unencrypted, so put IDs in it and
   read the content in `Stream::hydrate`.
 - After changing what someone may see, call `ctx.access_changed`. If the command takes

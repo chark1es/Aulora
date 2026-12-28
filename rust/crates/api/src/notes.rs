@@ -200,7 +200,7 @@ requests! { Command:
     DeleteFolder("notes.delete_folder") -> () {
         folder: Id,
     }
-    CreateNote("notes.create") -> Id {
+    CreateNote("notes.create", LARGE = true) -> Id {
         title: String,
         body: String,
         #[serde(default)]
@@ -211,7 +211,7 @@ requests! { Command:
     /// Fields left out stay as they are, and a `null` folder means unfiled.
     /// Returns the new revision. If someone else changed the note since
     /// `revision`, nothing is saved and the answer is a conflict.
-    UpdateNote("notes.update") -> i64 {
+    UpdateNote("notes.update", LARGE = true) -> i64 {
         note: Id,
         revision: i64,
         #[serde(default)]
