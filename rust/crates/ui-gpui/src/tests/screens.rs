@@ -30,19 +30,67 @@ fn every_control_on_every_screen_has_an_id_a_role_and_a_name() {
         open(&mut v, &s, screen);
         let page = tree(&mut v);
         // Fails for a control without an ID, or with one used twice.
-        for (id, node) in controls(&page) {
-            if node["on_action"].is_null() {
+        let all = controls(&page);
+        // The window's own come to about thirty.
+        assert!(all.len() > 30, "{screen}: only {} controls", all.len());
+        for (id, node) in all {
+            let role = node["role"].as_str().unwrap_or_default();
+            // Also what is disabled now. A status is empty until it has news.
+            if node["on_action"].is_null() && role == "Status" {
                 continue;
             }
             let name = node["label"].as_str().unwrap_or_default();
             assert!(!name.trim().is_empty(), "{screen}: {id} has no name");
-            let role = node["role"].as_str().unwrap_or_default();
             assert!(
                 !matches!(role, "" | "GenericContainer" | "Unknown"),
                 "{screen}: {id} has the role {role:?}"
             );
         }
     }
+}
+
+/// The controls to press that Tab hasn't come to. In a group, such as a toolbar
+/// or a list, it is enough to come to one, since the arrows go on from there.
+fn unreachable(page: &serde_json::Value, order: &[String]) -> Vec<String> {
+    const GROUPS: [&str; 10] = [
+        "Toolbar",
+        "Grid",
+        "Table",
+        "List",
+        "ListBox",
+        "ListItem",
+        "TabList",
+        "RadioGroup",
+        "Feed",
+        "Log",
+    ];
+    /// Returns whether the node or anything in it was reached.
+    fn visit(
+        nodes: &serde_json::Value,
+        id: &str,
+        order: &[String],
+        missed: &mut Vec<String>,
+    ) -> bool {
+        let node = &nodes[id];
+        let name = node["aria"]["tooltip"].as_str().unwrap_or_default();
+        let mut reached = order.iter().any(|it| it == name);
+        let before = missed.len();
+        for child in node["children"].as_array().into_iter().flatten() {
+            reached |= visit(nodes, child.as_str().unwrap(), order, missed);
+        }
+        let actions = node["aria"]["on_action"].as_array().into_iter().flatten();
+        let role = node["aria"]["role"].as_str().unwrap_or_default();
+        if reached && GROUPS.contains(&role) {
+            missed.truncate(before);
+        } else if !reached && actions.into_iter().any(|it| it == "Click") {
+            missed.push(name.to_owned());
+        }
+        reached
+    }
+    let mut missed = vec![];
+    let root = page["root"].as_str().unwrap();
+    visit(&page["nodes"], root, order, &mut missed);
+    missed
 }
 
 #[test]
@@ -62,10 +110,8 @@ fn tab_goes_once_round_every_screen_and_shift_tab_comes_back() {
             order.push(next);
             assert!(order.len() < 200, "{screen}: no way round");
         }
-        // The window's own controls are reachable from anywhere.
-        for id in ["server", "account", "Close window"] {
-            assert!(order.iter().any(|it| it == id), "{screen}: {id}");
-        }
+        let missed = unreachable(&tree(&mut v), &order);
+        assert!(missed.is_empty(), "{screen}: Tab never comes to {missed:?}");
         for id in order.iter().skip(1).rev().take(5) {
             press(&mut v, "shift-tab");
             assert_eq!(&focused(&mut v), id, "{screen}");
