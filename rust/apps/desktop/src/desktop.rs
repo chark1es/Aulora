@@ -769,16 +769,27 @@ impl Desktop {
     }
 
     /// The reader knows what goes with the app. True if it still waits until the disk has what
-    /// they wrote. A disk that doesn't answer can't keep the app for ever.
+    /// they wrote.
     fn end(&self, cx: &mut App) -> bool {
-        let Some(people) = self.people.get() else {
-            session::agree();
-            cx.quit();
-            return false;
-        };
-        if self.leaving.replace(true) {
+        let waits = self.people.get().is_some();
+        if waits && self.leaving.replace(true) {
             return true;
         }
+        self.once_saved(cx, |cx| {
+            session::agree();
+            cx.quit();
+        });
+        waits
+    }
+
+    /// Calls `then` once the disk has everything that was written until now, or at once if
+    /// nobody can have written anything. A disk that doesn't answer can't keep the app for
+    /// ever. Do this before anything ends the app or replaces it: GPUI waits for only 200 ms
+    /// when it quits, also for a restart.
+    fn once_saved(&self, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+        let Some(people) = self.people.get() else {
+            return then(cx);
+        };
         let (saved, executor) = (people.read(cx).saved(), cx.background_executor().clone());
         let late = executor.timer(WRITING);
         let (ends, ended) = async_channel::bounded::<()>(1);
@@ -795,13 +806,9 @@ impl Desktop {
         executor.spawn(waits).detach();
         cx.spawn(async move |cx| {
             let _ = ended.recv().await;
-            cx.update(|cx| {
-                session::agree();
-                cx.quit();
-            });
+            cx.update(then);
         })
         .detach();
-        true
     }
 
     /// Quits, after asking if that would end a call or lose work.
