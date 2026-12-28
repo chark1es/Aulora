@@ -27,6 +27,10 @@ The measurements above still decide whether it is enough.
 - **Unsent messages** in the sample live only in memory, so quitting asks before
   it loses them. That question goes away once `account` stores drafts.
 - **Focus** inside a pane isn't restored when a window returns from the tray.
+- **A link on Wayland** may open in Aulora without bringing its window to the
+  front. The second process has the activation token that the compositor asks
+  for, but GPUI 0.3 takes one only from its own environment at the start and for
+  programs it launches, not for a window that is already open.
 - **The tray icon** is a simple drawing of the mark. Release packaging should
   supply the real one.
 
