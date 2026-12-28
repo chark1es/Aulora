@@ -900,7 +900,7 @@ fn what_no_sign_in_waits_for_is_passed_on_and_never_printed() {
     let (mut all, _) = started(vec![]);
     told(&mut all);
     assert!(all.returned(link, NOW).is_empty());
-    assert_eq!(told(&mut all), [returned.clone()]);
+    assert_eq!(told(&mut all), std::slice::from_ref(&returned));
     assert!(!format!("{returned:?}").contains("code"));
 
     // The app was started by it, so the saved sign-ins come later.
