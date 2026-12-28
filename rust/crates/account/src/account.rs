@@ -90,6 +90,8 @@ pub struct Account {
     shared: Vec<Reader>,
     /// Questions to ask again.
     again: Vec<Need>,
+    /// What the connection said, for the app.
+    pub(crate) news: Vec<News>,
 }
 
 impl Account {
@@ -109,6 +111,7 @@ impl Account {
             _own: None,
             shared: vec![],
             again: vec![],
+            news: vec![],
         }
     }
 
@@ -405,11 +408,43 @@ impl Account {
             .collect()
     }
 
+    pub(crate) fn follow(
+        &mut self,
+        stream: &str,
+        from: Option<i64>,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> (Reader, Vec<Do>) {
+        let (reader, effects) = self.live.subscribe(stream, from);
+        (reader, self.carry_out(effects, now, tickets))
+    }
+
+    /// The server's time in Unix milliseconds. Nothing before it said it.
+    pub fn server_time(&self, now: u64) -> Option<i64> {
+        self.live.server_time(now)
+    }
+
     fn works_on(&self, op: &Id) -> bool {
         self.work.as_ref().is_some_and(|(own, _)| own == op)
     }
 
+    /// An app can follow others, which use the same words for something else.
+    fn is_for_lists(&self, stream: &str) -> bool {
+        stream == WORKSPACE || stream == PEOPLE || stream == self.own_stream()
+    }
+
+    /// Everything but the answers to this account's own work goes to the app too.
     fn hear(&mut self, news: News) -> Vec<Need> {
+        let own =
+            matches!(&news, News::Done { op, .. } | News::Failed { op, .. } if self.works_on(op));
+        let needs = self.take(&news);
+        if !own {
+            self.news.push(news);
+        }
+        needs
+    }
+
+    fn take(&mut self, news: &News) -> Vec<Need> {
         match news {
             News::Link(link) => {
                 match link {
@@ -421,13 +456,16 @@ impl Account {
                 }
                 vec![]
             }
-            News::Snapshot { stream, data, .. } => self.lists.snapshot(&stream, &data),
+            News::Snapshot { stream, data, .. } if self.is_for_lists(stream) => {
+                self.lists.snapshot(stream, data)
+            }
             News::Event {
+                stream,
                 kind,
                 data: Some(data),
                 ..
-            } => self.lists.event(&kind, &data),
-            News::Done { op, .. } if self.works_on(&op) => {
+            } if self.is_for_lists(stream) => self.lists.event(kind, data),
+            News::Done { op, .. } if self.works_on(op) => {
                 // After joining, the lists come by themselves.
                 if let Some((_, Work::End(gone))) = self.work.take()
                     && let Some(sessions) = &mut self.sessions
@@ -436,9 +474,9 @@ impl Account {
                 }
                 vec![]
             }
-            News::Failed { op, error } if self.works_on(&op) => {
+            News::Failed { op, error } if self.works_on(op) => {
                 self.work = None;
-                self.problem = Some(error.message);
+                self.problem = Some(error.message.clone());
                 vec![]
             }
             News::Closed { stream, error }
@@ -455,7 +493,7 @@ fn read<T: DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_str(text).ok()
 }
 
-fn query<Q: Query>(query: &Q) -> Ask {
+pub(crate) fn query<Q: Query>(query: &Q) -> Ask {
     Ask {
         method: Method::Post,
         path: format!("{}/{}", aulora_api::QUERY, Q::NAME),

@@ -178,6 +178,8 @@ impl Client {
                     }
                 }
             }
+            // No conversation is open yet.
+            Told::News { .. } | Told::Answer { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
