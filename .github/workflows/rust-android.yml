@@ -115,6 +115,16 @@ jobs:
             cargo test --locked --no-fail-fast -p "$crate" || status=1
           done
           exit "$status"
+      # The same test key for every build, or a phone would refuse the next one as an update.
+      # It isn't in Git, because no key is. If the cache drops it, the next build makes
+      # another, and the app has to be removed from the phone once.
+      - name: Fetch the test key
+        id: test-key
+        if: ${{ !cancelled() }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rust/target/android-spike/test.keystore
+          key: android-test-key-v1
       - name: Build the release APKs
         id: build
         if: ${{ !cancelled() }}
@@ -123,6 +133,12 @@ jobs:
           unset AULORA_RELEASE_BUILD
           BUILD_NUMBER=$GITHUB_RUN_NUMBER apps/mobile-android/build.sh
           apps/mobile-android/build.sh --device-tests x86_64
+      - name: Keep the test key for the next build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.test-key.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rust/target/android-spike/test.keystore
+          key: android-test-key-v1
       - name: Check what is in the packages
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
