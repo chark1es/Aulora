@@ -79,6 +79,10 @@ bind! { LinearLayout => "android.widget.LinearLayout",
         fn set_orientation(orientation: jint),
     },
 }
+bind! { HorizontalScrollView => "android.widget.HorizontalScrollView",
+    is_instance_of = { ViewGroup, View },
+    constructors { fn new(context: Context) },
+}
 bind! { ScrollView => "android.widget.ScrollView",
     is_instance_of = { ViewGroup, View },
     constructors { fn new(context: Context) },

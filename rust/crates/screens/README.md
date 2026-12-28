@@ -10,6 +10,9 @@ UIKit, no network and no files, so all of it runs in host tests. The desktop has
 | [`view`](src/view.rs) | What a screen is made of: a form with fields and buttons, or a list with rows |
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
+| [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
+| [`finding`](src/finding.rs) | The search for messages |
+| [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 
 An app tells the client what happened, carries out what it returns, and draws what is open:
@@ -44,7 +47,14 @@ After each call that returns something to do, an app also takes:
 - `wake()`, the time to call `tick`. It is another one after every call.
 - `hints()`, after drawing: what to read out, to copy, or to bring into view.
 
-The search isn't described here yet. `aulora-conversation` has it.
+While someone types `@` or `#`, `Field::offers` has names that fit. An app tells where the caret is with `caret`, and
+`complete` takes one of them.
+
+## Search
+
+`Kind::Search` among a list's fields asks for a field above its rows. An app reports every change of it with
+`search`, and `searched` says what is in it. Each result is a row whose `at` says when it was, in the phone's own
+way of writing that.
 
 Texts say “this phone”. An app passes in only what it says about a certificate whose issuer the phone doesn't
 know, because that names the system's settings.

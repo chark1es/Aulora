@@ -8,7 +8,10 @@ use aulora_conversation::Drawer;
 use aulora_storage::{Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Store};
 
 use super::*;
-use crate::chat::{Board, Does, Room, Said, State, Text};
+use crate::{
+    chat::{Board, Does, Room, Said, State, Text},
+    finding::PAUSE,
+};
 
 struct NoKeys;
 
@@ -330,6 +333,91 @@ fn a_message_can_be_answered_changed_and_deleted() {
     phone.act(&Action::Continue);
     assert_eq!(phone.left("chat.delete").len(), 1);
     assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+}
+
+#[test]
+fn a_word_is_found_and_its_message_opened() {
+    let mut phone = Phone::with(vec![message(1, "theo"), message(2, "mira")]);
+    let account = phone.account;
+    phone.act(&Action::Back);
+    phone.act(&Action::OpenSearch(account));
+    assert!(status(&mut phone.client).starts_with("Type a word"));
+    phone.call(|client, now| client.search("text", now));
+    assert!(status(&mut phone.client).starts_with("Searching"));
+    phone.pass(PAUSE);
+    let requests = sent(&phone.out);
+    let asked = requests
+        .iter()
+        .find(|(_, path, _)| path.ends_with("chat.messages"));
+    let (ticket, _, body) = asked.expect("the server is asked about each hit");
+    assert_eq!(body["messages"], json!(["m2", "m1"]));
+    let (ticket, found) = (*ticket, json!([message(1, "theo"), message(2, "mira")]));
+    phone.call(|client, now| client.handle(reply(ticket, 200, found), now));
+    let rows = view(&mut phone.client).rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "You · general");
+    assert_eq!((&*rows[1].detail, rows[1].at), ("text 1", Some(600_000)));
+
+    // The channel was closed a moment ago, so its stream is still there.
+    phone.client.hints();
+    phone.act(&rows[1].tap.clone().unwrap().0);
+    let room = phone.room();
+    assert_eq!(view(&mut phone.client).shape.room, Some(room.clone()));
+    assert_eq!(phone.client.hints(), [Hint::Show(room, 1)]);
+    phone.act(&Action::Back);
+    assert_eq!(view(&mut phone.client).rows.len(), 2);
+    phone.act(&Action::Back);
+    assert!(phone.client.finding.is_empty() && phone.client.ahead.is_empty());
+}
+
+#[test]
+fn a_name_is_offered_and_completed() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let room = phone.room();
+    let caret = |phone: &mut Phone, at: usize| {
+        phone.call(|client, now| client.caret(&room, Some(at), now));
+    };
+    let answer = |phone: &mut Phone, to: &str, body: Value| {
+        let requests = sent(&phone.out);
+        let last = requests.iter().rev().find(|(_, path, _)| *path == to);
+        let ticket = last.unwrap_or_else(|| panic!("nobody asked {to}")).0;
+        phone.call(|client, now| client.handle(reply(ticket, 200, body), now));
+    };
+    phone.write("🌲 @so ok");
+    caret(&mut phone, 6);
+    assert!(phone.board().field.offers.is_empty());
+    answer(
+        &mut phone,
+        "/v2/query/access.readers",
+        json!(["nina", "theo"]),
+    );
+    // Theo's name was asked for with their message.
+    let people = json!([
+        person("nina", "Nina Solberg", None),
+        person("theo", "Theo Park", None)
+    ]);
+    answer(&mut phone, "/v2/query/people.by_id", people);
+    let offers = phone.board().field.offers;
+    let names: Vec<_> = offers.iter().map(|one| (&*one.name, one.kind)).collect();
+    assert_eq!(names, [("@Nina Solberg", "person")]);
+
+    phone.call(|client, now| client.complete(&room, 0, now));
+    let field = phone.board().field;
+    assert_eq!(field.fill.as_deref(), Some("🌲 @Nina Solberg ok"));
+    // Behind the space after the name. The tree counts as two.
+    assert_eq!(field.caret, Some(17));
+    assert!(field.offers.is_empty());
+    phone.write("🌲 @Nina Solberg ok");
+    phone.send();
+    let call = phone.left("chat.send").remove(0);
+    assert_eq!(call["args"]["mentions"]["users"], json!(["nina"]));
+
+    phone.write("#gen");
+    caret(&mut phone, 4);
+    let offers = phone.board().field.offers;
+    assert_eq!((&*offers[0].name, offers[0].kind), ("#general", "channel"));
+    caret(&mut phone, 0);
+    assert!(phone.board().field.offers.is_empty());
 }
 
 #[test]

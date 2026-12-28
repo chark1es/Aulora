@@ -336,6 +336,17 @@ impl App {
         self.run(env, |client, now| client.cancel(room, now))
     }
 
+    /// Where the caret is in the field, as Android counts.
+    pub fn caret(self: &Rc<Self>, env: &mut Env, room: &Room, caret: Option<jint>) -> Result<()> {
+        let caret = caret.and_then(|caret| usize::try_from(caret).ok());
+        self.run(env, |client, now| client.caret(room, caret, now))
+    }
+
+    /// Takes one of the names that are offered.
+    pub fn complete(self: &Rc<Self>, env: &mut Env, room: &Room, at: usize) -> Result<()> {
+        self.run(env, |client, now| client.complete(room, at, now))
+    }
+
     /// The end of this row is the last in view.
     pub fn look(self: &Rc<Self>, env: &mut Env, room: &Room, last: Option<jlong>) -> Result<()> {
         self.run(env, |client, now| client.look(room, last, now))
@@ -420,6 +431,15 @@ impl App {
 
     pub fn take_cursor(&self) -> Option<Cursor> {
         self.cursor.take()
+    }
+
+    /// What is in the field of the search.
+    pub fn searched(&self) -> String {
+        self.client.borrow().searched().to_owned()
+    }
+
+    pub fn search(self: &Rc<Self>, env: &mut Env, words: &str) -> Result<()> {
+        self.run(env, |client, now| client.search(words, now))
     }
 
     pub fn act(self: &Rc<Self>, env: &mut Env, action: &Action, typed: &Typed) -> Result<()> {

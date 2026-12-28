@@ -5,6 +5,8 @@ use aulora_account::Lists;
 use aulora_api::{Id, chat::Mentions};
 use aulora_client_chat::{Block, Names, Span, markup, mentions::Named, text::to_utf16};
 
+use crate::naming;
+
 /// A part of a text, counted in UTF-16 units, as both phones do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {
@@ -76,20 +78,25 @@ impl Paper<'_> {
     }
 }
 
-/// What a message names, under the names that they have now. Roles aren't among them,
-/// because the phones don't hold their names yet.
+/// What a message names, under the names that they have now.
 fn names(lists: &Lists, mentions: &Mentions) -> Names {
-    let people = lists.people().filter(|(id, _)| mentions.users.contains(id));
-    let channels = mentions.channels.iter();
-    let channels = channels.filter_map(|id| Some((id.clone(), lists.channel(id)?.name.clone()?)));
+    let mut names = naming::names(lists, Some(&mentions.users), false);
+    names
+        .channels
+        .retain(|(id, _)| mentions.channels.contains(id));
+    names
+        .categories
+        .retain(|(id, _)| mentions.categories.contains(id));
+    // Also one that nobody may mention any more.
+    let roles = lists.roles().iter();
+    let roles = roles.filter(|role| mentions.roles.contains(&role.id));
     Names {
-        people: people
-            .map(|(id, name)| (id.clone(), name.to_owned()))
+        roles: roles
+            .map(|role| (role.id.clone(), role.name.clone()))
             .collect(),
-        channels: channels.collect(),
         everyone: mentions.everyone,
         here: mentions.here,
-        ..Names::default()
+        ..names
     }
 }
 

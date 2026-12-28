@@ -93,6 +93,8 @@ pub struct Conversation {
     /// The stream has caught up. What came before that was missed, and didn't arrive while
     /// someone was reading.
     caught_up: bool,
+    /// The message to go to once everything is here. A snapshot would replace it.
+    target: Option<Id>,
     delayed: bool,
     closed: bool,
     typists: Typists,
@@ -149,6 +151,7 @@ impl Conversation {
             read: None,
             cursor: None,
             caught_up: false,
+            target: None,
             delayed: false,
             closed: false,
             typists: Typists::default(),
@@ -454,6 +457,9 @@ impl Conversation {
                 self.caught_up = true;
                 self.delayed = false;
                 self.find_awaited(&mut out);
+                if let Some(message) = self.target.take() {
+                    self.seek(message, &mut out);
+                }
                 // It says so only in a snapshot, and not when it goes on from an event.
                 if self.read.is_none() {
                     let channels = vec![self.channel.clone()];
@@ -869,6 +875,14 @@ impl Conversation {
     /// pin, or a result of the search.
     pub fn go_to(&mut self, message: Id, now: Now) -> Out {
         let mut out = Out::default();
+        if self.caught_up || self.main.position(&message).is_some() {
+            self.seek(message.clone(), &mut out);
+        }
+        self.target = Some(message).filter(|_| !self.caught_up && !self.closed);
+        self.finish(out, now)
+    }
+
+    fn seek(&mut self, message: Id, out: &mut Out) {
         if self.main.position(&message).is_some() {
             let place = Place::Channel;
             out.wants.push(Want::Show { place, message });
@@ -877,9 +891,8 @@ impl Conversation {
             let question = Question::Locate(Locate {
                 message: message.clone(),
             });
-            self.ask(Purpose::Locate(message), question, &mut out);
+            self.ask(Purpose::Locate(message), question, out);
         }
-        self.finish(out, now)
     }
 
     // Threads.

@@ -131,6 +131,18 @@ jobs:
         with:
           path: rust/target/android-spike/test.keystore
           key: android-test-key-v1
+      # So many branches build at once that Maven Central has turned a runner away. Gradle
+      # compares every file with the reviewed list in each build, wherever it is from.
+      - name: Fetch what Gradle downloaded before
+        id: gradle
+        if: ${{ !cancelled() }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            rust/target/android-spike/gradle-*.zip
+          key: gradle-v1-${{ hashFiles('rust/apps/mobile-android/packaging/gradle.lock', 'rust/apps/mobile-android/packaging/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-v1-
       - name: Build the release APKs
         id: build
         if: ${{ !cancelled() }}
@@ -139,6 +151,14 @@ jobs:
           unset AULORA_RELEASE_BUILD
           BUILD_NUMBER=$GITHUB_RUN_NUMBER apps/mobile-android/build.sh
           apps/mobile-android/build.sh --device-tests x86_64
+      - name: Keep what Gradle downloaded for the next build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.gradle.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            rust/target/android-spike/gradle-*.zip
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
       - name: Keep the test key for the next build
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.test-key.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

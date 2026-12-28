@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use aulora_screens::view::{self, Action, Row, Spot, Typed};
+use aulora_screens::view::{self, Action, Kind, Row, Spot, Typed};
 use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
@@ -12,11 +12,17 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
+use super::{FIRST_BUTTON, add_buttons, say_status, status_line, written};
 use crate::{android::*, app::App};
 
 /// Every row that can be tapped.
 const ROW: jint = 99;
+
+/// One line of text that filters a list.
+const SEARCH_INPUT: jint = 0x1 | 0xb0;
+/// Results come while someone types, so the keyboard's action key only closes the keyboard.
+/// The list stays visible in landscape: no full-screen editor.
+const IME_OPTIONS: jint = 0x1000_0000 | 0x0200_0000 | 6;
 
 pub struct Rows {
     app: Rc<App>,
@@ -24,6 +30,8 @@ pub struct Rows {
     base: Base,
     list: List,
     status: Global<TextView<'static>>,
+    /// Only above a list that is searched.
+    field: Option<Global<EditText<'static>>>,
     buttons: Vec<Action>,
     spot: Option<Spot>,
     /// What the list shows now. It asks for one row at a time.
@@ -46,6 +54,19 @@ impl Rows {
         };
         let frame = Frame::new(env, host, number, &heading, host.style.palette.bg)?;
         add_buttons(env, host, &frame.header, &frame.click, &shape.buttons)?;
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
+        let field = if shape.fields.contains(&Kind::Search) {
+            let bar = LinearLayout::new(env, context)?;
+            style.pad(env, bar.as_ref(), 2, 1)?;
+            let (label, words) = (Kind::Search.label(), app.searched());
+            let field = style.field(env, context, label, &words, SEARCH_INPUT, IME_OPTIONS)?;
+            add(env, &bar, &field, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            add(env, &frame.root, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            Some(env.new_global_ref(&field)?)
+        } else {
+            None
+        };
         let status = status_line(env, host)?;
         host.style.pad(env, status.as_ref(), 4, 2)?;
         add(env, &frame.root, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
@@ -55,6 +76,7 @@ impl Rows {
             number,
             list,
             status: env.new_global_ref(&status)?,
+            field,
             buttons: shape.buttons.iter().map(|b| b.action.clone()).collect(),
             spot: shape.spot,
             rows: RefCell::new(view.rows.clone()),
@@ -79,6 +101,15 @@ impl Screen for Rows {
     }
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
+        if let Some(field) = &self.field {
+            let listener = SearchListener::new(env, host.id, self.number)?;
+            let text: &TextView = field.as_ref();
+            text.add_text_changed_listener(env, &listener)?;
+            let view: &View = field.as_ref();
+            view.request_focus(env)?;
+            // Not when someone comes back from a result.
+            host.open_keyboard_at_start(env, self.app.searched().is_empty())?;
+        }
         self.list.fill(env)?;
         self.refresh(env, host)?;
         match self.spot.and_then(|spot| self.app.spot(spot)) {
@@ -120,6 +151,10 @@ impl Screen for Rows {
             Some(action) => self.app.act(env, &action, &Typed::default()),
             None => Ok(()),
         }
+    }
+
+    fn text_changed(&self, env: &mut Env, _: &Host, text: String) -> Result<()> {
+        self.app.search(env, &text)
     }
 
     fn rows(&self) -> usize {
@@ -171,10 +206,21 @@ impl Screen for Rows {
             None => content.title.clone(),
         };
         put(env, &texts, 0, &title)?;
-        put(env, &texts, 1, &content.detail)?;
-        let detail = texts.get_child_at(env, 1)?;
-        show_if(env, &detail, !content.detail.is_empty())?;
+        // Values of `DateUtils.FORMAT_*`: the time, the date, and short names.
+        const WHEN: jint = 0x1 | 0x10 | 0x8_0000;
+        let when = match content.at {
+            Some(at) => Some(written(env, host, at, WHEN)?),
+            None => None,
+        };
+        let detail = match &when {
+            Some(when) => format!("{when} · {}", content.detail),
+            None => content.detail.clone(),
+        };
+        put(env, &texts, 1, &detail)?;
+        let under = texts.get_child_at(env, 1)?;
+        show_if(env, &under, !detail.is_empty())?;
         let title = texts.get_child_at(env, 0)?;
+        show_if(env, &title, !content.title.is_empty())?;
         let title = env.cast_local::<TextView>(title)?;
         let color = if content.is_heading {
             palette.text_muted
@@ -182,7 +228,12 @@ impl Screen for Rows {
             palette.text
         };
         title.set_text_color(env, argb(color))?;
-        name(env, row, &content.spoken())?;
+        let spoken = content.spoken();
+        name(
+            env,
+            row,
+            &when.map_or(spoken.clone(), |when| format!("{spoken}, {when}")),
+        )?;
         row.set_accessibility_heading(env, content.is_heading)?;
         match content.tap {
             Some((_, does)) => {

@@ -496,7 +496,7 @@ fn another_device_is_signed_out_after_a_question() {
         output: Value::Null,
     };
     frame(&mut client, socket, done);
-    assert_eq!(titles(&mut client), ["Pixel 8"]);
+    assert_eq!(titles(&mut client), ["Pixel 8", "About", "Licences"]);
 }
 
 #[test]
@@ -649,7 +649,7 @@ fn a_workspace_is_found_again_as_it_was_left() {
     // Neither is open yet.
     assert_eq!(view(&mut client).shape.title, "Workspaces");
     tap(&mut client, Action::OpenWorkspace(first));
-    assert_eq!(labels(&mut client), ["Account", "Switch"]);
+    assert_eq!(labels(&mut client), ["Search", "Account", "Switch"]);
     tap(&mut client, Action::OpenAccount(first));
 
     tap(&mut client, Action::Switch);
@@ -672,7 +672,7 @@ fn a_workspace_is_found_again_as_it_was_left() {
     tap(&mut client, Action::SignOut(second));
     assert_eq!(view(&mut client).shape.title, "Workspaces");
     tap(&mut client, Action::OpenWorkspace(first));
-    assert_eq!(labels(&mut client), ["Account"]);
+    assert_eq!(labels(&mut client), ["Search", "Account"]);
 }
 
 #[test]
@@ -694,6 +694,33 @@ fn a_list_keeps_its_place_as_long_as_its_account() {
     // The list closes last, and must not bring it back.
     client.leave_spot(spot, Some((4, 0.5)));
     assert_eq!(client.spot(spot), None);
+}
+
+#[test]
+fn the_licences_are_under_the_account() {
+    let (mut client, _) = one_account();
+    let number = client.accounts.all()[0].number;
+    tap(&mut client, Action::OpenAccount(number));
+    let last = view(&mut client).rows.pop().unwrap();
+    tap(&mut client, last.tap.unwrap().0);
+    let list = view(&mut client);
+    assert_eq!(list.shape.title, "Licences");
+    let ring = list.rows.iter().find(|row| row.title == "ring").unwrap();
+    tap(&mut client, ring.tap.clone().unwrap().0);
+    let page = view(&mut client);
+    assert_eq!(page.shape.title, "ring");
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.detail.contains("Permission"))
+    );
+    // They are only here while someone reads them.
+    assert!(client.licences.is_some());
+    for _ in 0..2 {
+        tap(&mut client, Action::Back);
+    }
+    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    assert!(client.licences.is_none());
 }
 
 /// The titles of a workspace's screens, from the bottom up.

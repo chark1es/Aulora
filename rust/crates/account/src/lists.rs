@@ -8,7 +8,7 @@ use aulora_api::{
     Id,
     access::{
         Access, Category, Channel, ChannelKind, Cursor, Me, MemberChange, Page, Permission,
-        Preference, UserSnapshot, Workspace, WorkspaceSnapshot,
+        Preference, Role, UserSnapshot, Workspace, WorkspaceSnapshot,
     },
     people::{MAX_LOOKUP, Person},
 };
@@ -79,6 +79,7 @@ pub struct Lists {
     /// Their own rights in the workspace.
     me: Option<Me>,
     categories: Vec<Category>,
+    roles: Vec<Role>,
     channels: BTreeMap<Id, Channel>,
     /// The conversations, newest first.
     recent: Vec<Id>,
@@ -139,6 +140,7 @@ impl Lists {
                 };
                 self.about = Some(found.workspace);
                 self.categories = found.categories;
+                self.roles = found.roles;
                 self.set_access(found.access)
             }
             // Who changed before it is unknown, so ask for everyone again.
@@ -178,6 +180,10 @@ impl Lists {
             "access" => read(data).map_or(vec![], |access| self.set_access(access)),
             "workspace" => {
                 self.about = read(data).or(self.about.take());
+                vec![]
+            }
+            "roles" => {
+                self.roles = read(data).unwrap_or_default();
                 vec![]
             }
             "categories" => {
@@ -339,14 +345,16 @@ impl Lists {
     }
 
     /// Asks for the names that nobody asked for yet.
-    pub(crate) fn ask(&mut self, people: Vec<Id>) -> Vec<Need> {
-        let mut wanted = vec![];
-        for person in people {
-            if self.user.as_ref() != Some(&person) && self.asked.insert(person.clone()) {
-                wanted.push(person);
-            }
-        }
-        wanted
+    fn ask(&mut self, mut people: Vec<Id>) -> Vec<Need> {
+        // The lists never show one's own.
+        people.retain(|person| self.user.as_ref() != Some(person));
+        self.ask_all(people)
+    }
+
+    /// The same, also for one's own, which others write in messages.
+    pub(crate) fn ask_all(&mut self, mut people: Vec<Id>) -> Vec<Need> {
+        people.retain(|person| self.asked.insert(person.clone()));
+        people
             .chunks(MAX_LOOKUP)
             .map(|some| Need::Names(some.to_vec()))
             .collect()
@@ -384,6 +392,14 @@ impl Lists {
         self.channels.values()
     }
 
+    pub fn categories(&self) -> &[Category] {
+        &self.categories
+    }
+
+    pub fn roles(&self) -> &[Role] {
+        &self.roles
+    }
+
     /// Nothing until the workspace has said so.
     pub fn me(&self) -> Option<&Me> {
         self.me.as_ref()
@@ -404,13 +420,16 @@ impl Lists {
         }
     }
 
+    /// Those whose messages this person can read, also from before they came.
+    pub(crate) fn readable(&self) -> impl Iterator<Item = &Channel> {
+        let needed = [Permission::ViewChannel, Permission::ReadHistory];
+        let all = self.channels.values();
+        all.filter(move |channel| needed.iter().all(|one| channel.permissions.has(*one)))
+    }
+
     /// The channels whose messages count as unread for this person.
     pub(crate) fn counted(&self) -> BTreeSet<Id> {
-        let needed = [Permission::ViewChannel, Permission::ReadHistory];
-        let counts = |channel: &&Channel| {
-            !channel.archived && needed.iter().all(|one| channel.permissions.has(*one))
-        };
-        let counted = self.channels.values().filter(counts);
+        let counted = self.readable().filter(|channel| !channel.archived);
         counted.map(|channel| channel.id.clone()).collect()
     }
 

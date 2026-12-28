@@ -7,6 +7,7 @@ use std::{
 
 use aulora_screens::{
     chat::{Does, Hint, Key, Room, Said, State, Text},
+    naming::Offer,
     text,
     view::{self, Action, Typed},
 };
@@ -19,11 +20,16 @@ use jni::{
     sys::{jint, jlong},
 };
 
+use super::written;
 use crate::{android::*, app::App};
 
 const ROW: jint = 99;
 const SEND_BUTTON: jint = 100;
 const CANCEL_BUTTON: jint = 101;
+/// The first of the names that are offered. The others follow in their order.
+const FIRST_NAME: jint = 200;
+/// As many as there ever are.
+const NAMES: jint = 8;
 
 /// Text, several lines, capital letters at the start of a sentence.
 const MESSAGE_INPUT: jint = 0x1 | 0x2_0000 | 0x4000;
@@ -93,6 +99,12 @@ pub struct Talk {
     /// What the text is for, with a button that gives it up.
     cue: Global<LinearLayout<'static>>,
     cue_text: Line,
+    /// Names for what someone is typing, in one line that scrolls sideways.
+    names: Global<HorizontalScrollView<'static>>,
+    name_buttons: Vec<Global<Button<'static>>>,
+    offers: RefCell<Vec<Offer>>,
+    /// Where the caret was, as it was said.
+    caret: Cell<Option<jint>>,
     field: Global<EditText<'static>>,
     button: Global<Button<'static>>,
     is_edit: Cell<bool>,
@@ -156,6 +168,22 @@ impl Talk {
         show_if(env, cue.as_ref(), false)?;
         add(env, &composer, &cue, MATCH_PARENT, WRAP_CONTENT, 0.)?;
 
+        let names = HorizontalScrollView::new(env, context)?;
+        let line_of_names = LinearLayout::new(env, context)?;
+        let mut name_buttons = Vec::new();
+        for id in (FIRST_NAME..).take(NAMES as usize) {
+            let button = style.button(env, context, id, "", None, &frame.click)?;
+            show_if(env, button.as_ref(), false)?;
+            add(env, &line_of_names, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+            name_buttons.push(env.new_global_ref(&button)?);
+        }
+        let layout = LayoutParams::new(env, WRAP_CONTENT, WRAP_CONTENT)?;
+        let group: &ViewGroup = names.as_ref();
+        let child: &View = line_of_names.as_ref();
+        group.add_view(env, child, &layout)?;
+        show_if(env, names.as_ref(), false)?;
+        add(env, &composer, &names, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
         let bar = LinearLayout::new(env, context)?;
         bar.set_gravity(env, GRAVITY_BOTTOM)?;
         // Android would line up the button with the first line of the text, and cut it off.
@@ -184,6 +212,10 @@ impl Talk {
             composer: env.new_global_ref(&composer)?,
             cue: env.new_global_ref(&cue)?,
             cue_text: Line::new(env, &cue_text)?,
+            names: env.new_global_ref(&names)?,
+            name_buttons,
+            offers: RefCell::default(),
+            caret: Cell::new(None),
             field: env.new_global_ref(&field)?,
             button: env.new_global_ref(&button)?,
             is_edit: Cell::new(false),
@@ -242,6 +274,40 @@ impl Talk {
         Ok(true)
     }
 
+    /// Whether that takes more or less room than before.
+    fn offer(&self, env: &mut Env, new: Vec<Offer>) -> Result<bool> {
+        if *self.offers.borrow() == new {
+            return Ok(false);
+        }
+        for (at, button) in self.name_buttons.iter().enumerate() {
+            let offer = new.get(at);
+            if let Some(offer) = offer {
+                set_text(env, button.as_ref(), &offer.name)?;
+                name(
+                    env,
+                    button.as_ref(),
+                    &format!("{}, {}", offer.name, offer.kind),
+                )?;
+            }
+            show_if(env, button.as_ref(), offer.is_some())?;
+        }
+        let was_empty = self.offers.borrow().is_empty();
+        show_if(env, self.names.as_ref(), !new.is_empty())?;
+        if let Some(best) = new.first().filter(|_| was_empty) {
+            // Someone who can't see them has to know that they are there.
+            let count = new.len();
+            let field: &View = self.field.as_ref();
+            say(
+                env,
+                field,
+                &format!("{count} names above the field, first {}", best.name),
+            )?;
+        }
+        let changed = was_empty != new.is_empty();
+        self.offers.replace(new);
+        Ok(changed)
+    }
+
     fn follow(&self, env: &mut Env, host: &Host) -> Result<()> {
         for hint in self.app.moves(&self.room) {
             match hint {
@@ -260,19 +326,14 @@ impl Talk {
         Ok(())
     }
 
-    fn time(&self, env: &mut Env, host: &Host, at: i64, flags: jint) -> Result<String> {
-        let context: &Context = host.activity.as_ref();
-        DateUtils::format_date_time(env, context, at, flags)?.try_to_string(env)
-    }
-
     /// The day of a message, if the one before is from another.
     fn new_day(&self, env: &mut Env, host: &Host, said: &Said) -> Result<Option<String>> {
         // Values of `DateUtils.FORMAT_SHOW_*`: the weekday, the date and the year.
         const DAY: jint = 0x2 | 0x10 | 0x4;
         let Some(at) = said.at else { return Ok(None) };
-        let day = self.time(env, host, at, DAY)?;
+        let day = written(env, host, at, DAY)?;
         let same = match said.before {
-            Some(before) => self.time(env, host, before, DAY)? == day,
+            Some(before) => written(env, host, before, DAY)? == day,
             None => false,
         };
         Ok((!same).then_some(day))
@@ -318,6 +379,9 @@ impl Screen for Talk {
         }
         if self.problem.is_shown() {
             room += style.px(LINE);
+        }
+        if !self.offers.borrow().is_empty() {
+            room += style.px(TARGET);
         }
         room
     }
@@ -378,6 +442,10 @@ impl Screen for Talk {
                 Some(said) => self.does(env, &said, Does::Choose),
                 None => Ok(()),
             },
+            FIRST_NAME.. => {
+                let at = usize::try_from(id - FIRST_NAME).unwrap_or_default();
+                self.app.complete(env, &self.room, at)
+            }
             _ => Ok(()),
         }
     }
@@ -393,7 +461,9 @@ impl Screen for Talk {
     }
 
     fn text_changed(&self, env: &mut Env, _: &Host, text: String) -> Result<()> {
-        self.app.write(env, &self.room, text)
+        self.app.write(env, &self.room, text)?;
+        // The caret moves only after this.
+        self.list.soon(env)
     }
 
     fn rows(&self) -> usize {
@@ -471,7 +541,7 @@ impl Screen for Talk {
         let parts = env.new_cast_local_ref::<ViewGroup>(row)?;
         let day = self.new_day(env, host, &said)?;
         let time = match said.at {
-            Some(at) => Some(self.time(env, host, at, TIME)?),
+            Some(at) => Some(written(env, host, at, TIME)?),
             None => None,
         };
         part(env, &parts, DAY, day.as_deref())?;
@@ -549,6 +619,12 @@ impl Screen for Talk {
         if self.looked.replace(Some(last)) != Some(last) || self.app.wants_look(&self.room) {
             self.app.look(env, &self.room, last)?;
         }
+        let caret = cursor(env, &self.field)?;
+        // Nothing is completed in a selection.
+        let caret = caret.filter(|(start, end)| start == end).map(|(at, _)| at);
+        if self.caret.replace(caret) != caret {
+            self.app.caret(env, &self.room, caret)?;
+        }
         if self.writes.take() {
             let view: &View = self.field.as_ref();
             view.request_focus(env)?;
@@ -574,6 +650,7 @@ impl Screen for Talk {
             show_if(env, self.cue.as_ref(), field.cue.is_some())?;
             resized = true;
         }
+        resized |= self.offer(env, field.offers)?;
         if self.is_edit.replace(field.is_edit) != field.is_edit {
             let label = if field.is_edit { "Save" } else { "Send" };
             let button: &TextView = self.button.as_ref();
@@ -588,7 +665,9 @@ impl Screen for Talk {
         // Last, because it reports the new text, which draws once more.
         if let Some(text) = &field.fill {
             set_text(env, self.field.as_ref(), text)?;
-            self.field.set_selection(env, units(text))?;
+            let end = units(text);
+            let caret = field.caret.map_or(end, |caret| (caret as jint).min(end));
+            self.field.set_selection(env, caret)?;
         }
         if changed || self.app.wants_look(&self.room) {
             self.list.soon(env)?;

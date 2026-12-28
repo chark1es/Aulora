@@ -6,12 +6,13 @@ use aulora_api::{
     Id,
     chat::{Message, System},
 };
-use aulora_client_chat::{Names, Rights, Unsent, text::Unsendable, typing};
+use aulora_client_chat::{Rights, Unsent, text::Unsendable, typing};
 use aulora_conversation::{Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Client, Pane,
+    naming::{Offer, names},
     text::{self, Mark},
     view::{Action, Button, Row, Shape, View},
 };
@@ -111,6 +112,10 @@ pub struct Field {
     pub refusal: Option<String>,
     /// What is wrong with the text.
     pub problem: Option<String>,
+    /// Where the caret goes with `fill`, in UTF-16 units. Otherwise it goes to the end.
+    pub caret: Option<usize>,
+    /// Names for what someone is typing. [`Client::complete`] takes one.
+    pub offers: Vec<Offer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,29 +332,12 @@ fn named(message: &Message) -> impl Iterator<Item = &Id> {
         .chain(replied)
 }
 
-/// Whom and what a text can name, as far as this phone knows them.
-fn names(lists: &Lists, everyone: bool) -> Names {
-    Names {
-        people: lists
-            .people()
-            .map(|(id, name)| (id.clone(), name.to_owned()))
-            .collect(),
-        channels: lists
-            .channels()
-            .filter_map(|channel| Some((channel.id.clone(), channel.name.clone()?)))
-            .collect(),
-        everyone,
-        here: everyone,
-        ..Names::default()
-    }
-}
-
 impl Client {
-    fn talk(&self, room: &Room) -> Option<&Conversation> {
+    pub(crate) fn talk(&self, room: &Room) -> Option<&Conversation> {
         self.rooms.get(room.account, &room.channel)
     }
 
-    fn lists(&self, room: &Room) -> Option<&Lists> {
+    pub(crate) fn lists(&self, room: &Room) -> Option<&Lists> {
         self.accounts.account(room.account).map(|own| &own.lists)
     }
 
@@ -364,14 +352,14 @@ impl Client {
     }
 
     /// The message that a room's field changes, or where a new one is written.
-    fn slot(&self, room: &Room) -> Slot {
+    pub(crate) fn slot(&self, room: &Room) -> Slot {
         match self.editing.get(room) {
             Some(message) => Slot::Edit(message.clone()),
             None => room.slot(),
         }
     }
 
-    fn with(
+    pub(crate) fn with(
         &mut self,
         room: &Room,
         now: Now,
@@ -396,7 +384,14 @@ impl Client {
             }
             out.extend(self.follow_panes(now));
         }
+        out.extend(self.name_readers());
         let panes = &self.panes;
+        if !panes
+            .all()
+            .any(|pane| matches!(pane, Pane::Licences | Pane::Licence(_)))
+        {
+            self.licences = None;
+        }
         self.rescued
             .retain(|(account, _)| panes.open(account).contains(&Pane::Rescued));
         out
@@ -446,6 +441,8 @@ impl Client {
         self.written.retain(|room, _| wanted.contains(room));
         self.problems.retain(|room, _| wanted.contains(room));
         self.readings.retain(|room, _| wanted.contains(room));
+        self.carets.retain(|room, _| wanted.contains(room));
+        self.naming.retain(|room| wanted.contains(room));
         self.shown = wanted;
         out
     }
@@ -486,7 +483,8 @@ impl Client {
                 let people = found.map(|row| named(row.message).cloned().collect());
                 return self.accounts.ask_names(account, people.unwrap_or_default());
             }
-            Say::Rows { .. } | Say::Unsent | Say::Found => {}
+            Say::Found => return self.found(account, self.now),
+            Say::Rows { .. } | Say::Unsent => {}
             Say::Show {
                 channel,
                 place,
@@ -604,6 +602,8 @@ impl Client {
             is_edit,
             refusal,
             problem: self.problems.get(room).cloned(),
+            caret: self.carets.get(room).copied().filter(|_| !is_there),
+            offers: self.offers(room, now),
         })
     }
 
@@ -638,17 +638,17 @@ impl Client {
         if let Slot::Edit(message) = &slot {
             return self.save(room, message.clone(), now);
         }
-        let in_thread = room.thread.is_some();
-        let everyone = self.rights(room, now, |rights| rights.mention_everyone(in_thread));
+        let everyone = self.may_call_everyone(room, now);
         let names = self
             .lists(room)
-            .map(|lists| names(lists, everyone.unwrap_or(false)))
+            .map(|lists| names(lists, None, everyone))
             .unwrap_or_default();
         let Some(id) = self.accounts.new_id() else {
             self.tell(NO_CHANCE);
             return vec![];
         };
         let mut why = None;
+        self.carets.remove(room);
         let out = self.with(room, now, |talk, now| {
             talk.send(&slot, id, None, &names, now)
                 .unwrap_or_else(|unsendable| {
@@ -658,6 +658,11 @@ impl Client {
         });
         self.explain(room, why);
         out
+    }
+
+    pub(crate) fn may_call_everyone(&self, room: &Room, now: Now) -> bool {
+        let in_thread = room.thread.is_some();
+        self.rights(room, now, |rights| rights.mention_everyone(in_thread)) == Some(true)
     }
 
     fn save(&mut self, room: &Room, message: Id, now: Now) -> Vec<Do> {
@@ -670,6 +675,7 @@ impl Client {
         });
         if why.is_none() {
             self.editing.remove(room);
+            self.carets.remove(room);
         }
         self.explain(room, why);
         out
@@ -763,6 +769,7 @@ impl Client {
     /// The reply or the edit is given up.
     pub fn cancel(&mut self, room: &Room, now: Now) -> Vec<Do> {
         self.problems.remove(room);
+        self.carets.remove(room);
         match self.editing.remove(room) {
             Some(message) => self.with(room, now, |talk, now| talk.cancel_edit(&message, now)),
             None => self.with(room, now, |talk, now| talk.quote(room.slot(), None, now)),
@@ -814,6 +821,7 @@ impl Client {
             }
             Does::Edit => {
                 self.editing.insert(room.clone(), message.clone());
+                self.carets.remove(room);
                 self.hints.push(Hint::Write(room.clone()));
                 self.with(room, now, |talk, now| talk.start_edit(&id, now))
             }
@@ -862,6 +870,7 @@ impl Client {
                 id: rows.len() as i64,
                 title,
                 detail: String::new(),
+                at: None,
                 is_heading: false,
                 badge: None,
                 tap: Some((Action::Message(room.clone(), message.clone(), does), spoken)),

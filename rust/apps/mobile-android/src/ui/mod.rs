@@ -45,6 +45,12 @@ pub fn set_clipboard(env: &mut Env, context: &Context, text: &str) -> Result<()>
     clipboard.set_primary_clip(env, &clip)
 }
 
+/// A time as the phone writes it. `flags` are values of `DateUtils.FORMAT_*`.
+fn written(env: &mut Env, host: &Host, at: i64, flags: jint) -> Result<String> {
+    let context: &Context = host.activity.as_ref();
+    DateUtils::format_date_time(env, context, at, flags)?.try_to_string(env)
+}
+
 /// The buttons of a screen, in `bar`. Each has the next number.
 fn add_buttons<'local>(
     env: &mut Env<'local>,
