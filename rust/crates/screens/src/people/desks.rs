@@ -202,21 +202,17 @@ impl Desk {
                     }
                 }
             }
-            Text::Reason(_) => {}
-            Text::NewChannel => {
-                if is_short && !self.making.name.trim().is_empty() {
-                    let create = crate::channels::Act::Create;
-                    let create = crate::channels::action(account, create);
-                    buttons.push(Button::main(create, "Create channel"));
-                }
+            Text::NewChannel if is_short && !self.making.name.trim().is_empty() => {
+                let create = crate::channels::Act::Create;
+                let create = crate::channels::action(account, create);
+                buttons.push(Button::main(create, "Create channel"));
             }
-            Text::NewCategory => {
-                if is_short && !self.making.category_name.trim().is_empty() {
-                    let create = crate::channels::Act::CreateCategory;
-                    let create = crate::channels::action(account, create);
-                    buttons.push(Button::main(create, "Create category"));
-                }
+            Text::NewCategory if is_short && !self.making.category_name.trim().is_empty() => {
+                let create = crate::channels::Act::CreateCategory;
+                let create = crate::channels::action(account, create);
+                buttons.push(Button::main(create, "Create category"));
             }
+            Text::Reason(_) | Text::NewChannel | Text::NewCategory => {}
         }
         paper::Page {
             fields,

@@ -62,7 +62,7 @@ impl Rows {
             goes_back: shape.goes_back,
         };
         let frame = Frame::new(env, host, number, &heading, host.style.palette.bg)?;
-        let buttons = Buttons::new(env, host, number, &frame.header, (FIRST_BUTTON, false))?;
+        let buttons = Buttons::in_header(env, host, number, (&frame, &heading), FIRST_BUTTON)?;
         buttons.show(env, host, &shape.buttons)?;
         let style = &host.style;
         let context: &Context = host.activity.as_ref();

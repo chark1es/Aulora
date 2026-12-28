@@ -47,6 +47,10 @@ const SERVER: &[(&str, Check)] = &[
         server::sends_a_photo,
     ),
     (
+        "server: a title keeps its place with the largest text",
+        server::keeps_the_title,
+    ),
+    (
         "server: a server without calls says so",
         server::explains_calls,
     ),

@@ -329,8 +329,12 @@ fn whoever_wrote_something_gets_a_picture_and_a_color() {
     let face = phone.client.face(account, &user).unwrap();
     assert_eq!(face.picture, Some((account, id("file1"))));
     assert_eq!(face.status, Some(Status::Online));
-    // Yellow can't be read on a light page.
+    // Yellow can't be read on a light page, so names get a darker one there.
     let ink = phone.client.ink(account, &user).unwrap();
-    assert_eq!((ink.light, ink.dark), (None, Some("#ffff00".into())));
+    assert_eq!(ink.dark.as_deref(), Some("#ffff00"));
+    let light = aulora_people::colors::parse(&ink.light.unwrap()).unwrap();
+    for page in crate::channels::backgrounds(aulora_tokens::Scheme::Light) {
+        assert!(aulora_people::colors::is_readable(light, page));
+    }
     assert_ne!(phone.client.look_of(account, &user), before);
 }

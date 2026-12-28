@@ -110,6 +110,7 @@ fn a_reply_can_go_to_the_channel_too_and_only_that_one() {
         // One at a time leaves, so the outbox tells how many there are.
         let waits = phone.client.rooms.talks(phone.account).unwrap().unsent();
         assert_eq!(waits.len(), expected, "{sent:?}");
+        phone.out.clear();
         for call in sent {
             phone.done(&call, json!({"id": "m9", "seq": 9, "at": 0}));
         }

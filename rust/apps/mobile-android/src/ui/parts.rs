@@ -1,10 +1,13 @@
 //! What several screens have: a line that says something, the buttons, and the names that are
 //! offered while someone types.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 use aulora_screens::{naming::Offer, pictures::Key, text, view};
-use aulora_tokens::Palette;
+use aulora_tokens::{Palette, space};
 use aulora_ui_android::{Host, widgets::*};
 use jni::{
     Env,
@@ -114,6 +117,23 @@ pub struct Buttons {
     first: jint,
     shown: RefCell<Vec<view::Button>>,
     views: RefCell<Vec<Global<Button<'static>>>>,
+    title: Option<Title>,
+}
+
+/// The title that the buttons stand beside, or below if they would leave it no room.
+struct Title {
+    header: Global<LinearLayout<'static>>,
+    under: Global<HorizontalScrollView<'static>>,
+    text: Global<TextView<'static>>,
+    words: String,
+    goes_back: bool,
+    are_below: Cell<bool>,
+}
+
+/// Whether buttons can stand beside a title, with `rest` for both. It has two lines, and keeps
+/// two fifths of that, or as much as it needs in one.
+fn fit_beside(rest: f32, buttons: f32, title: f32) -> bool {
+    rest - buttons >= title.min(rest * 0.4)
 }
 
 impl Buttons {
@@ -139,7 +159,77 @@ impl Buttons {
             first,
             shown: RefCell::default(),
             views: RefCell::default(),
+            title: None,
         })
+    }
+
+    /// Beside the title of a screen. The first has the number `first`.
+    pub fn in_header(
+        env: &mut Env,
+        host: &Host,
+        number: jint,
+        (frame, heading): (&Frame, &Heading),
+        first: jint,
+    ) -> Result<Self> {
+        let title = Title {
+            header: env.new_global_ref(&frame.header)?,
+            under: env.new_global_ref(&frame.under)?,
+            text: env.new_global_ref(&frame.title)?,
+            words: heading.title.to_owned(),
+            goes_back: heading.goes_back,
+            are_below: Cell::new(false),
+        };
+        Ok(Self {
+            title: Some(title),
+            ..Self::new(env, host, number, &frame.header, (first, false))?
+        })
+    }
+
+    /// Large letters and a narrow phone can leave no room for the title.
+    fn arrange(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let Some(title) = &self.title else {
+            return Ok(());
+        };
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
+        let resources = context.get_resources(env)?;
+        let window = resources.get_display_metrics(env)?.width_pixels(env)?;
+        // What the header and the title have at their sides, and the way back.
+        let mut taken = 4 * style.px(space(2));
+        if title.goes_back {
+            taken += style.px(TARGET);
+        }
+        let mut buttons = 0.;
+        for (button, view) in self.shown.borrow().iter().zip(self.views.borrow().iter()) {
+            let width = width_of(env, view.as_ref(), &button.label)?;
+            let across = if button.main { 4 } else { 2 };
+            let width = width + 2. * style.px(space(across)) as f32;
+            buttons += width.max(style.px(TARGET) as f32);
+        }
+        let words = width_of(env, &title.text, &title.words)?;
+        let below = !fit_beside((window - taken) as f32, buttons, words);
+        if title.are_below.replace(below) == below {
+            return Ok(());
+        }
+        let bar: &View = self.bar.as_ref();
+        let header: &ViewGroup = title.header.as_ref();
+        let under: &ViewGroup = title.under.as_ref();
+        let (from, to) = if below {
+            (header, under)
+        } else {
+            (under, header)
+        };
+        from.remove_view(env, bar)?;
+        if below {
+            let layout = LayoutParams::new(env, WRAP_CONTENT, WRAP_CONTENT)?;
+            to.add_view(env, bar, &layout)?;
+        } else {
+            add(env, &title.header, bar, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        }
+        show_if(env, title.under.as_ref(), below)?;
+        host.set_under(below);
+        // Both lines give way to a keyboard together.
+        bar.request_apply_insets(env)
     }
 
     pub fn show(&self, env: &mut Env, host: &Host, new: &[view::Button]) -> Result<()> {
@@ -157,7 +247,7 @@ impl Buttons {
                     set_text(env, view.as_ref(), &new.label)?;
                 }
             }
-            return Ok(());
+            return self.arrange(env, host);
         }
         let group: &ViewGroup = self.bar.as_ref();
         group.remove_all_views(env)?;
@@ -176,7 +266,7 @@ impl Buttons {
             let built = env.new_global_ref(&built)?;
             self.views.borrow_mut().push(built);
         }
-        Ok(())
+        self.arrange(env, host)
     }
 
     /// What a tap on the control with this number does, if it is one of them.
@@ -194,6 +284,12 @@ impl Buttons {
         }
         Ok(())
     }
+}
+
+/// How wide a text is in one line, as this view writes it.
+fn width_of(env: &mut Env, view: &TextView, text: &str) -> Result<f32> {
+    let text = env.new_string(text)?;
+    view.get_paint(env)?.measure_text(env, &text)
 }
 
 /// As many names as there ever are.
@@ -289,5 +385,23 @@ pub fn mark<'a>(palette: &Palette, one: &'a text::Mark) -> Mark<'a> {
                 Look::Colored(palette.accent_text, mine.then_some(palette.accent_soft))
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A phone of 360 dp, with 80 of them taken by the way back and the edges. In dp.
+    #[test]
+    fn buttons_go_below_a_title_that_they_would_push_out() {
+        let rest = 280.;
+        // “Join call” and “More”, in ordinary letters and in letters twice as large.
+        assert!(fit_beside(rest, 132., 400.));
+        assert!(!fit_beside(rest, 232., 400.));
+        // A short one needs no more than it has.
+        assert!(fit_beside(rest, 232., 40.));
+        // Without any buttons it has everything.
+        assert!(fit_beside(rest, 0., 400.));
     }
 }

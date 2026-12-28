@@ -53,10 +53,10 @@ fn a_channel_says_who_is_in_its_call_and_has_a_button_for_it() {
         general.detail
     );
     phone.act(&Action::OpenChannel(phone.account, id("general")));
-    assert_eq!(labels(&view(&mut phone.client)), ["Join call"]);
+    assert_eq!(labels(&view(&mut phone.client)), ["Join call", "More"]);
     let mut quiet = self::phone(true, &[]);
     quiet.act(&Action::OpenChannel(quiet.account, id("general")));
-    assert_eq!(labels(&view(&mut quiet.client)), ["Call"]);
+    assert_eq!(labels(&view(&mut quiet.client)), ["Call", "More"]);
 }
 
 #[test]

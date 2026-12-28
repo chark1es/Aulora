@@ -19,7 +19,7 @@ use aulora_people::{Of, Offer, blocked, offers};
 use aulora_settings::{Field, Page, Settings, Why};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::colors::background;
+pub(crate) use self::colors::backgrounds;
 pub use self::rights::Level;
 use crate::{
     Client, Numbers,
@@ -166,7 +166,7 @@ pub(crate) fn is_making(pane: &crate::Pane) -> bool {
     matches!(pane, crate::Pane::Channels(Pane::New))
 }
 
-fn is_menu(pane: &crate::Pane) -> bool {
+pub(crate) fn is_menu(pane: &crate::Pane) -> bool {
     matches!(pane, crate::Pane::Channels(Pane::Menu(_)))
 }
 
@@ -262,6 +262,10 @@ fn menu(
             None => action(number, does),
         };
         list.tap(label, label, "", does, label).is_danger = is_danger;
+    }
+    if account.readable().iter().any(|(own, _)| own == id) {
+        let pins = Action::OpenPins(number, id.clone());
+        list.tap("pins", "Pinned messages", "", pins, "Open");
     }
     if !channel.kind.is_direct() {
         let copy = action(number, Act::CopyLink(id.clone()));
@@ -805,13 +809,13 @@ impl Client {
             return vec![];
         };
         let new = &desk.making;
-        let known = own.lists.categories().iter().map(|one| &one.id);
+        let mut known = own.lists.categories().iter().map(|one| &one.id);
         let topic = new.topic.trim();
         let command = CreateChannel {
             kind: new.kind,
             name: new.name.trim().to_owned(),
             topic: (!topic.is_empty()).then(|| topic.to_owned()),
-            category: known.cloned().find(|id| Some(id) == new.category.as_ref()),
+            category: known.find(|&id| Some(id) == new.category.as_ref()).cloned(),
             private: new.private,
             members: vec![],
             roles: vec![],
@@ -829,17 +833,19 @@ impl Client {
     /// stays in the fields.
     pub(crate) fn follow_making(&mut self, now: Now) {
         for account in self.sections.people.accounts() {
-            let Some(settings) = self.sections.setting.of(account) else {
+            let Some(own) = self.sections.setting.desk_mut(account) else {
                 continue;
             };
             let Some(desk) = self.sections.people.of_mut(account) else {
                 continue;
             };
-            let over = |name: &mut &'static str| !settings.is_doing(&Page::Channels, *name);
+            let settings = &own.settings;
+            let over = |name: &mut &'static str| !settings.is_doing(&Page::Channels, name);
             let Some(made) = desk.creating.take_if(over) else {
                 continue;
             };
-            if settings.problem(&Page::Channels).is_some() {
+            // It can also be over because this person may not make any more.
+            if !std::mem::take(&mut own.made) {
                 continue;
             }
             if made == CreateCategory::NAME {

@@ -57,6 +57,8 @@ pub struct Host {
     goes_back: Cell<bool>,
     /// Whether there is a line under the title.
     line: Cell<bool>,
+    /// Whether the buttons of the title stand in a line of their own.
+    under: Cell<bool>,
     /// What the system's bars take from the window.
     bars: Cell<Edges>,
     over: RefCell<Option<Over>>,
@@ -84,6 +86,7 @@ impl Host {
             keyboard: Cell::new(false),
             goes_back: Cell::new(false),
             line: Cell::new(false),
+            under: Cell::new(false),
             bars: Cell::default(),
             over: RefCell::default(),
             shown: RefCell::default(),
@@ -115,12 +118,22 @@ impl Host {
         let number = self.number.get() + 1;
         self.number.set(number);
         self.line.set(false);
+        self.under.set(false);
         // Android takes it away together with the old screen.
         drop(self.over.take());
         let screen = build(env, number)?;
         self.shown.replace(Some(screen.clone()));
         screen.fill(env, self)?;
         self.activity.set_content_view(env, screen.root())
+    }
+
+    /// For a screen that shows [`Frame::under`](crate::widgets::Frame::under), or hides it.
+    pub fn set_under(&self, shown: bool) {
+        self.under.set(shown);
+    }
+
+    pub(crate) fn has_under(&self) -> bool {
+        self.under.get()
     }
 
     /// The number that listeners of the screen carry, whichever it is.
