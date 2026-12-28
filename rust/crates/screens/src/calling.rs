@@ -281,14 +281,14 @@ impl Client {
         })
     }
 
-    /// Whether the app itself rings for this call, or would if the person's choices let it.
-    /// Nothing if it doesn't ring, as far as is known.
+    /// Whether the app itself says that this call rings. Its card is there then, and has the
+    /// sound unless somebody wants none or is in another call. Nothing if the call doesn't ring,
+    /// as far as is known.
     pub(crate) fn rings_in_app(&self, call: &Id) -> Option<bool> {
         let calls = self.calling.calls.as_ref()?;
         let mut all = calls.ringing(&self.accounts, self.now).into_iter();
         all.find(|(_, own)| own.id == *call)?;
-        // Whoever is in a call or comes into one stays there undisturbed.
-        Some(self.is_shown && !self.call().is_some_and(|own| own.is_on()))
+        Some(self.is_shown)
     }
 
     /// Whether a call may be heard on this phone at all. Notices follow the same choices.

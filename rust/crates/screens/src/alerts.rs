@@ -516,6 +516,7 @@ impl Client {
     fn share_rings(&mut self) {
         let rings = self.alerts.iter().flat_map(|alerts| &alerts.rings);
         let in_app: Vec<_> = rings.map(|rang| self.rings_in_app(&rang.call)).collect();
+        let is_iphone = self.is_iphone;
         let Some(alerts) = &mut self.alerts else {
             return;
         };
@@ -533,10 +534,16 @@ impl Client {
                 _ => None,
             });
             // The system may not have it yet.
-            match waiting {
-                Some(waiting) => **waiting = notice,
-                None => alerts.out.push(Alert::Show(Box::new(notice))),
+            if let Some(waiting) = waiting {
+                **waiting = notice;
+                continue;
             }
+            if in_app && !is_iphone {
+                // Android repeats the ringtone, and may go on with it when only another notice
+                // takes its place. The ring itself isn't forgotten.
+                alerts.out.push(Alert::Hide(notice.id.clone()));
+            }
+            alerts.out.push(Alert::Show(Box::new(notice)));
         }
     }
 

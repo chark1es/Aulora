@@ -333,7 +333,16 @@ fn a_call_rings_in_the_app_or_in_its_notice() {
     phone.pass(1_000);
     assert!(cues(&mut phone).is_empty());
     phone.call(|client, now| client.shown(true, now));
-    assert_eq!(cues(&mut phone), [None]);
+    let alerts = phone.client.alerts();
+    let ring = shown(&alerts)[0].clone();
+    // The one that rings goes first, or Android may repeat its sound.
+    let quiet = [Alert::Hide(ring.id.clone()), Alert::Show(Box::new(ring))];
+    assert!(alerts.windows(2).any(|two| two == quiet), "{alerts:?}");
+    assert_eq!(shown(&alerts)[0].cue, None);
+    // It isn't forgotten over that.
+    phone.call(|client, now| client.shown(false, now));
+    assert_eq!(cues(&mut phone), [Some(Cue::Ring)]);
+    phone.call(|client, now| client.shown(true, now));
     // Once it is over, nothing begins again.
     phone.call(|client, now| client.shown(false, now));
     phone.client.alerts();
