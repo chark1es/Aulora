@@ -2,6 +2,7 @@
 //! way. The desktop and both phones have the same. It plays nothing, and draws nothing.
 
 mod coming;
+mod feed;
 mod kind;
 mod shelf;
 
@@ -9,6 +10,7 @@ mod shelf;
 pub use self::{coming::fixtures::while_it_comes, kind::samples};
 pub use self::{
     coming::{Coming, Leash, Reader},
+    feed::{Feed, Question},
     kind::{Kind, Refused, Turn, look_at},
     shelf::{LocalCopy, clear},
 };

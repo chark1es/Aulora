@@ -2,9 +2,9 @@
 //! and the iPhone's app both read with it. Elsewhere this crate is empty.
 #![cfg(target_vendor = "apple")]
 
-use std::{path::Path, time::Duration};
+use std::{ops::Range, path::Path};
 
-use aulora_media_kind::{Kind, Reader};
+use aulora_media_kind::{Feed, Kind, Question, Reader};
 use dispatch2::DispatchQueue;
 use objc2::{
     AnyThread as _, DefinedClass as _, Message as _, define_class, msg_send,
@@ -13,17 +13,12 @@ use objc2::{
 };
 use objc2_av_foundation::{
     AVAssetReferenceRestrictions, AVAssetResourceLoader, AVAssetResourceLoaderDelegate,
-    AVAssetResourceLoadingRequest, AVURLAsset, AVURLAssetReferenceRestrictionsKey,
+    AVAssetResourceLoadingDataRequest, AVAssetResourceLoadingRequest, AVURLAsset,
+    AVURLAssetReferenceRestrictionsKey,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL,
 };
-
-/// So much goes to it at once, and so much before it has to wait a little between two of them.
-/// It says that it has enough by taking its question back, and needs a moment for that.
-const ONCE: u64 = 256 * 1024;
-const AT_FIRST: u64 = 8 * 1024 * 1024;
-const A_LITTLE: Duration = Duration::from_millis(5);
 
 /// What the system calls these formats. It plays no others.
 fn system_name(ending: &str) -> Option<&'static str> {
@@ -43,7 +38,7 @@ fn system_name(ending: &str) -> Option<&'static str> {
 }
 
 pub struct Feeds {
-    reader: Reader,
+    feed: Feed<Asked>,
     name: &'static str,
 }
 
@@ -57,7 +52,7 @@ define_class!(
     // SAFETY: the protocol asks for nothing that NSObject doesn't have.
     unsafe impl NSObjectProtocol for Feeder {}
 
-    // SAFETY: the method has the signature that the protocol declares.
+    // SAFETY: the methods have the signatures that the protocol declares.
     unsafe impl AVAssetResourceLoaderDelegate for Feeder {
         #[unsafe(method(resourceLoader:shouldWaitForLoadingOfRequestedResource:))]
         fn waits(
@@ -65,61 +60,81 @@ define_class!(
             _loader: &AVAssetResourceLoader,
             request: &AVAssetResourceLoadingRequest,
         ) -> bool {
-            let Feeds { reader, name } = self.ivars();
-            let (reader, name) = (reader.clone(), *name);
-            let asked = Asked(request.retain());
-            let thread = std::thread::Builder::new().name("player file".into());
-            thread.spawn(move || asked.answer(&reader, name)).is_ok()
+            let Feeds { feed, name } = self.ivars();
+            // SAFETY: plain answers to a live request, whose numbers are of this file.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe {
+                if let Some(about) = request.contentInformationRequest() {
+                    about.setContentType(Some(&NSString::from_str(name)));
+                    about.setContentLength(feed.size().cast_signed());
+                    about.setByteRangeAccessSupported(true);
+                }
+                let Some(data) = request.dataRequest() else {
+                    request.finishLoading();
+                    return true;
+                };
+                feed.ask(Asked {
+                    request: request.retain(),
+                    data,
+                })
+            }
+        }
+
+        /// Such as when somebody has chosen another place meanwhile.
+        #[unsafe(method(resourceLoader:didCancelLoadingRequest:))]
+        fn is_cancelled(&self, _: &AVAssetResourceLoader, _: &AVAssetResourceLoadingRequest) {
+            // It says so itself by now.
+            self.ivars().feed.cancelled();
         }
     }
 );
 
 /// A question of the player for a piece of the file.
-struct Asked(Retained<AVAssetResourceLoadingRequest>);
+pub struct Asked {
+    request: Retained<AVAssetResourceLoadingRequest>,
+    data: Retained<AVAssetResourceLoadingDataRequest>,
+}
 
-// SAFETY: the system hands it out on a queue and takes its answer from any thread. From here on
-// only one thread has it.
+// SAFETY: the system hands both out on a queue and takes its answer from any thread. From here on
+// only one thread has them.
 // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe impl Send for Asked {}
 
-impl Asked {
-    /// Waits for the parts that it needs, in a thread of its own.
-    fn answer(self, reader: &Reader, name: &str) {
-        // SAFETY: plain questions and answers to a live request, whose numbers are of this file.
+impl Question for Asked {
+    fn range(&self) -> Range<u64> {
+        // SAFETY: plain questions to a live request.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
-            if let Some(about) = self.0.contentInformationRequest() {
-                about.setContentType(Some(&NSString::from_str(name)));
-                about.setContentLength(reader.size().cast_signed());
-                about.setByteRangeAccessSupported(true);
+            let begins = u64::try_from(self.data.requestedOffset()).unwrap_or_default();
+            if self.data.requestsAllDataToEndOfResource() {
+                return begins..u64::MAX;
             }
-            let Some(data) = self.0.dataRequest() else {
-                return self.0.finishLoading();
-            };
-            let begins = u64::try_from(data.requestedOffset()).unwrap_or_default();
-            let end = if data.requestsAllDataToEndOfResource() {
-                reader.size()
+            let length = u64::try_from(self.data.requestedLength()).unwrap_or_default();
+            begins..begins.saturating_add(length)
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        // SAFETY: as above.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { self.request.isCancelled() }
+    }
+
+    fn give(&self, bytes: &[u8]) {
+        // SAFETY: the next bytes of what a live request wants.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { self.data.respondWithData(&NSData::with_bytes(bytes)) };
+    }
+
+    fn end(self, is_whole: bool) {
+        // SAFETY: the last word to a live request.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            if is_whole {
+                self.request.finishLoading();
             } else {
-                let length = u64::try_from(data.requestedLength()).unwrap_or_default();
-                begins.saturating_add(length).min(reader.size())
-            };
-            let mut at = begins;
-            while at < end {
-                let mut bytes = vec![0; ONCE.min(end - at) as usize];
-                let read = reader.fill(at, &mut bytes);
-                if self.0.isCancelled() {
-                    return;
-                }
-                if read.is_err() {
-                    return self.0.finishLoadingWithError(None);
-                }
-                data.respondWithData(&NSData::with_bytes(&bytes));
-                at += bytes.len() as u64;
-                if at - begins > AT_FIRST {
-                    std::thread::sleep(A_LITTLE);
-                }
+                self.request.finishLoadingWithError(None);
             }
-            self.0.finishLoading();
         }
     }
 }
@@ -162,7 +177,10 @@ pub fn asset(
             // Nobody knows such addresses, so the system asks the feeder.
             let address = format!("aulora-copy://file/Aulora.{}", kind.ending);
             let url = NSURL::URLWithString(&NSString::from_str(&address));
-            let feeder = Feeder::alloc().set_ivars(Feeds { reader, name });
+            let feeder = Feeder::alloc().set_ivars(Feeds {
+                feed: Feed::new(reader),
+                name,
+            });
             // SAFETY: `init` of NSObject has this signature.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let feeder: Retained<Feeder> = unsafe { msg_send![super(feeder), init] };
