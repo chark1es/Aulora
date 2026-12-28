@@ -84,10 +84,13 @@ impl Voice {
         let (commands, inbox) = mpsc::channel();
         let level = Arc::new(AtomicU32::new(0));
         let host = Arc::clone(&options.host);
-        let mut core = Core::new(options, Arc::clone(&level));
+        let shown = Arc::clone(&level);
         thread::Builder::new()
             .name("aulora-voice".into())
             .spawn(move || {
+                // Here, because a new noise suppressor may have to warm up. No
+                // device is open yet.
+                let mut core = Core::new(options, shown);
                 loop {
                     loop {
                         match inbox.try_recv() {
@@ -107,6 +110,7 @@ impl Voice {
         thread::Builder::new()
             .name("aulora-audio-devices".into())
             .spawn(move || {
+                super::suppress::prepare();
                 let mut known = None;
                 while alive.strong_count() > 0 {
                     let list = host.devices();

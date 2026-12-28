@@ -196,6 +196,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_suppressor_is_silent_and_nobody_seems_to_speak() {
+        let mut pipeline = MicPipeline::new(Box::new(Unprocessed), Box::new(Disabled));
+        let mut settings = quiet();
+        // Turned on twice, as in a call.
+        for asked in [
+            Suppression::Enhanced,
+            Suppression::Off,
+            Suppression::Enhanced,
+        ] {
+            settings.set_suppression(asked);
+            pipeline.apply(&settings);
+            for _ in 0..50 {
+                let mut frame = [0; FRAME];
+                let processed = pipeline.capture(&mut frame);
+                assert_eq!(frame, [0; FRAME]);
+                assert!(processed.level < 0.001 && !processed.speaking);
+            }
+        }
+    }
+
+    #[test]
     fn gain_scales_and_clips_instead_of_wrapping() {
         let mut pipeline = MicPipeline::new(Box::new(Unprocessed), Box::new(Disabled));
         let mut settings = quiet();
