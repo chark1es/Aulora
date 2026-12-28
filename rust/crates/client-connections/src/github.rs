@@ -1,8 +1,8 @@
 //! What GitHub has for the reader, in the order and the words in which it is shown.
 
 use aulora_api::github::{
-    Comment, File, Filter, Item, ItemState, Kind, Page, Pull, Reason, Repository, Review,
-    ReviewComment, Waiting,
+    Comment, File, Filter, Installation, Item, ItemState, Kind, Page, Pull, Reason, Repository,
+    Review, ReviewComment, Waiting,
 };
 
 use crate::{day::read_moment, words::count};
@@ -29,6 +29,7 @@ macro_rules! named {
 }
 
 named! {
+    Installation: u64 = |one| one.id;
     Repository: String = |one| one.name.to_lowercase();
     Item: (String, u64) = |one| (one.repository.to_lowercase(), one.number);
     Comment: u64 = |one| one.id;
@@ -43,8 +44,8 @@ pub struct Pages<T> {
     items: Vec<T>,
     /// The page to ask for next. Nothing at the end.
     next: Option<u32>,
-    /// Whether the first page is here.
-    begun: bool,
+    /// The last one that is here. Nothing before the first.
+    last: u32,
 }
 
 impl<T> Default for Pages<T> {
@@ -52,7 +53,7 @@ impl<T> Default for Pages<T> {
         Self {
             items: vec![],
             next: Some(1),
-            begun: false,
+            last: 0,
         }
     }
 }
@@ -69,11 +70,17 @@ impl<T: Named> Pages<T> {
     /// Whether an empty list means that there is nothing. A page can be empty with more after
     /// it, because GitHub counts pull requests as issues.
     pub fn is_empty(&self) -> bool {
-        self.begun && self.items.is_empty() && self.next.is_none()
+        self.is_begun() && self.items.is_empty() && self.next.is_none()
     }
 
     pub fn is_begun(&self) -> bool {
-        self.begun
+        self.last > 0
+    }
+
+    /// The page on which something new at the end shows up. Before the end is reached, new
+    /// things come with the pages that are still to be read.
+    pub fn end(&self) -> Option<u32> {
+        (self.is_begun() && self.next.is_none()).then_some(self.last)
     }
 
     /// The answer for this page. The first one replaces everything. One that nobody waits for
@@ -81,18 +88,19 @@ impl<T: Named> Pages<T> {
     pub fn take(&mut self, number: u32, page: Page<T>) -> bool {
         if number == 1 {
             self.items.clear();
-        } else if self.next != Some(number) {
+        } else if self.next != Some(number) && self.end() != Some(number) {
             return false;
         }
         // Something can move to a later page while someone reads.
         for item in page.items {
             let name = item.name();
-            if !self.items.iter().any(|there| there.name() == name) {
-                self.items.push(item);
+            match self.items.iter_mut().find(|there| there.name() == name) {
+                Some(there) => *there = item,
+                None => self.items.push(item),
             }
         }
         self.next = page.more.then_some(number.saturating_add(1));
-        self.begun = true;
+        self.last = number;
         true
     }
 }
@@ -359,6 +367,10 @@ mod tests {
         assert!(!pages.take(9, page(&[1], false)));
         assert!(pages.take(3, page(&[], false)));
         assert_eq!((numbers(&pages).len(), pages.next()), (3, None));
+        // Something was added at the end, so the last page is read again.
+        assert_eq!(pages.end(), Some(3));
+        assert!(pages.take(3, page(&[6], false)));
+        assert_eq!(numbers(&pages), [9, 8, 7, 6]);
         assert!(pages.take(1, page(&[], true)));
         // An empty page isn't the end.
         assert!(!pages.is_empty());

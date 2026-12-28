@@ -294,6 +294,10 @@ pub enum Told {
         ticket: u64,
         bytes: Result<Bytes, Failure>,
     },
+    /// The system opened the app with this address, and it isn't the way back of someone who
+    /// signs in. It can be the way back from connecting another service. Any program can open
+    /// such an address, so compare it with the visit that waits, and ignore every other one.
+    Returned { address: Secret },
     /// A sign-in lasts only until the app ends, because it couldn't be saved.
     Unsaved,
     /// Someone signed out here, and the server couldn't be told. The session is still

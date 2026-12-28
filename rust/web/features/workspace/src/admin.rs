@@ -3,6 +3,7 @@ use crate::{
     channels::{NewChannel, Overrides},
     copy, for_members,
     roles::Roles,
+    server::ServerPage,
     workspace,
 };
 use aulora_api::{
@@ -24,7 +25,7 @@ pub struct Admin;
 
 /// The pages, with the rights of which one is enough to see it.
 /// None at all means that only owners see it.
-const PAGES: [(&str, &str, &[Permission]); 8] = [
+const PAGES: [(&str, &str, &[Permission]); 9] = [
     ("workspace", "Workspace", &[Permission::ManageWorkspace]),
     ("channels", "Channels", &[Permission::ManageChannels]),
     ("roles", "Roles", &[Permission::ManageRoles]),
@@ -35,6 +36,7 @@ const PAGES: [(&str, &str, &[Permission]); 8] = [
     ),
     ("bans", "Bans", &[Permission::Ban]),
     ("audit", "Audit log", &[Permission::ViewAuditLog]),
+    ("server", "Server", &[]),
     ("mail", "Mail", &[]),
     ("sign-in", "Sign-in", &[]),
 ];
@@ -89,6 +91,7 @@ impl View for Admin {
                             "roles" => view! { <Roles shell /> }.into_any(),
                             "invites" => view! { <InvitesPage shell /> }.into_any(),
                             "bans" => view! { <BansPage shell /> }.into_any(),
+                            "server" => view! { <ServerPage shell /> }.into_any(),
                             "mail" => view! { <MailPage shell /> }.into_any(),
                             "sign-in" => view! { <SignInPage shell /> }.into_any(),
                             _ => view! { <AuditPage shell /> }.into_any(),

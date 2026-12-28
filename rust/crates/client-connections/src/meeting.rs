@@ -22,7 +22,9 @@ pub const STREAM: &str = "meetings";
 const TOLERANCE: i64 = MINUTE;
 
 /// The meetings that are still to come or running, and who is at their doors.
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// A device can keep it, to show it without a connection.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Planned {
     meetings: Vec<Meeting>,
     own: Vec<Waiting>,
