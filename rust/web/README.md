@@ -263,6 +263,7 @@ viewport in the page, one stop for Tab, and the arrow keys inside.
 - **Google Drive.** [One part](features/files/src/google.rs) has what somebody picked, their documents at Google to read,
   how the link of a file stands, and notices. It comes only for people who have connected Google, which they do with their
   other accounts. Whatever needs a decision, the desktop app has.
+  Only ending a link for good is here too, for whoever may.
 
 ### Google Drive with a real account
 

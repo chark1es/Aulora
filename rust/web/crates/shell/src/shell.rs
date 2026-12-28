@@ -227,7 +227,7 @@ impl Shell {
     }
 
     /// The heading of the present view is another one now, or has just come.
-    pub(crate) fn arrive(&self) {
+    pub fn arrive(&self) {
         request_animation_frame(arrive);
     }
 
