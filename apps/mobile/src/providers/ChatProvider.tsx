@@ -34,6 +34,7 @@ import { api } from "../../../../packages/convex/convex/_generated/api";
 import { type AccountScope, createAccountScope } from "../lib/account-scope";
 import { createMobileChatRuntime, type MobileChatRuntime } from "../lib/chat-runtime";
 import { convexSubscriptions } from "../lib/convex-chat";
+import { DraftScopeContext } from "../lib/drafts";
 import { flushOutboxInScope } from "../lib/outbox-flush";
 import { sendOutboxItem } from "../lib/outbox-send";
 import { mobileOutboxStore } from "../lib/outbox-store";
@@ -587,6 +588,7 @@ export function ChatProvider({ client, userId, children }: ChatProviderProps) {
     [summaries],
   );
 
+  const draftScope = useMemo(() => ({ server: client.url, userId }), [client.url, userId]);
   const value = useMemo<MobileChatContextValue>(
     () => ({
       runtime,
@@ -654,7 +656,9 @@ export function ChatProvider({ client, userId, children }: ChatProviderProps) {
 
   return (
     <AvatarProvider urls={avatarUrls}>
-      <ChatContext.Provider value={value}>{children}</ChatContext.Provider>
+      <DraftScopeContext.Provider value={draftScope}>
+        <ChatContext.Provider value={value}>{children}</ChatContext.Provider>
+      </DraftScopeContext.Provider>
     </AvatarProvider>
   );
 }

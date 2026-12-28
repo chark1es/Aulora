@@ -9,6 +9,7 @@ import { useProfiles } from "../../providers/ProfileProvider";
 import { ConnectionRecoveryActions } from "../ConnectionRecoveryActions";
 import { RebasedInsets, ScreenContainer, useScreenInsets } from "../layout/ScreenContainer";
 import { BackPressProvider } from "../navigation/BackPress";
+import { useWorkspaceNotice } from "../WorkspaceNotices";
 import { ChatConversation } from "./ChatConversation";
 import { ChatHubPane } from "./ChatHubPane";
 import { ChatScreenSheets } from "./ChatScreenSheets";
@@ -33,9 +34,10 @@ export function ChatScreen(props: ChatScreenProps) {
     props.ownUserId,
     props.ownDisplayName,
   );
+  const notice = useWorkspaceNotice();
   return (
     <ChatScreenSessionProvider value={session}>
-      <ChatScreenView {...props} />
+      <ChatScreenView {...props} notice={notice} />
     </ChatScreenSessionProvider>
   );
 }
@@ -45,7 +47,7 @@ export interface ChatScreenViewProps extends ChatScreenProps {
    * A persistent bar above the panes, used by the offline demo to label itself.
    * When present the panes drop their own top inset so nothing is double-padded.
    */
-  readonly notice?: ReactNode;
+  readonly notice?: ReactNode | undefined;
 }
 
 /**

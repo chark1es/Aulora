@@ -19,6 +19,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { profileHandoffStore, watchRecoverySnapshot } from "../lib/desktop-handoff";
 import { setActiveServerBaseUrl } from "../lib/public-origin";
 
 export interface ProfileContextValue {
@@ -42,7 +43,10 @@ export interface ProfileProviderProps {
 }
 
 export function ProfileProvider({ store, children }: ProfileProviderProps) {
-  const profileStore = useMemo(() => store ?? webLocalStorageStore(), [store]);
+  const { store: profileStore, refresh: refreshHandoff } = useMemo(
+    () => profileHandoffStore(store ?? webLocalStorageStore()),
+    [store],
+  );
   const [profiles, setProfiles] = useState<readonly ServerProfile[]>([]);
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [ready, setReady] = useState(false);
@@ -68,6 +72,12 @@ export function ProfileProvider({ store, children }: ProfileProviderProps) {
       controller.abort();
     };
   }, [profileStore]);
+
+  // Desktop only: what a 2.0 client reads after it replaces this app.
+  useEffect(() => {
+    void refreshHandoff();
+  }, [refreshHandoff]);
+  useEffect(watchRecoverySnapshot, []);
 
   const addProfile = useCallback(
     async (baseUrl: string, wellKnown: WellKnown) => {
