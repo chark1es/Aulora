@@ -65,6 +65,9 @@ pub(super) struct Written {
     pub content: CellContent,
 }
 
+/// Cells of a sheet that become one, and those of them that are empty by now.
+type Merge = (i64, Area, HashSet<(u32, u32)>);
+
 /// What has to be as the person saw it, in places from before the edit.
 #[derive(Default)]
 pub(super) struct Needs {
@@ -75,7 +78,7 @@ pub(super) struct Needs {
     pub columns: Vec<(i64, u32)>,
     /// Only the first cell of each may hold something: Google drops the rest. Those that this
     /// edit has emptied before, by row and column, are out of the question.
-    pub merged: Vec<(i64, Area, HashSet<(u32, u32)>)>,
+    pub merged: Vec<Merge>,
     /// Rows and columns that go, with everything in them.
     pub gone_rows: Vec<(i64, u32)>,
     pub gone_columns: Vec<(i64, u32)>,

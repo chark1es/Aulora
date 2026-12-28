@@ -229,10 +229,8 @@ fn number(text: &str, around: Around) -> Option<(f64, Option<String>)> {
         return Some((digits.value(-2)?, format));
     }
     let (value, format) = money(text, around)?;
-    Some((
-        value,
-        Some(format).filter(|_| kind(around.format) != Kind::Money),
-    ))
+    let is_new = kind(around.format) != Kind::Money;
+    Some((value, is_new.then_some(format)))
 }
 
 /// Days from 1970 on, if there is such a day.

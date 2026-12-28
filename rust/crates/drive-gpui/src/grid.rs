@@ -565,8 +565,6 @@ pub trait Grids: Shows {
     /// The cell that the keyboard is at, and a way to change it for whoever uses a pointer.
     fn drawn_chosen(&self, held: &Held, table: &Table, cx: &Context<Self>) -> Div {
         let place = self.paper().grid.chosen;
-        let cell = table.get(place.0, place.1);
-        let cell = cell.as_deref();
         let grid = &self.paper().grid;
         let (one, all) = (grid.layout.around(place), grid.area());
         let holds = table.typed(place.0, place.1);
