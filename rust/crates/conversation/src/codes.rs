@@ -18,15 +18,23 @@ pub struct Code {
     pub name: String,
 }
 
-/// Whether the colon at `start` is one that somebody means.
+/// Whether the colon at `start` is one that somebody means. A backtick that is left in the
+/// prose begins code that nobody has ended yet.
 fn is_prose(before: &str, start: usize) -> bool {
-    prose(before).as_bytes().get(start) == Some(&b':')
+    let told = prose(before);
+    told.as_bytes().get(start) == Some(&b':') && !told[..start].contains('`')
+}
+
+/// `:-P` is a face, and Enter after it sends the message. Only `:-1` is a code.
+fn is_face(query: &str) -> bool {
+    query.starts_with('-') && query != "-1"
 }
 
 /// An unfinished `:smi` in front of the caret.
 pub fn token(text: &str, caret: usize) -> Option<Token> {
     let token = shortcode::token(text, caret)?;
-    is_prose(&text[..caret], token.start).then_some(token)
+    let meant = is_prose(&text[..caret], token.start) && !is_face(&token.query);
+    meant.then_some(token)
 }
 
 /// The best few for it, at most `limit`.
@@ -88,7 +96,24 @@ mod tests {
         let fenced = "```\n:tada:";
         assert_eq!(closed(fenced, fenced.len(), None), None);
         assert_eq!(closed("no :such_code_at_all:", 21, None), None);
+        // Code that isn't ended yet, and code that is.
+        for text in ["so `:tada", "so ``a` :tada", "`a` and `b :tada"] {
+            assert_eq!(token(text, text.len()), None, "{text}");
+        }
+        assert_eq!(closed("so `:x:", 7, None), None);
+        assert_eq!(closed("`a` :x:", 7, None), Some(("`a` ❌".into(), 7)));
+        // It ends behind the caret.
+        assert_eq!(closed("`:x:`", 4, None), None);
         // A caret that is nowhere.
         assert_eq!(closed("🎉", 2, None), None);
+    }
+
+    #[test]
+    fn a_face_stays_a_face() {
+        for text in ["see you :-P", ":-D", ":-)", ":-/"] {
+            assert_eq!(token(text, text.len()), None, "{text}");
+        }
+        assert_eq!(token("no :-1", 6).unwrap().query, "-1");
+        assert_eq!(closed("no :-1:", 7, None), Some(("no 👎".into(), 7)));
     }
 }
