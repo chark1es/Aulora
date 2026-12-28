@@ -152,8 +152,6 @@ struct Wish {
     channel: Id,
     /// The name of the draft.
     slot: String,
-    /// As it was then. Whoever goes on writing isn't done, and sends it again themselves.
-    text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -534,35 +532,38 @@ impl Files {
         asks.map(|file| file.number)
     }
 
-    /// Someone wants to send this text, and has to answer first.
-    pub(crate) fn wish(&mut self, channel: &Id, slot: &Slot, text: String) {
-        let slot = slot.name();
-        self.wishes
-            .retain(|wish| wish.channel != *channel || wish.slot != slot);
-        let channel = channel.clone();
-        self.wishes.push(Wish {
-            channel,
-            slot,
-            text,
-        });
-        self.changed = true;
+    /// Someone wants to send what is written there, and has to answer first.
+    pub(crate) fn wish(&mut self, channel: &Id, slot: &Slot) {
+        if !self.wishes_to_send(channel, slot) {
+            self.wishes.push(Wish {
+                channel: channel.clone(),
+                slot: slot.name(),
+            });
+            self.changed = true;
+        }
     }
 
-    /// The text that someone wanted to send from there, while they still have to answer.
-    pub(crate) fn wished(&self, channel: &Id, slot: &Slot) -> Option<&str> {
+    pub(crate) fn take_back(&mut self, channel: &Id, slot: &Slot) {
         let name = slot.name();
-        let mut own = self.wishes.iter();
-        let own = own.find(|wish| wish.channel == *channel && wish.slot == name)?;
-        Some(&own.text)
+        let before = self.wishes.len();
+        self.wishes
+            .retain(|wish| wish.channel != *channel || wish.slot != name);
+        self.changed |= self.wishes.len() != before;
     }
 
-    /// Those where everything is answered now, each with its text. They are over with this.
-    pub(crate) fn granted(&mut self) -> Vec<(Id, Slot, String)> {
+    pub(crate) fn wishes_to_send(&self, channel: &Id, slot: &Slot) -> bool {
+        let name = slot.name();
+        let mut all = self.wishes.iter();
+        all.any(|wish| wish.channel == *channel && wish.slot == name)
+    }
+
+    /// Those where everything is answered now. They are over with this.
+    pub(crate) fn granted(&mut self) -> Vec<(Id, Slot)> {
         let mut granted = vec![];
         for wish in std::mem::take(&mut self.wishes) {
             match Slot::named(&wish.slot) {
                 Some(slot) if self.question(&wish.channel, &slot).is_none() => {
-                    granted.push((wish.channel, slot, wish.text));
+                    granted.push((wish.channel, slot));
                     self.changed = true;
                 }
                 Some(_) => self.wishes.push(wish),
@@ -1204,12 +1205,13 @@ impl Files {
                 tries: 0,
             });
         }
-        // One that was granted when the app ended is over: its text is still in the field.
+        // One that was granted when the app ended is over: its text is still in the field, and
+        // nobody has seen it leave.
         for wish in waiting.wishes {
             let slot = Slot::named(&wish.slot);
             if let Some(slot) = slot
                 && self.question(&wish.channel, &slot).is_some()
-                && self.wished(&wish.channel, &slot).is_none()
+                && !self.wishes_to_send(&wish.channel, &slot)
             {
                 self.wishes.push(wish);
             }

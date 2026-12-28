@@ -87,8 +87,9 @@ Nothing in here ever holds a whole file.
 **One that may say where it was taken.** Clean photos and films with `aulora-client-clean` before `picked`. If that
 can't be done, call `Talks::ask_about` instead. The file stays with `Going::Asks`, also after a restart, and nothing of it
 leaves before the person has answered: `Talks::send_anyway`, or `Talks::remove`. Whoever presses Send meanwhile keeps
-their text. So ask `Talks::wants_to_send` first: it names the file that needs the focus, and remembers the wish.
-`Say::Send` comes after the last answer, unless they went on writing, and then the app sends as usual.
+their text, and can still change it. So ask `Talks::press_send` first: it names the file that needs the focus, and
+remembers the wish. `Say::Send` comes after the last answer, and then the app sends as usual, with the text as it is
+then. A second press takes the wish back, and so does `Talks::take_back`, for Escape on the question.
 
 **Sending.** A message can be sent before its files are there. It waits for them, also after a restart, and
 stays at the end of `unsent`, while later messages go ahead. It only gets into the outbox with a connection and
