@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Route;
-use aulora_web_ui::{Choice, Dialog, TextArea, TextField, Toggle};
+use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
 

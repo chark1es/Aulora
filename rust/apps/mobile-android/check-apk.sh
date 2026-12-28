@@ -64,14 +64,16 @@ if grep -q application-debuggable "$work/badging"; then
     fail "it is debuggable"
 fi
 
-# What the libraries' manifests bring. Without a merge none of it would be there.
+# What the libraries' manifests bring, without a merge none of it would be there, and what
+# lets the camera app write a photo.
 "$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk" >"$work/manifest"
-for part in com.google.firebase.iid.FirebaseInstanceIdReceiver \
+for part in androidx.core.content.FileProvider \
+    com.google.firebase.iid.FirebaseInstanceIdReceiver \
     com.google.firebase.messaging.FirebaseMessagingService \
     com.google.firebase.components.ComponentDiscoveryService \
     com.google.firebase.provider.FirebaseInitProvider \
     com.google.android.c2dm.permission.RECEIVE; do
-    grep -qF "\"$part\"" "$work/manifest" || fail "the manifest lacks Firebase's $part"
+    grep -qF "\"$part\"" "$work/manifest" || fail "the manifest lacks $part"
 done
 
 mkdir "$work/apk"

@@ -31,6 +31,7 @@ let Some(access) = host.account(cx) else { /* nobody is signed in there any more
 | `upload(start, read, cx)` | Sends a file. Observe the `Sending` for its progress, and drop it to stop |
 | `put`, `fetch` | A single part of a file, in either direction |
 | `notify(title, words, route, cx)` | A notice of the system, if the app shows one now. Only for what the server doesn't tell of by itself |
+| `take_back(route, cx)` | Takes that notice away again, for example when access to its place has ended |
 | `share(object, cx, make)` | One model for all tabs and windows that show the same object |
 | `run(cx, decide)`, `hear(cx, f)` | `Accounts` itself, for a crate that the phones use too |
 

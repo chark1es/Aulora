@@ -10,6 +10,7 @@ use crate::{
     slides,
     xml::{Ns, Splices, Xml, escape},
 };
+use std::collections::BTreeSet;
 
 const NO_SLIDE: Refusal = Refusal("no such slide");
 const UNREADABLE: Refusal = Refusal("the presentation is unreadable");
@@ -83,10 +84,11 @@ fn list(draft: &mut Draft, main: &str, at: usize, link: &str) -> Result<(), Refu
         let entries = entries(xml);
         let ids = entries.iter().filter_map(|&n| number::<u32>(xml, n, "id"));
         let last = ids.max().unwrap_or(255).max(255);
-        if last >= (1 << 31) - 1 {
-            return Err(UNREADABLE);
-        }
-        let id = last + 1;
+        // A section can still list a slide that is gone, and would get this one too.
+        let named = (0..xml.nodes.len()).filter(|&n| xml.nodes[n].local() == "sldId");
+        let named: BTreeSet<u32> = named.filter_map(|n| number(xml, n, "id")).collect();
+        let mut free = last.saturating_add(1)..1 << 31;
+        let id = free.find(|id| !named.contains(id)).ok_or(UNREADABLE)?;
         // The prefix relationships have here, from an entry that has one. It may
         // be declared on that entry alone.
         let mut all = entries.iter().copied().chain(0..xml.nodes.len());

@@ -22,7 +22,7 @@ a UI thread or an async worker.
 | Event | Call |
 | --- | --- |
 | Open | Check `persistence()` and `denied()` |
-| Connection ready | `authorize`, then `retain` with the streams the server lists |
+| Connection ready | `authorize`, then `retain` for each kind of stream, with those the server lists |
 | Snapshot, events, older page | `snapshot`, `apply`, `history` |
 | Send | `enqueue`, and `confirm_save` until it succeeds after `Uncertain` |
 | Every tick on a ready connection | `due`, then `sent` for each completed write |

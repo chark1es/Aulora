@@ -1,7 +1,7 @@
-//! Rows that scroll, some of them headings.
-use std::cell::RefCell;
+//! Rows that scroll, some of them headings, and perhaps with a search above them.
+use std::cell::{Cell, RefCell};
 
-use aulora_screens::view::{Row, Typed, View};
+use aulora_screens::view::{Kind, Row, Typed, View};
 use aulora_ui_uikit::speech;
 use aulora_ui_uikit::theme::{color, label, string, text};
 use objc2::rc::Retained;
@@ -12,11 +12,13 @@ use objc2_ui_kit::{
     NSIndexPathUIKitAdditions, NSObjectUIAccessibility, UIAccessibilityTraitButton,
     UIAccessibilityTraitHeader, UIAccessibilityTraitNone, UIFontTextStyleBody,
     UIFontTextStyleHeadline, UIFontTextStyleSubheadline, UIListContentConfiguration,
-    UIScrollViewDelegate, UITableView, UITableViewCell, UITableViewCellSelectionStyle,
+    UINavigationItemSearchBarPlacement, UIScrollViewDelegate, UISearchController,
+    UISearchResultsUpdating, UITableView, UITableViewCell, UITableViewCellSelectionStyle,
     UITableViewController, UITableViewDataSource, UITableViewDelegate, UITableViewStyle, UIView,
 };
 
 use crate::app;
+use crate::message::when;
 use crate::screen::{self, Place};
 
 pub struct ListIvars {
@@ -24,6 +26,8 @@ pub struct ListIvars {
     /// before the table loads them again. Never borrowed across a call to UIKit.
     view: RefCell<View>,
     place: Place,
+    /// Whether it was on the screen before.
+    was_seen: Cell<bool>,
 }
 
 define_class!(
@@ -50,10 +54,36 @@ define_class!(
                     );
                 }
             }
+            if self.is_search() {
+                self.add_search();
+            }
+        }
+
+        /// The keyboard comes by itself for a search without words, but not again when
+        /// someone comes back from a result.
+        #[unsafe(method(viewDidAppear:))]
+        fn view_did_appear(&self, animated: bool) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
+            if self.ivars().was_seen.replace(true) || !app::searched().is_empty() {
+                return;
+            }
+            if let Some(search) = self.navigationItem().searchController() {
+                search.searchBar().searchTextField().becomeFirstResponder();
+            }
         }
     }
 
     unsafe impl NSObjectProtocol for List {}
+
+    unsafe impl UISearchResultsUpdating for List {
+        /// Runs when the search opens or closes, and with every change of its text.
+        #[unsafe(method(updateSearchResultsForSearchController:))]
+        fn search_changed(&self, search: &UISearchController) {
+            let words = search.searchBar().text();
+            app::search(&words.map_or_else(String::new, |words| words.to_string()));
+        }
+    }
     unsafe impl UIScrollViewDelegate for List {}
 
     unsafe impl UITableViewDataSource for List {
@@ -103,9 +133,15 @@ define_class!(
 /// Sets everything each time, because the cell may have been a row of another kind.
 fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
     let content = UIListContentConfiguration::subtitleCellConfiguration(mtm);
-    content.setText(Some(&string(&row.title)));
-    let detail = Some(&row.detail).filter(|detail| !detail.is_empty());
-    content.setSecondaryText(detail.map(|detail| string(detail)).as_deref());
+    // A paragraph of a longer text has no title.
+    let filled = |text: &str| (!text.is_empty()).then(|| string(text));
+    content.setText(filled(&row.title).as_deref());
+    let when = row.at.map(when);
+    let detail = match &when {
+        Some(when) => format!("{when} · {}", row.detail),
+        None => row.detail.clone(),
+    };
+    content.setSecondaryText(filled(&detail).as_deref());
     // SAFETY: constants on every iOS.
     let (body, headline, small) = unsafe {
         (
@@ -130,7 +166,9 @@ fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
     });
     cell.setAccessoryView(badge.as_deref().map(|badge| badge as &UIView));
     // The badge is only a number to look at.
-    cell.setAccessibilityLabel(Some(&string(&row.spoken())), mtm);
+    let spoken = row.spoken();
+    let spoken = when.map_or(spoken.clone(), |when| format!("{spoken}, {when}"));
+    cell.setAccessibilityLabel(Some(&string(&spoken)), mtm);
     text(&content.secondaryTextProperties(), small, 0, |p| {
         p.text_muted
     });
@@ -178,6 +216,7 @@ impl List {
         let this = Self::alloc(mtm).set_ivars(ListIvars {
             view: RefCell::new(view.clone()),
             place,
+            was_seen: Cell::new(false),
         });
         // SAFETY: UITableViewController's designated initializer.
         let this: Retained<Self> =
@@ -195,6 +234,36 @@ impl List {
             self.ivars().place,
             self.mtm(),
         );
+    }
+
+    fn is_search(&self) -> bool {
+        let view = self.ivars().view.borrow();
+        view.shape.fields.contains(&Kind::Search)
+    }
+
+    fn add_search(&self) {
+        let mtm = self.mtm();
+        let search = UISearchController::initWithSearchResultsController(mtm.alloc(), None);
+        // This list shows the results itself, so they must stay clear and tappable.
+        search.setObscuresBackgroundDuringPresentation(false);
+        search.setHidesNavigationBarDuringPresentation(false);
+        let bar = search.searchBar();
+        let label = string(Kind::Search.label());
+        bar.setPlaceholder(Some(&label));
+        bar.setText(Some(&string(&app::searched())));
+        let field = bar.searchTextField();
+        field.setTextColor(Some(&color(|p| p.text)));
+        field.setAccessibilityLabel(Some(&label), mtm);
+        // UIKit holds it weakly, and this controller's navigation item owns the search. After
+        // the text, which would be reported otherwise.
+        search.setSearchResultsUpdater(Some(ProtocolObject::from_ref(self)));
+        let item = self.navigationItem();
+        item.setSearchController(Some(&search));
+        item.setHidesSearchBarWhenScrolling(false);
+        // Newer versions of iOS would otherwise move it to the bottom edge.
+        item.setPreferredSearchBarPlacement(UINavigationItemSearchBarPlacement::Stacked);
+        // Keeps the search on this screen when a result is opened over it.
+        self.setDefinesPresentationContext(true);
     }
 
     fn row(&self, path: &NSIndexPath) -> Option<Row> {

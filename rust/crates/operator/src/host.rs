@@ -4,7 +4,7 @@ use crate::{env_file::EnvFile, settings::SETTINGS};
 use anyhow::{Context, anyhow, bail, ensure};
 use std::{
     io::Write,
-    net::{IpAddr, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, ToSocketAddrs, UdpSocket},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime},
@@ -25,6 +25,10 @@ pub trait Machine {
     fn ask(&self, url: &str) -> anyhow::Result<Reply>;
     /// Where a name leads, and nothing if it leads nowhere.
     fn addresses(&self, host: &str) -> Vec<IpAddr>;
+    /// The address with which this machine would go to the Internet. Nobody is asked.
+    fn own_address(&self) -> Option<Ipv4Addr>;
+    /// Whether it is one of this machine's.
+    fn owns(&self, address: Ipv4Addr) -> bool;
     fn say(&self, text: &str);
     fn pause(&self, time: Duration);
     /// Milliseconds since 1970.
@@ -221,6 +225,21 @@ impl Machine for Host {
         found.map_or_else(|_| Vec::new(), |all| all.map(|one| one.ip()).collect())
     }
 
+    fn own_address(&self) -> Option<Ipv4Addr> {
+        let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+        // This sends nothing. The system only looks up the way, here to an address that
+        // is reserved for examples.
+        socket.connect("192.0.2.1:9").ok()?;
+        match socket.local_addr().ok()?.ip() {
+            IpAddr::V4(address) => Some(address),
+            IpAddr::V6(_) => None,
+        }
+    }
+
+    fn owns(&self, address: Ipv4Addr) -> bool {
+        UdpSocket::bind((address, 0)).is_ok()
+    }
+
     fn say(&self, text: &str) {
         println!("{text}");
     }
@@ -366,6 +385,7 @@ pub mod fake {
         pub pages: RefCell<std::collections::BTreeMap<String, Vec<u8>>>,
         pub replies: RefCell<std::collections::BTreeMap<String, Reply>>,
         pub names: RefCell<std::collections::BTreeMap<String, Vec<IpAddr>>>,
+        pub own: Cell<Option<Ipv4Addr>>,
     }
 
     impl Fake {
@@ -379,6 +399,7 @@ pub mod fake {
                 pages: RefCell::default(),
                 replies: RefCell::default(),
                 names: RefCell::default(),
+                own: Cell::new(Some(Ipv4Addr::new(203, 0, 113, 7))),
             }
         }
         pub fn count(&self, part: &str) -> usize {
@@ -417,6 +438,12 @@ pub mod fake {
         }
         fn addresses(&self, host: &str) -> Vec<IpAddr> {
             self.names.borrow().get(host).cloned().unwrap_or_default()
+        }
+        fn own_address(&self) -> Option<Ipv4Addr> {
+            self.own.get()
+        }
+        fn owns(&self, address: Ipv4Addr) -> bool {
+            self.own.get() == Some(address)
         }
         fn say(&self, text: &str) {
             self.said.borrow_mut().push(text.into());

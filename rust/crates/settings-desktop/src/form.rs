@@ -11,7 +11,7 @@ use aulora_ui_gpui::{
     features::Host,
     kit::{self, Kind},
 };
-use gpui::{AnyElement, Context, Div, Role, SharedString, Stateful, Text, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Div, Role, SharedString, Stateful, Window, div, prelude::*};
 
 use crate::{
     view::{Act, View},
@@ -88,20 +88,17 @@ impl<'a, 'b> Form<'a, 'b> {
         self.add(kit::section(self.id(&format!("section.{words}")), words).mt_4());
     }
 
-    /// A paragraph. Its text has an ID, because GPUI keeps any other text from screen readers.
-    fn paragraph(&self, words: impl Into<SharedString>) -> Div {
-        let id = self.id(&format!("text.{}", self.items.len()));
-        let text = Text::new(id.into(), words.into());
-        div().w_full().child(text)
+    /// For a paragraph, which has to have an ID that is on screen only once.
+    fn text_id(&self) -> SharedString {
+        self.id(&format!("text.{}", self.items.len()))
     }
 
     pub fn text(&mut self, words: impl Into<SharedString>) {
-        self.add(self.paragraph(words));
+        self.add(kit::paragraph(self.text_id(), words));
     }
 
     pub fn muted(&mut self, words: impl Into<SharedString>) {
-        let paragraph = self.paragraph(words).text_size(kit::small());
-        self.add(paragraph.text_color(kit::color(self.colors.text_muted)));
+        self.add(kit::note(self.colors, self.text_id(), words));
     }
 
     pub fn status(&mut self, id: &str, words: impl Into<SharedString>, problem: bool) {

@@ -103,6 +103,11 @@ pub struct Conversation {
     acts: BTreeMap<u64, Act>,
     last: u64,
     drafts: BTreeMap<Slot, String>,
+    /// The slots whose earlier draft was asked for, and those where the store has answered.
+    asked: BTreeSet<Slot>,
+    answered: BTreeSet<Slot>,
+    /// Text that goes behind an earlier draft, until that is here.
+    waiting: BTreeMap<Slot, String>,
     quoting: BTreeMap<Slot, Message>,
     /// The same from before a restart, until the messages themselves are here.
     awaited: BTreeMap<Slot, Id>,
@@ -122,6 +127,15 @@ fn parse<Q: Query>(answer: &str) -> Option<Q::Output> {
 
 fn take<T: DeserializeOwned>(data: &Value) -> Option<T> {
     T::deserialize(data).ok()
+}
+
+/// Text on lines of its own below what is there.
+pub(crate) fn below(above: &str, text: &str) -> String {
+    if above.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{above}\n{text}")
+    }
 }
 
 /// An answer that nobody here can read is as good as none.
@@ -162,6 +176,9 @@ impl Conversation {
             acts: BTreeMap::new(),
             last: 0,
             drafts: BTreeMap::new(),
+            asked: BTreeSet::from([Slot::Channel]),
+            answered: BTreeSet::new(),
+            waiting: BTreeMap::new(),
             quoting: BTreeMap::new(),
             awaited: BTreeMap::new(),
             attached: BTreeSet::new(),
@@ -241,7 +258,8 @@ impl Conversation {
 
     /// Whether something is written there, or was. Before the store has answered nobody knows.
     pub(crate) fn has_draft(&self, slot: &Slot) -> bool {
-        self.drafts.contains_key(slot)
+        // Also once the store has answered that there is none.
+        self.drafts.contains_key(slot) || self.answered.contains(slot)
     }
 
     /// The messages that are being changed. After a restart too, so open their editors again.
@@ -290,10 +308,19 @@ impl Conversation {
         self.finish(out, now)
     }
 
-    pub fn found_draft(&mut self, slot: Slot, text: String) {
-        // What someone has typed since is newer.
-        if !self.closed && !text.is_empty() {
-            self.drafts.entry(slot).or_insert(text);
+    /// The answer to [`Want::Draft`], also if there is none.
+    pub fn found_draft(&mut self, slot: Slot, text: String, now: Now) -> Out {
+        if self.closed {
+            return self.finish(Out::default(), now);
+        }
+        self.answered.insert(slot.clone());
+        if !text.is_empty() {
+            // What someone has typed since is newer.
+            self.drafts.entry(slot.clone()).or_insert(text);
+        }
+        match self.waiting.remove(&slot) {
+            Some(added) => self.add_text(slot, added, now),
+            None => self.finish(Out::default(), now),
         }
     }
 
@@ -542,6 +569,7 @@ impl Conversation {
     fn close(&mut self, out: &mut Out) {
         let mut rescued: Vec<Rescued> = std::mem::take(&mut self.drafts)
             .into_iter()
+            .chain(std::mem::take(&mut self.waiting))
             .chain(
                 std::mem::take(&mut self.saving)
                     .into_values()
@@ -926,7 +954,9 @@ impl Conversation {
                 seen: 0,
             };
             self.threads.insert(root.clone(), thread);
-            out.wants.push(Want::Draft(Slot::Thread(root.clone())));
+            let slot = Slot::Thread(root.clone());
+            self.asked.insert(slot.clone());
+            out.wants.push(Want::Draft(slot));
         } else if let (Some(message), Some(thread)) = (&target, self.threads.get(&root))
             && thread.line.position(&message.id).is_some()
         {
@@ -1181,6 +1211,11 @@ impl Conversation {
         if self.closed || self.draft(&slot) == text {
             return self.finish(out, now);
         }
+        // What someone has written now is newer than the store, so nothing waits for that.
+        let text = match self.waiting.remove(&slot) {
+            Some(added) => below(&text, &added),
+            None => text,
+        };
         let is_edit = matches!(slot, Slot::Edit(_));
         if !is_edit {
             let announcer = self.announcers.entry(slot.clone()).or_default();
@@ -1198,6 +1233,46 @@ impl Conversation {
             self.keep_unfinished(&mut out);
         }
         self.finish(out, now)
+    }
+
+    /// Puts text below whatever is written in a slot, such as what another app shares. An
+    /// earlier draft can still be on its way from the store. Then the text waits for that.
+    pub fn add_text(&mut self, slot: Slot, text: String, now: Now) -> Out {
+        let mut out = Out::default();
+        if text.is_empty() {
+            return self.finish(out, now);
+        }
+        if self.closed {
+            out.wants.push(Want::Rescue(vec![Rescued { slot, text }]));
+            return self.finish(out, now);
+        }
+        // Nobody asks the store for an edit: those come all at once.
+        let is_known = matches!(slot, Slot::Edit(_))
+            || self.answered.contains(&slot)
+            || self.drafts.contains_key(&slot);
+        if is_known {
+            let text = below(self.draft(&slot), &text);
+            return self.typed(slot, text, now);
+        }
+        // A thread's draft is only asked for when that is opened.
+        if self.asked.insert(slot.clone()) {
+            out.wants.push(Want::Draft(slot.clone()));
+        }
+        let waiting = self.waiting.entry(slot).or_default();
+        *waiting = below(waiting, &text);
+        self.finish(out, now)
+    }
+
+    /// The last view goes, and this with it. What still waits for an answer of the store has
+    /// to be kept until that comes.
+    pub(crate) fn leave_waiting(&mut self) -> BTreeMap<Slot, String> {
+        std::mem::take(&mut self.waiting)
+    }
+
+    /// The same text, for the next view. The store has been asked for these slots.
+    pub(crate) fn wait_again(&mut self, waiting: BTreeMap<Slot, String>) {
+        self.asked.extend(waiting.keys().cloned());
+        self.waiting = waiting;
     }
 
     /// The field is gone, or its view is hidden.

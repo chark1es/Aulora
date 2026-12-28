@@ -61,16 +61,26 @@ It lists by name what is missing or different, never shows a value, and asks bef
 Say yes to encryption, push notifications, sign-in and moving from 1.x. Otherwise content can't be opened,
 browsers get no notifications, and people can't sign in. [This table][settings] says why each matters.
 
+**Limits of your own count only if you take them over.** If the old server had `SEND_RATE_LIMIT` and
+`SEND_RATE_WINDOW_MS`, say yes to them too. Otherwise nobody can send more than 30 messages in 10 seconds,
+which bots notice first. "Good to know" names such differences, and what 2.0 no longer has.
+
 Then delete the copy.
 
 ## 4. Rehearse
 
 Do steps 5 and 6 once with a copy of the old server, or with an export that you make at night, and add
 `--rehearsal` to the first import. Then set `AULORA_OPEN_REHEARSAL=1` and start it with
-`auloractl install`. Such a server sends nothing and can never become the real one.
+`auloractl install`. Such a server sends nothing and can never become the real one. The installer therefore
+leaves out the test mail, says so, and ends with success. Exit code 3 still means that mail doesn't work
+on a server that should send it.
 
 Write down how long the export and the import took. Look at the report, sign in, and open old messages and
-files. Afterwards remove its data, in the folder `aulora` of the new server:
+files. **Compare the logo and profile pictures** if some were SVG files. They are PNG now, and one with text in
+it may have been drawn with a replacement font. The report names each. If you don't like one, upload it as
+PNG to the old server before the move.
+
+Afterwards remove its data, in the folder `aulora` of the new server:
 
 ```sh
 docker compose --profile '*' down --volumes

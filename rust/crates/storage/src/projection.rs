@@ -536,16 +536,18 @@ impl Store {
         self.backend.scrub()
     }
 
-    /// Purges every stream that isn't in `authorized`. Call after each
+    /// Purges every stream whose name begins with `kind`, such as `chat:`, and
+    /// that isn't in `authorized`. Nothing decides about the others, because
+    /// each kind has a list of its own. Call after each
     /// reconnect with the server's current list. This also finds a stream
     /// whose revocation an earlier process couldn't store at all.
-    pub fn retain(&mut self, authorized: &BTreeSet<&str>) -> Purged {
+    pub fn retain(&mut self, kind: &str, authorized: &BTreeSet<&str>) -> Purged {
         let revoked: BTreeSet<String> = self
             .streams
             .keys()
             .map(String::as_str)
             .chain(self.outbox.streams())
-            .filter(|stream| !authorized.contains(stream))
+            .filter(|stream| stream.starts_with(kind) && !authorized.contains(stream))
             .map(str::to_owned)
             .collect();
         let revoked: Vec<_> = revoked.iter().map(String::as_str).collect();
