@@ -533,7 +533,7 @@ impl Files {
         step: &mut Step,
     ) {
         let files = std::mem::take(&mut self.files).into_iter();
-        let (dropped, kept): (Vec<File>, Vec<File>) = files.partition(|file| which(file));
+        let (dropped, kept): (Vec<File>, Vec<File>) = files.partition(which);
         self.files = kept;
         for mut file in dropped {
             if let Some(discard) = file.on_server() {
@@ -597,7 +597,7 @@ impl Files {
             return;
         };
         let copy = Held {
-            id: id.clone(),
+            id,
             with: Some(first.key().clone()),
             message,
             ..first.clone()
@@ -611,7 +611,7 @@ impl Files {
 
     /// As the views show them, beside those in the outbox.
     pub(crate) fn unsent(&self) -> impl Iterator<Item = Unsent> + '_ {
-        self.held.iter().map(|held| {
+        self.held.iter().map(move |held| {
             let failed = || {
                 let mut files = self.with(&held.id).into_iter();
                 files.find_map(|file| match file.going {

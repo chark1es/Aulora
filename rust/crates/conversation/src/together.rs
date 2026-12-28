@@ -896,8 +896,8 @@ fn an_upload_and_its_message_go_on_after_a_restart() {
     // What the server has counts, whatever was written down here.
     let progress = json!({"finished": false, "original": [0], "thumbnail": []});
     app.answer("attachments.progress", &progress);
-    let parts: Vec<_> = app.reads.iter().map(|read| read.bytes.clone()).collect();
-    assert_eq!(parts, [PART..SIZE]);
+    assert_eq!(app.reads.len(), 1);
+    assert_eq!(app.reads[0].bytes, PART..SIZE);
     app.read_all();
     app.answer_parts(204);
     app.takes("attachments.finish", json!("a1"));

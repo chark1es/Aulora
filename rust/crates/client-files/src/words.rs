@@ -52,7 +52,7 @@ pub fn size(bytes: u64) -> String {
         let whole = bytes.saturating_add(unit / 2) / unit;
         if whole < 1000 || name == "GB" {
             let tenths = bytes.saturating_mul(10).saturating_add(unit / 2) / unit;
-            return if tenths < 100 && tenths % 10 != 0 {
+            return if tenths < 100 && !tenths.is_multiple_of(10) {
                 format!("{}.{} {name}", tenths / 10, tenths % 10)
             } else {
                 format!("{whole} {name}")

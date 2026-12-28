@@ -512,7 +512,7 @@ impl Talking {
             return vec![];
         };
         let lines = std::iter::once(talk.messages());
-        let files = lines.flat_map(|line| (0..line.len()).filter_map(|at| line.row(at)));
+        let files = lines.flat_map(|line| (0..line.len()).filter_map(move |at| line.row(at)));
         files
             .flat_map(|row| row.message.attachments.iter().cloned())
             .collect()
