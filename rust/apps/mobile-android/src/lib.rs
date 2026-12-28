@@ -3,7 +3,8 @@
 //!
 //! `aulora-screens` decides what is shown and what a tap means, without Android. `app` runs
 //! it on the main thread, `net` and `files` help carry out what it wants in the background,
-//! and `ui` draws what it describes with `aulora-ui-android`.
+//! and `ui` draws what it describes with `aulora-ui-android`. `call` keeps a call going while
+//! another app is in front.
 //!
 //! The trial of M7 is still here, as an activity of its own, until its screens have
 //! replacements: `state`, `model`, `screens` and `voice`. `callbacks` receives what Android
@@ -11,6 +12,7 @@
 
 mod android;
 mod app;
+mod call;
 mod callbacks;
 mod files;
 // The device tests read heap dumps with this. Only its own tests run on a host.

@@ -8,6 +8,8 @@ use crate::{host::Host, insets, older};
 
 /// The Back button in the header. Screens number their own controls from 100.
 pub const BACK_BUTTON: jint = 1;
+/// The line under the title.
+pub const LINE_BUTTON: jint = 2;
 
 /// What the header of a screen says.
 pub struct Heading<'a> {
@@ -22,6 +24,9 @@ pub struct Heading<'a> {
 pub struct Frame<'local> {
     pub root: LinearLayout<'local>,
     pub header: LinearLayout<'local>,
+    /// About something that goes on behind this screen. A tap leads to it. See
+    /// [`Host::show_line`].
+    pub line: Button<'local>,
     /// Reports clicks on this screen's controls.
     pub click: ButtonListener<'local>,
     pub back: Back,
@@ -47,12 +52,27 @@ impl<'local> Frame<'local> {
         let pane = env.new_string(heading.title)?;
         view.set_accessibility_pane_title(env, &pane)?;
         let header = header(env, &host.style, context, heading, &click)?;
-        add(env, &root, &header, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        // Both give way together to a keyboard. See `fit`.
+        let top = LinearLayout::new(env, context)?;
+        top.set_orientation(env, VERTICAL)?;
+        add(env, &top, &header, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let fill = Some(host.style.palette.accent);
+        let line = host
+            .style
+            .button(env, context, LINE_BUTTON, "", fill, &click)?;
+        let text: &TextView = line.as_ref();
+        text.set_max_lines(env, 1)?;
+        let end = TruncateAt::end(env)?;
+        text.set_ellipsize(env, &end)?;
+        show_if(env, line.as_ref(), false)?;
+        add(env, &top, &line, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        add(env, &root, &top, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let back = Back::new(env, host.id, screen)?;
         back.take(env, host, heading.goes_back)?;
         Ok(Self {
             root,
             header,
+            line,
             click,
             back,
         })
@@ -72,12 +92,16 @@ pub fn fit(
     let height = older::window_height(env, &host.activity)?;
     let edges = insets::padding(bars, keyboard, height, room);
     root.set_padding(env, edges.left, edges.top, edges.right, edges.bottom)?;
-    let header = env
+    let top = env
         .new_cast_local_ref::<ViewGroup>(root)?
         .get_child_at(env, 0)?;
-    // The title is a bar of the same height.
-    let fits = insets::title_fits(edges, bars, height, room + host.style.bar());
-    show_if(env, &header, fits)
+    // The title is a bar of the same height, and the line under it is one control.
+    let mut needed = room + host.style.bar();
+    if host.has_line() {
+        needed += host.style.px(TARGET);
+    }
+    let fits = insets::title_fits(edges, bars, height, needed);
+    show_if(env, &top, fits)
 }
 
 /// The title with the note under it. That fits in the height of the buttons beside

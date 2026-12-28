@@ -1,0 +1,605 @@
+//! Calls, for both phones: who is in one, what someone can do there, and the pictures on its
+//! stage. `aulora-calls` runs the engine and has the words, and `aulora-client-calls` knows who
+//! stands where.
+
+use std::collections::BTreeMap;
+
+use aulora_account::{Account, Do, Now};
+use aulora_api::{
+    Id,
+    access::{ChannelKind, Permission},
+    calls::Call as Live,
+};
+use aulora_calls::{Calls, MakeHosts, Service, words};
+use aulora_client_calls::stage::{Kind, Stage, Tile};
+use aulora_media::{
+    control::{CallKind, JoinTarget},
+    engine::{CallView, Command, Engine, ParticipantView, Phase, TileKey},
+    session::TranscriptNotice,
+    settings::Settings,
+    transport::Source,
+};
+
+use crate::{
+    Client, Pane,
+    chat::Hint,
+    view::{Action, Button, Shape, View},
+};
+
+const NO_MICROPHONE: &str =
+    "You can listen. To be heard, allow the microphone in this phone’s settings.";
+const TAKEN: &str = "Another app needed the sound, so you left the call.";
+
+/// What someone does in a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Starts the call of this channel, or joins the one that it has.
+    Join(Id),
+    Leave,
+    Mute(bool),
+    /// Turns the sound of the others off or on.
+    Deafen(bool),
+    /// Yes to moving the call here from another device.
+    TakeOver,
+    /// Closes a question, or what became of the last call.
+    Dismiss,
+    /// Puts a picture in front, or back.
+    Pin(Tile),
+}
+
+/// What became of the phone's sound, which only the app knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    /// The call has it.
+    Began,
+    /// Something else has it for now, such as a phone call.
+    Interrupted,
+    Returned,
+    /// Something else keeps it.
+    Ended,
+}
+
+/// Where the sound of a call can go. The app has its own number for each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub id: i32,
+    pub name: String,
+}
+
+/// Someone in the call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Person {
+    /// Names their place in the call as long as they are in it.
+    pub seat: String,
+    pub name: String,
+    /// They typed that name themselves, and nobody knows them here.
+    pub is_guest: bool,
+    pub is_self: bool,
+    pub is_speaking: bool,
+    pub is_muted: bool,
+    /// What they do, in words, such as that they share their screen.
+    pub detail: String,
+}
+
+impl Person {
+    /// What a screen reader says for them. Who speaks isn't in it, because it would never be
+    /// quiet then.
+    pub fn spoken(&self) -> String {
+        let guest = self.is_guest.then_some("guest");
+        let detail = Some(self.detail.as_str()).filter(|detail| !detail.is_empty());
+        let parts = [Some(self.name.as_str()), guest, detail];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// One place on the stage. Without a picture, the app draws the person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub tile: Tile,
+    /// For the engine: the picture, and [`Command::Show`] with the size that it is drawn in.
+    /// Nothing if there is none.
+    pub picture: Option<TileKey>,
+    pub name: String,
+    /// It is large, and the others are small beside it.
+    pub is_front: bool,
+    pub is_pinned: bool,
+    pub is_speaking: bool,
+}
+
+/// What stands on the screen while a call is being transcribed. Draw all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transcript {
+    pub sentence: &'static str,
+    /// What becomes of this person's own voice.
+    pub own_voice: Option<&'static str>,
+    /// Why nobody hears them yet.
+    pub unheard: Option<&'static str>,
+}
+
+/// Everything that a phone shows of the call that someone is in, on its screen, in a notice of
+/// the system, and in the line above other screens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub account: u64,
+    pub title: String,
+    /// What is happening, such as that it connects again.
+    pub state: Option<&'static str>,
+    /// When it began, in Unix milliseconds.
+    pub since: Option<i64>,
+    pub people: Vec<Person>,
+    pub stage: Vec<Shown>,
+    pub is_muted: bool,
+    pub is_deafened: bool,
+    /// Something else has the sound. Nobody hears them, and what they chose stays.
+    pub is_interrupted: bool,
+    /// They want to be heard, and the system hasn't been asked for the microphone yet. It can
+    /// only ask while the app is in front.
+    pub wants_microphone: bool,
+    /// Stands there as long as the call is being transcribed. Tell the client when it is drawn,
+    /// with [`Client::notice_shown`]: nobody hears them before it has stood for a while.
+    pub transcript: Option<Transcript>,
+    /// Asks whether to move it here from another device.
+    pub question: Option<&'static str>,
+    /// Why the last one ended, or why nobody could join.
+    pub ended: Option<String>,
+    pub outputs: Vec<Output>,
+    pub output: Option<i32>,
+}
+
+impl Call {
+    /// Whether someone is in it, or comes into it.
+    pub fn is_on(&self) -> bool {
+        self.question.is_none() && self.ended.is_none()
+    }
+
+    /// For the line above the other screens.
+    pub fn line(&self) -> String {
+        let how = match (self.state, self.is_interrupted, self.is_muted) {
+            (Some(state), ..) => state,
+            (_, true, _) => "Interrupted",
+            (_, _, true) => "Muted",
+            _ => "You’re in this call.",
+        };
+        format!("{}. {how}", self.title)
+    }
+
+    /// The buttons, the most important first. The app may draw them as signs with these names.
+    pub fn buttons(&self) -> Vec<(Act, &'static str)> {
+        if self.question.is_some() {
+            return vec![
+                (Act::TakeOver, "Move it here"),
+                (Act::Dismiss, "Leave it there"),
+            ];
+        }
+        if self.ended.is_some() {
+            return vec![(Act::Dismiss, "Close")];
+        }
+        let mute = if self.is_muted { "Unmute" } else { "Mute" };
+        let deafen = if self.is_deafened {
+            "Turn sound on"
+        } else {
+            "Turn sound off"
+        };
+        vec![
+            (Act::Mute(!self.is_muted), mute),
+            (Act::Deafen(!self.is_deafened), deafen),
+            (Act::Leave, "Leave call"),
+        ]
+    }
+}
+
+/// The part of the client that is about calls.
+#[derive(Default)]
+pub(crate) struct Calling {
+    pub calls: Option<Calls>,
+    settings: Settings,
+    stage: Stage,
+    /// The system's answer, once it was asked.
+    microphone: Option<bool>,
+    /// They want to be heard, and have to be asked first.
+    wants: bool,
+    /// The app has drawn the sentences about the transcript. They can only be read while the app
+    /// is in front.
+    notice_drawn: bool,
+    /// Why the last thing that they did went nowhere.
+    unsent: Option<&'static str>,
+    outputs: Vec<Output>,
+    output: Option<i32>,
+}
+
+impl Client {
+    /// Lets this app make calls. `client` names this installation, and stays the same between
+    /// starts. Without `hosts`, there is no engine in this build, and whoever joins is told.
+    /// `wake` is called in any thread, and leads to [`Client::calls_work`] soon.
+    pub fn with_calls(
+        &mut self,
+        client: Id,
+        hosts: Option<MakeHosts>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.calling.calls = Some(Calls::new(client, hosts, wake));
+    }
+
+    /// The engine has something to do or to show.
+    pub fn calls_work(&mut self, now: Now) -> Vec<Do> {
+        let mut out = match &mut self.calling.calls {
+            Some(calls) => calls.work(&mut self.accounts, now),
+            None => vec![],
+        };
+        self.look_at_stage();
+        self.follow_notice();
+        self.settled(&mut out, now);
+        out
+    }
+
+    /// What there is to show about the call that someone is in, or about the last one until
+    /// they close that.
+    pub fn call(&self) -> Option<Call> {
+        let calling = &self.calling;
+        let (number, view) = calling.calls.as_ref()?.view()?;
+        let account = self.accounts.account(number)?;
+        let snapshot = view.call.as_ref();
+        let live = self.live(number, &view);
+        let ended = view.refusal.as_ref().map(words::refusal);
+        let ended = ended.or_else(|| words::notice(&view));
+        let ended = ended.or(calling.unsent).map(str::to_owned);
+        let question = view.elsewhere.is_some().then_some(words::ELSEWHERE);
+        if snapshot.is_none() && ended.is_none() && question.is_none() && view.phase == Phase::Idle
+        {
+            return None;
+        }
+        let channel = live.and_then(|live| live.channel.as_ref());
+        Some(Call {
+            account: number,
+            title: title(account, channel),
+            state: match view.phase {
+                Phase::Connected => None,
+                phase => words::phase(phase),
+            },
+            since: live.map(|live| live.started_at),
+            people: people(account, &view),
+            stage: self.stage(account, &view),
+            is_muted: view.media.muted,
+            is_deafened: view.media.deafened,
+            is_interrupted: view.interrupted,
+            wants_microphone: calling.wants,
+            transcript: view.transcription.as_ref().map(|_| Transcript {
+                sentence: words::TRANSCRIBED,
+                own_voice: words::own_voice(&view),
+                unheard: words::unheard(&view),
+            }),
+            question,
+            ended,
+            outputs: calling.outputs.clone(),
+            output: calling.output,
+        })
+    }
+
+    fn live(&self, number: u64, view: &CallView) -> Option<&Live> {
+        let id = Id::new(view.call.as_ref()?.id.0.as_str())?;
+        self.calling.calls.as_ref()?.of(number)?.find(&id)
+    }
+
+    fn look_at_stage(&mut self) {
+        let Some((number, view)) = self.calling.calls.as_ref().and_then(Calls::view) else {
+            self.calling.stage = Stage::default();
+            return;
+        };
+        let me = self
+            .accounts
+            .account(number)
+            .map(|own| own.kept.user.clone());
+        let live = self.live(number, &view).cloned();
+        if let (Some(live), Some(me)) = (live, me) {
+            self.calling.stage.look(&live, &me);
+        }
+    }
+
+    fn stage(&self, account: &Account, view: &CallView) -> Vec<Shown> {
+        let stage = &self.calling.stage;
+        let places = stage.places().iter().filter_map(|place| {
+            let tile = &place.tile;
+            let mut all = view.participants.iter();
+            let person = all.find(|one| one.row.identity.0 == tile.identity)?;
+            let source = match tile.kind {
+                Kind::Person if person.row.media.camera => Some(Source::Camera),
+                Kind::Person => None,
+                Kind::Share => Some(Source::Share),
+            };
+            let name = name(account, person);
+            Some(Shown {
+                picture: source.map(|source| person.tile(source)),
+                name: match tile.kind {
+                    Kind::Person => name,
+                    Kind::Share => format!("{name}’s screen"),
+                },
+                is_front: stage.front() == Some(tile),
+                is_pinned: stage.is_pinned(tile),
+                is_speaking: person.speaking && tile.kind == Kind::Person,
+                tile: tile.clone(),
+            })
+        });
+        places.collect()
+    }
+
+    /// Whether this person can call in a channel, and what the button says.
+    pub(crate) fn call_button(&self, account: u64, channel: &Id) -> Option<Button> {
+        let own = self.accounts.account(account)?;
+        let found = own.lists.channel(channel)?;
+        let can_call = matches!(
+            found.kind,
+            ChannelKind::Voice | ChannelKind::Dm | ChannelKind::GroupDm
+        );
+        let may = found.kind.is_direct() || found.permissions.has(Permission::Connect);
+        if !can_call || !may {
+            return None;
+        }
+        let calls = self.calling.calls.as_ref()?.of(account)?;
+        // Whoever presses it on a server without calls is told why.
+        if calls.service(&own.lists) == Service::Unknown {
+            return None;
+        }
+        let is_live = calls
+            .live()
+            .any(|call| call.channel.as_ref() == Some(channel));
+        let label = if is_live { "Join call" } else { "Call" };
+        let act = Act::Join(channel.clone());
+        Some(Button::other(Action::Call(account, act), label))
+    }
+
+    /// How many are in a call, for each channel that has one.
+    pub(crate) fn in_calls(&self, account: u64) -> BTreeMap<Id, String> {
+        let calls = self.calling.calls.as_ref();
+        let live = calls.and_then(|calls| calls.of(account));
+        let live = live.into_iter().flat_map(|calls| calls.live());
+        let each = live.filter_map(|call| {
+            let many = call.participants.len();
+            let words = format!("{} in a call", words::people_in(many));
+            let channel = call.channel.clone()?;
+            (many > 0).then_some((channel, words))
+        });
+        each.collect()
+    }
+
+    fn order(&mut self, account: u64, command: Command) -> bool {
+        let Some(calls) = &mut self.calling.calls else {
+            return false;
+        };
+        let sent = calls.send(account, command, &self.accounts);
+        self.calling.unsent = sent.err().map(words::unsent);
+        sent.is_ok()
+    }
+
+    pub(crate) fn do_in_call(&mut self, account: u64, act: &Act) {
+        match act {
+            Act::Join(channel) => self.join_call(account, channel),
+            Act::Mute(true) => {
+                self.calling.wants = false;
+                self.order(account, Command::Mute(true));
+            }
+            Act::Mute(false) => self.speak(account),
+            Act::Deafen(deafened) => {
+                self.order(account, Command::Deafen(*deafened));
+            }
+            Act::Leave => {
+                self.calling.wants = false;
+                self.order(account, Command::Leave);
+                self.close_call(account);
+            }
+            Act::TakeOver => {
+                self.order(account, Command::TakeOver);
+            }
+            Act::Dismiss => {
+                if self.calling.unsent.take().is_none() {
+                    self.order(account, Command::Dismiss);
+                }
+                self.close_call(account);
+            }
+            Act::Pin(tile) => self.calling.stage.pin(tile),
+        }
+    }
+
+    /// Whether this server has calls. Nothing if this app can't make any.
+    fn call_service(&self, account: u64) -> Option<Service> {
+        let own = self.accounts.account(account)?;
+        let calls = self.calling.calls.as_ref()?.of(account)?;
+        Some(calls.service(&own.lists))
+    }
+
+    fn join_call(&mut self, account: u64, channel: &Id) {
+        if let Some(Service::Off(off)) = self.call_service(account) {
+            self.tell(off.sentence());
+            return;
+        }
+        // Everybody comes in muted. Whoever wants to be heard has to be asked first.
+        let joins_muted = self.calling.settings.join_muted;
+        let settings = Settings {
+            join_muted: true,
+            // Nobody's camera turns on by itself on a phone.
+            join_with_camera: false,
+            ..self.calling.settings.clone()
+        };
+        let target = JoinTarget::Channel {
+            channel: channel.as_str().into(),
+            kind: CallKind::Voice,
+            ring: None,
+        };
+        let is_ready = self.order(account, Command::Settings(Box::new(settings)));
+        if is_ready && self.order(account, Command::Join(target)) {
+            self.panes.push(account, Pane::Call(account));
+            if !joins_muted {
+                self.speak(account);
+            }
+        } else if let Some(why) = self.calling.unsent.take() {
+            self.tell(why);
+        }
+    }
+
+    /// Someone wants to be heard.
+    fn speak(&mut self, account: u64) {
+        match self.calling.microphone {
+            Some(true) => {
+                self.order(account, Command::Mute(false));
+            }
+            // They can have changed their mind in the settings, so the app looks again.
+            Some(false) | None => {
+                self.calling.wants = true;
+                self.hints.push(Hint::Microphone);
+            }
+        }
+    }
+
+    /// The system's answer to [`Hint::Microphone`], or what it already knows.
+    pub fn microphone(&mut self, allowed: bool, now: Now) -> Vec<Do> {
+        self.calling.microphone = Some(allowed);
+        if std::mem::take(&mut self.calling.wants)
+            && let Some(account) = self.calling.calls.as_ref().and_then(Calls::view)
+        {
+            if allowed {
+                self.order(account.0, Command::Mute(false));
+            } else {
+                self.tell(NO_MICROPHONE);
+            }
+        }
+        self.calls_work(now)
+    }
+
+    pub fn call_sound(&mut self, sound: Sound, now: Now) -> Vec<Do> {
+        let account = self.calling.calls.as_ref().and_then(Calls::view);
+        if let Some((account, _)) = account {
+            match sound {
+                // Always, because the engine can still be the one of an earlier call.
+                Sound::Began | Sound::Returned => {
+                    self.order(account, Command::Interrupted(false));
+                }
+                Sound::Interrupted => {
+                    self.order(account, Command::Interrupted(true));
+                }
+                Sound::Ended => {
+                    self.order(account, Command::Leave);
+                    self.close_call(account);
+                    self.tell(TAKEN);
+                }
+            }
+        }
+        self.calls_work(now)
+    }
+
+    /// Where the sound can go, and where it goes now. For an app that offers the choice itself.
+    pub fn outputs(&mut self, outputs: Vec<Output>, current: Option<i32>) {
+        (self.calling.outputs, self.calling.output) = (outputs, current);
+    }
+
+    /// The sentences about the transcript are on the screen now, all of them, or aren't any more.
+    /// Whether the app is in front is known already.
+    pub fn notice_shown(&mut self, shown: bool) {
+        self.calling.notice_drawn = shown;
+        self.follow_notice();
+    }
+
+    /// Tells the engine whether someone can read the sentences. Another transcript can begin
+    /// while the same words stand there, and the app has nothing new to draw then.
+    pub(crate) fn follow_notice(&mut self) {
+        let Some((account, view)) = self.calling.calls.as_ref().and_then(Calls::view) else {
+            self.calling.notice_drawn = false;
+            return;
+        };
+        let Some(about) = view.transcription else {
+            self.calling.notice_drawn = false;
+            return;
+        };
+        let can_read = self.calling.notice_drawn && self.is_shown;
+        let changes = match about.notice {
+            TranscriptNotice::Missing => can_read,
+            TranscriptNotice::Showing => !can_read,
+            // It stood for long enough, which nothing takes back.
+            TranscriptNotice::Stood => false,
+        };
+        if changes {
+            self.order(account, Command::NoticeShown(about.transcript, can_read));
+        }
+    }
+
+    /// How large a picture is drawn, in pixels, or nothing when it isn't any more. The engine
+    /// loads it in that size.
+    pub fn show_picture(&mut self, picture: &TileKey, size: Option<(u32, u32)>) {
+        if let Some((account, _)) = self.calling.calls.as_ref().and_then(Calls::view) {
+            self.order(account, Command::Show(picture.clone(), size));
+        }
+    }
+
+    /// For pictures and levels, which move too often to be described.
+    pub fn engine(&self) -> Option<&Engine> {
+        self.calling.calls.as_ref()?.engine()
+    }
+
+    fn close_call(&mut self, account: u64) {
+        self.panes.cut(|pane| *pane == Pane::Call(account));
+    }
+
+    /// The screen of the call. The app draws it from [`Client::call`].
+    pub(crate) fn call_view(&self, notice: Option<String>) -> View {
+        let call = self.call();
+        let title = call.map_or_else(|| "Call".into(), |call| call.title);
+        View {
+            shape: Shape {
+                title,
+                goes_back: true,
+                call: true,
+                ..Shape::default()
+            },
+            status: notice,
+            busy: false,
+            rows: vec![],
+        }
+    }
+
+    /// Closes the screen of a call that is over and has nothing more to say.
+    pub(crate) fn check_call(&mut self) {
+        let on = self.call().map(|call| call.account);
+        self.panes
+            .cut(|pane| matches!(pane, Pane::Call(account) if Some(*account) != on));
+        if on.is_none() {
+            self.calling.wants = false;
+        }
+    }
+}
+
+/// What a call is called: its channel or conversation.
+fn title(account: &Account, channel: Option<&Id>) -> String {
+    let found = channel.and_then(|id| account.lists.channel(id));
+    found.map_or_else(|| "Call".into(), |found| account.lists.title(found))
+}
+
+fn name(account: &Account, person: &ParticipantView) -> String {
+    match (&person.row.guest, Id::new(person.row.user.0.as_str())) {
+        (Some(guest), _) => guest.clone(),
+        (None, Some(user)) => account.lists.called(&user).to_owned(),
+        (None, None) => "…".into(),
+    }
+}
+
+fn people(account: &Account, view: &CallView) -> Vec<Person> {
+    let sharer = view.call.as_ref().and_then(|call| call.sharer.as_ref());
+    let each = view.participants.iter().map(|person| {
+        let row = &person.row;
+        let does = [
+            (sharer == Some(&row.user), "shares a screen"),
+            (row.media.camera, "camera on"),
+            (row.silenced, "muted by a moderator"),
+            (row.media.muted && !row.silenced, "muted"),
+            (row.media.deafened, "can’t hear"),
+        ];
+        let does = does.into_iter().filter(|(is_so, _)| *is_so);
+        Person {
+            seat: row.identity.0.clone(),
+            name: name(account, person),
+            is_guest: row.guest.is_some(),
+            is_self: person.is_self,
+            is_speaking: person.speaking,
+            is_muted: row.media.muted || row.silenced,
+            detail: does.map(|(_, words)| words).collect::<Vec<_>>().join(", "),
+        }
+    });
+    each.collect()
+}

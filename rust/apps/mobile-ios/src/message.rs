@@ -18,10 +18,10 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     NSBackgroundColorAttributeName, NSFontAttributeName, NSForegroundColorAttributeName,
     NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSUnderlineStyle,
-    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIFontTextStyleBody,
-    UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel, UILayoutConstraintAxis, UIStackView,
-    UIStackViewAlignment, UITableViewCell, UITableViewCellSelectionStyle, UITableViewCellStyle,
-    UIView,
+    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIFontTextStyle,
+    UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
+    UILayoutConstraintAxis, UIStackView, UIStackViewAlignment, UITableViewCell,
+    UITableViewCellSelectionStyle, UITableViewCellStyle, UIView,
 };
 
 use crate::tile::Tile;
@@ -120,7 +120,12 @@ fn put(label: &UILabel, text: Option<&str>) {
 
 /// A message as it is drawn. The links in it are rows in the list of what someone can do, so
 /// that everyone can reach them.
-fn rich(words: &str, marks: &[Mark], ink: Role) -> Retained<NSMutableAttributedString> {
+pub fn rich(
+    words: &str,
+    marks: &[Mark],
+    ink: Role,
+    style: &UIFontTextStyle,
+) -> Retained<NSMutableAttributedString> {
     let text = NSMutableAttributedString::from_nsstring(&string(words));
     let length = words.encode_utf16().count();
     let put = |name: &NSAttributedStringKey, value: &AnyObject, from: usize, to: usize| {
@@ -132,16 +137,15 @@ fn rich(words: &str, marks: &[Mark], ink: Role) -> Retained<NSMutableAttributedS
         }
     };
     // SAFETY: constants on every iOS.
-    let (body, face, inks, back, line) = unsafe {
+    let (face, inks, back, line) = unsafe {
         (
-            UIFontTextStyleBody,
             NSFontAttributeName,
             NSForegroundColorAttributeName,
             NSBackgroundColorAttributeName,
             NSUnderlineStyleAttributeName,
         )
     };
-    put(face, &font(body), 0, length);
+    put(face, &font(style), 0, length);
     put(inks, &color(ink), 0, length);
     for Mark { from, to, look } in marks {
         let put = |name: &NSAttributedStringKey, value: &AnyObject| put(name, value, *from, *to);
@@ -151,11 +155,11 @@ fn rich(words: &str, marks: &[Mark], ink: Role) -> Retained<NSMutableAttributedS
             outer.any(|outer| outer.from <= *from && outer.to >= *to)
         };
         match look {
-            Look::Bold if within(&Look::Italic) => put(face, &slanted(body, true)),
-            Look::Bold => put(face, &strong(body)),
-            Look::Italic => put(face, &slanted(body, within(&Look::Bold))),
+            Look::Bold if within(&Look::Italic) => put(face, &slanted(style, true)),
+            Look::Bold => put(face, &strong(style)),
+            Look::Italic => put(face, &slanted(style, within(&Look::Bold))),
             Look::Code => {
-                put(face, &code(body));
+                put(face, &code(style));
                 put(back, &color(|p| p.surface_2));
             }
             Look::Link(_) => {
@@ -348,7 +352,9 @@ impl Message {
         } else {
             |p| p.text_muted
         };
-        let body = rich(said.words(), &said.marks, ink);
+        // SAFETY: a constant on every iOS.
+        let style = unsafe { UIFontTextStyleBody };
+        let body = rich(said.words(), &said.marks, ink, style);
         parts.body.setAttributedText(Some(&body));
         // A message with files can have no words.
         let has_files = !said.files.is_empty() || !said.going.is_empty();

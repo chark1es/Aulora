@@ -1,0 +1,78 @@
+name: Rust iPhone app with calls
+
+# Compiles and links the app with LiveKit for real phones, and says how large it is. Nothing
+# runs here, and nothing is kept: only a libwebrtc without H.264 may be handed out.
+#
+# Macs are few, and rust-ios.yml checks the app without LiveKit. So this is only for what calls
+# are made of.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/apps/mobile-ios/Cargo.toml"
+      - "rust/apps/mobile-ios/src/app.rs"
+      - "rust/apps/mobile-ios/src/call.rs"
+      - "rust/apps/mobile-ios/src/sound.rs"
+      - "rust/crates/calls/**"
+      - "rust/crates/media/**"
+      - ".github/workflows/rust-ios-calls.yml"
+  pull_request:
+    paths:
+      - "rust/apps/mobile-ios/Cargo.toml"
+      - "rust/apps/mobile-ios/src/app.rs"
+      - "rust/apps/mobile-ios/src/call.rs"
+      - "rust/apps/mobile-ios/src/sound.rs"
+      - "rust/crates/calls/**"
+      - "rust/crates/media/**"
+      - ".github/workflows/rust-ios-calls.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-ios-calls-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  phone:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      # libwebrtc has methods that the linker leaves out otherwise, and the app ends over that.
+      CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS: -C link-args=-ObjC
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: ios-calls-v1
+      - name: Fetch libwebrtc and check its digest
+        run: |
+          directory=$(python crates/media/webrtc.py ios-device-arm64 "$RUNNER_TEMP/webrtc")
+          echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
+      - name: Build the app
+        run: |
+          oldest=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' apps/mobile-ios/ios/Info.plist)
+          export IPHONEOS_DEPLOYMENT_TARGET=$oldest
+          cargo build --release --locked -p aulora-mobile-ios --bin aulora-mobile-ios \
+            --features calls --target aarch64-apple-ios
+      - name: Is LiveKit in it, and how large is it?
+        run: |
+          app=target/aarch64-apple-ios/release/aulora-mobile-ios
+          # Without the feature this would link too, and show nothing.
+          names=$(xcrun nm "$app" | grep -c RTC) || { echo "::error::There is no libwebrtc in the app"; exit 1; }
+          cp "$app" "$RUNNER_TEMP/app"
+          xcrun strip -u -r "$RUNNER_TEMP/app"
+          size=$(stat -f %z "$RUNNER_TEMP/app")
+          echo "The program is $((size / 1000000)) MB without its names, of which $names are libwebrtc's." | tee -a "$GITHUB_STEP_SUMMARY"
