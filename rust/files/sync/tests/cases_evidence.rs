@@ -4,9 +4,9 @@
 
 mod common;
 
-use aulora_sync::LinkState;
+use aulora_sync::{LinkState, Planted};
 use common::*;
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
 const U: &str = "synthetic-U";
 const X: &str = "someone's work in Drive";
@@ -523,25 +523,38 @@ both!(
     }
 );
 
-// A rename moves the version just before the edit, and every head read since is
-// one change behind: P, at a version nobody had seen when the edit was listed.
+/// A rename moves the version just before an edit, and every head read since is one
+/// change behind: P, at a version nobody had seen when the edit was listed. The edit
+/// cannot be captured either. Gives the edit, after a push has been tried.
+async fn listed_behind_a_stale_head(world: &World) -> String {
+    world.fake.state().changes_lag_ms = 30 * MINUTE;
+    no_pin(world);
+    let (file, listed) = (world.drive_file.clone(), AtomicBool::new(false));
+    world.fake.set_hook(move |fake, kind, side| {
+        match (kind, side) {
+            (Kind::List, Side::Before) if !listed.swap(true, SeqCst) => {
+                fake.touch(&file);
+                fake.edit(&file, &pdf(X));
+                for _ in 0..100 {
+                    fake.fault(Kind::Head, 0, Effect::Stale(1));
+                }
+            }
+            // No push may get this far. For one that does, the past is over.
+            (Kind::Final, Side::Before) => fake.state().faults.clear(),
+            _ => {}
+        }
+    });
+    world.push(U).await;
+    world.fake.revisions_of(&world.drive_file)[1].clone()
+}
+
 both!(
     r12_a_stale_read_at_a_higher_version_does_not_clear_a_listed_edit,
     |shared| {
         let world = World::single(shared).await;
-        world.fake.state().changes_lag_ms = 30 * MINUTE;
-        no_pin(&world);
-        let file = world.drive_file.clone();
-        world.when(Kind::List, Side::Before, move |fake| {
-            fake.touch(&file);
-            fake.edit(&file, &pdf(X));
-            for _ in 0..60 {
-                fake.fault(Kind::Head, 0, Effect::Stale(1));
-            }
-        });
-        world.push(U).await;
-        let edit = world.fake.revisions_of(&world.drive_file)[1].clone();
+        let edit = listed_behind_a_stale_head(&world).await;
         assert_eq!(world.fake.calls(Kind::Final), 0, "Drive's head is the edit");
+        assert_eq!(world.gaps_of(&edit).await, ["G3 pin denied or failed"]);
         let status = world.status().await;
         assert_eq!(status.state, LinkState::Blocked, "{status:?}");
         world.fake.state().faults.clear();
@@ -552,6 +565,21 @@ both!(
         world.check().await;
     }
 );
+
+// The same history, with a gap taken for the end of the doubt.
+#[tokio::test]
+async fn catches_going_over_a_revision_that_could_not_be_captured() {
+    let shape = Shape {
+        bug: Some(Planted::GapEndsDoubt),
+        chunk: 4096,
+        ..Shape::default()
+    };
+    let world = World::shaped(Base::new().await, shape).await;
+    listed_behind_a_stale_head(&world).await;
+    let judged = check::invariants(&world).await;
+    let why = judged.expect_err("the bug went unseen");
+    assert!(why.contains("went over it"), "{why}");
+}
 
 both!(
     r12_a_listed_revision_with_an_earlier_time_costs_one_pull,

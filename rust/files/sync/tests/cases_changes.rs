@@ -1,8 +1,9 @@
 //! Discovery and Changes: C1–C5, Ex6 and fixture (k).
 
 mod common;
+mod history;
 
-use aulora_sync::LinkState;
+use aulora_sync::{LinkState, Planted};
 use common::*;
 
 const U: &str = "synthetic-U";
@@ -187,14 +188,19 @@ both!(k_a_change_to_an_unlinked_file_is_ignored, |shared| {
     world.check().await;
 });
 
+/// The worker dies with a page of changes in hand, and another takes the drain up.
+async fn dies_with_a_page(world: &mut World) {
+    world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
+    world.engine.poll().await.unwrap();
+    assert!(world.die_at("commit a changes page", 0).await);
+    world.run().await;
+}
+
 both!(
     k_a_page_is_replayed_after_a_death_before_its_commit,
     |shared| {
         let mut world = World::new(shared).await;
-        world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
-        world.engine.poll().await.unwrap();
-        assert!(world.die_at("commit a changes page", 0).await);
-        world.run().await;
+        dies_with_a_page(&mut world).await;
         assert_eq!(world.head_bytes().await, pdf("synthetic-B"));
         assert_eq!(imports(&world).await, 2);
         world.check().await;
@@ -211,3 +217,21 @@ both!(k_changes_coalesce_so_linked_ids_are_read_again, |shared| {
     assert_eq!(world.head_bytes().await, pdf("synthetic-B"));
     world.check().await;
 });
+
+// The same history with the cursor saved before the jobs. Drive never shows the
+// change again, and the link says that all is well. Only the hourly reread ends that.
+#[tokio::test]
+async fn catches_a_cursor_saved_before_the_jobs() {
+    let shape = Shape {
+        bug: Some(Planted::CursorBeforeJobs),
+        ..Shape::default()
+    };
+    let mut world = World::shaped(Base::new().await, shape).await;
+    dies_with_a_page(&mut world).await;
+    let judged = history::settled(&world).await;
+    let why = judged.expect_err("the bug went unseen");
+    assert!(why.contains("but Drive and Aulora differ"), "{why}");
+    world.clock.advance(61 * MINUTE);
+    world.run().await;
+    assert_eq!(world.head_bytes().await, pdf("synthetic-B"));
+}
