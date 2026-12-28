@@ -17,6 +17,7 @@ aulora-client-files = { path = "../client-files" }
 aulora-conversation = { path = "../conversation", optional = true }
 aulora-storage = { path = "../storage" }
 aulora-ui-gpui = { path = "../ui-gpui" }
+aulora-workspace = { path = "../workspace" }
 async-channel = "2"
 gpui.workspace = true
 serde_json = "1"

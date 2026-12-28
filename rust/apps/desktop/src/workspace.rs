@@ -362,7 +362,8 @@ impl WorkspaceView {
             } else {
                 "Nothing here has that in its name."
             };
-            kit::muted(colors, words)
+            // It appears while someone types in the field above it.
+            kit::status(colors, id("nothing"), words, false).text_size(kit::small())
         });
         // Whoever looks for something finds it in closed groups, too.
         let searches = !phrase.trim().is_empty();
@@ -415,7 +416,7 @@ impl WorkspaceView {
         };
         let column = kit::column()
             .child(kit::title(id("title"), title))
-            .child(kit::text(way_in(account)))
+            .child(kit::paragraph(id("way"), way_in(account)))
             .children(status)
             .when(!banned, |x| {
                 x.child(self.invite.show(colors, w, cx)).child(button(
@@ -459,11 +460,14 @@ impl WorkspaceView {
         let trouble = trouble(account);
         let trouble = trouble.map(|words| kit::status(colors, id("link"), words, false));
         let column = if self.channel.is_some() {
-            kit::column().child(kit::text(GONE))
+            kit::column().child(kit::paragraph(id("gone"), GONE))
         } else {
             kit::column()
                 .child(kit::title(id("title"), account.name().to_owned()))
-                .child(kit::text("Choose a conversation from the list."))
+                .child(kit::paragraph(
+                    id("choose"),
+                    "Choose a conversation from the list.",
+                ))
         };
         page.child(column.children(trouble)).into_any_element()
     }

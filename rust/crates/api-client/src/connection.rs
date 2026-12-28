@@ -264,6 +264,11 @@ impl Connection {
         }
     }
 
+    /// That of the last [`News::Welcome`], while it holds. For whoever begins to listen later.
+    pub fn epoch(&self) -> Option<i64> {
+        (self.link() == Link::Online).then_some(self.epoch)
+    }
+
     pub fn link(&self) -> Link {
         self.link
     }
