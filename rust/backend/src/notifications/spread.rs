@@ -31,7 +31,6 @@ const LONGEST_PAUSE_MS: i64 = 60 * 60 * 1000;
 /// devices are woken, so it does no harm to name someone who can't see it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) struct Audience {
     /// Named by hand or through a role, or it is only for them.
     pub people: Vec<Id>,
@@ -44,10 +43,12 @@ pub(crate) struct Audience {
     pub everyone: bool,
     /// Only those who are connected.
     pub here: bool,
+    /// The thread that it happened in. Of those who unfollowed it, only the
+    /// `people` hear of it.
+    pub thread: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) struct Notice {
     pub kind: NoticeKind,
     /// The message, call, meeting or card.
@@ -83,7 +84,6 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
 /// Wakes the devices of these people soon after the transaction commits, and
 /// never if it doesn't. It takes no lock and works out nobody yet, so it is
 /// cheap. Without any push settings it does nothing.
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
     let state = ctx.state.clone();
     if Push::load(&state, ctx.db()).await?.is_off() {
@@ -115,7 +115,6 @@ pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
 /// Takes back what these messages, calls, meetings or cards announced, for
 /// everyone or only for some. Wakes that haven't left aren't sent, and a device
 /// that was woken learns from `GetWake` that there is nothing to show.
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id]>) -> Result<()> {
     let subjects: Vec<&str> = subjects.iter().map(Id::as_str).collect();
     match people {

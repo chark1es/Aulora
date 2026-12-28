@@ -6,7 +6,7 @@ use crate::{
     support::{Fixture, call, server_with},
 };
 use aulora_api::{
-    Client, Code, Command, Id, Query, Server, access as rights, notifications::*, people,
+    Client, Code, Command, Id, Query, Server, access as rights, chat, notifications::*, people,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use ring::{
@@ -1093,4 +1093,172 @@ async fn without_settings_nothing_is_kept_or_promised() {
     let expected = json!({"webKey": null, "relay": false, "server": crate::support::ORIGIN});
     assert_eq!(settings, expected);
     server.close().await;
+}
+
+fn say(channel: &str, body: &str, mentions: chat::Mentions) -> chat::SendMessage {
+    chat::SendMessage {
+        channel: id(channel),
+        body: body.into(),
+        thread: None,
+        reply_to: None,
+        attachments: vec![],
+        mentions,
+    }
+}
+
+/// Lets everyone write and mention everybody.
+async fn talkative(world: &World) {
+    use rights::Permission::{
+        MentionEveryone, PinMessages, ReadHistory, SendInThreads, SendMessages, ViewChannel,
+    };
+    let bits = rights::Permissions::of(&[
+        ViewChannel,
+        ReadHistory,
+        SendMessages,
+        SendInThreads,
+        MentionEveryone,
+        PinMessages,
+    ])
+    .bits();
+    let sql = format!("UPDATE roles SET permissions = {bits} WHERE id = 'everyone'");
+    world.sql(&sql).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_message_wakes_and_a_deleted_one_does_not() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira", "theo", "zoe", "ada"]).await;
+    let woken = async || {
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let nobody = chat::Mentions::default;
+    let sent = world.run("mira", say("general", "hello", nobody())).await;
+    let first = sent.unwrap().id;
+    assert_eq!(woken().await, ["theo", "zoe"]);
+    let named = chat::Mentions {
+        users: vec![id("ada")],
+        ..nobody()
+    };
+    world
+        .run("mira", say("general", "@ada", named))
+        .await
+        .unwrap();
+    assert_eq!(woken().await, ["ada", "theo", "zoe"]);
+    let called = chat::Mentions {
+        everyone: true,
+        ..nobody()
+    };
+    // Only if the text really says it, which chat decides.
+    world
+        .run("mira", say("general", "hi", called.clone()))
+        .await
+        .unwrap();
+    assert_eq!(woken().await, ["theo", "zoe"]);
+    world
+        .run("mira", say("general", "@everyone", called))
+        .await
+        .unwrap();
+    assert_eq!(woken().await, ["ada", "theo", "zoe"]);
+    let reply = chat::SendMessage {
+        thread: Some(first.clone()),
+        ..say("general", "a reply", nobody())
+    };
+    world.run("theo", reply).await.unwrap();
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    // The line about a pin and an edit are quiet.
+    let pin = chat::Pin {
+        message: first.clone(),
+        pinned: true,
+    };
+    world.run("mira", pin).await.unwrap();
+    let edit = chat::Edit {
+        message: first,
+        body: "hello again".into(),
+    };
+    world.run("mira", edit).await.unwrap();
+    assert!(woken().await.is_empty());
+    let sent = world.run("mira", say("general", "oops", nobody())).await;
+    let message = sent.unwrap().id;
+    world.run("mira", chat::Delete { message }).await.unwrap();
+    assert!(woken().await.is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_unfollowed_a_thread_hears_only_of_their_own_name() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world
+        .sql(
+            "INSERT INTO roles (id, name, position, permissions, mentionable)
+                VALUES ('crew', 'crew', 1, 0, true);
+             INSERT INTO member_roles VALUES ('zoe', 'crew');",
+        )
+        .await;
+    world.browsers(&["mira", "theo", "zoe"]).await;
+    let nobody = chat::Mentions::default;
+    let root = world.run("mira", say("general", "root", nobody())).await;
+    let thread = root.unwrap().id;
+    drain(&world.server.state).await;
+    world.services.take();
+    let reply = async |mentions: chat::Mentions| {
+        let reply = chat::SendMessage {
+            thread: Some(thread.clone()),
+            ..say("general", "a reply", mentions)
+        };
+        world.run("theo", reply).await.unwrap();
+    };
+    let woken = async || {
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let follow = async |following: bool| {
+        let follow = chat::FollowThread {
+            thread: thread.clone(),
+            following,
+        };
+        world.run("zoe", follow).await.unwrap();
+    };
+    reply(nobody()).await;
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    // It counts what she chose when the wake would leave.
+    reply(nobody()).await;
+    follow(false).await;
+    assert_eq!(woken().await, ["mira"]);
+    // Calling the whole channel isn't calling her.
+    let channel = chat::Mentions {
+        channels: vec![id("general")],
+        ..nobody()
+    };
+    reply(channel).await;
+    assert_eq!(woken().await, ["mira"]);
+    // The rest of the channel goes on as before.
+    let other = say("general", "something else", nobody());
+    world.run("theo", other).await.unwrap();
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    let by_name = chat::Mentions {
+        users: vec![id("zoe")],
+        ..nobody()
+    };
+    let by_role = chat::Mentions {
+        roles: vec![id("crew")],
+        ..nobody()
+    };
+    for mentions in [by_name, by_role] {
+        reply(mentions).await;
+        assert_eq!(woken().await, ["mira", "zoe"]);
+        follow(false).await;
+        reply(nobody()).await;
+        assert_eq!(woken().await, ["mira"]);
+    }
+    follow(true).await;
+    reply(nobody()).await;
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    world.server.close().await;
 }

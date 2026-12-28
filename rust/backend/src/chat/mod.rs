@@ -19,6 +19,7 @@ mod unread;
 pub(crate) use cleanup::channel_deleted;
 pub(crate) use hook::HookEntry;
 pub use hook::{Happening, MessageHook, Posted};
+pub(crate) use threads::unfollowed;
 #[allow(unused_imports)] // The same.
 pub(crate) use {
     hook::recall,
