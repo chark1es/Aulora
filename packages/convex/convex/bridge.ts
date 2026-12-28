@@ -6,6 +6,7 @@ import type { Id } from "./_generated/dataModel";
 // one module that uses the unguarded builders. Whatever stores something else takes
 // the guarded one.
 import {
+  type ActionCtx,
   internalAction,
   internalMutation,
   internalQuery,
@@ -167,12 +168,16 @@ async function isRefused(
 interface FoundJob {
   readonly id: JobId;
   readonly name: string;
+  readonly createdAt: number;
   readonly scheduledTime: number;
   readonly state: string;
 }
 
 interface JobsPage {
   readonly jobs: FoundJob[];
+  /** How many there were, finished ones too, and when the oldest was made. */
+  readonly seen: number;
+  readonly oldest: number | null;
   readonly cursor: string;
   readonly isDone: boolean;
 }
@@ -193,32 +198,71 @@ export const jobs = internalQuery({
     for (const job of page.page) {
       const { kind } = job.state;
       if (kind === "pending" || kind === "inProgress" || (await isRefused(ctx, job, frozenAt))) {
-        found.push({ id: job._id, name: job.name, scheduledTime: job.scheduledTime, state: kind });
+        found.push({
+          id: job._id,
+          name: job.name,
+          createdAt: job._creationTime,
+          scheduledTime: job.scheduledTime,
+          state: kind,
+        });
       }
     }
     return {
       jobs: found,
+      seen: page.page.length,
+      oldest: page.page.at(-1)?._creationTime ?? null,
       cursor: page.continueCursor,
       isDone: page.isDone,
     };
   },
 });
 
+async function holdFound(ctx: ActionCtx, jobs: readonly FoundJob[]): Promise<number> {
+  const ids = jobs.filter((job) => job.state !== "inProgress").map((job) => job.id);
+  let held = 0;
+  for (let at = 0; at < ids.length; at += HELD_JOBS_PER_RUN) {
+    const batch = { ids: ids.slice(at, at + HELD_JOBS_PER_RUN) };
+    const result: { held: number } = await ctx.runMutation(internal.bridge.holdJobs, batch);
+    held += result.held;
+  }
+  return held;
+}
+
+interface JobsScan extends JobsPage {
+  readonly held: number;
+}
+
 /**
- * Many pages of `jobs` in one run. Every message leaves a finished job for a week,
- * and starting the operator's tool anew for each page takes about half a second.
+ * Many pages of `jobs` in one run, newest first. Every message leaves a finished job
+ * for a week, and starting the operator's tool anew for each page takes about half a
+ * second.
+ *
+ * With `since` it ends at jobs that are older. With `hold` it keeps what it finds, page
+ * by page: a waiting action moves to a new entry every minute (`jobAction`), and on a
+ * large server the way through all pages takes longer than that.
  */
 export const scanJobs = internalAction({
-  args: { cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, args): Promise<JobsPage> => {
+  args: {
+    cursor: v.union(v.string(), v.null()),
+    hold: v.optional(v.boolean()),
+    since: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<JobsScan> => {
     const found: FoundJob[] = [];
     let cursor = args.cursor;
+    let held = 0;
+    let seen = 0;
     for (let pages = 1; ; pages++) {
       const page: JobsPage = await ctx.runQuery(internal.bridge.jobs, { cursor });
+      if (args.hold === true) held += await holdFound(ctx, page.jobs);
       found.push(...page.jobs);
+      seen += page.seen;
       cursor = page.cursor;
-      if (page.isDone || pages >= PAGES_PER_SCAN || found.length >= JOBS_PER_SCAN) {
-        return { jobs: found, cursor, isDone: page.isDone };
+      const { oldest } = page;
+      const isDone =
+        page.isDone || (args.since !== undefined && oldest !== null && oldest < args.since);
+      if (isDone || pages >= PAGES_PER_SCAN || found.length >= JOBS_PER_SCAN) {
+        return { jobs: found, held, seen, oldest, cursor, isDone };
       }
     }
   },

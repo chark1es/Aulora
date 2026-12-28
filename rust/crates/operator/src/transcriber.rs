@@ -96,7 +96,10 @@ pub fn off(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
 }
 
 /// Not in the middle of an update, which replaces the Compose file.
-fn ready<'a>(machine: &'a dyn Machine, folder: &'a Folder) -> anyhow::Result<Updater<'a>> {
+pub(crate) fn ready<'a>(
+    machine: &'a dyn Machine,
+    folder: &'a Folder,
+) -> anyhow::Result<Updater<'a>> {
     let updater = Updater {
         machine,
         folder,

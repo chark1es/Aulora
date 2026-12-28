@@ -14,6 +14,7 @@ pub mod key;
 pub mod limits;
 pub mod old_env;
 pub mod push;
+pub mod push_relay;
 pub mod release;
 pub mod service;
 pub mod settings;

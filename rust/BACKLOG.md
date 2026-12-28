@@ -259,3 +259,14 @@ these are called, and this is best done together with it.
   [trust.rs](crates/media/src/livekit/trust.rs), which takes what the process already has. With two
   in one build, `rustls` can't choose and ends the app at the first connection.
 - The sound and pictures of calls are encrypted by libwebrtc, which this doesn't change.
+
+## The bundled push relay serves no UnifiedPush
+
+`push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
+that a member's app names, also into the deployment's network, and follows redirects. So the service doesn't
+get `UNIFIEDPUSH_ENABLED`, and phones without Apple or Google aren't woken. The source has checked addresses
+since d7bc9fa5. With an image that has that check, or with a relay in Rust:
+
+- change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
+- let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
+- change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
