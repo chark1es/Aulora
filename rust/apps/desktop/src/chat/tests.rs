@@ -7,7 +7,7 @@ use super::{
 use crate::{
     desktop::{
         Desktop,
-        tests::{BUSY, start, type_in, windows},
+        tests::{BUSY, settle, start, type_in, windows},
     },
     people::id_of,
     update::tests as update,
@@ -982,11 +982,11 @@ fn a_restart_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
     let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
     let restart = |cx: &mut TestAppContext| {
         cx.update(|cx| stage.desktop.request_restart(cx));
-        cx.run_until_parked();
+        settle(&stage.people, cx);
     };
     let answer = |button: &str, cx: &mut TestAppContext| {
         cx.simulate_prompt_answer(button);
-        cx.run_until_parked();
+        settle(&stage.people, cx);
         assert!(!cx.has_pending_prompt());
     };
     BUSY.set(Some("A card is still being moved."));
@@ -1005,7 +1005,7 @@ fn a_restart_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
     // It says how far it is, and somebody has agreed to that already.
     BUSY.set(Some("The card is almost there."));
     cx.update(|cx| update::exchange(&updating, cx));
-    cx.run_until_parked();
+    settle(&stage.people, cx);
     assert!(restarts.try_recv().unwrap().is_some());
 }
 
@@ -1015,7 +1015,7 @@ fn what_begins_during_an_update_keeps_the_app_open(cx: &mut TestAppContext) {
     let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
     // Nothing to ask about.
     cx.update(|cx| stage.desktop.request_restart(cx));
-    cx.run_until_parked();
+    settle(&stage.people, cx);
     assert!(!cx.has_pending_prompt());
     assert_eq!(
         updating.read_with(cx, |it, _| it.phase()),
@@ -1025,7 +1025,7 @@ fn what_begins_during_an_update_keeps_the_app_open(cx: &mut TestAppContext) {
     BUSY.set(Some("A card is still being moved."));
     let mut restarts = cx.expect_restart();
     cx.update(|cx| update::exchange(&updating, cx));
-    cx.run_until_parked();
+    settle(&stage.people, cx);
     assert_eq!(restarts.try_recv(), Ok(None));
     assert!(!crate::session::has_agreed());
 }

@@ -2193,6 +2193,31 @@ pub(crate) mod tests {
             assert!(windows(&desktop, cx).is_empty());
         }
     }
+    /// Until the disk has everything that was asked for so far. The store has a thread of its own,
+    /// and the app waits for it before it ends or changes. Afterwards it has gone on, or it never
+    /// will: whoever waited before this hears it first.
+    pub(crate) fn settle(people: &Entity<People>, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        let ended = Rc::new(Cell::new(false));
+        let ends = ended.clone();
+        cx.update(|cx| {
+            let saved = people.read(cx).saved();
+            cx.spawn(async move |_| {
+                saved.await;
+                ends.set(true);
+            })
+            .detach();
+        });
+        for _ in 0..2_000 {
+            cx.run_until_parked();
+            if ended.get() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the disk never had everything");
+    }
+
     pub(crate) fn start(cx: &mut TestAppContext) -> (Rc<Desktop>, async_channel::Receiver<Event>) {
         session::reset();
         MANNER.set(Manner::default());

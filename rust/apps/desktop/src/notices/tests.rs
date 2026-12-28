@@ -2,6 +2,7 @@
 //! platform the system.
 use super::*;
 use crate::chat::tests::{Stage, message};
+use crate::desktop::tests::settle;
 use crate::update::tests as update;
 use aulora_account::fixtures;
 use aulora_api::Server;
@@ -248,12 +249,12 @@ fn a_restart_takes_the_notices_away(cx: &mut TestAppContext) {
     assert_eq!(cx.delivered_system_notifications().len(), 1);
     let mut restarts = cx.expect_restart();
     cx.update(|cx| stage.desktop.request_restart(cx));
-    cx.run_until_parked();
+    settle(&stage.people, cx);
     // Until the new version is in its place, this one can go on after all.
     assert_eq!(cx.delivered_system_notifications().len(), 1);
     assert_eq!(restarts.try_recv(), Ok(None));
     cx.update(|cx| update::exchange(&updating, cx));
-    cx.run_until_parked();
+    settle(&stage.people, cx);
     assert!(cx.delivered_system_notifications().is_empty());
     assert!(restarts.try_recv().unwrap().is_some());
 }

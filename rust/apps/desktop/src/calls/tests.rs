@@ -3,7 +3,7 @@
 use super::*;
 use crate::desktop::{
     Desktop,
-    tests::{start, windows},
+    tests::{settle, start, windows},
 };
 use aulora_account::{Do, Event, Kept, Saved, fixtures};
 use aulora_api::{Failure, Server, access::Permission};
@@ -1025,7 +1025,7 @@ fn no_update_restarts_the_app_during_a_call(cx: &mut TestAppContext) {
     let refused = |stage: &Stage, cx: &mut TestAppContext| {
         assert!(cx.update(|cx| stage.calling.read(cx).is_busy()));
         cx.update(|cx| stage.desktop.request_restart(cx));
-        cx.run_until_parked();
+        settle(&stage.people, cx);
         assert!(!cx.has_pending_prompt());
         assert_eq!(phase(cx), Update::Ready);
     };
