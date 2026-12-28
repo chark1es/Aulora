@@ -1,7 +1,7 @@
 //! Resumable uploads: a session's address, 308 with and without `Range`, chunks in
 //! multiples of 256 KiB, and a completion that has the fields first asked for.
 
-use super::{Answer, Asked, File, Session, State, answer, error, fields::masked, routes};
+use super::{Answer, Asked, File, Session, State, answer, fields::masked, refuse, routes};
 use serde_json::json;
 
 const MULTIPLE: u64 = 256 * 1024;
@@ -18,12 +18,12 @@ pub fn start(origin: &str, state: &mut State, asked: &Asked, file: Option<&str>)
         state
             .violations
             .push("an upload that is not resumable".into());
-        return Err(error(400, "badRequest"));
+        return Err(refuse(400, "badRequest"));
     }
     let length = asked.headers.get("x-upload-content-length");
     let total = length.and_then(|v| v.to_str().ok()?.parse().ok());
     let Some(total) = total else {
-        return Err(error(400, "badRequest"));
+        return Err(refuse(400, "badRequest"));
     };
     let body = asked.json();
     let file = match file {
@@ -44,7 +44,7 @@ pub fn start(origin: &str, state: &mut State, asked: &Asked, file: Option<&str>)
             }
             let id = body["id"].as_str().unwrap().to_owned();
             if state.files.contains_key(&id) {
-                return Err(error(409, "fileIdInUse"));
+                return Err(refuse(409, "fileIdInUse"));
             }
             id
         }
@@ -91,14 +91,14 @@ fn incomplete(held: usize) -> Answer {
 pub fn put(state: &mut State, asked: &Asked, take: Option<usize>) -> Answer {
     let id = asked.get("upload_id").unwrap_or_default().to_owned();
     let Some(session) = state.sessions.get(&id).filter(|s| !s.expired).cloned() else {
-        return Err(error(404, "notFound"));
+        return Err(refuse(404, "notFound"));
     };
     let content = asked.headers.get("content-range");
     let Some((bytes, total)) = content.and_then(|v| range(v.to_str().ok()?)) else {
-        return Err(error(400, "badRequest"));
+        return Err(refuse(400, "badRequest"));
     };
     if total != session.total {
-        return Err(error(400, "badRequest"));
+        return Err(refuse(400, "badRequest"));
     }
     if let Some(done) = &session.done {
         return Ok(answer(200, Some(done.clone())));
@@ -113,7 +113,7 @@ pub fn put(state: &mut State, asked: &Asked, take: Option<usize>) -> Answer {
         state
             .violations
             .push(format!("a chunk of {length} at {from} of {total}"));
-        return Err(error(400, "badRequest"));
+        return Err(refuse(400, "badRequest"));
     }
     if last && let Some((file, bytes)) = state.before_final.pop_front() {
         state.write(&file, &bytes, "account-theo");

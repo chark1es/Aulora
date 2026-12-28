@@ -95,9 +95,8 @@ impl Rig {
     }
 
     async fn session(&self, total: u64) -> SessionUri {
-        let opened = self
-            .drive
-            .start_upload(&self.call(), FILE, self.shared, total);
+        let call = self.call();
+        let opened = self.drive.start_upload(&call, FILE, self.shared, total);
         opened.await.unwrap()
     }
 
@@ -169,9 +168,10 @@ both!(
             rig.google
                 .write(FILE, format!("synthetic-{n}").as_bytes(), "account-theo");
         }
+        let call = rig.call();
         let (mut page, mut ids) = (None, Vec::new());
         loop {
-            let listed = rig.drive.list_revisions(&rig.call(), FILE, page.as_deref());
+            let listed = rig.drive.list_revisions(&call, FILE, page.as_deref());
             let found = listed.await.unwrap();
             ids.extend(found.revisions.iter().map(|r| r.id.clone()));
             page = found.next;
@@ -180,15 +180,11 @@ both!(
             }
         }
         assert_eq!(ids.len(), 5);
-        let entry = rig
-            .drive
-            .revision(&rig.call(), FILE, &ids[1])
-            .await
-            .unwrap();
+        let entry = rig.drive.revision(&call, FILE, &ids[1]).await.unwrap();
         assert_eq!(entry.last_user.as_deref(), Some("account-theo"));
         assert!(!entry.keep_forever);
-        let expired = rig.drive.list_revisions(&rig.call(), FILE, Some("old"));
-        assert_eq!(expired.await.unwrap_err(), DriveError::PageExpired);
+        let expired = rig.drive.list_revisions(&call, FILE, Some("old")).await;
+        assert_eq!(expired.unwrap_err(), DriveError::PageExpired);
         // Fact T: Google has no such parameter here, and refuses unknown ones.
         let sent = rig.google.seen("/revisions");
         assert!(
@@ -353,9 +349,8 @@ both!(a_copy_is_made_private_and_shared_by_name, |rig| {
     let named = "Plan (Aulora conflict, resolved).pdf";
     rig.drive.rename(&call, &id, false, named).await.unwrap();
     assert_eq!(rig.google.state().files[&id].name, named);
-    let theirs = rig
-        .drive
-        .list_permissions(&rig.call(), FILE, rig.shared, None);
+    let call = rig.call();
+    let theirs = rig.drive.list_permissions(&call, FILE, rig.shared, None);
     assert_eq!(theirs.await.unwrap().permissions[0].role, Role::Owner);
     rig.allowed();
 });

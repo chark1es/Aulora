@@ -1,7 +1,7 @@
 //! Each method of the API that Aulora may call, with the parameters its reference
 //! page lists. Anything else is noted as a violation.
 
-use super::{Answer, Asked, State, answer, error, fields::masked, md5_hex, uploads};
+use super::{Answer, Asked, Refusal, State, answer, fields::masked, md5_hex, refuse, uploads};
 use serde_json::{Value, json};
 
 /// Everything in a path after a prefix.
@@ -13,7 +13,7 @@ pub fn route(origin: &str, state: &mut State, asked: &Asked, take: Option<usize>
     let auth = asked.headers.get("authorization");
     let token = auth.and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
     if !token.is_some_and(|t| state.tokens.iter().any(|known| known == t)) {
-        return Err(error(401, "authError"));
+        return Err(refuse(401, "authError"));
     }
     let parts = segments(&asked.path);
     let method = asked.method.as_str();
@@ -41,36 +41,32 @@ pub fn route(origin: &str, state: &mut State, asked: &Asked, take: Option<usize>
         ("PUT", ["upload", "drive", "v3", "files"]) => uploads::put(state, asked, take),
         _ => {
             state.violations.push(format!("{method} {}", asked.path));
-            Err(error(404, "notFound"))
+            Err(refuse(404, "notFound"))
         }
     }
 }
 
 /// Google refuses a parameter that a method does not have.
-pub fn only(
-    state: &mut State,
-    asked: &Asked,
-    known: &[&str],
-) -> Result<(), axum::response::Response> {
+pub fn only(state: &mut State, asked: &Asked, known: &[&str]) -> Result<(), Refusal> {
     let odd = asked.query.keys().find(|k| !known.contains(&k.as_str()));
     match odd {
         None => Ok(()),
         Some(odd) => {
             let what = format!("{} {} has no {odd}", asked.method, asked.path);
             state.violations.push(what);
-            Err(error(400, "invalidParameter"))
+            Err(refuse(400, "invalidParameter"))
         }
     }
 }
 
 /// An item of a shared drive is not found without `supportsAllDrives=true`.
-pub fn reach(state: &State, asked: &Asked, file: &str) -> Result<(), axum::response::Response> {
+pub fn reach(state: &State, asked: &Asked, file: &str) -> Result<(), Refusal> {
     let found = state
         .files
         .get(file)
-        .ok_or_else(|| error(404, "notFound"))?;
+        .ok_or_else(|| refuse(404, "notFound"))?;
     match found.drive.is_some() && !asked.is("supportsAllDrives") {
-        true => Err(error(404, "notFound")),
+        true => Err(refuse(404, "notFound")),
         false => Ok(()),
     }
 }
@@ -102,7 +98,7 @@ fn about(state: &mut State, asked: &Asked) -> Answer {
     only(state, asked, &["fields"])?;
     // The one method that refuses to guess what is wanted.
     let Some(mask) = asked.get("fields") else {
-        return Err(error(400, "required"));
+        return Err(refuse(400, "required"));
     };
     let user = json!({ "kind": "drive#user", "displayName": "Mira", "me": true,
         "permissionId": "account-mira", "emailAddress": "mira@example.test" });
@@ -112,7 +108,7 @@ fn about(state: &mut State, asked: &Asked) -> Answer {
 fn start_token(state: &mut State, asked: &Asked) -> Answer {
     only(state, asked, &["fields", "driveId", "supportsAllDrives"])?;
     if asked.get("driveId").is_some() && !asked.is("supportsAllDrives") {
-        return Err(error(403, "teamDrivesNotSupported"));
+        return Err(refuse(403, "teamDrivesNotSupported"));
     }
     let token = json!({ "startPageToken": (state.changes.len() + 1).to_string() });
     Ok(answer(200, Some(token)))
@@ -133,11 +129,11 @@ fn changes(state: &mut State, asked: &Asked) -> Answer {
     let drive = asked.get("driveId");
     let all = asked.is("supportsAllDrives") && asked.is("includeItemsFromAllDrives");
     if drive.is_some() && !all {
-        return Err(error(403, "teamDrivesNotSupported"));
+        return Err(refuse(403, "teamDrivesNotSupported"));
     }
     let token = asked.get("pageToken").and_then(|t| t.parse::<usize>().ok());
     let Some(from) = token else {
-        return Err(error(400, "invalidPageToken"));
+        return Err(refuse(400, "invalidPageToken"));
     };
     let log = drive.unwrap_or("user");
     let of = |(at, entry): &(usize, &(String, String, bool))| *at + 1 >= from && entry.0 == log;
@@ -225,10 +221,10 @@ fn entry(state: &State, file: &str, id: &str) -> Option<Value> {
 }
 
 /// Revision methods have no `supportsAllDrives` at all (fact T).
-fn known_file(state: &State, file: &str) -> Result<(), axum::response::Response> {
+fn known_file(state: &State, file: &str) -> Result<(), Refusal> {
     match state.files.contains_key(file) {
         true => Ok(()),
-        false => Err(error(404, "notFound")),
+        false => Err(refuse(404, "notFound")),
     }
 }
 
@@ -242,7 +238,7 @@ fn revisions(state: &mut State, asked: &Asked, file: &str) -> Answer {
             .and_then(|t| t.parse().ok())
         {
             Some(from) => from,
-            None => return Err(error(400, "invalidPageToken")),
+            None => return Err(refuse(400, "invalidPageToken")),
         },
     };
     let ids: Vec<String> = state.files[file]
@@ -262,14 +258,14 @@ fn revisions(state: &mut State, asked: &Asked, file: &str) -> Answer {
 fn revision(state: &mut State, asked: &Asked, file: &str, id: &str) -> Answer {
     only(state, asked, &["fields", "alt", "acknowledgeAbuse"])?;
     known_file(state, file)?;
-    let found = entry(state, file, id).ok_or_else(|| error(404, "notFound"))?;
+    let found = entry(state, file, id).ok_or_else(|| refuse(404, "notFound"))?;
     if asked.get("alt") == Some("media") {
         let revisions = &state.files[file].revisions;
         let rev = revisions.iter().find(|r| r.id == id).unwrap();
         // Fact D. The head can be read through the file instead.
         return match rev.pinned {
             true => media(&rev.bytes),
-            false => Err(error(403, "downloadRestrictedForRevision")),
+            false => Err(refuse(403, "downloadRestrictedForRevision")),
         };
     }
     Ok(answer(200, Some(masked(&found, mask(asked)))))
@@ -282,11 +278,11 @@ fn pin(state: &mut State, asked: &Asked, file: &str, id: &str) -> Answer {
         state
             .violations
             .push(format!("a revision changed: {}", asked.json()));
-        return Err(error(403, "illegalKeepForeverModification"));
+        return Err(refuse(403, "illegalKeepForeverModification"));
     }
     let revisions = &mut state.files.get_mut(file).unwrap().revisions;
     match revisions.iter_mut().find(|r| r.id == id) {
-        None => return Err(error(404, "notFound")),
+        None => return Err(refuse(404, "notFound")),
         Some(rev) => rev.pinned = true,
     }
     let body = entry(state, file, id).unwrap();
@@ -340,6 +336,6 @@ fn unshare(state: &mut State, asked: &Asked, file: &str, id: &str) -> Answer {
     match permissions.len() < before {
         // No body at all.
         true => Ok(answer(204, None)),
-        false => Err(error(404, "notFound")),
+        false => Err(refuse(404, "notFound")),
     }
 }

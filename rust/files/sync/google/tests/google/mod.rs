@@ -232,7 +232,9 @@ impl State {
     }
 }
 
-pub type Answer = Result<Response, Response>;
+/// Boxed, since a response is large for an error.
+pub type Refusal = Box<Response>;
+pub type Answer = Result<Response, Refusal>;
 
 pub fn answer(status: u16, body: Option<Value>) -> Response {
     let builder = Response::builder().status(StatusCode::from_u16(status).unwrap());
@@ -261,6 +263,10 @@ pub fn error(status: u16, reason: &str) -> Response {
         "locationType": "parameter", "location": location });
     let body = json!({ "error": { "code": status, "message": "synthetic", "errors": [item] } });
     answer(status, Some(body))
+}
+
+pub fn refuse(status: u16, reason: &str) -> Refusal {
+    Box::new(error(status, reason))
 }
 
 /// A parsed request, on its way to a route.
@@ -365,7 +371,7 @@ async fn handle(Shared(google): Shared<Google>, request: Request) -> Response {
             };
             let mut state = google.state();
             let given = routes::route(&google.origin, &mut state, &asked, take);
-            given.unwrap_or_else(|refused| refused)
+            given.unwrap_or_else(|refused| *refused)
         }
     };
     cut.1 = false;
