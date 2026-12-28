@@ -24,11 +24,26 @@ impl Text {
     }
 }
 
+/// The parts that a save writes, while nobody knows yet whether the server has them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Sent {
+    /// The one that it goes over. The server takes it over no other one.
+    revision: i64,
+    title: Option<String>,
+    body: Option<String>,
+}
+
 /// A note that someone writes in, with the text that they began from.
+///
+/// Say when a save begins with [`Editing::sends`], and how it ended with [`Editing::saved`] or
+/// [`Editing::refused`]. Until then the note can have the old text or the one that was sent, so
+/// whoever goes back to the old one has changed something, too.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Editing {
     pub base: Text,
     pub text: Text,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent: Option<Sent>,
 }
 
 /// What to do about it now.
@@ -55,9 +70,38 @@ fn same_body(one: &str, other: &str) -> bool {
 
 type Same = fn(&str, &str) -> bool;
 
-/// Whether somebody else has changed this part, and to something else.
-fn contested(same: Same, base: &str, mine: &str, now: &str) -> bool {
-    !same(mine, base) && !same(now, base) && !same(now, mine)
+/// One part of a note: its title, or its text.
+struct Part<'a> {
+    same: Same,
+    base: &'a str,
+    mine: &'a str,
+    /// What is on its way.
+    sent: Option<&'a str>,
+}
+
+impl Part<'_> {
+    fn is_changed(&self) -> bool {
+        let is_other = |sent: &str| !(self.same)(self.mine, sent);
+        !(self.same)(self.mine, self.base) || self.sent.is_some_and(is_other)
+    }
+
+    /// Whether the note has it from this very editing.
+    fn is_own(&self, now: &str) -> bool {
+        self.sent.is_some_and(|sent| (self.same)(now, sent))
+    }
+
+    /// Whether somebody else has changed it, and to something else.
+    fn is_contested(&self, now: &str) -> bool {
+        let same = self.same;
+        let both = !same(self.mine, self.base) && !same(now, self.base);
+        both && !same(now, self.mine) && !self.is_own(now)
+    }
+
+    /// What to send over the note as it is `now`.
+    fn next(&self, now: &str) -> Option<String> {
+        let touched = !(self.same)(self.mine, self.base) || self.is_own(now);
+        (touched && !(self.same)(self.mine, now)).then(|| self.mine.to_owned())
+    }
 }
 
 impl Editing {
@@ -66,11 +110,32 @@ impl Editing {
         Self {
             base: text.clone(),
             text,
+            sent: None,
+        }
+    }
+
+    fn title(&self) -> Part<'_> {
+        let sent = self.sent.as_ref();
+        Part {
+            same: same_title,
+            base: &self.base.title,
+            mine: &self.text.title,
+            sent: sent.and_then(|sent| sent.title.as_deref()),
+        }
+    }
+
+    fn body(&self) -> Part<'_> {
+        let sent = self.sent.as_ref();
+        Part {
+            same: same_body,
+            base: &self.base.body,
+            mine: &self.text.body,
+            sent: sent.and_then(|sent| sent.body.as_deref()),
         }
     }
 
     pub fn is_changed(&self) -> bool {
-        !same_title(&self.text.title, &self.base.title) || self.text.body != self.base.body
+        self.title().is_changed() || self.body().is_changed()
     }
 
     /// For the draft in the store. Empty if there is nothing to keep.
@@ -78,7 +143,12 @@ impl Editing {
         if !self.is_changed() {
             return String::new();
         }
-        serde_json::to_string(self).unwrap_or_default()
+        let mut kept = self.clone();
+        if !self.is_newer() {
+            // The text says it already.
+            kept.sent = None;
+        }
+        serde_json::to_string(&kept).unwrap_or_default()
     }
 
     pub fn restored(draft: &str) -> Option<Self> {
@@ -86,16 +156,27 @@ impl Editing {
     }
 
     pub fn is_contested(&self, now: &Note) -> bool {
-        let (base, mine) = (&self.base, &self.text);
-        contested(same_title, &base.title, &mine.title, &now.summary.title)
-            || contested(same_body, &base.body, &mine.body, &now.body)
+        self.title().is_contested(&now.summary.title) || self.body().is_contested(&now.body)
     }
 
     /// Takes over what others changed in the parts that this person hasn't
     /// touched. True if the text is another one now.
     pub fn follow(&mut self, now: &Note) -> bool {
         let before = self.text.clone();
-        let part = |same: Same, base: &mut String, mine: &mut String, now: &str| {
+        let own = (
+            self.title().is_own(&now.summary.title),
+            self.body().is_own(&now.body),
+        );
+        // Whatever was sent is in there by now, or it is refused.
+        let is_over = |sent: &Sent| now.summary.revision > sent.revision;
+        if self.sent.as_ref().is_some_and(is_over) {
+            self.sent = None;
+        }
+        let part = |same: Same, own: bool, base: &mut String, mine: &mut String, now: &str| {
+            if own {
+                // What was typed since goes over it, also if that is the text from before.
+                return now.clone_into(base);
+            }
             if same(base, now) {
                 return;
             }
@@ -108,14 +189,15 @@ impl Editing {
         };
         let (base, mine) = (&mut self.base, &mut self.text);
         let title = &now.summary.title;
-        part(same_title, &mut base.title, &mut mine.title, title);
-        part(same_body, &mut base.body, &mut mine.body, &now.body);
+        part(same_title, own.0, &mut base.title, &mut mine.title, title);
+        part(same_body, own.1, &mut base.body, &mut mine.body, &now.body);
         self.text != before
     }
 
     /// Goes on over what is there now. Saving then replaces it.
     pub fn accept(&mut self, now: &Note) {
         self.base = Text::of(now);
+        self.sent = None;
     }
 
     /// The command that saves this over the note as it is `now`.
@@ -123,13 +205,9 @@ impl Editing {
         if self.is_contested(now) {
             return Next::Contested;
         }
-        let part = |same: Same, base: &str, mine: &str, now: &str| {
-            (!same(mine, base) && !same(mine, now)).then(|| mine.to_owned())
-        };
-        let (base, mine) = (&self.base, &self.text);
         let mut next = UpdateNote::new(now.summary.id.clone(), now.summary.revision);
-        next.title = part(same_title, &base.title, &mine.title, &now.summary.title);
-        next.body = part(same_body, &base.body, &mine.body, &now.body);
+        next.title = self.title().next(&now.summary.title);
+        next.body = self.body().next(&now.body);
         if next
             .title
             .as_ref()
@@ -143,8 +221,39 @@ impl Editing {
         Next::Send(Box::new(next))
     }
 
+    /// This is on its way now.
+    pub fn sends(&mut self, command: &UpdateNote) {
+        self.sent = Some(Sent {
+            revision: command.revision,
+            title: command.title.clone(),
+            body: command.body.clone(),
+        });
+    }
+
+    /// Whether something else was typed since the save began that is on its way.
+    pub fn is_newer(&self) -> bool {
+        let differs = |part: Part<'_>| {
+            let sent = part.sent;
+            sent.is_some_and(|sent| !(part.same)(part.mine, sent))
+        };
+        differs(self.title()) || differs(self.body())
+    }
+
+    /// Whether a save has begun and nobody knows how it ended. Without one on its way, such as
+    /// after a restart, only the note as the server has it now can say.
+    pub fn is_unsure(&self) -> bool {
+        self.sent.is_some()
+    }
+
+    /// The server didn't take it, and won't. If that isn't certain, [`Editing::follow`] the note
+    /// as it is now before.
+    pub fn refused(&mut self) {
+        self.sent = None;
+    }
+
     /// The server has this text. More can have been typed since it was sent.
     pub fn saved(&mut self, sent: &UpdateNote) {
+        self.sent = None;
         if let Some(title) = &sent.title {
             self.base.title.clone_from(title);
         }
@@ -249,6 +358,76 @@ pub(crate) mod tests {
         assert!(!own.is_contested(&now) && own.is_changed());
         let next = sent(own.next(&now));
         assert_eq!((next.revision, next.body.as_deref()), (2, Some("abc")));
+    }
+
+    #[test]
+    fn a_change_that_is_undone_during_its_save_is_saved_too() {
+        let before = note("Trip", "a", 1);
+        let mut own = Editing::new(&before);
+        own.text.body = "b".into();
+        let command = sent(own.next(&before));
+        own.sends(&command);
+        assert!(own.is_changed() && !own.is_newer());
+        own.text.body = "a".into();
+        // It is as it was before, and the server will have the other one.
+        assert!(own.is_changed() && own.is_newer());
+        let after = applied(&before, &command, 2);
+        let kept = Editing::restored(&own.stored()).unwrap();
+        // The app can end here, or hear of its own change before the answer.
+        let mut heard = own.clone();
+        assert!(!heard.follow(&after));
+        own.saved(&command);
+        for mut own in [own, heard, kept.clone()] {
+            assert!(own.is_changed() && !own.is_contested(&after));
+            let next = sent(own.next(&after));
+            assert_eq!((next.revision, next.body.as_deref()), (2, Some("a")));
+            own.sends(&next);
+            own.saved(&next);
+            assert!(!own.is_changed());
+        }
+        // It never got there, so there is nothing to do.
+        let mut kept = kept;
+        assert!(kept.is_unsure() && !kept.follow(&before));
+        assert_eq!(kept.next(&before), Next::Nothing);
+        kept.refused();
+        assert!(!kept.is_changed());
+        assert_eq!(kept.stored(), "");
+        let mut own = Editing::new(&before);
+        own.sends(&command);
+        own.refused();
+        assert!(!own.is_changed());
+    }
+
+    #[test]
+    fn nobody_is_asked_about_their_own_save() {
+        let before = note("Trip", "a", 1);
+        let mut own = Editing::new(&before);
+        own.text.body = "b".into();
+        let command = sent(own.next(&before));
+        own.sends(&command);
+        own.text.body = "c".into();
+        let after = applied(&before, &command, 2);
+        assert!(!own.is_contested(&after) && !own.follow(&after));
+        assert_eq!(sent(own.next(&after)).body.as_deref(), Some("c"));
+        // The same after a restart, whether or not it got there.
+        for now in [&before, &after] {
+            let mut kept = own.clone();
+            kept.base.body = "a".into();
+            kept.sends(&command);
+            let mut kept = Editing::restored(&kept.stored()).unwrap();
+            assert!(!kept.is_contested(now) && !kept.follow(now));
+            kept.refused();
+            assert_eq!(sent(kept.next(now)).body.as_deref(), Some("c"));
+        }
+        // Somebody else was faster than the save, so that one is refused.
+        let mut own = Editing::new(&before);
+        own.text.body = "b".into();
+        own.sends(&command);
+        let theirs = note("Trip", "theirs", 2);
+        assert!(!own.follow(&theirs) && own.is_contested(&theirs));
+        own.text.body = "a".into();
+        assert!(own.follow(&theirs) && !own.is_changed());
+        assert_eq!(own.text.body, "theirs");
     }
 
     #[test]
