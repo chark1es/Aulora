@@ -12,14 +12,15 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Link;
 use gpui::{
-    AnyWindowHandle, App, ClipboardItem, Entity, EntityId, PromptButton, PromptLevel, SharedString,
-    Window, WindowHandle,
+    AnyWindowHandle, App, AsyncApp, ClipboardItem, Entity, EntityId, PromptButton, PromptLevel,
+    SharedString, Window, WindowHandle,
 };
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
+    time::Duration,
 };
 
 pub struct Desktop {
@@ -29,9 +30,12 @@ pub struct Desktop {
     /// The last window's shell after it closed to the background. It keeps
     /// the call and everything typed for the window that comes next.
     parked: RefCell<Option<Entity<Shell>>>,
-    /// Work that the next window's screens refused, in words. It stays until
-    /// someone has copied it or let it go.
+    /// Work that the next window's screens refused, in words. Each piece stays
+    /// until someone has copied it or let it go.
     refused: RefCell<Vec<SharedString>>,
+    /// Someone has put that off. It comes back with the next window, when they
+    /// come back to one, and before the app ends.
+    later: Cell<bool>,
     notices: RefCell<VecDeque<Notice>>,
     /// [`Notice::Kept`] has been said.
     kept: Cell<bool>,
@@ -210,6 +214,7 @@ impl Desktop {
             diagnostic,
             parked: RefCell::default(),
             refused: RefCell::default(),
+            later: Cell::default(),
             notices: RefCell::default(),
             kept: Cell::default(),
             activation: RefCell::default(),
@@ -362,11 +367,19 @@ impl Desktop {
             shell.is_none_or(|shell| desktop.request_close(&shell, window, cx))
         });
         // The setting can change while another app is in front.
-        let events = self.events.clone();
+        let desktop = self.clone();
         shell.update(cx, |_, cx| {
-            cx.observe_window_activation(window, move |_, window, _| {
-                if window.is_window_active() {
-                    motion::watch(&events);
+            cx.observe_window_activation(window, move |_, window, cx| {
+                if !window.is_window_active() {
+                    return;
+                }
+                motion::watch(&desktop.events);
+                if !desktop.refused.borrow().is_empty() {
+                    desktop.later.set(false);
+                    let desktop = desktop.clone();
+                    cx.defer(move |cx| {
+                        desktop.tell(cx);
+                    });
                 }
             })
             .detach();
@@ -524,6 +537,16 @@ impl Desktop {
         if window.has_active_prompt() {
             return true;
         }
+        let ends = match ending {
+            Ending::App => true,
+            Ending::LastWindow => Settings::get(cx).quits_on_close(),
+            Ending::Window => false,
+        };
+        if ends && !self.refused.borrow().is_empty() {
+            // One by one first. After that this goes on with the rest.
+            self.quitting.set(true);
+            return self.show_refused(None, window, cx);
+        }
         self.asking.set(Some(handle));
         // Cancel comes first, so it is the default as well as Escape.
         let answers = [PromptButton::cancel("Cancel"), PromptButton::new(leave)];
@@ -615,8 +638,6 @@ impl Desktop {
     /// Shows what waits for a reader, one after the other. False once there is
     /// nothing more, and true while something else is on screen too.
     fn tell(self: &Rc<Self>, cx: &mut App) -> bool {
-        /// Enough to recognize it. Copy has all of it.
-        const SHOWN: usize = 1_000;
         let Some(window) = self.front(cx) else {
             return false;
         };
@@ -625,60 +646,35 @@ impl Desktop {
             if window.has_active_prompt() || desktop.asking.get().is_some() {
                 return true;
             }
-            let notice = desktop.notices.borrow_mut().pop_front();
-            let goes_on = [PromptButton::cancel("Continue")];
-            let (message, detail, answers) = match notice {
-                Some(Notice::Beside) => (
+            let Some(notice) = desktop.notices.borrow_mut().pop_front() else {
+                return !desktop.later.get() && desktop.show_refused(None, window, cx);
+            };
+            let (message, detail) = match notice {
+                Notice::Beside => (
                     "Aulora is already running",
                     "The other one doesn’t answer, so this one works without its files. It won’t \
-                     save settings or windows. To change that, quit both and start Aulora again."
-                        .to_owned(),
-                    goes_on.to_vec(),
+                     save settings or windows. To change that, quit both and start Aulora again.",
                 ),
-                Some(Notice::Unasked) => (
+                Notice::Unasked => (
                     "Aulora is still running",
                     "It should have quit, and couldn’t open a window to ask about what would be \
-                     lost."
-                        .to_owned(),
-                    goes_on.to_vec(),
+                     lost.",
                 ),
-                Some(Notice::Kept) => (
+                Notice::Kept => (
                     "Your windows won’t be saved",
                     "Aulora can’t read the ones from last time, and couldn’t put that file \
-                     aside. It leaves the file alone until the next start."
-                        .to_owned(),
-                    goes_on.to_vec(),
+                     aside. It leaves the file alone until the next start.",
                 ),
-                None if desktop.refused.borrow().is_empty() => return false,
-                None => {
-                    let text = desktop.refused_text();
-                    let mut shown: String = text.chars().take(SHOWN).collect();
-                    if shown.len() < text.len() {
-                        shown.push('…');
-                    }
-                    (
-                        "Some of your work couldn’t come along",
-                        format!("Copy it now, or it is gone.\n\n{shown}"),
-                        // Escape copies too, since that loses nothing.
-                        vec![PromptButton::cancel("Copy"), PromptButton::new("Discard")],
-                    )
-                }
             };
-            let about_work = notice.is_none();
-            let answer = window.prompt(PromptLevel::Warning, message, Some(&detail), &answers, cx);
+            let answers = [PromptButton::cancel("Continue")];
+            let answer = window.prompt(PromptLevel::Warning, message, Some(detail), &answers, cx);
             cx.spawn(async move |cx| {
-                let chosen = answer.await;
-                cx.update(|cx| {
-                    // If its window closes, the next one shows it again.
-                    if about_work && let Ok(chosen) = chosen {
-                        if chosen == 0 {
-                            let text = ClipboardItem::new_string(desktop.refused_text());
-                            cx.write_to_clipboard(text);
-                        }
-                        desktop.refused.take();
-                    }
-                    desktop.go_on(cx);
-                });
+                // If its window closed, whatever was to come after this isn't
+                // wanted any more.
+                if answer.await.is_err() || !desktop.quitting.get() {
+                    desktop.give_up();
+                }
+                cx.update(|cx| desktop.go_on(cx));
             })
             .detach();
             true
@@ -686,10 +682,97 @@ impl Desktop {
         told.unwrap_or_default()
     }
 
-    fn refused_text(&self) -> String {
-        let refused = self.refused.borrow();
-        let texts: Vec<&str> = refused.iter().map(|text| &**text).collect();
-        texts.join("\n\n")
+    /// Shows the first piece of work that a new screen refused, after what has
+    /// just been `said` about the one before. Only its own Copy or Discard takes
+    /// it away. False if there is none.
+    fn show_refused(
+        self: &Rc<Self>,
+        said: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        /// Enough to recognize it. Copy has all of it.
+        const SHOWN: usize = 1_000;
+        let left = self.refused.borrow().len();
+        let Some(text) = self.refused.borrow().first().cloned() else {
+            return false;
+        };
+        let handle = window.window_handle();
+        self.asking.set(Some(handle));
+        self.later.set(false);
+        let stays = match left {
+            1 => "One piece is left. It stays here until you copy or discard it.".to_owned(),
+            _ => format!("{left} pieces are left. Each stays here until you copy or discard it."),
+        };
+        let mut shown: String = text.chars().take(SHOWN).collect();
+        if shown.len() < text.len() {
+            shown.push('…');
+        }
+        let detail: Vec<_> = said.into_iter().chain([&*stays, &*shown]).collect();
+        let answers = [
+            PromptButton::cancel("Not now"),
+            PromptButton::new("Copy"),
+            PromptButton::new("Discard"),
+        ];
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Some of your work couldn’t come along",
+            Some(&detail.join("\n\n")),
+            &answers,
+            cx,
+        );
+        let desktop = self.clone();
+        cx.spawn(async move |cx| {
+            let said = match answer.await {
+                Ok(1) => {
+                    // On Wayland the clipboard goes with the app.
+                    desktop.give_up();
+                    Some(if copy(&text, cx).await {
+                        desktop.drop_refused(&text);
+                        "The last piece is on the clipboard. Paste it before you copy this one."
+                    } else {
+                        "This couldn’t be copied. Try it again."
+                    })
+                }
+                Ok(2) => {
+                    desktop.drop_refused(&text);
+                    if !desktop.quitting.get() {
+                        // The system can have asked in the meantime.
+                        session::settle();
+                    }
+                    None
+                }
+                // Escape, or its window closed.
+                _ => {
+                    desktop.give_up();
+                    desktop.later.set(true);
+                    None
+                }
+            };
+            desktop.asking.set(None);
+            let next = !desktop.later.get()
+                && handle
+                    .update(cx, |_, window, cx| desktop.show_refused(said, window, cx))
+                    .unwrap_or_default();
+            if !next {
+                cx.update(|cx| desktop.go_on(cx));
+            }
+        })
+        .detach();
+        true
+    }
+
+    fn drop_refused(&self, text: &SharedString) {
+        let mut refused = self.refused.borrow_mut();
+        if let Some(at) = refused.iter().position(|it| it == text) {
+            refused.remove(at);
+        }
+    }
+
+    /// The app doesn't quit after all.
+    fn give_up(&self) {
+        self.quitting.set(false);
+        session::settle();
     }
 
     /// Goes on with what waited for a window, once it has said what it has to.
@@ -729,6 +812,7 @@ impl Desktop {
 
     /// A window has opened. Does what was waiting for one.
     pub fn opened(self: &Rc<Self>, cx: &mut App) {
+        self.later.set(false);
         self.deliver(cx);
         if self.activation.borrow().is_some()
             && let Some(window) = self.front(cx)
@@ -913,6 +997,24 @@ impl Desktop {
         })
         .detach();
     }
+}
+
+/// Whether the clipboard has the text now. Writing says nothing when it fails, and
+/// Wayland takes a moment to give back what it got.
+async fn copy(text: &str, cx: &mut AsyncApp) -> bool {
+    const EVERY: Duration = Duration::from_millis(50);
+    // What Windows makes of it.
+    let plain = |text: &str| text.replace('\0', " ").replace("\r\n", "\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned())));
+    for _ in 0..20 {
+        let there = cx.update(|cx| cx.read_from_clipboard());
+        let there = there.and_then(|item| item.text());
+        if there.is_some_and(|there| plain(&there) == plain(text)) {
+            return true;
+        }
+        cx.background_executor().timer(EVERY).await;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1330,19 +1432,152 @@ mod tests {
         let (message, detail) = cx.pending_prompt().unwrap();
         assert_eq!(message, "Some of your work couldn’t come along");
         assert!(detail.contains("half a thought"), "{detail}");
-        let loses = |cx: &mut TestAppContext| {
-            cx.update(|cx| desktop.losing(None, cx).1.loss != Loss::default())
-        };
-        assert!(loses(cx), "until someone has decided");
+        assert!(detail.contains("One piece is left"), "{detail}");
+        assert!(loses(&desktop, cx), "until someone has decided");
         answer("Copy", cx);
         let copied = cx.update(|cx| cx.read_from_clipboard());
         assert_eq!(copied.unwrap().text().unwrap(), "half a thought");
-        assert!(!loses(cx));
+        assert!(!loses(&desktop, cx));
         // The other window's shell has gone, and nothing asks again.
         assert!(close(window, cx));
         cx.update(|cx| desktop.show(cx));
         cx.run_until_parked();
         assert!(!cx.has_pending_prompt());
+    }
+    fn loses(desktop: &Rc<Desktop>, cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| desktop.losing(None, cx).1.loss != Loss::default())
+    }
+    /// An app in the tray without unsaved work of its own, and with these pieces
+    /// that a new screen has refused.
+    fn with_refused(pieces: &[&'static str], cx: &mut TestAppContext) -> Rc<Desktop> {
+        let (desktop, _events) = start(cx);
+        let window = write(&desktop, "", cx);
+        window.update(cx, leave_call).unwrap();
+        in_the_tray(cx);
+        assert!(close(window, cx));
+        let pieces = pieces.iter().map(|it| SharedString::from(*it));
+        desktop.refused.borrow_mut().extend(pieces);
+        desktop
+    }
+    fn quit(desktop: &Rc<Desktop>, cx: &mut TestAppContext) {
+        cx.update(|cx| desktop.request_quit(cx));
+        cx.run_until_parked();
+    }
+    fn piece(cx: &mut TestAppContext) -> String {
+        let (message, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(message, "Some of your work couldn’t come along");
+        detail
+    }
+    fn on_the_clipboard(cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| cx.read_from_clipboard())?.text()
+    }
+
+    #[gpui::test]
+    fn each_refused_piece_has_its_own_answer(cx: &mut TestAppContext) {
+        let desktop = with_refused(&["lamp", "rope", "maps"], cx);
+        cx.update(|cx| desktop.show(cx));
+        cx.run_until_parked();
+        let first = piece(cx);
+        assert!(first.contains("3 pieces") && first.contains("lamp"));
+        assert!(!first.contains("rope"), "Discard isn't about that one");
+        cx.simulate_prompt_answer("Discard");
+        cx.run_until_parked();
+        let second = piece(cx);
+        assert!(second.contains("2 pieces") && second.contains("rope"));
+        cx.simulate_prompt_answer("Copy");
+        cx.run_until_parked();
+        assert_eq!(on_the_clipboard(cx).as_deref(), Some("rope"));
+        let third = piece(cx);
+        assert!(third.contains("on the clipboard") && third.contains("maps"));
+        answer("Discard", cx);
+        assert_eq!(on_the_clipboard(cx).as_deref(), Some("rope"));
+        assert!(!loses(&desktop, cx));
+    }
+
+    #[gpui::test]
+    fn escape_only_puts_refused_work_off(cx: &mut TestAppContext) {
+        let desktop = with_refused(&["lamp"], cx);
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("mine".into())));
+        cx.update(|cx| desktop.show(cx));
+        let window = windows(&desktop, cx)[0];
+        answer("Not now", cx);
+        assert_eq!(on_the_clipboard(cx).as_deref(), Some("mine"));
+        assert!(loses(&desktop, cx));
+        // Before the app ends, and it goes on only after that.
+        quit(&desktop, cx);
+        assert!(piece(cx).contains("lamp"));
+        quit(&desktop, cx);
+        assert!(!session::has_agreed() && cx.has_pending_prompt());
+        answer("Not now", cx);
+        assert!(!session::has_agreed() && !desktop.quitting.get());
+        // With the next window.
+        assert!(close(window, cx));
+        cx.update(|cx| desktop.show(cx));
+        let window = windows(&desktop, cx)[0];
+        assert!(piece(cx).contains("lamp"));
+        answer("Not now", cx);
+        // When someone comes back to the window.
+        VisualTestContext::from_window(window.into(), cx).deactivate_window();
+        cx.run_until_parked();
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(piece(cx).contains("lamp"));
+        answer("Discard", cx);
+        quit(&desktop, cx);
+        assert!(session::has_agreed());
+    }
+
+    /// Wayland's clipboard ends with the app.
+    #[gpui::test]
+    fn copied_work_keeps_the_app_that_was_about_to_quit(cx: &mut TestAppContext) {
+        let desktop = with_refused(&["lamp"], cx);
+        quit(&desktop, cx);
+        assert!(piece(cx).contains("lamp"));
+        answer("Copy", cx);
+        assert!(!session::has_agreed() && !desktop.quitting.get());
+        assert_eq!(on_the_clipboard(cx).as_deref(), Some("lamp"));
+        quit(&desktop, cx);
+        assert!(session::has_agreed());
+    }
+
+    #[gpui::test]
+    fn quitting_goes_on_once_all_refused_work_is_discarded(cx: &mut TestAppContext) {
+        let desktop = with_refused(&["lamp", "rope"], cx);
+        quit(&desktop, cx);
+        cx.simulate_prompt_answer("Discard");
+        cx.run_until_parked();
+        assert!(!session::has_agreed() && piece(cx).contains("rope"));
+        answer("Discard", cx);
+        assert!(session::has_agreed());
+    }
+
+    #[gpui::test]
+    fn closing_the_window_of_a_notice_gives_quitting_up(cx: &mut TestAppContext) {
+        let desktop = with_refused(&["lamp"], cx);
+        // As in the app, where a question ends with its window.
+        cx.update(aulora_ui_gpui::use_own_dialogs);
+        let asks = |window: WindowHandle<Shell>, cx: &mut TestAppContext| {
+            window.update(cx, |_, window, _| window.has_active_prompt())
+        };
+        for other_notice in [false, true] {
+            if other_notice {
+                desktop.warn_unsaved();
+            }
+            quit(&desktop, cx);
+            let window = windows(&desktop, cx)[0];
+            assert!(desktop.quitting.get() && asks(window, cx).unwrap());
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+            cx.run_until_parked();
+            assert!(windows(&desktop, cx).is_empty() && !desktop.quitting.get());
+            // The next window still has it, and nobody wants to quit any more.
+            cx.update(|cx| desktop.show(cx));
+            let window = windows(&desktop, cx)[0];
+            assert!(asks(window, cx).unwrap() && !desktop.quitting.get());
+            assert_eq!(desktop.refused.borrow().len(), 1);
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+            cx.run_until_parked();
+        }
+        assert!(!session::has_agreed());
     }
 
     /// The window becomes the last one while it asks, and is kept as a whole.

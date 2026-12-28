@@ -66,7 +66,8 @@ register(Board { /* … */ });
   4. The new screen confirms: right after `restore_draft`, its own `draft` must
      return the same string. Only then does the old screen go. If it doesn't, a
      tab that was moving stays where it was. A window from the tray has no old one
-     to go back to, so it shows `Screen::draft_in_words` once, to copy.
+     to go back to. So it shows `Screen::draft_in_words` until someone has copied
+     or discarded that, and the app doesn't quit before.
   5. A screen that says `unsaved` without a `draft` can't move. The shell refuses,
      and closing its window asks, even if the app goes on in the tray. After
      "Discard" the work is gone, and nobody asks again.

@@ -42,7 +42,13 @@ The measurements above still decide whether it is enough.
   there on macOS and Windows, whether the question after Quit in the Dock comes to
   the front, whether a link raises its window on Wayland, and what happens if
   Explorer stops answering at the moment when Aulora asks it about the tray icon.
+  The same goes for a clipboard that another app holds on Windows, or that a
+  Wayland compositor doesn't give: "Copy" for work that couldn't come along then
+  has to say that it failed, and keep the work.
   Check these at Checkpoint B.
+- **A maximized window on Windows** that goes back to its normal size and closes
+  within a quarter of a second reopens maximized. Until then it could just as well
+  have been minimized.
 - **The tray icon** is a simple drawing of the mark. Release packaging should
   supply the real one.
 
