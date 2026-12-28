@@ -105,6 +105,7 @@ would ask STUN servers of Twilio and Google, and send every app there too. Ours 
 The relay refuses every private address, so that nobody can use it to look around the network. A private
 `NODE_IP` is the only exception, and never a range. It asks nobody for its address either. `TURN_URLS` must name
 an address that the apps can reach. `auloractl check` sends data through the relay to LiveKit and back.
+The addresses that it gives to apps, 49152 to 65535, stay in its container. Open 3478 and 5349 for it, and no range.
 
 **Codecs.** Cameras use VP8, and shares may use VP9 or AV1. H.264 is left out, because not every app can
 show it. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` changes the list, and `aulora doctor` asks

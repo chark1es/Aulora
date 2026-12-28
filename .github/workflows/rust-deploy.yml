@@ -324,11 +324,21 @@ jobs:
           EXPORT: ${{ runner.temp }}/export
           WEB: ${{ runner.temp }}/web
         run: |
+          red=
           for script in $SCRIPTS; do
             echo "::group::$script"
-            bash "rust/deploy/test/$script.sh"
+            bash "rust/deploy/test/$script.sh" || {
+              code=$?
+              # 9: it got to its end and has said which parts failed, so the next can begin.
+              if [ "$code" != 9 ]; then exit "$code"; fi
+              red="$red $script"
+            }
             echo "::endgroup::"
           done
+          if [ -n "$red" ]; then
+            echo "::error::Parts failed in:$red. Look for FAILED in"
+            exit 1
+          fi
       - name: Show what happened
         if: failure()
         run: |
