@@ -298,6 +298,51 @@ test("a picture doesn't say where it was taken", async ({ owner, newChannel }) =
   expect(file.body.includes("IDAT")).toBe(true);
 });
 
+test.describe("a picture that takes its time", () => {
+  // The browser may keep what goes through a service worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("nothing moves when it arrives", async ({ owner, newChannel }) => {
+    const id = await newChannel("slow-pictures");
+    const page = await owner.open(`/chat/${id}`);
+    let letThrough;
+    const gate = new Promise((open) => (letThrough = open));
+    await owner.context.route(/\/v2\/attachments\/content\//, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    const picked = Object.entries({ wide: [1200, 800], tall: [600, 1800], small: [40, 30] });
+    await pick(
+      view(page),
+      picked.map(([name, size]) => ({
+        name: `${name}.png`,
+        mimeType: "image/png",
+        buffer: png(...size),
+      })),
+    );
+    await expect(tray(page).getByText("Ready")).toHaveCount(3);
+    await write(page, "Three views");
+    const files = row(page, "Three views").getByRole("list", { name: "Files" });
+    await expect(files.getByRole("button", { name: /^Save / })).toHaveCount(3);
+    /** Where each picture and each button begins and ends, from the top of the list. */
+    const places = () =>
+      files.evaluate((list) =>
+        [...list.querySelectorAll("img, .link")].flatMap((one) => {
+          const box = one.getBoundingClientRect();
+          return [box.top, box.bottom].map((edge) => edge - list.getBoundingClientRect().top);
+        }),
+      );
+    const before = await places();
+    letThrough();
+    const drawn = () => files.locator("img").evaluateAll((all) => all.filter((one) => one.naturalWidth).length);
+    await files.locator("img").last().scrollIntoViewIfNeeded();
+    await expect.poll(drawn).toBe(3);
+    const after = await places();
+    // A small picture for the preview can be a fraction of a pixel off.
+    for (const [at, edge] of after.entries()) expect(Math.abs(edge - before[at])).toBeLessThan(2);
+  });
+});
+
 test("a file that can't be cleaned waits for an answer", async ({ owner, newChannel }) => {
   const id = await newChannel("raw-files");
   const page = await owner.open(`/chat/${id}`);

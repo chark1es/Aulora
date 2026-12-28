@@ -95,10 +95,10 @@ const wanted = (name, all = new Set()) => {
 };
 
 let over = false;
-const row = (name, bytes, limit) => {
+const row = (name, bytes, limit, ...more) => {
   // Nothing found means that the names changed, and not that it is small.
   over ||= bytes > limit || bytes === 0;
-  console.log(`| ${name} | ${bytes} | ${limit} |`);
+  console.log(`| ${[name, bytes, limit, ...more].join(" | ")} |`);
 };
 console.log("| file | brotli | limit |\n|---|---|---|");
 for (const [name, pattern, limit] of limits) row(name, sum(like(pattern)), limit);
@@ -110,12 +110,13 @@ const ofCalls = [...needs].filter(
   ([name, { part }]) => !part && users(name).every((user) => around.has(user.part)),
 );
 row("Later: what calls and their stage share", sum(ofCalls.map(([, { file }]) => file)), 62_000);
-console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
+// The files matter too: behind a proxy that only speaks HTTP/1.1, a browser fetches six at once.
+console.log("\n| opened first | brotli, all together | limit | files |\n|---|---|---|---|");
 const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
 for (const name of [...needs.values()].flatMap(({ part }) => part ?? [])) {
   const [title, parts, limit] = waits[name] ?? [name, [name], USUAL];
   const loaded = new Set([...like(/^app\./), ...parts.flatMap((part) => [...wanted(part)])]);
-  row(title, sum([...loaded]), limit);
+  row(title, sum([...loaded]), limit, loaded.size);
   // A shared file has no limit of its own, because it counts here.
   for (const file of loaded) if (/^part-chunk_/.test(file)) counted.add(file);
 }
