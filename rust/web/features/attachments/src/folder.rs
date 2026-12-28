@@ -176,6 +176,8 @@ struct State {
     stage: Stage,
     files: usize,
     done: usize,
+    /// All of these has arrived, and the server makes files of them. They come in any case.
+    making: usize,
     /// Which ones, and why.
     failed: Vec<(String, String)>,
     /// Bytes of those that are there, and of all.
@@ -226,6 +228,7 @@ pub fn draw(_: Shell) -> AnyView {
             stage: Stage::Looking,
             files: files.len(),
             done: 0,
+            making: 0,
             failed: vec![],
             sent: 0,
             size: 0,
@@ -405,6 +408,8 @@ async fn arrive(
     };
     upload(desk, row, &one.file, body, Some(behalf)).await?;
     let id = end.await.unwrap_or_else(|_| Err(String::new()))?;
+    // Whoever stops the folder now gives up no upload that the server is making a file of.
+    desk.forget(row.number);
     // Somebody can have stopped it meanwhile, or left the page.
     let each = desk.tray.each.filter(|_| desk.holds(folder.number));
     let Some(each) = each else {
@@ -418,7 +423,18 @@ async fn arrive(
         care: row.care,
         made: Some(made),
     });
-    end.await.unwrap_or_else(|_| Err(String::new()))
+    folder.state.update(|state| state.making += 1);
+    let end = end.await.unwrap_or_else(|_| Err(String::new()));
+    folder.state.update(|state| state.making -= 1);
+    // Somebody has stopped the folder, and was told that this one comes. Without a reason they
+    // have signed out, and the name is nothing for whoever comes next.
+    if let Err(why) = &end
+        && !why.is_empty()
+        && !desk.holds(folder.number)
+    {
+        desk.shell.tell(format!("{}: {why}", row.name));
+    }
+    end
 }
 
 impl One {
@@ -428,6 +444,24 @@ impl One {
 }
 
 impl Folder {
+    /// Ends what is on its way, and says what is there. The line goes, so nothing else does.
+    fn stop(&self, desk: Desk) {
+        let added = self.state.with_untracked(|state| {
+            let there = state.stage != Stage::Over;
+            there.then_some((state.done + state.making, state.files))
+        });
+        desk.remove(self.number);
+        let name = &self.name;
+        match added {
+            Some((0, _)) => desk.shell.tell(format!("Nothing of {name} was added.")),
+            Some((added, files)) => desk.shell.tell(format!(
+                "{name}: {added} of {files} files were added, and the others weren't."
+            )),
+            // Its line has said it before.
+            None => {}
+        }
+    }
+
     fn stage(&self, stage: Stage) {
         self.state.update(|state| state.stage = stage);
     }
@@ -555,7 +589,7 @@ impl Folder {
                         "Try again"
                     </button>
                 </Show>
-                <button class="link" type="button" aria-label=stops on:click=move |_| desk.remove(number)>
+                <button class="link" type="button" aria-label=stops on:click=move |_| folder.with_value(|folder| folder.stop(desk))>
                     {stop}
                 </button>
                 <Show when=move || count.get() != 0>
