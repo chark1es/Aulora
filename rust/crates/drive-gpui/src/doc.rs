@@ -544,9 +544,12 @@ impl DocView {
             return None;
         }
         let colors = self.host.colors(cx);
+        // Another view can have gone on while somebody changes a line in this one.
+        let held = self.paper.held.as_ref();
+        let shown = held.and_then(|held| held.tab.as_deref()).or(doc.tab());
         let rows = tabs.iter().enumerate().map(|(at, tab)| {
             let look = Row {
-                chosen: doc.tab() == Some(tab.id.as_str()),
+                chosen: shown == Some(tab.id.as_str()),
                 ..Row::default()
             };
             let (id, title) = (tab.id.clone(), tab.title.clone());
