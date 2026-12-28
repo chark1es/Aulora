@@ -101,7 +101,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         operation: &str,
     ) -> Result<(), Error> {
         match aulora_files::hold_in(db, file, revision, Hold::OpenGap, operation).await {
-            Ok(()) | Err(aulora_files::Error::Gone) => Ok(()),
+            Ok(()) | Err(aulora_files::Error::Gone | aulora_files::Error::Lost) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }

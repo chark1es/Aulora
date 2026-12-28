@@ -25,8 +25,11 @@ const MOVED: &str = "the Drive file moved";
 const READ_ONLY: &str = "Drive does not allow changes";
 const GONE: &str = "the Drive file is gone or no longer shared";
 const LOST: &str = "access to the Drive file was lost";
+/// The bytes to send or compare are gone from Aulora. A new save has some again.
+pub(crate) const LOST_VERSION: &str = "a version of this file was lost: save the file again";
 /// What a person can put right in Drive or in Aulora, and then ask to go on.
-pub(crate) const RESUMABLE: [&str; 9] = [
+pub(crate) const RESUMABLE: [&str; 10] = [
+    LOST_VERSION,
     NOT_EDITOR,
     TRASHED,
     MOVED,

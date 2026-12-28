@@ -1,4 +1,4 @@
-use crate::StoreError;
+use crate::{Loss, StoreError};
 
 /// Messages never carry keys, plaintext or URLs.
 #[derive(Debug, thiserror::Error)]
@@ -16,6 +16,11 @@ pub enum Error {
     Moved,
     #[error("the revision's bytes are no longer retained")]
     Gone,
+    #[error("the revision's bytes were lost before a restore")]
+    Lost,
+    /// A restore found these, and they were not all accepted. Nothing changed.
+    #[error("{} stored objects are missing or altered", .0.len())]
+    Losses(Vec<Loss>),
     #[error("writes, sync and collection are disabled")]
     Closed,
     #[error("invalid input: {0}")]

@@ -95,3 +95,4 @@ These were checked because they may look like changes.
 - Linking a file in a channel to Google Drive needs `ManageWorkspace`.
 - When the people who may use a linked file change, sync stops until somebody approves them.
 - A deleted file can be brought back for 30 days, by whoever may manage it.
+- If a restored backup is damaged, the versions it lost stay in the history and say so. The rest works.

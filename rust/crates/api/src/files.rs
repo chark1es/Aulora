@@ -94,6 +94,9 @@ pub struct File {
     pub can_manage: bool,
     /// Versions that wait for a decision.
     pub conflicts: u32,
+    /// The current version's content didn't survive a restore. Older ones may have, and
+    /// a new one can be saved over it.
+    pub lost: bool,
     pub deleted_at: Option<i64>,
 }
 
@@ -115,7 +118,8 @@ pub struct Opened {
     /// Why not more than that, if it isn't editing.
     pub reason: Option<String>,
     /// The bytes of `file.revision`. It serves ranges and ends after a few minutes.
-    pub url: String,
+    /// `None` if they are lost.
+    pub url: Option<String>,
     pub links: Vec<Id>,
 }
 
@@ -127,8 +131,10 @@ pub struct Version {
     pub author: Id,
     pub at: i64,
     pub size: i64,
-    /// False once retention has removed the content.
+    /// False once retention has removed the content, or if it was lost.
     pub kept: bool,
+    /// The content didn't survive a restore.
+    pub lost: bool,
 }
 
 /// A save over a version that was no longer the current one, or a version recovered

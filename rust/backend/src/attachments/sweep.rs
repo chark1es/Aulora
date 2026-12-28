@@ -19,15 +19,10 @@ const IDLE_MS: i64 = DAY_MS;
 const STAGED_MS: i64 = 60 * 60 * 1000;
 const BATCH: i64 = 200;
 
-/// How long deleted bytes stay in the bucket: as long as a backup is kept that names
-/// them, and a day more.
-pub(crate) fn kept_for_backups(state: &State) -> i64 {
-    let days = state
-        .env()
-        .get("BACKUP_RETENTION")
-        .and_then(|v| v.parse::<i64>().ok());
-    (days.unwrap_or(7).clamp(1, 3650) + 1) * DAY_MS
-}
+/// How long deleted bytes stay in the bucket. A backup of this server has its own copy
+/// of every object, and the lock below keeps deletions away while it is made. So this is
+/// only for operators who copy the database and the bucket by other means.
+pub(crate) const GRACE_MS: i64 = 7 * DAY_MS;
 
 /// Whoever deletes objects shares this lock, and a backup takes it alone. `None`
 /// while one runs. Dropping the connection lets go of it.
@@ -140,7 +135,7 @@ async fn delete(state: &State) -> Result<()> {
     let Ok(storage) = Storage::of(state) else {
         return Ok(());
     };
-    let before = state.now() - kept_for_backups(state);
+    let before = state.now() - GRACE_MS;
     let mut after = String::new();
     loop {
         let keys: Vec<String> = sqlx::query_scalar(

@@ -367,7 +367,7 @@ state is the worst of the open ones.
 | --- | --- | --- |
 | `active` | Pushes and pulls go on | |
 | `blocked` | No pushes; pulls go on. Both sides changed, a copy's access that is not equal, a revision that may be newer than the pair, an uninspected interval, or an ID contradiction | The first closes when that revision is captured or gone, when it or a later one is imported, or, if it was once head, when a later head is another. An interval closes once an inspection has listed the file and each candidate is captured, imported or named by a gap. A contradiction closes with the next listing |
-| `stopped` | Nothing moves: G8, lost access, the file gone or moved, a disconnected grant, content the log refuses, a changed audience | A person: `review`, `resume`, `reconnect` and `repick`, or `approve_audience` with the audience `status` showed an editor, refused if it has changed since. Each closes its own reasons and no other |
+| `stopped` | Nothing moves: G8, lost access, the file gone or moved, a disconnected grant, content the log refuses, a version that a restore lost, a changed audience | A person: `review`, `resume`, `reconnect` and `repick`, or `approve_audience` with the audience `status` showed an editor, refused if it has changed since. Each closes its own reasons and no other |
 
 A notice is the reason of a paused job. It stays until a later job of the same
 kind has ended or an editor asks for a `retry`, so a pull never silences a push.

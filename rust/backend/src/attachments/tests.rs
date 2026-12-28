@@ -533,9 +533,7 @@ async fn a_damaged_or_missing_part_is_never_given_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_nothing_holds_goes_and_its_bytes_wait_for_the_backups() {
-    let Some(world) = world_with(&[("BACKUP_RETENTION", "2")]).await else {
-        return;
-    };
+    let Some(world) = world().await else { return };
     let kept = world.upload("mira", Place::Own, "image/png", PNG).await;
     let own = std::slice::from_ref(&kept);
     world
@@ -571,7 +569,7 @@ async fn what_nothing_holds_goes_and_its_bytes_wait_for_the_backups() {
     assert_eq!(left.len(), 2);
     assert!(!left.contains(&unused.to_string()) && !left.contains(&abandoned.id.to_string()));
     assert_eq!(world.bucket.keys().len(), 2, "a backup may still name it");
-    world.server.advance(3 * DAY);
+    world.server.advance(7 * DAY);
     // Not while a backup runs, either.
     let mut backup = world.server.state.pool().acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock(hashtextextended('aulora.backup', 0))")
@@ -599,7 +597,7 @@ async fn what_nothing_holds_goes_and_its_bytes_wait_for_the_backups() {
     world.release("m1").await;
     world.server.advance(DAY);
     world.sweep().await;
-    world.server.advance(4 * DAY);
+    world.server.advance(8 * DAY);
     world.sweep().await;
     let seen = world.see("theo", &copies[0]).await.unwrap();
     assert_eq!(world.get(&seen.url, None).await.body, PNG);

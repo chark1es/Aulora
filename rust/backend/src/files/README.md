@@ -14,6 +14,7 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`list.rs`](list.rs), [`stream.rs`](stream.rs) | Queries and live news |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
+| [`restore.rs`](restore.rs) | What a restore calls |
 
 ## Who may use a file
 
@@ -73,24 +74,32 @@ nobody doesn't stop it. Once the installer is merged, `turn` and `sync` in `driv
 
 ## After a restore
 
-Restore calls two functions of the log, on the new database and before a server uses it:
+Restore calls [two functions](restore.rs) on the copy, before it takes the live database's place. They
+need the pool, the keys and the settings, and no running server.
 
-1. `Files::mark_restored`, as soon as the tables are filled and before the first process that writes
-   connects. It closes the log's gate: nothing can be saved or collected, and nothing goes to Drive.
-2. `Files::verify_restore`, once the bucket's objects are back and the server's key opens
-   `file_keys`. It reads every object that a version needs and compares it. Then, in one transaction,
-   it ends the uploads and backups that the snapshot had in flight, and opens the gate again.
+1. `files::mark_restored(pool)`, as soon as the tables are filled and migrated. Nothing can be saved or
+   collected from then on, and nothing goes to Drive.
+2. `files::verify_restore(pool, keys, settings, accepted)`, once the bucket's objects are back. It reads
+   every object that a version needs. If all are whole, it ends the uploads that were in flight, and
+   files are open again: `Checked::Open`.
 
-If an object is missing or altered, or the process ends half way, the gate stays closed and
-`verify_restore` can run again. `mark_restored` is the operator's word that this is a restored
-database, so never call either on a live one. Both need the log as `log(state)` opens it. A backup
-needs nothing of this: the lock `aulora.backup` already keeps every deletion away.
+If some are missing or altered, it changes nothing and gives `Checked::Lost` with all of them: the
+object's key, its file, its versions, and whether one is the current version. A forced restore shows
+that list, and calls it again with the keys that the operator gives up. One loss that isn't among them
+keeps files closed. A key that turns out to be fine is not given up. The affected versions stay in the
+history as lost, and the file opens with that reason and without an address for its content. Anybody who
+may edit it can restore an older version or save a new one. This can't be undone, except by restoring
+again. A linked file whose lost version Drive doesn't have yet stops until it is saved again.
 
-**One thing to settle with the installer.** Both databases use one bucket, and the installer keeps the
-old database for going back. Step 2 takes objects that the restored database doesn't know for
-leftovers, and the next `files.keep` deletes them without waiting. Files saved after the backup would
-then be missing from the old database. So `files.keep` must not run until the operator gives the old
-database up. Nothing calls the two functions yet.
+An error means that the storage, the database or a key didn't answer, which says nothing about the
+files. Run it again.
+
+- A restore onto the same installation after a failed update needs neither, because nobody wrote since
+  the backup. Going back **later**, when people have written, needs both.
+- `mark_restored` says that this is a restored database, so never call it on a live one.
+- Both databases use one bucket, and what the restored one doesn't know counts as left over. So no object
+  may be deleted while the replaced database exists. `NoBackup::hold` is the place for that rule, and
+  every deletion here goes through it.
 
 ## Google Drive
 
@@ -115,7 +124,8 @@ and the server's shared client can't promise that.
 - `FILE_RETENTION_DAYS` removes the content of versions that were replaced longer ago than that, at
   least 30 days. Without it every version stays. The history always keeps its entries.
 - A deleted file can be brought back for 30 days. Then its content and its name go.
-- Bytes stay for `BACKUP_RETENTION` days and one more, and are deleted only while no backup runs.
+- Bytes stay for seven days, and are deleted only under `NoBackup::hold`. See
+  [attachments](../attachments/README.md#what-goes-away).
 - With an account go its private files. One that others may edit becomes the first one's among them.
   What is in a channel stays.
 

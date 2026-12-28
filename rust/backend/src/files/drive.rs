@@ -159,7 +159,7 @@ pub(super) async fn sync(state: &State) -> Result<&Syncing> {
                 drive: Arc::new(drive.map_err(anyhow::Error::from)?),
                 time: Arc::new(Waiting(state.settings().clock.clone())),
                 ids: Arc::new(Random),
-                keys: Arc::new(Keys::load(state).await?),
+                keys: Arc::new(Keys::load(state.pool(), state.keys()).await?),
                 inbox: Arc::new(Post(inner)),
                 chunk: CHUNK,
             };

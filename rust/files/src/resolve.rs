@@ -6,6 +6,7 @@ use crate::{
     auth::Allowed,
     commit::Publication,
     log::{Append, lock_head, set_head},
+    restore::why_gone,
     tx,
 };
 use sqlx::PgConnection;
@@ -21,17 +22,19 @@ const KEPT: &str = "SELECT r.object_key, v.digest, v.length FROM file_object_ref
     JOIN file_revisions v ON v.id=r.revision_id WHERE r.revision_id=$1 AND r.file_id=$2";
 
 async fn kept(db: &mut PgConnection, file: &str, revision: i64) -> Result<Kept, Error> {
-    sqlx::query_as::<_, (String, Vec<u8>, i64)>(KEPT)
+    let found = sqlx::query_as::<_, (String, Vec<u8>, i64)>(KEPT)
         .bind(revision)
         .bind(file)
-        .fetch_optional(db)
-        .await?
-        .map(|(object_key, digest, length)| Kept {
+        .fetch_optional(&mut *db)
+        .await?;
+    match found {
+        Some((object_key, digest, length)) => Ok(Kept {
             object_key,
             digest,
             length,
-        })
-        .ok_or(Error::Gone)
+        }),
+        None => Err(why_gone(db, revision).await?),
+    }
 }
 
 fn sides(command: &Resolve, keep: Side) -> (i64, i64) {

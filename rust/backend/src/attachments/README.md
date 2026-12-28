@@ -63,9 +63,10 @@ that is `stored_objects_attachments`.
 ## What goes away
 
 [`sweep.rs`](sweep.rs) runs every 15 minutes. It deletes uploads that paused for a day and files that
-nothing has held for a day. Their bytes stay for `BACKUP_RETENTION` days (7 without it) and one more, so
-that no backup names an object that is gone. Objects are deleted only under the shared advisory lock
-`hashtextextended('aulora.backup', 0)`, which a backup holds alone.
+nothing has held for a day. Their bytes go seven days later, and only under `NoBackup::hold`: the shared
+advisory lock `hashtextextended('aulora.backup', 0)`, which a backup holds alone. A backup has its own
+copy of every object, so nothing depends on how many backups are kept. The seven days are for operators
+who copy the database and the bucket by other means. Whatever else deletes objects uses the same two.
 
 An account that is deleted takes its unused uploads with it. What it shared stays, as in 1.x.
 

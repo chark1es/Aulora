@@ -1,6 +1,7 @@
 //! What people see of files. A list asks the policy once for each channel in it, not
 //! once for each file.
 use super::{
+    LOST,
     act::token,
     change::KEPT_MS,
     edit, format_of, from_log,
@@ -27,6 +28,7 @@ const FILE: &str =
         h.revision_id, v.length, v.author, v.created_at AS saved_at, p.editor AS mine,
         (SELECT count(*) FROM file_conflicts c WHERE c.file_id = f.id AND c.resolved_by IS NULL)
             AS conflicts,
+        EXISTS (SELECT FROM file_losses l WHERE l.revision_id = v.id) AS lost,
         ARRAY(SELECT q.user_id FROM file_people q WHERE q.file_id = f.id ORDER BY q.user_id)
             AS people,
         ARRAY(SELECT q.editor FROM file_people q WHERE q.file_id = f.id ORDER BY q.user_id)
@@ -129,6 +131,7 @@ impl Eyes {
             can_edit: self.active && deleted_at.is_none() && (own || edits || mine == Some(true)),
             can_manage,
             conflicts: u32::try_from(row.try_get::<i64, _>("conflicts")?).unwrap_or(u32::MAX),
+            lost: row.try_get("lost")?,
             deleted_at,
             owner,
             id: stored_id(id)?,
@@ -255,6 +258,9 @@ fn way(state: &State, file: &File) -> (Way, Option<String>) {
             because("Its name can't be read any more."),
         );
     }
+    if file.lost {
+        return (Way::Unsupported, because(LOST));
+    }
     let editable = match file.format {
         Format::Text => true,
         Format::Png | Format::Jpeg | Format::Gif | Format::Webp => {
@@ -285,8 +291,12 @@ impl Answer for Open {
                 .fetch_all(view.db())
                 .await?;
         let (way, reason) = way(&state, &file);
+        let url = match file.lost {
+            true => None,
+            false => Some(token(&state, &caller, &file.id, file.revision)?),
+        };
         Ok(Opened {
-            url: token(&state, &caller, &file.id, file.revision)?,
+            url,
             links: links.into_iter().map(stored_id).collect::<Result<_>>()?,
             file,
             way,
@@ -312,6 +322,7 @@ impl Answer for History {
                     at: version.created_at,
                     size: version.length,
                     kept: version.retained,
+                    lost: version.lost,
                 })
             })
             .collect()

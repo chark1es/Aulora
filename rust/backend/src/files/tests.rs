@@ -1,13 +1,14 @@
 //! Files with a history on a real server: the log over this server's members, roles and
 //! channels, with a store in memory.
 mod drive;
+mod restore;
 
 use super::{
     edit::{Editor, Refusal, use_editors},
     rights, *,
 };
 use crate::{Ctx, State, attachments::tests as attached, run_next};
-use attached::{World, code, id, world, world_with};
+use attached::{World, code, id, world};
 use aulora_api::{
     Code, Failure, Id, Query, Server,
     attachments::Place,
@@ -120,7 +121,7 @@ impl World {
 
     async fn read(&self, user: &str, n: u32) -> Vec<u8> {
         let opened = self.open(user, n).await.unwrap();
-        self.get(&opened.url, None).await.body
+        self.get(&opened.url.unwrap(), None).await.body
     }
 
     async fn job(&self, kind: &str) {
@@ -150,10 +151,11 @@ async fn a_file_keeps_every_version_and_nothing_readable() {
         (opened.file.saved_by, opened.file.owner),
         (id("theo"), id("mira"))
     );
-    let got = world.get(&opened.url, None).await;
+    let url = opened.url.unwrap();
+    let got = world.get(&url, None).await;
     assert_eq!((got.status, got.body), (200, pdf("two")));
     assert_eq!(got.headers["content-type"], "application/octet-stream");
-    let got = world.get(&opened.url, Some("bytes=0-4")).await;
+    let got = world.get(&url, Some("bytes=0-4")).await;
     assert_eq!((got.status, got.body), (206, b"%PDF-".to_vec()));
 
     let versions = world
@@ -268,8 +270,8 @@ async fn a_save_counts_once_however_often_it_comes() {
     // Another process has the same key for digests, so it recognizes them too.
     let state = &world.server.state;
     let (one, two) = (
-        Keys::load(state).await.unwrap(),
-        Keys::load(state).await.unwrap(),
+        Keys::load(state.pool(), state.keys()).await.unwrap(),
+        Keys::load(state.pool(), state.keys()).await.unwrap(),
     );
     assert_eq!(*one.digest_key(), *two.digest_key());
     assert!(one.key(0).is_none(), "the digests' key seals nothing");
@@ -422,7 +424,7 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
     socket.subscribe(&format!("file:{}", file(1)), None).await;
     assert!(matches!(socket.next().await, Some(Server::Snapshot { .. })));
     assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
-    let url = world.open("theo", 1).await.unwrap().url;
+    let url = world.open("theo", 1).await.unwrap().url.unwrap();
     assert_eq!(world.get(&url, None).await.status, 200);
     let nobody = Share {
         file: file(1),
@@ -440,7 +442,7 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
     let save = world.save_as("theo", 1, "t", made.head, &pdf("x")).await;
     assert_eq!(save.unwrap_err().code, Code::NotFound);
     // Signing out ends an address as well.
-    let url = world.open("mira", 1).await.unwrap().url;
+    let url = world.open("mira", 1).await.unwrap().url.unwrap();
     world.sql("UPDATE sessions SET revoked_at = 1").await;
     assert_eq!(world.get(&url, None).await.status, 404);
     world.server.close().await;
@@ -531,9 +533,7 @@ async fn lists_show_what_somebody_may_see_and_go_on() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_file_comes_back_for_a_month_and_then_its_bytes_go() {
-    let Some(world) = world_with(&[("BACKUP_RETENTION", "1")]).await else {
-        return;
-    };
+    let Some(world) = world().await else { return };
     world.make("mira", 1, open_channel(), vec![]).await;
     let rename = Rename {
         file: file(1),
@@ -599,7 +599,7 @@ async fn a_deleted_file_comes_back_for_a_month_and_then_its_bytes_go() {
             .await,
         0
     );
-    world.server.advance(2 * DAY);
+    world.server.advance(7 * DAY);
     world.job("files.keep").await;
     assert_eq!(objects(), 0);
     world.server.close().await;
@@ -634,7 +634,7 @@ async fn each_kind_of_file_is_what_it_says() {
         let opened = world.open("theo", n).await.unwrap();
         assert_eq!((opened.way, opened.file.format), (way, format), "{name}");
         assert_eq!(opened.reason.is_none(), way == Way::EditOriginal);
-        assert_eq!(world.get(&opened.url, None).await.body, bytes);
+        assert_eq!(world.get(&opened.url.unwrap(), None).await.body, bytes);
     }
     // A page isn't a picture, an archive isn't a Word file, and an ID is 128 bits.
     let upload = world.upload_own("mira", b"<script>").await;

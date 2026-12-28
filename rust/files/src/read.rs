@@ -1,6 +1,6 @@
 //! Authorized reads. A missing file and a refused one answer alike.
 
-use crate::{Actor, Error, Files, Holder, ObjectStore, tx};
+use crate::{Actor, Error, Files, Holder, ObjectStore, restore::why_gone, tx};
 use sqlx::PgConnection;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,8 +11,10 @@ pub struct Revision {
     pub digest: Vec<u8>,
     pub length: i64,
     pub created_at: i64,
-    /// False once retention has removed the bytes.
+    /// False once retention has removed the bytes, or if they were lost.
     pub retained: bool,
+    /// A restore couldn't bring the bytes back.
+    pub lost: bool,
 }
 
 /// An open sibling branch awaiting explicit resolution.
@@ -33,9 +35,11 @@ pub struct Alert {
     pub conflict_id: i64,
 }
 
-type RevisionRow = (i64, String, Vec<u8>, i64, i64, Vec<i64>, bool);
+type RevisionRow = (i64, String, Vec<u8>, i64, i64, Vec<i64>, bool, bool);
 
-fn revision((id, author, digest, length, created_at, parents, retained): RevisionRow) -> Revision {
+fn revision(
+    (id, author, digest, length, created_at, parents, retained, lost): RevisionRow,
+) -> Revision {
     Revision {
         id,
         parents,
@@ -44,13 +48,15 @@ fn revision((id, author, digest, length, created_at, parents, retained): Revisio
         length,
         created_at,
         retained,
+        lost,
     }
 }
 
 const REVISION: &str = "SELECT v.id, v.author, v.digest, v.length, v.created_at,
     ARRAY(SELECT parent_id FROM file_parents p WHERE p.revision_id=v.id
           ORDER BY parent_id) AS parents,
-    EXISTS (SELECT FROM file_object_refs r WHERE r.revision_id=v.id) AS retained
+    EXISTS (SELECT FROM file_object_refs r WHERE r.revision_id=v.id) AS retained,
+    EXISTS (SELECT FROM file_losses l WHERE l.revision_id=v.id) AS lost
     FROM file_revisions v WHERE v.file_id=$1";
 
 /// History pages hold this many revisions.
@@ -179,8 +185,10 @@ impl<S: ObjectStore> Files<S> {
         )
         .bind(revision)
         .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::Gone)?;
+        .await?;
+        let Some(key) = key else {
+            return Err(why_gone(&mut db, revision).await?);
+        };
         drop(db);
         Ok(ByteStream {
             data: self

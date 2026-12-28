@@ -10,6 +10,7 @@ mod grants;
 mod host;
 mod keep;
 mod list;
+mod restore;
 mod rights;
 mod stream;
 #[cfg(test)]
@@ -19,20 +20,23 @@ mod tests;
 pub(crate) use edit::{Editor, Refusal, use_editors};
 #[allow(unused_imports)] // For the connections package.
 pub(crate) use grants::{Grants, TokenError, disconnecting, picked, use_grants};
+#[allow(unused_imports)] // For the installer's restore.
+pub(crate) use restore::{Checked, mark_restored, verify_restore};
 
 use crate::{
-    Error, Module, Result, State,
+    Error, Inner, Module, Result, Settings, State,
     attachments::{
-        kept_for_backups,
+        GRACE_MS,
         storage::{Fault, Storage},
     },
 };
 use aulora_api::{Code, files as api};
-use aulora_crypto::Context;
+use aulora_crypto::{Context, Keyring};
 use aulora_files::{Clock, Files, KeyProvider, ObjectStore, Policy, StoreError};
+use sqlx::PgPool;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, Weak},
     time::Duration,
 };
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
@@ -120,47 +124,80 @@ async fn log(state: &State) -> Result<&Log> {
         .files()
         .log
         .get_or_try_init(|| async {
-            let days = |name: &str| state.env().get(name).and_then(|v| v.parse::<u64>().ok());
-            let retention = days("FILE_RETENTION_DAYS")
-                .filter(|days| *days > 0)
-                .map(|days| Duration::from_secs(days.max(30) * 24 * 60 * 60));
-            let backups = Duration::from_millis(kept_for_backups(state).unsigned_abs());
-            let policy = Policy::new(retention, backups).map_err(from_log)?;
-            let opened = Files::hosted(
-                state.pool().clone(),
-                Arc::new(host::Desk(Arc::downgrade(&state.0))),
-                Arc::new(Bucket(Storage::of(state)?)),
-                Arc::new(Keys::load(state).await?),
-                Arc::new(Now(state.settings().clock.clone())),
-                policy.max_bytes(MAX_FILE),
-            );
-            opened.await.map_err(from_log)
+            let storage = Storage::of(state)?;
+            let server = Arc::downgrade(&state.0);
+            open(
+                state.pool(),
+                state.keys(),
+                state.settings(),
+                Some(storage),
+                server,
+            )
+            .await
         })
         .await
 }
 
-/// The bucket, in the log's words.
-pub(super) struct Bucket(Storage);
+/// The log on a database. Without a server only what asks for nobody's rights works.
+async fn open(
+    pool: &PgPool,
+    ring: &Keyring,
+    settings: &Settings,
+    storage: Option<Storage>,
+    server: Weak<Inner>,
+) -> Result<Log> {
+    let days = settings.env.get("FILE_RETENTION_DAYS");
+    let retention = days
+        .and_then(|days| days.parse::<u64>().ok())
+        .filter(|days| *days > 0)
+        .map(|days| Duration::from_secs(days.max(30) * 24 * 60 * 60));
+    let grace = Duration::from_millis(GRACE_MS.unsigned_abs());
+    let policy = Policy::new(retention, grace).map_err(from_log)?;
+    let opened = Files::hosted(
+        pool.clone(),
+        Arc::new(host::Desk(server)),
+        Arc::new(Bucket(storage)),
+        Arc::new(Keys::load(pool, ring).await?),
+        Arc::new(Now(settings.clock.clone())),
+        policy.max_bytes(MAX_FILE),
+    );
+    opened.await.map_err(from_log)
+}
+
+/// The bucket, in the log's words. None only where a restore finds no storage set up:
+/// it is empty then, and nothing can be read from it.
+pub(super) struct Bucket(Option<Storage>);
+
+impl Bucket {
+    fn there(&self) -> Result<&Storage, StoreError> {
+        let missing = || StoreError::Failed("no storage is set up".into());
+        self.0.as_ref().ok_or_else(missing)
+    }
+}
 
 fn fault(fault: Fault) -> StoreError {
     match fault {
         Fault::Exists => StoreError::Exists,
+        Fault::TooLarge => StoreError::TooLarge,
         Fault::Failed => StoreError::Failed("no answer or a refusal".into()),
     }
 }
 
 impl ObjectStore for Bucket {
     async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), StoreError> {
-        self.0.put(key, bytes).await.map_err(fault)
+        self.there()?.put(key, bytes).await.map_err(fault)
     }
     async fn get(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, StoreError> {
-        self.0.get(key, max).await.map_err(fault)
+        self.there()?.get(key, max).await.map_err(fault)
     }
     async fn delete(&self, key: &str) -> Result<(), StoreError> {
-        self.0.delete(key).await.map_err(fault)
+        self.there()?.delete(key).await.map_err(fault)
     }
     async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
-        self.0.list(prefix).await.map_err(fault)
+        match &self.0 {
+            Some(storage) => storage.list(prefix).await.map_err(fault),
+            None => Ok(Vec::new()),
+        }
     }
 }
 
@@ -182,8 +219,7 @@ fn key_context(version: i32) -> Context {
 }
 
 impl Keys {
-    async fn load(state: &State) -> Result<Self> {
-        let ring = state.keys();
+    async fn load(pool: &PgPool, ring: &Keyring) -> Result<Self> {
         for version in [0, 1] {
             let key = Zeroizing::new(rand::random::<[u8; 32]>());
             let text = Zeroizing::new(key.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -192,11 +228,11 @@ impl Keys {
             sqlx::query("INSERT INTO file_keys VALUES ($1, $2) ON CONFLICT DO NOTHING")
                 .bind(version)
                 .bind(sealed.map_err(anyhow::Error::from)?)
-                .execute(state.pool())
+                .execute(pool)
                 .await?;
         }
         let rows: Vec<(i32, String)> = sqlx::query_as("SELECT version, sealed FROM file_keys")
-            .fetch_all(state.pool())
+            .fetch_all(pool)
             .await?;
         let mut keys = BTreeMap::new();
         for (version, sealed) in rows {
@@ -232,6 +268,10 @@ impl KeyProvider for Keys {
     }
 }
 
+/// A restore couldn't bring this back.
+const LOST: &str = "The content of this version was lost before a backup was restored. \
+     Restore an older version, or save the file again.";
+
 /// What the log answers, in words for people.
 fn from_log(e: aulora_files::Error) -> Error {
     use aulora_files::Error as Log;
@@ -247,14 +287,18 @@ fn from_log(e: aulora_files::Error) -> Error {
             Error::conflict("Somebody changed the file meanwhile. Look at it again first.")
         }
         Log::Gone => Error::invalid("The content of that version is no longer kept."),
+        Log::Lost => Error::invalid(LOST),
         Log::StageLost | Log::Unknown => later("That took too long. Try again."),
         Log::Closed => later("Files can't be changed while the server is being restored."),
         Log::Store(_) => later("The file storage didn't answer. Try again."),
         Log::Invalid(why) => Error::invalid(format!("That doesn't work: {why}.")),
         Log::Db(e) => Error::Database(e),
-        e @ (Log::Missing | Log::Altered | Log::NoKey(_) | Log::Host(_) | Log::Migrate(_)) => {
-            Error::Internal(anyhow::anyhow!("the file log: {e}"))
-        }
+        e @ (Log::Missing
+        | Log::Altered
+        | Log::NoKey(_)
+        | Log::Host(_)
+        | Log::Migrate(_)
+        | Log::Losses(_)) => Error::Internal(anyhow::anyhow!("the file log: {e}")),
     }
 }
 
