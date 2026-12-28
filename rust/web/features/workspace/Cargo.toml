@@ -28,6 +28,7 @@ features = [
     "Crypto",
     "Document",
     "Element",
+    "Event",
     "HtmlCanvasElement",
     "HtmlDocument",
     "HtmlElement",
@@ -37,6 +38,7 @@ features = [
     "MediaQueryList",
     "MouseEvent",
     "Navigator",
+    "PointerEvent",
     "TextMetrics",
     "Window",
 ]

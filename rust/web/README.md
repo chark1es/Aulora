@@ -176,8 +176,8 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   [picker](features/workspace/src/emoji_picker.rs) and the list are a part that loads when someone opens the
   picker, types a `:code:`, or in the background. What stays in the first screen is
   [`emojis()`](features/workspace/src/emoji.rs): the ones used last, for reactions, and what finds a code in a
-  text. A new use needs only `<EmojiPicker open on_choose />`. Two different skin tones for two people can't be
-  chosen yet.
+  text. A new use needs only `<EmojiPicker open on_choose />`. A right click, Shift+F10 or a finger that rests on
+  an emoji offers its skin tones, and for two people one each.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
   second. Each hit is read from the server before it is shown. What fills it is in a part of its own. A
   search that comes first says that it waits, and goes on without it if it can't be loaded.

@@ -74,6 +74,11 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   await expect(chip).toContainText("2");
   // The same button, not a new one in its place.
   await expect(chip).toBeFocused();
+  await choose(mine, "Meet at eight", "Who reacted");
+  const reacted = mine.getByRole("dialog", { name: "Who reacted" }).getByRole("list", { name: "👍 2" });
+  await expect(reacted.getByRole("listitem")).toHaveText(["Theo Park", "Mira Solen"]);
+  await mine.keyboard.press("Escape");
+  await expect(reacted).toHaveCount(0);
   await chip.click();
   await expect(chip).toContainText("1");
 
@@ -265,6 +270,19 @@ test("an emoji is found by its code, by its name and by keys", async ({ owner, n
   await search.fill("thumbs up");
   await picker.getByRole("gridcell", { name: "thumbs up, dark skin tone" }).click();
   await expect(field).toHaveValue("Up 🚀!👍🏿 now");
+  // Two people can have a tone each.
+  await open.click();
+  await search.fill("women holding hands");
+  await expect(marked).toHaveAccessibleName(/^women holding hands/);
+  await search.press("Shift+F10");
+  const both = picker.getByRole("group", { name: "With these skin tones" });
+  await expect(both.getByRole("button").first()).toBeFocused();
+  await both.getByRole("button", { name: "All emojis" }).click();
+  await expect(both).toHaveCount(0);
+  await expect(search).toBeFocused();
+  await picker.getByRole("gridcell", { name: /^women holding hands/ }).click({ button: "right" });
+  await both.getByRole("button", { name: "women holding hands, light and dark skin tones" }).click();
+  await expect(field).toHaveValue("Up 🚀!👍🏿👩🏻‍🤝‍👩🏿 now");
   await field.press("Enter");
 
   await row(page, "Up 🚀!").getByRole("button", { name: /^Actions for/ }).click();

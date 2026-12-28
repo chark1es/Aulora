@@ -360,7 +360,7 @@ dialog::backdrop { background: var(--scrim); }
 .emoji-strip { display: flex; flex-wrap: wrap; gap: 0.125rem; }
 .emoji-strip .icon-button { font-size: 1.125rem; }
 .emoji-grid {
-  position: relative; height: 18.75rem; overflow-y: auto;
+  position: relative; height: 18.75rem; overflow-y: auto; -webkit-user-select: none; user-select: none;
   overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 0.5rem;
 }
 .emoji-grid > div { position: relative; }

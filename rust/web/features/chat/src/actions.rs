@@ -3,6 +3,7 @@
 use crate::{
     dialogs::{Late, late},
     line::Line,
+    reactors::ReactorList,
     room::Room,
 };
 use aulora_api::{
@@ -28,6 +29,7 @@ enum Action {
     Edit,
     Pin,
     Unpin,
+    Reactions,
     CopyText,
     CopyLink,
     Delete,
@@ -41,6 +43,7 @@ impl Action {
             Self::Edit => "Edit",
             Self::Pin => "Pin",
             Self::Unpin => "Unpin",
+            Self::Reactions => "Who reacted",
             Self::CopyText => "Copy text",
             Self::CopyLink => "Copy link",
             Self::Delete => "Delete",
@@ -53,6 +56,7 @@ impl Action {
             Self::OpenThread => icons::COMMENT,
             Self::Edit => icons::EDIT,
             Self::Pin | Self::Unpin => icons::PIN,
+            Self::Reactions => icons::PEOPLE,
             Self::CopyText => icons::COPY,
             Self::CopyLink => icons::LINK,
             Self::Delete => icons::TRASH,
@@ -71,6 +75,8 @@ pub struct Actions {
     edited: RwSignal<String>,
     problem: RwSignal<Option<String>>,
     deleting: RwSignal<bool>,
+    /// Shows who reacted.
+    reacted: RwSignal<bool>,
     menu: Menu,
     /// The message that the next one replies to.
     pub quoting: RwSignal<Option<Message>>,
@@ -89,6 +95,7 @@ impl Actions {
             edited: RwSignal::new(String::new()),
             problem: RwSignal::new(None),
             deleting: RwSignal::new(false),
+            reacted: RwSignal::new(false),
             menu: Menu::default(),
             quoting: RwSignal::new(None),
             writing: NodeRef::new(),
@@ -142,11 +149,16 @@ impl Actions {
     fn offered(&self) -> Vec<Action> {
         let threads = !self.in_thread
             && self.may(|r, m| m.system.is_none() && (m.replies.is_some() || r.reply(m).is_ok()));
-        let (pinned, words) = self.message.with(|m| {
+        let (pinned, words, reacted) = self.message.with(|m| {
             let m = m.as_ref();
+            let reacted = m.is_some_and(|m| !m.reactions.is_empty());
             let words = m.and_then(|m| m.body.as_ref());
             let pinned = m.is_some_and(|m| m.pinned_at.is_some());
-            (pinned, words.is_some_and(|words| !words.is_empty()))
+            (
+                pinned,
+                words.is_some_and(|words| !words.is_empty()),
+                reacted,
+            )
         });
         let pin = if pinned { Action::Unpin } else { Action::Pin };
         [
@@ -154,6 +166,7 @@ impl Actions {
             (Action::OpenThread, threads),
             (Action::Edit, self.may(|r, m| r.edit(m).is_ok())),
             (pin, self.may(|r, m| r.pin(m).is_ok())),
+            (Action::Reactions, reacted),
             (Action::CopyText, words),
             (Action::CopyLink, true),
             (Action::Delete, self.may(|r, m| r.delete(m).is_ok())),
@@ -191,6 +204,7 @@ impl Actions {
                 let message = message.id;
                 run(shell, Pin { message, pinned }, |()| {});
             }
+            Action::Reactions => self.reacted.set(true),
             Action::CopyText => copy(shell, message.body.unwrap_or_default()),
             Action::CopyLink => {
                 let route = Route::Message {
@@ -209,7 +223,12 @@ impl Actions {
 /// The menu is here at once, and the dialogs come with the first one that is opened.
 #[component]
 pub fn ActionDialogs(actions: Actions) -> impl IntoView {
-    let opens = vec![actions.choosing, actions.editing, actions.deleting];
+    let opens = vec![
+        actions.choosing,
+        actions.editing,
+        actions.deleting,
+        actions.reacted,
+    ];
     let dialogs = late(actions.room.shell, opens, Late::Message(Box::new(actions)));
     view! {
         {actions.menu.draw()}
@@ -228,6 +247,7 @@ pub(crate) fn MessageDialogs(actions: Actions) -> impl IntoView {
         edited,
         problem,
         deleting,
+        reacted,
         ..
     } = actions;
     let shell = room.shell;
@@ -323,6 +343,7 @@ pub(crate) fn MessageDialogs(actions: Actions) -> impl IntoView {
             </div>
         </Dialog>
         <EmojiPicker open=picking on_choose=Callback::new(react) />
+        <ReactorList shell open=reacted message />
         <Dialog open=editing title="Edit message">
             <form on:submit=save>
                 <TextArea label="Text" value=edited />
