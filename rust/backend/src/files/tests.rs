@@ -987,3 +987,30 @@ async fn many_questions_about_versions_dont_stop_the_server() {
     }
     world.server.close().await;
 }
+
+/// What fetching a Google copy again asks first, and any import from Google Drive that is
+/// repeated. It gives its connection back before the log takes one.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_repeated_imports_dont_stop_the_server() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let save: String = sqlx::query_scalar(
+        "SELECT save_id FROM file_receipts WHERE file_id = $1 AND revision_id = $2",
+    )
+    .bind(file(1).as_str())
+    .bind(made.revision)
+    .fetch_one(world.server.state.pool())
+    .await
+    .unwrap();
+    let (caller, _) = world.server.sign_in("mira").await;
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..40 {
+        let (state, caller, save) = (world.server.state.clone(), caller.clone(), save.clone());
+        asked.spawn(async move { picked::done(&state, &caller, &file(1), &save).await });
+    }
+    let all = tokio::time::timeout(std::time::Duration::from_secs(20), asked.join_all());
+    for saved in all.await.expect("they wait for each other") {
+        assert_eq!(saved.unwrap().unwrap().revision, made.revision);
+    }
+    world.server.close().await;
+}

@@ -2,8 +2,11 @@
 //! much as a desktop does in a large workspace. `rust-devices.yml` runs this by hand.
 mod support;
 
-use aulora_api::{Client, Server, access::UpdateSettings};
-use aulora_backend::{execute, modules};
+use aulora_api::{
+    Client, Query, Server,
+    access::{GetSettings, UpdateSettings},
+};
+use aulora_backend::{execute, modules, query};
 use serde_json::json;
 use std::time::{Duration, Instant};
 use support::{Fixture, Socket, call, server_with};
@@ -94,11 +97,26 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
         waiting.spawn(async move {
             socket.send(&Client::Ping).await;
             while socket.next().await.expect("the server closed the socket") != Server::Pong {}
-            changed.elapsed()
+            (changed.elapsed(), socket)
         });
     }
-    let mut times = waiting.join_all().await;
+    // Somebody else goes on working meanwhile.
+    let mut others = Vec::new();
+    let (mut times, mut quiet) = (Vec::new(), Vec::new());
+    while times.len() < devices {
+        let asked = Instant::now();
+        let settings = query(&server.state, &owner, GetSettings::NAME, json!({})).await;
+        settings.expect("the server was too busy to answer");
+        others.push(asked.elapsed());
+        while let Some(done) = waiting.try_join_next() {
+            let (time, socket) = done.unwrap();
+            times.push(time);
+            quiet.push(socket);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     times.sort();
+    others.sort();
     let after = transactions(&server).await;
     println!(
         "devices: {devices} with {STREAMS} streams each, {} connections to the database",
@@ -112,5 +130,19 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
         percentile(&times, 100)
     );
     println!("devices: it took {} transactions", after - before);
+    println!(
+        "devices: somebody else was answered after {} ms (half), {} ms (95%), {} ms (all) meanwhile",
+        percentile(&others, 50),
+        percentile(&others, 95),
+        percentile(&others, 100)
+    );
+    // Every quiet socket checks its access each 30 seconds, also if nothing happens.
+    let before = transactions(&server).await;
+    let started = Instant::now();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let checks = transactions(&server).await - before;
+    let each_second = checks as f64 / started.elapsed().as_secs_f64();
+    println!("devices: at rest they need {each_second:.0} transactions a second");
+    drop(quiet);
     server.close().await;
 }

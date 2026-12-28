@@ -259,6 +259,21 @@ other. A desktop follows up to 180 in a large workspace. [Rust devices](../.gith
 it by hand: how long the devices are held up, and how many transactions it takes. Record its numbers with the benchmark
 of M5, before and after streams of one kind are authorized together.
 
+**What would be good enough**, written down before anything was measured. For 1,000 devices on a machine of CI, with
+four processors and Postgres on the same one:
+
+| Number | Good enough | Why |
+| --- | --- | --- |
+| A device is held up, 95% | 3 seconds | As long as a revoking command waits anyway. Longer looks as if the app hangs |
+| The same, all | 8 seconds | An app that sent something and hears nothing for 10 seconds takes the connection for lost and makes a new one. Then all of them would begin again |
+| Somebody else is answered meanwhile, 95% | 500 ms | One change must not slow down people who have nothing to do with it |
+| The same, all | 2 seconds | Beyond 5 the server says that it is busy |
+| Transactions at rest | 1,000 a second, one for each device | Each takes about 2 ms, so this keeps 2 of 32 connections busy. Today it should be six times as many: 181 checks for each device every 30 seconds |
+| Closed sockets | None | The measurement fails then. A single check that waits for more than 2 seconds closes its socket |
+
+If 200 devices miss one of these, it has to be fixed before 2.0. If only 1,000 do, the largest size that holds goes into
+the guide for operators, and the fix can follow.
+
 ## The bundled push relay serves no UnifiedPush
 
 `push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
