@@ -262,3 +262,16 @@ since d7bc9fa5. With an image that has that check, or with a relay in Rust:
 - change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
 - let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
 - change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
+
+## Verified links that open the phone apps (A09)
+
+**Today, as in 1.x:** the browser returns from a provider to `aulora://auth/callback`. On Android another app can
+claim that scheme too, but the code in the link works once, for two minutes, and only with a verifier that never
+leaves the app that began. On the iPhone, the system gives the answer only to that app.
+
+**What verified links need:** the app lists every domain when it is built, and each of those servers publishes
+`apple-app-site-association` and `assetlinks.json`. People choose their own domains, so a build from the stores can't
+know them. A common domain of the project's would work, but every sign-in would pass through it.
+
+**Proposal:** don't build them. Take `Return::Link` and `/auth/return` out before 2.0, because no client asks for them,
+and note at A09 that they were dropped. An operator who builds their own apps could add them later.
