@@ -440,12 +440,13 @@ impl Client {
         {
             return None;
         }
-        let channel = live.and_then(|live| live.channel.as_ref());
+        // The engine knows it from the answer already. The stream can say it later.
+        let channel = snapshot.and_then(|call| Id::new(call.channel.as_ref()?.0.as_str()));
         Some(Call {
             account: number,
             title: match self.meeting_in(number, &view) {
                 Some(meeting) => meeting.title.clone(),
-                None => title(account, channel),
+                None => title(account, channel.as_ref()),
             },
             state: match view.phase {
                 Phase::Connected => None,

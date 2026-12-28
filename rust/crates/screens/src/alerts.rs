@@ -20,7 +20,7 @@ pub use crate::reach::Allowed;
 use crate::{
     Client, Pane,
     calling::Act,
-    chat::{Hint, Room},
+    chat::Room,
     lasting,
     reach::{Known, Reach},
     rooms::Errand,

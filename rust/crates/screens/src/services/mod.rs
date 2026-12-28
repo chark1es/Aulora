@@ -691,11 +691,12 @@ impl Client {
 
     /// Goes in for whoever waited at a door that is open now. Only while they look at the phone:
     /// a system gives nobody the microphone behind another app, and nobody should be in a meeting
-    /// without knowing it.
-    fn enter_opened(&mut self) {
+    /// without knowing it. False if nothing has happened.
+    pub(crate) fn enter_opened(&mut self) -> bool {
         if !self.is_shown || self.accounts.enter().is_some() {
-            return;
+            return false;
         }
+        let mut has_acted = false;
         for (account, meeting) in std::mem::take(&mut self.entering) {
             let Some(own) = self.accounts.account(account) else {
                 continue;
@@ -708,6 +709,7 @@ impl Client {
                 self.entering.push((account, meeting));
                 continue;
             }
+            has_acted = true;
             let planned = meetings.map(|meetings| meetings.planned());
             let now = time(own, self.now);
             let door = planned.and_then(|planned| planned.door(&meeting, now));
@@ -723,6 +725,7 @@ impl Client {
                 self.join_meeting(account, &meeting);
             }
         }
+        has_acted
     }
 
     // Behind the screens.
@@ -767,7 +770,6 @@ impl Client {
             out.extend(self.accounts.ask_names(account, names));
             out.extend(self.take(outcome));
         }
-        self.enter_opened();
         out
     }
 

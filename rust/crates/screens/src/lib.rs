@@ -384,6 +384,11 @@ impl Client {
             out.extend(self.sync(now));
             let told = self.accounts.told();
             if told.is_empty() {
+                // Only now: the connection may just have turned out to be gone, and then what
+                // this phone knows about a door can be old.
+                if self.enter_opened() {
+                    continue;
+                }
                 let ahead = self.look_ahead(now);
                 if ahead.is_empty() && self.rooms.says.is_empty() {
                     let notices = self.look_at_notices(now);
