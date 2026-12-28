@@ -31,12 +31,7 @@ pub fn parts_are(cell: &UIView, parts: &[&UIView]) {
             part
         })
         .collect();
-    elements_are(cell, &parts);
-}
-
-/// The same if some of them are no views, but a `UIAccessibilityElement`.
-pub fn elements_are(cell: &UIView, parts: &[&AnyObject]) {
-    let parts = NSArray::from_slice(parts);
+    let parts = NSArray::from_slice(&parts);
     // SAFETY: a property of every object, which takes a list of objects. The view says that this
     // is the main thread.
     let () = unsafe { msg_send![cell, setAccessibilityElements: &*parts] };

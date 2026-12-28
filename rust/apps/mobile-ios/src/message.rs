@@ -16,16 +16,15 @@ use aulora_ui_uikit::theme::{
 };
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
     NSArray, NSAttributedStringKey, NSDate, NSDateFormatter, NSDateFormatterStyle,
-    NSMutableAttributedString, NSNumber, NSRange, NSRect, NSString, ns_string,
+    NSMutableAttributedString, NSNumber, NSRange, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSBackgroundColorAttributeName, NSFontAttributeName, NSForegroundColorAttributeName,
     NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSUnderlineStyle,
-    NSUnderlineStyleAttributeName, UIAccessibilityConvertFrameToScreenCoordinates,
-    UIAccessibilityElement, UIAccessibilityTraitButton, UIButton, UIButtonConfiguration,
+    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIButton, UIButtonConfiguration,
     UIButtonConfigurationTitleAlignment, UIControl, UIControlEvents, UIFontTextStyle,
     UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UIImageView, UILabel,
     UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment, UITableViewCell,
@@ -40,6 +39,8 @@ use crate::touches;
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
 const HINT: &str = "Shows what you can do";
+/// Between two lines of a message, in points.
+const LINES: f64 = 2.;
 /// How large the picture beside a name is.
 const FACE: f64 = 28.;
 
@@ -63,8 +64,10 @@ struct Parts {
     /// What links to GitHub lead to.
     cards: Retained<UIStackView>,
     state: Retained<UILabel>,
-    /// The words of the message for VoiceOver, where it finds a player beside them.
+    /// Everything above the files. For VoiceOver it is the message, where a player stands below.
     spoken: Retained<Spoken>,
+    /// How high that is at least beside a player, also in a message without any words.
+    least: Retained<NSLayoutConstraint>,
 }
 
 /// The parts that are buttons.
@@ -128,61 +131,51 @@ define_class!(
     }
 );
 
-struct SpokenIvars {
-    choose: RefCell<Option<Action>>,
-    /// It goes from the top of the first to the top of the second, whatever is in the row.
-    content: Retained<UIView>,
-    files: Retained<UIView>,
-}
-
 define_class!(
-    // SAFETY: UIAccessibilityElement can be subclassed, and its designated initializer is called.
-    // No Drop here.
-    #[unsafe(super(UIAccessibilityElement))]
+    // SAFETY: UIStackView can be subclassed, and nothing of its layout is overridden. No Drop here.
+    #[unsafe(super(UIStackView))]
     #[thread_kind = MainThreadOnly]
     #[name = "AuloraSpoken"]
-    #[ivars = SpokenIvars]
+    #[ivars = RefCell<Option<Action>>]
     struct Spoken;
 
     impl Spoken {
-        /// VoiceOver chooses it. A finger goes to the row, because this is no view. A view that
-        /// lets fingers through is one that iOS 26 doesn't find under them either.
+        /// VoiceOver chooses it. A finger goes on to the row, which it is a part of.
         #[unsafe(method(accessibilityActivate))]
         fn chosen(&self) -> bool {
-            let choose = self.ivars().choose.borrow().clone();
+            let choose = self.ivars().borrow().clone();
             if let Some(choose) = &choose {
                 app::act(choose, &Typed::default());
             }
             choose.is_some()
         }
-
-        /// Above the players, so that a finger of someone with VoiceOver finds both. Asked each
-        /// time, because the row can have moved or grown.
-        #[unsafe(method(accessibilityFrame))]
-        fn place(&self) -> NSRect {
-            let SpokenIvars { content, files, .. } = self.ivars();
-            let mut place = content.bounds();
-            let end = content.convertRect_fromView(files.bounds(), Some(files));
-            place.size.height = (end.origin.y - place.origin.y).max(TARGET / 2.);
-            UIAccessibilityConvertFrameToScreenCoordinates(place, content)
-        }
     }
 );
 
 impl Spoken {
-    fn new(cell: &Message, files: &UIView, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(SpokenIvars {
-            choose: RefCell::default(),
-            content: cell.contentView(),
-            files: files.retain(),
-        });
-        // SAFETY: the designated initializer. It doesn't keep the cell, which owns this.
-        let this: Retained<Self> =
-            unsafe { msg_send![super(this), initWithAccessibilityContainer: cell] };
+    /// The text of the message has to be in it. iOS 26 finds no element under a finger that only
+    /// lies beside or over what is drawn there.
+    fn new(parts: &[&UIView], mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RefCell::default());
+        // SAFETY: UIView's plain initializer.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        this.setAxis(UILayoutConstraintAxis::Vertical);
+        this.setSpacing(LINES);
+        for part in parts {
+            this.addArrangedSubview(part);
+        }
         // SAFETY: a constant on every iOS.
-        this.setAccessibilityTraits(unsafe { UIAccessibilityTraitButton });
-        this.setAccessibilityHint(Some(&string(HINT)));
+        this.setAccessibilityTraits(unsafe { UIAccessibilityTraitButton }, mtm);
+        this.setAccessibilityHint(Some(&string(HINT)), mtm);
         this
+    }
+
+    /// Whether it is an element of its own, with these words, or only a part of the row.
+    fn says(&self, words: Option<&NSString>, choose: Option<Action>) {
+        let mtm = self.mtm();
+        self.ivars().replace(choose);
+        self.setIsAccessibilityElement(words.is_some(), mtm);
+        self.setAccessibilityLabel(words, mtm);
     }
 }
 
@@ -318,17 +311,26 @@ impl Message {
         };
         let empty = ns_string!("");
         let (reactions, reactions_row) = names(mtm);
-        let files = UIStackView::new(mtm);
+        let (day, new) = (
+            label(empty, small, 0, |p| p.text_muted, mtm),
+            label(empty, small, 0, |p| p.accent_text, mtm),
+        );
+        let (top, quote) = (UIStackView::new(mtm), UIStackView::new(mtm));
+        let body = label(empty, plain, 0, |p| p.text, mtm);
+        let spoken = Spoken::new(&[&day, &new, &top, &quote, &body], mtm);
+        let least = spoken.heightAnchor();
+        let least = least.constraintGreaterThanOrEqualToConstant(TARGET / 2.);
         let parts = Parts {
-            day: label(empty, small, 0, |p| p.text_muted, mtm),
-            new: label(empty, small, 0, |p| p.accent_text, mtm),
-            top: UIStackView::new(mtm),
+            day,
+            new,
+            top,
             face: UIImageView::new(mtm),
             head: label(empty, strong, 0, |p| p.accent_text, mtm),
-            quote: UIStackView::new(mtm),
-            body: label(empty, plain, 0, |p| p.text, mtm),
-            spoken: Spoken::new(self, &files, mtm),
-            files,
+            quote,
+            body,
+            spoken,
+            least,
+            files: UIStackView::new(mtm),
             going: label(empty, small, 0, |p| p.text_muted, mtm),
             notes: label(empty, small, 0, |p| p.text_muted, mtm),
             reactions,
@@ -355,13 +357,9 @@ impl Message {
         parts.files.setHidden(true);
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
-        column.setSpacing(2.);
-        let rows: [&UIView; 12] = [
-            &parts.day,
-            &parts.new,
-            &parts.top,
-            &parts.quote,
-            &parts.body,
+        column.setSpacing(LINES);
+        let rows: [&UIView; 8] = [
+            &parts.spoken,
             &parts.files,
             &parts.going,
             &parts.cards,
@@ -580,17 +578,25 @@ impl Message {
         let has_players = !players.is_empty();
         self.setIsAccessibilityElement(!has_players, mtm);
         self.setAccessibilityLabel((!has_players).then_some(words), mtm);
+        let above: [&UIView; 5] = [
+            &parts.day,
+            &parts.new,
+            &parts.top,
+            &parts.quote,
+            &parts.body,
+        ];
+        let is_empty = above.iter().all(|part| part.isHidden());
+        parts.spoken.setHidden(is_empty && !has_players);
+        parts.least.setActive(has_players);
         if !has_players {
-            parts.spoken.ivars().choose.take();
-            return;
+            return parts.spoken.says(None, None);
         }
-        parts.spoken.setAccessibilityLabel(Some(words));
         let choose = Action::Message(room.clone(), said.message.clone(), Does::Choose);
-        parts.spoken.ivars().choose.replace(Some(choose));
-        let first: &AnyObject = &parts.spoken;
+        parts.spoken.says(Some(words), Some(choose));
+        let first: &UIView = &parts.spoken;
         let mut all = vec![first];
-        all.extend(players.into_iter().map(|player| player as &AnyObject));
-        speech::elements_are(self, &all);
+        all.extend(players);
+        speech::parts_are(self, &all);
     }
 
     /// Sets everything each time, because the cell may have shown another message.
@@ -608,7 +614,7 @@ impl Message {
             for part in [&parts.body, &parts.going, &parts.notes, &parts.state] {
                 put(part, None);
             }
-            parts.spoken.ivars().choose.take();
+            parts.spoken.says(None, None);
             self.setIsAccessibilityElement(true, mtm);
             self.setAccessibilityLabel(None, mtm);
             return;
