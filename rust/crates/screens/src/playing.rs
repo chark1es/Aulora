@@ -1,8 +1,8 @@
 //! The film or the sound that someone plays, in the row of its message or on its own screen, or one
-//! of Drive on the screen of the file. There is one at most, so a new one ends the last one by itself. It is loaded into a copy of its own,
-//! and its bytes decide whether a player of the system gets it. That begins as soon as the parts
-//! are here that it needs, and says which one it waits for. The copy has no name on the disk, and
-//! is gone with whoever plays it.
+//! of Drive on the screen of the file. There is one at most, so a new one ends the last one by
+//! itself. It is loaded into a copy of its own, and its bytes decide whether a player of the system
+//! gets it. That begins as soon as the parts are here that it needs, and says which one it waits
+//! for. The copy has no name on the disk, and is gone with whoever plays it.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
@@ -386,10 +386,10 @@ impl Client {
     /// Of a file in a message. Nothing for one that no player could have.
     pub(crate) fn how_it_plays(&self, account: u64, file: &Id, kind: Option<Of>) -> Option<Stage> {
         kind.filter(|kind| matches!(kind, Of::Video | Of::Sound))?;
-        Some(self.stage(account, &What::message(file)))
+        Some(self.stage_of(account, &What::message(file)))
     }
 
-    fn stage(&self, account: u64, file: &What) -> Stage {
+    fn stage_of(&self, account: u64, file: &What) -> Stage {
         let own = self.playing.as_ref().filter(|own| own.is(account, file));
         let Some(own) = own else { return Stage::Idle };
         match &own.state {
@@ -406,7 +406,7 @@ impl Client {
 
     /// Puts the button and the player onto the screen of a film or a sound in Drive.
     pub(crate) fn with_player(&self, account: u64, file: &What, view: &mut View) {
-        let stage = self.stage(account, file);
+        let stage = self.stage_of(account, file);
         if let Some((does, label)) = stage.press(account, file) {
             let button = match stage {
                 Stage::Idle => Button::main(does, label),
