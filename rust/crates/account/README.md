@@ -49,6 +49,11 @@ An app gives `Server` a `Trust`, which has to be as strict as the system.
 `Step`: what was told, and a page to open. What other threads bring comes through its callback as `Happened`,
 from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::handle`.
 
+- **A server that never stops sending** must not take the app away from the others. `Desk::handle` takes at most 32
+  events at once. If there are more, `Step::more` says so: give the windows a moment before the next one. Whatever else
+  waits, such as signing out, comes before the rest. If more than 64 MiB of one connection wait for the app, that
+  connection ends, and the next one goes on from the last event that the app has seen. That limit holds on phones too,
+  but `Net::events` still hands them everything at once.
 - **Sign-ins** have an entry each in the key store, because Windows takes 2,560 bytes for one. One more entry
   lists them, and names an entry before it is written. A file without content, `signed-in`, says that there is
   something in the key store. So a computer without one never waits for it, and someone there stays signed in
