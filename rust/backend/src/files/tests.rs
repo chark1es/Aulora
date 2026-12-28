@@ -524,15 +524,27 @@ async fn a_device_learns_with_one_question_what_it_has_to_forget() {
     assert_eq!(ask("mira").await.unwrap(), [3, 2, 1].map(file));
     // One that is somebody else's and one that was never there are the same.
     assert_eq!(ask("theo").await.unwrap(), [2, 1].map(file));
+    // It says the same as opening each of them, also for a channel that not everybody is in.
+    world.make("mira", 4, secret(), vec![]).await;
+    for user in ["mira", "theo", "vera", "owner"] {
+        let mut open = vec![];
+        for n in [4, 3, 2, 1] {
+            if world.open(user, n).await.is_ok() {
+                open.push(file(n));
+            }
+        }
+        assert_eq!(ask(user).await.unwrap(), open, "{user}");
+    }
+    assert_eq!(ask("theo").await.unwrap(), [4, 2, 1].map(file));
     let share = Share {
         file: file(2),
         people: vec![],
     };
     world.run("mira", share).await.unwrap();
-    assert_eq!(ask("theo").await.unwrap(), [file(1)]);
+    assert_eq!(ask("theo").await.unwrap(), [4, 1].map(file));
     let gone = Delete { file: file(1) };
     world.run("mira", gone).await.unwrap();
-    assert!(ask("theo").await.unwrap().is_empty());
+    assert_eq!(ask("theo").await.unwrap(), [file(4)]);
     assert_eq!(ask("stranger").await.unwrap_err().code, Code::Denied);
     let many = Readable {
         files: vec![file(1); 201],

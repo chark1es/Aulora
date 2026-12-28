@@ -74,12 +74,12 @@ pub(crate) fn file(name: &str, revision: i64) -> Value {
     })
 }
 
-fn opened(file: Value) -> Value {
+pub(crate) fn opened(file: Value) -> Value {
     json!({"file": file, "way": "edit_original", "reason": null, "url": "/v2/files/content/a",
         "links": []})
 }
 
-fn part(revision: i64, parts: usize, text: &str) -> Value {
+pub(crate) fn part(revision: i64, parts: usize, text: &str) -> Value {
     let content = Content::Text(Text {
         kind: TextKind::Text,
         text: vec![text.into()],
@@ -488,10 +488,25 @@ fn a_moment_of_connection_is_enough_to_forget_files_that_nobody_may_read_any_mor
     app.passes(5_000);
     let kept = |app: &App| ["a", "b"].map(|name| app.drive.kept(&id(name)));
     assert_eq!(kept(&app), [Some(false); 2]);
-    // Nobody answers this time. That takes nothing away.
+    // Only a real answer takes anything away: not a server that is too busy or too old for the
+    // question, nor something else in its place.
+    let others = [
+        no(Code::Unavailable),
+        no(Code::Invalid),
+        no(Code::NotFound),
+        Ok(json!({"files": []})),
+        Ok(Value::Null),
+    ];
+    for other in others {
+        app.cut();
+        app.welcome(2);
+        app.answer("Readable", other);
+        assert_eq!(kept(&app), [Some(false); 2]);
+    }
+    // And none at all before the connection is gone again.
     app.cut();
     app.welcome(2);
-    app.answer("Readable", no(Code::Unavailable));
+    app.cut();
     assert_eq!(kept(&app), [Some(false); 2]);
     // A few seconds after the last look, and with one question for all of them.
     app.cut();
@@ -505,6 +520,58 @@ fn a_moment_of_connection_is_enough_to_forget_files_that_nobody_may_read_any_mor
         app.call(|drive, now| drive.open_file(&id(name), now));
         assert_eq!(app.sheet(name).content().is_some(), there, "{name}");
     }
+}
+
+#[test]
+fn what_nobody_has_saved_is_offered_before_a_file_is_forgotten() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    app.cut();
+    edit_a(&mut app, "my words");
+    app.passes(5_000);
+    let mut app = App {
+        slow: true,
+        ..App::on(app.store)
+    };
+    // The server answers before the device has read what was typed.
+    let can = Can {
+        edit: true,
+        pdf: Pdf::Server,
+    };
+    let (drive, first) = Drive::new(id("mira"), can, chance());
+    app.drive = drive;
+    app.take(first);
+    app.welcome(2);
+    while app.has("Readable") == 0 {
+        let job = app.jobs.pop_front().expect("the list of kept files");
+        app.store(job);
+    }
+    assert!(app.drive.file(&id("a")).unwrap().unsaved().is_none());
+    app.answer("Readable", Ok(json!([])));
+    assert_eq!(app.drive.kept(&id("a")), Some(false), "not yet");
+    app.catch_up();
+    let rescued = app.drive.rescued().iter().map(|it| it.text.as_str());
+    assert_eq!(rescued.collect::<Vec<_>>(), ["my words"]);
+    assert_eq!(app.drive.kept(&id("a")), None);
+
+    // Whoever has only taken something out has no words to copy, and is told all the same.
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    app.cut();
+    let less = Edits::Text(vec![TextEdit {
+        start: 0,
+        end: 5,
+        seen: "tiles".into(),
+        new: String::new(),
+    }]);
+    app.with(|drive, now| drive.edit(&id("a"), less, now))
+        .unwrap();
+    app.welcome(2);
+    app.says.clear();
+    app.answer("Readable", Ok(json!([])));
+    assert!(app.drive.rescued().is_empty());
+    let told = |say: &Say| matches!(say, Say::Tell(why) if why.contains("is lost"));
+    assert!(app.says.iter().any(told), "{:?}", app.says);
 }
 
 #[test]
