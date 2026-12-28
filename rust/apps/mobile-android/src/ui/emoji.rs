@@ -514,6 +514,9 @@ impl Screen for Emojis {
         add(env, &row, &heading, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         // The cells come when it is filled, because their number can change.
         let cells = LinearLayout::new(env, context)?;
+        // Android would line up their letters. ☺️ has other ones than the rest, so all others would
+        // stand a pixel lower, and be cut off there.
+        cells.set_baseline_aligned(env, false)?;
         add(env, &row, &cells, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         Ok(row.into())
     }
