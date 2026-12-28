@@ -351,6 +351,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | The search looked only at the first 500 members. | It looks at all of them. | Larger workspaces | Nothing |
 | Someone in a timeout could change their bio, avatar and status text. | They can't. The choice between online, idle, Do Not Disturb and invisible still works. | People in a timeout | Nothing |
 | The apps couldn't change the account's name. | They can. It needs `ChangeOwnNickname`, like the nickname. | People who want another name | Nothing |
+| If someone changed the same private note on two devices, the last one won, and the other words were gone. | The second device sees both and chooses. | People who write notes on several devices | Nothing |
 | A private note had no limit on the server. | New ones have at most 10,000 characters. Imported ones stay. | Nobody. The apps stopped at 1,000. | Nothing |
 | One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
 

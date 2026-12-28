@@ -196,7 +196,7 @@ fn a_note_survives_the_end_of_the_app() {
     assert_eq!(field.fill.unwrap().text, "Moves in May");
     phone.button(&paper, "Save");
     assert_eq!(phone.args("people.write_note")["body"], "Moves in May");
-    phone.finish("people.write_note", Value::Null);
+    phone.finish("people.write_note", json!(1));
     assert!(status(&mut phone.client).contains("saved"));
     assert!(phone.sheet(&paper).buttons.is_empty());
 }

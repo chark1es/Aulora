@@ -138,6 +138,7 @@ pub struct Note {
     pub about: Id,
     /// `None` if it can't be opened, which is damage and not an empty note.
     pub body: Option<String>,
+    /// Another one after every change, so it also says which version this is.
     pub updated_at: i64,
 }
 
@@ -187,9 +188,15 @@ requests! { Command:
     }
     /// A private note about a member. Nobody else can read it. An empty one is
     /// removed. The caller's other devices get the event `note` on `user:<id>`.
-    WriteNote("people.write_note") -> () {
+    ///
+    /// `seen` is the [`Note::updated_at`] of the note that this one replaces, and nothing if
+    /// there was none. If another device has changed, made or removed the note since, this is a
+    /// [`Code::Conflict`](crate::Code::Conflict), and nothing is written. Returns the new time,
+    /// or nothing if the note is gone.
+    WriteNote("people.write_note") -> Option<i64> {
         about: Id,
         body: String,
+        seen: Option<i64>,
     }
 }
 
