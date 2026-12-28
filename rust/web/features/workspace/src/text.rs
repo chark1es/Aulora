@@ -180,11 +180,22 @@ fn line(item: document::Item, on_tick: Option<Callback<Tick>>) -> AnyView {
 
 /// A page has its own headings above these.
 fn heading(level: u8, text: Vec<Span>) -> AnyView {
-    let level = level.clamp(2, 6).to_string();
-    view! {
-        <p class="heading" role="heading" aria-level=level dir="auto">
-            {spans(text, None)}
-        </p>
+    let words = spans(text, None);
+    macro_rules! heading {
+        ($tag:ident) => {
+            view! {
+                <$tag class="heading" dir="auto">
+                    {words}
+                </$tag>
+            }
+            .into_any()
+        };
     }
-    .into_any()
+    match level {
+        0..=2 => heading!(h2),
+        3 => heading!(h3),
+        4 => heading!(h4),
+        5 => heading!(h5),
+        _ => heading!(h6),
+    }
 }
