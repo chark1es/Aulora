@@ -738,6 +738,7 @@ dependencies = [
  "aulora-client-chat",
  "aulora-client-files",
  "aulora-conversation",
+ "aulora-feature",
  "aulora-preferences",
  "aulora-storage",
  "aulora-tokens",
@@ -781,6 +782,23 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "aulora-feature"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "aulora-ui-gpui",
+ "gpui",
+ "serde_json",
 ]
 
 [[package]]
