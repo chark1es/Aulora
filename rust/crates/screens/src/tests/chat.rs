@@ -444,7 +444,7 @@ fn a_name_is_offered_and_completed() {
     ]);
     answer(&mut phone, "/v2/query/people.by_id", people);
     let offers = phone.board().field.offers;
-    let names: Vec<_> = offers.iter().map(|one| (&*one.name, one.kind)).collect();
+    let names: Vec<_> = offers.iter().map(|one| (&*one.name, &*one.kind)).collect();
     assert_eq!(names, [("@Nina Solberg", "person")]);
 
     phone.call(|client, now| client.complete(&room, 0, now));
@@ -461,7 +461,10 @@ fn a_name_is_offered_and_completed() {
     phone.write("#gen");
     caret(&mut phone, 4);
     let offers = phone.board().field.offers;
-    assert_eq!((&*offers[0].name, offers[0].kind), ("#general", "channel"));
+    assert_eq!(
+        (&*offers[0].name, &*offers[0].kind),
+        ("#general", "channel")
+    );
     caret(&mut phone, 0);
     assert!(phone.board().field.offers.is_empty());
 }
