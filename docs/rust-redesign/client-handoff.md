@@ -41,16 +41,15 @@ only goes with the last account. Otherwise the desktop says where it is, for peo
 The desktop names the workspaces on its first page. Unsent messages can be copied there, and after signing in also put
 into their conversation, where the person sends them.
 
-**Whoever skipped 1.9.2** has none of these files. On phones,
+**1.9.2 won't be published** (decided on 28 December 2026), so in practice nobody has these files. On phones,
 [`aulora-from-1x-phone`](../../rust/crates/from-1x-phone/README.md) reads the older store of 1.x itself, once, also
-because 1.9.1 leaves neither file. The desktop doesn't: the updater of 1.x always goes through 1.9.2, so this only
-happens to somebody who installs 2.0 by hand over an older app. Its workspaces and unsent messages are then only in the
-old web view's store. So:
+because 1.9.1 leaves neither file. The desktop doesn't: the workspaces and unsent messages of an older app are only in
+the old web view's store. So:
 
 - 2.0 and its installers delete nothing of it, not even after somebody deletes an account in 2.0. Only the Windows
   uninstaller does, if somebody ticks the box for it.
-- The first page of the app says that there was an earlier one, that it may have unsent messages, and how to get them:
-  install 1.9.2 over 2.0, open it once, and install 2.0 again. 2.0 looks for the files at every start.
+- The first page of the app says that there was an earlier one, that it may have unsent messages, and that they are still
+  on this computer. It leads to no other version.
 - The [download page](releasing-2.md#where-servers-and-apps-look) asks people to send first what they have written.
 
 ## `profiles.json`

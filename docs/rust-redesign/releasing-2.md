@@ -142,25 +142,9 @@ None of this has to happen before 2.0. It is for the servers and apps that run 1
 
 ## What a person with 1.x sees
 
-**This needs 1.9.2, which isn't out, and 2.0 doesn't wait for it.** Without it, somebody with a 1.x app installs 2.0 by
-hand from the page `apps-stable`, signs in again and may lose messages that they never sent.
-[Beside Aulora 2](../releases.md#beside-aulora-2) is the contract with 1.9.2. In short:
-
-**While the server moves** it requires 2.0.0 but still runs 1.x. Apps from 1.9.2 on say "This server is moving" and
-offer nothing. If the move is called off, nobody has the wrong app.
-
-**Once it has moved**, it says that it is a 2.x, and each app asks for the update. People can export unsent messages
-there.
-
-| System | From 1.9.2 on | Before 1.9.2 |
-| --- | --- | --- |
-| Mac, Windows, AppImage | "Update now" fetches 2.0 from `apps-stable`, restarts, and the workspaces are there. If it fails, "Get Aulora 2" opens the page | "Update now" brings the newest 1.x. The same screen comes again, and then as on the left |
-| Debian package | The same, after the system's question for a password | The same |
-| Android, iPhone, iPad | "Get Aulora 2" opens the page, and from there the channel of 2.x | "Open store" brings the newest 1.x, and then as on the left |
-| Browser | "Reload to update" loads the 2.0 page, because it has the same address | The same |
-
-Everybody signs in again. 2.0 finds the saved workspaces by itself. **Workspaces that haven't moved open only in a
-browser from then on**, which 1.9.2 says before the update.
+**1.9.2 won't be published** (decided on 28 December 2026). So a 1.x app never leads anybody to 2.0. Whoever has one
+installs 2.0 by hand from the page `apps-stable` and signs in at a server of 2.0. Messages that they never sent stay in
+the old app's folder. Their old server and the old apps go on beside it.
 
 A server with a preview such as `2.0.0-rc.1` sends people to `apps-stable` too. Before 2.0.0 that page doesn't exist,
 so give testers their app yourself.
@@ -186,7 +170,7 @@ codes and build numbers have to be above every one that 1.x will still use**, be
 one that it may have. 1.x counts its workflow runs, so begin at 1000000.
 
 The APK of the release is no way out for people who have the app from Google Play: Google signs that one with another key,
-so they would have to uninstall it first, and lose what 1.9.2 kept for 2.0.
+so they would have to uninstall it first.
 
 ## The other platforms
 

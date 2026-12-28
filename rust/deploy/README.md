@@ -163,7 +163,8 @@ own.
 
 ## Moving from Aulora 1
 
-[Moving your server](../../docs/moving-to-2.md) leads through it, step by step. What the commands do:
+**Only rehearsals work, and nothing else is planned:** a real move needs release 1.9.2, which won't be published.
+[Its guide](../../docs/moving-to-2.md) stays for the code that is there. What the commands do:
 
 - `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, limits, the nightly
   backup, a storage or LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what

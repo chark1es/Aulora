@@ -229,13 +229,14 @@ sign-in stops the move.
 
 ## Moving to the new app
 
-[The handoff](client-handoff.md) has what 1.9.2 leaves for 2.0, and how the apps read it.
+1.9.2 won't be published, so nobody brings anything along but what the phones find by themselves.
+[The handoff](client-handoff.md) has the details.
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | The apps could use a server at an address with a path, such as `https://example.com/team`, if a proxy was made for it. | A server has a host of its own, or a port. | People with such a workspace. The desktop names it and says to ask for the new address. | Give the server a host of its own before the move. |
 | The apps could use `http://` in the local network and over Tailscale. | Only for a server on the same device. Everything else needs `https://`. | The same | [Set up a certificate](../../rust/deploy/README.md#tls-and-addresses). |
-| Every version read its own store. | The desktop reads only what 1.9.2 has written down. | Whoever installs 2.0 by hand over an older app. The first page says how to get workspaces and unsent messages back. | Tell people to update to 1.9.2 first. |
+| Every version read its own store. | The desktop doesn't read that of an older app. | Whoever installs 2.0 over one. The first page says that unsent messages are still on the computer. | Tell people to send what they have written, and the address of the workspace. |
 
 ## Chat
 

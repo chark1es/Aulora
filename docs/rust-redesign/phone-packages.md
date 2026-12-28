@@ -48,7 +48,7 @@ Aulora's servers belong to other people.
 
 ## What 1.x left on the phone
 
-1.9.2 leaves [two files](client-handoff.md) for 2.0: the saved workspaces, and drafts with unsent messages. **The apps
+1.9.2 would have left [two files](client-handoff.md) for 2.0, but it won't be published: the saved workspaces, and drafts with unsent messages. **The apps
 don't read them yet.** One shared crate will, for desktop and phones. Until then people type the address again.
 
 | What those files don't have | At the update |

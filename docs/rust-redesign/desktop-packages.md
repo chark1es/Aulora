@@ -44,8 +44,7 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
       accepted. Otherwise the notarization is refused
 - [ ] `release-signing` allows the tags `aulora-*` beside `main`, and has a reviewer
 - [ ] The Windows installer stays without a signature, as in 1.x. Windows then warns people who install it by hand
-- [ ] The oldest systems. Up to 1.9.1 the updater asks nobody, and 1.9.2 holds 2.0 back where it can't run. Nobody
-      has started 2.0 on one of them yet:
+- [ ] The oldest systems. Nobody has started 2.0 on one of them yet:
 
       | | 1.x | 2.0, as the packages are made now |
       | --- | --- | --- |
@@ -66,9 +65,9 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
 - **The updater checks nothing else.** Not the system's version, not the processor's features, not whether the
   new app starts. A computer that ran 1.x but can't run 2.0 loses its app. 2.0 needs more than 1.x did: macOS 12
   instead of 10.15, and Windows 10 version 1809. So `needs` in
-  [`parts.json`](../../rust/deploy/release/parts.json) goes into the feed, and **1.9.2 compares it with the
-  system before it offers 2.0.** Apps before 1.9.2 never see this feed. On Windows the installer refuses too,
-  but a Mac takes every bundle.
+  [`parts.json`](../../rust/deploy/release/parts.json) goes into the feed, and 2.0 compares it with the system before it
+  offers a newer version. Apps of 1.x never see this feed. On Windows the installer refuses too, but a Mac takes every
+  bundle.
 - **It doesn't go back.** Once the new package is in place, 1.x is gone.
 - **Data stays**, because no installer touches it. 2.0 keeps its own in `dev.spwnd.aulora/2`, inside of 1.x's folder and
   apart from its files. Whoever goes back finds everything as it was. 2.0 reads `migration/v1` in the folder of `dev.spwnd.aulora`
@@ -107,7 +106,7 @@ version of NSIS and the same values. It changes nothing if the old app doesn't e
 10, version 1809. In that case it starts the old app again.
 
 **What remains:** an update doesn't run the old uninstaller, so ours removes the folder `legal` of 1.x itself. WebView2 belongs to the system and stays. The data of the old
-web view stays in `%LOCALAPPDATA%\dev.spwnd.aulora`, and 2.0 needs it once for people who never started 1.9.2.
+web view stays in `%LOCALAPPDATA%\dev.spwnd.aulora`, and it has what somebody never sent.
 
 1.x's installers have no Windows signature. The updater doesn't ask for one.
 
