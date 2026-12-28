@@ -8,8 +8,13 @@ use aulora_api::{
 };
 use aulora_web_shell::{Shell, pause};
 use aulora_web_ui::{Dialog, For, Show};
-use leptos::{html, prelude::*, task::spawn_local};
+use leptos::{
+    ev::{ErrorEvent, Event},
+    prelude::*,
+    task::spawn_local,
+};
 use std::time::Duration;
+use web_sys::HtmlMediaElement;
 
 /// The ones of a whole screen are asked for together.
 const GATHER: Duration = Duration::from_millis(30);
@@ -18,6 +23,8 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// busy with the other pictures of the same channel.
 const BUSY: Duration = Duration::from_secs(2);
 const TRIES: u8 = 3;
+/// What fails after so long fails for another reason: the address has ended once more.
+const LASTED_MS: u64 = 60 * 1000;
 /// An address ends after five minutes.
 const FRESH_MS: u64 = 4 * 60 * 1000;
 
@@ -235,8 +242,14 @@ fn one(
     let source = RwSignal::new(small.unwrap_or(file.url));
     // Its address has ended, or this browser can't show it. One more try tells.
     let tries = StoredValue::new(0_u8);
+    let tried_at = StoredValue::new(0_u64);
     let broken = RwSignal::new(false);
-    let renew = move |then: Callback<()>| {
+    let renew = move || {
+        let now = known.shell.live().clock();
+        if now > tried_at.get_value() + LASTED_MS {
+            tries.set_value(0);
+        }
+        tried_at.set_value(now);
         tries.update_value(|tries| *tries += 1);
         let tried = tries.get_value();
         if tried > TRIES {
@@ -261,15 +274,11 @@ fn one(
                 }
             });
             match address {
-                Some(address) => {
-                    source.set(address);
-                    then.run(());
-                }
+                Some(address) => source.set(address),
                 None => broken.set(true),
             }
         });
     };
-    let nothing = Callback::new(|()| {});
     let picture = move || {
         let room = sides.with_value(|sides| sides.as_ref().and_then(room));
         let room = room.unwrap_or_else(|| "auto".into());
@@ -289,58 +298,52 @@ fn one(
                     height=height
                     style:width=room
                     loading="lazy"
-                    on:error=move |_| renew(nothing)
+                    on:error=move |_| renew()
                 />
             </button>
         }
         .into_any()
     };
-    // Goes on where it was, with the new address.
+    // A film or a sound goes on where it was, with the new address. The browser begins at 0 with
+    // each one and stands still, and before it knows the length there is no other place.
+    let resume = StoredValue::new(None::<f64>);
+    let again = move |event: ErrorEvent| {
+        let player: HtmlMediaElement = event_target(&event);
+        // Until the next one is here, it says nothing about the one that played.
+        if resume.with_value(Option::is_none) {
+            resume.set_value(Some(player.current_time()));
+            player.set_autoplay(!player.paused());
+        }
+        renew();
+    };
+    let goes_on = move |event: Event| {
+        if let Some(at) = resume.try_update_value(Option::take).flatten() {
+            event_target::<HtmlMediaElement>(&event).set_current_time(at);
+        }
+    };
     let sound = move || {
-        let node = NodeRef::<html::Audio>::new();
-        let again = move |_| {
-            let at = node
-                .get_untracked()
-                .map_or(0., |player| player.current_time());
-            renew(Callback::new(move |()| {
-                if let Some(player) = node.get_untracked() {
-                    player.set_current_time(at);
-                }
-            }));
-        };
         view! {
             <audio
                 controls=true
                 preload="metadata"
                 aria-label=title.get_value()
-                node_ref=node
                 src=move || source.get()
                 on:error=again
+                on:loadedmetadata=goes_on
             ></audio>
         }
         .into_any()
     };
     let film = move || {
-        let node = NodeRef::<html::Video>::new();
-        let again = move |_| {
-            let at = node
-                .get_untracked()
-                .map_or(0., |player| player.current_time());
-            renew(Callback::new(move |()| {
-                if let Some(player) = node.get_untracked() {
-                    player.set_current_time(at);
-                }
-            }));
-        };
         view! {
             <video
                 controls=true
                 playsinline=true
                 preload="metadata"
                 aria-label=title.get_value()
-                node_ref=node
                 src=move || source.get()
                 on:error=again
+                on:loadedmetadata=goes_on
             ></video>
         }
         .into_any()

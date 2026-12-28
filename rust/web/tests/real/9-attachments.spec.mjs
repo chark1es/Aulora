@@ -13,7 +13,7 @@ import {
   view,
   write,
 } from "./people.mjs";
-import { png } from "./pictures.mjs";
+import { png, quiet } from "./pictures.mjs";
 
 const picture = (name = "lake.png") => ({ name, mimeType: "image/png", buffer: png(1200, 800) });
 const text = (name, body) => ({ name, mimeType: "text/plain", buffer: Buffer.from(body) });
@@ -396,4 +396,40 @@ test("a card takes files and gives them back", async ({ owner }) => {
   await expect(files).toHaveCount(0);
   expect((await owner.ask("board.card", { card })).files).toEqual([]);
   await owner.run("board.delete", { board });
+});
+
+test("a sound goes on where it was once its address has ended", async ({ owner, newChannel }) => {
+  const id = await newChannel("sounds");
+  const page = await owner.open(`/chat/${id}`);
+  await pick(view(page), [{ name: "waves.wav", mimeType: "audio/wav", buffer: quiet(60) }]);
+  await expect(tray(page).getByText("Ready")).toHaveCount(1);
+  await write(page, "Listen to this");
+  const player = row(page, "Listen to this").getByLabel("waves.wav", { exact: true });
+  await expect.poll(() => player.evaluate((one) => Math.round(one.duration))).toBe(60);
+  /** What a browser says when the server doesn't take the address any more. */
+  const ends = () => player.evaluate((one) => one.dispatchEvent(new Event("error")));
+  const now = () =>
+    player.evaluate((one) => ({ src: one.src, at: one.currentTime, stands: one.paused }));
+  await player.evaluate(async (one) => {
+    // Every browser lets a page play what nobody hears.
+    one.muted = true;
+    one.currentTime = 20;
+    await one.play();
+  });
+  const first = await now();
+  await ends();
+  await expect.poll(async () => (await now()).src).not.toBe(first.src);
+  await expect.poll(async () => (await now()).at).toBeGreaterThanOrEqual(20);
+  await expect.poll(async () => (await now()).stands).toBe(false);
+
+  // Whoever has stopped it doesn't hear it begin by itself.
+  await player.evaluate((one) => {
+    one.pause();
+    one.currentTime = 40;
+  });
+  const second = await now();
+  await ends();
+  await expect.poll(async () => (await now()).src).not.toBe(second.src);
+  await expect.poll(async () => (await now()).at).toBe(40);
+  expect((await now()).stands).toBe(true);
 });
