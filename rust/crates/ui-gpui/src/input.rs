@@ -91,6 +91,9 @@ pub(super) struct TextInput {
     /// How many lines show at most. A field of one never holds a line break, and
     /// scrolls to the side.
     pub(super) rows: usize,
+    /// Enter begins a new line, as in a document. Elsewhere it is for what is around the
+    /// field, such as sending.
+    pub(super) enters: bool,
     /// Up and Down belong to a list beside the field for now.
     pub(super) lends_arrows: bool,
     /// Files in the clipboard are for what is around the field.
@@ -175,7 +178,7 @@ impl TextInput {
 
     /// The order of the current text on screen. A key can arrive before an edit
     /// is painted, so shape the text again when the last layout is out of date.
-    fn lines(&self, window: &Window, cx: &App) -> Lines {
+    fn lines(&self, window: &Window, cx: &App) -> Rc<Lines> {
         if let Some(shaped) = self.last_layout.as_ref().filter(|it| it.fits(self)) {
             return shaped.visual();
         }
@@ -752,6 +755,7 @@ pub(super) fn field(
         leading: false,
         marked_range: None,
         rows: 1,
+        enters: false,
         lends_arrows: false,
         leaves_files: false,
         hidden: false,
@@ -809,6 +813,7 @@ pub(super) fn bind(cx: &mut App) {
         KeyBinding::new("shift-up", SelectUp, Some("TextArea")),
         KeyBinding::new("shift-down", SelectDown, Some("TextArea")),
         KeyBinding::new("shift-enter", NewLine, Some("TextArea")),
+        KeyBinding::new("enter", NewLine, Some("TextPage")),
     ]);
     // Alt with an arrow is Back and Forward outside macOS.
     if cfg!(target_os = "macos") {
@@ -847,6 +852,28 @@ pub(super) fn bind(cx: &mut App) {
 }
 
 impl TextInput {
+    /// Takes text that changed elsewhere, and leaves the lines where they are. `chosen` is what
+    /// is selected in it then, or where the caret is. Undo forgets what was typed before: it
+    /// would bring back what somebody else has changed since.
+    pub(super) fn take_over(
+        &mut self,
+        value: SharedString,
+        chosen: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.content == value || self.marked_range.is_some() {
+            return;
+        }
+        let reversed = self.selection_reversed;
+        // Most paragraphs are the same, and don't have to be shaped again.
+        let layout = self.last_layout.take();
+        self.rejoin(value, 0, cx);
+        self.last_layout = layout;
+        self.selected_range = self.part(chosen);
+        self.selection_reversed = reversed && !self.selected_range.is_empty();
+        self.follow = false;
+    }
+
     /// Takes text that was joined with a change from elsewhere, and leaves the
     /// caret after what was typed here.
     pub(super) fn rejoin(&mut self, value: SharedString, caret: usize, cx: &mut Context<Self>) {
@@ -874,6 +901,27 @@ impl TextInput {
             && let Some(text) = self.accepted(text)
         {
             self.replace(Some(range), &text, Kind::Whole, window, cx);
+        }
+    }
+
+    /// What is selected, or an empty part where the caret is. Nothing while an input method
+    /// is composing.
+    pub(super) fn chosen(&self) -> Option<Range<usize>> {
+        let composing = self.marked_range.is_some();
+        (!composing).then(|| self.selected_range.clone())
+    }
+
+    /// The nearest part of the text that there is, without half of a character.
+    pub(super) fn part(&self, part: Range<usize>) -> Range<usize> {
+        let whole = |at: usize| self.content.floor_char_boundary(at);
+        whole(part.start)..whole(part.end.max(part.start))
+    }
+
+    pub(super) fn choose(&mut self, part: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+        let part = self.part(part);
+        self.move_to(part.start, window, cx);
+        if !part.is_empty() {
+            self.select_to(part.end, window, cx);
         }
     }
 
