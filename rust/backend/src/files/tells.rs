@@ -14,11 +14,14 @@ use aulora_api::{
     files::{self as api, Finding, Format, Saved, Told},
 };
 use aulora_client_clean::{Outcome, plan};
+use aulora_files::Revision;
 use std::{collections::BTreeSet, io::Cursor};
 
 /// More versions, or more bytes in all, aren't looked at.
 const MOST_VERSIONS: usize = 100;
 const MOST_BYTES: i64 = 200 * 1024 * 1024;
+/// More of them aren't even listed.
+const MOST_LISTED: usize = 1_000;
 
 const NOT_CLEAN: &str = "The place and camera data can't be removed from this file.";
 const NO_PICTURE: &str = "Only pictures can be copied without place and camera data.";
@@ -78,6 +81,28 @@ fn both(a: Finding, b: Finding) -> Finding {
     }
 }
 
+/// The older versions to look at, the latest first, and whether that is all of them. Nobody can
+/// open one whose content is gone, and the same content says the same.
+fn to_look_at(mut versions: Vec<Revision>, head: &Revision) -> (Vec<Revision>, bool) {
+    versions.retain(|own| own.retained && !own.lost);
+    versions.sort_by_key(|own| std::cmp::Reverse(own.id));
+    let mut known = BTreeSet::from([head.digest.clone()]);
+    versions.retain(|own| known.insert(own.digest.clone()));
+    let mut bytes = 0;
+    let fits = |own: &Revision| {
+        bytes += own.length;
+        bytes <= MOST_BYTES
+    };
+    let count = versions.len();
+    let picked: Vec<Revision> = versions
+        .into_iter()
+        .take(MOST_VERSIONS)
+        .take_while(fits)
+        .collect();
+    let whole = picked.len() == count;
+    (picked, whole)
+}
+
 async fn throttle(state: &State, caller: &Caller) -> Result<()> {
     let mut db = state.pool().acquire().await?;
     let key = format!("files.tells:{}", caller.user);
@@ -99,41 +124,30 @@ impl Act for api::GetTells {
         if !is_picture(format(state, &self.file).await?) {
             return Ok(told);
         }
-        let mut versions = Vec::new();
+        let _room = state.files().room().await?;
+        // The current one for itself: the list begins with the oldest, and can be cut.
+        if head.retained && !head.lost {
+            let bytes = version(state, &actor, &self.file, head.id).await?;
+            told.current = finding(outcome(bytes).await.0.as_ref());
+        }
+        let mut versions: Vec<Revision> = Vec::new();
         loop {
-            let after = versions
-                .last()
-                .map_or(0, |last: &aulora_files::Revision| last.id);
+            let after = versions.last().map_or(0, |last| last.id);
             let more = log.history(&actor, file, after).await.map_err(from_log)?;
-            let is_last = more.is_empty();
+            if more.is_empty() {
+                break;
+            }
             versions.extend(more);
-            if is_last || versions.len() > 10 * MOST_VERSIONS {
+            if versions.len() > MOST_LISTED {
+                told.older.unsure = true;
                 break;
             }
         }
-        // The current one first, and then the latest.
-        versions.sort_by_key(|own| (own.id != head.id, std::cmp::Reverse(own.id)));
-        let _room = state.files().room().await?;
-        let (mut looked, mut read) = (BTreeSet::new(), 0);
-        for own in versions {
-            // Nobody can open one whose content is gone, and the same content says the same.
-            if !own.retained || own.lost || !looked.insert(own.digest) {
-                continue;
-            }
-            let is_head = own.id == head.id;
-            read += own.length;
-            let found = if looked.len() > MOST_VERSIONS || (read > MOST_BYTES && !is_head) {
-                finding(None)
-            } else {
-                let bytes = version(state, &actor, &self.file, own.id).await?;
-                finding(outcome(bytes).await.0.as_ref())
-            };
-            let part = if is_head {
-                &mut told.current
-            } else {
-                &mut told.older
-            };
-            *part = both(*part, found);
+        let (picked, whole) = to_look_at(versions, &head);
+        told.older.unsure |= !whole;
+        for own in picked {
+            let bytes = version(state, &actor, &self.file, own.id).await?;
+            told.older = both(told.older, finding(outcome(bytes).await.0.as_ref()));
         }
         Ok(told)
     }
@@ -206,6 +220,51 @@ mod tests {
             assert_eq!(back, odd);
         }
         assert!(finding(None).unsure);
+    }
+
+    fn revision(id: i64, digest: u8, length: i64) -> Revision {
+        Revision {
+            id,
+            parents: vec![],
+            author: "mira".into(),
+            digest: vec![digest],
+            length,
+            created_at: id,
+            retained: true,
+            lost: false,
+        }
+    }
+
+    #[test]
+    fn versions_that_are_left_out_are_never_passed_over() {
+        let head = revision(9, 1, 5);
+        let ids = |(all, whole): (Vec<Revision>, bool)| {
+            (all.iter().map(|own| own.id).collect::<Vec<_>>(), whole)
+        };
+        // The same content once, not that of the current one, and nothing that is gone.
+        let gone = Revision {
+            retained: false,
+            ..revision(4, 4, 5)
+        };
+        let all = vec![
+            revision(1, 2, 5),
+            revision(2, 1, 5),
+            revision(3, 2, 5),
+            gone,
+        ];
+        assert_eq!(ids(to_look_at(all, &head)), (vec![3], true));
+        // Too large together, or too many: the latest are looked at, and it says that some aren't.
+        let large = vec![revision(1, 2, 5), revision(2, 3, MOST_BYTES)];
+        assert_eq!(ids(to_look_at(large, &head)), (vec![2], false));
+        let many = (0..=MOST_VERSIONS as i64).map(|id| Revision {
+            digest: id.to_be_bytes().to_vec(),
+            ..revision(id, 0, 1)
+        });
+        let (picked, whole) = to_look_at(many.collect(), &head);
+        assert_eq!(
+            (picked.len(), picked[0].id, whole),
+            (MOST_VERSIONS, 100, false)
+        );
     }
 
     #[test]

@@ -134,6 +134,7 @@ async fn a_cleaned_copy_is_shared_and_the_original_stays() {
     assert_eq!(world.bytes("mira", 1, first.head).await, original);
     let hidden = world.tells("theo", 1).await.unwrap_err();
     assert_eq!(hidden.code, Code::NotFound);
+    world.server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -155,6 +156,7 @@ async fn an_older_version_still_says_where_it_was() {
     world.act("mira", &copy).await.unwrap();
     let told = world.tells("mira", 2).await.unwrap();
     assert_eq!((told.current, told.older), (NOTHING, NOTHING));
+    world.server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -179,6 +181,7 @@ async fn what_cannot_be_looked_at_is_not_passed_off_as_clean() {
     let copy = world.copy(3, text.head, 4, FilePlace::Private);
     let refused = world.act("mira", &copy).await.unwrap_err();
     assert_eq!(refused.code, Code::Invalid);
+    world.server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -205,4 +208,5 @@ async fn a_copy_needs_the_right_to_add_files_where_it_goes() {
     world.run("mira", Delete { file: file(1) }).await;
     let gone = world.tells("mira", 1).await.unwrap_err();
     assert_eq!(gone.code, Code::NotFound);
+    world.server.close().await;
 }
