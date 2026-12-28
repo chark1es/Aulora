@@ -335,7 +335,7 @@ impl Client {
         let live = live.into_iter().flat_map(|calls| calls.live());
         let each = live.filter_map(|call| {
             let many = call.participants.len();
-            let words = format!("{} in a call", words::people(many));
+            let words = format!("{} in a call", words::people_in(many));
             Some((call.channel.clone()?, words)).filter(|_| many > 0)
         });
         each.collect()
