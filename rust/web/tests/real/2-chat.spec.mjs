@@ -221,6 +221,10 @@ test("a slow answer about what is unread doesn't lose the place", async ({
   answer();
   await view(page).getByRole("button", { name: "Go to the first unread message" }).click();
   await expect(row(page, /line 1(?!\d)/)).toContainText("New");
+  // Now it counts what is read, up to the end.
+  await expect(row(page, /line 1(?!\d)/)).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(row(page, "line 30")).toBeInViewport();
   await expect.poll(async () => (await read()).unread).toBe(0);
 });
 
@@ -324,6 +328,23 @@ test("a draft survives a reload, and an unsent message survives an outage", asyn
     from: { type: "newest" },
   });
   expect(held.map((m) => m.body)).toEqual(["written without a connection", "and a second one"]);
+});
+
+test("the first words on a new device survive closing the tab at once", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("first-words");
+  await owner.say(id, "What do you think?");
+  const page = await theo.open(`/chat/${id}`);
+  await composer(page).fill("half a thought");
+  const closed = page.waitForEvent("close");
+  await page.close({ runBeforeUnload: true });
+  await closed;
+  const next = await theo.open(`/chat/${id}`);
+  await expect(composer(next)).toHaveValue("half a thought");
 });
 
 /** Writes many messages in one channel, and checks what the server has then. */
