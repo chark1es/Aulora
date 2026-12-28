@@ -7,6 +7,7 @@ use aulora_api::{
     access::Permission,
     chat::{Archive, ChannelSnapshot, MAX_MESSAGES, Message, MessagesById},
 };
+use aulora_client_chat::ById;
 use aulora_storage::ArchivePage;
 use aulora_web_client::{Link, StreamUpdate};
 use aulora_web_shell::{Route, Shell, pause};
@@ -14,7 +15,7 @@ use aulora_web_ui::{Dialog, TextField};
 use aulora_web_workspace::{Workspace, chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
-use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 /// Filling the index can wait until the page has settled.
 const START: Duration = Duration::from_secs(5);
@@ -31,7 +32,7 @@ pub struct Index {
     workspace: Workspace,
     running: StoredValue<bool>,
     /// The last message that each channel had when it was brought up to date.
-    visited: StoredValue<BTreeMap<Id, Option<i64>>>,
+    visited: StoredValue<ById<Option<i64>>>,
     /// Channels that are searched in full, and all of them.
     progress: RwSignal<(usize, usize)>,
 }
@@ -48,14 +49,14 @@ pub(crate) fn begin(shell: Shell) {
     let index = Index {
         workspace: workspace(),
         running: StoredValue::new(false),
-        visited: StoredValue::new(BTreeMap::new()),
+        visited: StoredValue::new(ById::new()),
         progress: RwSignal::new((0, 0)),
     };
     INDEX.set(Some(index));
     let (account, link) = (shell.account(), shell.link());
     let ready = Memo::new(move |_| account.get().filter(|_| link.get() == Link::Online));
     Effect::new(move |_| {
-        index.visited.update_value(BTreeMap::clear);
+        index.visited.update_value(ById::clear);
         if ready.get().is_some() {
             set_timeout(move || index.run(), START);
         }
