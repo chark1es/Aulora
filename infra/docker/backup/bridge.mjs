@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { shareDone, timeLeft } from "./backfill-pace.mjs";
 import { dbNameFor, timestamp } from "./backup-plan.mjs";
 import {
   buildManifest,
@@ -26,6 +27,21 @@ const TIMEOUT_MS = Number(env.BRIDGE_DRAIN_TIMEOUT ?? 900) * 1000;
 /** Jobs due sooner than this may finish first; later ones are held by the freeze. */
 const DUE_SOON_MS = 5 * 60_000;
 const HOLD_BATCH = 100;
+/** A page can be refused because somebody writes to the same rows at that moment. */
+const MOST_REFUSALS = 5;
+/** What the operator reads about each backfill. */
+const ABOUT = new Map([
+  ["memberRoles", "which roles each member has"],
+  ["attachmentScopes", "to which channel the files of old messages belong"],
+  ["memberCount", "how many members there are"],
+  ["instanceCounters", "how many files, channels and devices there are"],
+  ["ownerIds", "who the owners are"],
+  ["ownerDeletions", "an owner's account whose deletion has begun"],
+  ["setupMigrations", "one-time changes, which ./deploy.sh makes"],
+  ["encryptionKey", "which encryption key is in use, which ./deploy.sh registers"],
+]);
+/** These go page by page. The server does one a minute, so this command runs them itself. */
+const PAGED = new Set(["memberRoles", "attachmentScopes"]);
 /** Wakes and emails. 2.0 doesn't need them, and a busy server never runs out of them. */
 const DELIVERY = /^(notifications|email)(\.js)?:/;
 
@@ -70,6 +86,59 @@ function unfinished(readiness) {
   return Object.entries(readiness.backfills)
     .filter(([, complete]) => complete !== true)
     .map(([key]) => key);
+}
+
+function described(key) {
+  return `${key} (${ABOUT.get(key) ?? "a one-time change"})`;
+}
+
+/** Runs the next pages of one backfill, and returns whether it got any further. */
+function drive(key, begun) {
+  const place = call("bridge:driveBackfill", { key });
+  const moved = place.done || place.processed !== begun.processed;
+  begun.processed = place.processed;
+  const share = shareDone(place);
+  begun.share ??= share;
+  const told = [`${place.processed.toLocaleString("en-US")} rows`];
+  if (place.done) told.push("finished");
+  else told.push(timeLeft(begun.share, share, Date.now() - begun.at));
+  log(`backfill ${described(key)}: ${told.filter((text) => text !== "").join(", ")}`);
+  return moved;
+}
+
+/** Waits for every backfill, and gives up only if nothing has moved for a long time. */
+async function finishBackfills() {
+  const begun = new Map([...PAGED].map((key) => [key, { at: Date.now(), share: null }]));
+  let movedAt = Date.now();
+  let refusals = 0;
+  for (;;) {
+    const waiting = unfinished(call("bridge:readiness"));
+    if (waiting.length === 0) return;
+    let moved = false;
+    for (const key of waiting.filter((name) => PAGED.has(name))) {
+      try {
+        moved = drive(key, begun.get(key)) || moved;
+        refusals = 0;
+      } catch (error) {
+        refusals++;
+        if (refusals >= MOST_REFUSALS) throw error;
+        log("the server refused a page, which can happen while people write. Trying again");
+      }
+    }
+    if (moved) {
+      movedAt = Date.now();
+      continue;
+    }
+    if (Date.now() - movedAt >= TIMEOUT_MS) {
+      throw new Error(
+        `nothing has moved for ${Math.round(TIMEOUT_MS / 60_000)} minutes. Unfinished: ` +
+          `${waiting.map(described).join(", ")}. Read the engine's log. ` +
+          "What is done stays done, so the command can be run again",
+      );
+    }
+    log(`waiting for: ${waiting.map(described).join(", ")}`);
+    await sleep(POLL_MS);
+  }
 }
 
 /** Polls `check` until it returns nothing left to wait for. */
@@ -150,8 +219,10 @@ function status() {
   const readiness = call("bridge:readiness");
   const jobs = scanJobs().filter((job) => job.state !== "failed");
   log(`server ${readiness.version}, phase ${readiness.freeze.phase}`);
+  const rows = new Map(readiness.migrations.progress.map((row) => [row.key, row.processed]));
   for (const [key, complete] of Object.entries(readiness.backfills)) {
-    log(`backfill ${key}: ${complete ? "finished" : "NOT finished"}`);
+    const read = rows.has(key) ? ` (${rows.get(key)} rows)` : "";
+    log(`backfill ${key}: ${complete ? "finished" : "NOT finished"}${read}`);
   }
   log(`${jobs.length} scheduled jobs`);
 }
@@ -159,7 +230,7 @@ function status() {
 async function prepare() {
   call("maintenance:backfillMemberCount");
   call("maintenance:backfillInstanceCounters");
-  await waitFor("backfills", () => unfinished(call("bridge:readiness")));
+  await finishBackfills();
   log("every backfill has finished");
 }
 

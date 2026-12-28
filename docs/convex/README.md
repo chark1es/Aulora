@@ -276,6 +276,11 @@ No deploy/setup invocation is needed. Retries of the current backfill resume the
 last committed page. Existing member writers maintain reverse
 links while the role backfill runs.
 
+`bridge prepare`, the first step of the move to Aulora 2.0, doesn't wait for the
+ticks. It runs the same mutations through `bridge.driveBackfill`, twenty pages at
+a time. A tick beside it does no harm: both read and write the same progress row,
+so one of two transactions runs again and takes the next page.
+
 Attachment repair skips deleted messages, missing files, board files, and already
 scoped files. An unscoped file is shared only when its uploader is the legacy
 message author; foreign-author references remain private and increment
