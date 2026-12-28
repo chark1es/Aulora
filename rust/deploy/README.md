@@ -134,7 +134,9 @@ stays for old data. Move `vault-unseal.json` to another machine, because whoever
 the key. After a restart, Vault stays closed until `auloractl vault unseal`. The server waits for it: it
 answers everything with 503, says why at `/health/ready` and in `doctor`, and serves within seconds once
 Vault is open. The same goes for any key manager that can't be reached. If it refuses the token or
-doesn't know the key, the server ends and says so. Backups need no key and go on.
+doesn't know the key, the server ends and says so. If only an older key version is missing, the server
+serves what it can, keeps trying, and reads that version's data as soon as the key is there. Backups need
+no key and go on.
 
 ## Publishing a release
 

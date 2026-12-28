@@ -15,8 +15,13 @@ use tokio::{
     sync::{oneshot, watch},
 };
 
-const FIRST: Duration = Duration::from_secs(1);
+/// The pause before a key manager is asked again, and [`longer`] each time.
+pub(crate) const FIRST: Duration = Duration::from_secs(1);
 const LONGEST: Duration = Duration::from_secs(10);
+
+pub(crate) fn longer(pause: Duration) -> Duration {
+    (pause * 2).min(LONGEST)
+}
 
 /// Like [`start`], and listens. While the encryption key is away it tries again
 /// and again. Every other error ends it, because waiting wouldn't help. `None`
@@ -56,7 +61,7 @@ pub async fn start_serving(
             () = tokio::time::sleep(delay) => {}
             () = &mut stop => return Ok(None),
         }
-        delay = (delay * 2).min(LONGEST);
+        delay = longer(delay);
         match start(pool.clone(), settings.clone(), features()).await {
             Ok((router, state)) => {
                 eprintln!("the encryption key is there");

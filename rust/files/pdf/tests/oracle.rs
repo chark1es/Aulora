@@ -4,10 +4,14 @@
 
 mod common;
 mod fixtures;
+#[path = "fixtures/marks.rs"]
+mod marks;
 #[path = "fixtures/random.rs"]
 mod random;
+#[path = "fixtures/typed.rs"]
+mod typed;
 
-use aulora_pdf::{Document, Highlight, Limits};
+use aulora_pdf::{Document, Flatten, Highlight, Limits, Mark};
 use common::*;
 use fixtures::cases;
 use fixtures::document::{Sheet, file, mixed};
@@ -131,5 +135,60 @@ fn bent_documents() {
             document.pages(),
             &asked,
         );
+    }
+}
+
+/// Ink, a comment and a highlight on every page of each kind, and the copy
+/// with them drawn in.
+#[test]
+#[ignore = "writes cases for the oracle"]
+fn marks_and_flattened_copies() {
+    for form in FORMS {
+        let before = file(&mixed()).build(form);
+        let document = open(&before);
+        let mut asked = Vec::new();
+        for page in document.pages() {
+            // Moved to where every page shows them.
+            let (dx, dy) = (page.crop.left + 10.0, page.crop.bottom + 10.0);
+            let mut ink = marks::ink(page.number, "ink");
+            for point in ink.strokes.iter_mut().flatten() {
+                point.x += dx;
+                point.y += dy;
+            }
+            let mut comment = marks::comment(page.number, "comment");
+            comment.at.x += dx;
+            comment.at.y += dy;
+            asked.extend([Mark::Ink(ink), Mark::Comment(comment)]);
+        }
+        let after = document.annotate(&seen(&document), &asked).unwrap().bytes;
+        let pages = document.pages();
+        let name = format!("marks-{form:?}");
+        cases::marked(&out(), &name, &before, &after, pages, &asked);
+
+        let lines = over_each(&mixed(), "line").into_iter();
+        asked.extend(lines.map(Mark::Highlight));
+        let marked = document.annotate(&seen(&document), &asked).unwrap().bytes;
+        for comments in [false, true] {
+            let flat = open(&marked).flatten(Flatten { comments }).unwrap();
+            let every: Vec<usize> = (0..pages.len()).collect();
+            let name = format!("flat-{form:?}-{comments}");
+            cases::flat(&out(), &name, &marked, &flat.bytes, &every, flat.kept);
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes cases for the oracle"]
+fn text_of_each_kind() {
+    let mut files = Vec::new();
+    for form in FORMS {
+        files.push((format!("text-typed-{form:?}"), typed::build(form)));
+        files.push((format!("text-mixed-{form:?}"), file(&mixed()).build(form)));
+    }
+    for (name, bytes) in files {
+        let document = open(&bytes);
+        let pages = 0..document.pages().len();
+        let pages: Vec<_> = pages.map(|p| document.text(p).unwrap()).collect();
+        cases::text(&out(), &name, &bytes, &pages);
     }
 }

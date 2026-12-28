@@ -357,9 +357,10 @@ pub async fn start(
     }
     let keys = keys::load(&pool, &settings).await?;
     let held = installation::held(&pool, &settings).await?;
+    // Keys are fetched with the real client, also by a server that is held.
+    let for_keys = (!settings.without_keys).then(|| settings.clone());
     if let Some(reason) = &held {
         eprintln!("nothing is sent to the outside: {reason}");
-        // The keys above were fetched with the real client.
         settings.outbound = Outbound::held();
     }
     let registry = Registry::new(&mut modules);
@@ -387,5 +388,8 @@ pub async fn start(
         Some(notice) => router.merge(notice),
         None => router,
     };
+    if let Some(settings) = for_keys {
+        tokio::spawn(keys::open_missing(state.clone(), settings));
+    }
     Ok((router, state))
 }

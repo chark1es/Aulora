@@ -14,8 +14,9 @@ const AMBIGUOUS: Refusal = Refusal("the package's entry names can be read two wa
 /// The extra field that gives an entry another name, which some readers take.
 const UNICODE_PATH: u16 = 0x7075;
 const BAD_LINK: Refusal = Refusal("a relationship in the file is unreadable");
-const TRANSITIONAL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
-const STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
+pub(crate) const TRANSITIONAL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+pub(crate) const STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
 
 pub(crate) struct Parts<'a> {
     pub bytes: &'a [u8],
@@ -119,17 +120,16 @@ impl<'a> Parts<'a> {
 
     /// The relationships of a part, or of the package for "". None is fine.
     pub fn links(&self, source: &str) -> Result<Vec<Link>, Refusal> {
-        let (folder, file) = source.rsplit_once('/').unwrap_or(("", source));
-        let name = if folder.is_empty() {
-            format!("_rels/{file}.rels")
-        } else {
-            format!("{folder}/_rels/{file}.rels")
-        };
-        let Some(part) = self.find(&name) else {
+        let Some(part) = self.find(&relationships(source)) else {
             return Ok(Vec::new());
         };
-        let text = self.text(part)?;
-        let xml = Xml::parse(&text, self)?;
+        self.links_in(&self.text(part)?, source)
+    }
+
+    /// The relationships some text holds, which belongs to `source`.
+    pub fn links_in(&self, text: &str, source: &str) -> Result<Vec<Link>, Refusal> {
+        let folder = source.rsplit_once('/').map_or("", |s| s.0);
+        let xml = Xml::parse(text, self)?;
         // Relationships allow no alternatives, and a hidden one could be the
         // settings that forbid an edit.
         if xml.uncertain(0) {
@@ -160,6 +160,14 @@ impl<'a> Parts<'a> {
         let folder = self.names.keys().any(|n| n.starts_with(b"_xmlsignatures/"));
         let links = self.links("")?;
         Ok(folder || links.iter().any(|l| l.kind.contains("digital-signature")))
+    }
+}
+
+/// The part that holds another's relationships.
+pub(crate) fn relationships(source: &str) -> String {
+    match source.rsplit_once('/') {
+        Some((folder, file)) => format!("{folder}/_rels/{file}.rels"),
+        None => format!("_rels/{source}.rels"),
     }
 }
 

@@ -266,6 +266,18 @@ impl<'a> Reader<'a> {
         found.ok_or(BROKEN)
     }
 
+    /// A stream's bytes as they are stored.
+    pub(crate) fn raw(&self, object: &Object) -> Result<&'a [u8], Refusal> {
+        let Value::Dict(dict) = &object.value else {
+            return Err(DAMAGED);
+        };
+        // Only an object written in the file can be a stream.
+        if !object.is_stream || object.source.is_some() {
+            return Err(DAMAGED);
+        }
+        stream_data(Lexer::new(self.data, object.end), self.length(dict)?)
+    }
+
     /// What `value` stands for: itself, or the object it refers to. A reference
     /// to nothing is null.
     pub(crate) fn resolve<'v>(&self, value: &'v Value) -> Result<Resolved<'v>, Refusal> {
