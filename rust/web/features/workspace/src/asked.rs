@@ -413,11 +413,27 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
 
     /// The entries, what stands there without any, and a button for more.
     pub fn draw(self, none: &'static str, row: fn(Self, T) -> AnyView) -> AnyView {
+        self.draw_only(none, Signal::stored(|_| true), row)
+    }
+
+    /// The same for those that somebody wants to see. Older ones can be among those that
+    /// aren't loaded yet.
+    pub fn draw_only(
+        self,
+        none: &'static str,
+        wanted: Signal<fn(&T) -> bool>,
+        row: fn(Self, T) -> AnyView,
+    ) -> AnyView {
         let rows = move || {
-            let items = self.items.get().into_iter();
+            let wanted = wanted.get();
+            let items = self.items.get().into_iter().filter(wanted);
             items.map(|one| row(self, one)).collect_view()
         };
-        let empty = move || self.items.with(Vec::is_empty) && self.problem.with(Option::is_none);
+        let empty = move || {
+            let wanted = wanted.get();
+            let any = self.items.with(|items| items.iter().any(wanted));
+            !any && self.problem.with(Option::is_none)
+        };
         view! {
             <p class="problem" role="alert">
                 {move || self.problem.get()}

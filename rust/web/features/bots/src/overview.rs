@@ -20,6 +20,9 @@ pub fn language(id: &str) -> Language {
 
 /// How a bot is, in one line.
 pub fn state(bot: &Bot) -> String {
+    if bot.stands_still {
+        return words::STANDS_STILL.into();
+    }
     if !bot.enabled {
         return "Switched off".into();
     }

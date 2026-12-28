@@ -62,7 +62,8 @@ fn draw(found: Overview) -> AnyView {
     let nightly = if backups.nightly {
         "One is made every night."
     } else {
-        "None is made at night. Whoever runs this server has switched that off."
+        words::fixed_nights(&backups)
+            .unwrap_or("None is made at night. An owner has turned that off.")
     };
     let good = at(backups.last_good_at, "There is none yet.");
     let checked = at(backups.last_checked_at, "Nobody has tried it yet.");

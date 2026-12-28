@@ -1,11 +1,12 @@
 //! Backups: the last ones, and asking for one now.
 use aulora_api::{
     administration::{GetOverview, STREAM},
-    operations::{Backup, BackupState, BackupTrigger, Backups, RequestBackup},
+    operations::{Backup, BackupState, BackupTrigger, Backups, RequestBackup, SwitchNights},
 };
 use aulora_client_settings::{amount::size, words};
 use aulora_web_identity::moment;
 use aulora_web_shell::Shell;
+use aulora_web_ui::Toggle;
 use aulora_web_workspace::asked::{Asked, fact, list};
 use leptos::prelude::*;
 
@@ -46,14 +47,34 @@ pub fn page(shell: Shell) -> AnyView {
     let found = Asked::watching(shell, Backups {}, |all| all.iter().any(runs));
     let found = found.follow(STREAM, &["overview"]);
     let about = Asked::new(shell, GetOverview {}).follow(STREAM, &["overview"]);
-    let warning = move || {
-        let nightly = about.with(|about| about.backups.nightly)?;
-        (!nightly).then(|| {
-            view! {
-                <p class="problem" role="alert">
-                    "No backup is made at night on this server."
-                </p>
-            }
+    let nightly = Memo::new(move |_| about.with(|about| about.backups.nightly));
+    // Why nobody can switch them here.
+    let fixed = Memo::new(move |_| about.with(|about| words::fixed_nights(&about.backups)));
+    let switch = Callback::new(move |on: bool| about.run(SwitchNights { on }));
+    // Drawn once, or the switch would lose the keyboard with every answer.
+    let known = Memo::new(move |_| about.with(|_| ()).is_some());
+    let nights = move || {
+        if !known.get() {
+            return None;
+        }
+        let warning = move || {
+            (nightly.get() == Some(false)).then(|| {
+                view! {
+                    <p class="problem" role="status">
+                        "No backup is made at night on this server."
+                    </p>
+                }
+            })
+        };
+        Some(view! {
+            <Toggle
+                label="A backup every night"
+                checked=Signal::derive(move || nightly.get() == Some(true))
+                disabled=Signal::derive(move || fixed.get().flatten().is_some())
+                on_change=switch
+            />
+            <p class="hint">{move || fixed.get().flatten()}</p>
+            {warning}
         })
     };
     let busy = Memo::new(move |_| found.with(|all| all.iter().any(runs)) == Some(true));
@@ -71,7 +92,8 @@ pub fn page(shell: Shell) -> AnyView {
     };
     view! {
         {found.state()}
-        {warning}
+        {about.state()}
+        {nights}
         <button class="button" type="button" disabled=move || busy.get() on:click=ask>
             {move || if busy.get() { "One is being made" } else { "Make a backup now" }}
         </button>
