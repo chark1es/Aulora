@@ -88,6 +88,18 @@ pub trait Host: Send + Sync + 'static {
         member: &'a str,
     ) -> Step<'a, bool>;
 
+    /// Whether a member may say what becomes of a file as a whole, such as ending its
+    /// link to Drive. Whoever doesn't know who that is lets nobody.
+    fn manages<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        file: &'a str,
+        member: &'a str,
+    ) -> Step<'a, bool> {
+        let _ = (db, file, member);
+        Box::pin(async { Ok(false) })
+    }
+
     /// This many bytes are about to be reserved, in this transaction. Answer
     /// [`Error::Full`], in words for people, if there is no room for them. For a limit, update a row that
     /// every other reservation updates too, or two at once can pass it together.
