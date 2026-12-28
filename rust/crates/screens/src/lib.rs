@@ -15,8 +15,11 @@ pub mod input;
 mod licences;
 pub mod naming;
 pub mod panes;
+pub mod paper;
 pub mod pictures;
+pub mod prose;
 mod rooms;
+mod rows;
 mod sections;
 mod sharing;
 pub mod stores;
@@ -852,6 +855,7 @@ impl Client {
             is_heading: false,
             badge: waiting(account),
             tap: Some((Action::OpenWorkspace(account.number), "Open")),
+            ..Row::default()
         });
         View {
             shape: Shape {
@@ -960,6 +964,7 @@ fn channels(
             is_heading: true,
             badge: None,
             tap: None,
+            ..Row::default()
         });
         for entry in group.channels {
             rows.push(Row {
@@ -970,6 +975,7 @@ fn channels(
                 at: None,
                 is_heading: false,
                 tap: Some((Action::OpenChannel(account.number, entry.id), "Open")),
+                ..Row::default()
             });
         }
     }
@@ -1097,6 +1103,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             let id = session.id.as_str().to_owned();
             (Action::EndSession(account.number, id), "Sign out")
         }),
+        ..Row::default()
     });
     let mut rows: Vec<Row> = rows.collect();
     rows.push(Row {
@@ -1107,6 +1114,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         is_heading: true,
         badge: None,
         tap: None,
+        ..Row::default()
     });
     rows.push(Row {
         id: numbers.of(account, "licences".into()),
@@ -1116,6 +1124,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         is_heading: false,
         badge: None,
         tap: Some((Action::OpenLicences(account.number), "Open")),
+        ..Row::default()
     });
     let loading = account.sessions.is_none().then(|| "Loading…".to_owned());
     View {

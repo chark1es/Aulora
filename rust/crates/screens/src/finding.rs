@@ -244,6 +244,7 @@ pub(crate) fn view(
                 Action::OpenMessage(account.number, message.channel.clone(), message.id.clone()),
                 "Open",
             )),
+            ..Row::default()
         });
     }
     if search.has_more() {
@@ -255,6 +256,7 @@ pub(crate) fn view(
             is_heading: false,
             badge: None,
             tap: Some((Action::MoreResults(account.number), "Show")),
+            ..Row::default()
         });
     }
     view
