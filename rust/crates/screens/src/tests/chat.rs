@@ -5,6 +5,7 @@ mod calling;
 mod channels;
 mod files;
 mod flood;
+mod github;
 mod lists;
 mod meetings;
 mod own;

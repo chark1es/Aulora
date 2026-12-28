@@ -33,7 +33,7 @@ use crate::{
     people,
     rows::List,
     sections::Fits,
-    signing_out, state,
+    services, signing_out, state,
     view::{Action, Button, Face, Kind, Row, Shape, Spot, Typed, View},
     with_switch,
 };
@@ -307,6 +307,13 @@ impl<'a> Seen<'a> {
             "Devices",
             detail,
             self.open(Pane::Devices),
+            "Open",
+        );
+        list.tap(
+            "connections",
+            "Connected accounts",
+            "GitHub, Google Calendar and Google Drive",
+            services::open_connections(number),
             "Open",
         );
         list.heading("This phone");

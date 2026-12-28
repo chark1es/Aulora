@@ -120,7 +120,7 @@ enum Pane {
     /// Something about people, or about channels beside what is said in them.
     People(people::Pane),
     Channels(channels::Pane),
-    /// Something about meetings.
+    /// Something about meetings, GitHub, or the accounts at other services.
     Services(services::Pane),
     /// Words that couldn't be sent any more.
     Rescued,
@@ -698,7 +698,9 @@ impl Client {
 
     pub fn no_browser(&mut self) -> Vec<Do> {
         self.sections.setting.no_browser();
-        self.accounts.no_browser()
+        let mut out = self.leave_visits(true, self.now);
+        out.extend(self.accounts.no_browser());
+        out
     }
 
     /// A window is shown, or none is any more.

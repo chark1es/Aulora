@@ -1,20 +1,27 @@
 //! `aulora-connections` for every account that is signed in, and what is half done on its screens.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use aulora_account::{Account, Accounts, Now, Told};
 use aulora_api::{
     Id,
+    connections::Service,
     identity::Return,
     meetings::{MAX_DESCRIPTION, MAX_TITLE},
 };
 use aulora_client_chat::outbox::Posted;
 use aulora_client_connections::{day::Offset, event::soon, meeting::Form};
-use aulora_connections::{Back, Say, Services, Step};
+use aulora_connections::{Back, Say, Services, Shown, Step, Subject, comment_draft};
 
 use super::{
     Act, Pane, Text, action,
+    github::is_asked,
     plan::{Command, DRAFT, Plan, Set},
+    seen::Drawn,
 };
 use crate::{
     Errand,
@@ -22,10 +29,22 @@ use crate::{
     input::Held,
     paper::{self, At, Paper, Typing},
     people::time,
+    prose::{self, Line},
     sections::{Outcome, Part},
     stores::Work,
     view::{Action, Button},
 };
+
+fn is_comment(pane: &crate::Pane) -> bool {
+    matches!(pane, crate::Pane::Services(Pane::Comment(_)))
+}
+
+fn fields(text: &Text) -> usize {
+    match text {
+        Text::Meeting => 2,
+        Text::Comment(_) => 1,
+    }
+}
 
 /// How long after a change it is written down. Nobody waits for it.
 const SOON: u64 = 400;
@@ -40,8 +59,16 @@ pub(crate) struct Desk {
     pub services: Services,
     /// The form for a meeting, while someone fills it in or its draft waits.
     pub plan: Option<Plan>,
-    /// The screens that are open now.
+    /// The screens that are open now, and the one that someone looks at.
     open: Vec<Pane>,
+    front: Option<Pane>,
+    /// What was typed to find a repository.
+    pub find: String,
+    /// Comments that the services don't have yet, by the names of their drafts.
+    comments: BTreeMap<String, String>,
+    /// They were asked whose account came back from the browser.
+    pub asks: bool,
+    drawn: RefCell<Drawn>,
     /// The meetings that were looked for among those that are over.
     looked: BTreeSet<Id>,
     wake: Option<u64>,
@@ -64,6 +91,11 @@ impl Desk {
             services,
             plan: None,
             open: vec![],
+            front: None,
+            find: String::new(),
+            comments: BTreeMap::new(),
+            asks: false,
+            drawn: RefCell::default(),
             looked: BTreeSet::new(),
             wake: None,
             keep_at: None,
@@ -120,8 +152,7 @@ impl Desk {
         match ended {
             Ok(answer) => {
                 let is_new = self.plan.take().is_some_and(|plan| plan.of.is_none());
-                self.held.clear();
-                self.keep_at = None;
+                self.held.retain(|(text, _), _| *text != Text::Meeting);
                 let words = if is_new {
                     "The meeting is planned."
                 } else {
@@ -143,6 +174,59 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// A text with Markdown as it is drawn. It is only worked out once.
+    pub fn prose(&self, text: &str) -> Rc<Vec<Line>> {
+        let mut drawn = self.drawn.borrow_mut();
+        if let Some(lines) = drawn.get(text) {
+            return lines.clone();
+        }
+        let lines = Rc::new(prose::lines(text));
+        drawn.insert(text.to_owned(), lines.clone());
+        lines
+    }
+
+    /// The issue or pull request that a comment with this draft is about.
+    fn commented(&self, draft: &str) -> Option<&Subject> {
+        self.open.iter().find_map(|pane| match pane {
+            Pane::Comment(subject) if comment_draft(subject) == draft => Some(subject),
+            _ => None,
+        })
+    }
+
+    /// What is written for it now.
+    fn written(&self, draft: &str) -> &str {
+        let newer = self.comments.get(draft).map(String::as_str);
+        newer.or(self.services.draft(draft)).unwrap_or_default()
+    }
+
+    /// The field for a comment on GitHub.
+    fn comment_page(&self, account: u64, draft: &str) -> Option<paper::Page> {
+        let subject = self.commented(draft)?;
+        let words = self.written(draft);
+        let over = super::github::over(words);
+        let held = self.held.get(&(Text::Comment(draft.to_owned()), 0));
+        let mut buttons = vec![];
+        if over == 0 && !words.trim().is_empty() {
+            let send = action(account, Act::SendComment(subject.clone()));
+            buttons.push(Button::main(send, "Comment"));
+        }
+        let field = paper::Field {
+            label: "Your comment",
+            fill: match held {
+                Some(held) => held.fill(words),
+                None => Held::default().fill(words),
+            },
+            is_long: true,
+            state: (over > 0).then(|| (format!("This is {over} characters too long."), true)),
+            ..paper::Field::default()
+        };
+        Some(paper::Page {
+            fields: vec![field],
+            buttons,
+            has_marks: true,
+        })
     }
 
     fn touched(&mut self, now: Now) {
@@ -201,7 +285,7 @@ impl Desk {
                 people.chain(waits.map(|one| &one.user)).cloned().collect()
             }
             Pane::Plan | Pane::Invite => form.cloned().collect(),
-            Pane::Meetings | Pane::Past | Pane::Roles => vec![],
+            _ => vec![],
         }
     }
 
@@ -285,7 +369,8 @@ impl Desks {
 
     /// Whether something is filled in here and not sent. It goes with the account.
     pub fn has_words(&self, account: u64) -> bool {
-        self.of(account).is_some_and(Desk::has_draft)
+        self.of(account)
+            .is_some_and(|desk| desk.has_draft() || !desk.comments.is_empty())
     }
 
     /// Lets the services of an account decide something.
@@ -330,13 +415,12 @@ impl Desks {
         })
     }
 
-    /// Reads what these screens need. The second says whether one of them is on top, and someone
-    /// looks at it.
+    /// Reads what these screens need. The second is the one on top, if someone looks at it.
     pub fn follow(
         &mut self,
         accounts: &mut Accounts,
         account: u64,
-        (open, is_front): (Vec<Pane>, bool),
+        (open, front): (Vec<Pane>, Option<Pane>),
         offset: Offset,
         now: Now,
     ) -> Outcome {
@@ -345,7 +429,7 @@ impl Desks {
             return Outcome::default();
         };
         let left = (MINUTE - server.rem_euclid(MINUTE)).unsigned_abs();
-        desk.minute = is_front.then(|| now.ticks + left + 50);
+        desk.minute = front.as_ref().map(|_| now.ticks + left + 50);
 
         // The form is only there while someone needs it, or while it has something.
         let has_plan = open.contains(&Pane::Plan);
@@ -377,13 +461,107 @@ impl Desks {
             open.any(|pane| matches!(pane, Pane::Meeting(own) if own == id))
         });
         reads &= !desk.services.meetings().is_loading_past();
-        desk.open = open;
-        if !reads {
-            return Outcome::default();
+        // Whoever comes to a screen, also from another one on top of it, sees what is new.
+        let is_new = |pane: &Pane| desk.front.as_ref() != Some(pane) || !desk.open.contains(pane);
+        let mut wants = match &front {
+            Some(pane) if is_new(pane) => desk.news(pane),
+            _ => vec![],
+        };
+        for pane in &open {
+            wants.extend(desk.misses(pane));
         }
+        if desk.open != open {
+            desk.drawn.borrow_mut().clear();
+        }
+        (desk.open, desk.front) = (open, front);
+        let gone: Vec<Text> = desk
+            .held
+            .keys()
+            .map(|(text, _)| text)
+            .filter(|text| matches!(text, Text::Comment(draft) if desk.commented(draft).is_none()))
+            .cloned()
+            .collect();
+        desk.held.retain(|(text, _), _| !gone.contains(text));
+        let mut out = Outcome::default();
+        if reads {
+            out.join(
+                self.call(accounts, account, now, |services, accounts, now| {
+                    services.open_past(accounts, false, now)
+                }),
+            );
+        }
+        out.join(self.read(accounts, account, wants, false, now));
+        out
+    }
+
+    fn read(
+        &mut self,
+        accounts: &mut Accounts,
+        account: u64,
+        reads: Vec<Read>,
+        again: bool,
+        now: Now,
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        for read in reads {
+            out.join(
+                self.call(accounts, account, now, |services, accounts, now| {
+                    read.run(services, accounts, again, now)
+                }),
+            );
+        }
+        out
+    }
+
+    /// Reads what this screen shows once more, however new it is.
+    pub fn refresh(
+        &mut self,
+        accounts: &mut Accounts,
+        account: u64,
+        pane: &Pane,
+        now: Now,
+    ) -> Outcome {
+        let mut reads = self.of(account).map(|desk| desk.news(pane));
+        if *pane == Pane::GitHub {
+            reads = Some(vec![Read::Queue]);
+        }
+        self.read(accounts, account, reads.unwrap_or_default(), true, now)
+    }
+
+    /// Gives a connection back, with the files that the person has seen.
+    pub fn disconnect(
+        &mut self,
+        accounts: &mut Accounts,
+        account: u64,
+        service: Service,
+        now: Now,
+    ) -> Outcome {
         self.call(accounts, account, now, |services, accounts, now| {
-            services.open_past(accounts, false, now)
+            let is_drive = service == Service::GoogleDrive;
+            let links = services.links().affected().get().filter(|_| is_drive);
+            let links = links.into_iter().flatten();
+            let reviewed: Vec<String> = links.map(|one| one.link.to_string()).collect();
+            services.disconnect(accounts, service, reviewed, now)
         })
+    }
+
+    /// Sends what is written for this issue or pull request, and closes the field. The page
+    /// below shows the comment until GitHub has it.
+    pub fn comment(
+        &mut self,
+        accounts: &mut Accounts,
+        account: u64,
+        subject: &Subject,
+        now: Now,
+    ) -> Outcome {
+        let mut out = self.write_down(accounts, account, now);
+        out.join(
+            self.call(accounts, account, now, |services, accounts, now| {
+                services.comment(accounts, subject, now)
+            }),
+        );
+        out.closes.push((account, is_comment));
+        out
     }
 
     /// Sends the form. It stays until the server has answered.
@@ -429,8 +607,7 @@ impl Desks {
     pub fn discard(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
         if let Some(desk) = self.0.get_mut(&account) {
             desk.plan = None;
-            desk.keep_at = None;
-            desk.held.clear();
+            desk.held.retain(|(text, _), _| *text != Text::Meeting);
         }
         let mut out = self.call(accounts, account, now, |services, accounts, now| {
             services.typed(accounts, DRAFT, String::new(), now)
@@ -439,19 +616,113 @@ impl Desks {
         out
     }
 
-    /// Gives the form to the store, if it doesn't have it yet.
+    /// Gives what someone writes to the store, if it doesn't have it yet.
     fn write_down(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
-        let desk = self.0.get_mut(&account);
-        let due = desk.and_then(|desk| {
-            desk.keep_at.take()?;
-            desk.plan.as_ref()
-        });
-        let Some(text) = due.map(Plan::text) else {
-            return Outcome::default();
+        let mut out = Outcome::default();
+        let Some(desk) = self.0.get_mut(&account) else {
+            return out;
         };
-        self.call(accounts, account, now, |services, accounts, now| {
-            services.typed(accounts, DRAFT, text, now)
-        })
+        if desk.keep_at.take().is_none() {
+            return out;
+        }
+        let comments = std::mem::take(&mut desk.comments);
+        let mut drafts: Vec<(String, String)> = comments.into_iter().collect();
+        let plan = desk.plan.as_ref().filter(|plan| plan.is_touched);
+        drafts.extend(plan.map(|plan| (DRAFT.to_owned(), plan.text())));
+        for (draft, text) in drafts {
+            out.join(
+                self.call(accounts, account, now, |services, accounts, now| {
+                    services.typed(accounts, &draft, text, now)
+                }),
+            );
+        }
+        out
+    }
+}
+
+/// Something to read from the server for a screen.
+enum Read {
+    Links,
+    /// The files whose link ends with the connection to Google Drive.
+    Affected,
+    /// Has the server ask GitHub what waits.
+    Queue,
+    Owners,
+    Repositories(u64),
+    Items(Shown),
+    Thread(Subject),
+    Files(Subject),
+    Draft(String),
+}
+
+impl Read {
+    /// What is younger than a minute isn't read again, unless `again` says so.
+    fn run(self, services: &mut Services, accounts: &mut Accounts, again: bool, now: Now) -> Step {
+        match self {
+            Self::Links => services.refresh_links(accounts, now),
+            Self::Affected => services.open_affected(accounts, now),
+            Self::Queue => services.sync_queue(accounts, now),
+            Self::Owners => services.open_owners(accounts, again, now),
+            Self::Repositories(owner) => services.open_repositories(accounts, owner, again, now),
+            Self::Items(shown) => services.open_items(accounts, &shown, again, now),
+            Self::Thread(subject) => services.open_thread(accounts, &subject, again, now),
+            Self::Files(subject) => services.open_files(accounts, &subject, now),
+            Self::Draft(draft) => services.open_draft(accounts, &draft, now),
+        }
+    }
+}
+
+impl Desk {
+    /// The repositories of everyone who hasn't been paused by GitHub.
+    fn repositories(&self, wants: impl Fn(u64) -> bool) -> Vec<Read> {
+        let owners = self.services.github().owners().items().iter();
+        let owners = owners.filter(|owner| !owner.suspended && wants(owner.id));
+        owners.map(|owner| Read::Repositories(owner.id)).collect()
+    }
+
+    /// What to read when someone comes to this screen, or wants to see it anew.
+    fn news(&self, pane: &Pane) -> Vec<Read> {
+        match pane {
+            Pane::Connections => vec![Read::Links],
+            Pane::Leave(Service::GoogleDrive) => vec![Read::Affected],
+            Pane::Repositories => {
+                let mut reads = vec![Read::Owners];
+                reads.extend(self.repositories(|_| true));
+                reads
+            }
+            Pane::Repository(shown) => vec![Read::Items(shown.clone())],
+            Pane::Thread(subject) => vec![Read::Thread(subject.clone())],
+            Pane::Comment(subject) => vec![Read::Draft(comment_draft(subject))],
+            _ => vec![],
+        }
+    }
+
+    /// What this screen needs and nobody has asked for yet, such as because the connection
+    /// wasn't known before.
+    fn misses(&self, pane: &Pane) -> Vec<Read> {
+        if self.services.links().active(Service::Github).is_none() {
+            return vec![];
+        }
+        let github = self.services.github();
+        match pane {
+            Pane::Repositories if !is_asked(github.owners()) => vec![Read::Owners],
+            Pane::Repositories => {
+                self.repositories(|owner| !github.repositories(owner).is_some_and(is_asked))
+            }
+            Pane::Repository(shown) if !github.items(shown).is_some_and(is_asked) => {
+                vec![Read::Items(shown.clone())]
+            }
+            Pane::Thread(subject) if github.thread(subject).is_none() => {
+                vec![Read::Thread(subject.clone())]
+            }
+            Pane::Files(subject) => {
+                let thread = github.thread(subject);
+                let is_there = thread.is_some_and(|thread| is_asked(&thread.files));
+                let files = (!is_there).then(|| Read::Files(subject.clone()));
+                files.into_iter().collect()
+            }
+            _ => vec![],
+        }
     }
 }
 
@@ -549,7 +820,8 @@ impl Part for Desks {
     fn page(&self, _: &Accounts, (account, paper): (u64, &Paper), _: Now) -> Option<paper::Page> {
         match paper {
             Paper::Services(Text::Meeting) => self.of(account)?.page(account),
-            _ => None,
+            Paper::Services(Text::Comment(draft)) => self.of(account)?.comment_page(account, draft),
+            Paper::Setting(..) | Paper::People(_) => None,
         }
     }
 
@@ -557,7 +829,7 @@ impl Part for Desks {
         let Paper::Services(text) = paper else {
             return None;
         };
-        let desk = self.0.get_mut(&account).filter(|_| field < 2)?;
+        let desk = self.0.get_mut(&account).filter(|_| field < fields(text))?;
         Some(desk.held.entry((text.clone(), field)).or_default())
     }
 
@@ -569,20 +841,31 @@ impl Part for Desks {
         now: Now,
     ) -> Outcome {
         let desk = self.0.get_mut(&account);
-        if let (Paper::Services(text), Some(desk)) = (paper, desk)
-            && let Some(plan) = desk.plan.as_mut().filter(|_| field < 2)
-        {
-            let place = if field == 0 {
-                &mut plan.form.title
+        let (Paper::Services(text), Some(desk)) = (paper, desk) else {
+            return Outcome::default();
+        };
+        let form = desk.plan.as_ref().map(|plan| &plan.form);
+        let known = match (text, field, form) {
+            (Text::Comment(draft), 0, _) => desk.written(draft).to_owned(),
+            (Text::Meeting, 0, Some(form)) => form.title.clone(),
+            (Text::Meeting, 1, Some(form)) => form.description.clone(),
+            _ => return Outcome::default(),
+        };
+        let held = desk.held.entry((text.clone(), field)).or_default();
+        let both = held.wrote(typing.text, typing.chosen, typing.is_composing, &known);
+        if both == known {
+            return Outcome::default();
+        }
+        if let Text::Comment(draft) = text {
+            desk.comments.insert(draft.clone(), both);
+            desk.keep_at.get_or_insert(now.ticks + SOON);
+        } else if let Some(plan) = &mut desk.plan {
+            if field == 0 {
+                plan.form.title = both;
             } else {
-                &mut plan.form.description
-            };
-            let held = desk.held.entry((text.clone(), field)).or_default();
-            let both = held.wrote(typing.text, typing.chosen, typing.is_composing, place);
-            if both != *place {
-                *place = both;
-                desk.touched(now);
+                plan.form.description = both;
             }
+            desk.touched(now);
         }
         Outcome::default()
     }

@@ -1,16 +1,26 @@
-//! What `aulora-connections` keeps for a workspace, as the phones show it: its planned meetings.
+//! What `aulora-connections` keeps for a workspace, as the phones show it: its planned meetings,
+//! GitHub, and the accounts at other services.
 //! The rules and most of the words are those of `aulora-client-connections`. This says what each
 //! screen shows and what a tap means.
 
+mod connect;
 mod desks;
+mod github;
 mod meetings;
 mod plan;
+mod seen;
 
 use aulora_account::{Account, Accounts, Do, Now, Standing};
-use aulora_api::{Id, access::Permission, meetings::Meeting};
+use aulora_api::{
+    Id,
+    access::Permission,
+    connections::{Access, Service as Connected},
+    github::Kind as Sort,
+    meetings::Meeting,
+};
 use aulora_calls::{Calls, Service, words};
 use aulora_client_connections::meeting::Door;
-use aulora_connections::{Order, Step};
+use aulora_connections::{Order, Services, Shown, Stage, Step, Subject};
 use aulora_conversation::Talks;
 use aulora_media::{control::JoinTarget, engine::CallView};
 use serde::{Deserialize, Serialize};
@@ -19,12 +29,14 @@ pub(crate) use self::desks::Desks;
 pub use self::plan::{Choose, Set};
 use crate::{
     Client,
-    asking::Ask,
+    asking::{Ask, Choice, Pick},
+    chat::Hint,
     people::{self, Wanted, time},
     sections::Outcome,
     view::{Action, Badge, Spot, View},
 };
 
+const NO_BROWSER: &str = "No browser opened. Try again.";
 const NO_CALLS: &str = "This phone can’t make calls right now.";
 const NO_CHANCE: &str = "This phone can’t do that right now. Try again.";
 
@@ -41,6 +53,27 @@ pub enum Pane {
     /// Choosing who is invited to it, one by one or by their role.
     Invite,
     Roles,
+    /// The accounts at other services.
+    Connections,
+    /// Before one of them is disconnected.
+    Leave(Connected),
+    /// Whether the right account came back from the browser.
+    Confirm,
+    /// What waits for them on GitHub.
+    GitHub,
+    Repositories,
+    // The others name repositories and files. That may not be in a file which isn't sealed.
+    #[serde(skip)]
+    Repository(Shown),
+    #[serde(skip)]
+    Thread(Subject),
+    #[serde(skip)]
+    Files(Subject),
+    /// The changed lines of one file, by its path, and whether all of them.
+    #[serde(skip)]
+    File(Subject, String, bool),
+    #[serde(skip)]
+    Comment(Subject),
 }
 
 /// Where a text belongs that someone writes.
@@ -48,6 +81,8 @@ pub enum Pane {
 pub enum Text {
     /// The title and the description of the meeting that someone plans or changes.
     Meeting,
+    /// A comment on GitHub, by the name of its draft.
+    Comment(String),
 }
 
 /// What a tap means. Whatever can't be undone comes from an [`Ask`].
@@ -85,6 +120,33 @@ pub enum Act {
     Set(Set),
     Save,
     Discard,
+    /// Goes to the browser.
+    Connect(Connected, Access),
+    /// Yes, this is the right account.
+    Agree,
+    /// It isn't, or they don't go on with the browser.
+    GiveUpVisit,
+    Disconnect(Connected),
+    /// Reads what is on top once more.
+    Refresh,
+    MoreOwners,
+    /// By the ID of who has them.
+    MoreRepositories(u64),
+    /// Shows this instead of what is on top.
+    Show(Shown),
+    MoreItems(Shown),
+    MoreTalk(Subject),
+    MoreFiles(Subject),
+    /// Shows all lines of a file.
+    Whole(Pane),
+    SendComment(Subject),
+    /// Something that GitHub or Google refused, by its ID.
+    TryAgain(Id),
+    GiveUp(Id),
+    /// Opens a page in the browser.
+    Browse(String),
+    /// One of those in a text.
+    Links(Vec<String>),
 }
 
 /// Where the phone is, for days and clock times.
@@ -118,6 +180,14 @@ pub(crate) fn open_meetings(account: u64) -> Action {
     open(account, Pane::Meetings)
 }
 
+pub(crate) fn open_github(account: u64) -> Action {
+    open(account, Pane::GitHub)
+}
+
+pub(crate) fn open_connections(account: u64) -> Action {
+    open(account, Pane::Connections)
+}
+
 /// Whether this person can plan meetings here. The server decides it again.
 fn may_plan(account: &Account) -> bool {
     let me = account.lists.me();
@@ -134,13 +204,38 @@ fn may_plan(account: &Account) -> bool {
 impl Pane {
     /// Whether it is there again after a restart. What someone writes is kept apart from this.
     pub(crate) fn lasts(&self) -> bool {
-        true
+        match self {
+            Self::Meetings
+            | Self::Past
+            | Self::Meeting(_)
+            | Self::Plan
+            | Self::Invite
+            | Self::Roles
+            | Self::Connections
+            | Self::GitHub
+            | Self::Repositories => true,
+            Self::Leave(_)
+            | Self::Confirm
+            | Self::Repository(_)
+            | Self::Thread(_)
+            | Self::Files(_)
+            | Self::File(..)
+            | Self::Comment(_) => false,
+        }
+    }
+
+    /// Whether it is about the person's own accounts, which they keep when they leave a
+    /// workspace. They can still take back what they gave.
+    fn is_own(&self) -> bool {
+        matches!(self, Self::Connections | Self::Leave(_) | Self::Confirm)
     }
 
     fn spot(&self, account: u64) -> Option<Spot> {
         match self {
             Self::Meetings => Some(Spot::Meetings(account)),
             Self::Past => Some(Spot::Past(account)),
+            Self::GitHub => Some(Spot::GitHub(account)),
+            Self::Repositories => Some(Spot::Repositories(account)),
             _ => None,
         }
     }
@@ -176,7 +271,7 @@ impl Client {
     ) -> Option<View> {
         let is_here = matches!(pane, Pane::Meeting(id) if self.is_in_meeting(account, id));
         let own = self.accounts.account(account)?;
-        let seen = meetings::Seen {
+        let seen = seen::Seen {
             account: own,
             desk: self.sections.services.of(account)?,
             people: &self.sections.people.of(account)?.people,
@@ -192,21 +287,47 @@ impl Client {
             Pane::Plan => seen.plan(numbers),
             Pane::Invite => seen.invite(numbers),
             Pane::Roles => seen.roles(numbers),
+            Pane::Connections => seen.connections(numbers),
+            Pane::Leave(service) => seen.leaving(*service),
+            Pane::Confirm => seen.confirming(),
+            Pane::GitHub => seen.github(numbers),
+            Pane::Repositories => seen.repositories(numbers),
+            Pane::Repository(shown) => seen.items(numbers, shown),
+            Pane::Thread(subject) => seen.thread(numbers, subject),
+            Pane::Files(subject) => seen.files(numbers, subject),
+            Pane::File(subject, path, whole) => seen.file(numbers, subject, path, *whole),
+            Pane::Comment(subject) => seen.comment(subject),
         };
         view.status = notice.or(view.status);
         Some(view)
     }
 
-    /// How many people wait at the doors of this person's meetings, for the row that leads there.
-    pub(crate) fn knocks(&self, account: u64) -> Option<Badge> {
+    /// What waits behind a row at the top of a workspace, if it leads to one of these.
+    pub(crate) fn waits_behind(&self, account: u64, tap: &Action) -> Option<Badge> {
+        let Action::Services(_, Act::Open(pane)) = tap else {
+            return None;
+        };
         let own = self.accounts.account(account)?;
-        let desk = self.sections.services.of(account)?;
-        let planned = desk.services.meetings().planned();
-        let count = planned.knocks(time(own, self.now));
+        let services = &self.sections.services.of(account)?.services;
+        let (count, one, many) = match pane {
+            Pane::Meetings => {
+                let count = services.meetings().planned().knocks(time(own, self.now));
+                (
+                    count,
+                    "person waits to be let in",
+                    "people wait to be let in",
+                )
+            }
+            Pane::GitHub => {
+                let count = github::waiting(services.github());
+                (count, "thing waits for you", "things wait for you")
+            }
+            _ => return None,
+        };
         let spoken = match count {
             0 => return None,
-            1 => "1 person waits to be let in".to_owned(),
-            many => format!("{many} people wait to be let in"),
+            1 => format!("1 {one}"),
+            _ => format!("{count} {many}"),
         };
         Some(Badge {
             count: Some(count.to_string()),
@@ -265,6 +386,42 @@ impl Client {
                 let offset = self.zone.offset;
                 self.with_services(|desks, accounts| desks.save(accounts, account, &offset, now))
             }
+            Act::Browse(address) => {
+                self.hints.push(Hint::Open(address.clone()));
+                vec![]
+            }
+            Act::Links(links) => {
+                self.open_link(account, links);
+                vec![]
+            }
+            // The one that is on top looks different, and what is below stays.
+            Act::Show(shown) => {
+                self.replace(account, Pane::Repository(shown.clone()));
+                vec![]
+            }
+            Act::Whole(pane) => {
+                self.replace(account, pane.clone());
+                vec![]
+            }
+            Act::Refresh => {
+                let top = match self.panes.top() {
+                    Some(crate::Pane::Services(pane)) => pane.clone(),
+                    _ => return vec![],
+                };
+                self.with_services(|desks, accounts| desks.refresh(accounts, account, &top, now))
+            }
+            Act::Disconnect(service) => {
+                let goes =
+                    |pane: &crate::Pane| matches!(pane, crate::Pane::Services(Pane::Leave(_)));
+                self.panes.cut_in(&account, goes);
+                let service = *service;
+                self.with_services(|desks, accounts| {
+                    desks.disconnect(accounts, account, service, now)
+                })
+            }
+            Act::SendComment(subject) => {
+                self.with_services(|desks, accounts| desks.comment(accounts, account, subject, now))
+            }
             Act::Discard => {
                 self.with_services(|desks, accounts| desks.discard(accounts, account, now))
             }
@@ -275,7 +432,17 @@ impl Client {
             | Act::AdmitEarly(_)
             | Act::Lock(..)
             | Act::Cancel(_)
-            | Act::Copy(..) => {
+            | Act::Copy(..)
+            | Act::Connect(..)
+            | Act::Agree
+            | Act::GiveUpVisit
+            | Act::MoreOwners
+            | Act::MoreRepositories(_)
+            | Act::MoreItems(_)
+            | Act::MoreTalk(_)
+            | Act::MoreFiles(_)
+            | Act::TryAgain(_)
+            | Act::GiveUp(_) => {
                 let act = act.clone();
                 let zone = self.zone.name.clone();
                 self.with_services(|desks, accounts| {
@@ -300,6 +467,20 @@ impl Client {
                             Act::Copy(id, on) => {
                                 services.copy_meeting(accounts, id, on.then_some(zone), now)
                             }
+                            Act::Connect(service, access) => {
+                                services.connect(accounts, service, access, now)
+                            }
+                            Act::Agree => services.agree(accounts, now),
+                            Act::GiveUpVisit => services.cancel(accounts, now),
+                            Act::MoreOwners => services.more_owners(accounts, now),
+                            Act::MoreRepositories(owner) => {
+                                services.more_repositories(accounts, owner, now)
+                            }
+                            Act::MoreItems(shown) => services.more_items(accounts, &shown, now),
+                            Act::MoreTalk(subject) => services.more_talk(accounts, &subject, now),
+                            Act::MoreFiles(subject) => services.more_files(accounts, &subject, now),
+                            Act::TryAgain(op) => services.try_again(accounts, &op, now),
+                            Act::GiveUp(op) => services.give_up(accounts, &op, now),
                             // The others are above.
                             _ => Step::default(),
                         },
@@ -335,6 +516,106 @@ impl Client {
         let today = time(own, self.now);
         let pick = plan.offer(own, choose, today, &self.zone.offset);
         self.panes.push(account, crate::Pane::Pick(Box::new(pick)));
+    }
+
+    /// Shows this in place of the screen on top.
+    fn replace(&mut self, account: u64, pane: Pane) {
+        self.panes.back_in(&account);
+        self.panes.push(account, crate::Pane::Services(pane));
+    }
+
+    /// Opens the only one, or asks which.
+    fn open_link(&mut self, account: u64, links: &[String]) {
+        if let [only] = links {
+            self.hints.push(Hint::Open(only.clone()));
+            return;
+        }
+        let options = links.iter().map(|link| {
+            let open = action(account, Act::Browse(link.clone()));
+            Choice::new(link.clone(), false, open)
+        });
+        let pick = Pick {
+            title: "Open a link".into(),
+            text: None,
+            options: options.collect(),
+        };
+        self.panes.push(account, crate::Pane::Pick(Box::new(pick)));
+    }
+
+    // Accounts at other services.
+
+    /// Opens the question whose account it is as soon as the browser has come back, and closes
+    /// it with the answer. Whoever goes back from it would rather not.
+    fn follow_visit(&mut self, account: u64, now: Now) -> Vec<Do> {
+        let confirm = crate::Pane::Services(Pane::Confirm);
+        let is_shown = self.panes.open(&account).contains(&confirm);
+        let Some(desk) = self.sections.services.of_mut(account) else {
+            return vec![];
+        };
+        let asks = matches!(desk.services.links().stage(), Stage::Asks(_));
+        let had_asked = std::mem::replace(&mut desk.asks, asks);
+        match (asks, had_asked, is_shown) {
+            (true, false, _) => {
+                self.panes.push(account, confirm);
+            }
+            (true, true, false) => {
+                desk.asks = false;
+                return self.give_up_visit(account, now);
+            }
+            (false, _, true) => {
+                self.panes.cut_in(&account, |pane| *pane == confirm);
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn give_up_visit(&mut self, account: u64, now: Now) -> Vec<Do> {
+        self.with_services(|desks, accounts| desks.call(accounts, account, now, Services::cancel))
+    }
+
+    /// Nobody waits for the browser any more: someone closed its page, or none opened.
+    pub(crate) fn leave_visits(&mut self, has_none: bool, now: Now) -> Vec<Do> {
+        let mut out = vec![];
+        for account in self.sections.services.accounts() {
+            let desk = self.sections.services.of(account);
+            let is_away =
+                desk.is_some_and(|desk| matches!(desk.services.links().stage(), Stage::Away(_)));
+            if !is_away {
+                continue;
+            }
+            out.extend(self.give_up_visit(account, now));
+            if has_none {
+                self.tell(NO_BROWSER);
+            }
+        }
+        out
+    }
+
+    /// Goes to a pull request or an issue that a notice is about. Without a connected account,
+    /// GitHub itself has it.
+    pub(crate) fn open_review(&mut self, account: u64, repository: &str, number: u64) {
+        let services = self.sections.services.of(account);
+        let services = services.map(|desk| &desk.services);
+        let is_connected = |own: &&Services| own.links().active(Connected::Github).is_some();
+        let Some(services) = services.filter(is_connected) else {
+            // GitHub leads from here to an issue too.
+            let page = format!("https://github.com/{repository}/pull/{number}");
+            self.hints.push(Hint::Open(page));
+            return;
+        };
+        let queue = services.github().queue().get();
+        let mut waiting = queue.iter().flat_map(|queue| &queue.items);
+        let found = waiting.find(|one| {
+            one.item.number == number && one.item.repository.eq_ignore_ascii_case(repository)
+        });
+        let subject = Subject {
+            repository: repository.to_owned(),
+            kind: found.map_or(Sort::Pull, |one| one.item.kind),
+            number,
+        };
+        self.panes
+            .push(account, crate::Pane::Services(Pane::Thread(subject)));
     }
 
     // Getting in.
@@ -446,9 +727,10 @@ impl Client {
             };
             if own.lists.standing() == Standing::Outside {
                 // Nothing of the workspace may stay in sight.
-                let goes = |pane: &crate::Pane| matches!(pane, crate::Pane::Services(_));
+                let goes = |pane: &crate::Pane| matches!(pane, crate::Pane::Services(pane) if !pane.is_own());
                 self.panes.cut_in(&account, goes);
             }
+            out.extend(self.follow_visit(account, now));
             let open = self.panes.open(&account).iter();
             let open: Vec<Pane> = open
                 .filter_map(|pane| match pane {
@@ -457,12 +739,15 @@ impl Client {
                 })
                 .collect();
             let is_here = self.panes.here() == Some(&account) && self.is_shown;
-            let is_front = is_here && matches!(self.panes.top(), Some(crate::Pane::Services(_)));
+            let front = match self.panes.top() {
+                Some(crate::Pane::Services(pane)) if is_here => Some(pane.clone()),
+                _ => None,
+            };
             let posted = self.rooms.talks(account).map(|talks| talks.posted());
             let (offset, desks) = (self.zone.offset, &mut self.sections.services);
             let accounts = &mut self.accounts;
             let mut outcome = desks.outbox(accounts, account, posted.unwrap_or_default(), now);
-            outcome.join(desks.follow(accounts, account, (open, is_front), &offset, now));
+            outcome.join(desks.follow(accounts, account, (open, front), &offset, now));
             let names = desks
                 .of(account)
                 .map(desks::Desk::shown)
@@ -506,6 +791,12 @@ impl Client {
                 services.written(accounts, id, result, now)
             })
         })
+    }
+
+    /// The account whose repositories are on top, with a search above them.
+    pub(crate) fn finds_repositories(&self) -> Option<u64> {
+        let is_top = self.panes.top() == Some(&crate::Pane::Services(Pane::Repositories));
+        self.panes.here().copied().filter(|_| is_top)
     }
 
     /// The people on this screen, for their pictures and whether they are there.

@@ -818,9 +818,11 @@ impl Client {
                 self.panes.push(account, Pane::Services(pane));
             }
             Place::Review { repository, number } => {
-                // GitHub leads from here to an issue too.
-                let page = format!("https://github.com/{repository}/pull/{number}");
-                self.hints.push(Hint::Open(page));
+                self.open_review(account, repository, *number);
+            }
+            Place::Connections => {
+                self.panes
+                    .push(account, Pane::Services(services::Pane::Connections));
             }
             _ => {
                 self.panes.push(account, Pane::ForYou);

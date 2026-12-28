@@ -29,7 +29,7 @@ desktop has its own screens.
 | [`threads`](src/threads.rs) | The threads that someone follows |
 | [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
 | [`licences`](src/licences.rs) | What others made that is in the app |
-| [`services`](src/services/mod.rs) | Planned meetings: the lists, one of them with its door, and the form |
+| [`services`](src/services/mod.rs) | Planned meetings, GitHub, and the accounts at other services |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
@@ -277,6 +277,18 @@ also while no screen shows it. Its work goes to the store with everything else, 
 
 A `Call::question` can also be about a meeting whose channel is in use. `Call::goes_on` says that someone is still in a call,
 whatever there is to say about another one: don't give the sound back then.
+
+## GitHub and connected accounts
+
+The same module has the page for accounts at GitHub and Google. A question with what Aulora may do comes before the
+browser, and another one with the name of the account after it. Nothing is connected without that yes.
+
+- **The browser** opens with `Do::Browse` and comes back as after a sign-in, through `Client::returned`. The app may end
+  meanwhile. Say `visit_closed` or `no_browser` as for a sign-in.
+- **An issue or a pull request** is a list of rows: Markdown is [`prose`](src/prose.rs), and so are the lines of a change.
+  A row with a link opens it.
+- **A comment** is a draft in the sealed store. After that it stands below the others as not sent, until GitHub has it.
+- **Names of repositories** are never in `Client::place`, because that goes into a plain file.
 
 ## Notices
 

@@ -1,7 +1,6 @@
 //! The screens of planned meetings: which ones there are, one of them with its door, and the
 //! form with everything below its texts.
 
-use aulora_account::Account;
 use aulora_api::{
     Id,
     calendar::COPY_NOTICE,
@@ -9,18 +8,16 @@ use aulora_api::{
     meetings::{Meeting, MeetingStatus, WaitingKind},
 };
 use aulora_client_connections::{
-    day::{Date, Offset, clock, local},
+    day::{clock, local},
     meeting::Door,
     words::as_of,
 };
-use aulora_people::{People, name};
 
 use super::{
-    Act, Choose, Pane, Set, Text, action,
-    desks::Desk,
-    may_plan, open,
+    Act, Choose, Pane, Set, Text, may_plan, open,
     plan::{Plan, lasts, lead},
     profile,
+    seen::{Seen, listed, unread},
 };
 use crate::{
     Numbers,
@@ -34,55 +31,7 @@ use crate::{
 const GONE: &str = "This meeting isn’t here. It may be gone, or not for you.";
 const SHIFTED: &str = "The clocks skip that time on this day, so it will be a bit later.";
 
-/// What the screens need to know.
-pub(super) struct Seen<'a> {
-    pub account: &'a Account,
-    pub desk: &'a Desk,
-    pub people: &'a People,
-    pub offset: Offset<'a>,
-    /// The server's time.
-    pub now: i64,
-    /// Whether this person is in the call of this meeting.
-    pub is_here: bool,
-}
-
-fn listed(title: impl Into<String>, spot: Option<Spot>, list: List<'_>) -> View {
-    View {
-        shape: Shape {
-            title: title.into(),
-            goes_back: true,
-            is_list: true,
-            spot,
-            ..Shape::default()
-        },
-        status: None,
-        busy: false,
-        rows: list.rows,
-    }
-}
-
-impl<'a> Seen<'a> {
-    fn list<'n>(&self, numbers: &'n mut Numbers, screen: impl Into<String>) -> List<'n>
-    where
-        'a: 'n,
-    {
-        List::new(self.account, numbers, screen.into())
-    }
-
-    fn act(&self, act: Act) -> Action {
-        action(self.account.number, act)
-    }
-
-    /// What someone is called, as far as anything here knows.
-    fn called(&self, user: &Id) -> &'a str {
-        let known = self.people.person(user).map(name);
-        known.unwrap_or_else(|| self.account.lists.called(user))
-    }
-
-    fn today(&self) -> Date {
-        local(self.now, self.offset).0
-    }
-
+impl Seen<'_> {
     /// Why there are none to see, or how old they are.
     fn age(&self) -> Option<String> {
         let services = &self.desk.services;
@@ -402,20 +351,6 @@ impl<'a> Seen<'a> {
 
     // The form.
 
-    /// Stands there until the store has said what the draft is.
-    fn unread(title: &str) -> View {
-        View {
-            shape: Shape {
-                title: title.into(),
-                goes_back: true,
-                ..Shape::default()
-            },
-            status: Some("Loading…".into()),
-            busy: false,
-            rows: vec![],
-        }
-    }
-
     /// The names of everyone who is invited, or what to do.
     fn guests(&self, plan: &Plan) -> String {
         let mut names: Vec<&str> = plan.form.people.iter().map(|id| self.called(id)).collect();
@@ -428,7 +363,7 @@ impl<'a> Seen<'a> {
 
     pub fn plan(&self, numbers: &mut Numbers) -> View {
         let Some(plan) = &self.desk.plan else {
-            return Self::unread("Plan a meeting");
+            return unread("Plan a meeting");
         };
         let (form, is_new) = (&plan.form, plan.of.is_none());
         let is_sent = plan.sent.is_some();
@@ -542,7 +477,7 @@ impl<'a> Seen<'a> {
 
     pub fn invite(&self, numbers: &mut Numbers) -> View {
         let Some(plan) = &self.desk.plan else {
-            return Self::unread("Invite people");
+            return unread("Invite people");
         };
         let mut list = self.list(numbers, "invite");
         let act = |user: &Id| self.act(Act::Set(Set::Person(user.clone())));
@@ -555,7 +490,7 @@ impl<'a> Seen<'a> {
 
     pub fn roles(&self, numbers: &mut Numbers) -> View {
         let Some(plan) = &self.desk.plan else {
-            return Self::unread("Invite roles");
+            return unread("Invite roles");
         };
         let mut list = self.list(numbers, "invite roles");
         for role in self.account.lists.roles() {

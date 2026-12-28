@@ -35,8 +35,10 @@ type Opens = fn(u64) -> Action;
 pub(crate) type Fits = fn(&Pane) -> bool;
 
 /// Those that this version has, in the order of their rows, with their names.
-const READY: [(Section, &str, Opens); 1] =
-    [(Section::Meetings, "Meetings", services::open_meetings)];
+const READY: [(Section, &str, Opens); 2] = [
+    (Section::Meetings, "Meetings", services::open_meetings),
+    (Section::Github, "GitHub", services::open_github),
+];
 
 /// What a section wants after a call.
 #[derive(Debug, Default)]

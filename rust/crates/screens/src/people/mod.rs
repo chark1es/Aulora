@@ -25,7 +25,7 @@ use crate::{
     Client, Numbers, calling, channels,
     paper::Paper,
     rows::List,
-    services, threads,
+    threads,
     view::{Action, Button, Face, Kind, Row, Shape, Sign, Spot, View},
 };
 
@@ -561,9 +561,9 @@ impl Client {
             return;
         }
         for row in &mut view.rows {
-            let meetings = services::open_meetings(number);
-            if row.tap.as_ref().is_some_and(|(tap, _)| *tap == meetings) {
-                row.badge = self.knocks(number);
+            let tap = row.tap.as_ref().map(|(tap, _)| tap);
+            if let Some(badge) = tap.and_then(|tap| self.waits_behind(number, tap)) {
+                row.badge = Some(badge);
             }
             let Some((Action::OpenChannel(_, channel), _)) = &row.tap else {
                 continue;
