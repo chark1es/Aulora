@@ -27,8 +27,14 @@ person must type a mailed code first.
 
 Microsoft's plain `email` claim never counts as verified, because any tenant can write any address.
 
-If nobody had proven the address of the existing account, whoever set it up may be someone else. Its
-password, providers and sessions go. This can only concern accounts from 1.x and the first owner.
+If nobody had proven the address of the existing account, whoever set it up may be someone else. A
+sign-in from outside then removes its password, providers and sessions, and a reset by mail removes
+its providers. The answer and a mail both say what went. The second factor stays. This can only
+concern accounts from 1.x and the first owner.
+
+Nothing goes if the person starts from the account itself. They can confirm their address with a
+mailed code, or connect a provider with `/v2/auth/connect`. That is the same visit as for a sign-in,
+collected by a session that recently confirmed itself. The provider must use the account's address.
 
 ## Providers
 

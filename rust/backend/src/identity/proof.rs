@@ -155,16 +155,21 @@ pub(super) async fn verify(
         .bind(&id)
         .execute(ctx.db())
         .await?;
+    let mut ended = false;
     let sign_in = if let Some(user) = user {
         // This proves the address and nothing else, so it starts no session.
         accounts::verified_now(&mut ctx, &stored_id(user)?, &email).await?;
         None
     } else if let Some(identity) = identity {
         let identity: Identity = serde_json::from_value(identity)?;
-        let Resolved::User(user) = accounts::resolve(&mut ctx, &identity, true).await? else {
+        let Resolved::User(user, removed) = accounts::resolve(&mut ctx, &identity, true).await?
+        else {
             return Err(anyhow::anyhow!("a proven address counts as unproven").into());
         };
-        Some(sign_in::proven(&mut ctx, &user, sessions::Proof::Provider, &wire.device).await?)
+        ended = removed.is_some();
+        let sign_in =
+            sign_in::proven(&mut ctx, &user, sessions::Proof::Provider, &wire.device).await?;
+        Some(sign_in::noting(sign_in, removed))
     } else {
         accounts::lock_email(&mut ctx, &email).await?;
         if accounts::by_email(ctx.db(), &email).await?.is_some() {
@@ -184,6 +189,9 @@ pub(super) async fn verify(
         Some(sign_in::proven(&mut ctx, &user, sessions::Proof::Password, &wire.device).await?)
     };
     ctx.commit().await?;
+    if ended {
+        tokio::time::sleep(crate::SETTLE).await;
+    }
     Ok(match sign_in {
         Some(sign_in) => sessions::respond(client, sign_in),
         None => axum::response::IntoResponse::into_response(Json(())),

@@ -369,15 +369,225 @@ async fn a_verified_address_joins_its_account() {
     // without the ways in that were there before.
     assert!(!world.me(&owner).await.email_verified);
     let person = json!({"sub": "o-1", "email": OWNER, "email_verified": true});
-    let claimed = world
-        .provider_sign_in("oidc", &idp, person)
+    let claimed = world.provider_sign_in("oidc", &idp, person).await.ok();
+    let me = world.me(&claimed.token()).await;
+    assert!(me.email_verified && !me.has_password);
+    assert!(!world.works(&owner).await);
+    // The client can show what went, and the mail says it too.
+    let removed = json!({"password": true, "providers": [], "sessions": 1});
+    assert_eq!(claimed.body["removed"], removed);
+    let text = world.letter(OWNER).await.text;
+    for part in [
+        "the old password",
+        "signed in",
+        "Forgot password",
+        "account settings",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    world.sign_in(OWNER, PASSWORD).await.refused("invalid");
+    world.server.close().await;
+}
+
+/// From the crypto crate's fixtures, made by Better Auth for this password.
+const OLD_PASSWORD: &str = "correct horse battery";
+const OLD_HASH: &str = "4bea8f2b18ff7d8cbc9896467467ccff:6ab2ca6c6c2b40e0711f5a3c8bbb08284dc8feb8c3cfb569b646f116aca1847421d295c95d89a7f1ebab2f993bafb9563b415635cc4c91955e6efdb9baefbd18";
+
+impl World {
+    /// Mira's account as 1.x left it: a scrypt hash, and an address that
+    /// nobody ever checked.
+    async fn imported(&self) {
+        let token = self.account(MIRA).await;
+        let sql = format!(
+            "UPDATE accounts SET password_hash = '{OLD_HASH}', email_verified_at = NULL
+             WHERE email = '{MIRA}'"
+        );
+        self.sql(&sql).await.unwrap();
+        self.post_as(path::SIGN_OUT, &token, json!({})).await.ok();
+    }
+    async fn link_by_hand(&self, issuer: &str, subject: &str, provider: &str) {
+        let sql = format!(
+            "INSERT INTO logins (issuer, subject, provider, user_id, created_at)
+             SELECT '{issuer}', '{subject}', '{provider}', user_id, 1 FROM accounts
+             WHERE email = '{MIRA}'"
+        );
+        self.sql(&sql).await.unwrap();
+    }
+    async fn connect(&self, token: &str, idp: &Idp, person: Value) -> Answer {
+        let back = self.browse("oidc", idp, person).await;
+        let wire = json!({"code": result(&back)["code"], "verifier": VERIFIER});
+        self.post_as(path::CONNECT, token, wire).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_account_keeps_everything_when_it_confirms_its_address() {
+    let Some((world, _, idp)) = with_idp(&[]).await else {
+        return;
+    };
+    world.imported().await;
+    world.link_by_hand(IDP, "m-1", "oidc").await;
+    let token = world.sign_in(MIRA, OLD_PASSWORD).await.ok().token();
+    let before = world.me(&token).await;
+    assert!(!before.email_verified && before.has_password);
+    assert_eq!(before.providers, ["oidc"]);
+    let app = world.protect(&token).await;
+    // It stays usable for as long as nobody confirms anything.
+    world.server.advance(20 * crate::world::DAY);
+    assert!(world.works(&token).await);
+
+    let mailed = world
+        .post_as(path::VERIFY_OWN, &token, json!({}))
+        .await
+        .ok();
+    let code = world.letter(MIRA).await.code().unwrap();
+    world.verify(&mailed.text("proof"), &code).await.ok();
+    let after = world.me(&token).await;
+    assert!(after.email_verified && after.has_password && after.factor);
+    assert_eq!(
+        (after.user, after.providers),
+        (before.user, before.providers)
+    );
+    assert_eq!(after.backup_codes_left, 10);
+    let asked = world.sign_in(MIRA, OLD_PASSWORD).await.ok();
+    let code = app.code(world.server.now());
+    world
+        .answer(&asked.text("challenge"), &code)
         .await
         .ok()
         .token();
-    let me = world.me(&claimed).await;
-    assert!(me.email_verified && !me.has_password);
-    assert!(!world.works(&owner).await);
-    world.sign_in(OWNER, PASSWORD).await.refused("invalid");
+    let asked = world.provider_sign_in("oidc", &idp, mira()).await.ok();
+    assert_eq!(asked.text("type"), "factor");
+    assert!(asked.body.get("removed").is_none());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connecting_a_provider_from_the_account_removes_nothing() {
+    let Some((world, _, idp)) = with_idp(&[]).await else {
+        return;
+    };
+    world.imported().await;
+    world
+        .link_by_hand("https://github.com", "7", "github")
+        .await;
+    let token = world.sign_in(MIRA, OLD_PASSWORD).await.ok().token();
+    let other = world.sign_in(MIRA, OLD_PASSWORD).await.ok().token();
+    // Someone else's address, and a session that proved itself long ago.
+    let theo = json!({"sub": "t-1", "email": "theo@example.com", "email_verified": true});
+    world
+        .connect(&token, &idp, theo.clone())
+        .await
+        .refused("conflict");
+    world.server.advance(10 * crate::world::MINUTE);
+    let back = world.browse("oidc", &idp, mira()).await;
+    let wire = |verifier: &str| json!({"code": result(&back)["code"], "verifier": verifier});
+    let connect = |verifier: &str| world.post_as(path::CONNECT, &token, wire(verifier));
+    connect(VERIFIER).await.refused("confirm_required");
+    let password = Confirm::Password(OLD_PASSWORD.into());
+    world.confirm(&token, password).await.ok();
+    // The refusal didn't use the visit up, and a stolen code still fails.
+    connect("guess").await.refused("invalid");
+    connect(VERIFIER).await.ok();
+    connect(VERIFIER).await.refused("invalid");
+    let me = world.me(&token).await;
+    assert!(me.email_verified && me.has_password);
+    assert_eq!(me.providers, ["github", "oidc"]);
+    assert!(world.works(&other).await);
+    let text = world.letter(MIRA).await.text;
+    assert!(!text.contains("removed"), "{text}");
+    let linked = world.provider_sign_in("oidc", &idp, mira()).await.ok();
+    assert!(linked.body.get("removed").is_none());
+    assert_eq!(world.user(&linked.token()).await, me.user);
+    // Connected again, it stays as it is.
+    world.connect(&token, &idp, mira()).await.ok();
+
+    // An identity that opens another account can't be moved here.
+    let person = world
+        .provider_sign_in("oidc", &idp, theo)
+        .await
+        .ok()
+        .token();
+    let same = json!({"sub": "t-1", "email": MIRA, "email_verified": true});
+    world.connect(&token, &idp, same).await.refused("conflict");
+    assert!(world.works(&person).await);
+    // Without a claim of its own, the provider proves no address.
+    world
+        .sql("UPDATE accounts SET email_verified_at = NULL")
+        .await
+        .unwrap();
+    let plain = json!({"sub": "m-2", "email": MIRA});
+    world.connect(&token, &idp, plain).await.ok();
+    assert!(!world.me(&token).await.email_verified);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claimed_account_says_what_went_also_past_the_factor() {
+    let Some((world, _, idp)) = with_idp(&[]).await else {
+        return;
+    };
+    world.imported().await;
+    world
+        .link_by_hand("https://github.com", "7", "github")
+        .await;
+    let token = world.sign_in(MIRA, OLD_PASSWORD).await.ok().token();
+    let app = world.protect(&token).await;
+    let claimed = world.provider_sign_in("oidc", &idp, mira()).await.ok();
+    assert_eq!(claimed.text("type"), "factor");
+    let removed = json!({"password": true, "providers": ["github"], "sessions": 1});
+    assert_eq!(claimed.body["removed"], removed);
+    assert!(!world.works(&token).await);
+    assert!(
+        world
+            .letter(MIRA)
+            .await
+            .text
+            .contains("the connection to github")
+    );
+    let code = app.code(world.server.now());
+    let token = world
+        .answer(&claimed.text("challenge"), &code)
+        .await
+        .ok()
+        .token();
+    // It happens once, and a new password is one request away.
+    let first = json!({"password": PASSWORD});
+    world.post_as(path::PASSWORD, &token, first).await.ok();
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_removes_providers_that_came_before_any_proof() {
+    let Some((world, _, idp)) = with_idp(&[]).await else {
+        return;
+    };
+    world.imported().await;
+    world.link_by_hand(IDP, "stranger", "oidc").await;
+    let reset = async || {
+        world.post(path::RESET, json!({"email": MIRA})).await.ok();
+        let token = world.letter(MIRA).await.token().unwrap();
+        let wire = json!({"token": token, "password": PASSWORD});
+        world.post(path::RESET_FINISH, wire).await.ok()
+    };
+    let removed = json!({"password": false, "providers": ["oidc"], "sessions": 0});
+    assert_eq!(reset().await.body, removed);
+    assert!(
+        world
+            .letter(MIRA)
+            .await
+            .text
+            .contains("the connection to oidc")
+    );
+    let token = world.sign_in(MIRA, PASSWORD).await.ok().token();
+    let me = world.me(&token).await;
+    assert!(me.email_verified && me.providers.is_empty());
+    // Once the address is proven, a reset leaves providers alone.
+    world.connect(&token, &idp, mira()).await.ok();
+    world.letter(MIRA).await;
+    assert!(reset().await.body.is_null());
+    let token = world.sign_in(MIRA, PASSWORD).await.ok().token();
+    assert_eq!(world.me(&token).await.providers, ["oidc"]);
     world.server.close().await;
 }
 

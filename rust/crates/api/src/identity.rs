@@ -29,9 +29,13 @@ pub mod path {
     pub const START: &str = "/v2/auth/start";
     /// [`Exchange`](super::Exchange) → [`SignIn`](super::SignIn).
     pub const EXCHANGE: &str = "/v2/auth/exchange";
+    /// Signed in and confirmed. The same visit as for a sign-in, but it connects
+    /// the provider to this account. [`Connect`](super::Connect) → `null`.
+    pub const CONNECT: &str = "/v2/auth/connect";
     /// [`Forgot`](super::Forgot) → `null`, whether or not there is an account.
     pub const RESET: &str = "/v2/auth/reset";
-    /// [`Reset`](super::Reset) → `null`. Ends every session.
+    /// [`Reset`](super::Reset) → [`Removed`](super::Removed) or `null`. Ends
+    /// every session.
     pub const RESET_FINISH: &str = "/v2/auth/reset/finish";
     /// Signed in, `{}` → `null`.
     pub const SIGN_OUT: &str = "/v2/auth/sign-out";
@@ -85,11 +89,30 @@ pub enum SignIn {
         session: Id,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+        /// Show this. It happens only once for an account.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Removed>,
     },
     /// Send the second factor to [`path::FACTOR`].
-    Factor { challenge: String, expires_at: i64 },
+    Factor {
+        challenge: String,
+        expires_at: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Removed>,
+    },
     /// The address isn't proven. Send the mailed code to [`path::VERIFY`].
     Verify(Mailed),
+}
+
+/// Someone proved the address of an account for the first time, from outside.
+/// These older ways in were removed, because nobody knows who made them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Removed {
+    /// Offer to set a new one.
+    pub password: bool,
+    /// Provider IDs that can be connected again.
+    pub providers: Vec<String>,
+    pub sessions: usize,
 }
 
 /// A code is on its way to `email`.
@@ -168,6 +191,11 @@ pub struct Exchange {
     pub verifier: String,
     #[serde(default)]
     pub device: Device,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Connect {
+    pub code: String,
+    pub verifier: String,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Forgot {
@@ -448,6 +476,7 @@ mod tests {
             user: id("u"),
             session: id("s"),
             token: None,
+            removed: None,
         };
         assert_eq!(
             serde_json::to_string(&session).unwrap(),

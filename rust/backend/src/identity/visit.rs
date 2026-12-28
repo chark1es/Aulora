@@ -18,8 +18,8 @@ use super::{
     providers::{self, Trip},
     secret, sessions, settings, sign_in,
 };
-use crate::{Address, Ctx, Error, Result, State, http::cookie};
-use aulora_api::identity::{Exchange, Return, SignIn, VISIT_MS};
+use crate::{Address, Caller, Ctx, Error, Result, State, http::cookie};
+use aulora_api::identity::{Connect, Exchange, Return, SignIn, VISIT_MS};
 use axum::{
     Json,
     extract::{Form, Path, Query, State as Shared},
@@ -363,6 +363,24 @@ async fn hand_off(
     Ok(Ok(code))
 }
 
+/// Uses up a handoff. A wrong verifier leaves it, so that a stranger can't
+/// spoil it, and so does a request that fails later.
+async fn collect(ctx: &mut Ctx, code: &str, verifier: &str) -> Result<Identity> {
+    let now = ctx.now;
+    let identity: Option<Value> = sqlx::query_scalar(
+        "DELETE FROM handoffs WHERE code_hash = $1 AND challenge = $2 AND expires_at > $3
+         RETURNING identity",
+    )
+    .bind(digest(code))
+    .bind(digest(verifier))
+    .bind(now)
+    .fetch_optional(ctx.db())
+    .await?;
+    let identity =
+        identity.ok_or_else(|| Error::invalid("This sign-in has ended. Start again."))?;
+    Ok(serde_json::from_value(identity)?)
+}
+
 /// Trades the code for a session, with the verifier that only the client has.
 pub(super) async fn exchange(
     client: Client,
@@ -371,22 +389,14 @@ pub(super) async fn exchange(
 ) -> Result<Response> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
-    // A wrong verifier leaves the row, so that a stranger can't use it up.
-    let identity: Option<Value> = sqlx::query_scalar(
-        "DELETE FROM handoffs WHERE code_hash = $1 AND challenge = $2 AND expires_at > $3
-         RETURNING identity",
-    )
-    .bind(digest(&wire.code))
-    .bind(digest(&wire.verifier))
-    .bind(now)
-    .fetch_optional(ctx.db())
-    .await?;
-    let identity =
-        identity.ok_or_else(|| Error::invalid("This sign-in has ended. Start again."))?;
-    let identity: Identity = serde_json::from_value(identity)?;
+    let identity = collect(&mut ctx, &wire.code, &wire.verifier).await?;
+    let mut ended = false;
     let sign_in = match accounts::resolve(&mut ctx, &identity, false).await? {
-        Resolved::User(user) => {
-            sign_in::proven(&mut ctx, &user, sessions::Proof::Provider, &wire.device).await?
+        Resolved::User(user, removed) => {
+            ended = removed.is_some();
+            let sign_in =
+                sign_in::proven(&mut ctx, &user, sessions::Proof::Provider, &wire.device).await?;
+            sign_in::noting(sign_in, removed)
         }
         Resolved::Unproven(email) => {
             proof::limit_mail(ctx.db(), now, &email).await?;
@@ -395,7 +405,23 @@ pub(super) async fn exchange(
         }
     };
     ctx.commit().await?;
+    if ended {
+        tokio::time::sleep(crate::SETTLE).await;
+    }
     Ok(sessions::respond(client, sign_in))
+}
+
+/// Connects the provider to the account of whoever is signed in.
+pub(super) async fn connect(
+    Shared(state): Shared<State>,
+    caller: Caller,
+    Json(wire): Json<Connect>,
+) -> Result<Json<()>> {
+    let mut ctx = Ctx::begin(&state, Some(caller)).await?;
+    let identity = collect(&mut ctx, &wire.code, &wire.verifier).await?;
+    accounts::connect(&mut ctx, &identity).await?;
+    ctx.commit().await?;
+    Ok(Json(()))
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    identity::{GetMe, Me, Unlink},
+    identity::{GetMe, Me, Removed, Unlink},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -127,7 +127,7 @@ async fn link(ctx: &mut Ctx, user: &Id, identity: &Identity) -> Result<()> {
 }
 
 pub(super) enum Resolved {
-    User(Id),
+    User(Id, Option<Removed>),
     /// Nobody proved that this person owns the address. Ask for a mailed code.
     Unproven(String),
 }
@@ -139,7 +139,7 @@ pub(super) enum Resolved {
 /// is proven, by the provider or by a mailed code (`proven`).
 pub(super) async fn resolve(ctx: &mut Ctx, identity: &Identity, proven: bool) -> Result<Resolved> {
     if let Some(user) = by_identity(ctx.db(), identity).await? {
-        return Ok(Resolved::User(user));
+        return Ok(Resolved::User(user, None));
     }
     let Some(email) = &identity.email else {
         return Err(Error::invalid(
@@ -152,19 +152,14 @@ pub(super) async fn resolve(ctx: &mut Ctx, identity: &Identity, proven: bool) ->
     lock_email(ctx, email).await?;
     // The same person may have finished in another window meanwhile.
     if let Some(user) = by_identity(ctx.db(), identity).await? {
-        return Ok(Resolved::User(user));
+        return Ok(Resolved::User(user, None));
     }
     if let Some(user) = by_email(ctx.db(), email).await? {
-        claim_address(ctx, &user, email).await?;
+        let removed = claim_address(ctx, &user, email).await?;
         link(ctx, &user, identity).await?;
-        let letter = Letter::new(
-            email,
-            "Your Aulora account has a new way to sign in",
-            "Your account can now be opened with another sign-in provider that uses this \
-             address.\n\nIf that wasn't you, tell the owner of the server.",
-        );
+        let letter = linked_letter(ctx, email, removed.as_ref()).await?;
         mail::notify(ctx, &letter).await?;
-        return Ok(Resolved::User(user));
+        return Ok(Resolved::User(user, removed));
     }
     setup::require_complete(ctx.db()).await?;
     let now = ctx.now;
@@ -181,7 +176,7 @@ pub(super) async fn resolve(ctx: &mut Ctx, identity: &Identity, proven: bool) ->
         password_hash: None,
         identity: Some(identity),
     };
-    create(ctx, new).await.map(Resolved::User)
+    Ok(Resolved::User(create(ctx, new).await?, None))
 }
 
 fn local_part(email: &str) -> String {
@@ -189,29 +184,137 @@ fn local_part(email: &str) -> String {
     local.chars().take(MAX_NAME).collect()
 }
 
-/// Someone proved that the address of this account is theirs. If nobody had
-/// before, whoever made the account may not be them, so every way in that was
-/// set up without that proof goes. A second factor stays, and still asks.
-async fn claim_address(ctx: &mut Ctx, user: &Id, email: &str) -> Result<()> {
-    let verified: Option<i64> =
-        sqlx::query_scalar("SELECT email_verified_at FROM accounts WHERE user_id = $1 FOR UPDATE")
-            .bind(user.as_str())
-            .fetch_one(ctx.db())
-            .await?;
+/// Tells the owner of the address what a provider sign-in changed.
+async fn linked_letter(ctx: &mut Ctx, email: &str, removed: Option<&Removed>) -> Result<Letter> {
+    let mut text = "Your account can now be opened with another sign-in provider that uses this \
+                    address."
+        .to_owned();
+    if let Some(removed) = removed {
+        let state = ctx.state.clone();
+        let local = settings::load(&state, ctx.db()).await?.local();
+        text.push_str("\n\n");
+        text.push_str(&removed_text(removed, local));
+    }
+    text.push_str("\n\nIf that wasn't you, tell the owner of the server.");
+    Ok(Letter::new(
+        email,
+        "Your Aulora account has a new way to sign in",
+        &text,
+    ))
+}
+
+/// What went, why, and how to get it back.
+pub(super) fn removed_text(removed: &Removed, local: bool) -> String {
+    let mut gone = vec![];
+    if removed.password {
+        gone.push("the old password".to_owned());
+    }
+    if !removed.providers.is_empty() {
+        gone.push(format!(
+            "the connection to {}",
+            removed.providers.join(" and ")
+        ));
+    }
+    if removed.sessions > 0 {
+        gone.push("every device that was signed in".to_owned());
+    }
+    let mut text = format!(
+        "This was the first proof that the address is yours. To keep out anyone who may have used \
+         it before you, we removed {}. Your messages and files are still there.",
+        gone.join(", ")
+    );
+    if removed.password && local {
+        text.push_str(
+            "\n\nTo use a password again, set a new one in your account settings, or choose \
+             \"Forgot password\" when you sign in.",
+        );
+    }
+    if !removed.providers.is_empty() {
+        text.push_str("\n\nYou can connect the provider again in your account settings.");
+    }
+    text
+}
+
+/// Someone outside the account proved that its address is theirs. If nobody
+/// had before, whoever made the account may not be them, so every way in that
+/// was set up without that proof goes. A second factor stays, and still asks.
+///
+/// Someone who is signed in uses [`connect`] or a mailed code instead. They
+/// show both the account and the address, so nothing goes.
+///
+/// The caller holds [`lock_email`].
+pub(super) async fn claim_address(
+    ctx: &mut Ctx,
+    user: &Id,
+    email: &str,
+) -> Result<Option<Removed>> {
+    let (verified, password): (Option<i64>, bool) = sqlx::query_as(
+        "SELECT email_verified_at, password_hash IS NOT NULL FROM accounts
+         WHERE user_id = $1 FOR UPDATE",
+    )
+    .bind(user.as_str())
+    .fetch_one(ctx.db())
+    .await?;
     if verified.is_some() {
-        return Ok(());
+        return Ok(None);
     }
     sqlx::query("UPDATE accounts SET password_hash = NULL WHERE user_id = $1")
         .bind(user.as_str())
         .execute(ctx.db())
         .await?;
-    sqlx::query("DELETE FROM logins WHERE user_id = $1")
-        .bind(user.as_str())
-        .execute(ctx.db())
-        .await?;
-    sessions::end(ctx, user, Which::All).await?;
+    let mut providers: Vec<String> =
+        sqlx::query_scalar("DELETE FROM logins WHERE user_id = $1 RETURNING provider")
+            .bind(user.as_str())
+            .fetch_all(ctx.db())
+            .await?;
+    providers.sort();
+    providers.dedup();
+    let sessions = sessions::end(ctx, user, Which::All).await?;
     end_unfinished(ctx, user).await?;
-    verified_now(ctx, user, email).await
+    verified_now(ctx, user, email).await?;
+    let removed = Removed {
+        password,
+        providers,
+        sessions,
+    };
+    Ok((removed != Removed::default()).then_some(removed))
+}
+
+/// Connects a provider to the account of someone who is signed in and just
+/// confirmed it. Nothing is removed. As in 1.x, the address must be the same.
+pub(super) async fn connect(ctx: &mut Ctx, identity: &Identity) -> Result<()> {
+    let (caller, now) = (ctx.caller()?.clone(), ctx.now);
+    let user = &caller.user;
+    let own: Option<String> = sqlx::query_scalar("SELECT email FROM accounts WHERE user_id = $1")
+        .bind(user.as_str())
+        .fetch_optional(ctx.db())
+        .await?;
+    let own = own.ok_or_else(Error::sign_in)?;
+    lock_email(ctx, &own).await?;
+    // Only now. The owner of the address may just have ended this session, and
+    // then it must not leave a new way in behind.
+    caller.again(ctx.db(), now, true).await?;
+    sessions::confirmed(ctx).await?;
+    match by_identity(ctx.db(), identity).await? {
+        Some(linked) if linked == *user => return Ok(()),
+        Some(_) => {
+            return Err(Error::conflict(
+                "That sign-in already belongs to another account.",
+            ));
+        }
+        None => {}
+    }
+    if identity.email.as_deref() != Some(own.as_str()) {
+        return Err(Error::conflict(
+            "That sign-in uses another email address than your account.",
+        ));
+    }
+    link(ctx, user, identity).await?;
+    if identity.email_verified {
+        verified_now(ctx, user, &own).await?;
+    }
+    let letter = linked_letter(ctx, &own, None).await?;
+    mail::notify(ctx, &letter).await
 }
 
 /// Notes that the address is proven, here and for invites and allowlists.

@@ -75,6 +75,7 @@ pub(super) async fn start(
         user: user.clone(),
         session,
         token: Some(token),
+        removed: None,
     })
 }
 

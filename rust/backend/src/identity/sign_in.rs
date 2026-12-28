@@ -11,7 +11,7 @@ use super::{
 use crate::{Address, Ctx, Error, Result, State, access, mail, stored_id};
 use aulora_api::{
     Code, Id,
-    identity::{Answer, Device, Mailed, Password, Register, SignIn},
+    identity::{Answer, Device, Mailed, Password, Register, Removed, SignIn},
 };
 use axum::{Json, extract::State as Shared, response::Response};
 
@@ -54,9 +54,18 @@ pub(super) async fn proven(
             Ok(SignIn::Factor {
                 challenge,
                 expires_at,
+                removed: None,
             })
         }
     }
+}
+
+/// Tells the client what [`accounts::claim_address`] removed.
+pub(super) fn noting(mut sign_in: SignIn, gone: Option<Removed>) -> SignIn {
+    if let SignIn::Session { removed, .. } | SignIn::Factor { removed, .. } = &mut sign_in {
+        *removed = gone;
+    }
+    sign_in
 }
 
 /// Starts a registration. The account exists only once the mailed code is
