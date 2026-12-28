@@ -30,6 +30,15 @@ impl NotesScreen {
     pub fn new(what: What, host: Host, cx: &mut App) -> Self {
         Self(cx.new(|cx| View::new(what, host, cx)))
     }
+
+    /// Once the note is there.
+    fn to_title(view: &mut View, cx: &mut Context<View>) {
+        if let Some((_, Shown::Note(note))) = &view.shown
+            && std::mem::take(&mut view.enters_title)
+        {
+            note.update(cx, |note, cx| note.enter_title(cx));
+        }
+    }
 }
 
 impl Screen for NotesScreen {
@@ -47,6 +56,21 @@ impl Screen for NotesScreen {
         self.revision(cx) > 0
     }
 
+    fn part(&self, focus: Option<&FocusHandle>, cx: &App) -> Option<String> {
+        let Some((_, Shown::Note(note))) = &self.0.read(cx).shown else {
+            return None;
+        };
+        let is_title = note.read(cx).is_title(focus?, cx);
+        is_title.then(|| "title".to_owned())
+    }
+
+    fn come_back(&self, _: &str, cx: &mut App) {
+        self.0.update(cx, |view, cx| {
+            view.enters_title = true;
+            Self::to_title(view, cx);
+        });
+    }
+
     fn revision(&self, cx: &App) -> u64 {
         match &self.0.read(cx).shown {
             Some((_, Shown::Note(note))) => note.read(cx).at_risk(cx),
@@ -60,6 +84,8 @@ struct View {
     what: What,
     /// For the account with this number. Someone who signs in again has another one.
     shown: Option<(u64, Shown)>,
+    /// Someone was in the title before the window closed.
+    enters_title: bool,
     focus: FocusHandle,
 }
 
@@ -70,6 +96,7 @@ impl View {
             host,
             what,
             shown: None,
+            enters_title: false,
             focus: cx.focus_handle().tab_stop(true),
         }
     }
@@ -105,6 +132,7 @@ impl View {
             };
             (number, shown)
         });
+        NotesScreen::to_title(self, cx);
         cx.notify();
     }
 }

@@ -127,7 +127,8 @@ pub struct Part {
     pub from: u64,
     /// Or why the rest doesn't come. Then nothing follows.
     pub bytes: Result<Bytes, String>,
-    /// Otherwise the next one comes after [`Talks::wrote`](crate::Talks::wrote).
+    /// Otherwise the next one comes after [`Talks::wrote`](crate::Talks::wrote). It is never the
+    /// last after [`Talks::wrote_and_wants`](crate::Talks::wrote_and_wants).
     pub is_last: bool,
 }
 
@@ -302,6 +303,8 @@ struct Load {
     file: Id,
     variant: Variant,
     from: u64,
+    /// The app says which part comes next, and when it has all of them.
+    chosen: bool,
     tries: u32,
     /// A new address was asked for after the last bytes.
     renewed: bool,
@@ -1512,6 +1515,7 @@ impl Files {
             file: file.clone(),
             variant,
             from: 0,
+            chosen: false,
             tries: 0,
             renewed: false,
             wait: None,
@@ -1519,6 +1523,13 @@ impl Files {
         self.loads.insert(number, load);
         self.fetch(accounts, number, now, step);
         number
+    }
+
+    /// The part that begins at `from` is the next one.
+    pub(crate) fn choose(&mut self, load: u64, from: u64) {
+        if let Some(load) = self.loads.get_mut(&load) {
+            (load.from, load.chosen) = (from, true);
+        }
     }
 
     pub(crate) fn stop(&mut self, load: u64) {
@@ -1623,6 +1634,7 @@ impl Files {
         let from = load.from;
         load.from += length;
         (load.tries, load.renewed) = (0, false);
+        let is_last = is_last && !load.chosen;
         if is_last {
             self.loads.remove(&number);
         }

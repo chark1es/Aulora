@@ -14,8 +14,8 @@ fn busy(found: &Updates) -> bool {
 }
 
 fn draw(found: Updates) -> AnyView {
-    let latest = words::newest_version(&found);
     let how = words::how_updates_come(&found);
+    let latest = words::newest_version(&found);
     let looked = found.checked_at.map(moment);
     let looked = looked.unwrap_or_else(|| "Never".into());
     let step = found
@@ -26,7 +26,9 @@ fn draw(found: Updates) -> AnyView {
         fact("Now", step),
         fact("Last looked", looked),
     ];
-    facts.extend(how.map(|how| fact("How they come", how)));
+    if let Some(how) = how {
+        facts.push(fact("New versions", how));
+    }
     let nobody = "Nothing on this server carries out updates. Whoever runs it has to do that.";
     let problems = [
         found.error,
@@ -66,11 +68,10 @@ pub fn page(shell: Shell) -> AnyView {
         let ready = found.with(|found| (found.connected && found.held.is_none(), found.phase));
         ready.and_then(|(can, phase)| can.then_some(phase))
     });
-    // Coolify downloads and installs in one step.
-    let downloads = Memo::new(move |_| {
-        found.with(|found| found.provider == UpdateProvider::Host) == Some(true)
-    });
     let idle = move || matches!(phase.get(), Some(UpdatePhase::Idle | UpdatePhase::Ready));
+    // Coolify downloads and installs in one step.
+    let is_host = |found: &Updates| found.provider == UpdateProvider::Host;
+    let downloads = move || found.with(is_host) == Some(true);
     let ready = move || phase.get() == Some(UpdatePhase::Ready);
     let install = move |_| {
         sure.ask(
@@ -88,7 +89,7 @@ pub fn page(shell: Shell) -> AnyView {
                 <button class="button" type="button" on:click=move |_| ask(UpdateAction::Check)>
                     "Look for a new version"
                 </button>
-                <Show when=move || downloads.get()>
+                <Show when=downloads>
                     <button
                         class="button"
                         type="button"

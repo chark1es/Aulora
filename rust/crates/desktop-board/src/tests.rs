@@ -13,10 +13,14 @@ use aulora_feature::{
     account,
     fixtures::{Played, SERVER, id, refusal, workspace},
 };
+use aulora_ui_gpui::features::Feature;
 use gpui::{App, Entity, TestAppContext};
 use serde_json::{Value, json};
 
-use crate::model::{Model, Said, Saving};
+use crate::{
+    BoardFeature,
+    model::{Model, Said, Saving, unsaved_mark},
+};
 
 fn card(name: &str, column: &str) -> Value {
     json!({
@@ -126,6 +130,31 @@ fn the_first_view_knows_what_was_said_before_it_was_there(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_question_before_quitting_names_a_move_without_an_answer(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.open(cx);
+    let feature = BoardFeature::default();
+    let busy = |cx: &mut TestAppContext| cx.update(|cx| feature.busy(SERVER, cx));
+    stage.with(cx, |boards, now| boards.step(&id("c1"), Step::Right, now));
+    // Nobody has looked at a board through this one, and asking doesn't change that.
+    assert_eq!(busy(cx), None);
+    assert!(feature.models.borrow().is_empty());
+    let models = feature.models.clone();
+    models
+        .borrow_mut()
+        .insert(SERVER.into(), stage.model.clone());
+    let said = busy(cx).expect("the move has no answer yet");
+    assert_eq!(said, "Something on a board is still being saved.");
+    assert_eq!(cx.update(|cx| feature.busy("another", cx)), None);
+    stage.server.update(cx, |server, cx| {
+        let why = refusal(Code::Conflict, "That column is full.");
+        server.failed("board.move_card", why, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(busy(cx), None);
+}
+
+#[gpui::test]
 fn words_that_have_no_place_any_more_stay_until_someone_let_go(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.open(cx);
@@ -147,6 +176,45 @@ fn words_that_have_no_place_any_more_stay_until_someone_let_go(cx: &mut TestAppC
     assert_eq!(stage.count("todo", cx), 0);
     stage.model.update(cx, |model, cx| model.forget_rescued(cx));
     assert!(words(cx).is_empty());
+}
+
+#[gpui::test]
+fn the_question_before_signing_out_hears_of_every_letter(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.open(cx);
+    let number = cx.update(|cx| account(SERVER, cx).unwrap().number());
+    let mark = |cx: &mut TestAppContext| cx.update(|cx| unsaved_mark(number, cx));
+    assert_eq!(mark(cx), None);
+    let spot = BoardSpot::NewCard("todo".into());
+    let write = |text: &'static str, cx: &mut TestAppContext| {
+        stage.with(cx, |boards, now| {
+            boards.write_board(&id("b1"), &spot, text.into(), now)
+        });
+    };
+    write("Paint", cx);
+    let first = mark(cx);
+    assert!(first.is_some());
+    write("Paint the hut", cx);
+    assert!(mark(cx).is_some() && mark(cx) != first);
+    assert_eq!(cx.update(|cx| unsaved_mark(number + 1, cx)), None);
+    // Its board goes. The words stay until someone has copied them.
+    stage
+        .server
+        .update(cx, |server, cx| server.close("board:b1", cx));
+    cx.run_until_parked();
+    assert!(mark(cx).is_some());
+    stage.model.update(cx, |model, cx| model.forget_rescued(cx));
+    assert_eq!(mark(cx), None);
+}
+
+#[gpui::test]
+fn asking_for_what_is_unsaved_opens_no_boards(cx: &mut TestAppContext) {
+    let server = cx.update(Played::start);
+    let number = cx.update(|cx| account(SERVER, cx).unwrap().number());
+    assert_eq!(cx.update(|cx| unsaved_mark(number, cx)), None);
+    cx.run_until_parked();
+    let follows = |frame: &Value| frame["stream"] == "boards";
+    assert!(!cx.update(|cx| server.read(cx).frames.iter().any(follows)));
 }
 
 #[gpui::test]

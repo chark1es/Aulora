@@ -32,14 +32,17 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-av-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "AVAsset",
+    "AVAssetResourceLoader",
     "AVAudioProcessingSettings",
     "AVPlayer",
     "AVPlayerItem",
     "AVPlayerItemOutput",
+    "dispatch2",
     "objc2-core-foundation",
     "objc2-core-media",
     "objc2-core-video",

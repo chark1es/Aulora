@@ -91,6 +91,13 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         self.touch(now);
     }
 
+    /// The texts that are others than what everybody has.
+    pub(crate) fn unsaved(&self) -> impl Iterator<Item = (&S, &str)> {
+        let all = self.all.iter().map(|(spot, form)| (spot, &form.writing));
+        all.filter(|(_, writing)| writing.text != writing.base)
+            .map(|(spot, writing)| (spot, writing.text.as_str()))
+    }
+
     fn touch(&mut self, now: u64) {
         self.due.get_or_insert(now + PAUSE);
     }

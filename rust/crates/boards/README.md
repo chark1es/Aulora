@@ -75,6 +75,9 @@ and `Say::Tell` has the reason. `Say::Speak` is for a screen reader.
 **What someone may do.** `may`, `may_card` and `may_create` ask the shared rules, and give the reason if not. Every
 call asks them again by itself. The server has the last word.
 
+**Before someone signs out,** `Boards::unsaved_mark` stands for what they wrote and the server doesn't have, and
+another number means that they wrote on. `has_unsaved` asks the store, for an app that has opened no boards.
+
 **Before the app ends,** ask if `is_busy`. **When the system stops it,** call `pause`.
 
 **Adding a file.** Others on the board get it as the app hands it over. So take the place and the camera out of a

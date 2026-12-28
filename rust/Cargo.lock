@@ -947,6 +947,7 @@ dependencies = [
  "aulora-desktop-board",
  "aulora-desktop-notes",
  "aulora-desktop-people",
+ "aulora-drive",
  "aulora-drive-gpui",
  "aulora-feature",
  "aulora-for-you",
@@ -1032,6 +1033,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-avatars",
+ "aulora-client-chat",
  "aulora-feature",
  "aulora-local-files",
  "aulora-people",
@@ -1470,6 +1472,7 @@ name = "aulora-player"
 version = "0.1.0"
 dependencies = [
  "aulora-ui-gpui",
+ "dispatch2",
  "gpui",
  "image",
  "libloading",

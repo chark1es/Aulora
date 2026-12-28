@@ -748,6 +748,13 @@ impl Access {
         model
     }
 
+    /// The one from [`Self::share`], if somebody shows it now.
+    pub fn shared<T: 'static>(&self, object: &str, cx: &App) -> Option<Entity<T>> {
+        let key = (self.number, TypeId::of::<T>(), object.to_owned());
+        let known = self.hub.read(cx).models.get(&key)?;
+        known.downcast_ref::<gpui::WeakEntity<T>>()?.upgrade()
+    }
+
     /// For something new.
     pub fn new_id(&self, cx: &App) -> Option<Id> {
         self.backend(cx).accounts(cx)?.new_id()
