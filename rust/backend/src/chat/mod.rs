@@ -76,6 +76,7 @@ pub fn module() -> Module {
         .query::<api::Reactors>()
         .query::<api::UnreadCounts>()
         .query::<api::Threads>()
+        .query::<api::GetLooseReplies>()
         .import::<import::Messages>()
         .import::<import::Participants>()
         .import::<import::Reactions>()

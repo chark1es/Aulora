@@ -6,7 +6,7 @@
 use super::spread::{kind_name, parse_kind};
 use crate::{
     Answer, Ctx, Error, Event, Handle, Job, Result, Run, Stream, View, access, board, connections,
-    github, meetings, stored_id,
+    files, github, meetings, stored_id,
 };
 use aulora_api::{
     Id,
@@ -44,6 +44,33 @@ fn deed_name(deed: Deed) -> Result<String> {
     }
 }
 
+macro_rules! add {
+    ($same:literal) => {
+        concat!(
+            "INSERT INTO for_you AS f (id, user_id, kind, subject, channel_id, deed, actor, at)
+             SELECT w.id, w.user_id, $3, $4, $5, $6, $7, $8
+             FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(id, user_id, place)
+             JOIN users u ON u.id = w.user_id AND u.disabled_at IS NULL ORDER BY w.place
+             ON CONFLICT ",
+            $same,
+            " RETURNING f.id, f.user_id"
+        )
+    };
+}
+/// Something new about a thing takes the place of what there was.
+const ADDED: &str = add!(
+    "(user_id, kind, subject) DO UPDATE SET channel_id = excluded.channel_id,
+        deed = excluded.deed, actor = excluded.actor, at = excluded.at, seen_at = NULL"
+);
+/// Whoever calls again and again in one place has one entry there. It counts the calls since
+/// the person looked.
+const CALLED: &str = add!(
+    "(user_id, actor, channel_id) WHERE kind = 'missed_call' DO UPDATE SET
+        subject = excluded.subject, at = excluded.at, seen_at = NULL,
+        count = CASE WHEN f.subject = excluded.subject THEN f.count
+            WHEN f.seen_at IS NULL THEN f.count + 1 ELSE 1 END"
+);
+
 /// Puts something on the list of these people, in the transaction in which it happened. It is
 /// new again if it was there already. Name generously: who may not see it doesn't, and
 /// a deleted account gets nothing.
@@ -61,15 +88,11 @@ pub(crate) async fn add(ctx: &mut Ctx, entry: &Entry<'_>, people: &[Id]) -> Resu
     }
     let ids: Vec<String> = users.iter().map(|_| ctx.new_id().to_string()).collect();
     let (now, deed) = (ctx.now, deed_name(entry.deed)?);
-    let added: Vec<(String, String)> = sqlx::query_as(
-        "INSERT INTO for_you (id, user_id, kind, subject, channel_id, deed, actor, at)
-         SELECT w.id, w.user_id, $3, $4, $5, $6, $7, $8
-         FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(id, user_id, place)
-         JOIN users u ON u.id = w.user_id AND u.disabled_at IS NULL ORDER BY w.place
-         ON CONFLICT (user_id, kind, subject) DO UPDATE SET channel_id = excluded.channel_id,
-            deed = excluded.deed, actor = excluded.actor, at = excluded.at, seen_at = NULL
-         RETURNING id, user_id",
-    )
+    let added: Vec<(String, String)> = sqlx::query_as(if entry.kind == NoticeKind::MissedCall {
+        CALLED
+    } else {
+        ADDED
+    })
     .bind(ids)
     .bind(users)
     .bind(kind_name(entry.kind))
@@ -118,6 +141,8 @@ pub(super) async fn look_again(ctx: &mut Ctx, user: Option<&Id>) -> Result<()> {
 pub(super) async fn end_account(ctx: &mut Ctx, user: &Id) -> Result<()> {
     for sql in [
         "DELETE FROM for_you WHERE user_id = $1",
+        // Nobody can call them back.
+        "DELETE FROM for_you WHERE actor = $1 AND kind = 'missed_call'",
         "UPDATE for_you SET actor = NULL WHERE actor = $1",
     ] {
         sqlx::query(sql)
@@ -138,13 +163,14 @@ type Row = (
     Option<String>,
     i64,
     Option<i64>,
+    i32,
 );
 
 /// The newest entries of the caller that they may see now, or those of them with these IDs.
 async fn load(view: &mut View, wanted: Option<&[String]>) -> Result<Vec<Waits>> {
     let user = view.caller.user.clone();
     let rows = sqlx::query_as::<_, Row>(
-        "SELECT id, kind, subject, channel_id, deed, actor, at, seen_at FROM for_you
+        "SELECT id, kind, subject, channel_id, deed, actor, at, seen_at, count FROM for_you
          WHERE user_id = $1 AND ($2::text[] IS NULL OR id = ANY($2)) AND at > $3
          ORDER BY at DESC, id DESC LIMIT $4",
     )
@@ -155,7 +181,7 @@ async fn load(view: &mut View, wanted: Option<&[String]>) -> Result<Vec<Waits>> 
     .fetch_all(view.db())
     .await?;
     let mut entries = Vec::with_capacity(rows.len());
-    for (id, kind, subject, channel, deed, actor, at, seen_at) in rows {
+    for (id, kind, subject, channel, deed, actor, at, seen_at, count) in rows {
         entries.push(Waits {
             id: stored_id(id)?,
             kind: parse_kind(&kind)?,
@@ -165,6 +191,7 @@ async fn load(view: &mut View, wanted: Option<&[String]>) -> Result<Vec<Waits>> 
             by: actor.map(stored_id).transpose()?,
             at,
             seen: seen_at.is_some(),
+            count: count.unsigned_abs(),
         });
     }
     let open = Open::of(view, &entries).await?;
@@ -212,6 +239,7 @@ impl Open {
                 // Done, or connected again, and then nothing waits any more.
                 NoticeKind::Review => still(db, &user, ids, Kind::Review).await?,
                 NoticeKind::Connection => still(db, &user, ids, Kind::Connection).await?,
+                NoticeKind::File => files::told(db, &user, &ids, now).await?,
                 NoticeKind::MissedCall => ids.into_iter().collect(),
                 // These are never on the list.
                 NoticeKind::Message | NoticeKind::Ring => HashSet::new(),

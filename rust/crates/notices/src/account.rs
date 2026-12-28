@@ -18,8 +18,8 @@ use aulora_api::{
     board::{self, CardTitle, CardTitles},
     calls::{Call, CallChange, CallKind, CallStatus, Calls, GetCall, RING_MS},
     chat::{
-        Anchor, Followed, GetThread, History, Message, MessagesById, ThreadCursor, ThreadPage,
-        ThreadView, Threads, Window,
+        Anchor, Followed, GetLooseReplies, GetThread, History, LooseReplies, Message, MessagesById,
+        ThreadCursor, ThreadPage, ThreadView, Threads, Window,
     },
     connections::{Connection, Connections, Service, State},
     files, github,
@@ -112,6 +112,8 @@ enum Question {
     /// What was replied after this time. The flag says whether someone named this person
     /// and they haven't seen it.
     Thread(Id, i64, bool),
+    /// Replies in the threads of a channel that this person has nothing to do with.
+    Loose(Id),
     /// What these are called.
     Cards(Vec<Id>),
     /// One of the list that isn't among those that still matter.
@@ -220,6 +222,11 @@ pub(crate) struct One {
     threads_due: Option<u64>,
     /// Replies up to this time were looked at.
     threads_looked: Option<i64>,
+    /// The channels that someone wants everything of, and up to where their replies were
+    /// looked at. Nothing until the server said where that is.
+    loose: BTreeMap<Id, Option<i64>>,
+    /// Those of them that may have new ones.
+    loose_due: BTreeSet<Id>,
     /// The last thing that was said to this person in a thread.
     pub(crate) said: BTreeMap<Id, Message>,
     /// For the list: what waits in a channel, and the counts that it belongs to.
@@ -326,6 +333,8 @@ impl One {
             second: None,
             threads_due: None,
             threads_looked: None,
+            loose: BTreeMap::new(),
+            loose_due: BTreeSet::new(),
             said: BTreeMap::new(),
             words: BTreeMap::new(),
             calls: BTreeMap::new(),
@@ -617,6 +626,7 @@ impl One {
         // These are asked for again if the person has the section.
         self.asked_queue = false;
         self.asked_files = false;
+        self.loose_due.extend(self.loose.keys().cloned());
         self.look_at_threads(SOON, cx);
     }
 
@@ -633,6 +643,10 @@ impl One {
             return;
         };
         let last = account.unread(&channel).and_then(|unread| unread.last_at);
+        if self.loose.contains_key(&channel) {
+            self.loose_due.insert(channel.clone());
+            self.look_at_threads(PERHAPS, cx);
+        }
         let watched = self.watched.get(&channel);
         if watched.is_some_and(|own| last.unwrap_or(0) <= own.looked) {
             self.look_at_threads(PERHAPS, cx);
@@ -690,6 +704,7 @@ impl One {
         }
         self.start_at(cx);
         self.look_at_channels(cx);
+        self.look_at_loose(cx);
         self.look_at_list(cx);
         self.look_at_titles();
         self.send_seen(cx);
@@ -701,6 +716,9 @@ impl One {
         if ready && self.threads_due.is_some_and(|at| at <= cx.now.ticks) {
             self.threads_due = None;
             self.want(Question::Threads);
+            for channel in mem::take(&mut self.loose_due) {
+                self.want(Question::Loose(channel));
+            }
         }
         self.pump(cx);
         self.look_at_kept(cx);
@@ -847,6 +865,28 @@ impl One {
         }
         for channel in check {
             self.look_for_deleted(&channel);
+        }
+    }
+
+    /// Whoever chose to hear everything of a channel hears of all its replies, as with pushes.
+    /// That it is usual in the workspace isn't enough.
+    fn look_at_loose(&mut self, cx: &mut Cx<'_>) {
+        let account = cx.accounts.account(self.number);
+        let Some(account) = account.filter(|_| self.begun && self.choices.is_known()) else {
+            return;
+        };
+        let mut wanted = self.choices.whole();
+        wanted.retain(|channel| {
+            let own = account.lists().channel(channel);
+            own.is_some_and(|own| own.joined || own.kind.is_direct())
+        });
+        self.loose.retain(|channel, _| wanted.contains(channel));
+        for channel in wanted {
+            let known = self.loose.contains_key(&channel);
+            if !known {
+                self.loose.insert(channel.clone(), None);
+                self.want(Question::Loose(channel));
+            }
         }
     }
 
@@ -997,6 +1037,13 @@ impl One {
                 };
                 accounts.ask(number, &thread)
             }
+            Question::Loose(channel) => {
+                let replies = GetLooseReplies {
+                    channel: channel.clone(),
+                    after: self.loose.get(channel).copied().flatten(),
+                };
+                accounts.ask(number, &replies)
+            }
             Question::Cards(cards) => {
                 let cards = cards.clone();
                 accounts.ask(number, &CardTitles { cards })
@@ -1099,6 +1146,9 @@ impl One {
             Question::Older(_) => self.older_threads(read::<Threads>(text)?),
             Question::Thread(_, from, mentioned) => {
                 self.thread(read::<GetThread>(text)?, *from, *mentioned, cx);
+            }
+            Question::Loose(channel) => {
+                self.loose_replies(channel, read::<GetLooseReplies>(text)?, cx);
             }
             Question::Cards(cards) => {
                 let found = read::<CardTitles>(text)?;
@@ -1210,6 +1260,7 @@ impl One {
     fn lose_channel(&mut self, channel: &Id, cx: &mut Cx<'_>) {
         self.watched.remove(channel);
         self.words.remove(channel);
+        self.loose.remove(channel);
         self.threads.retain(|one| one.root.channel != *channel);
         if let Some(older) = &mut self.older {
             older.retain(|one| one.root.channel != *channel);
@@ -1257,6 +1308,8 @@ impl One {
         self.next = None;
         self.second = None;
         self.threads_due = None;
+        self.loose.clear();
+        self.loose_due.clear();
         self.said.clear();
         self.words.clear();
         self.calls.clear();

@@ -8,15 +8,19 @@ use super::{
 use crate::{
     Ctx, Error, Handle, Result,
     access::{self, Permission, Scope},
+    limit,
 };
 use aulora_api::{
-    Id,
+    Code, Id,
     access::ChannelKind,
     calls::{CallKind, CallStatus, Entry, JoinCall, Media, Rights, StartCall, VideoCodec},
 };
 use std::collections::HashSet;
 
 const TRIES: usize = 5;
+/// Calls that ring: so many at once, and then so many in a minute.
+const RINGS: u32 = 10;
+const RINGS_PER_MINUTE: u32 = 3;
 
 /// Who enters, and with what.
 pub(super) struct Arriving {
@@ -256,6 +260,20 @@ async fn ring(ctx: &mut Ctx, call: &Row, asked: Option<&[Id]>) -> Result<Vec<Id>
     Ok(rung)
 }
 
+/// Nobody can make other people's phones ring without an end. A call that rings nobody isn't
+/// counted.
+async fn may_ring(ctx: &mut Ctx, user: &Id) -> Result<()> {
+    let (now, key) = (ctx.now, format!("calls.ring:{user}"));
+    let taken = limit::take(ctx.db(), now, &key, RINGS, RINGS_PER_MINUTE).await;
+    taken.map_err(|error| match error {
+        Error::Failure(mut failure) if failure.code == Code::RateLimited => {
+            failure.message = "You're calling too often. Try again in a minute.".into();
+            Error::Failure(failure)
+        }
+        other => other,
+    })
+}
+
 /// Starts a call where there is none. `None` if someone else was faster.
 pub(super) async fn create(
     ctx: &mut Ctx,
@@ -290,6 +308,7 @@ pub(super) async fn create(
     if let Some(asked) = opening.ring {
         let rung = ring(ctx, &call, asked).await?;
         if !rung.is_empty() {
+            may_ring(ctx, &who.user).await?;
             call.status = CallStatus::Ringing;
             watch::tell(ctx, &call, CallMoment::Ringing(rung)).await?;
         }

@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use aulora_client_notices::{Entry, Inbox, Kind, Place as Goal};
+use aulora_desktop_people::Model as People;
 use aulora_feature::{HostAccount as _, numbered};
 use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Place, Screen},
@@ -10,8 +11,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent, Role, SharedString,
-    Stateful, Subscription, Window, div, prelude::*,
+    AnyView, App, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, KeyDownEvent, Role,
+    SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 
@@ -105,11 +106,14 @@ pub(crate) fn way(place: &Goal) -> Option<Way> {
 }
 
 struct List {
+    view: EntityId,
     model: Entity<Model>,
     host: Host,
     focus: FocusHandle,
     /// The account whose list this tab asked for.
     account: Option<u64>,
+    /// Whose pictures these are.
+    people: Option<(Entity<People>, Subscription)>,
     /// The keyboard's place for each row, by its entry.
     rows: BTreeMap<String, FocusHandle>,
     _follows: [Subscription; 2],
@@ -148,28 +152,39 @@ impl List {
             _follows: [
                 cx.observe(&model, |this, _, cx| {
                     this.settle(cx);
+                    this.look(cx);
                     cx.notify();
                 }),
                 cx.on_release(move |this, cx| {
+                    this.look_away(cx);
                     if let Some(account) = this.account {
                         closing.update(cx, |model, cx| model.list(account, false, cx));
                     }
                 }),
             ],
+            view: cx.entity_id(),
             model,
             host,
             focus: cx.focus_handle().tab_stop(true),
             account: None,
+            people: None,
             rows: BTreeMap::new(),
         }
     }
 
     /// Someone who signed in again has another account.
     fn settle(&mut self, cx: &mut Context<Self>) {
-        let account = self.host.account(cx).map(|access| access.number());
+        let access = self.host.account(cx);
+        let account = access.as_ref().map(|access| access.number());
         if account == self.account {
             return;
         }
+        self.look_away(cx);
+        self.people = access.map(|access| {
+            let people = People::of(&access, cx);
+            let hears = cx.observe(&people, |_, _, cx| cx.notify());
+            (people, hears)
+        });
         let old = std::mem::replace(&mut self.account, account);
         self.rows.clear();
         // The model may be telling this right now.
@@ -185,6 +200,30 @@ impl List {
             });
         });
         cx.notify();
+    }
+
+    /// Asks for the pictures of everyone in the list.
+    fn look(&self, cx: &mut Context<Self>) {
+        let (Some(account), Some((people, _))) = (self.account, &self.people) else {
+            return;
+        };
+        let inbox = self.model.read(cx).inbox(account, cx).unwrap_or_default();
+        let mut who: Vec<_> = inbox
+            .entries
+            .into_iter()
+            .filter_map(|one| one.who)
+            .collect();
+        who.sort();
+        who.dedup();
+        let view = self.view;
+        people.update(cx, |people, cx| people.look(view, who, cx));
+    }
+
+    fn look_away(&self, cx: &mut App) {
+        if let Some((people, _)) = &self.people {
+            let view = self.view;
+            people.update(cx, |people, cx| people.look_away(view, cx));
+        }
     }
 
     fn go(&self, entry: &Entry, event: &ClickEvent, w: &mut Window, cx: &mut App) {
@@ -275,8 +314,9 @@ impl List {
         let focus = focus.or_insert_with(|| cx.focus_handle().tab_stop(true));
         let open = entry.clone();
         // The title has their name, so the picture says nothing by itself.
-        let face = entry.name.as_deref();
-        let face = face.map(|name| kit::face(colors, name, 8).flex_none());
+        let people = self.people.as_ref().map(|(people, _)| people.read(cx));
+        let face = people.zip(entry.who.as_ref());
+        let face = face.map(|(people, who)| people.face(who, 8));
         let words = div()
             .flex()
             .flex_col()

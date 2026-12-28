@@ -60,14 +60,20 @@ impl One {
 
     pub(crate) fn all_waits(&mut self, mut entries: Vec<Waits>, cx: &mut Cx<'_>) {
         newest(&mut entries);
-        for one in entries.iter().filter(|one| one.seen) {
-            self.unannounce(one, cx);
+        for one in &entries {
+            if one.seen {
+                self.unannounce(one, cx);
+            }
+            self.replace(one, cx);
         }
         self.waits = Some(entries);
         cx.step.changed = true;
     }
 
     pub(crate) fn one_waits(&mut self, id: &Id, new: Option<Waits>, cx: &mut Cx<'_>) {
+        if let Some(new) = &new {
+            self.replace(new, cx);
+        }
         let Some(all) = &mut self.waits else { return };
         let old = all.iter().position(|one| one.id == *id);
         let old = old.map(|at| all.remove(at));
@@ -102,6 +108,15 @@ impl One {
         cx.step.changed = true;
     }
 
+    /// Another call of the same person takes the place of the one before it, also on screen.
+    fn replace(&mut self, new: &Waits, cx: &mut Cx<'_>) {
+        let mut all = self.waits.iter().flatten();
+        let old = all.find(|own| own.id == new.id && own.subject != new.subject);
+        if let Some(old) = old.cloned() {
+            self.unannounce(&old, cx);
+        }
+    }
+
     /// Takes the notice about it away.
     fn unannounce(&mut self, one: &Waits, cx: &mut Cx<'_>) {
         let subject = &one.subject;
@@ -123,7 +138,8 @@ impl One {
                 };
                 id
             }
-            NoticeKind::Message | NoticeKind::Ring => return,
+            // Nobody is told of files in another way.
+            NoticeKind::File | NoticeKind::Message | NoticeKind::Ring => return,
         };
         self.take_away(&[id], cx);
     }
@@ -213,7 +229,10 @@ impl One {
         let title = || {
             let who = one.by.as_ref();
             let who = who.map_or("Someone", |who| crate::account::name(account, who));
-            words::deed(who, one.deed)
+            match one.kind {
+                NoticeKind::MissedCall => words::missed(who, one.count),
+                _ => words::deed(who, one.deed),
+            }
         };
         Some(match one.kind {
             NoticeKind::Card => {
@@ -244,6 +263,7 @@ impl One {
                 Entry {
                     who: one.by.clone(),
                     text: channel.and_then(|own| words::place(account, own, false)),
+                    count: one.count,
                     ..entry(id, Kind::MissedCall, place, title())
                 }
             }
@@ -270,6 +290,7 @@ impl One {
             // These are rows of their own lists. The others are never on this one.
             NoticeKind::Review
             | NoticeKind::Connection
+            | NoticeKind::File
             | NoticeKind::Message
             | NoticeKind::Ring => return None,
         })
@@ -327,10 +348,6 @@ impl One {
             if let Some((id, at)) = row.mark {
                 marks.push(id);
                 until = until.max(at);
-            } else if let Some(book) = self.book.as_mut().filter(|_| row.can_be_seen) {
-                // The server doesn't keep these.
-                book.see(&row.id, server);
-                self.dirty = true;
             }
             gone.push(row.id);
         }

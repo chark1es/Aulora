@@ -84,15 +84,15 @@ In that process nobody knows the channels, so the title has only the person's na
 - **A choice counts at once,** says that it is being saved, and goes back if the server refuses it. A change from
   another device at the same time isn't lost.
 - **What waits is the same on every device.** Missed calls, cards, meetings, reviews and lost connections are on the
-  server's list, `for_you:<user>`, with what was seen of them. A mark that can't be sent now is stored and sent later.
+  server's list, `for_you:<user>`, with what was seen of them, and so are notices of files. A mark that can't be sent now is stored and sent later.
 - **Offline the last list is there,** also after a restart, and says with `as_of` how old it is. Then only what is on
   the server's list can be marked. Messages have marks of their own, which need a connection.
 
 ## What each device still knows for itself
 
-- **Notices of files** come from the server, but whether they were seen is known to one device.
 - **Someone at the door of a meeting** is new until a host answers. Nobody can mark that.
 - **Reviews:** only what GitHub asks this person to review is new. The rest of their queue is in the list, and
   never counts.
 
-A reply that names nobody is announced only in threads that someone follows. Notes have no notices.
+A reply that names nobody is announced in threads that someone follows, and in all threads of a channel that they
+set to all messages by itself. That is the rule for pushes, too. Notes have no notices.

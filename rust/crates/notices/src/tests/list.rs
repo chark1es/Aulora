@@ -180,15 +180,29 @@ fn a_lost_workspace_leaves_nothing() {
 #[test]
 fn file_notices_are_listed_and_never_in_the_badge() {
     let mut app = App::start();
-    app.world.files = json!([{"id": "f", "kind": "conflict", "file": "d1",
-        "lines": ["“Budget” changed in two places", "Both versions are kept."], "at": START}]);
+    app.world.files = json!([
+        {"id": "f", "entry": "e1", "kind": "conflict", "file": "d1", "at": START + 1,
+            "lines": ["“Budget” changed in two places", "Both versions are kept."]},
+        // From before the server had them on its list.
+        {"id": "g", "kind": "conflict", "file": "d2", "at": START, "lines": ["An old one"]},
+    ]);
+    app.waits("file", "e1", "told", None);
     app.emit("user:mira", "file_notice", json!({"id": "f", "file": "d1"}));
     app.list();
     let inbox = app.inbox();
     assert_eq!(inbox.entries[0].title, "“Budget” changed in two places");
     let text = inbox.entries[0].text.as_deref();
     assert_eq!(text, Some("Both versions are kept."));
+    let rows = ["* “Budget” changed in two places", "An old one"];
+    assert_eq!(app.rows(), rows);
     assert_eq!(app.badge().0, 0);
+    // Seen here is seen on every device, as with everything else.
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.see(accounts, number, "file:f", now));
+    assert_eq!(app.rows(), ["“Budget” changed in two places", "An old one"]);
+    let (name, args) = app.settle_change(None);
+    assert_eq!(name, "notifications.see_for_you");
+    assert_eq!(args["entries"], json!(["file-e1"]));
 }
 
 #[test]

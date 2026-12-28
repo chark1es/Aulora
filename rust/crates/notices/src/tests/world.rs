@@ -332,6 +332,18 @@ impl World {
                 let following = self.threads.contains_key(thread);
                 json!({"root": self.root(thread), "replies": replies, "following": following})
             }
+            "chat.loose_replies" => {
+                let seq = self.messages.last().map_or(0, |one| one.seq);
+                let after = args["after"].as_i64().unwrap_or(i64::MAX);
+                let own = self.messages.iter().filter(|one| {
+                    let thread = one.thread.as_ref();
+                    one.channel.as_str() == text("channel")
+                        && one.seq > after
+                        && one.author.as_str() != "mira"
+                        && thread.is_some_and(|own| !self.threads.contains_key(own.as_str()))
+                });
+                json!({"messages": own.collect::<Vec<_>>(), "seq": seq})
+            }
             "notifications.preferences" => self.preferences.clone(),
             "people.status" => json!({
                 "choice": self.status,
@@ -892,13 +904,21 @@ impl App {
 
     // What others do.
 
-    /// The server puts something on Mira's list. Something new about it takes the old one's place.
+    /// The server puts something on Mira's list. Something new about it takes the old one's place,
+    /// and so does another call of the same person.
     pub fn waits(&mut self, kind: &str, subject: &str, deed: &str, by: Option<&str>) -> Value {
         let channel = self.world.calls.get(subject);
         let channel = channel.map(|call| call["channel"].clone());
-        let id = format!("{kind}-{subject}");
+        let calls = kind == "missedCall";
+        let id = match by.filter(|_| calls) {
+            Some(by) => format!("{kind}-of-{by}"),
+            None => format!("{kind}-{subject}"),
+        };
+        let mut old = self.world.waits.iter();
+        let old = old.find(|one| calls && one["id"] == id.as_str());
+        let count = old.map_or(1, |one| one["count"].as_u64().unwrap() + 1);
         let entry = json!({"id": id, "kind": kind, "subject": subject, "channel": channel,
-            "deed": deed, "by": by, "at": self.server_now(), "seen": false});
+            "deed": deed, "by": by, "at": self.server_now(), "seen": false, "count": count});
         self.world.waits.retain(|one| one["id"] != entry["id"]);
         self.world.waits.push(entry.clone());
         self.emit("for_you:mira", "entry", json!({"id": id, "entry": entry}));

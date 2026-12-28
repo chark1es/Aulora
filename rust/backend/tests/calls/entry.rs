@@ -1,7 +1,9 @@
 //! Starting, ringing, answering, moving and leaving.
 use crate::{
     support::call,
-    world::{MINUTE, SECOND, World, code, enter, id, joined, media, settings, users, voice},
+    world::{
+        MINUTE, Person, SECOND, World, code, enter, id, joined, media, settings, users, voice,
+    },
 };
 use aulora_api::{Code, Config, calls::*};
 use aulora_backend::execute;
@@ -492,6 +494,36 @@ async fn one_person_shares_at_a_time() {
     assert_eq!(world.see(&mira, &call.id).await.sharer, None);
     let nothing = serde_json::from_value::<SetMedia>(json!({"call": call.id, "generation": 1}));
     assert_eq!(nothing.unwrap(), media(&call.id, 1));
+    world.close().await;
+}
+
+/// Whoever calls again and again would wake everyone else's phones each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_can_make_phones_ring_without_an_end() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo) = (world.person("mira").await, world.person("theo").await);
+    let ring = async |person: &Person| {
+        let entry = world.run(person, &voice(person, "dm")).await?;
+        let (call, generation) = joined(entry);
+        assert_eq!(call.status, CallStatus::Ringing);
+        let call = call.id;
+        world.run(person, &LeaveCall { call, generation }).await
+    };
+    for _ in 0..10 {
+        ring(&mira).await.unwrap();
+    }
+    assert_eq!(code(ring(&mira).await), Code::RateLimited);
+    // Nothing is left of the call that wasn't started, and others can call.
+    ring(&theo).await.unwrap();
+    // A voice channel rings nobody.
+    let (call, generation) = world.start(&mira, "voice").await;
+    let call = call.id;
+    let leave = LeaveCall { call, generation };
+    world.run(&mira, &leave).await.unwrap();
+    world.server.advance(MINUTE);
+    ring(&mira).await.unwrap();
     world.close().await;
 }
 

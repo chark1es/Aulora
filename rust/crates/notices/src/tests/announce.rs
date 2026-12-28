@@ -1,9 +1,10 @@
 //! What is announced, and that it is announced once.
 
 use aulora_account::fixtures::id;
+use aulora_api::notifications::Level;
 use serde_json::json;
 
-use super::world::{App, MINUTE, at};
+use super::world::{App, MINUTE, at, preferences};
 use crate::*;
 
 #[test]
@@ -268,6 +269,45 @@ fn a_reply_is_announced_to_those_who_follow_the_thread() {
     app.front(vec![thread]);
     reply(&mut app);
     assert_eq!(app.shown.len(), 2);
+}
+
+#[test]
+fn whoever_wants_everything_of_a_channel_hears_of_all_its_replies() {
+    // For the whole workspace it isn't enough, as with pushes.
+    let mut app = App::world(|world| {
+        world.preferences = preferences(
+            &json!({"level": "all"}),
+            &json!([{"channel": "general", "preference": {"level": "all"}}]),
+        );
+    });
+    let reply = |app: &mut App, channel: &str, root: &str, text: &str| {
+        app.write(channel, "theo", text, |message| {
+            message.thread = Some(id(root));
+        });
+    };
+    let trips = app.say("trips", "nina", "root");
+    let root = app.say("general", "nina", "root");
+    app.pass(5_000);
+    reply(&mut app, "trips", &trips, "me too");
+    reply(&mut app, "general", &root, "me too");
+    app.pass(3_000);
+    let expected = [
+        ("Nina Finch in #trips", "root"),
+        ("Nina Finch in #general", "root"),
+        ("Theo Park in a thread in #general", "me too"),
+    ];
+    assert_eq!(app.sees(), expected);
+    // Several at once in one thread are one notice, and nothing comes twice.
+    reply(&mut app, "general", &root, "one");
+    reply(&mut app, "general", &root, "two");
+    app.pass(MINUTE);
+    assert_eq!(app.shown.len(), 4);
+    assert_eq!(app.shown[3].body, "two");
+    let choice = Edit::Level(Scope::Channel(id("general")), Some(Level::Mentions));
+    app.choose(choice);
+    reply(&mut app, "general", &root, "three");
+    app.pass(MINUTE);
+    assert_eq!(app.shown.len(), 4);
 }
 
 #[test]

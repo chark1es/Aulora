@@ -64,7 +64,15 @@ pub(crate) fn deed(who: &str, deed: Deed) -> String {
         | Deed::Cancelled
         | Deed::Opened
         | Deed::Requested
-        | Deed::Lost => "Something waits for you".into(),
+        | Deed::Lost
+        | Deed::Told => "Something waits for you".into(),
+    }
+}
+
+pub(crate) fn missed(who: &str, count: u32) -> String {
+    match count {
+        0 | 1 => deed(who, Deed::Missed),
+        many => format!("{many} missed calls from {who}"),
     }
 }
 

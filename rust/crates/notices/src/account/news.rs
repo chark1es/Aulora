@@ -248,22 +248,59 @@ impl One {
                 false if joined && view.following => Reason::Message,
                 false => continue,
             };
-            let place = Place::Thread {
-                channel: root.channel.clone(),
-                thread: root.id.clone(),
-                message: Some(message.id.clone()),
-            };
-            let id = format!("message:{}", message.id);
-            let saying = Saying {
-                who: Some(message.author.clone()),
-                at: message.at,
-                // Negative if it is over once this person has seen the thread.
-                seq: if message.mentions_me { -1 } else { 0 },
-                what: What::Message(Box::new(message)),
-                ..self.say(id, Kind::Thread, reason, place, What::Missed)
-            };
-            self.offer(saying, cx);
+            self.reply(&root.channel, &root.id, reason, message, cx);
         }
+    }
+
+    /// Replies in threads that this person has nothing to do with. Of each thread the newest,
+    /// and not more than a few.
+    pub(super) fn loose_replies(&mut self, channel: &Id, replies: LooseReplies, cx: &mut Cx<'_>) {
+        // They may have chosen something else meanwhile.
+        let Some(looked) = self.loose.get_mut(channel) else {
+            return;
+        };
+        *looked = Some(looked.unwrap_or(0).max(replies.seq));
+        let mut newest: BTreeMap<Id, Message> = BTreeMap::new();
+        for message in replies.messages {
+            if let Some(thread) = message
+                .thread
+                .clone()
+                .filter(|_| is_news(&message, &self.me))
+            {
+                newest.insert(thread, message);
+            }
+        }
+        let mut newest: Vec<(Id, Message)> = newest.into_iter().collect();
+        newest.sort_by_key(|(_, message)| message.seq);
+        let first = newest.len().saturating_sub(GROUP);
+        for (thread, message) in newest.drain(first..) {
+            self.reply(channel, &thread, Reason::Message, message, cx);
+        }
+    }
+
+    fn reply(
+        &mut self,
+        channel: &Id,
+        thread: &Id,
+        reason: Reason,
+        message: Message,
+        cx: &mut Cx<'_>,
+    ) {
+        let place = Place::Thread {
+            channel: channel.clone(),
+            thread: thread.clone(),
+            message: Some(message.id.clone()),
+        };
+        let id = format!("message:{}", message.id);
+        let saying = Saying {
+            who: Some(message.author.clone()),
+            at: message.at,
+            // Negative if it is over once this person has seen the thread.
+            seq: if message.mentions_me { -1 } else { 0 },
+            what: What::Message(Box::new(message)),
+            ..self.say(id, Kind::Thread, reason, place, What::Missed)
+        };
+        self.offer(saying, cx);
     }
 
     pub(super) fn all_calls(&mut self, calls: Option<Calls>, cx: &mut Cx<'_>) {
@@ -534,7 +571,6 @@ impl One {
         // Whoever is asked again later hears of it again.
         if let Some(book) = &mut self.book {
             let gone = |id: &str| id.starts_with("review:") && !there.iter().any(|own| own == id);
-            book.seen.retain(|(id, _)| !gone(id));
             book.decided.retain(|(id, _)| !gone(id));
         }
         self.queue = Some(items.clone());

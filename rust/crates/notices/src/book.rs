@@ -1,5 +1,5 @@
 //! What a device remembers of an account's notices, sealed in the account's store: what was
-//! decided already, what the system shows, and what someone has seen.
+//! decided already, and what the system shows.
 
 use aulora_api::Id;
 use aulora_storage::{DraftSave, Store};
@@ -43,8 +43,6 @@ pub(crate) struct Book {
     /// Each thing is decided once, whether it was shown or not. With the time.
     pub decided: Vec<(String, i64)>,
     pub shown: Vec<Shown>,
-    /// What was seen of the things that the server has no mark for, and when.
-    pub seen: Vec<(String, i64)>,
 }
 
 fn set(list: &mut Vec<(String, i64)>, id: &str, at: i64) {
@@ -93,16 +91,6 @@ impl Book {
         gone.into_iter().map(|one| one.id).collect()
     }
 
-    pub fn is_seen(&self, id: &str, at: i64) -> bool {
-        let found = self.seen.iter().find(|(own, _)| own == id);
-        found.is_some_and(|(_, seen)| *seen >= at)
-    }
-
-    pub fn see(&mut self, id: &str, at: i64) {
-        set(&mut self.seen, id, at);
-        cut(&mut self.seen);
-    }
-
     /// What another process of this app decided stays decided, and what it shows can be taken
     /// away.
     pub fn join(&mut self, other: Self) {
@@ -116,10 +104,6 @@ impl Book {
             set(&mut self.decided, &id, at);
         }
         cut(&mut self.decided);
-        for (id, at) in other.seen {
-            set(&mut self.seen, &id, at);
-        }
-        cut(&mut self.seen);
         self.since = self.since.max(other.since);
     }
 
@@ -293,23 +277,11 @@ mod tests {
     }
 
     #[test]
-    fn news_about_a_card_makes_it_new_again() {
-        let mut book = Book::default();
-        book.see("card:k", 5);
-        assert!(book.is_seen("card:k", 5));
-        assert!(!book.is_seen("card:k", 6));
-        // An older mark doesn't undo a newer one.
-        book.see("card:k", 1);
-        assert!(book.is_seen("card:k", 5));
-    }
-
-    #[test]
     fn what_another_process_decided_stays_decided() {
         let mut book = Book::default();
         book.decide("message:a", 1);
         let mut other = Book::default();
         other.decide("message:b", 2);
-        other.see("card:k", 3);
         // Of the two, only the first is news. The other was hidden here meanwhile.
         other.show(shown("message:b"));
         other.show(shown("message:a"));
@@ -318,6 +290,5 @@ mod tests {
         assert_eq!(book.shown.len(), 1);
         assert_eq!(book.shown[0].id, "message:b");
         assert!(book.is_decided("message:a", 9) && book.is_decided("message:b", 9));
-        assert!(book.is_seen("card:k", 3));
     }
 }

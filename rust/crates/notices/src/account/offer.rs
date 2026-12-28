@@ -197,7 +197,7 @@ impl One {
             }
             What::Missed => {
                 let place = place.map(|place| format!("In {place}"));
-                Said::open(words::deed(who, Deed::Called), place.unwrap_or_default())
+                Said::open(words::deed(who, Deed::Missed), place.unwrap_or_default())
             }
             What::Planned(meeting) => {
                 when = Some(meeting.starts_at);

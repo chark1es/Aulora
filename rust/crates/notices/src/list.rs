@@ -177,16 +177,15 @@ impl One {
                 .next()
                 .map_or("A file needs you".into(), |line| words::cut(line));
             let rest: Vec<&str> = lines.map(String::as_str).collect();
-            let id = format!("file:{}:{}", one.id, one.at);
-            let book = self.book.as_ref();
             // The server sends none of these to a phone, so they aren't in the badge either.
-            all.push(Entry {
-                new: book.is_some_and(|book| !book.is_seen(&id, 0)),
+            let row = Entry {
                 text: (!rest.is_empty()).then(|| words::cut(&rest.join(" "))),
                 at: Some(one.at),
                 quiet: true,
-                ..entry(id, Kind::File, place, title)
-            });
+                ..entry(format!("file:{}", one.id), Kind::File, place, title)
+            };
+            let waits = self.wait_for(NoticeKind::File, one.entry.as_ref());
+            all.push(self.marked(row, waits));
         }
         all
     }
