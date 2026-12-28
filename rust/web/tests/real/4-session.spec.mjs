@@ -180,6 +180,7 @@ const leaves = (page) =>
     localStorage.setItem("aulora.push-later", "1");
     localStorage.setItem("aulora.comes-later", "something");
     localStorage.setItem("aulora.theme", "dark");
+    sessionStorage.setItem("aulora.muted", "a-call");
     sessionStorage.setItem("aulora.comes-later", "something");
   });
 

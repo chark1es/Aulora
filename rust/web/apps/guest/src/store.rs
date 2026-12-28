@@ -11,6 +11,8 @@ use web_sys::Storage;
 const TOKEN: &str = "aulora.guest";
 /// Only until somebody has asked to be let in with it.
 const CODE: &str = "aulora.guest.code";
+/// What is behind them, or a reload would show their room.
+const BACKGROUND: &str = "aulora.guest.background";
 const BROWSER: &str = "aulora.guest.browser";
 
 fn storage() -> Option<Storage> {
@@ -55,8 +57,18 @@ pub fn keep_token(token: &str) {
     set(TOKEN, token);
 }
 
+pub fn background() -> Option<String> {
+    get(BACKGROUND)
+}
+
+pub fn keep_background(background: &str) {
+    set(BACKGROUND, background);
+}
+
+/// With everything that was only for this visit.
 pub fn forget_token() {
     forget(TOKEN);
+    forget(BACKGROUND);
 }
 
 /// A random name for this browser, which says nothing about anybody.

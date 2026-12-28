@@ -750,7 +750,7 @@ const scenarios = {
       track_sid: microphone.sid,
       muted: true,
     });
-    await room.mine("a", "microphone", "muted");
+    await room.mine("a", "microphone", "silenced");
     await room.hears("b", []);
     await room.call("a", "mute", "microphone", false);
     await room.hears("b", ["a"]);

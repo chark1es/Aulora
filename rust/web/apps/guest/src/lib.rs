@@ -77,7 +77,10 @@ async fn visit() {
     }
     loop {
         let token = match (store::token(), &code) {
-            (Some(token), _) => token,
+            (Some(token), _) => {
+                lobby::come_back();
+                token
+            }
             (None, Some(code)) => match lobby::ask(http, code).await {
                 Ok(token) => {
                     store::forget_code();

@@ -165,7 +165,7 @@ test("an invitation isn't lost while the server can't be reached", async ({ page
   await button(page, "Ask to join").click();
   await expect(heading(page)).toHaveText("Waiting to be let in");
   const kept = await page.evaluate(() => Object.keys(sessionStorage).sort());
-  expect(kept).toEqual(["aulora.guest", "aulora.guest.browser"]);
+  expect(kept).toEqual(["aulora.guest", "aulora.guest.background", "aulora.guest.browser"]);
 });
 
 test("the pages for a guest have names, an outline, room, and a way through by keys", async ({
@@ -274,6 +274,47 @@ test("a visit survives a reload, and is forgotten at its end", async ({ page, se
   await expect(heading(page)).toHaveText("The call has ended for you");
   const kept = await page.evaluate(() => Object.keys(sessionStorage));
   expect(kept).toEqual(["aulora.guest.browser"]);
+});
+
+test("nobody is heard or seen again only because the page was loaded again", async ({
+  page,
+  server,
+}) => {
+  await page.addInitScript(() => {
+    window.asked = [];
+    if (!navigator.mediaDevices) return;
+    navigator.mediaDevices.getUserMedia = (options) => {
+      window.asked.push(...Object.keys(options));
+      return Promise.reject(new DOMException("no", "NotAllowedError"));
+    };
+  });
+  const visit = new Visit(server);
+  await visit.opens();
+  await visit.is("pending");
+  await open(page);
+  const devices = page.getByRole("region", { name: "Camera and microphone" });
+  await devices.getByRole("checkbox", { name: /microphone on/ }).uncheck();
+  await field(page, "Your name").fill("Ada");
+  await button(page, "Ask to join").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  await page.reload();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  const mute = button(page, "Mute");
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "false");
+  expect(await page.evaluate(() => window.asked)).toEqual([]);
+  await expect
+    .poll(async () => (await visit.sent("media")).at(-1)?.args)
+    .toMatchObject({ muted: true, camera: false });
+  if (!(await page.evaluate(() => Boolean(navigator.mediaDevices)))) return;
+  await mute.click();
+  await expect.poll(() => page.evaluate(() => window.asked)).toEqual(["audio"]);
+
+  // Also for somebody who was heard: they say again that they want to be.
+  await page.reload();
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  expect(await page.evaluate(() => window.asked)).toEqual([]);
 });
 
 test("each end of a visit has its own words", async ({ page, server }) => {
