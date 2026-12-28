@@ -121,6 +121,8 @@ pub(crate) struct Desk {
     pub closes: Option<Fits>,
     /// The session or the device that someone ends now.
     pub ending: Option<Id>,
+    /// The server has made the channel or the category that someone wanted.
+    pub made: bool,
 }
 
 impl Desk {
@@ -140,6 +142,7 @@ impl Desk {
             was_cut_off: false,
             closes: None,
             ending: None,
+            made: false,
         }
     }
 
@@ -225,6 +228,8 @@ impl Desk {
                     }
                 }
                 Say::Done { page } => {
+                    // On this page a category is the only thing that can be done.
+                    self.made |= page == Page::Channels;
                     secured |= page == *security;
                     if matches!(page, Page::Profile | Page::Person(_)) {
                         out.tells.push(SAVED.to_owned());
@@ -232,6 +237,7 @@ impl Desk {
                 }
                 Say::Made { page } => {
                     if matches!(page, Page::Channel(_)) {
+                        self.made = true;
                         // It was only there to make this one.
                         out.closes.push((account, channels::is_making));
                     }

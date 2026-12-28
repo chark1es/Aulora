@@ -829,17 +829,19 @@ impl Client {
     /// stays in the fields.
     pub(crate) fn follow_making(&mut self, now: Now) {
         for account in self.sections.people.accounts() {
-            let Some(settings) = self.sections.setting.of(account) else {
+            let Some(own) = self.sections.setting.desk_mut(account) else {
                 continue;
             };
             let Some(desk) = self.sections.people.of_mut(account) else {
                 continue;
             };
+            let settings = &own.settings;
             let over = |name: &mut &'static str| !settings.is_doing(&Page::Channels, *name);
             let Some(made) = desk.creating.take_if(over) else {
                 continue;
             };
-            if settings.problem(&Page::Channels).is_some() {
+            // It can also be over because this person may not make any more.
+            if !std::mem::take(&mut own.made) {
                 continue;
             }
             if made == CreateCategory::NAME {
