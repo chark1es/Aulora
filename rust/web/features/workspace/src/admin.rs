@@ -17,7 +17,7 @@ use aulora_api::{
 };
 use aulora_web_identity::{MailPage, SignInPage, act, moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Choice, Confirm, Dialog, TextArea, TextField, Toggle};
+use aulora_web_ui::{Choice, Confirm, Dialog, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
 pub struct Admin;

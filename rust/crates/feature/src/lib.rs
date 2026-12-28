@@ -141,6 +141,15 @@ pub struct Notice {
 }
 impl EventEmitter<Notice> for Hub {}
 
+/// The notice for this place goes, from [`Access::take_back`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakenBack {
+    /// The account in [`Accounts`].
+    pub number: u64,
+    pub route: Route,
+}
+impl EventEmitter<TakenBack> for Hub {}
+
 struct Installed(Entity<Hub>);
 impl Global for Installed {}
 
@@ -218,6 +227,17 @@ pub fn hear_notices<T: 'static>(
     let hub = hub(cx)?;
     Some(cx.subscribe(&hub, move |this, _, notice: &Notice, cx| {
         f(this, notice, cx)
+    }))
+}
+
+/// The same for every notice that has to go again. Often there is none for that place.
+pub fn hear_taken_back<T: 'static>(
+    cx: &mut Context<T>,
+    mut f: impl FnMut(&mut T, &TakenBack, &mut Context<T>) + 'static,
+) -> Option<Subscription> {
+    let hub = hub(cx)?;
+    Some(cx.subscribe(&hub, move |this, _, taken: &TakenBack, cx| {
+        f(this, taken, cx)
     }))
 }
 
@@ -691,6 +711,14 @@ impl Access {
             route,
         };
         self.hub.update(cx, |_, cx| cx.emit(notice));
+    }
+
+    /// Takes the notice for this place away again, also one that isn't shown yet. Call it when
+    /// access to the place ends, since a notice names what is there. Without one it does nothing.
+    pub fn take_back(&self, route: Route, cx: &mut App) {
+        let number = self.number;
+        self.hub
+            .update(cx, |_, cx| cx.emit(TakenBack { number, route }));
     }
 
     /// One model for all tabs and windows that show the same object of this account. It is

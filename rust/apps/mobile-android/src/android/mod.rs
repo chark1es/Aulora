@@ -22,12 +22,17 @@ macro_rules! bind {
                 AudioFormatBuilder => "android.media.AudioFormat$Builder",
                 AudioTrack => "android.media.AudioTrack",
                 AudioTrackBuilder => "android.media.AudioTrack$Builder",
+                Bitmap => "android.graphics.Bitmap",
+                ByteBuffer => "java.nio.ByteBuffer",
                 Certificate => "java.security.cert.Certificate",
                 CertificateFactory => "java.security.cert.CertificateFactory",
                 Cipher => "javax.crypto.Cipher",
+                CompressFormat => "android.graphics.Bitmap$CompressFormat",
                 Context => "android.content.Context",
                 Executor => "java.util.concurrent.Executor",
                 Handler => "android.os.Handler",
+                ImageInfo => "android.graphics.ImageDecoder$ImageInfo",
+                ImageSource => "android.graphics.ImageDecoder$Source",
                 InputStream => "java.io.InputStream",
                 Intent => "android.content.Intent",
                 Key => "java.security.Key",
@@ -44,10 +49,14 @@ macro_rules! bind {
                 Icon => "android.graphics.drawable.Icon",
                 OnAudioFocusChangeListener => "android.media.AudioManager$OnAudioFocusChangeListener",
                 OnCommunicationDeviceChangedListener => "android.media.AudioManager$OnCommunicationDeviceChangedListener",
+                OnHeaderDecodedListener => "android.graphics.ImageDecoder$OnHeaderDecodedListener",
+                OutputStream => "java.io.OutputStream",
                 PendingIntent => "android.app.PendingIntent",
+                PixelSize => "android.util.Size",
                 SecretKey => "javax.crypto.SecretKey",
                 TrustManager => "javax.net.ssl.TrustManager",
                 TrustManagerFactory => "javax.net.ssl.TrustManagerFactory",
+                View => "android.view.View",
                 X509Certificate => "java.security.cert.X509Certificate",
                 X509TrustManager => "javax.net.ssl.X509TrustManager",
             },
@@ -57,10 +66,12 @@ macro_rules! bind {
 }
 
 mod audio;
+mod pictures;
 mod server;
 mod service;
 
 pub use audio::*;
+pub use pictures::*;
 pub use server::*;
 pub use service::*;
 

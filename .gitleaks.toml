@@ -170,3 +170,11 @@ condition = "AND"
 paths = ['rust/backend/tests/identity/session\.rs$']
 regexTarget = "line"
 regexes = ['json!\(\{"(current": PASSWORD|email": MIRA), "password": "Synthetic-pass-2"\}\);']
+
+[[allowlists]]
+description = "Made-up storage password of a container that lives only for one CI job, not an authentication secret"
+targetRules = ["curl-auth-user"]
+condition = "AND"
+paths = ['rust/apps/mobile-android/device/server/start\.sh$']
+regexTarget = "line"
+regexes = ['curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user fixture:fixture-secret -T "\$work/empty"']

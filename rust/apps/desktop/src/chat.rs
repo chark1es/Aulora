@@ -237,13 +237,13 @@ impl ChatView {
                 .py_3()
                 .border_b_1()
                 .border_color(kit::color(colors.border))
-                .child(kit::muted(colors, name))
+                .child(kit::note(colors, self.id("root.name"), name))
                 .child(
                     div()
                         .id(self.id("root"))
                         .max_h(kit::space(40))
                         .overflow_y_scroll()
-                        .child(shown),
+                        .child(kit::paragraph(self.id("root.text"), shown)),
                 ),
         )
     }
@@ -398,7 +398,9 @@ impl ChatView {
                     .flex_1()
                     .min_w_0()
                     .child(kit::title(self.id("title"), title.unwrap_or_default()))
-                    .children(topic.map(|topic| kit::muted(colors, topic).truncate())),
+                    .children(
+                        topic.map(|topic| kit::note(colors, self.id("topic"), topic).truncate()),
+                    ),
             )
             .child(
                 kit::button(colors, self.id("pinned"), "Pinned", Kind::Other, true)

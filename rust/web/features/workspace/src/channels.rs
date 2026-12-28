@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Route;
-use aulora_web_ui::{Choice, Dialog, TextArea, TextField, Toggle};
+use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
 
@@ -73,13 +73,14 @@ pub fn NewChannel(open: RwSignal<bool>) -> impl IntoView {
             roles: vec![],
             overrides: vec![],
         };
+        let from = shell.route().get_untracked();
         spawn_local(async move {
             if let Some(channel) = act(shell, &command).await {
                 open.try_set(false);
                 name.try_set(String::new());
                 topic.try_set(String::new());
                 members.try_set(BTreeSet::new());
-                shell.go(&Route::Channel(channel));
+                shell.follow(from.as_ref(), &Route::Channel(channel));
             }
         });
     };

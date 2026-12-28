@@ -62,9 +62,11 @@ fn start(phone: &Phone, microphone: bool, notifications: bool) -> Outcome {
     phone.press("Audio")?;
     phone.press("Start")?;
     answer(phone, "microphone", microphone)?;
-    if !asks {
+    if !asks || !microphone {
         return Ok(());
     }
+    // Sound doesn't wait for the second answer.
+    phone.until_counter("audio", |now| now == LIVE)?;
     answer(phone, "notifications", notifications)
 }
 
@@ -205,9 +207,8 @@ pub fn runs(phone: &Phone) -> Outcome {
             return Ok(Some(()));
         }
         // Android 10 shows only the first notification with its buttons, and that can be one
-        // of its own. This unfolds another one each time.
-        let folded = |node: &Node| node.can(ACTION_EXPAND);
-        phone.act(Some("com.android.systemui"), folded, ACTION_EXPAND, None)?;
+        // of its own. That one can offer to unfold without ever doing it.
+        unfold(phone, "Audio is on")?;
         Ok(None)
     })?;
     off(phone)?;
@@ -215,6 +216,24 @@ pub fn runs(phone: &Phone) -> Outcome {
     ensure!(!in_foreground(phone)?, "the service is still there");
     phone.launch()?;
     phone.find("Audio is off")?;
+    Ok(())
+}
+
+/// Unfolds the notification with this title, if it is folded. Its row is the smallest thing
+/// around the title that can.
+fn unfold(phone: &Phone, title: &str) -> Outcome {
+    const SHADE: Option<&str> = Some("com.android.systemui");
+    let nodes = phone.nodes(SHADE)?;
+    let Some(title) = nodes.iter().find(|node| node.label() == title) else {
+        return Ok(());
+    };
+    let around = nodes
+        .iter()
+        .filter(|node| node.can(ACTION_EXPAND) && node.bounds.contains(title.bounds));
+    if let Some(row) = around.min_by_key(|node| node.bounds.height()) {
+        let own = |node: &Node| node.can(ACTION_EXPAND) && node.bounds == row.bounds;
+        phone.act(SHADE, own, ACTION_EXPAND, None)?;
+    }
     Ok(())
 }
 

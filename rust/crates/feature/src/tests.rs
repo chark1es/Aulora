@@ -394,7 +394,7 @@ fn a_file_goes_in_parts_and_can_be_stopped(cx: &mut TestAppContext) {
 /// Where the app hears what features have to say.
 struct Shade {
     said: Vec<Notice>,
-    _hears: Option<Subscription>,
+    _hears: [Option<Subscription>; 2],
 }
 
 #[gpui::test]
@@ -402,9 +402,15 @@ fn a_notice_reaches_the_app_until_someone_signs_out(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shade = cx.new(|cx| Shade {
         said: vec![],
-        _hears: hear_notices(cx, |this: &mut Shade, notice, _| {
-            this.said.push(notice.clone());
-        }),
+        _hears: [
+            hear_notices(cx, |this: &mut Shade, notice, _| {
+                this.said.push(notice.clone());
+            }),
+            hear_taken_back(cx, |this: &mut Shade, taken, _| {
+                let own = |one: &Notice| one.number == taken.number && one.route == taken.route;
+                this.said.retain(|one| !own(one));
+            }),
+        ],
     });
     let route = Route::object("mail", "letter", "l1").unwrap();
     let say = |cx: &mut TestAppContext| {
@@ -419,6 +425,13 @@ fn a_notice_reaches_the_app_until_someone_signs_out(cx: &mut TestAppContext) {
         words: "The tiles are here".into(),
         route: route.clone(),
     };
+    assert_eq!(say(cx), [notice.clone()]);
+    // Another place has nothing to do with it.
+    for (route, left) in [(Route::home("mail").unwrap(), 1), (route.clone(), 0)] {
+        cx.update(|cx| stage.access.take_back(route, cx));
+        cx.run_until_parked();
+        assert_eq!(shade.read_with(cx, |shade, _| shade.said.len()), left);
+    }
     assert_eq!(say(cx), [notice.clone()]);
     stage.play(cx, Played::sign_out);
     assert_eq!(say(cx), [notice]);

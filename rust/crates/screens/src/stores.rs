@@ -32,15 +32,32 @@ pub enum Stored {
     Uncleared,
 }
 
-struct Desk {
-    events: Sender<Stored>,
+/// Where other threads put what is done, and how the main thread hears of it.
+pub(crate) struct Desk<T> {
+    events: Sender<T>,
     /// Whether the main thread already knows that there is something.
     posted: AtomicBool,
     wake: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
-impl Desk {
-    fn tell(&self, event: Stored) {
+impl<T> Desk<T> {
+    pub fn new(wake: impl Fn() -> bool + Send + Sync + 'static) -> (Arc<Self>, Receiver<T>) {
+        let (sender, events) = channel();
+        let desk = Self {
+            events: sender,
+            posted: AtomicBool::new(false),
+            wake: Box::new(wake),
+        };
+        (Arc::new(desk), events)
+    }
+
+    /// The main thread looks now. Call it first, so that whatever comes from then on wakes it
+    /// again.
+    pub fn taken(&self) {
+        self.posted.store(false, SeqCst);
+    }
+
+    pub fn tell(&self, event: T) {
         if self.events.send(event).is_err() || self.posted.swap(true, SeqCst) {
             return;
         }
@@ -58,7 +75,7 @@ pub struct Stores<K> {
     /// What an account's conversations know about their store. It lives in the store's
     /// thread, and begins anew with a new sign-in.
     owners: BTreeMap<u64, (Owner, Arc<Mutex<Drawer>>)>,
-    desk: Arc<Desk>,
+    desk: Arc<Desk<Stored>>,
     events: Receiver<Stored>,
 }
 
@@ -66,25 +83,19 @@ impl<K: KeyProvider + 'static> Stores<K> {
     /// `wake` is called in the stores' threads. It asks the main thread to call
     /// [`Stores::events`] soon, and returns false if it couldn't. It has to return at once.
     pub fn new(place: Option<Place<K>>, wake: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        let (sender, events) = channel();
-        let desk = Desk {
-            events: sender,
-            posted: AtomicBool::new(false),
-            wake: Box::new(wake),
-        };
+        let (desk, events) = Desk::new(wake);
         Self {
             place: place.map(Arc::new),
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
-            desk: Arc::new(desk),
+            desk,
             events,
         }
     }
 
     /// What happened since the last call, in order.
     pub fn events(&self) -> Vec<Stored> {
-        // First, so that whatever comes from now on wakes the main thread again.
-        self.desk.posted.store(false, SeqCst);
+        self.desk.taken();
         self.events.try_iter().collect()
     }
 

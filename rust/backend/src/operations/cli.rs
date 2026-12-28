@@ -23,6 +23,7 @@ In the running server:
   rotate-key                      seal new data with the configured key version
   keys [--json]                   every key version, and what still needs an older one
   remove-key <version>            forget an older one that nothing here needs
+  held                            whether it sends nothing on purpose, and why
   go-live                         let a restored copy act as the real server
 
 In a container of its own:
@@ -214,6 +215,18 @@ pub async fn with_state(state: &State, args: &[&str]) -> Option<anyhow::Result<(
         ["test-mail", to] => test_mail(state, to).await,
         ["doctor"] => examine(state, false).await,
         ["doctor", "--json"] => examine(state, true).await,
+        ["held"] => {
+            // For auloractl: what it is, and in the second line why.
+            if let Some(why) = state.held() {
+                let what = if state.is_rehearsal() {
+                    "rehearsal"
+                } else {
+                    "copy"
+                };
+                println!("{what}\n{why}");
+            }
+            Ok(())
+        }
         ["go-live"] => go_live(state).await,
         ["rotate-key"] => rotate_key(state).await,
         ["keys"] => keys(state, false).await,
@@ -255,6 +268,11 @@ async fn examine(state: &State, json: bool) -> anyhow::Result<()> {
 }
 
 async fn go_live(state: &State) -> anyhow::Result<()> {
+    ensure!(
+        !state.is_rehearsal(),
+        "this is a rehearsal of the move from 1.x, and it can never become the real server. Remove \
+         its data and import the final export without --rehearsal"
+    );
     if installation::go_live(state.pool(), &state.settings().origin).await? {
         println!("this is the real server now. Restart it so that it sends again");
     } else {

@@ -1,10 +1,13 @@
 // Shows where a Wasm file's bytes are: by crate, by function, and in functions
 // that exist many times for different types. It needs a file with names.
 // usage: weigh.mjs <title> <file.wasm>
+//        weigh.mjs --size <title> <file.wasm>, for one row with what is sent
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants } from "node:zlib";
 
-const [title, path] = process.argv.slice(2);
+const onlySize = process.argv[2] === "--size";
+const [title, path] = process.argv.slice(onlySize ? 3 : 2);
 const file = readFileSync(path);
 const brotli = (body) =>
   brotliCompressSync(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } }).length;
@@ -27,8 +30,11 @@ const text = () => {
 const names = new Map();
 const bodies = [];
 const sections = [];
+/** What a browser gets: everything but the custom sections. */
+const sent = [file.subarray(0, 8)];
 let imported = 0;
 while (at < file.length) {
+  const begin = at;
   const id = file[at++];
   const length = number();
   const end = at + length;
@@ -76,8 +82,25 @@ while (at < file.length) {
       at += size;
     }
   } else if (id === 11) label = "data";
+  if (id !== 0) sent.push(file.subarray(begin, end));
   sections.push([label, length, id === 0 ? 0 : brotli(file.subarray(start, end))]);
   at = end;
+}
+
+if (onlySize) {
+  const body = Buffer.concat(sent);
+  console.log(`| ${title} | ${body.length} | ${brotliCompressSync(body).length} |`);
+  process.exit();
+}
+
+// The parts still have the compiler's own names.
+if ([...names.values()].some((name) => name.startsWith("_R"))) {
+  const input = [...names.values()].join("\n");
+  const options = { input, encoding: "utf8", maxBuffer: 1 << 30 };
+  const readable = execFileSync("c++filt", ["--format=rust"], options).split("\n");
+  [...names.keys()].forEach((index, at) => {
+    names.set(index, readable[at].replace(/\[[0-9a-f]+\]/g, ""));
+  });
 }
 
 /** Without hashes and compiler counters. */
