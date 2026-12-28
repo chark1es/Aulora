@@ -291,6 +291,9 @@ fn the_app_itself_hears_of_every_account(cx: &mut TestAppContext) {
         assert!(numbered(number + 1, cx).is_none());
         let count = decide(cx, |accounts, _| (accounts.all().len(), vec![]));
         assert_eq!(count, Some(1));
+        let all = accounts(cx).unwrap().all();
+        assert_eq!(all[0].number, number);
+        assert_eq!(now(cx).unwrap().unix, stage.access.now(cx).unix);
     });
     stage.play(cx, Played::sign_out);
     assert_eq!(bell.read_with(cx, |bell, _| bell.heard), 1);

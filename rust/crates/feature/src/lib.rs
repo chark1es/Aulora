@@ -313,6 +313,18 @@ pub fn hear_all<T: 'static>(
     }))
 }
 
+/// All accounts, to read. For the same: what belongs to the app and not to one of them.
+pub fn accounts(cx: &App) -> Option<&Accounts> {
+    let backend = hub(cx)?.read(cx).backend.clone();
+    backend.accounts(cx)
+}
+
+/// The clocks of this computer, as the accounts count.
+pub fn now(cx: &App) -> Option<Now> {
+    let backend = hub(cx)?.read(cx).backend.clone();
+    Some(backend.now(cx))
+}
+
 /// Lets all accounts decide something, and carries it out. The same as [`Access::run`] for one.
 pub fn decide<R>(
     cx: &mut App,
