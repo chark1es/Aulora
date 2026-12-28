@@ -1,0 +1,562 @@
+//! What is new: in the chat, in calls and meetings, on cards and in connected services.
+
+use super::*;
+
+impl One {
+    pub(super) fn say(
+        &self,
+        id: String,
+        kind: Kind,
+        reason: Reason,
+        place: Place,
+        what: What,
+    ) -> Saying {
+        Saying {
+            id,
+            kind,
+            reason: Some(reason),
+            place,
+            who: None,
+            what,
+            at: i64::MAX,
+            seq: 0,
+            until: None,
+            wake: None,
+            give_up: 0,
+        }
+    }
+
+    pub(super) fn news(&mut self, channel: &Id, window: Window, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let Some(watched) = self.watched.get_mut(channel) else {
+            return;
+        };
+        let from = watched.looked;
+        let asked = watched.asking.take().unwrap_or(from);
+        let newest = window.messages.iter().map(|message| message.at).max();
+        watched.looked = from.max(asked).max(newest.unwrap_or(from));
+        // Access can have ended while this was on its way.
+        let account = cx.accounts.account(self.number);
+        let Some((place, counts)) =
+            account.and_then(|own| Some((own.lists.channel(channel)?, own.unread(channel)?)))
+        else {
+            return;
+        };
+        let joined = place.joined || place.kind.is_direct();
+        let read = counts.read;
+        let mut fresh = vec![];
+        for message in window.messages {
+            if message.seq <= read || message.at <= from || !is_news(&message, &self.me) {
+                continue;
+            }
+            let reason = if message.mentions_me {
+                Reason::Mention
+            } else if message.mentions.everyone || message.mentions.here {
+                Reason::Broadcast
+            } else if joined {
+                Reason::Message
+            } else {
+                continue;
+            };
+            if self.is_wanted(reason, Some(channel), server) {
+                fresh.push((message, reason));
+            } else if let Some(book) = &mut self.book {
+                book.decide(&format!("message:{}", message.id), server);
+                self.dirty = true;
+            }
+        }
+        if fresh.len() > GROUP {
+            self.many(channel, &fresh, cx);
+            return;
+        }
+        for (message, reason) in fresh {
+            let kind = if reason == Reason::Message {
+                Kind::Message
+            } else {
+                Kind::Mention
+            };
+            let place = Place::Channel {
+                channel: channel.clone(),
+                message: Some(message.id.clone()),
+            };
+            let id = format!("message:{}", message.id);
+            let saying = Saying {
+                who: Some(message.author.clone()),
+                at: message.at,
+                seq: message.seq,
+                what: What::Message(Box::new(message)),
+                ..self.say(id, kind, reason, place, What::Missed)
+            };
+            self.offer(saying, cx);
+        }
+    }
+
+    /// One notice for all of these. It goes to the first of them.
+    fn many(&mut self, channel: &Id, fresh: &[(Message, Reason)], cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let new: Vec<&(Message, Reason)> = fresh
+            .iter()
+            .filter(|(message, _)| {
+                let id = format!("message:{}", message.id);
+                let book = self.book.as_ref();
+                book.is_some_and(|book| !book.is_decided(&id, server))
+            })
+            .collect();
+        let (Some((first, _)), Some((last, _))) = (new.first(), new.last()) else {
+            return;
+        };
+        let named = new.iter().any(|(_, reason)| *reason != Reason::Message);
+        let (kind, reason) = if named {
+            (Kind::Mention, Reason::Mention)
+        } else {
+            (Kind::Message, Reason::Message)
+        };
+        let place = Place::Channel {
+            channel: channel.clone(),
+            message: Some(first.id.clone()),
+        };
+        let id = format!("message:{}", last.id);
+        let direct = |account: &Account| {
+            let channel = account.lists.channel(channel);
+            channel.is_some_and(|own| own.kind.is_direct() && own.people.len() <= 2)
+        };
+        let direct = cx.accounts.account(self.number).is_some_and(direct);
+        let saying = Saying {
+            who: direct.then(|| last.author.clone()),
+            at: last.at,
+            seq: last.seq,
+            ..self.say(id, kind, reason, place, What::Many(new.len()))
+        };
+        if let Some(book) = &mut self.book {
+            for (message, _) in &new[..new.len() - 1] {
+                book.decide(&format!("message:{}", message.id), server);
+            }
+        }
+        self.offer(saying, cx);
+    }
+
+    pub(super) fn all_threads(&mut self, page: ThreadPage, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        self.more_threads = page.next.is_some();
+        self.threads = page.items;
+        let since = self.book.as_ref().map_or(server, |book| book.since);
+        let from = self.threads_looked.unwrap_or(since.max(server - FRESH));
+        let mut newest = from;
+        let mut asks = vec![];
+        let mut seen = vec![];
+        for one in &self.threads {
+            let last = one.root.replies.as_ref().map_or(0, |own| own.last_at);
+            newest = newest.max(last);
+            if !one.mentioned {
+                seen.push(one.root.id.clone());
+            }
+            let channel = Some(&one.root.channel);
+            let wanted = self.is_wanted(Reason::Message, channel, server)
+                || one.mentioned && self.is_wanted(Reason::Mention, channel, server);
+            let known = self.said.contains_key(&one.root.id);
+            let news = !known || last > from;
+            let for_list = self.listed && one.mentioned && news && asks.len() < WORDS;
+            if last > from && wanted || for_list {
+                asks.push(Question::Thread(one.root.id.clone(), from, one.mentioned));
+            }
+        }
+        self.threads_looked = Some(newest);
+        let there: BTreeSet<&Id> = self.threads.iter().map(|one| &one.root.id).collect();
+        self.said.retain(|thread, _| there.contains(thread));
+        for question in asks {
+            self.want(question);
+        }
+        // Seen on another device.
+        self.hide(cx, |one| match &one.place {
+            Place::Thread { thread, .. } => {
+                one.id.starts_with("message:") && one.seq < 0 && seen.contains(thread)
+            }
+            _ => false,
+        });
+    }
+
+    pub(super) fn thread(&mut self, view: ThreadView, from: i64, mentioned: bool, cx: &mut Cx<'_>) {
+        let root = view.root;
+        let account = cx.accounts.account(self.number);
+        let channel = account.and_then(|own| own.lists.channel(&root.channel));
+        let Some(channel) = channel else { return };
+        let joined = channel.joined || channel.kind.is_direct();
+        let news = view.replies.messages.into_iter();
+        let news: Vec<Message> = news.filter(|one| is_news(one, &self.me)).collect();
+        // What names this person comes before what only came last.
+        let named = news.iter().rfind(|message| message.mentions_me);
+        if let Some(message) = named.or(news.last()) {
+            self.said.insert(root.id.clone(), message.clone());
+        }
+        for message in news.into_iter().filter(|message| message.at > from) {
+            let reason = match message.mentions_me {
+                // They have seen it elsewhere.
+                true if !mentioned => continue,
+                true => Reason::Mention,
+                false if joined && view.following => Reason::Message,
+                false => continue,
+            };
+            let place = Place::Thread {
+                channel: root.channel.clone(),
+                thread: root.id.clone(),
+                message: Some(message.id.clone()),
+            };
+            let id = format!("message:{}", message.id);
+            let saying = Saying {
+                who: Some(message.author.clone()),
+                at: message.at,
+                // Negative if it is over once this person has seen the thread.
+                seq: if message.mentions_me { -1 } else { 0 },
+                what: What::Message(Box::new(message)),
+                ..self.say(id, Kind::Thread, reason, place, What::Missed)
+            };
+            self.offer(saying, cx);
+        }
+    }
+
+    pub(super) fn all_calls(&mut self, calls: Option<Calls>, cx: &mut Cx<'_>) {
+        let Some(calls) = calls else { return };
+        // Whoever can't see a call any more didn't miss it.
+        let there: BTreeSet<Id> = calls.calls.iter().map(|call| call.id.clone()).collect();
+        self.calls.retain(|id, _| there.contains(id));
+        self.rung.retain(|id, _| there.contains(id));
+        self.hide(cx, |one| match &one.place {
+            Place::Call { call, .. } => one.id.starts_with("ring:") && !there.contains(call),
+            _ => false,
+        });
+        for call in calls.calls {
+            let id = call.id.clone();
+            self.call(&id, Some(call), cx);
+        }
+    }
+
+    pub(super) fn call(&mut self, id: &Id, call: Option<Call>, cx: &mut Cx<'_>) {
+        cx.step.changed = true;
+        let server = cx.server(self.number);
+        let old = self.calls.remove(id);
+        // A late answer of an older time.
+        let call = match (call, &old) {
+            (Some(new), Some(old)) if new.version < old.version => Some(old.clone()),
+            (call, _) => call,
+        };
+        let over = call
+            .as_ref()
+            .is_none_or(|call| call.status == CallStatus::Ended);
+        let rings = !over
+            && call
+                .as_ref()
+                .is_some_and(|own| own.ringing.contains(&self.me));
+        let inside = call.as_ref().is_some_and(|call| {
+            let mut all = call.participants.iter();
+            all.any(|one| one.user == self.me)
+        });
+        if !rings {
+            let id = format!("ring:{id}");
+            self.hide(cx, |one| one.id == id);
+        }
+        if inside {
+            self.rung.remove(id);
+        } else if over {
+            let rung = self.rung.remove(id).is_some();
+            let declined = self.declined.remove(id);
+            if let Some(call) = call.as_ref().or(old.as_ref()).filter(|_| rung && !declined) {
+                self.missed(call, cx);
+            }
+        } else if let Some(call) = call.as_ref().filter(|_| rings) {
+            self.rung.entry(id.clone()).or_insert(server);
+            self.ring(call, cx);
+        } else if self
+            .rung
+            .get(id)
+            .is_some_and(|since| server - since < RING_MS - 2_000)
+        {
+            // It stopped before its time and goes on without them: they declined it on
+            // another device.
+            self.rung.remove(id);
+        }
+        if let Some(call) = call.filter(|_| !over) {
+            self.calls.insert(id.clone(), call);
+        }
+    }
+
+    fn ring(&mut self, call: &Call, cx: &mut Cx<'_>) {
+        let place = Place::Call {
+            call: call.id.clone(),
+            channel: call.channel.clone(),
+        };
+        let id = format!("ring:{}", call.id);
+        let saying = Saying {
+            who: Some(call.initiator.clone()),
+            until: Some(cx.now.unix + RING_MS),
+            ..self.say(id, Kind::Ring, Reason::Call, place, What::Ring(call.kind))
+        };
+        self.offer(saying, cx);
+    }
+
+    fn missed(&mut self, call: &Call, cx: &mut Cx<'_>) {
+        let place = match &call.channel {
+            Some(channel) => Place::Channel {
+                channel: channel.clone(),
+                message: None,
+            },
+            None => Place::Call {
+                call: call.id.clone(),
+                channel: None,
+            },
+        };
+        let id = format!("missed:{}", call.id);
+        self.remember(Item {
+            id: id.clone(),
+            kind: Kind::MissedCall,
+            place: place.clone(),
+            who: Some(call.initiator.clone()),
+            deed: Deed::Called,
+            at: cx.server(self.number),
+            late: false,
+        });
+        let saying = Saying {
+            who: Some(call.initiator.clone()),
+            ..self.say(id, Kind::MissedCall, Reason::Mention, place, What::Missed)
+        };
+        self.offer(saying, cx);
+    }
+
+    fn remember(&mut self, item: Item) {
+        if let Some(book) = &mut self.book {
+            book.add(item);
+            self.dirty = true;
+        }
+    }
+
+    pub fn decline(&mut self, call: &Id, cx: &mut Cx<'_>) {
+        self.declined.insert(call.clone());
+        let id = format!("ring:{call}");
+        self.hide(cx, |one| one.id == id);
+    }
+
+    pub(super) fn all_meetings(&mut self, all: Option<Meetings>, cx: &mut Cx<'_>) {
+        let Some(all) = all else { return };
+        let there: BTreeSet<Id> = all.meetings.iter().map(|one| one.id.clone()).collect();
+        let known: Vec<Id> = self.meetings.keys().cloned().collect();
+        for id in known.iter().filter(|id| !there.contains(*id)) {
+            self.meeting(id, None, false, cx);
+        }
+        for meeting in all.meetings {
+            let id = meeting.id.clone();
+            self.meeting(&id, Some(meeting), false, cx);
+        }
+        let mut doors: BTreeMap<Id, Vec<Waiting>> = BTreeMap::new();
+        for one in all.waiting {
+            doors.entry(one.meeting.clone()).or_default().push(one);
+        }
+        for id in self.knocks.keys().cloned().collect::<Vec<_>>() {
+            doors.entry(id).or_default();
+        }
+        for (id, waiting) in doors {
+            self.knocks(&id, waiting, cx);
+        }
+    }
+
+    /// `live` is false for everything that was there before.
+    pub(super) fn meeting(&mut self, id: &Id, new: Option<Meeting>, live: bool, cx: &mut Cx<'_>) {
+        cx.step.changed = true;
+        let server = cx.server(self.number);
+        let old = self.meetings.remove(id);
+        let open = new
+            .as_ref()
+            .is_some_and(|m| m.status == MeetingStatus::Open);
+        if !open {
+            let id = format!("meeting:{id}:open");
+            self.hide(cx, |one| one.id == id);
+        }
+        let Some(new) = new else { return };
+        let by_others = new.invited && new.created_by != self.me;
+        let (key, what, at) = match new.status {
+            MeetingStatus::Open if new.invited => {
+                let at = if live { server } else { new.opens_at };
+                ("open".to_owned(), What::Opened(Box::new(new.clone())), at)
+            }
+            MeetingStatus::Scheduled if live && by_others => {
+                let what = match &old {
+                    Some(old) if !old.invited => What::Planned(Box::new(new.clone())),
+                    Some(old) if old.starts_at != new.starts_at => {
+                        What::Moved(Box::new(new.clone()))
+                    }
+                    Some(_) => {
+                        self.meetings.insert(id.clone(), new);
+                        return;
+                    }
+                    None => What::Planned(Box::new(new.clone())),
+                };
+                (new.starts_at.to_string(), what, server)
+            }
+            MeetingStatus::Cancelled if live && by_others => {
+                let what = What::Cancelled(Box::new(new.clone()));
+                ("cancelled".to_owned(), what, server)
+            }
+            MeetingStatus::Scheduled | MeetingStatus::Open => {
+                self.meetings.insert(id.clone(), new);
+                return;
+            }
+            MeetingStatus::Cancelled | MeetingStatus::Ended => return,
+        };
+        let goes_on = matches!(new.status, MeetingStatus::Scheduled | MeetingStatus::Open);
+        let inside = new.call.as_ref().and_then(|call| self.calls.get(call));
+        let inside = inside.is_some_and(|call| {
+            let mut all = call.participants.iter();
+            all.any(|one| one.user == self.me)
+        });
+        if goes_on {
+            self.meetings.insert(id.clone(), new);
+        }
+        let place = Place::Meeting {
+            meeting: id.clone(),
+        };
+        let id = format!("meeting:{id}:{key}");
+        if inside {
+            self.decide(&id, server);
+            return;
+        }
+        let saying = Saying {
+            at,
+            ..self.say(id, Kind::Meeting, Reason::Mention, place, what)
+        };
+        self.offer(saying, cx);
+    }
+
+    pub(super) fn knocks(&mut self, meeting: &Id, waiting: Vec<Waiting>, cx: &mut Cx<'_>) {
+        cx.step.changed = true;
+        let waiting: Vec<Waiting> = waiting
+            .into_iter()
+            .filter(|one| one.kind == WaitingKind::Knock && one.state == WaitingState::Waiting)
+            .collect();
+        let there: Vec<String> = waiting.iter().map(knock).collect();
+        let start = format!("knock:{meeting}:");
+        self.hide(cx, |one| {
+            one.id.starts_with(&start) && !there.contains(&one.id)
+        });
+        let title = self.meetings.get(meeting).map(|own| own.title.clone());
+        for one in &waiting {
+            let place = Place::Meeting {
+                meeting: meeting.clone(),
+            };
+            let what = What::Knocks(title.clone().unwrap_or_default());
+            let saying = Saying {
+                who: Some(one.user.clone()),
+                at: one.requested_at,
+                ..self.say(knock(one), Kind::Knock, Reason::Mention, place, what)
+            };
+            self.offer(saying, cx);
+        }
+        if waiting.is_empty() {
+            self.knocks.remove(meeting);
+        } else {
+            self.knocks.insert(meeting.clone(), waiting);
+        }
+    }
+
+    pub(super) fn card(
+        &mut self,
+        deed: Deed,
+        notice: Option<board::Notice>,
+        late: bool,
+        cx: &mut Cx<'_>,
+    ) {
+        let Some(notice) = notice else { return };
+        cx.step.changed = true;
+        let id = format!("card:{}", notice.card);
+        let place = Place::Card {
+            board: Some(notice.board),
+            card: notice.card.clone(),
+        };
+        self.remember(Item {
+            id: id.clone(),
+            kind: Kind::Card,
+            place: place.clone(),
+            who: Some(notice.actor.clone()),
+            deed,
+            at: cx.server(self.number),
+            late,
+        });
+        self.want(Question::Card(notice.card));
+        if late {
+            return;
+        }
+        let reason = match deed {
+            Deed::Commented => Reason::Follow,
+            _ => Reason::Mention,
+        };
+        let saying = Saying {
+            who: Some(notice.actor),
+            ..self.say(id, Kind::Card, reason, place, What::Card(deed, None))
+        };
+        self.offer(saying, cx);
+    }
+
+    pub(super) fn forget_card(&mut self, card: &Id, cx: &mut Cx<'_>) {
+        self.cards.remove(card);
+        let id = format!("card:{card}");
+        self.sayings.retain(|one| one.id != id);
+        if let Some(book) = &mut self.book {
+            book.items.retain(|item| item.id != id);
+            self.dirty = true;
+        }
+        self.hide(cx, |one| one.id == id);
+    }
+
+    pub(super) fn all_reviews(&mut self, items: Vec<github::Waiting>, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let first = self.queue.is_none();
+        let there: Vec<String> = items.iter().map(|one| review(&one.item)).collect();
+        self.hide(cx, |one| {
+            one.id.starts_with("review:") && !there.contains(&one.id)
+        });
+        // Whoever is asked again later hears of it again.
+        if let Some(book) = &mut self.book {
+            let gone = |id: &str| id.starts_with("review:") && !there.iter().any(|own| own == id);
+            book.seen.retain(|(id, _)| !gone(id));
+            book.decided.retain(|(id, _)| !gone(id));
+        }
+        self.queue = Some(items.clone());
+        for one in items {
+            let id = review(&one.item);
+            // Only the first answer tells what was there before.
+            if first {
+                self.decide(&id, server);
+            } else if one.reason == github::Reason::ReviewRequested {
+                if self.choices.no_reviews() {
+                    self.decide(&id, server);
+                    continue;
+                }
+                let place = Place::Review {
+                    repository: one.item.repository.clone(),
+                    number: one.item.number,
+                };
+                let what = What::Review(Box::new(one));
+                let saying = self.say(id, Kind::Review, Reason::Mention, place, what);
+                self.offer(saying, cx);
+            }
+        }
+    }
+
+    pub(super) fn all_connections(&mut self, all: Vec<Connection>, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let first = self.connections.is_none();
+        let there: Vec<String> = all.iter().filter_map(lost).collect();
+        self.hide(cx, |one| {
+            one.id.starts_with("connection:") && !there.contains(&one.id)
+        });
+        for one in &all {
+            let Some(id) = lost(one) else { continue };
+            if first || self.choices.no_connections() {
+                self.decide(&id, server);
+                continue;
+            }
+            let what = What::Lost(one.service);
+            let place = Place::Connections;
+            let saying = self.say(id, Kind::Connection, Reason::Mention, place, what);
+            self.offer(saying, cx);
+        }
+        self.connections = Some(all);
+    }
+}

@@ -98,7 +98,11 @@ impl Hours {
             return None;
         }
         let (from, to) = (i64::from(self.from), i64::from(self.to));
-        let length = if to > from { to - from } else { to + DAY - from };
+        let length = if to > from {
+            to - from
+        } else {
+            to + DAY - from
+        };
         let today = minute.div_euclid(DAY);
         // Those of yesterday may still go on.
         [today - 1, today]

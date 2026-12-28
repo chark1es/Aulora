@@ -1,0 +1,122 @@
+//! A push wakes a phone, whose app may not run.
+
+use aulora_account::fixtures::id;
+use serde_json::{Value, json};
+
+use super::world::{App, MINUTE, call, meeting, review};
+use crate::*;
+
+fn woken(kind: &str, subject: &str, at: i64) -> Value {
+    json!({"wake": "w1", "kind": kind, "subject": subject, "channel": null, "at": at})
+}
+
+/// The push comes, with or without its ID. Returns what came of it.
+fn push(app: &mut App) -> Outcome {
+    let number = app.number();
+    let wake = Some(id("w1"));
+    app.call(|notices, accounts, now| notices.woken(accounts, number, wake, now));
+    let (own, outcome) = app.woken.pop().expect("no answer to a push");
+    assert_eq!(own, Some(id("w1")));
+    assert!(app.woken.is_empty());
+    outcome
+}
+
+/// Nobody hears of anything over the connection.
+fn asleep() -> App {
+    let mut app = App::start();
+    app.cut();
+    app.online = true;
+    app
+}
+
+#[test]
+fn a_push_becomes_a_notice_without_a_live_connection() {
+    let mut app = asleep();
+    let own = app.add("general", "theo", "hello", |_| {});
+    let at = app.server_now();
+    app.world
+        .wakes
+        .insert("w1".into(), woken("message", &own, at));
+    let Outcome::Shown(notice) = push(&mut app) else {
+        panic!("nothing shown");
+    };
+    assert_eq!(notice.title, "Theo Park in #general");
+    assert_eq!(notice.body, "hello");
+    // The same push again, and the live connection a little later.
+    assert_eq!(push(&mut app), Outcome::Nothing);
+    app.reconnect();
+    assert_eq!(app.shown.len(), 1);
+}
+
+#[test]
+fn a_push_for_something_that_is_gone_shows_nothing() {
+    let mut app = asleep();
+    let own = app.add("general", "theo", "hello", |_| {});
+    let at = app.server_now();
+    app.world
+        .wakes
+        .insert("w1".into(), woken("message", &own, at));
+    app.world.lost.insert("general".into());
+    assert_eq!(push(&mut app), Outcome::Nothing);
+    app.world.wakes.clear();
+    assert_eq!(push(&mut app), Outcome::Nothing);
+}
+
+#[test]
+fn a_push_without_an_answer_says_so() {
+    let mut app = asleep();
+    app.online = false;
+    assert_eq!(push(&mut app), Outcome::Unreachable);
+}
+
+#[test]
+fn every_kind_of_push_has_words() {
+    let mut app = asleep();
+    let at = app.server_now();
+    let world = &mut app.world;
+    let ring = call("k", "dm", 1, &["mira"], &["theo"]);
+    world.calls.insert("k".into(), ring);
+    world.meetings.insert("t".into(), meeting("t", at, "open"));
+    world.cards.insert("c1".into(), "Paint the signs");
+    world.queue = json!([review(2)]);
+    let expected = [
+        ("ring", "k", "Theo Park is calling"),
+        ("missedCall", "k", "Missed call from Theo Park"),
+        ("meeting", "t", "Trail plan is open"),
+        ("card", "c1", "There is news on a card"),
+        ("review", "e1", "A review is waiting for you"),
+    ];
+    for (kind, subject, title) in expected {
+        app.world
+            .wakes
+            .insert("w1".into(), woken(kind, subject, at));
+        let Outcome::Shown(notice) = push(&mut app) else {
+            panic!("nothing for {kind}");
+        };
+        assert_eq!(notice.title, title);
+    }
+}
+
+#[test]
+fn a_late_push_for_a_call_doesnt_ring() {
+    let mut app = asleep();
+    let ring = call("k", "dm", 1, &["mira"], &["theo"]);
+    app.world.calls.insert("k".into(), ring);
+    let at = app.server_now();
+    app.world.wakes.insert("w1".into(), woken("ring", "k", at));
+    app.pass(2 * MINUTE);
+    assert_eq!(push(&mut app), Outcome::Nothing);
+    assert!(app.shown.is_empty());
+}
+
+#[test]
+fn a_quiet_device_stays_quiet() {
+    let mut app = asleep();
+    app.set(|settings| settings.on = false);
+    let own = app.add("general", "theo", "hello", |_| {});
+    let at = app.server_now();
+    app.world
+        .wakes
+        .insert("w1".into(), woken("message", &own, at));
+    assert_eq!(push(&mut app), Outcome::Nothing);
+}
