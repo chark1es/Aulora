@@ -47,8 +47,8 @@ use crate::{
     session::LinkEvent,
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{
-        CameraEncoding, DecodedPicture, I420Frame, Picture, ShareProfile, VideoSink, even,
-        fit_within,
+        CameraEncoding, DecodedPicture, I420Frame, Picture, Planes, Rotation, ShareProfile,
+        VideoSink, even, fit_within, turn,
     },
 };
 
@@ -847,7 +847,13 @@ impl VideoSink for PictureSink {
             buffer = buffer.scale(target.0 as i32, target.1 as i32);
         }
         self.native.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
+            // Others turn it, or libwebrtc does it before it encodes for those who can't.
+            rotation: match picture.rotation() {
+                Rotation::None => VideoRotation::VideoRotation0,
+                Rotation::Quarter => VideoRotation::VideoRotation90,
+                Rotation::Half => VideoRotation::VideoRotation180,
+                Rotation::ThreeQuarters => VideoRotation::VideoRotation270,
+            },
             timestamp_us: 0,
             frame_metadata: None,
             buffer,
@@ -879,12 +885,16 @@ fn to_buffer(picture: Picture<'_>) -> Option<I420Buffer> {
                 }
             }
         }
-        Picture::Bgra { stride, data, .. } => {
+        Picture::Bgra { stride, data, .. } | Picture::Rgba { stride, data, .. } => {
             if stride < width as usize * 4 || data.len() < stride * height as usize {
                 return None;
             }
             // libyuv calls blue-first pixels ARGB, reading them as one number.
-            yuv_helper::argb_to_i420(
+            let convert = match picture {
+                Picture::Rgba { .. } => yuv_helper::abgr_to_i420,
+                _ => yuv_helper::argb_to_i420,
+            };
+            convert(
                 data,
                 stride as u32,
                 y,
@@ -904,22 +914,20 @@ fn to_buffer(picture: Picture<'_>) -> Option<I420Buffer> {
 struct Decoded(BoxVideoFrame);
 
 impl Decoded {
-    fn turned(&self) -> bool {
-        matches!(
-            self.0.rotation,
-            VideoRotation::VideoRotation90 | VideoRotation::VideoRotation270
-        )
+    fn rotation(&self) -> Rotation {
+        match self.0.rotation {
+            VideoRotation::VideoRotation0 => Rotation::None,
+            VideoRotation::VideoRotation90 => Rotation::Quarter,
+            VideoRotation::VideoRotation180 => Rotation::Half,
+            VideoRotation::VideoRotation270 => Rotation::ThreeQuarters,
+        }
     }
 }
 
 impl DecodedPicture for Decoded {
     fn size(&self) -> (u32, u32) {
-        let (width, height) = (self.0.buffer.width(), self.0.buffer.height());
-        if self.turned() {
-            (height, width)
-        } else {
-            (width, height)
-        }
+        let size = (self.0.buffer.width(), self.0.buffer.height());
+        self.rotation().upright(size)
     }
 
     fn write_bgra(&self, out: &mut [u8]) {
@@ -938,18 +946,28 @@ impl DecodedPicture for Decoded {
             return;
         }
         // Phones send what the sensor sees and say how they were held.
-        let mut upright = vec![0; out.len()];
-        write(&mut upright);
-        let (width, height) = (width as usize, height as usize);
-        for (index, pixel) in upright.as_chunks::<4>().0.iter().enumerate() {
-            let (x, y) = (index % width, index / width);
-            let to = match self.0.rotation {
-                VideoRotation::VideoRotation90 => x * height + (height - 1 - y),
-                VideoRotation::VideoRotation270 => (width - 1 - x) * height + y,
-                _ => width * height - 1 - index,
-            };
-            out[to * 4..to * 4 + 4].copy_from_slice(pixel);
-        }
+        let mut flat = vec![0; out.len()];
+        write(&mut flat);
+        turn(&flat, (width, height), self.rotation(), out);
+    }
+
+    fn planes(&self, read: &mut dyn FnMut(Planes<'_>)) -> bool {
+        // What phones decode comes like this. Anything else is converted as before.
+        let Some(buffer) = self.0.buffer.as_i420() else {
+            return false;
+        };
+        let ((y, u, v), strides) = (buffer.data(), buffer.strides());
+        read(Planes {
+            width: self.0.buffer.width(),
+            height: self.0.buffer.height(),
+            y,
+            u,
+            v,
+            strides: [strides.0, strides.1, strides.2].map(|stride| stride as usize),
+            rotation: self.rotation(),
+            mirror: false,
+        });
+        true
     }
 }
 
@@ -1099,6 +1117,54 @@ mod tests {
             frame.write_bgra(&mut out);
             near(&out[..4], top);
         }
+    }
+
+    #[test]
+    fn red_stays_red_whichever_colour_comes_first() {
+        let (stride, blue_first) = picture(64, 32);
+        let mut red_first = blue_first.clone();
+        for pixel in red_first.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let (width, height) = (64, 32);
+        let data = &blue_first;
+        let one = to_buffer(Picture::Bgra {
+            width,
+            height,
+            stride,
+            data,
+        })
+        .unwrap();
+        let data = &red_first;
+        let other = to_buffer(Picture::Rgba {
+            width,
+            height,
+            stride,
+            data,
+        })
+        .unwrap();
+        assert_eq!(one.data(), other.data());
+    }
+
+    #[test]
+    fn whoever_draws_a_picture_themselves_gets_its_planes_and_how_to_turn_them() {
+        let frame = decoded(VideoRotation::VideoRotation90);
+        let mut seen = None;
+        assert!(frame.planes(&mut |planes: Planes<'_>| {
+            let (mut luma, mut chroma) = (vec![0; 64 * 32], vec![0; 64 * 16]);
+            assert!(planes.write_nv12(&mut luma, 64, &mut chroma, 64));
+            seen = Some((
+                planes.width,
+                planes.height,
+                planes.rotation,
+                luma[0],
+                luma[63],
+            ));
+        }));
+        let (width, height, rotation, left, right) = seen.unwrap();
+        assert_eq!((width, height, rotation), (64, 32, Rotation::Quarter));
+        // Red is brighter than blue.
+        assert!(left > right, "{left} is left of {right}");
     }
 
     #[test]

@@ -133,6 +133,12 @@ only draws `transcriber`, and offers these:
   So whoever joins muted is never asked for it, and can listen without it. Ask the system
   before the first `Mute(false)`, and don't send that if the person refuses. Once open it
   stays open for the call, and muting stops the track.
+- **Pictures on phones.** `Engine::draw(tile, sink)` gives each new picture of a visible tile to the app, as three
+  planes in memory that is only there for that call. Copy them once: with `Planes::write_nv12` into a `CVPixelBuffer`,
+  or into three textures on Android. Turn by `rotation` first, and mirror after that. Set the sink again in each call.
+  Without one, the tile has BGRA in `Engine::picture`, as on a desktop.
+- **A phone's camera and screen** are the app's. Give them to `phone::hosts_with`. A camera says in
+  `I420Frame::rotation` how it is held and turns nothing itself. Android's screen comes as `Picture::Rgba`.
 - **Microphones and speakers** are in `devices` during a call, or while
   `TestMicrophone(true)` runs a meter for the settings page, and `TestCamera(true)` shows people
   themselves before a call.

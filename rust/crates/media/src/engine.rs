@@ -41,8 +41,8 @@ use crate::{
     transcriber::{Dial, Dictation, StoppedBecause, TranscriberState},
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{
-        BgraFrame, DecodedPicture, I420Frame, Picture, ShareProfile, Tiles, TilesStats, VideoSink,
-        camera_encoding, share_codec, share_profile,
+        BgraFrame, DecodedPicture, I420Frame, Picture, PlaneSink, ShareProfile, Tiles, TilesStats,
+        VideoSink, camera_encoding, share_codec, share_profile,
     },
 };
 
@@ -296,6 +296,15 @@ impl Engine {
     /// The newest picture of a tile that [`Command::Show`] made visible.
     pub fn picture(&self, tile: &TileKey) -> Option<Arc<BgraFrame>> {
         self.shared.tiles.latest(tile)
+    }
+
+    /// Gives the pictures of a tile to an app that draws them itself, as phones do, or stops
+    /// that. It still gets them only while [`Command::Show`] makes the tile visible. Set it
+    /// again in each call, because a call takes its tiles with it.
+    ///
+    /// Our own shared screen has no planes, and stays in [`Self::picture`].
+    pub fn draw(&self, tile: &TileKey, sink: Option<PlaneSink>) {
+        self.shared.tiles.set_sink(tile, sink);
     }
 
     /// Someone's voice level, 0 to 1. Read it while drawing a meter.
@@ -1753,7 +1762,7 @@ impl Driver {
             let sink = Box::new(move |event: ShareEvent<'_>| match event {
                 ShareEvent::Picture(frame) => {
                     slot.push(frame);
-                    if let Picture::Bgra { .. } = frame {
+                    if !matches!(frame, Picture::I420(_)) {
                         shared.tiles.push(&TileKey::OwnShare, &OwnShare(frame));
                     }
                 }
@@ -1939,7 +1948,14 @@ impl DecodedPicture for OwnShare<'_> {
         self.0.size()
     }
     fn write_bgra(&self, out: &mut [u8]) {
+        let is_red_first = matches!(self.0, Picture::Rgba { .. });
         if let Picture::Bgra {
+            stride,
+            data,
+            width,
+            ..
+        }
+        | Picture::Rgba {
             stride,
             data,
             width,
@@ -1952,6 +1968,11 @@ impl DecodedPicture for OwnShare<'_> {
                 .zip(data.chunks(stride.max(1)))
             {
                 to.copy_from_slice(&from[..row]);
+                if is_red_first {
+                    for pixel in to.as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                    }
+                }
             }
         }
     }
