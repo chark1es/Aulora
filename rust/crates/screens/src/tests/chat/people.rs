@@ -194,6 +194,14 @@ fn a_note_survives_the_end_of_the_app() {
     phone.answer(NOTE, Value::Null);
     let field = phone.sheet(&paper).fields.remove(0);
     assert_eq!(field.fill.unwrap().text, "Moves in May");
+    // Whoever leaves now reads first that it goes too.
+    phone.act(&Action::OpenAccount(phone.account));
+    let text = super::own::asks(&mut phone, "Sign out");
+    assert!(
+        text.starts_with("Whatever you haven’t sent or saved"),
+        "{text}"
+    );
+    phone.act(&Action::Back);
     phone.button(&paper, "Save");
     assert_eq!(phone.args("people.write_note")["body"], "Moves in May");
     phone.finish("people.write_note", json!(1));
