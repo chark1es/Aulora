@@ -242,18 +242,18 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
-| Later: calls | 44 kB (now 41 kB, with moderating) |
-| Later: choosing devices | 20 kB (not measured yet) |
-| With the first call: its engine | 45 kB (now 43 kB, with the way of a voice) |
+| Later: calls | 44 kB (now 43 kB, with moderating) |
+| Later: choosing devices | 17 kB (now 16 kB) |
+| With the first call: its engine | 45 kB (now 44 kB, with voices and the gate) |
 | With the first call: its stage | 18 kB (now 15 kB) |
-| Later: meetings | 45 kB (not measured yet) |
-| Later: who waits for a meeting or a call | 20 kB (not measured yet) |
-| Later: planning a meeting | 25 kB (not measured yet) |
-| Later: links for guests | 20 kB (not measured yet) |
-| Later: one transcript | 40 kB (not measured yet) |
-| Later: the list of transcripts | 20 kB (not measured yet) |
-| Later: settings for transcripts | 20 kB (not measured yet) |
-| Later: what the parts of meetings share | 50 kB (not measured yet) |
+| Later: meetings | 35 kB (now 33 kB) |
+| Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
+| Later: planning a meeting | 19.5 kB (now 18 kB) |
+| Later: links for guests | 17 kB (now 16 kB) |
+| Later: one transcript | 36.5 kB (now 35 kB) |
+| Later: the list of transcripts | 19 kB (now 18 kB) |
+| Later: settings for transcripts | 17 kB (now 16 kB) |
+| Later: what the parts of meetings share | 52 kB (now 50 kB) |
 | Later: what calls, their stage and meetings share | 80 kB (now 61 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for

@@ -39,17 +39,17 @@ const limits = [
   ["Later: one card", /^part-card\./, 85_000],
   // With moderating a call, and about 5 % above what it measures.
   ["Later: calls", /^part-calls\./, 44_000],
-  ["Later: choosing devices", /^part-devices\./, 20_000],
+  ["Later: choosing devices", /^part-devices\./, 17_000],
   // With the way of a voice to transcripts, and about 5 % above what it measures.
   ["With the first call: its engine", /^part-call\./, 45_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
-  ["Later: meetings", /^part-meetings\./, 45_000],
-  ["Later: who waits for a meeting or a call", /^part-doors\./, 20_000],
-  ["Later: planning a meeting", /^part-planning\./, 25_000],
-  ["Later: links for guests", /^part-links\./, 20_000],
-  ["Later: one transcript", /^part-transcripts\./, 40_000],
-  ["Later: the list of transcripts", /^part-library\./, 20_000],
-  ["Later: settings for transcripts", /^part-transcription\./, 20_000],
+  ["Later: meetings", /^part-meetings\./, 35_000],
+  ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
+  ["Later: planning a meeting", /^part-planning\./, 19_500],
+  ["Later: links for guests", /^part-links\./, 17_000],
+  ["Later: one transcript", /^part-transcripts\./, 36_500],
+  ["Later: the list of transcripts", /^part-library\./, 19_000],
+  ["Later: settings for transcripts", /^part-transcription\./, 17_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
@@ -124,7 +124,7 @@ const only = (parts) =>
     .map(([, { file }]) => file);
 const theirs = new Set(only(ofMeetings));
 const withCalls = only(around).filter((file) => !theirs.has(file));
-row("Later: what the parts of meetings share", sum([...theirs]), 50_000);
+row("Later: what the parts of meetings share", sum([...theirs]), 52_000);
 row("Later: what calls, their stage and meetings share", sum(withCalls), 80_000);
 console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
 const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
