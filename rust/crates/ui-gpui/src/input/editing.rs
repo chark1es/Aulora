@@ -134,6 +134,12 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The Tab key goes on to the next control. If nothing around the field has taken it,
+        // the system delivers it as text, and nobody could leave the field by keyboard. A tab
+        // in something that is pasted doesn't come this way.
+        if new_text == "\t" {
+            return;
+        }
         let Some(new_text) = self.accepted(new_text) else {
             return;
         };
