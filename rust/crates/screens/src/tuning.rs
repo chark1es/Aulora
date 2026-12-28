@@ -216,7 +216,7 @@ impl Client {
 
     pub(crate) fn push_to_talk(&mut self, on: bool) {
         // The engine lets go of the button too.
-        self.talk(false);
+        self.hold_to_talk(false);
         self.calling.tuning.settings.push_to_talk = on;
         self.calling.tuning.is_own = true;
         self.keep_tuning();

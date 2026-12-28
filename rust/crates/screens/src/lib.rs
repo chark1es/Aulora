@@ -831,7 +831,7 @@ impl Client {
             self.unsee();
             self.close_camera();
             // Nobody holds a button of an app that isn't there.
-            self.talk(false);
+            self.hold_to_talk(false);
         }
         self.follow_notice();
         let mut out = vec![];

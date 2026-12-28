@@ -177,11 +177,6 @@ impl Client {
         self.is_shown && is_there && !is_covered && !self.is_in_call()
     }
 
-    fn is_in_call(&self) -> bool {
-        // From the moment of joining, when the call takes the phone's sound.
-        self.call().is_some_and(|call| call.is_on())
-    }
-
     /// Someone presses Play, in the row of a message or on the screen of the file.
     pub(crate) fn play(&mut self, account: u64, file: &Id, now: Now) -> Vec<Do> {
         if self.is_in_call() {
