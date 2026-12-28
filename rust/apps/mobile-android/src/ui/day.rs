@@ -71,6 +71,14 @@ impl Screen for Day {
         &self.base.root
     }
 
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
+    }
+
     fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
         self.base.close(env, host)
     }

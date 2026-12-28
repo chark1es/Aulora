@@ -4,6 +4,7 @@
 //! because all of it is here.
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,10 +19,11 @@ use aulora_screens::{
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
+    paper::{At, Page, Paper, Typing},
     pictures::Key,
     reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
-    view::{Action, Kind, Open, Row, Typed},
+    view::{Action, Face, Kind, Open, Row, Typed},
 };
 use aulora_storage::VaultKeys;
 use aulora_ui_uikit::{saved::File, speech, theme, turn};
@@ -42,6 +44,7 @@ use objc2_ui_kit::{
 use crate::scene::{self, Window};
 use crate::{
     emojis::Grid,
+    face,
     files::{Done, Files, Purpose},
     keychain::{Keychain, StoreSecrets},
     look::Look,
@@ -792,6 +795,49 @@ fn microphone(allowed: bool) {
     }
 }
 
+// Texts that stay, on a screen of their own.
+
+/// What the screen shows now. Nothing if there is no such text any more.
+pub fn page(account: u64, paper: &Paper) -> Option<Page> {
+    let app = running()?;
+    let client = app.client.borrow();
+    client.page(account, paper, now())
+}
+
+/// Its fields have just been built, and are empty.
+pub fn page_is_new(account: u64, paper: &Paper) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().page_is_new(account, paper);
+    }
+}
+
+pub fn wrote_page(at: At<'_>, typing: Typing) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.wrote_page(at, typing, now));
+    }
+}
+
+/// The field has what the client wanted there. Nothing is drawn, because that is going on.
+pub fn filled_page(at: At<'_>, typing: Typing) {
+    if let Some(app) = running() {
+        let todo = app.client.borrow_mut().wrote_page(at, typing, now());
+        app.carry_out(todo);
+    }
+}
+
+/// Nothing is drawn, because that can be going on.
+pub fn chose(at: At<'_>, chosen: Range<usize>) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().chose(at, chosen);
+    }
+}
+
+pub fn take_offer(at: At<'_>, name: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.take_offer(at, name, now));
+    }
+}
+
 // Files in messages.
 
 /// Someone wants to add files to what they write here. `has` is how many it has already.
@@ -919,10 +965,31 @@ pub fn preview(account: u64, file: &Shown) -> Preview {
         variant,
         side: SMALL,
     };
-    if let Some(image) = app.files.picture(&key) {
+    picture(&app, &key)
+}
+
+/// So many pixels has a point on the sharpest phones.
+const SHARP: f64 = 3.;
+
+/// Someone or something with this many points on each side, and whether their own picture is
+/// still coming.
+pub fn face(face: &Face, side: f64) -> (Retained<UIImage>, bool) {
+    let key = face.key((side * SHARP) as i32);
+    let found = running().zip(key).map(|(app, key)| picture(&app, &key));
+    let is_coming = matches!(found, Some(Preview::Coming));
+    let own = match found {
+        Some(Preview::Here(own)) => Some(own),
+        _ => None,
+    };
+    (face::draw(face, own, side), is_coming)
+}
+
+/// Asks for one that isn't there yet.
+fn picture(app: &App, key: &Key) -> Preview {
+    if let Some(image) = app.files.picture(key) {
         return Preview::Here(image);
     }
-    if app.files.small().borrow().has_failed(&key) {
+    if app.files.small().borrow().has_failed(key) {
         return Preview::Nothing;
     }
     // The list asks while it lays out its rows, and may not change then.

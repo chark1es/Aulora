@@ -391,5 +391,5 @@ jni::bind_java_type! {
         AccessibilityDelegate => "android.view.View$AccessibilityDelegate",
     },
     is_instance_of = { AccessibilityDelegate },
-    constructors { fn new(click: JCharSequence, hold: JCharSequence) },
+    constructors { fn new(kind: JCharSequence, checked: jint, click: JCharSequence, hold: JCharSequence) },
 }

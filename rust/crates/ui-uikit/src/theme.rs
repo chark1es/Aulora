@@ -47,6 +47,12 @@ pub fn fixed(Color(rgb): Color) -> Retained<UIColor> {
     UIColor::colorWithRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.)
 }
 
+/// The same from `#rrggbb`.
+pub fn hex(color: &str) -> Option<Retained<UIColor>> {
+    let digits = color.strip_prefix('#').filter(|own| own.len() == 6)?;
+    Some(fixed(Color(u32::from_str_radix(digits, 16).ok()?)))
+}
+
 /// The app's font for a text style. It grows with the person's text size, as the system's own
 /// would. The app has the files, and Info.plist names them.
 pub fn font(style: &UIFontTextStyle) -> Retained<UIFont> {
@@ -84,6 +90,14 @@ pub fn slanted(style: &UIFontTextStyle, is_strong: bool) -> Retained<UIFont> {
         // SAFETY: both take nothing.
         let (font, size) = unsafe { (font.fontDescriptor(), font.pointSize()) };
         UIFont::fontWithDescriptor_size(&font.fontDescriptorWithMatrix(slant), size)
+    })
+}
+
+/// For letters inside a picture, which has a size of its own and doesn't grow with the text.
+pub fn lettering(size: f64) -> Retained<UIFont> {
+    UIFont::fontWithName_size(ns_string!("DMSans-SemiBold"), size).unwrap_or_else(|| {
+        // SAFETY: a constant on every iOS.
+        font(unsafe { UIFontTextStyleHeadline })
     })
 }
 

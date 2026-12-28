@@ -53,6 +53,7 @@ macro_rules! bind {
                 OutputStream => "java.io.OutputStream",
                 PendingIntent => "android.app.PendingIntent",
                 PixelSize => "android.util.Size",
+                ScaleType => "android.widget.ImageView$ScaleType",
                 SecretKey => "javax.crypto.SecretKey",
                 TrustManager => "javax.net.ssl.TrustManager",
                 TrustManagerFactory => "javax.net.ssl.TrustManagerFactory",

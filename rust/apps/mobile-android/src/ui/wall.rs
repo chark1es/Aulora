@@ -21,7 +21,7 @@ use jni::{
     sys::{jfloat, jint, jlong},
 };
 
-use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
+use super::{FIRST_BUTTON, parts::Buttons, say_status, status_line};
 use crate::{android::*, app::App};
 
 /// Every card, the button at its end, and the one that makes a card.
@@ -52,7 +52,7 @@ pub struct Wall {
     strip: Global<HorizontalScrollView<'static>>,
     names: Vec<Global<Button<'static>>>,
     add: Global<Button<'static>>,
-    buttons: Vec<Action>,
+    buttons: Buttons,
     shown: RefCell<Option<Shown>>,
     /// The column that the list shows, and its cards.
     column: RefCell<String>,
@@ -83,7 +83,8 @@ impl Wall {
             goes_back: shape.goes_back,
         };
         let frame = Frame::new(env, host, number, &heading, host.style.palette.bg)?;
-        add_buttons(env, host, &frame.header, &frame.click, &shape.buttons)?;
+        let buttons = Buttons::new(env, host, number, &frame.header, (FIRST_BUTTON, false))?;
+        buttons.show(env, host, &shape.buttons)?;
         let style = &host.style;
         let context: &Context = host.activity.as_ref();
         let status = status_line(env, host)?;
@@ -127,7 +128,7 @@ impl Wall {
             strip: env.new_global_ref(&strip)?,
             names,
             add: env.new_global_ref(&button)?,
-            buttons: shape.buttons.iter().map(|b| b.action.clone()).collect(),
+            buttons,
             shown: RefCell::new(None),
             column: RefCell::default(),
             keys: RefCell::default(),
@@ -210,6 +211,14 @@ impl Screen for Wall {
         &self.base.root
     }
 
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
+    }
+
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
         self.list.fill(env)?;
         self.refresh(env, host)
@@ -234,10 +243,7 @@ impl Screen for Wall {
                 own.and_then(|own| own.add.clone())
             }
             _ if id >= FIRST_NAME => return self.go_to(env, (id - FIRST_NAME) as usize),
-            _ => {
-                let index = usize::try_from(id - FIRST_BUTTON).ok();
-                index.and_then(|index| self.buttons.get(index)).cloned()
-            }
+            _ => self.buttons.action(id),
         };
         self.act(env, action)
     }
@@ -363,10 +369,11 @@ impl Screen for Wall {
         self.list.laid_out(env, &host.style, rows, place)
     }
 
-    fn refresh(&self, env: &mut Env, _: &Host) -> Result<()> {
+    fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
         let Some(view) = self.app.view() else {
             return Ok(());
         };
+        self.buttons.show(env, host, &view.shape.buttons)?;
         say_status(env, &self.status, view.status.as_deref())?;
         let new = self.app.wall(self.account, &self.board);
         let old = self.shown.replace(new.clone());

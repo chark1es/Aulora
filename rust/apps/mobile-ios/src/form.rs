@@ -4,7 +4,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use aulora_screens::view::{Action, Button, Kind, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
-use aulora_ui_uikit::theme::{color, font, label, letter, string};
+use aulora_ui_uikit::theme::{Role, color, font, label, letter, string};
 use aulora_ui_uikit::{input, speech};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
@@ -368,26 +368,35 @@ impl Form {
     }
 
     fn button(&self, own: &Button) -> Retained<UIButton> {
-        let mtm = self.mtm();
-        let look = if own.main {
-            let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
-            look.setBaseBackgroundColor(Some(&color(|p| p.accent)));
-            look.setBaseForegroundColor(Some(&color(|p| p.on_accent)));
-            look
-        } else {
-            let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
-            look.setBaseForegroundColor(Some(&color(|p| p.accent_text)));
-            look
-        };
-        letter(&look);
         let means = own.action.clone();
         let tap = weakly(self, move |form: &Self| form.act(&means));
-        // It gives the button its title too.
-        let tap = action(&own.label, None, tap, mtm);
-        let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
-        let height = button.heightAnchor();
-        let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
-        height.setActive(true);
-        button
+        button(own, tap, self.mtm())
     }
+}
+
+/// A button below fields, which does `run`.
+pub fn button(own: &Button, run: impl Fn() + 'static, mtm: MainThreadMarker) -> Retained<UIButton> {
+    let look = if own.main {
+        let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
+        look.setBaseBackgroundColor(Some(&color(|p| p.accent)));
+        look.setBaseForegroundColor(Some(&color(|p| p.on_accent)));
+        look
+    } else {
+        let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
+        let ink: Role = if own.is_danger {
+            |p| p.danger
+        } else {
+            |p| p.accent_text
+        };
+        look.setBaseForegroundColor(Some(&color(ink)));
+        look
+    };
+    letter(&look);
+    // It gives the button its title too.
+    let tap = action(&own.label, None, run, mtm);
+    let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
+    let height = button.heightAnchor();
+    let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
+    height.setActive(true);
+    button
 }
