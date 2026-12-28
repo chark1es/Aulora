@@ -38,7 +38,7 @@ use jni::{
 use crate::{
     android::*,
     callbacks::pictures::measured,
-    net::{waker, with_env},
+    net::{NEWS, waker, with_env},
 };
 
 /// How often somebody hears how far a copy is, in bytes.
@@ -161,13 +161,13 @@ impl Files {
             drafts,
             done: sender,
             ready: opened,
-            wake: Box::new(waker(env)?),
+            wake: Box::new(waker(env, NEWS)?),
         });
         let helper = match folder {
             Some(folder) => {
                 let stores = folder.join("stores");
                 let has_store = move |owner: &str| SqliteBackend::holds(&stores, owner);
-                let wake = waker(env)?;
+                let wake = waker(env, NEWS)?;
                 let started =
                     Helper::start(folder.join("files"), folder.join("loads"), has_store, wake);
                 Some(started.map_err(|_| Error::NullPtr("files thread"))?)
