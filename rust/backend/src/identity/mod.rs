@@ -21,6 +21,11 @@ pub use {
     factor::recover_factor,
     setup::{issue_setup_token, seed_owner},
 };
+// Connected accounts go through the browser in the same way.
+pub(crate) use visit::{
+    Params, cookie_name, derived, parse_challenge, provider_error, redirect, send_back, valid_tx,
+    visit_cookie,
+};
 
 use crate::{Address, Error, Job, Module, Result, Run, State, limit};
 use aulora_api::identity::path;
@@ -39,11 +44,11 @@ use std::time::Duration;
 const MINUTE_MS: i64 = 60 * 1000;
 
 /// 256 random bits, for tokens that a client keeps.
-fn secret() -> String {
+pub(crate) fn secret() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
-fn digest(text: &str) -> Vec<u8> {
+pub(crate) fn digest(text: &str) -> Vec<u8> {
     Sha256::digest(text.as_bytes()).to_vec()
 }
 
@@ -95,7 +100,7 @@ impl FromRequestParts<State> for Client {
 }
 
 /// Keeps answers with secrets in them out of every cache.
-struct Private<T>(T);
+pub(crate) struct Private<T>(pub(crate) T);
 
 impl<T: IntoResponse> IntoResponse for Private<T> {
     fn into_response(self) -> Response {

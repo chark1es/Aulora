@@ -1,6 +1,6 @@
 //! Requests that the server makes. Every feature sends them through
 //! [`State::outbound`](crate::State::outbound), so a test can answer them.
-use axum::http::Method;
+use axum::http::{HeaderMap, Method};
 use std::{
     fmt,
     pin::Pin,
@@ -9,6 +9,8 @@ use std::{
 };
 
 pub type Sending<'a> = Pin<Box<dyn Future<Output = Result<Reply, Unreachable>> + Send + 'a>>;
+pub type Exchanging<'a> =
+    Pin<Box<dyn Future<Output = Result<(Reply, HeaderMap), Unreachable>> + Send + 'a>>;
 
 /// Can hold secrets in every field, so it has no `Debug`.
 pub struct Request {
@@ -69,6 +71,13 @@ pub struct Unreachable;
 /// Checks TLS certificates and follows no redirect.
 pub trait HttpClient: Send + Sync {
     fn send(&self, request: Request) -> Sending<'_>;
+
+    /// The same with the reply's headers, for services that put limits, pages
+    /// and versions there.
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
+        let sending = self.send(request);
+        Box::pin(async move { Ok((sending.await?, HeaderMap::new())) })
+    }
 }
 
 /// An address that the server may send secrets to: HTTPS, or HTTP on this
@@ -104,6 +113,15 @@ impl Outbound {
             _ => Err(Unreachable),
         }
     }
+
+    /// [`Self::send`] with the reply's headers.
+    pub async fn exchange(&self, request: Request) -> Result<(Reply, HeaderMap), Unreachable> {
+        let (timeout, max) = (request.timeout, request.max_reply);
+        match tokio::time::timeout(timeout, self.0.exchange(request)).await {
+            Ok(Ok(answer)) if answer.0.body.len() <= max => Ok(answer),
+            _ => Err(Unreachable),
+        }
+    }
 }
 
 impl fmt::Debug for Outbound {
@@ -134,6 +152,10 @@ impl System {
 
 impl HttpClient for System {
     fn send(&self, request: Request) -> Sending<'_> {
+        Box::pin(async move { Ok(self.exchange(request).await?.0) })
+    }
+
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
         Box::pin(async move {
             let mut call = self.client()?.request(request.method, request.url);
             for (name, value) in request.headers {
@@ -148,6 +170,7 @@ impl HttpClient for System {
                 .get("location")
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
+            let headers = reply.headers().clone();
             let mut body = Vec::new();
             while let Some(chunk) = reply.chunk().await.map_err(|_| Unreachable)? {
                 if body.len() + chunk.len() > request.max_reply {
@@ -155,11 +178,12 @@ impl HttpClient for System {
                 }
                 body.extend_from_slice(&chunk);
             }
-            Ok(Reply {
+            let reply = Reply {
                 status: reply.status().as_u16(),
                 location,
                 body,
-            })
+            };
+            Ok((reply, headers))
         })
     }
 }

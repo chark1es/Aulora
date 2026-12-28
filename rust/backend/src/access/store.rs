@@ -409,6 +409,19 @@ pub(super) async fn enter(
     look(db, user, scope, now).await
 }
 
+/// Any member, for what needs no permission, such as someone's own accounts
+/// elsewhere. For a view or a job. It refuses outsiders.
+pub(crate) async fn member(db: &mut PgConnection, user: &Id, now: i64) -> Result<Member> {
+    look(db, user, &Scope::Workspace, now).await
+}
+
+/// [`member`] inside a command that takes part, so a timeout refuses it.
+pub(crate) async fn participant(db: &mut PgConnection, user: &Id, now: i64) -> Result<Member> {
+    let member = enter(db, user, &Scope::Workspace, now).await?;
+    participates(&member, now)?;
+    Ok(member)
+}
+
 /// [`require`] for a [`View`](crate::View), which sees one moment and needs no lock.
 pub(crate) async fn allowed(
     db: &mut PgConnection,
