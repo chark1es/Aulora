@@ -2,8 +2,8 @@
 #![cfg(target_family = "wasm")]
 mod parts;
 
-use aulora_api::access::ChannelKind;
-use aulora_web_calls::{Facts, Room};
+use aulora_api::{Id, access::ChannelKind};
+use aulora_web_calls::{Facts, Powers, Room};
 use aulora_web_shell::{Later, Options, Route, Shell, View, later, run};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
@@ -29,6 +29,7 @@ fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell);
     aulora_web_chat::begin(shell);
+    aulora_web_chat::under_channels(aulora_web_calls::occupants);
     aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE);
     aulora_web_meetings::begin(shell);
 }
@@ -53,8 +54,23 @@ fn facts() -> Facts {
         meeting: aulora_web_meetings::title,
         invites: aulora_web_meetings::invites,
         invite: aulora_web_meetings::invite,
+        powers,
         transcribes: aulora_web_meetings::transcribes,
     }
+}
+
+/// The rights in the channel count, and in the workspace for a room of its own.
+fn powers(call: &Id, channel: Option<&Id>) -> Powers {
+    let hosts = aulora_web_meetings::hosts(call);
+    let Some(channel) = channel else {
+        let me = workspace().me();
+        let held = me.with(|me| me.as_ref().map(|me| me.permissions));
+        return Powers::of(held.unwrap_or_default(), hosts, false);
+    };
+    let channel = workspace().channel(channel);
+    channel.map_or_else(Powers::default, |channel| {
+        Powers::of(channel.permissions, hosts, channel.kind.is_direct())
+    })
 }
 
 fn sign_in(shell: Shell) -> AnyView {

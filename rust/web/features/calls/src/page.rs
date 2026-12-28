@@ -3,6 +3,7 @@
 use crate::{
     desk::{Desk, desk, on_change},
     join::{administration, is_busy, leads_to_administration},
+    person::Manage,
     stage::Opened,
     text,
 };
@@ -12,7 +13,7 @@ use aulora_api::{
 };
 use aulora_client_calls::{Off, Target, stopped};
 use aulora_web_shell::{Part, Place, Route, Shell, piece};
-use aulora_web_ui::{For, Show};
+use aulora_web_ui::{Confirm, For, Show};
 use leptos::{prelude::*, task::spawn_local};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -34,6 +35,8 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
     };
     let id = StoredValue::new(id);
     let visible = place.visible;
+    let manage = Manage::new(id);
+    let ending = RwSignal::new(false);
     let call = move || {
         desk.read(|session| id.with_value(|id| session.find(id).cloned()))
             .flatten()
@@ -87,6 +90,9 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
         let goes_on = call().is_some_and(|call| call.status != CallStatus::Ended);
         !inside && goes_on && desk.off().is_none()
     };
+    let can_end = move || {
+        matches!(shown.get(), Shown::People | Shown::Stage) && id.with_value(|id| desk.may_end(id))
+    };
     view! {
         <div class="page">
             <h1>{move || title.get()}</h1>
@@ -95,9 +101,9 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
                     view! { <p>{move || stopped(desk.off()).to_owned()}</p> }.into_any()
                 }
                 Shown::Over => view! { <p>"This call has ended."</p> }.into_any(),
-                Shown::People => people(desk, id),
+                Shown::People => people(desk, id, manage),
                 Shown::Stage => {
-                    provide_context(Opened { call: id, visible });
+                    provide_context(Opened { call: id, visible, manage });
                     piece(shell, stage, "stage")
                 }
                 Shown::Unknown => {
@@ -121,12 +127,28 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
                     </button>
                 </p>
             </Show>
+            {manage.put_out(desk)}
+            <Show when=can_end>
+                <p>
+                    <button class="button danger" type="button" on:click=move |_| ending.set(true)>
+                        "End for everyone…"
+                    </button>
+                </p>
+            </Show>
+            {manage.dialog(desk)}
+            <Confirm
+                open=ending
+                title="End this call for everyone?"
+                text="Everybody is out at once. Whoever only wants to go can leave instead."
+                action="End the call"
+                on_yes=Callback::new(move |()| desk.end(id.get_value()))
+            />
         </div>
     }
     .into_any()
 }
 
-fn people(desk: Desk, id: StoredValue<Id>) -> AnyView {
+fn people(desk: Desk, id: StoredValue<Id>, manage: Manage) -> AnyView {
     let rows = move || {
         desk.read(|session| {
             let call = id.with_value(|id| session.find(id));
@@ -147,14 +169,14 @@ fn people(desk: Desk, id: StoredValue<Id>) -> AnyView {
     view! {
         <ul role="list" class="rows" aria-label="In the call">
             <For each=rows key let(row)>
-                {person(desk, row)}
+                {person(desk, row, manage)}
             </For>
         </ul>
     }
     .into_any()
 }
 
-fn person(desk: Desk, row: Participant) -> AnyView {
+fn person(desk: Desk, row: Participant, manage: Manage) -> AnyView {
     let me = desk.shell.user();
     let row = StoredValue::new(row);
     let name = move || {
@@ -167,7 +189,10 @@ fn person(desk: Desk, row: Participant) -> AnyView {
     view! {
         <li class="row">
             <span>{move || name()}</span>
-            <span class="hint">{move || row.with_value(|row| text::state(desk, row))}</span>
+            <span class="answers">
+                <span class="hint">{move || row.with_value(|row| text::state(desk, row))}</span>
+                {manage.button(desk, move || Some(row.get_value()))}
+            </span>
         </li>
     }
     .into_any()

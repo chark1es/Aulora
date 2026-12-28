@@ -1,6 +1,7 @@
 //! The one place that knows about calls on this page. It outlives every view,
 //! because a call belongs to the page and not to what is on screen.
 mod pictures;
+mod powers;
 mod views;
 mod writer;
 pub use {
@@ -8,7 +9,10 @@ pub use {
     views::{Picture, Pictures, Size},
 };
 
-use crate::line::{Engine, Kit, Line};
+use crate::{
+    line::{Engine, Kit, Line},
+    rooms::{self, Seat},
+};
 use aulora_api::{
     Code, Command, Id, Query,
     calls::{
@@ -19,7 +23,7 @@ use aulora_api::{
 };
 use aulora_client_calls::{
     Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted, meeting_entry,
-    scribe::Scribing,
+    moderate::Powers, scribe::Scribing,
 };
 use aulora_web_call::{
     Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
@@ -72,6 +76,8 @@ pub struct Facts {
     pub invites: fn(&Id, Option<&Id>) -> bool,
     /// Shows the guest links of the same call.
     pub invite: fn(Id, Option<Id>),
+    /// What this person may do about the others in a call, by its ID and channel.
+    pub powers: fn(&Id, Option<&Id>) -> Powers,
     /// Whether this person may start and stop transcripts.
     pub transcribes: fn() -> bool,
 }
@@ -119,6 +125,8 @@ pub struct Desk {
     pub trouble: RwSignal<Option<Trouble>>,
     /// The same for the camera and the shared screen.
     pub picture: RwSignal<Option<Trouble>>,
+    /// Whom this person has put out of calls.
+    removed: RwSignal<Vec<powers::Removed>>,
     /// The engine is being loaded for a click that waits.
     pub loading: RwSignal<bool>,
     /// It couldn't be loaded.
@@ -135,6 +143,7 @@ thread_local! {
 /// Once, before anything is drawn. The rest begins when it is needed.
 pub fn begin(shell: Shell, facts: Facts, engine: Engine) {
     let owner = Owner::current().expect("a page that is being built");
+    rooms::begin(facts);
     ROOT.set(Some((shell, owner, facts, engine)));
 }
 
@@ -226,6 +235,7 @@ impl Desk {
             pictures: RwSignal::new_local(BTreeMap::new()),
             trouble: RwSignal::new(None),
             picture: RwSignal::new(None),
+            removed: RwSignal::new(vec![]),
             loading: RwSignal::new(false),
             missing: RwSignal::new(false),
         };
@@ -247,6 +257,20 @@ impl Desk {
             if follows.get().is_some() {
                 desk.follow();
             }
+        });
+        on_change(move || {
+            let seats = desk.read(|session| {
+                let calls = session.live().filter_map(|call| {
+                    let seats = call.participants.iter().map(Seat::of);
+                    Some((call.channel.clone()?, seats.collect()))
+                });
+                calls.collect()
+            });
+            rooms::fill(seats.unwrap_or_default());
+        });
+        on_change(move || {
+            let voices = desk.voices.with(|all| all.keys().cloned().collect());
+            rooms::speak(voices);
         });
         set_interval(move || desk.tick(), TICK);
         // LiveKit then frees the seat at once and not after a while.
@@ -271,6 +295,7 @@ impl Desk {
         self.tab.set_value(None);
         self.microphone.set_value(None);
         self.stop_writing();
+        self.removed.set(vec![]);
         self.quiet_down();
         self.trouble.set(None);
         self.picture.set(None);

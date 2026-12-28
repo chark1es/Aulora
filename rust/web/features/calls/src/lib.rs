@@ -3,21 +3,25 @@
 //! pictures in `aulora-web-call`.
 //!
 //! All of it is a part of the client that comes after the first screen. Only
-//! [`begin`] and [`above`] belong to the first screen, so nothing else here may
-//! be reached from there.
+//! [`begin`], [`above`] and [`occupants`] belong to the first screen, so nothing else
+//! here may be reached from there.
 #![cfg(target_family = "wasm")]
 mod bar;
 mod desk;
 mod join;
 mod line;
 mod page;
+mod person;
 mod ring;
+mod rooms;
 mod stage;
 mod text;
 mod tone;
 
+pub use aulora_client_calls::moderate::Powers;
 pub use desk::{Facts, Place as Room, begin};
 pub use line::{Engine, Kit, Line, Opening, engine};
+pub use rooms::occupants;
 pub use stage::stage;
 
 use aulora_api::Id;

@@ -15,6 +15,7 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
   desktop has the same [rules](../media/README.md#the-voice-for-the-transcript) in its engine.
 - **Reading transcripts** is in [`transcript`](src/transcript.rs): the list, the lines of one as turns, and what can be
   done about a summary.
+- **Moderators and hosts** find what they may do about whom in [`moderate`](src/moderate.rs).
 - **Whoever invites guests** finds the rest in [`invite`](src/invite.rs): the code and address of a link, how long it
   can last, whether it still works, and who waits to be let in.
 - **The stage** in [`stage`](src/stage.rs) keeps everyone in the order in which they came, with a share or whatever

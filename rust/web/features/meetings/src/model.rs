@@ -190,6 +190,7 @@ impl Book {
                     call: meeting.call.clone()?,
                     meeting: meeting.id.clone(),
                     title: meeting.title.clone(),
+                    hosts: meeting.hosts,
                 })
             });
             let knocks = u32::try_from(planned.knocks(now)).unwrap_or(u32::MAX);

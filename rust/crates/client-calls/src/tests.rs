@@ -4,7 +4,7 @@ use super::{
 };
 use aulora_api::calls::{Grant, Participant, PutOut, VideoCodec};
 
-fn id(text: &str) -> Id {
+pub(crate) fn id(text: &str) -> Id {
     Id::new(text).unwrap()
 }
 
@@ -28,7 +28,7 @@ fn row(user: &str, generation: i64) -> Participant {
 }
 
 /// Ana and me, in channel `ch`.
-fn call(version: i64) -> Call {
+pub(crate) fn call(version: i64) -> Call {
     Call {
         id: id("call"),
         channel: Some(id("ch")),

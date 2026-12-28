@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 mod answer;
 pub mod guest;
 pub mod invite;
+pub mod moderate;
 pub mod scribe;
 mod service;
 pub mod stage;

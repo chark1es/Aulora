@@ -14,6 +14,7 @@ mod shelf;
 mod thread;
 mod when;
 mod write;
+pub use directory::under_channels;
 
 use aulora_web_shell::{Badge, Feature, Place, Route, Shell, View};
 use aulora_web_workspace::for_members;

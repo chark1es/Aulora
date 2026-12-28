@@ -275,8 +275,8 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 `./build.sh <package> <name>` writes `dist/<name>`, with `parts` at the end for the released client, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
-The [transcripts](tests/web-transcripts.spec.mjs) run in the released client with the fake server, because the
-real one has none without a transcriber.
+The [transcripts](tests/web-transcripts.spec.mjs) and [who is in a call](tests/web-calls.spec.mjs) run in the
+released client with the fake server, because the real one has none without a transcriber or LiveKit.
 The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
 mail relay and an identity provider around them, and can cut the connection or end a stream.
 `rust-web.yml` fails when any check fails in any browser.

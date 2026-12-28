@@ -41,6 +41,7 @@ pub(crate) struct Running {
     pub call: Id,
     pub meeting: Id,
     pub title: String,
+    pub hosts: bool,
 }
 
 /// What the first screen shows of meetings. The part fills it in.
@@ -93,6 +94,12 @@ pub fn title(call: &Id) -> Option<String> {
         let found = running.iter().find(|one| one.call == *call)?;
         Some(found.title.clone())
     })
+}
+
+/// Whether this person hosts the meeting that has this call. Tracks it.
+pub fn hosts(call: &Id) -> bool {
+    let running = known().running;
+    running.with(|running| running.iter().any(|one| one.call == *call && one.hosts))
 }
 
 /// The meeting comes first: only its own guests may stay in a call that it takes over.

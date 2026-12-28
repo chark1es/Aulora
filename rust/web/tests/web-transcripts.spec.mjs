@@ -1,6 +1,7 @@
 // Transcripts in the released client. The real server has none without a transcriber, so
 // the fake one plays a workspace, a transcript that grows, and its summary.
 import { readFile } from "node:fs/promises";
+import { Hall } from "./hall.mjs";
 import { expect, start, test } from "./support.mjs";
 
 const view = (page) => page.locator("[data-view]:not([inert])");
@@ -62,56 +63,10 @@ const summary = {
   language: "en",
 };
 
-/** The workspace of one owner, and what is known about the transcript. */
-class Hall {
-  constructor(server) {
-    this.server = server;
-    this.log = [];
-  }
-
-  stream(stream, snapshot, kind, data) {
-    return this.server("play", { stream, snapshot, kind, data });
-  }
-
-  answer(name, output) {
-    return this.server("answer", { name, output });
-  }
-
+/** A workspace whose transcripts the test plays. */
+class Library extends Hall {
   async opens() {
-    await this.server("sign-in");
-    const me = {
-      user: "eli",
-      owner: true,
-      nickname: null,
-      roles: [],
-      timeoutUntil: null,
-      // Bit 22 is `Administrator`.
-      permissions: String(1 << 22),
-      sections: [["meetings", "available"]],
-    };
-    const workspace = {
-      id: "w",
-      name: "Ridgeline",
-      description: "",
-      iconSeed: "ridgeline",
-      logo: null,
-      owners: ["eli"],
-      inviteOnly: false,
-      voiceEnabled: false,
-      videoEnabled: false,
-      screenShareEnabled: false,
-      maxCallParticipants: 10,
-      addons: ["transcription"],
-    };
-    await this.stream("user:eli", { member: true, directs: [], more: false, preferences: [] });
-    await this.stream("workspace", {
-      workspace,
-      roles: [],
-      categories: [],
-      access: { me, channels: [], more: false },
-    });
-    await this.stream("people", null);
-    await this.answer("people.by_id", []);
+    await super.opens({ sections: [["meetings", "available"]], addons: ["transcription"] });
     await this.library(transcript());
   }
 
@@ -140,22 +95,10 @@ class Hall {
   async says(lines, last) {
     await this.stream("transcript:t1", { transcript: this.now, lines }, "line", last);
   }
-
-  async read() {
-    this.log.push(...(await this.server("log")).log);
-    return this.log;
-  }
-
-  /** What was sent, by the name of a command. */
-  async sent(name) {
-    const frames = (await this.read()).map(({ frame }) => frame);
-    const own = frames.filter((frame) => frame?.type === "command" && frame.name === name);
-    return own.map(({ args }) => args);
-  }
 }
 
 test("a transcript grows while people speak, and is corrected", async ({ page, server }) => {
-  const hall = new Hall(server);
+  const hall = new Library(server);
   await hall.opens();
   await hall.has(transcript(), LINES.slice(0, 2));
   await start(page, "/meetings");
@@ -193,7 +136,7 @@ test("a summary is asked for with the name of the host that gets the text", asyn
   page,
   server,
 }) => {
-  const hall = new Hall(server);
+  const hall = new Library(server);
   await hall.opens();
   const ended = transcript({ status: "ended", endedAt: Date.now() - DAY + 12 * 60_000 });
   await hall.has(ended, LINES);
@@ -227,7 +170,7 @@ test("a transcript is found by what was said, saved as a file, and deleted", asy
   page,
   server,
 }) => {
-  const hall = new Hall(server);
+  const hall = new Library(server);
   await hall.opens();
   const ended = transcript({ status: "ended", endedAt: Date.now() - DAY + 12 * 60_000 });
   await hall.library(ended);
@@ -268,7 +211,7 @@ test("a transcript is found by what was said, saved as a file, and deleted", asy
 });
 
 test("the settings show a download, and send only what was changed", async ({ page, server }) => {
-  const hall = new Hall(server);
+  const hall = new Library(server);
   await hall.opens();
   await hall.library(null, { ...service, ready: false, modelStatus: "notInstalled" });
   await hall.answer("transcripts.install_model", null);

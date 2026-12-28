@@ -1,7 +1,7 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
 use aulora_web_call::{Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer};
-use aulora_web_calls::{Engine, Facts, Kit, Line, Opening, Room, everywhere};
+use aulora_web_calls::{Engine, Facts, Kit, Line, Opening, Powers, Room, everywhere};
 use aulora_web_shell::{Draw, Part, Shell};
 use js_sys::Array;
 use leptos::prelude::*;
@@ -27,6 +27,8 @@ thread_local! {
     /// Kept, or the browser would stop them.
     static TONE: RefCell<Vec<(AudioContext, OscillatorNode)>> = const { RefCell::new(vec![]) };
     static MISSING: Cell<bool> = const { Cell::new(false) };
+    /// What the reader may do about others.
+    static MODERATES: Cell<Powers> = const { Cell::new(Powers { silences: false, removes: false }) };
     /// Whether the workspace wants calls.
     static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
 }
@@ -173,6 +175,7 @@ pub fn begin(shell: Shell) {
         meeting: |id| (id.as_str() == "planned").then(|| "Trail review".into()),
         invites: |_, _| false,
         invite: |_, _| {},
+        powers: |_, _| MODERATES.get(),
         transcribes: || true,
     };
     aulora_web_calls::begin(shell, facts, ENGINE);
@@ -214,6 +217,13 @@ pub fn engine_missing(missing: bool) {
 #[wasm_bindgen]
 pub fn calls_switched(on: bool) {
     SWITCHED_ON.set(on);
+}
+
+/// What the reader may do about others from now on. Call it before the page is loaded or
+/// before the next news of the server.
+#[wasm_bindgen]
+pub fn calls_moderated(silences: bool, removes: bool) {
+    MODERATES.set(Powers { silences, removes });
 }
 
 /// Has a line say something, counted from 0.

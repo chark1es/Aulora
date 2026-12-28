@@ -3,6 +3,7 @@
 //! for in the size that it has on the screen.
 use crate::{
     desk::{Desk, Picture, Size, desk, on_change},
+    person::Manage,
     text,
 };
 use aulora_api::{Id, calls::Participant};
@@ -27,13 +28,16 @@ pub struct Opened {
     pub call: StoredValue<Id>,
     /// Whether the page is the one on the screen.
     pub visible: Signal<bool>,
+    /// What can be done about somebody is asked in the page's dialog.
+    pub manage: Manage,
 }
 
 pub fn stage() -> AnyView {
     let desk = desk();
-    let Some(Opened { call: id, visible }) = use_context() else {
+    let Some(opened) = use_context::<Opened>() else {
         return ().into_any();
     };
+    let id = opened.call;
     let stage = RwSignal::new(Stage::default());
     let me = desk.shell.user();
     on_change(move || {
@@ -85,7 +89,7 @@ pub fn stage() -> AnyView {
                 on:pointerleave=move |event| hold(&event, false)
             >
                 <For each=tiles key=|tile| tile.clone() let(tile)>
-                    {place(desk, stage, tile, visible)}
+                    {place(desk, stage, tile, opened)}
                 </For>
             </ul>
         </section>
@@ -113,7 +117,10 @@ fn size(element: &Element) -> Size {
     )
 }
 
-fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) -> AnyView {
+fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, opened: Opened) -> AnyView {
+    let Opened {
+        visible, manage, ..
+    } = opened;
     let node = NodeRef::<html::Li>::new();
     let is_share = tile.kind == Kind::Share;
     let is_mine = untrack(|| desk.is_me(&tile.identity));
@@ -223,17 +230,20 @@ fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) 
                 <span class="hint">{move || words()}</span>
             </p>
             <Show when=move || !is_left()>
-                <button
-                    class="button"
-                    type="button"
-                    aria-pressed=move || is(Stage::is_pinned).to_string()
-                    aria-describedby=described.clone()
-                    on:click=move |_| {
-                        change(stage, |stage| tile.with_value(|tile| stage.pin(tile)));
-                    }
-                >
-                    "Put in front"
-                </button>
+                <div class="seat-buttons">
+                    {(!is_share).then(|| manage.button(desk, row))}
+                    <button
+                        class="button"
+                        type="button"
+                        aria-pressed=move || is(Stage::is_pinned).to_string()
+                        aria-describedby=described.clone()
+                        on:click=move |_| {
+                            change(stage, |stage| tile.with_value(|tile| stage.pin(tile)));
+                        }
+                    >
+                        "Put in front"
+                    </button>
+                </div>
             </Show>
         </li>
     }

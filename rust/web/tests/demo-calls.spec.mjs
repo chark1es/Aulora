@@ -765,6 +765,93 @@ test("whoever a moderator muted can't unmute", async ({ page, server, rust }) =>
   await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
 });
 
+test("a moderator takes a microphone away, gives it back, and puts somebody out", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  for (const name of ["calls.silence", "calls.remove"]) await calls.answer(name, null);
+  await onStage(page, calls);
+  const manage = button(page, "Manage Mira Solen");
+  await expect(button(page, "Put in front").first()).toBeVisible();
+  await expect(manage).toHaveCount(0);
+  await rust("calls_moderated", true, true);
+  await calls.change(calls.call(seated()));
+  await expect(button(page, "Manage Eli Rowan")).toHaveCount(0);
+
+  await manage.click();
+  const about = page.getByRole("dialog", { name: "Mira Solen" });
+  await button(about, "Take the microphone away").click();
+  const silence = { call: "call", user: "mira" };
+  await expect
+    .poll(() => calls.sent("calls.silence"))
+    .toEqual([{ ...silence, silenced: true }]);
+  await calls.change(calls.call([person("mira", 1, { silenced: true }), eli(7)]));
+  await expect(about).toContainText("Muted by a moderator");
+  await button(about, "Give the microphone back").click();
+  await expect
+    .poll(async () => (await calls.sent("calls.silence")).at(-1))
+    .toEqual({ ...silence, silenced: false });
+
+  await button(about, "Remove from the call…").click();
+  const sure = page.getByRole("dialog", { name: "Remove Mira Solen?" });
+  await expect(sure).toContainText("until somebody lets them in again");
+  expect(await calls.sent("calls.remove")).toEqual([]);
+  await button(sure, "Remove").click();
+  await expect
+    .poll(() => calls.sent("calls.remove"))
+    .toEqual([{ ...silence, removed: true }]);
+  await calls.change(calls.call([eli(7)]));
+  const out = page.getByText("You removed Mira Solen.");
+  await expect(out).toBeVisible();
+  await expect(manage).toHaveCount(0);
+  await button(page, "Let them in again").click();
+  await expect(out).toHaveCount(0);
+  expect((await calls.sent("calls.remove")).at(-1)).toEqual({ ...silence, removed: false });
+});
+
+test("whoever is in a call can end it for everyone, after a question", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await calls.answer("calls.end", null);
+  await onStage(page, calls);
+  await button(page, "End for everyone…").click();
+  const sure = page.getByRole("dialog", { name: "End this call for everyone?" });
+  await expect(sure).toContainText("can leave instead");
+  expect(await calls.sent("calls.end")).toEqual([]);
+  await button(sure, "End the call").click();
+  await expect.poll(() => calls.sent("calls.end")).toEqual([{ call: "call" }]);
+});
+
+test("the list of channels shows who is in a call, and who speaks in one's own", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await page.getByRole("link", { name: /^Notes/ }).click();
+  await expect(heading(page)).toHaveText("Notes");
+  const people = page.getByRole("list", { name: "People in its call" }).getByRole("listitem");
+  await expect(people).toHaveText([/^Mira Solen\s*$/]);
+  await page.goBack();
+  await join(page, calls);
+  await page.getByRole("link", { name: /^Notes/ }).click();
+  await expect(people).toHaveText([/Mira Solen/, /Eli Rowan/]);
+  await calls.says(0, "loud", "mira#1");
+  await expect(people.first()).toContainText("Speaking");
+  await calls.says(0, "silent", "mira#1");
+  await expect(people.first()).not.toContainText("Speaking");
+  const media = { muted: true, deafened: false, camera: false, sharing: true };
+  await calls.change(calls.call([person("x", 2, { guest: "Ada", media }), eli(7)]));
+  await expect(people).toHaveText([/Ada \(guest\).*Muted, Shares a screen/, /Eli Rowan/]);
+  await calls.list();
+  await expect(people).toHaveCount(0);
+});
+
 test("signing out ends the call", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);

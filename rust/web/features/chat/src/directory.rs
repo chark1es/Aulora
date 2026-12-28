@@ -9,6 +9,21 @@ use aulora_web_shell::Route;
 use aulora_web_ui::{For, Show, fresh_id};
 use aulora_web_workspace::{NewChannel, NewConversation, workspace};
 use leptos::prelude::*;
+use std::cell::Cell;
+
+thread_local! {
+    static UNDER: Cell<Option<fn(Id) -> AnyView>> = const { Cell::new(None) };
+}
+
+/// Draws something below each channel in the list, such as who is in its call. Call it
+/// once, before anything is drawn.
+pub fn under_channels(draw: fn(Id) -> AnyView) {
+    UNDER.set(Some(draw));
+}
+
+fn under(channel: Id) -> Option<AnyView> {
+    UNDER.get().map(|draw| draw(channel))
+}
 
 /// One group of the list, with the IDs in their order.
 #[derive(Clone, PartialEq)]
@@ -150,7 +165,7 @@ pub fn Directory() -> impl IntoView {
                     let entries = group
                         .channels
                         .into_iter()
-                        .map(|id| view! { <li><Entry id /></li> })
+                        .map(|id| view! { <li><Entry id=id.clone() />{under(id)}</li> })
                         .collect_view();
                     if group.title == HIDDEN {
                         view! {
