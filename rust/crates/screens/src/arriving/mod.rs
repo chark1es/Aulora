@@ -37,6 +37,7 @@ const ABOUT: &str = "Nothing here was sent, and Aulora never sends it for you.";
 const NOTHING: &str = "There is nothing left here.";
 const GONE: &str = "You can’t write in this conversation, or it isn’t here. You can still copy the \
     text.";
+const UNOWNED: &str = "The earlier app didn’t note who wrote this";
 const COPIED: &str = "Copied.";
 const ONE_MOMENT: &str = "One moment…";
 const AWAY: &str = "Copy it first if you still need it. This phone won’t show it again.";
@@ -189,6 +190,12 @@ fn short(work: &Work) -> String {
     short
 }
 
+/// Whether this person wrote it. What 1.x knew no owner of is nobody's: put into a
+/// conversation, it could go out in the wrong person's name. So it can only be copied.
+fn is_by(work: &Work, account: &Account) -> bool {
+    work.user.as_ref() == Some(&account.kept.user)
+}
+
 /// A row's own number. Its key begins with digits that nobody else has.
 fn number(key: &str) -> i64 {
     let digits = key.bytes().take(15);
@@ -241,7 +248,7 @@ impl Arriving {
             return vec![];
         };
         match account {
-            Some(account) => past.work_of(&account.kept.user).collect(),
+            Some(account) => past.work().filter(|work| is_by(work, account)).collect(),
             None => past.work().collect(),
         }
     }
@@ -453,6 +460,7 @@ impl Arriving {
             Some(work.state.words().to_owned()),
             Self::place(account, work),
             work.reason.clone(),
+            work.user.is_none().then(|| UNOWNED.to_owned()),
         ];
         parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
@@ -775,7 +783,10 @@ impl Client {
         let mut moving = self.arriving.moving.iter();
         // The second of two quick taps.
         let is_moving = moving.any(|one| one.key == key) || self.arriving.locating.is_some();
-        let Some(work) = self.arriving.work(key).filter(|_| !is_moving).cloned() else {
+        let work = self.arriving.work(key).filter(|_| !is_moving);
+        let owner = self.accounts.account(account);
+        let is_theirs = |work: &&Work| owner.is_some_and(|owner| is_by(work, owner));
+        let Some(work) = work.filter(is_theirs).cloned() else {
             return vec![];
         };
         if let Some(channel) = work.channel.clone() {

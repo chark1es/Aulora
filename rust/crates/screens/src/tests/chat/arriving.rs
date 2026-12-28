@@ -566,3 +566,31 @@ fn an_address_on_the_list_is_confirmed_with_a_code_and_then_joins() {
     let joins = |one: &Do| matches!(one, Do::Frame { text, .. } if text.contains("access.join"));
     assert!(out.iter().any(joins), "{out:?}");
 }
+
+#[test]
+fn what_has_no_owner_can_be_copied_and_goes_out_in_nobodys_name() {
+    let left = Left::new("unowned");
+    let item = json!({"id": "draft:general", "state": "draft", "text": "Whose is it?",
+        "channelId": "general", "threadRootId": null, "createdAt": null, "failureReason": null,
+        "attachments": []});
+    let recovery = json!({"format": "aulora-recovery-snapshot", "version": 1, "accounts": [
+        {"server": null, "userId": null, "items": [item]}]});
+    let file = left.0.join("theirs/migration/v1/recovery.json");
+    std::fs::write(file, recovery.to_string()).unwrap();
+    let key = left.open().work().next().unwrap().key.clone();
+    let mut phone = Phone::with_past(&left);
+    // It isn't among those of whoever is signed in.
+    let is_named = |title: &String| title.starts_with(TITLE);
+    assert!(!titles(&mut phone.client).iter().any(is_named));
+    // Not even a tap that nobody could make puts it into a conversation.
+    phone.act(&Action::Arriving(Some(phone.account), Arrive::Put(key)));
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    assert_eq!(phone.board().field.fill.unwrap_or_default(), "");
+    assert_eq!(left.count(), 1);
+
+    phone.act(&Action::Switch);
+    phone.tap(TITLE);
+    phone.tap("Whose");
+    assert!(text(&mut phone.client).contains("didn’t note who wrote this"));
+    assert_eq!(labels(&mut phone.client), ["Copy", "Don’t show again"]);
+}
