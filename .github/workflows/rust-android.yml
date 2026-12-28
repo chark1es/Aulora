@@ -289,35 +289,7 @@ jobs:
           PULSE_SERVER=tcp:127.0.0.1 pactl info
           echo "PULSE_SERVER=tcp:127.0.0.1" >>"$GITHUB_ENV"
       - name: Start the emulator
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
-            sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          # Both tools would otherwise choose a place of their own.
-          export ANDROID_AVD_HOME=$RUNNER_TEMP/avd
-          mkdir -p "$ANDROID_AVD_HOME"
-          "$ANDROID_HOME/emulator/emulator" -accel-check
-          df -h "$ANDROID_AVD_HOME"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
-            --name spike --package "$IMAGE" --device pixel_7
-          # Android 17 fills what it gets by default, and then has no room for the app. The
-          # file only grows to what is really used.
-          config=$ANDROID_AVD_HOME/spike.avd/config.ini
-          grep -i '^disk.dataPartition' "$config" || true
-          sed -i '/^disk.dataPartition.size/d' "$config"
-          echo 'disk.dataPartition.size=12G' >>"$config"
-          mkdir -p target/device
-          nohup "$ANDROID_HOME/emulator/emulator" -avd spike -no-window -no-snapshot -no-boot-anim \
-            -gpu swiftshader -camera-back none -camera-front none \
-            -memory 4096 -cores 4 -allow-host-audio >target/device/emulator.txt 2>&1 &
-          # Until adb answers. The next step waits for Android itself.
-          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device || {
-            echo "adb found no emulator within five minutes. It said:"
-            cat target/device/emulator.txt
-            exit 1
-          }
+        run: apps/mobile-android/device/emulator.sh "$IMAGE" target/device
       - name: Run the device tests
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"

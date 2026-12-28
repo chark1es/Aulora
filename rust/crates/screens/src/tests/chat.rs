@@ -1,5 +1,6 @@
 //! Conversations, with a store in memory that answers at once.
 
+mod alerts;
 mod calling;
 mod files;
 mod own;
@@ -157,6 +158,14 @@ impl Phone {
                         let stored = Stored::Back { account, backs };
                         let out = self.client.stored(stored, later(self.ticks));
                         self.out.extend(out);
+                    }
+                    Errand::Remember { account, job } => {
+                        let (store, _) = self.stores.get_mut(&account).unwrap();
+                        if let Some(back) = job.run(store) {
+                            let stored = Stored::Remembered(back);
+                            let out = self.client.stored(stored, later(self.ticks));
+                            self.out.extend(out);
+                        }
                     }
                     Errand::Close(account) => self.errands.push(format!("close {account}")),
                     Errand::Clear(account) => self.errands.push(format!("clear {account}")),
