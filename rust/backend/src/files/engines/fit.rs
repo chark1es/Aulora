@@ -507,11 +507,20 @@ pub(super) fn office(
     theirs: &[u8],
     edits: &[Edit],
 ) -> Result<Vec<Edit>, Refusal> {
-    match format {
+    let fitted = match format {
         Office::Docx => word(own, theirs, edits),
         Office::Pptx => deck(own, theirs, edits),
         _ => workbook(own, theirs, edits),
+    }?;
+    // More goes with a slide or a row than what was compared to find it: notes, pictures,
+    // looks. All of it has to be what the person saw.
+    let (own, theirs) = (open(format, own)?, open(format, theirs)?);
+    for (edit, there) in edits.iter().zip(&fitted) {
+        if own.loses(edit)? != theirs.loses(there)? {
+            return moved(LOST);
+        }
     }
+    Ok(fitted)
 }
 
 // --- Text ---
