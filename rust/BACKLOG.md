@@ -283,6 +283,12 @@ A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most,
 [all goals are met](evidence/m5/devices.md). Still to be measured: how long it takes until all devices have opened what
 they follow after an update of the server. Put the label `rust-devices` on a pull request, and record the numbers there.
 
+## Half-sent messages on many sockets
+
+After 2.0. A signed-in account can hold 64 MiB with half-sent messages on 64 sockets, because a socket takes commands of
+up to 1 MiB. Taking large commands only over HTTP would close it, where a request needs a place before it is taken in,
+but that changes the protocol.
+
 ## The bundled push relay serves no UnifiedPush
 
 `push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
