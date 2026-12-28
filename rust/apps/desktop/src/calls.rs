@@ -1,6 +1,7 @@
 //! Calls: the one that someone is in, which all windows share, and a page with those of a
 //! server. `aulora-calls` does the work.
-use crate::people::{CallsMoved, People};
+use crate::people::{CallsMoved, People, id_of};
+use aulora_account::Account;
 use aulora_api::{Id, calls::Call};
 use aulora_calls::Unsent;
 use aulora_media::{
@@ -9,16 +10,16 @@ use aulora_media::{
     session::Notice,
 };
 use aulora_ui_gpui::{
-    CallState,
+    CallRequest, CallState,
     features::{Feature, Host, Manifest, Screen},
     kit::{self, Kind},
 };
 use aulora_workspace::Route;
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription,
-    Window, div, prelude::*,
+    Task, Window, div, prelude::*,
 };
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 /// The engine of a build that has one: LiveKit with this computer's devices.
 #[cfg(feature = "calls")]
@@ -35,6 +36,8 @@ pub struct Calling {
     people: Entity<People>,
     /// The account, and what there is to show.
     now: Option<(u64, CallView)>,
+    /// Goes while there is a call, for its length.
+    seconds: Option<Task<()>>,
     _follows: Subscription,
 }
 
@@ -43,22 +46,53 @@ impl Calling {
         Self {
             _follows: cx.subscribe(&people, |this, people, _: &CallsMoved, cx| {
                 this.now = people.read(cx).calls().view();
+                this.count(cx);
                 cx.notify();
             }),
             people,
             now: None,
+            seconds: None,
         }
     }
 
-    pub fn state(&self) -> CallState {
-        let view = self.now.as_ref().map(|(_, view)| view);
-        view.filter(|view| view.call.is_some())
-            .map(|view| CallState {
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let runs = self
+            .now
+            .as_ref()
+            .is_some_and(|(_, view)| view.call.is_some());
+        if !runs {
+            self.seconds = None;
+        } else if self.seconds.is_none() {
+            self.seconds = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// For the bar, the tray and the menus.
+    pub fn shown(&self, cx: &App) -> Option<aulora_ui_gpui::Call> {
+        let (number, view) = self.now.as_ref()?;
+        let call = view.call.as_ref()?;
+        let account = self.people.read(cx).accounts().account(*number)?;
+        let channel = call.channel.as_ref().and_then(|id| Id::new(id.0.as_str()));
+        let now = account.server_time(aulora_account::now().ticks);
+        let since = now.map_or(0, |now| now - i64::try_from(call.started_at).unwrap_or(now));
+        Some(aulora_ui_gpui::Call {
+            state: CallState {
                 active: true,
                 muted: view.media.muted,
                 deafened: view.media.deafened,
-            })
-            .unwrap_or_default()
+            },
+            place: place(account, channel.as_ref()),
+            server: id_of(account)?,
+            route: Route::home("meetings").ok()?,
+            elapsed: Duration::from_millis(u64::try_from(since).unwrap_or(0)),
+        })
     }
 
     /// What there is to show about calls with this account.
@@ -72,21 +106,26 @@ impl Calling {
             .update(cx, |people, _| people.call(number, command))
     }
 
-    /// One of the shell's commands about the call. False if it isn't one, or if there is no
-    /// call.
-    pub fn run(&self, id: &str, cx: &mut Context<Self>) -> bool {
-        let state = self.state();
-        let Some((number, _)) = self.now.as_ref().filter(|_| state.active) else {
-            return false;
+    /// What someone wants of the call, with a key or in the bar, a menu or the tray.
+    pub fn asked(&self, request: CallRequest, cx: &mut Context<Self>) {
+        let command = match request {
+            CallRequest::Mute(muted) => Command::Mute(muted),
+            CallRequest::Deafen(deafened) => Command::Deafen(deafened),
+            CallRequest::Leave => Command::Leave,
         };
-        let command = match id {
-            "mute" => Command::Mute(!state.muted),
-            "deafen" => Command::Deafen(!state.deafened),
-            "leave-call" => Command::Leave,
-            _ => return false,
-        };
-        self.send(*number, command, cx).is_ok()
+        if let Some((number, _)) = &self.now {
+            // It can only fail if that call has just ended.
+            let _ = self.send(*number, command, cx);
+        }
     }
+}
+
+/// What a call is called: its channel or conversation.
+fn place(account: &Account, channel: Option<&Id>) -> SharedString {
+    let groups = account.lists.groups().into_iter();
+    let mut entries = groups.flat_map(|group| group.channels);
+    let entry = entries.find(|entry| Some(&entry.id) == channel);
+    entry.map_or("Meeting".into(), |entry| entry.title.into())
 }
 
 pub struct CallsFeature(pub Entity<People>, pub Entity<Calling>);
@@ -338,19 +377,14 @@ impl Render for CallsView {
         let inside = view
             .and_then(|view| view.call.as_ref())
             .map(|call| &call.id);
-        let name = |channel: &Option<Id>| -> SharedString {
-            let groups = account.lists.groups().into_iter();
-            let mut entries = groups.flat_map(|group| group.channels);
-            let entry = entries.find(|entry| Some(&entry.id) == channel.as_ref());
-            entry.map_or("Meeting".into(), |entry| entry.title.into())
-        };
         let calls = people.calls().of(number);
         let rows: Vec<_> = calls
             .into_iter()
             .flat_map(|calls| calls.live())
             .map(|call| {
                 let joined = inside.is_some_and(|own| own.0 == call.id.as_str());
-                self.call(number, call, name(&call.channel), joined, cx)
+                let name = place(account, call.channel.as_ref());
+                self.call(number, call, name, joined, cx)
             })
             .collect();
         let nothing = match calls.and_then(|calls| calls.available()) {
@@ -377,7 +411,6 @@ impl Render for CallsView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::people::id_of;
     use aulora_account::{Do, Event, Kept, Saved, fixtures};
     use aulora_api::Server;
     use aulora_api_client::{Origin, Secret};
@@ -445,9 +478,11 @@ mod tests {
                 cx.update(|cx| calling.update(cx, |calling, cx| calling.send(number, join, cx)));
             assert_eq!(sent, Err(Unsent::NoEngine));
         }
-        let state = cx.update(|cx| calling.read(cx).state());
-        assert_eq!(state, CallState::default());
-        assert!(!cx.update(|cx| calling.update(cx, |calling, cx| calling.run("mute", cx))));
+        assert_eq!(cx.update(|cx| calling.read(cx).shown(cx)), None);
+        // Nothing to mute, and nothing breaks.
+        cx.update(|cx| {
+            calling.update(cx, |calling, cx| calling.asked(CallRequest::Leave, cx));
+        });
     }
 
     #[test]
