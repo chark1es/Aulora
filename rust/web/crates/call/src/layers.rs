@@ -1,5 +1,6 @@
 //! In which sizes a picture is sent, and which of them right now.
 use crate::signal::Layer;
+use aulora_api::calls::VideoCodec;
 
 /// A sensible rate for VP8, by the shorter side.
 fn bitrate(width: u32, height: u32) -> u32 {
@@ -68,6 +69,19 @@ pub fn share(width: u32, height: u32, rate: u32) -> Layer {
         height,
         bitrate: if rate > 15 { whole / 2 * 3 } else { whole },
         rate,
+    }
+}
+
+/// The codec for a share, by what everyone in the call can show and what this browser
+/// can send. VP9 keeps letters sharper for its size. AV1 does it better still, and
+/// takes more of the processor than a call can count on.
+#[must_use]
+pub fn codec(shown_by_all: &[VideoCodec], sent_here: &[VideoCodec]) -> VideoCodec {
+    let sharp = VideoCodec::Vp9;
+    if shown_by_all.contains(&sharp) && sent_here.contains(&sharp) {
+        sharp
+    } else {
+        VideoCodec::Vp8
     }
 }
 
@@ -152,6 +166,15 @@ mod tests {
         let two = camera(640, 360, 15);
         assert_eq!(wanted(&two, &[(0, true), (2, true)]), [true, true]);
         assert_eq!(wanted(&two, &[(2, true)]), [false, true]);
+    }
+
+    #[test]
+    fn a_share_is_sharper_only_if_everyone_can_show_it() {
+        use VideoCodec::{Av1, Vp8, Vp9};
+        assert_eq!(codec(&[Vp8, Vp9, Av1], &[Vp8, Vp9]), Vp9);
+        assert_eq!(codec(&[Vp8, Av1], &VideoCodec::USED), Vp8);
+        assert_eq!(codec(&[Vp8, Vp9], &[Vp8]), Vp8, "this browser can't");
+        assert_eq!(codec(&[], &VideoCodec::USED), Vp8);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! [`aulora_web_call::Page`], where they are explained. Nothing is explained
 //! here, because wasm-bindgen writes that into the script.
 #![cfg(target_family = "wasm")]
-use aulora_web_call::{Filter, Mine, Over, Sound, Source, State, Status, Track};
+use aulora_api::calls::VideoCodec;
+use aulora_web_call::{Filter, Mine, Over, Sound, Source, State, Status, Track, codec_name};
 use js_sys::Array;
 use std::rc::Rc;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
@@ -123,6 +124,11 @@ impl Call {
     }
     pub fn allow(&self, identities: Vec<String>) {
         self.0.allow(identities);
+    }
+    pub fn codecs(&self, names: Vec<String>) {
+        let named = |codec: &VideoCodec| names.iter().any(|name| name == codec_name(*codec));
+        let codecs = VideoCodec::USED.into_iter().filter(named).collect();
+        self.0.codecs(codecs);
     }
     pub fn show(&self, who: String, name: &str, width: u32, height: u32) -> Result<(), JsValue> {
         self.0.show(who, source(name)?, width, height);

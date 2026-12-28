@@ -2,20 +2,29 @@
 use crate::{
     js, layers,
     mail::{Event, Mail},
-    peer::Peer,
+    peer::{Peer, prefer},
     sdp,
     sight::Eye,
     signal::{Layer, NewTrack, Source, add_track},
 };
+use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Filter;
 use js_sys::{Array, Map};
 use std::rc::Rc;
-use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     MediaStream, MediaStreamConstraints, MediaStreamTrack, RtcRtpTransceiver,
     RtcRtpTransceiverDirection,
 };
+
+#[wasm_bindgen]
+extern "C" {
+    type Copied;
+    // The browser's own `clone`: another track, which goes on until it is stopped.
+    #[wasm_bindgen(method, js_name = clone)]
+    fn copy(this: &Copied) -> MediaStreamTrack;
+}
 
 /// Makes the track that is sent from the one that a device gives.
 pub trait Shaper {
@@ -74,6 +83,8 @@ pub struct Sending {
     /// Nothing while the device is off. The track stays known to the server,
     /// so that turning it on again takes no new offer.
     capture: Option<Capture>,
+    /// Of a picture. A camera is always in VP8, whose sizes every browser can send.
+    pub codec: VideoCodec,
     layers: Vec<Layer>,
     transceiver: Option<RtcRtpTransceiver>,
     pub cid: String,
@@ -113,6 +124,7 @@ impl Sending {
         Self {
             source,
             stage: Stage::Waiting,
+            codec: VideoCodec::Vp8,
             layers: match source {
                 Source::Camera => layers::camera(width, height, rate),
                 Source::Share => vec![layers::share(width, height, rate)],
@@ -177,16 +189,23 @@ impl Sending {
         self.sid.clear();
     }
 
-    /// Adds the track to the connection. Returns what asks the server for it.
-    pub fn begin(&mut self, peer: &Peer, muted: bool) -> Result<Vec<u8>, JsValue> {
+    /// Adds the track to the connection. Returns what asks the server for it. `share`
+    /// is the codec for a shared screen.
+    pub fn begin(
+        &mut self,
+        peer: &Peer,
+        muted: bool,
+        share: VideoCodec,
+    ) -> Result<Vec<u8>, JsValue> {
         let capture = self.capture.as_ref().ok_or(JsValue::UNDEFINED)?;
         let is_share = self.source == Source::Share;
         if is_share {
+            self.codec = share;
             // The encoder keeps letters sharp instead of movement smooth.
             js::set(&capture.track, "contentHint", &"detail".into());
         }
-        let send = |in_steps| peer.send(&capture.track, &self.layers, in_steps);
-        // Not every browser can leave out pictures.
+        let send = |in_steps| peer.send(&capture.track, self.codec, &self.layers, in_steps);
+        // Not every browser can leave out pictures of each codec.
         let sent = send(is_share).or_else(|_| send(false))?;
         self.transceiver = Some(sent);
         self.stage = Stage::Asked;
@@ -197,8 +216,20 @@ impl Sending {
             muted,
             width: capture.width,
             height: capture.height,
+            codec: self.codec,
             layers: &self.layers,
         }))
+    }
+
+    /// The server may take a picture only in another codec than the one that it was
+    /// asked for. Call it before the offer.
+    pub fn settle(&mut self, codec: VideoCodec) {
+        if codec != self.codec
+            && let Some(transceiver) = &self.transceiver
+        {
+            prefer(transceiver, codec);
+            self.codec = codec;
+        }
     }
 
     fn release(&mut self) {
@@ -288,6 +319,25 @@ impl Sending {
         js::set(&parameters, "degradationPreference", &keep);
         // A browser that doesn't know it goes by the hint on the track.
         let _ = JsFuture::from(sender.set_parameters_with_parameters(&parameters)).await;
+    }
+
+    /// Ends what is sent, to send the same picture in another codec. LiveKit takes a
+    /// track once, so this is a copy with a name of its own.
+    pub async fn again(self) -> Option<Capture> {
+        let old = self.capture.as_ref()?;
+        let capture = Capture {
+            source: old.source,
+            track: old.track.unchecked_ref::<Copied>().copy(),
+            width: old.width,
+            height: old.height,
+            rate: old.rate,
+            ours: true,
+            again: old.again.clone(),
+            shaper: None,
+        };
+        // This stops the original, if it is ours.
+        self.withdraw().await;
+        Some(capture)
     }
 
     /// The server doesn't take this track any more.

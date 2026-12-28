@@ -19,5 +19,8 @@ out grants and breaks things on demand. It runs only in CI, in
   both ends, with each thing taken away that the engine does for it, and with LiveKit's own client. They decide
   nothing and don't fail, and the report names what couldn't be measured. A drawn picture is a camera for
   Firefox, and the real picker's isn't, so ours is the harder case.
+- **The codecs of a shared screen** are measured there too: small text at 15 pictures a second and a film at 30, in
+  VP8 and in VP9. Each picture carries its number, so the page that sees it draws it again and says how far off the
+  one that arrived is.
 - **One address for LiveKit.** With several, it keeps one by chance at each start, and a relay may then drop its
   packets. `livekit.yaml` says more.

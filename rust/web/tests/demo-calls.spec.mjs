@@ -649,6 +649,26 @@ test("a new room is connected before the old one is left", async ({ page, server
   await expect(bar(page)).toBeVisible();
 });
 
+test("everyone knows what a share may be sent in", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  // This browser says what it can show, and the server what they all can.
+  const [{ decodes }] = await calls.sent("calls.start");
+  // Playwright's WebKit is built without calls, and says so with an empty list.
+  const calling = await page.evaluate(() => "RTCRtpReceiver" in window);
+  expect(decodes.includes("vp8")).toBe(calling);
+  expect(decodes.every((codec) => ["vp8", "vp9", "av1"].includes(codec))).toBe(true);
+  const told = async () =>
+    (await calls.heard())[0].filter(([what]) => what === "codecs").map(([, codecs]) => codecs);
+  // A line begins with VP8 alone, so there is nothing to say about that.
+  expect(await told()).toEqual([]);
+  await calls.change(calls.call(seated(), { codecs: ["vp8", "vp9"] }));
+  await expect.poll(told).toEqual([["vp8", "vp9"]]);
+  // Somebody comes who can only show VP8.
+  await calls.change(calls.call([...seated(), person("theo", 8)], { codecs: ["vp8"] }));
+  await expect.poll(told).toEqual([["vp8", "vp9"], ["vp8"]]);
+});
+
 /** Whether the microphone was quiet, each time that the engine was told. */
 const quiet = async (calls) =>
   (await calls.heard())[0].filter(([what]) => what === "mute").map(([, , muted]) => muted);

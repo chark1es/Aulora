@@ -8,6 +8,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
 aulora-web-call.workspace = true
 js-sys.workspace = true
 wasm-bindgen.workspace = true

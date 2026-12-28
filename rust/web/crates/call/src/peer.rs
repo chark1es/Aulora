@@ -5,6 +5,7 @@ use crate::{
     sdp,
     signal::{self, Layer, Relay},
 };
+use aulora_api::calls::VideoCodec;
 use js_sys::{Array, JSON};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -12,8 +13,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     MediaStream, MediaStreamTrack, RtcConfiguration, RtcIceCandidateInit, RtcIceTransportPolicy,
     RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent, RtcPeerConnectionState,
-    RtcRtpSender, RtcRtpTransceiver, RtcSdpType, RtcSessionDescriptionInit, RtcSignalingState,
-    RtcTrackEvent,
+    RtcRtpCapabilities, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver, RtcSdpType,
+    RtcSessionDescriptionInit, RtcSignalingState, RtcTrackEvent,
 };
 
 // The same calls as in web-sys, but these can fail.
@@ -241,6 +242,7 @@ impl Peer {
     pub fn send(
         &self,
         track: &MediaStreamTrack,
+        codec: VideoCodec,
         layers: &[Layer],
         in_steps: bool,
     ) -> Result<RtcRtpTransceiver, JsValue> {
@@ -275,20 +277,49 @@ impl Peer {
             .unchecked_ref::<Adding>()
             .add_transceiver(track, &init)?;
         if !layers.is_empty() {
-            prefer_vp8(&transceiver);
+            prefer(&transceiver, codec);
         }
         Ok(transceiver)
     }
 }
 
-/// Safari would offer H.264 first, which the deployment doesn't allow.
-fn prefer_vp8(transceiver: &RtcRtpTransceiver) {
+/// The codecs among what a browser says that it can send or show.
+fn named(known: Option<RtcRtpCapabilities>) -> Vec<VideoCodec> {
+    let known = known.map(|known| known.get_codecs()).unwrap_or_default();
+    let kinds: Vec<VideoCodec> = known
+        .iter()
+        .filter_map(|codec| signal::codec_named(&js::text(&codec, "mimeType")))
+        .collect();
+    let is_there = |codec: &VideoCodec| kinds.contains(codec);
+    VideoCodec::USED.into_iter().filter(is_there).collect()
+}
+
+/// Some browsers are built without calls.
+fn has(name: &str) -> bool {
+    !js::get(&js_sys::global(), name).is_undefined()
+}
+
+pub fn shows() -> Vec<VideoCodec> {
+    if !has("RTCRtpReceiver") {
+        return Vec::new();
+    }
+    named(RtcRtpReceiver::get_capabilities("video"))
+}
+
+pub fn sends() -> Vec<VideoCodec> {
+    named(RtcRtpSender::get_capabilities("video"))
+}
+
+/// Offers nothing else. Safari would offer H.264 first, which the deployment doesn't
+/// allow.
+pub fn prefer(transceiver: &RtcRtpTransceiver, codec: VideoCodec) {
     let Some(known) = RtcRtpSender::get_capabilities("video") else {
         return;
     };
-    let codecs = known.get_codecs().filter(&mut |codec, _, _| {
-        let kind = js::text(&codec, "mimeType").to_ascii_lowercase();
-        ["video/vp8", "video/rtx", "video/red", "video/ulpfec"].contains(&kind.as_str())
+    let codecs = known.get_codecs().filter(&mut |known, _, _| {
+        let kind = js::text(&known, "mimeType").to_ascii_lowercase();
+        signal::codec_named(&kind) == Some(codec)
+            || ["video/rtx", "video/red", "video/ulpfec"].contains(&kind.as_str())
     });
     // A browser without this keeps its order, and the server chooses.
     let _ = transceiver

@@ -68,7 +68,8 @@ if (media) {
 
 /**
  * Takes away what the engine does for a shared screen, to see what each of it is
- * worth: `hint`, `keep`, `scale` and `steps`.
+ * worth: `hint`, `keep`, `scale` and `steps`. With `film`, the browser hears that the
+ * movement matters and not the letters.
  */
 let without = [];
 if (window.RTCPeerConnection) {
@@ -77,6 +78,7 @@ if (window.RTCPeerConnection) {
     const encodings = init?.sendEncodings ?? [];
     if (without.length && track.kind === "video" && encodings.length === 1) {
       if (without.includes("hint")) track.contentHint = "";
+      if (without.includes("film")) track.contentHint = "motion";
       if (without.includes("scale")) delete encodings[0].scaleResolutionDownBy;
       if (without.includes("steps")) delete encodings[0].scalabilityMode;
     }
@@ -206,6 +208,116 @@ function paint(color, width, height) {
   return { track, end: () => (clearInterval(timer), track.stop(), canvas.remove()) };
 }
 
+/** The same numbers in the same order, so that a picture can be drawn again. */
+function dice(seed) {
+  let state = seed + 1;
+  return () => {
+    state = (state * 48_271) % 2_147_483_647;
+    return state / 2_147_483_647;
+  };
+}
+
+const sheet = (width, height) =>
+  Object.assign(document.createElement("canvas"), { width, height }).getContext("2d", {
+    willReadFrequently: true,
+  });
+const grey = (light) => `rgb(${light}, ${light}, ${light})`;
+
+/**
+ * What is on a shared screen, drawn from the number of the picture alone. So whoever
+ * sees it can draw what it should look like. In grey, because a call sends colours in
+ * half the size, which would hide what the codec does.
+ */
+const scenes = {
+  /** Small letters, which go on by a few lines every 30 pictures. */
+  text(width, height) {
+    const page = sheet(width, height);
+    let drawn = -1;
+    return (target, picture) => {
+      const at = Math.floor(picture / 30) * 7;
+      if (at !== drawn) {
+        drawn = at;
+        page.fillStyle = "white";
+        page.fillRect(0, 0, width, height);
+        page.fillStyle = grey(35);
+        page.font = "15px sans-serif";
+        for (let line = 0; line * 22 < height; line += 1) {
+          const roll = dice(at + line);
+          let words = "";
+          while (words.length < 260) {
+            const letter = () => String.fromCharCode(97 + Math.floor(roll() * 26));
+            words += `${Array.from({ length: 2 + Math.floor(roll() * 8) }, letter).join("")} `;
+          }
+          page.fillText(words, 24, 70 + line * 22);
+        }
+      }
+      target.drawImage(page.canvas, 0, 0);
+    };
+  },
+
+  /** Everything moves, as in a film. */
+  motion(width, height) {
+    const side = 512;
+    const tile = sheet(side, side);
+    const roll = dice(1);
+    tile.fillStyle = grey(128);
+    tile.fillRect(0, 0, side, side);
+    for (let each = 0; each < 500; each += 1) {
+      tile.fillStyle = grey(Math.floor(roll() * 255));
+      tile.globalAlpha = 0.5;
+      tile.beginPath();
+      tile.arc(roll() * side, roll() * side, 3 + roll() * 40, 0, Math.PI * 2);
+      tile.fill();
+    }
+    return (target, picture) => {
+      const [left, top] = [(picture * 11) % side, (picture * 5) % side];
+      for (let y = -top; y < height; y += side) {
+        for (let x = -left; x < width; x += side) target.drawImage(tile.canvas, x, y);
+      }
+    };
+  },
+};
+
+/** The number of a picture, as black and white squares along its top, and its opposite. */
+const SQUARE = 40;
+const BITS = 16;
+function number(target, picture) {
+  for (let at = 0; at < BITS * 2; at += 1) {
+    const bit = (picture >> (at % BITS)) & 1;
+    target.fillStyle = (at < BITS) === Boolean(bit) ? "white" : "black";
+    target.fillRect(at * SQUARE, 0, SQUARE, SQUARE);
+  }
+}
+
+/** Reads it again, unless it can't be read. */
+function numbered(pixels, width) {
+  let picture = 0;
+  for (let bit = 0; bit < BITS; bit += 1) {
+    const light = (at) => pixels[((SQUARE / 2) * width + (at + 0.5) * SQUARE) * 4] > 127;
+    if (light(bit) === light(bit + BITS)) return null;
+    if (light(bit)) picture |= 1 << bit;
+  }
+  return picture;
+}
+
+/** A screen with one of the scenes on it. */
+function screen(kind, width, height, rate) {
+  const target = sheet(width, height);
+  target.canvas.style.width = "160px";
+  document.querySelector("#tiles").append(target.canvas);
+  const scene = scenes[kind](width, height);
+  let picture = 0;
+  const draw = () => {
+    picture += 1;
+    scene(target, picture);
+    number(target, picture);
+  };
+  draw();
+  const [track] = target.canvas.captureStream(rate).getVideoTracks();
+  const timer = setInterval(draw, 1000 / rate);
+  return { track, end: () => (clearInterval(timer), track.stop(), target.canvas.remove()) };
+}
+
 /** Pictures of the browser's own false camera, where drawn ones don't work. */
 async function film(width, height) {
   const wanted = { width: { ideal: width }, height: { ideal: height } };
@@ -279,6 +391,21 @@ const stats = async (from, type) =>
   [...(await from.getStats()).values()].filter((entry) => entry.type === type);
 
 const kindOf = (source) => (source === "camera" || source === "share" ? "video" : "audio");
+
+/** What brings a picture to somebody. */
+function receiverOf(person, who, source) {
+  const track = person.pictures.get(`${who} ${source}`)?.srcObject.getVideoTracks()[0];
+  const [, receiving] = person.call.connections();
+  return receiving?.getReceivers().find((each) => each.track === track);
+}
+
+/** The numbers about a picture at one end, with the name of its codec. */
+async function measured(end, type) {
+  if (!end) return {};
+  const all = await end.getStats();
+  const entry = [...all.values()].find((each) => each.type === type) ?? {};
+  return { ...entry, codec: all.get(entry.codecId)?.mimeType?.toLowerCase() };
+}
 
 function senderOf(person, source) {
   const [sending] = person.call.connections();
@@ -419,6 +546,86 @@ const trial = {
       }),
     );
     return heard.filter((sound) => sound && sound.level > -65);
+  },
+
+  /** The codec in which a picture arrives. */
+  async codec(name, who, source) {
+    const { codec } = await measured(receiverOf(find(name), who, source), "inbound-rtp");
+    return codec ?? null;
+  },
+
+  async can_send(kind) {
+    const { codecs } = RTCRtpSender.getCapabilities("video");
+    return codecs.some((codec) => codec.mimeType.toLowerCase() === kind);
+  },
+
+  /** Shares a screen whose pictures can be compared with what arrives. */
+  async screens(name, kind, width, height, rate) {
+    const { call, made } = find(name);
+    const picture = screen(kind, width, height, rate);
+    made.set("share", picture);
+    call.send("share", picture.track, width, height, rate);
+  },
+
+  /**
+   * How well somebody sees such a screen, once its first seconds are over: compared
+   * with what was drawn, in decibels, where more is better and 40 looks the same.
+   */
+  async judges(name, who, kind, width, height, milliseconds) {
+    const [wide, high] = [SQUARE * BITS * 2, 400];
+    const [got, right] = [sheet(wide, high), sheet(wide, high)];
+    const scene = scenes[kind](width, height);
+    const read = async () => {
+      const share = senderOf(find(who), "share");
+      const [sends, gets] = [
+        await measured(share, "outbound-rtp"),
+        await measured(receiverOf(find(name), who, "share"), "inbound-rtp"),
+      ];
+      return { at: performance.now(), sends, gets };
+    };
+    await later(5_000);
+    const before = await read();
+    const found = [];
+    let unread = 0;
+    while (performance.now() - before.at < milliseconds) {
+      await later(350);
+      const video = find(name).pictures.get(`${who} share`);
+      if (!video?.videoWidth) continue;
+      // One look for the number and the picture, or they could be of two pictures.
+      const scale = video.videoWidth / width;
+      got.drawImage(video, 0, 0, wide * scale, high * scale, 0, 0, wide, high);
+      const seen = got.getImageData(0, 0, wide, high).data;
+      const picture = numbered(seen, wide);
+      if (picture === null) {
+        unread += 1;
+        continue;
+      }
+      scene(right, picture);
+      const drawn = right.getImageData(0, 0, wide, high).data;
+      let off = 0;
+      const first = (SQUARE + 10) * wide * 4;
+      for (let at = first; at < seen.length; at += 4) off += (seen[at] - drawn[at]) ** 2;
+      const mean = off / ((seen.length - first) / 4);
+      found.push(Math.min(60, 10 * Math.log10(255 ** 2 / Math.max(mean, 0.01))));
+    }
+    const after = await read();
+    const seconds = (after.at - before.at) / 1000;
+    const more = (end, key) => (after[end][key] ?? 0) - (before[end][key] ?? 0);
+    const each = (end, time, pictures) =>
+      ((more(end, time) * 1000) / Math.max(1, more(end, pictures))).toFixed(1);
+    const { sends, gets } = after;
+    return [
+      `${gets.codec ?? "no codec"}, ${gets.frameWidth}x${gets.frameHeight}`,
+      `${(more("gets", "framesDecoded") / seconds).toFixed(1)}/s`,
+      `${Math.round((more("gets", "bytesReceived") * 8) / 1000 / seconds)} kbit/s`,
+      found.length
+        ? `${(found.reduce((all, one) => all + one, 0) / found.length).toFixed(1)} dB, at worst ${Math.min(...found).toFixed(1)}`
+        : "nothing could be compared",
+      `${each("sends", "totalEncodeTime", "framesEncoded")} ms to encode`,
+      `${each("gets", "totalDecodeTime", "framesDecoded")} ms to decode`,
+      `limited by ${sends.qualityLimitationReason ?? "not said"}`,
+      `${found.length} looks, ${unread} not read`,
+    ].join(", ");
   },
 
   /** Which sizes somebody sends: pictures in half a second for each. */

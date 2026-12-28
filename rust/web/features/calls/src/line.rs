@@ -1,4 +1,5 @@
 //! One connection to a call, behind an interface that a test can fill too.
+use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Filter;
 use aulora_web_call::{Call, Clerk, Page, Source, Voice, Writer};
 use js_sys::Array;
@@ -15,6 +16,7 @@ pub trait Line {
     fn refuse(&self);
     fn leave(&self);
     fn allow(&self, identities: Vec<String>);
+    fn codecs(&self, codecs: Vec<VideoCodec>);
     fn microphone(&self, constraints: JsValue, filter: Option<Filter>) -> Opening;
     fn filter(&self, filter: Filter);
     fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening;
@@ -60,6 +62,9 @@ impl Line for Real {
     }
     fn allow(&self, identities: Vec<String>) {
         self.0.allow(identities);
+    }
+    fn codecs(&self, codecs: Vec<VideoCodec>) {
+        self.0.codecs(codecs);
     }
     fn microphone(&self, constraints: JsValue, filter: Option<Filter>) -> Opening {
         let call = self.0.clone();
