@@ -122,6 +122,7 @@ dialog::backdrop { background: var(--scrim); }
 }
 .told[hidden] { display: none; }
 .told .button { flex: none; }
+.told .stack { min-width: 0; max-height: 50vh; overflow: auto; }
 
 .qr { width: 12rem; height: 12rem; background: var(--paper); }
 .qr path { fill: var(--ink); }

@@ -1,6 +1,6 @@
 use crate::{Kept, Servers, Shared, View, worker::Worker};
 use aulora_api::{Config, Id};
-use aulora_storage::{Account, Purged, Store, Window};
+use aulora_storage::{Account, Store, Window};
 use aulora_web_client::{
     Gate, Http, Link, Live, News, Owner, Restore, Route, check,
     log::{self, Level},
@@ -81,6 +81,9 @@ pub struct Shell {
     announcement: Shared<String>,
     saving: Shared<Saving>,
     told: RwSignal<Option<String>>,
+    /// What this person wrote in channels that they can't open any more. It is only here, until
+    /// they have copied what they need.
+    rescued: RwSignal<Vec<String>>,
     /// The server needs a newer client than this one.
     pub(crate) outdated: RwSignal<bool>,
     /// Connected before.
@@ -123,6 +126,7 @@ impl Shell {
             announcement: Shared::new(String::new()),
             saving: Shared::new(Saving::Saved),
             told: RwSignal::new(None),
+            rescued: RwSignal::new(vec![]),
             outdated: RwSignal::new(false),
             met: StoredValue::new(false),
             account,
@@ -292,6 +296,10 @@ impl Shell {
         self.told
     }
 
+    pub(crate) fn rescued(&self) -> RwSignal<Vec<String>> {
+        self.rescued
+    }
+
     pub(crate) fn worker(&self) -> Worker {
         self.worker
     }
@@ -404,28 +412,34 @@ impl Shell {
     }
 
     /// Deletes what was stored for streams that this account may not read any
-    /// more, and says so if something unsent was among it. An unfinished purge
-    /// keeps a stream hidden and runs again later.
+    /// more. Whatever this person wrote in a channel and didn't send is shown to them, so that
+    /// they can copy it. An unfinished purge keeps a stream hidden and runs again later.
     pub fn purge(&self, streams: &[&str]) {
         let Some(local) = self.local() else { return };
-        self.lost(&local.with(|store| store.purge(streams)));
-    }
-
-    /// Deletes every stored stream of this kind, such as `chat:`, that isn't in
-    /// the list of all that this account may read.
-    pub fn retain(&self, kind: &str, streams: &BTreeSet<&str>) {
-        let Some(local) = self.local() else { return };
-        self.lost(&local.with(|store| store.retain(kind, streams)));
-    }
-
-    fn lost(&self, purged: &Purged) {
-        match purged.operations.len() {
+        let ((mut words, messages), purged) =
+            local.with(|store| (unsent(store, streams), store.purge(streams)));
+        let is_shown = |id: &String| messages.iter().any(|(own, _)| own == id);
+        let others = purged.operations.iter().filter(|id| !is_shown(id)).count();
+        words.extend(messages.into_iter().map(|(_, body)| body));
+        if !words.is_empty() {
+            self.rescued.update(|all| all.extend(words));
+        }
+        match others {
             0 => {}
             1 => self.tell("An unsent message was deleted, because you can't open its channel."),
             n => self.tell(format!(
                 "{n} unsent messages were deleted, because you can't open their channels."
             )),
         }
+    }
+
+    /// Deletes every stored stream of this kind, such as `chat:`, that isn't in
+    /// the list of all that this account may read.
+    pub fn retain(&self, kind: &str, streams: &BTreeSet<&str>) {
+        let Some(local) = self.local() else { return };
+        let gone = local.with(|store| store.unauthorized(kind, streams));
+        let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
+        self.purge(&gone);
     }
 
     pub(crate) fn go_home(&self) {
@@ -439,6 +453,7 @@ impl Shell {
         self.local.set_value(None);
         self.storage.set(Storage::Opening);
         self.saving.set(Saving::Saved);
+        self.rescued.set(vec![]);
     }
 
     fn welcome(&self, user: Id) {
@@ -634,6 +649,24 @@ impl Shell {
             }
         });
     }
+}
+
+/// What was written in these channels and not sent: the drafts, and the words of each message
+/// that waits or failed, with its ID.
+fn unsent(store: &Store, streams: &[&str]) -> (Vec<String>, Vec<(String, String)>) {
+    let is_channel = |stream: &&&str| stream.starts_with("chat:");
+    let channels: Vec<&str> = streams.iter().filter(is_channel).copied().collect();
+    let has_words = |text: &String| !text.trim().is_empty();
+    let drafts = channels.iter();
+    let drafts = drafts.flat_map(|stream| store.drafts(stream).unwrap_or_default());
+    let messages = store.operations().unwrap_or_default().into_iter();
+    let messages = messages.filter(|one| channels.contains(&one.stream.as_str()));
+    let messages = messages.filter_map(|one| {
+        let saved: serde_json::Value = serde_json::from_slice(&one.payload).ok()?;
+        let body = saved["args"]["body"].as_str()?.to_owned();
+        has_words(&body).then_some((one.id, body))
+    });
+    (drafts.filter(has_words).collect(), messages.collect())
 }
 
 /// Keeps the page above an on-screen keyboard. Phones shrink only the visible

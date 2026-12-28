@@ -160,13 +160,43 @@ fn leaving(shell: Shell) -> AnyView {
     .into_any()
 }
 
-/// What [`Shell::tell`] said, wherever the reader is.
+/// What [`Shell::tell`] said, and what the reader wrote in a channel that they lost, wherever
+/// they are.
 fn told(shell: Shell) -> impl IntoView {
-    let told = shell.told();
+    let (told, rescued) = (shell.told(), shell.rescued());
+    let is_empty = move || told.with(Option::is_none) && rescued.with(Vec::is_empty);
+    // One after the other, so that nobody dismisses their own words with something else.
+    let dismiss = move |_| {
+        if told.with_untracked(Option::is_some) {
+            told.set(None);
+        } else {
+            rescued.set(vec![]);
+        }
+    };
+    let words = move || {
+        let words = rescued.get();
+        (!words.is_empty()).then(|| {
+            let words = words.into_iter().map(|text| {
+                view! {
+                    <pre class="code" tabindex="0" role="group" aria-label="What you wrote">
+                        {text}
+                    </pre>
+                }
+            });
+            view! {
+                <p>
+                    "You can't open the channel where you wrote this any more. Copy what you need, because it isn't stored."
+                </p>
+                {words.collect_view()}
+            }
+        })
+    };
     view! {
-        <div class="told" role="status" hidden=move || told.with(Option::is_none)>
-            <p>{move || told.get()}</p>
-            <button class="button" type="button" on:click=move |_| told.set(None)>
+        <div class="told" role="status" hidden=is_empty>
+            <div class="stack">
+                {move || told.get().map(|text| view! { <p>{text}</p> })} {words}
+            </div>
+            <button class="button" type="button" on:click=dismiss>
                 "Dismiss"
             </button>
         </div>

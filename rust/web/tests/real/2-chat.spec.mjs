@@ -860,6 +860,8 @@ test("losing a channel takes it away at once, also from this browser", async ({
   await expect(heading(page)).toHaveText("Not available");
   await expect(page.getByText("The hut is behind the ridge")).toHaveCount(0);
   await expect(page.getByRole("link", { name: /^secret-plans/ })).toHaveCount(0);
+  // Their own words aren't lost with it.
+  await expect(page.getByRole("group", { name: "What you wrote" })).toHaveText("a private draft");
   // Back again, nothing of the draft is left.
   await owner.run("access.add_channel_member", { channel: id, user: theo.user });
   await page.goto("/people");
@@ -891,6 +893,43 @@ test("a channel lost while the browser was closed leaves no draft in it", async 
   const last = await theo.open(`/chat/${id}`);
   await expect(row(last, "The hut is behind the ridge")).toBeVisible();
   await expect(composer(last)).toHaveValue("");
+});
+
+test("whoever loses a channel can copy what they hadn't sent", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("lost-plans", [theo]);
+  await owner.say(id, "The hut is behind the ridge");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "The hut is behind the ridge")).toBeVisible();
+  await stage(owner.context, "outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  await write(page, "a message that waits");
+  const waiting = view(page).getByRole("list", { name: "Not sent yet" });
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
+  await composer(page).fill("half a thought");
+  await page.close({ runBeforeUnload: true });
+  await expect.poll(() => page.isClosed()).toBe(true);
+  await stage(owner.context, "outage", { on: false });
+  await owner.run("access.remove_channel_member", { channel: id, user: theo.user });
+
+  const again = await theo.open("/people");
+  const words = again.getByRole("group", { name: "What you wrote" });
+  await expect(words).toHaveText(["half a thought", "a message that waits"]);
+  await expect(again.getByText(/^You can't open the channel where you wrote this/)).toBeVisible();
+  // They stay while the reader goes elsewhere, and go when the reader says so.
+  await again.getByRole("link", { name: "Notes", exact: true }).filter({ visible: true }).click();
+  await expect(heading(again)).toHaveText("Notes");
+  await expect(words).toHaveCount(2);
+  await again.getByRole("button", { name: "Dismiss" }).click();
+  await expect(words).toHaveCount(0);
+  // Nothing of them is stored.
+  await again.reload();
+  await expect(heading(again)).toHaveText("Notes");
+  await expect(words).toHaveCount(0);
 });
 
 test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {
