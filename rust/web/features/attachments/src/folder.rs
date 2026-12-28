@@ -429,6 +429,7 @@ impl Folder {
     pub fn draw(self, desk: Desk) -> AnyView {
         let number = self.number;
         let label = format!("Folder {}", self.name);
+        let progress = label.clone();
         let name = StoredValue::new(self.name.clone());
         let folder = StoredValue::new(self.clone());
         let state = RwSignal::from(self.state.clone());
@@ -461,9 +462,9 @@ impl Folder {
             state.with(|state| state.failed.iter().map(line).collect_view())
         };
         view! {
-            <div class="file" role="group" aria-label=label.clone()>
+            <div class="file" role="group" aria-label=label>
                 <span class="file-name">{name.get_value()}</span>
-                <progress aria-label=label max="1" prop:value=part></progress>
+                <progress aria-label=progress max="1" prop:value=part></progress>
                 <span class="hint">{move || folder.with_value(Folder::words)}</span>
                 <Show when=move || over.get()>
                     <button class="link" type="button" on:click=again>
