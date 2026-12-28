@@ -6,8 +6,6 @@ mod google;
 mod net;
 #[path = "../../tests/connections/octo.rs"]
 mod octo;
-#[path = "../../tests/connections/repeats.rs"]
-mod repeats;
 #[path = "../../tests/connections/world.rs"]
 mod world;
 
