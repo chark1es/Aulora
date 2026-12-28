@@ -91,21 +91,6 @@ impl Store {
         self.stored_draft(stream, slot)
     }
 
-    /// The texts in all slots of a stream that have one. Which slot each is from isn't stored.
-    pub fn drafts(&self, stream: &str) -> Result<Vec<String>> {
-        self.readable()?;
-        self.available(stream)?;
-        let mut texts = vec![];
-        for (_, record) in self.read_all(DRAFT, self.scope("drafts", stream)?)? {
-            let mut input = Reader::new(&record);
-            input.u64()?;
-            texts.push(input.string()?);
-            input.end()?;
-        }
-        texts.retain(|text| !text.is_empty());
-        Ok(texts)
-    }
-
     fn stored_draft(&self, stream: &str, slot: &str) -> Result<Draft> {
         let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
         let Some((_, record)) = self.read(&at)? else {

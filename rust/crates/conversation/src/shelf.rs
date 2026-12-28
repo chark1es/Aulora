@@ -137,12 +137,16 @@ pub fn has_unsent_words(store: &Store, own: &str, channels: &[Id]) -> bool {
     let files: Waiting = serde_json::from_str(&files.text).unwrap_or_default();
     let written = |channel: &Id| {
         let stream = stream(channel);
-        let mut texts = store.drafts(&stream).unwrap_or_default();
+        let found = store.drafts(&stream).unwrap_or_default();
+        let mut texts = found.texts;
         // This one names what is quoted, too, which nobody has written.
         let unfinished = store.draft(&stream, UNFINISHED).unwrap_or_default().text;
         texts.retain(|text| *text != unfinished);
         let unfinished: Unfinished = serde_json::from_str(&unfinished).unwrap_or_default();
-        !unfinished.edits.is_empty() || texts.iter().any(|text| !text.trim().is_empty())
+        // One that can't be read may have words too.
+        found.damaged
+            || !unfinished.edits.is_empty()
+            || texts.iter().any(|text| !text.trim().is_empty())
     };
     !files.is_empty() || channels.iter().any(written)
 }

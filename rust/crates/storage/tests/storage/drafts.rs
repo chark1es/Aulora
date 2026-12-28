@@ -31,7 +31,7 @@ fn views_of_one_conversation_never_overwrite_each_other() -> Result<()> {
     drop(store);
     let store = device.open()?;
     assert_eq!(store.draft("design", "main")?.text, "both");
-    let mut all = store.drafts("design")?;
+    let mut all = store.drafts("design")?.texts;
     all.sort();
     assert_eq!(all, ["a reply", "both"]);
     Ok(())

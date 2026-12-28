@@ -555,7 +555,7 @@ fn general() -> Goes {
 
 impl Phone {
     /// The app has made a copy of what someone picked.
-    fn pick(&mut self, goes: &Goes, name: &str) -> Option<u64> {
+    fn hand_over(&mut self, goes: &Goes, name: &str) -> Option<u64> {
         let account = self.account;
         let file = self.client.add_file(account, goes, "File".into())?;
         let picked = Picked {
@@ -609,7 +609,7 @@ fn a_file_for_oneself_goes_without_a_question() {
     let mine = Goes::New(FilePlace::Private);
     let wanted = Hint::Files(phone.account, mine.clone(), Way::Any);
     assert_eq!(phone.client.hints(), [wanted]);
-    phone.pick(&mine, "lake.jpg").unwrap();
+    phone.hand_over(&mine, "lake.jpg").unwrap();
     assert!(phone.copying().is_empty());
     assert_eq!(phone.started(), ["lake.jpg"]);
 
@@ -639,8 +639,8 @@ fn others_see_a_picture_only_after_an_answer() {
     let mut phone = Phone::new();
     phone.copying();
     phone.drive(Act::Open(Of::List(Place::Channel(id("general")))));
-    let first = phone.pick(&general(), "lake.jpg").unwrap();
-    let second = phone.pick(&general(), "hut.jpg").unwrap();
+    let first = phone.hand_over(&general(), "lake.jpg").unwrap();
+    let second = phone.hand_over(&general(), "hut.jpg").unwrap();
     assert_eq!(phone.copying().len(), 2);
     phone.looked(first, PLACE);
     // Together they are one question.
@@ -673,7 +673,7 @@ fn whoever_goes_back_from_the_question_adds_nothing() {
     let mut phone = Phone::new();
     phone.copying();
     phone.drive(Act::Open(Of::List(Place::Channel(id("general")))));
-    let file = phone.pick(&general(), "lake.jpg").unwrap();
+    let file = phone.hand_over(&general(), "lake.jpg").unwrap();
     phone.copying();
     phone.looked(file, PLACE);
     phone.act(&Action::Back);
@@ -705,6 +705,6 @@ fn a_file_has_one_next_version_at_a_time() {
     phone.call(|client, now| client.lost(account, file, Lost::Unreadable, now));
     assert!(status(&mut phone.client).contains("can’t read"));
     // After that there is room for another try.
-    phone.pick(&goes, "new.jpg").unwrap();
+    phone.hand_over(&goes, "new.jpg").unwrap();
     assert_eq!(phone.started(), ["new.jpg"]);
 }
