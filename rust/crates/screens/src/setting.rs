@@ -634,7 +634,7 @@ impl Part for Desks {
 fn written(paper: &Paper) -> Option<(&Page, &[Field])> {
     match paper {
         Paper::Setting(page, fields) => Some((page, fields)),
-        Paper::People(_) => None,
+        Paper::Board(_) | Paper::People(_) => None,
     }
 }
 
@@ -746,10 +746,15 @@ impl Desk {
             }
             buttons.push(Button::other(button(Act::Discard), "Discard changes"));
         }
+        // Whoever has nothing there yet begins with it. Otherwise they may only want to look.
+        let first = fields.first();
+        let is_empty =
+            first.is_some_and(|field| settings.field(account, page, field).text.is_empty());
         paper::Page {
             fields: shown,
             buttons,
             has_marks: false,
+            starts_in: (may && is_empty).then_some(0),
         }
     }
 }

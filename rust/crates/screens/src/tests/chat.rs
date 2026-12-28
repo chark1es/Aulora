@@ -1,6 +1,7 @@
 //! Conversations, with a store in memory that answers at once.
 
 mod alerts;
+mod board;
 mod calling;
 mod camera;
 mod channels;

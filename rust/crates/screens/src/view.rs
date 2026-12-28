@@ -9,6 +9,7 @@ use aulora_client_notices::{Cue, Place};
 use crate::{
     account,
     asking::{Ask, Pick},
+    board,
     calling::Act,
     channels,
     chat::{Does, Jump, Room},
@@ -38,6 +39,8 @@ pub enum Kind {
     Invite,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
+    /// The same for cards on every board.
+    SearchCards,
     /// The same for people. The keyboard waits for a tap, because the list is there without it.
     Find,
 }
@@ -54,13 +57,14 @@ impl Kind {
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
             Self::Search => "Search messages",
+            Self::SearchCards => "Search cards",
             Self::Find => "Find by name",
         }
     }
 
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
-        matches!(self, Self::Search | Self::Find)
+        matches!(self, Self::Search | Self::SearchCards | Self::Find)
     }
 
     /// Whether the keyboard opens with the screen.
@@ -138,6 +142,8 @@ pub enum Action {
     OpenLicences(u64),
     /// One of those, by its place in the list.
     OpenLicence(u64, usize),
+    /// Something of a board, by its account.
+    Board(u64, board::Act),
     /// Something of one's own account, or of this phone.
     Own(u64, account::Act),
     /// A button below the fields of a page of settings.
@@ -259,6 +265,12 @@ pub struct Shape {
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,
+    /// The columns of this board, by its account. The app draws them from
+    /// [`Client::wall`](crate::Client::wall), and `rows` is empty.
+    pub wall: Option<(u64, Id)>,
+    /// A calendar of the phone that begins with this day, `2026-12-28`. The app hands the
+    /// chosen day to [`Client::choose_day`](crate::Client::choose_day).
+    pub day: Option<String>,
     /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
     pub emojis: bool,
     /// The call that someone is in. The app draws it from [`Client::call`](crate::Client::call).

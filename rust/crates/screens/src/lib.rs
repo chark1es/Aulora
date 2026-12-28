@@ -10,6 +10,7 @@ pub mod alerts;
 pub mod apart;
 pub mod asking;
 mod before;
+pub mod board;
 pub mod calling;
 pub mod camera;
 pub mod channels;
@@ -127,6 +128,8 @@ enum Pane {
     Pins(Room),
     /// The threads that someone follows.
     Threads,
+    /// Something of a board.
+    Board(board::Pane),
     /// Everything that waits for someone.
     ForYou,
     /// The call that someone is in, by its account.
@@ -155,6 +158,7 @@ impl Pane {
     fn lasts(&self) -> bool {
         match self {
             Self::Account | Self::Room(_) | Self::Threads | Self::Tuning => true,
+            Self::Board(pane) => pane.lasts(),
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
@@ -406,7 +410,7 @@ impl Client {
     /// Passes on what a section wants, and returns what is for the network.
     fn take(&mut self, outcome: Outcome) -> Vec<Do> {
         let Outcome {
-            dos,
+            mut dos,
             errands,
             chores,
             hints,
@@ -414,6 +418,7 @@ impl Client {
             rescued,
             closes,
             opens,
+            posts,
         } = outcome;
         self.rooms.errands.extend(errands);
         self.rooms.chores.extend(chores);
@@ -435,6 +440,9 @@ impl Client {
                 // Also behind whatever else is open now. Nobody is taken away from that.
                 self.panes.add(account, Pane::Rescued);
             }
+        }
+        for (account, post) in posts {
+            dos.extend(self.post(account, post));
         }
         dos
     }
@@ -479,6 +487,16 @@ impl Client {
         let mut out = match stored {
             Stored::Back { account, backs } => match backs {
                 Backs::Chat(backs) => self.rooms.back(&mut self.accounts, account, backs, now),
+                Backs::Boards(Some(back)) => {
+                    let desks = &mut self.sections.board;
+                    let outcome = desks.back(&mut self.accounts, account, *back, now);
+                    self.take(outcome)
+                }
+                Backs::Boards(None) => vec![],
+                Backs::BoardsRest => {
+                    self.sections.board.rested(account);
+                    vec![]
+                }
                 Backs::Settings(Some(back)) => {
                     let desks = &mut self.sections.setting;
                     let outcome = desks.back(&mut self.accounts, account, *back, now);
@@ -885,6 +903,7 @@ impl Client {
                 self.notice = None;
                 return self.jump(room, *jump, now);
             }
+            Action::Board(account, act) => return self.board_act(*account, act, now),
             Action::SaveFile(account, file) => {
                 self.notice = None;
                 let hint = self.saving(*account, file);
@@ -894,8 +913,9 @@ impl Client {
             Action::CopyRescued => {
                 let here = self.panes.here();
                 let own = self.rescued.iter().filter(|(own, _)| Some(own) == here);
-                self.hints
-                    .extend(own.map(|(_, words)| Hint::Copy(words.clone())));
+                let words: Vec<&str> = own.map(|(_, words)| words.as_str()).collect();
+                // All at once, because each copy takes the place of the one before.
+                self.hints.push(Hint::Copy(words.join("\n\n")));
                 return vec![];
             }
             Action::OpenForYou(_)
@@ -959,10 +979,15 @@ impl Client {
 
     /// The phone went back by itself, as an iPhone does after a swipe. The stack of this
     /// account's workspace has so many screens now, with its first one.
-    pub fn settle(&mut self, account: u64, screens: usize) {
+    pub fn settle(&mut self, account: u64, screens: usize, now: Now) -> Vec<Do> {
         if !self.panes.settle(&account, screens).is_empty() {
             self.notice = None;
         }
+        // Whatever was closed ends here, as after a tap. Otherwise the same search would open
+        // with the words from before.
+        let mut out = vec![];
+        self.settled(&mut out, now);
+        out
     }
 
     /// What is on screen now. Nothing until the saved sign-ins are here, which takes an
@@ -1066,6 +1091,7 @@ impl Client {
             return self.own_view(account, own, notice);
         }
         match pane {
+            Pane::Board(pane) => return self.board_view(account, pane, notice),
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
             Pane::Reveal => return Some(self.reveal_view(account)),
@@ -1081,6 +1107,7 @@ impl Client {
             // Their screens are above.
             Pane::Account
             | Pane::Own(_)
+            | Pane::Board(_)
             | Pane::People(_)
             | Pane::Channels(_)
             | Pane::Before(_)

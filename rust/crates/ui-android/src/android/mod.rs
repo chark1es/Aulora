@@ -44,6 +44,7 @@ macro_rules! bind {
                 LayoutParams => "android.view.ViewGroup$LayoutParams",
                 Looper => "android.os.Looper",
                 Icon => "android.graphics.drawable.Icon",
+                MotionEvent => "android.view.MotionEvent",
                 OnApplyWindowInsetsListener => "android.view.View$OnApplyWindowInsetsListener",
                 OnBackInvokedCallback => "android.window.OnBackInvokedCallback",
                 OnBackInvokedDispatcher => "android.window.OnBackInvokedDispatcher",

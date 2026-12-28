@@ -2,6 +2,8 @@
 //! `device/server/people.mjs` has the same names.
 
 use std::{
+    io::{Read, Write},
+    net::TcpStream,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -65,6 +67,34 @@ pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
         node.package == APP && node.class == BUTTON && node.enabled && node.label() == label
     })
+}
+
+/// Somebody else does something on the server while the app is open: `act.mjs` of the iPhone's
+/// checks says who there is and what `args` are, as JSON. Returns what the server returned.
+pub(super) fn does(who: &str, command: &str, args: &str) -> Outcome<String> {
+    let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
+    let length = body.len();
+    let ask = || {
+        // `start.sh` leads it to the machine that has the emulator.
+        let mut line = TcpStream::connect("127.0.0.1:38444")?;
+        line.set_read_timeout(Some(Duration::from_secs(20)))?;
+        write!(
+            line,
+            "POST /act HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}"
+        )?;
+        let mut answer = String::new();
+        // It ends the connection after its answer, so that is all there is to read.
+        line.read_to_string(&mut answer).map(|_| answer)
+    };
+    let answer = ask().map_err(|error| format!("act.mjs doesn’t answer: {error}"))?;
+    let (head, said) = answer
+        .split_once("\r\n\r\n")
+        .unwrap_or((answer.as_str(), ""));
+    ensure!(
+        head.split(' ').nth(1) == Some("200"),
+        "{who} can’t do {command}: {said}"
+    );
+    Ok(said.to_owned())
 }
 
 /// Presses the row that begins like this. What comes after it can change any moment.

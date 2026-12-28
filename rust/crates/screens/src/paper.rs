@@ -11,7 +11,7 @@ use std::ops::Range;
 use aulora_account::{Do, Now};
 
 use crate::{
-    Client,
+    Client, board,
     input::{Fill, Held},
     naming::Offer,
     view::Button,
@@ -20,6 +20,7 @@ use crate::{
 /// What is written on a screen. Every section has its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Paper {
+    Board(board::Text),
     /// Fields of a page of settings.
     Setting(aulora_settings::Page, Vec<aulora_settings::Field>),
     /// Something about people, or a channel that someone makes.
@@ -37,6 +38,10 @@ pub struct Page {
     pub buttons: Vec<Button>,
     /// Whether to offer the buttons for Markdown above the keyboard, for the last field.
     pub has_marks: bool,
+    /// The field that someone begins in, with the keyboard open and the caret at its end.
+    /// Follow the first one that comes after the screen was opened, and no other, also not
+    /// after a rotation. Nothing while nobody can write.
+    pub starts_in: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

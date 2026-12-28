@@ -15,6 +15,7 @@ desktop has its own screens.
 | [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
+| [`board`](src/board/mod.rs) | The boards: their list, one with its columns, a card, and what someone can change there |
 | [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`reacting`](src/reacting.rs) | All emojis, to react with one |
@@ -119,8 +120,9 @@ keeps one `aulora-settings` for each account, for these screens and for every ot
 - **The question for the password** or a code opens on top of whatever is open, and what waited goes on afterwards.
   Going back gives it up.
 - **Before someone signs out or deletes the account,** the question says whether unsent messages will be lost. Open
-  conversations know that, and the store is asked about all others when the account's screen opens. If nobody knows,
-  such as before all channels are here, it says that whatever isn't sent or saved will be lost.
+  conversations know that, and the store is asked about all others when the account's screen opens. Boards know it
+  about their own texts, changes and files (`Boards::has_unsaved`). If nobody knows, such as before all channels are
+  here, or if there is something of both, it says that whatever isn't sent or saved will be lost.
 - **An account that is deleted** leaves nothing on the phone, also if the server ends the session before it answers.
 
 The page for notifications draws what [`alerts`](src/alerts.rs) knows. A switch there is an `Act::Turn` for this phone or
@@ -195,12 +197,15 @@ meanwhile.
 | --- | --- |
 | `page_is_new(account, paper)` | The app has built the screen, so its fields are empty. Also after a rotation |
 | `page(account, paper, now)` | The fields, and the buttons. Ask again after every call. `View::rows` stand below them |
-| `wrote((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
+| `wrote_page((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
 | `chose((account, paper, field), chosen)` | Only the caret or the selection moved |
 | `take_offer((account, paper, field), name, now)` | Someone took one of the names on offer |
 
 `Field::fill` is only there if the field needs another text, and never while the keyboard composes: what others wrote
-then waits, and both become one text afterwards. After a fill, the app calls `wrote` as if someone had typed it.
+then waits, and both become one text afterwards. After a fill, the app calls `wrote_page` as if someone had typed it.
+
+`Page::starts_in` is the field that someone begins in. Follow it once, when the screen was opened, and not after a
+rotation. What is pasted into a field of one line loses its breaks: `input::one_line` turns them into blanks.
 
 The buttons of such a screen are in the `Page` and not in the `Shape`. They change while someone types, and another
 shape is another screen, which would take the field away.
@@ -247,6 +252,29 @@ it: tell `limits(metered, saving, now)` whenever either may have changed. On an 
 
 Texts say “this phone”. An app passes in only what it says about a certificate whose issuer the phone doesn't
 know, because that names the system's settings.
+
+## Boards
+
+Most screens of boards are ordinary lists, questions and texts. An app has to draw two things of their own:
+
+**A board.** `Shape::wall` names it, and `rows` is empty.
+
+| Call | What it is for |
+| --- | --- |
+| `wall(account, board)` | The names of the columns with their counts, which one is in view, and the rows of each by ID, with something that differs when a row does |
+| `walled(account, board, column, at)` | One card, when the list of its column asks for it, with what a tap and a long press do |
+| `show_column(account, board, column)` | Someone swiped to this column |
+| `drop_card(account, board, card, (column, before), now)` | Someone dragged a card, and let it go in front of this row or below all of them |
+
+Everything that dragging does is in the menu of a card too, for whoever can't drag. `Tile::spoken` has a whole card for
+a screen reader, and `Head::spoken` the name of a column.
+
+A touched notice about a card opens the card on its board, and none comes for a card that is open in front.
+
+**A calendar.** `Shape::day` asks for that of the phone and says where it begins. `choose_day` takes the chosen day.
+
+**Photos and files for a card.** `Hint::Choose` asks to let someone choose. Then it goes as for a message, except that
+`attach_to_card` takes the place of `attach`. `ask_about`, `picked`, `lost` and `read` are the same.
 
 ## People and channels
 

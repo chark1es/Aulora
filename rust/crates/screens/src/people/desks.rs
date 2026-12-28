@@ -214,10 +214,13 @@ impl Desk {
             }
             Text::Reason(_) | Text::NewChannel | Text::NewCategory => {}
         }
+        let waits = matches!(text, Text::Note(about) if self.people.note(about).loading);
         paper::Page {
             fields,
             buttons,
             has_marks: false,
+            // Whoever has nothing there yet begins with it.
+            starts_in: (!waits && self.text(text, 0).is_empty()).then_some(0),
         }
     }
 }

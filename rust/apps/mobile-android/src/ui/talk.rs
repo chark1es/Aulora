@@ -26,7 +26,10 @@ use super::{
     row::{Faces, turn},
     written,
 };
-use crate::{android::*, app::App};
+use crate::{
+    android::*,
+    app::{App, Goal},
+};
 
 const ROW: jint = 99;
 const SEND_BUTTON: jint = 100;
@@ -557,6 +560,7 @@ impl Talk {
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
+                | Hint::Choose(..)
                 | Hint::Microphone
                 | Hint::Camera
                 | Hint::Cue(..)
@@ -708,7 +712,7 @@ impl Screen for Talk {
                 Some(said) => self.does(env, &said, Does::Choose),
                 None => Ok(()),
             },
-            ATTACH_BUTTON => self.app.attach(env, &self.room),
+            ATTACH_BUTTON => self.app.attach(env, &Goal::Message(self.room.clone())),
             ALSO_SWITCH => {
                 let is_on = self.also.get().unwrap_or_default();
                 self.app.also(env, &self.room, !is_on)?;

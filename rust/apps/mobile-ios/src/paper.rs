@@ -62,6 +62,20 @@ struct Parts {
     buttons: RefCell<Vec<(Button, Retained<UIButton>)>>,
 }
 
+impl Parts {
+    /// Everything that is there now, from the top down.
+    fn in_view(&self) -> Vec<&UIView> {
+        let mut all: Vec<&UIView> = vec![&self.status.frame];
+        for field in &self.fields {
+            let own: [&UIView; 4] = [&field.text, &field.names, &field.state, &field.theirs.frame];
+            all.extend(own);
+        }
+        all.push(&self.bar);
+        all.retain(|part| !part.isHidden());
+        all
+    }
+}
+
 pub struct PageIvars {
     account: u64,
     paper: Paper,
@@ -141,7 +155,7 @@ define_class!(
         #[unsafe(method(textViewDidChange:))]
         fn typed(&self, text: &UITextView) {
             let Some(at) = self.at(text) else { return };
-            self.fit();
+            self.fit(false);
             let ivars = self.ivars();
             app::wrote_page((ivars.account, &ivars.paper, at), typing(text));
             self.follow(text);
@@ -288,10 +302,20 @@ impl Field {
 
     fn put(&self, fill: &Fill) {
         self.text.setText(Some(&string(&fill.text)));
-        // Whoever comes here first goes on at the end, where UIKit puts the caret.
-        if let Some(chosen) = &fill.chosen {
-            input::choose(&self.text, chosen.clone());
-        }
+        // Whoever comes here first goes on at the end.
+        let end = fill.text.encode_utf16().count();
+        let chosen = fill.chosen.clone().unwrap_or(end..end);
+        input::choose(&self.text, chosen);
+    }
+
+    /// What is below the text now, and has a height of its own there.
+    fn below(&self) -> (Option<String>, bool, bool) {
+        let state = self.state.text().filter(|_| !self.state.isHidden());
+        (
+            state.map(|state| state.to_string()),
+            self.theirs.frame.isHidden(),
+            self.names.isHidden(),
+        )
     }
 
     /// Everything but the text itself. Returns what someone has to hear.
@@ -502,10 +526,12 @@ impl PageScreen {
         let find = || app::page(ivars.account, &ivars.paper);
         let Some(mut page) = find() else { return };
         let mut parts = self.parts();
+        let mut is_new = false;
         if parts
             .as_ref()
             .is_none_or(|parts| parts.fields.len() != page.fields.len())
         {
+            is_new = true;
             let new = Rc::new(self.build(&page));
             ivars.parts.replace(Some(new.clone()));
             parts = Some(new);
@@ -519,7 +545,9 @@ impl PageScreen {
         let Some(parts) = parts else { return };
         let status = ivars.view.borrow().status.clone();
         let mut says = vec![];
-        if parts.status.say(status.as_deref()) {
+        let mut are_others = false;
+        let mut is_other = parts.status.say(status.as_deref());
+        if is_other {
             says.extend(status);
         }
         for (at, (field, new)) in parts.fields.iter().zip(&page.fields).enumerate() {
@@ -527,22 +555,32 @@ impl PageScreen {
                 field.put(fill);
                 app::filled_page((ivars.account, &ivars.paper, at), typing(&field.text));
             }
+            let below = field.below();
+            let said = says.len();
             says.extend(field.show(new));
-            self.offer(at, field, &new.offers, &mut says);
+            are_others |= self.offer(at, field, &new.offers, &mut says);
+            is_other |= field.below() != below || says.len() != said;
         }
-        self.show_buttons(&parts, &page.buttons);
-        self.fit();
+        are_others |= self.show_buttons(&parts, &page.buttons);
+        self.fit(is_other || are_others);
+        if is_new || is_other || are_others {
+            speech::parts_are(&parts.cell, &parts.in_view());
+        }
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
+        if are_others && is_seen {
+            // First, because it can cut off what is being said.
+            speech::parts_changed(self.mtm());
+        }
         for words in says.iter().filter(|_| is_seen) {
             speech::say(words, self.mtm());
         }
     }
 
-    /// Shows the names that fit what someone types.
-    fn offer(&self, at: usize, field: &Field, new: &[Offer], says: &mut Vec<String>) {
+    /// Shows the names that fit what someone types. Says whether they are others than before.
+    fn offer(&self, at: usize, field: &Field, new: &[Offer], says: &mut Vec<String>) -> bool {
         let old = field.offers.replace(new.to_vec());
         if old == new {
-            return;
+            return false;
         }
         let mtm = self.mtm();
         for button in field.names_row.arrangedSubviews().to_vec() {
@@ -578,9 +616,12 @@ impl PageScreen {
                 best.name
             ));
         }
+        true
     }
 
-    fn show_buttons(&self, parts: &Parts, new: &[Button]) {
+    /// Says whether they are others than before.
+    fn show_buttons(&self, parts: &Parts, new: &[Button]) -> bool {
+        let mut is_other = false;
         let have = parts.buttons.borrow().clone();
         if !have.iter().map(|(own, _)| own).eq(new) {
             for (_, old) in have {
@@ -596,20 +637,22 @@ impl PageScreen {
                 parts.bar.addArrangedSubview(button);
             }
             parts.buttons.replace(made);
+            is_other = true;
         }
         let busy = self.ivars().view.borrow().busy;
         for (own, button) in parts.buttons.borrow().clone() {
             // Nobody should have to wait for a way out.
             button.setEnabled(!busy || own.action == Action::Back);
         }
+        is_other
     }
 
-    /// Lets the cell grow or shrink with its texts. The keyboard stays.
-    fn fit(&self) {
+    /// Lets the cell grow or shrink with its texts, or if something else in it `is_other`. The
+    /// table keeps the old height otherwise, and squeezes everything into it. The keyboard stays.
+    fn fit(&self, mut is_other: bool) {
         let (Some(parts), Some(table)) = (self.parts(), self.tableView()) else {
             return;
         };
-        let mut is_other = false;
         for field in &parts.fields {
             let height = field.wanted();
             is_other |= field.height.replace(height) != height;

@@ -14,6 +14,7 @@ use objc2::{
 use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
+    boards,
     phone::{App, Held, Kind, hold},
     server, talk,
 };
@@ -69,6 +70,9 @@ extern "C" fn register() {
         testTalkNoCalls: talk::explains_calls,
         testTalkAudit: talk::everyone_can_use_it,
         testTalkTitle: talk::keeps_the_title,
+        testBoardMove: boards::makes_and_moves,
+        testBoardTwoWrite: boards::two_write,
+        testBoardLost: boards::loses_it,
     }
     // Only for the probe, which has faults on purpose.
     checks! { c"AuloraProbeChecks":

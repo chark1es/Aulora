@@ -175,6 +175,27 @@ impl App {
         self.element(Kind::Text, text).wait();
     }
 
+    /// To the screen before. The button has the name of that one, or none.
+    pub fn back(&self) {
+        // SAFETY: the first button in the bar above the screen, and a gesture on it.
+        unsafe {
+            let bars: Retained<AnyObject> = msg_send![&*self.0, navigationBars];
+            let buttons: Retained<AnyObject> = msg_send![&*bars, buttons];
+            let first: Retained<AnyObject> = msg_send![&*buttons, firstMatch];
+            let () = msg_send![&*first, tap];
+        }
+    }
+
+    /// A finger goes across the list from right to left.
+    pub fn swipe_left(&self) {
+        // SAFETY: the first table of the app, and a gesture on it.
+        unsafe {
+            let tables: Retained<AnyObject> = msg_send![&*self.0, tables];
+            let first: Retained<AnyObject> = msg_send![&*tables, firstMatch];
+            let () = msg_send![&*first, swipeLeft];
+        }
+    }
+
     /// Types where the focus is. Fails if it is nowhere.
     pub fn types(&self, text: &str) {
         // SAFETY: takes a string.
@@ -381,17 +402,34 @@ impl Element {
         let () = unsafe { msg_send![&*self.object, tap] };
     }
 
+    /// A tap at this place in it, in parts of its size from its corner.
+    fn tap_at(&self, place: CGVector) {
+        self.wait();
+        // SAFETY: a place in the element, and a gesture there.
+        unsafe {
+            let place: Retained<AnyObject> =
+                msg_send![&*self.object, coordinateWithNormalizedOffset: place];
+            let () = msg_send![&*place, tap];
+        }
+    }
+
     /// Where it is on the screen, for what XCTest takes for covered although a finger reaches it.
     /// That is so with the photos in Apple's own sheet.
     pub fn touch(&self) {
+        self.tap_at(CGVector { dx: 0.5, dy: 0.5 });
+    }
+
+    /// As a thumb does into the empty space behind a short text. [`Self::tap`] isn't that: the
+    /// runner taps a field where its text begins, and the caret then belongs there.
+    pub fn tap_behind(&self) {
+        self.tap_at(CGVector { dx: 0.9, dy: 0.5 });
+    }
+
+    /// Until a menu opens.
+    pub fn hold(&self) {
         self.wait();
-        let middle = CGVector { dx: 0.5, dy: 0.5 };
-        // SAFETY: a place in the element, in parts of its size, and a gesture there.
-        unsafe {
-            let place: Retained<AnyObject> =
-                msg_send![&*self.object, coordinateWithNormalizedOffset: middle];
-            let () = msg_send![&*place, tap];
-        }
+        // SAFETY: takes seconds.
+        let () = unsafe { msg_send![&*self.object, pressForDuration: 1.5_f64] };
     }
 
     /// Without waiting for it.

@@ -141,6 +141,8 @@ pub(crate) fn is_known(settings: &Settings, account: &Account, page: &Page) -> b
 pub(crate) enum Loss {
     /// Something is written or on its way, and the server doesn't have it.
     Messages,
+    /// The same for something on a board.
+    Boards,
     /// Something isn't saved, or nobody knows yet whether there is anything.
     Perhaps,
     Nothing,
@@ -151,6 +153,9 @@ impl Loss {
     pub fn before(self, words: &str) -> String {
         match self {
             Self::Messages => format!("Unsent messages will be lost. {words}"),
+            Self::Boards => {
+                format!("Changes to boards that aren’t saved yet will be lost. {words}")
+            }
             Self::Perhaps => {
                 format!("Whatever you haven’t sent or saved yet will be lost. {words}")
             }
@@ -502,25 +507,33 @@ impl Client {
     }
 
     /// Looks everywhere for something that the server doesn't have: in the conversations that
-    /// are open, among the files on their way into a message, and in what the store has said.
+    /// are open, among the files on their way into a message, on every board, and in what the
+    /// store has said.
     fn loss(&self, own: &Account, settings: &Settings) -> Loss {
         let account = own.number;
         let talks = self.rooms.talks(account);
-        let writes = talks.is_some_and(|talks| {
-            let waits = !talks.unsent().is_empty() || !talks.posted().is_empty();
-            waits || talks.written().next().is_some()
-        });
+        let writes = talks
+            .is_some_and(|talks| !talks.unsent().is_empty() || talks.written().next().is_some());
+        // Only what is for a board goes through the outbox of messages without being one.
+        let posts = talks.is_some_and(|talks| !talks.posted().is_empty());
+        let on_boards = match self.sections.board.has_unsaved(account) {
+            Some(false) if posts => Some(true),
+            other => other,
+        };
         let mut files = self.coming.fetched.keys().chain(self.coming.asking.keys());
         let has_words = self.sections.setting.has_unsent_words(account);
         // A long list comes in pages, and none is kept on the phone. A channel that is missing
         // can have something too.
         let has_none = has_words == Some(false) && own.lists.has_all_channels();
-        if writes || files.any(|(number, _)| *number == account) || has_words == Some(true) {
-            Loss::Messages
-        } else if !has_none || !settings.changed_pages().is_empty() {
-            Loss::Perhaps
-        } else {
-            Loss::Nothing
+        let has_messages =
+            writes || files.any(|(number, _)| *number == account) || has_words == Some(true);
+        let may_have_more = !has_none || !settings.changed_pages().is_empty();
+        match (has_messages, on_boards) {
+            (true, Some(false)) => Loss::Messages,
+            (false, Some(true)) if !may_have_more => Loss::Boards,
+            (false, Some(false)) if !may_have_more => Loss::Nothing,
+            // Both, or nobody knows yet.
+            _ => Loss::Perhaps,
         }
     }
 

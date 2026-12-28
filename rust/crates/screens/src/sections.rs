@@ -9,9 +9,11 @@
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
 use aulora_api::access::{Section, SectionState};
+use aulora_boards::Post;
 
 use crate::{
     Errand, Numbers, Pane,
+    board::{self, Act},
     chat::Hint,
     files::Chore,
     input::Held,
@@ -30,7 +32,9 @@ type Opens = fn(u64) -> Action;
 pub(crate) type Fits = fn(&Pane) -> bool;
 
 /// Those that this version has, in the order of their rows, with their names.
-const READY: [(Section, &str, Opens); 0] = [];
+const READY: [(Section, &str, Opens); 1] = [(Section::Board, "Boards", |account| {
+    Action::Board(account, Act::Open(board::Pane::List))
+})];
 
 /// What a section wants after a call.
 #[derive(Debug, Default)]
@@ -50,6 +54,8 @@ pub(crate) struct Outcome {
     /// Opens something in this account after that, such as what someone has just made. It
     /// takes nobody out of another workspace.
     pub opens: Vec<(u64, Pane)>,
+    /// For the outbox that messages use, by their account.
+    pub posts: Vec<(u64, Post)>,
 }
 
 impl Outcome {
@@ -62,6 +68,7 @@ impl Outcome {
         self.rescued.extend(other.rescued);
         self.closes.extend(other.closes);
         self.opens.extend(other.opens);
+        self.posts.extend(other.posts);
     }
 }
 
@@ -120,6 +127,7 @@ pub(crate) trait Part {
 /// The state of all of them.
 #[derive(Default)]
 pub(crate) struct Sections {
+    pub board: board::Desks,
     pub setting: Desks,
     pub people: people::Desks,
     pub threads: Threads,
@@ -127,12 +135,19 @@ pub(crate) struct Sections {
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 4] {
-        [&self.setting, &self.people, &self.threads, &self.searches]
+    fn all(&self) -> [&dyn Part; 5] {
+        [
+            &self.board,
+            &self.setting,
+            &self.people,
+            &self.threads,
+            &self.searches,
+        ]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 4] {
+    fn all_mut(&mut self) -> [&mut dyn Part; 5] {
         [
+            &mut self.board,
             &mut self.setting,
             &mut self.people,
             &mut self.threads,
@@ -143,6 +158,7 @@ impl Sections {
     /// The section that this text belongs to.
     pub fn on(&self, paper: &Paper) -> &dyn Part {
         match paper {
+            Paper::Board(_) => &self.board,
             Paper::Setting(..) => &self.setting,
             Paper::People(_) => &self.people,
         }
@@ -150,6 +166,7 @@ impl Sections {
 
     pub fn on_mut(&mut self, paper: &Paper) -> &mut dyn Part {
         match paper {
+            Paper::Board(_) => &mut self.board,
             Paper::Setting(..) => &mut self.setting,
             Paper::People(_) => &mut self.people,
         }

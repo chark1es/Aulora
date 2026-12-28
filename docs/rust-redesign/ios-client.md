@@ -117,6 +117,9 @@ its name, a photo from the library, the search and its way back, and a server wi
 each of those screens. That it can find something at all, it shows on the probe, which has two faults on purpose. One check runs with
 the largest letters and keeps pictures of four screens, for people to look at.
 
+**Boards** have theirs in [`boards.rs`](../../rust/apps/mobile-ios/device/boards.rs): it makes and moves a card, writes the
+same title as somebody else, and loses a board in the middle of a sentence. Android's checks do the same.
+
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
 those messages.

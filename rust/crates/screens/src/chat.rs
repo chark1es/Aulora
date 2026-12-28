@@ -7,6 +7,7 @@ use aulora_api::{
     chat::{Message, System},
 };
 use aulora_api_client::Secret;
+use aulora_boards::Post;
 use aulora_client_chat::{
     Rights, Unsent,
     text::{Unsendable, check},
@@ -18,7 +19,7 @@ use aulora_conversation::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Client, Pane,
+    Client, Pane, board,
     calling::Cue,
     channels,
     files::{self, File, Going},
@@ -145,6 +146,9 @@ pub enum Hint {
     /// Go to the question about this file above the field. Someone has to answer it first, and
     /// then the message goes by itself.
     Ask(Room, u64),
+    /// Let someone choose photos or files for this card, by its account, and add each with
+    /// [`Client::attach_to_card`].
+    Choose(u64, Id, board::Source),
     /// Someone wants to be heard in a call. Ask the system for the microphone, or look whether it
     /// is allowed by now, and call [`Client::microphone`]. A system can only ask while the app is
     /// in front: until then, [`Call::wants_microphone`](crate::calling::Call::wants_microphone)
@@ -588,6 +592,7 @@ impl Client {
         out.extend(self.follow_threads());
         out.extend(self.follow_people(now));
         self.follow_making(now);
+        out.extend(self.follow_boards(now));
         out.extend(self.name_readers());
         self.check_picker();
         let panes = &self.panes;
@@ -688,8 +693,12 @@ impl Client {
             Say::Rested => self.rested(account),
             // The phones ask about a file before they hand it over.
             Say::Send { .. } => {}
-            // Nothing on the phones posts anything but messages yet.
-            Say::Written { .. } | Say::Posted => {}
+            Say::Written { id, result } => {
+                let now = self.now;
+                return self
+                    .with_boards(account, now, |boards, now| boards.written(&id, result, now));
+            }
+            Say::Posted => return self.tell_posted(account),
             // The menu of a message asks for them, and the picker keeps its own.
             Say::Recent => {}
             Say::Show {
@@ -727,6 +736,40 @@ impl Client {
             }
         }
         vec![]
+    }
+
+    /// What isn't a message can go the way of messages, which survives the end of the app.
+    pub(crate) fn post(&mut self, account: u64, post: Post) -> Vec<Do> {
+        let now = self.now;
+        match post {
+            Post::New(posting) => {
+                let post = |talks: &mut Talks| talks.post(posting, now);
+                self.rooms.act(account, now, post)
+            }
+            Post::Again(failed) => {
+                let Some(new) = self.accounts.new_id() else {
+                    self.tell(NO_CHANCE);
+                    // It is still there as it was.
+                    return self.tell_posted(account);
+                };
+                let accounts = &mut self.accounts;
+                let retry = |talks: &mut Talks| talks.retry(accounts, failed, new, now);
+                self.rooms.act(account, now, retry)
+            }
+            Post::GiveUp(id) => {
+                let accounts = &mut self.accounts;
+                let discard = |talks: &mut Talks| talks.discard(accounts, id, now);
+                self.rooms.act(account, now, discard)
+            }
+        }
+    }
+
+    /// Tells the sections what of that is still on its way, or was refused.
+    fn tell_posted(&mut self, account: u64) -> Vec<Do> {
+        let talks = self.rooms.talks(account);
+        let posted = talks.map(|talks| talks.posted().to_vec());
+        let (posted, now) = (posted.unwrap_or_default(), self.now);
+        self.with_boards(account, now, |boards, now| boards.posted(&posted, now))
     }
 
     /// Finds out what these messages show beside their text: people, and files.
@@ -1495,7 +1538,7 @@ pub(crate) fn deleting() -> View {
 pub(crate) fn rescued(words: &str) -> View {
     form(
         "Not sent",
-        format!("You can’t see that conversation any more. This is what you wrote:\n\n{words}"),
+        format!("You can’t see where this belonged any more. This is what you wrote:\n\n{words}"),
         vec![
             Button::main(Action::CopyRescued, "Copy"),
             Button::other(Action::Back, "Discard"),

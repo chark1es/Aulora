@@ -140,7 +140,7 @@ PLIST
 # <folder> <simulator> <app> <text to look for> [<class>[/<check>]]... Leaves how many passed and
 # failed, how long it took, and the log. One start of the runner, whatever number of checks.
 run_checks() {
-  local result=$1/result.xcresult summary=$1/summary.json begun=$SECONDS only=() names one
+  local result=$1/result.xcresult summary=$1/summary.json begun=$SECONDS only=() names one again
   if [[ $# -lt 5 ]]; then
     only=(-only-testing:Checks/AuloraChecks)
   else
@@ -152,10 +152,18 @@ run_checks() {
   rm -rf "$result" "$summary"
   passed=0 failed=0
   describe_run "$1" "$3" "$4"
-  xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
-    -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
-    ${diagnostics[@]+"${diagnostics[@]}"} "${only[@]}" > "$log" 2>&1 ||
-    echo "xcodebuild ended with $?"
+  for again in once more; do
+    xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
+      -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
+      ${diagnostics[@]+"${diagnostics[@]}"} "${only[@]}" > "$log" 2>&1 ||
+      echo "xcodebuild ended with $?"
+    # The simulator didn't even start the app within a minute, which says nothing about it.
+    if [[ $again == more ]] || ! grep -q "Timed out attempting to launch app" "$log"; then break; fi
+    echo "The simulator was too slow to start the app. All of it runs once more."
+    names+=" (twice, because the simulator was too slow to start the app)"
+    mv "$log" "${log%.log}-too-slow.log"
+    rm -rf "$result"
+  done
   # Without the frames of a crash of xcodebuild itself, which hide the reason for it.
   grep -vE '^[[:space:]]*[0-9]+[[:space:]]+' "$log" | tail -n 150 || true
   if xcrun xcresulttool get test-results summary --path "$result" > "$summary"; then
@@ -191,10 +199,11 @@ explain() {
 step() {
   local name=$1 works="works"
   shift
+  noticed=
   echo "::group::iOS $version: $name"
   "$@" || { works="DOESN'T WORK"; worked=1; explain; }
   echo "::endgroup::"
-  said+=("iOS $version: $name: $works")
+  said+=("iOS $version: $name: $works${noticed:+, by “${noticed}”}")
   [[ "$works" == works ]]
 }
 
@@ -232,9 +241,17 @@ passes() {
 }
 
 # <folder> <simulator> <app> <check> <passed/failed> [<step>]. One check with the server. It
-# leaves out that step, such as what somebody else does meanwhile, and has to notice.
+# leaves out that step, such as what somebody else does meanwhile, and has to notice. One that
+# failed before it got there has shown nothing. Why it failed stands in the summary, because only
+# a person can tell whether that is what the step is about.
 with_server() {
   run_checks "$1" "$2" "$3" "${6:-}" "AuloraServerChecks/$4"
+  noticed=$(plutil -extract testFailures.0.failureText raw -o - "$1/summary.json" 2>/dev/null |
+    tr '\n' ' ' | cut -c 1-200) || noticed=
+  if [[ -n "${6:-}" ]] && ! grep -qF "checks: this run leaves out $6" "$log"; then
+    echo "$4 never got to the step that it leaves out: $6"
+    return 1
+  fi
   [[ "$passed/$failed" == "$5" ]]
 }
 
@@ -306,6 +323,11 @@ check_server() {
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "nobody comes back to a conversation that they never opened" \
     "${run[@]}" testServerReturns 0/1 conversation || true
+  step "a card that goes elsewhere isn't in the next column" \
+    "${run[@]}" testBoardMove 0/1 move || true
+  step "nobody else's title is made up" \
+    "${run[@]}" testBoardTwoWrite 0/1 board.update_card || true
+  step "a board that nobody takes away stays" "${run[@]}" testBoardLost 0/1 board.share || true
   step "a message that isn't an answer doesn't look like one" \
     "${run[@]}" testTalkAnswer 0/1 reply || true
   step "another emoji isn't taken for the right one" \
@@ -326,6 +348,9 @@ check_server() {
   fi
 
   "${all[@]}" "signed in" \
+    testBoardLost passed "a lost board goes, and the words for it stay" \
+    testBoardMove passed "a card is made, moved, and found with a swipe" \
+    testBoardTwoWrite passed "someone decides between two titles" \
     testServerMessage passed "they read and answer a message" \
     testServerNews passed "what somebody else writes comes in" \
     testServerReturns passed "the app opens there again, and the lists are behind it" \

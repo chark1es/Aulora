@@ -83,14 +83,19 @@ if [[ $calls ]]; then
     done
     grep -q "Mira is there" "$out/mira.txt" ||
         { echo "start.sh: Mira isn't there. She said:" >&2; cat "$out/mira.txt" >&2; exit 1; }
+else
+    # Notes, a board, and somebody who does something while the app is open. It listens where
+    # mira.mjs has LiveKit, so there is only one of them.
+    ios=$(cd "$here/../../../mobile-ios/device" && pwd)
+    node "$here/photo.mjs" "$work/photo.jpg"
+    node "$ios/sections.mjs" "$out/ids.json" "$work/photo.jpg"
+    nohup node "$ios/act.mjs" "$out/ids.json" --listen >"$out/act.txt" 2>&1 &
 fi
 
 "$here/../ready.sh" "$out"
 adb reverse tcp:38443 tcp:38443
-if [[ $calls ]]; then
-    adb reverse tcp:38444 tcp:38444
-    adb reverse tcp:38445 tcp:38445
-fi
+adb reverse tcp:38444 tcp:38444
+if [[ $calls ]]; then adb reverse tcp:38445 tcp:38445; fi
 # Named as Android names the authorities that a person installs.
 name=$(openssl x509 -in "$work/ca.pem" -noout -subject_hash_old).0
 openssl x509 -in "$work/ca.pem" -outform DER -out "$work/$name"
