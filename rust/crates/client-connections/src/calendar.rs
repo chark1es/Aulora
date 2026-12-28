@@ -576,6 +576,7 @@ pub(crate) mod tests {
             hosts: false,
             early: false,
             copied: false,
+            note: None,
         }
     }
 

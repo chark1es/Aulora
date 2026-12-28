@@ -5,11 +5,12 @@ use crate::{
 };
 use aulora_api::{
     Code, Command, Id,
-    access::RemoveChannelMember,
+    access::{Permission, Permissions, RemoveChannelMember},
     calls::{
         CallChange, CallStatus, Calls, EndCall, LeaveCall, PutOutBecause, RemoveFromCall, Silence,
     },
     meetings::*,
+    notes::{DeleteNote, GetNote},
 };
 use aulora_backend::{Ctx, Handle, Module, Result};
 use serde::{Deserialize, Serialize};
@@ -83,6 +84,87 @@ async fn a_plan_that_is_sent_twice_is_one_meeting() {
         .text("SELECT title || coalesce(description, '') FROM meetings")
         .await;
     assert!(!titles.unwrap().contains("Plan"));
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_meeting_has_one_note_that_is_found_again() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let sam = hall.person("sam").await;
+    let wish = |plan: &mut CreateMeeting| {
+        (plan.invite_only, plan.people) = (true, vec![id("theo"), id("sam")]);
+        plan.channel = None;
+    };
+    let meeting = hall.plan(&mira, wish).await;
+    let note = NoteOfMeeting {
+        meeting: meeting.clone(),
+    };
+    let get = GetMeeting {
+        meeting: meeting.clone(),
+    };
+    let bits = |list: &[Permission]| Permissions::of(list).bits();
+    let see = bits(&[Permission::ViewNotes]);
+    let make = bits(&[
+        Permission::ViewNotes,
+        Permission::CreateNotes,
+        Permission::DeleteNotes,
+    ]);
+    hall.sql(&format!(
+        "INSERT INTO roles (id, name, position, permissions) VALUES
+            ('seers', 'seers', 5, {see}), ('makers', 'makers', 6, {make});
+         INSERT INTO member_roles VALUES ('mira', 'makers'), ('theo', 'seers');"
+    ))
+    .await;
+    // The addon is off, or the right is missing.
+    assert_eq!(code(hall.run(&mira, &note).await), Code::Denied);
+    hall.addon("notes", true).await;
+    for person in [&theo, &sam] {
+        assert_eq!(code(hall.run(person, &note).await), Code::Denied);
+    }
+    assert_eq!(hall.count("SELECT count(*) FROM notes").await, 0);
+
+    let made = hall.twice(&mira, &note).await;
+    let made: Vec<_> = made.into_iter().map(Result::unwrap).collect();
+    assert_eq!(made[0], made[1]);
+    let first = hall.run(&mira, &note).await.unwrap();
+    // Theo may only read notes, and that is enough for one that is there.
+    assert_eq!(hall.run(&theo, &note).await.unwrap(), first);
+    assert_eq!(hall.count("SELECT count(*) FROM notes").await, 1);
+    let found = hall.ask(&theo, &get).await.unwrap();
+    assert_eq!(found.note, Some(first.clone()));
+    let read = GetNote {
+        note: first.clone(),
+    };
+    let read = hall.ask(&theo, &read).await.unwrap();
+    assert_eq!(read.summary.title, "Plan");
+    // Sam sees the meeting and no notes.
+    assert_eq!(hall.ask(&sam, &get).await.unwrap().note, None);
+    assert_eq!(code(hall.run(&sam, &note).await), Code::Denied);
+
+    // Without the note there can be another one.
+    let mut socket = hall.server.connect(&theo.token).await;
+    open::<Meetings>(&mut socket, "meetings").await;
+    let gone = DeleteNote {
+        note: first.clone(),
+    };
+    hall.run(&mira, &gone).await.unwrap();
+    let change: MeetingChange = event(&mut socket, "meeting").await;
+    assert_eq!(change.meeting.unwrap().note, None);
+    assert_ne!(hall.run(&mira, &note).await.unwrap(), first);
+
+    // Whoever can't see the meeting learns nothing.
+    let hidden = NoteOfMeeting {
+        meeting: hall
+            .plan(&mira, |plan| {
+                (plan.channel, plan.people) = (None, vec![id("sam")])
+            })
+            .await,
+    };
+    hall.run(&mira, &hidden).await.unwrap();
+    assert_eq!(code(hall.run(&theo, &hidden).await), Code::NotFound);
     hall.close().await;
 }
 
