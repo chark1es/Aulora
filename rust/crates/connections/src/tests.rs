@@ -585,6 +585,30 @@ fn an_account_is_connected_even_if_the_app_ends_meanwhile() {
 }
 
 #[test]
+fn whoever_opens_the_first_page_late_is_online_all_the_same() {
+    let mut app = App::online();
+    app.asked.clear();
+    app.frames.clear();
+    // The connection has said its welcome long ago, and says it to nobody again.
+    let (me, now) = (id("mira"), app.now());
+    let (services, step) =
+        Services::new(&mut app.accounts, app.number, me.clone(), Return::App, now);
+    assert!(services.is_online());
+    app.services = services;
+    app.cabinet = Cabinet::new(&me);
+    app.take(step);
+    app.settle();
+    app.links(&[github("c1")]);
+    app.answer("github.queue", queue(7));
+    assert!(app.services.github().queue().get().is_some());
+    app.snapshot(
+        "meetings",
+        meetings(&[meeting("roadmap", START + HOUR, true)]),
+    );
+    assert!(app.services.meetings().is_live());
+}
+
+#[test]
 fn a_browser_that_is_faster_than_the_disk_is_heard_all_the_same() {
     let mut app = App::online();
     let tx = go(&mut app);
