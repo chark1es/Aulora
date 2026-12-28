@@ -440,7 +440,7 @@ async fn with<T: Send + 'static>(
         let old = slot.open.take();
         let _ = tokio::task::spawn_blocking(move || drop(old)).await;
         let bytes = {
-            let _room = state.files().room().await?;
+            let _room = state.files().room(&reader.user).await?;
             load(state, reader, of).await?
         };
         let setup = desk.setup(bytes.len());

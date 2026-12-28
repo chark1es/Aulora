@@ -276,6 +276,29 @@ these are called, and this is best done together with it.
   in one build, `rustls` can't choose and ends the app at the first connection.
 - The sound and pictures of calls are encrypted by libwebrtc, which this doesn't change.
 
+## Many devices that check all their streams (M5 benchmark)
+
+A change that names nobody, such as switching calls off, concerns every socket, and each quiet one also looks every 30
+seconds. A desktop follows up to 180 streams in a large workspace. Until 28 December each stream was authorized in a
+transaction of its own. Since then a socket checks all of them in one, and channels with a few queries together.
+[Rust devices](../.github/workflows/rust-devices.yml) measures both states: how long the devices are held up, and how
+many transactions it takes. Record its numbers with the benchmark of M5.
+
+**What would be good enough**, written down before anything was measured. For 1,000 devices on a machine of CI, with
+four processors and Postgres on the same one:
+
+| Number | Good enough | Why |
+| --- | --- | --- |
+| A device is held up, 95% | 3 seconds | As long as a revoking command waits anyway. Longer looks as if the app hangs |
+| The same, all | 8 seconds | An app that sent something and hears nothing for 10 seconds takes the connection for lost and makes a new one. Then all of them would begin again |
+| Somebody else is answered meanwhile, 95% | 500 ms | One change must not slow down people who have nothing to do with it |
+| The same, all | 2 seconds | Beyond 5 the server says that it is busy |
+| Transactions at rest | 1,000 a second, one for each device | Each takes about 2 ms, so this keeps 2 of 32 connections busy. With 181 checks for each device every 30 seconds it was about 6,000 by calculation, and with one it is about 35 |
+| Closed sockets | None | The measurement fails then. A single check that waits for more than 2 seconds closes its socket |
+
+If 200 devices miss one of these, it has to be fixed before 2.0. If only 1,000 do, the largest size that holds goes into
+the guide for operators, and the fix can follow.
+
 ## The bundled push relay serves no UnifiedPush
 
 `push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
@@ -290,15 +313,38 @@ since d7bc9fa5. With an image that has that check, or with a relay in Rust:
 ## Colors of a call that aren't BT.601
 
 A picture in a call is light and color in one of several ways. All apps here read every one as BT.601 with
-light from 16 to 235, which is what they send themselves. Others don't have to: Chromium encodes whatever it
-paints, such as a canvas and probably a shared screen, in BT.709 from 0 to 255. Then 00c800 becomes 02fc00 on a
-phone, dark parts turn black and light ones white. A check on an emulator showed it.
+light from 16 to 235, which is what they send themselves. A canvas in Chromium comes in BT.709 from 0 to 255, and
+then 00c800 is 01fd00 on a phone. Dark parts have to turn black like that, and light ones white.
 
-WebRTC sends the color space along (`rtp-hdrext/color-space`, which our side offers), and its decoded frames have
-it: `webrtc::VideoFrame::color_space()`. `webrtc-sys` 0.4.2 has no function for that, so nobody in Rust can ask.
+**Who sends one:** 1.x, for a camera with a background effect (`background-effect.ts`) and for the screen that its
+desktop app shares (`desktop-display.ts`). Neither was measured. So it matters if people with 1.x and with 2.0 can
+be in one call, and as soon as a web client of 2.0 paints over a camera.
 
-- Get it from there, with a function more in `webrtc-sys`: upstream, or in a copy of our own.
-- Give it to the apps in `Planes`, with BT.601 as before if nobody says anything.
-- Use it in `rgbx` of the Android app ([canvas.rs](apps/mobile-android/src/canvas.rs)), in the iPhone's
-  buffers, and in `write_bgra` of the call engine, which the desktop uses.
-- Then the check `the other one’s camera is on the screen` can ask for the painted green too.
+**A screen shared from a browser is right.** Measured on an emulator with Android 16 at de1f48885, with a real
+`getDisplayMedia` in Chromium, as sent and as shown:
+
+| | black | white | green | gray | what Chromium says of the track |
+|---|---|---|---|---|---|
+| a tab | 000000, 000000 | ffffff, ffffff | 00c800, 00c801 | 808080, 7e817e | I420, narrow range, `bt709` |
+| a whole screen | 000000, 000002 | ffffff, ffffff | 00c800, 00c801 | 808080, 82807e | I420, narrow range, `smpte170m` |
+
+The green of the tab is what BT.601 gives, although Chromium says BT.709. Nobody has looked into why. So 2.0 gets
+no change of ours to `webrtc-sys` for this.
+
+If it is needed one day: WebRTC's decoded frames have it (`webrtc::VideoFrame::color_space()`), but `webrtc-sys`
+0.4.2 has no function for that. It would go to the apps in `Planes`, with BT.601 as before if nobody says anything,
+and from there into `rgbx` of the Android app ([canvas.rs](apps/mobile-android/src/canvas.rs)), the iPhone's
+buffers and `write_bgra` of the call engine, which the desktop uses.
+
+## Verified links that open the phone apps (A09)
+
+**Today, as in 1.x:** the browser returns from a provider to `aulora://auth/callback`. On Android another app can
+claim that scheme too, but the code in the link works once, for two minutes, and only with a verifier that never
+leaves the app that began. On the iPhone, the system gives the answer only to that app.
+
+**What verified links need:** the app lists every domain when it is built, and each of those servers publishes
+`apple-app-site-association` and `assetlinks.json`. People choose their own domains, so a build from the stores can't
+know them. A common domain of the project's would work, but every sign-in would pass through it.
+
+**Proposal:** don't build them. Take `Return::Link` and `/auth/return` out before 2.0, because no client asks for them,
+and note at A09 that they were dropped. An operator who builds their own apps could add them later.

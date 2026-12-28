@@ -626,6 +626,104 @@ async fn what_others_wrote_in_a_sheet_is_never_overwritten_unseen() {
     rig.close().await;
 }
 
+/// Whatever goes with a deletion has to be what the person saw. Each of these is asked for
+/// from a view that is older than what somebody else has just done.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_that_somebody_has_just_written_is_deleted_unseen() {
+    let Some(rig) = Rig::letters().await else {
+        return;
+    };
+    let plan = || "Plan".to_owned();
+    let row = |rows: &str| SheetEdit::RemoveRows {
+        sheet: plan(),
+        rows: rows.into(),
+    };
+    let column = SheetEdit::RemoveColumns {
+        sheet: plan(),
+        columns: "A".into(),
+    };
+    let sheet = SheetEdit::RemoveSheet { sheet: plan() };
+    let add = json!({"properties": {"sheetId": 9, "title": "Second", "index": 1,
+        "gridProperties": {"rowCount": 5, "columnCount": 5}}});
+    rig.theirs(json!({ "addSheet": add }));
+
+    // A value in the row that goes, which hasn't moved.
+    let seen = rig.read().await.revision;
+    rig.theirs(put(1, 0, "theirs"));
+    let writes = rig.writes();
+    let stale = [row("2"), row("1:3"), column.clone(), sheet.clone()];
+    for (at, step) in stale.into_iter().enumerate() {
+        let edit = rig.edit(&format!("a{at}"), &seen, vec![step]);
+        let answer = rig.send(&edit).await.unwrap();
+        let EditedGoogle::Moved { why, .. } = &answer else {
+            panic!("{answer:?}");
+        };
+        assert!(why.contains("what would be removed"), "{why}");
+    }
+    assert_eq!((rig.writes(), rig.rows()), (writes, 50));
+    // Another row of the same view can go, because all of it was seen.
+    let answer = rig.send(&rig.edit("b", &seen, vec![row("3")])).await;
+    assert!(matches!(answer, Ok(EditedGoogle::Saved { .. })));
+    assert_eq!(rig.value(1, 0), json!({"stringValue": "theirs"}));
+
+    // A note isn't shown here, and goes with its row all the same.
+    let seen = rig.read().await.revision;
+    rig.google.in_book("budget", |book| {
+        let cells = &mut book.sheets[0].cells;
+        cells.entry((4, 2)).or_default().note = Some("don't forget");
+    });
+    let answer = rig.send(&rig.edit("c", &seen, vec![row("5")])).await;
+    assert!(matches!(answer, Ok(EditedGoogle::Moved { .. })));
+
+    // Somebody writes where the person hasn't looked.
+    let part = rig.asked(Some("Plan"), Some("A1:B2"));
+    let seen = rig.world.act("mira", &part).await.unwrap().revision;
+    rig.world.server.advance(5_000);
+    rig.theirs(put(0, 8, "far away"));
+    let answer = rig.send(&rig.edit("d", &seen, vec![row("1")])).await;
+    assert!(matches!(answer, Ok(EditedGoogle::Moved { .. })));
+    // The same goes for a sheet that has more than a window shows.
+    let seen = rig.world.act("mira", &part).await.unwrap().revision;
+    rig.world.server.advance(5_000);
+    rig.theirs(put(0, 8, "farther"));
+    let answer = rig.send(&rig.edit("e", &seen, vec![sheet.clone()])).await;
+    assert!(matches!(answer, Ok(EditedGoogle::Moved { .. })));
+
+    // Another sheet has got the name of the one that the person saw. Nothing is done to it.
+    let seen = rig.read().await.revision;
+    let named = |id: i64, title: &str| {
+        let properties = json!({"sheetId": id, "title": title});
+        json!({"updateSheetProperties": {"properties": properties, "fields": "title"}})
+    };
+    rig.theirs(named(0, "Old plan"));
+    rig.theirs(named(9, "Plan"));
+    let writes = rig.writes();
+    let steps = [
+        sheet.clone(),
+        row("1"),
+        set("Plan", "C3", CellContent::Empty, text("x")),
+        SheetEdit::RenameSheet {
+            sheet: plan(),
+            name: "Other".into(),
+        },
+    ];
+    for (at, step) in steps.into_iter().enumerate() {
+        let edit = rig.edit(&format!("f{at}"), &seen, vec![step]);
+        let answer = rig.send(&edit).await.unwrap();
+        assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    }
+    assert_eq!(rig.writes(), writes);
+    // Seen as it is now, it goes.
+    let seen = rig.read().await.revision;
+    alone(&rig.send(&rig.edit("g", &seen, vec![sheet])).await.unwrap());
+    let left = rig.google.in_book("budget", |book| {
+        let titles = book.sheets.iter().map(|sheet| sheet.title.clone());
+        titles.collect::<Vec<_>>()
+    });
+    assert_eq!(left, ["Old plan"]);
+    rig.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_are_added_once_also_when_google_s_answer_is_lost() {
     let Some(rig) = Rig::letters().await else {

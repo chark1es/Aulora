@@ -244,9 +244,14 @@ impl Answer for WebhookNames {
     async fn run(self, view: &mut View) -> Result<Vec<Author>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         belongs(view.db(), &user, now).await?;
+        // A name can tell what a private channel is about.
+        let seen = visible_channels(view.db(), &user, now).await?;
+        let seen: Vec<String> = seen.into_iter().map(|(id, _)| id.into()).collect();
         sqlx::query_as::<_, (String, String)>(
-            "SELECT user_id, name FROM webhooks ORDER BY created_at DESC, id LIMIT 5000",
+            "SELECT user_id, name FROM webhooks WHERE channel_id = ANY($1)
+             ORDER BY created_at DESC, id LIMIT 5000",
         )
+        .bind(seen)
         .fetch_all(view.db())
         .await?
         .into_iter()

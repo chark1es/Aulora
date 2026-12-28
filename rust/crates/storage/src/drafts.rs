@@ -1,7 +1,7 @@
 //! Unsent text that every view of a conversation shares, and window layouts.
 use crate::{
     Error, Result, Store,
-    backend::Write,
+    backend::{Range, Write},
     codec::{Reader, Writer},
     store::{DRAFT, WINDOW},
 };
@@ -16,6 +16,15 @@ pub struct Draft {
     /// Grows with every change, including a clear. Zero means never saved.
     pub revision: u64,
     pub text: String,
+}
+
+/// All drafts of one stream, from [`Store::drafts`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Drafts {
+    /// In no order. Those that were cleared aren't among them.
+    pub texts: Vec<String>,
+    /// Others are there too, and can't be read.
+    pub damaged: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +70,16 @@ pub struct Window {
     pub tabs: Vec<Descriptor>,
 }
 
+fn opened(record: &[u8]) -> Result<Draft> {
+    let mut input = Reader::new(record);
+    let draft = Draft {
+        revision: input.u64()?,
+        text: input.string()?,
+    };
+    input.end()?;
+    Ok(draft)
+}
+
 const MAX_WINDOWS: usize = 32;
 const MAX_TABS: usize = 512;
 const MAX_LAYOUT: usize = 64 * 1024;
@@ -72,33 +91,39 @@ impl Store {
         self.stored_draft(stream, slot)
     }
 
-    /// The texts in all slots of a stream that have one. Which slot each is from isn't stored.
-    pub fn drafts(&self, stream: &str) -> Result<Vec<String>> {
-        self.readable()?;
-        self.available(stream)?;
-        let mut texts = vec![];
-        for (_, record) in self.read_all(DRAFT, self.scope("drafts", stream)?)? {
-            let mut input = Reader::new(&record);
-            input.u64()?;
-            texts.push(input.string()?);
-            input.end()?;
-        }
-        texts.retain(|text| !text.is_empty());
-        Ok(texts)
-    }
-
     fn stored_draft(&self, stream: &str, slot: &str) -> Result<Draft> {
         let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
         let Some((_, record)) = self.read(&at)? else {
             return Ok(Draft::default());
         };
-        let mut input = Reader::new(&record);
-        let draft = Draft {
-            revision: input.u64()?,
-            text: input.string()?,
-        };
-        input.end()?;
-        Ok(draft)
+        opened(&record)
+    }
+
+    /// The text of every slot of this stream, for a feature that keeps one draft for each thing
+    /// that it does and has to find all of them after a restart. The names of the slots aren't
+    /// known here, so say in the text what it is.
+    pub fn drafts(&self, stream: &str) -> Result<Drafts> {
+        const PAGE: usize = 256;
+        self.readable()?;
+        self.available(stream)?;
+        let scope = self.scope("drafts", stream)?;
+        let (mut range, mut found) = (Range::first(PAGE), Drafts::default());
+        loop {
+            let page = self.backend.list(DRAFT, &scope, range)?;
+            for cell in &page {
+                // One that is damaged doesn't cost the others.
+                let draft = self.open_cell(DRAFT, scope, cell);
+                match draft.and_then(|record| opened(&record)) {
+                    Ok(draft) if draft.text.is_empty() => {}
+                    Ok(draft) => found.texts.push(draft.text),
+                    Err(_) => found.damaged = true,
+                }
+            }
+            match page.last() {
+                Some(last) if page.len() == PAGE => range.from = Some((last.position, last.key)),
+                _ => return Ok(found),
+            }
+        }
     }
 
     fn draft_write(&self, stream: &str, slot: &str, draft: &Draft) -> Result<Write> {

@@ -1406,6 +1406,69 @@ async fn what_waits_is_the_same_on_every_device() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn calls_of_one_person_in_one_place_are_one_entry() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let (_, token) = world.server.sign_in("mira").await;
+    let missed = async |call: &str, by: &str, channel: &str| {
+        world.server.advance(1);
+        let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+        let entry = super::Entry {
+            kind: NoticeKind::MissedCall,
+            subject: &id(call),
+            channel: Some(&id(channel)),
+            deed: Deed::Missed,
+            by: Some(&id(by)),
+        };
+        super::wait_for(&mut ctx, &entry, &[id("mira")])
+            .await
+            .unwrap();
+        ctx.commit().await.unwrap();
+    };
+    let calls = async || {
+        let all = world.list(&token).await.into_iter();
+        all.map(|one| (one.subject.to_string(), one.count, one.seen))
+            .collect::<Vec<_>>()
+    };
+    let is = |call: &str, count: u32, seen: bool| (call.to_owned(), count, seen);
+    for call in ["call-1", "call-2", "call-3"] {
+        missed(call, "theo", "general").await;
+    }
+    // It is told of once more, and is still the same call.
+    missed("call-3", "theo", "general").await;
+    let first = world.list(&token).await.remove(0).id;
+    missed("call-4", "zoe", "general").await;
+    missed("call-5", "theo", "vault").await;
+    let expected = [
+        is("call-5", 1, false),
+        is("call-4", 1, false),
+        is("call-3", 3, false),
+    ];
+    assert_eq!(calls().await, expected);
+    // It counts from the last time that she looked.
+    let see = SeeForYou {
+        entries: None,
+        until: world.server.now(),
+    };
+    world.run("mira", see).await.unwrap();
+    missed("call-6", "theo", "general").await;
+    let expected = [
+        is("call-6", 1, false),
+        is("call-5", 1, true),
+        is("call-4", 1, true),
+    ];
+    assert_eq!(calls().await, expected);
+    assert_eq!(world.list(&token).await[0].id, first);
+    // Nobody can call back who has no account any more.
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    ctx.account_ended(&id("theo")).await.unwrap();
+    ctx.commit().await.unwrap();
+    assert_eq!(calls().await, [is("call-4", 1, true)]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_list_has_only_what_someone_may_see_now() {
     let Some(world) = world().await else {
         return;
@@ -1549,9 +1612,9 @@ async fn the_list_keeps_the_newest_and_not_forever() {
     let now = world.server.now();
     let fill = |user: &str, count: usize| {
         format!(
-            "INSERT INTO for_you (id, user_id, kind, subject, channel_id, deed, at)
+            "INSERT INTO for_you (id, user_id, kind, subject, channel_id, deed, actor, at)
              SELECT '{user}-' || n, '{user}', 'missed_call', 'call-' || n, 'general', 'missed',
-                {now} + n FROM generate_series(1, {count}) n"
+                'caller-' || n, {now} + n FROM generate_series(1, {count}) n"
         )
     };
     let most = MAX_FOR_YOU;
@@ -2146,5 +2209,29 @@ async fn a_relay_that_knows_no_silent_push_is_left_alone_for_a_day() {
     let off = "SELECT count(*) FROM silent_relay WHERE off_until > ";
     let off = world.count(&format!("{off}{}", world.server.now())).await;
     assert_eq!(off, 0);
+    world.server.close().await;
+}
+
+/// Each such wake takes a worker's time from everybody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_never_answers_is_left_alone_for_a_while() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["zoe"]).await;
+    world.services.set("zoe", Answer::Broken);
+    for subject in ["m1", "m2", "m3"] {
+        assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);
+    }
+    assert!(world.wakes(message("m4", members())).await.is_empty());
+    // It gets another chance, and once it answers it counts as well again.
+    world.server.advance(15 * MINUTE);
+    world.services.set("zoe", Answer::Status(201));
+    assert_eq!(world.wakes(message("m5", members())).await, ["zoe"]);
+    world.services.set("zoe", Answer::Broken);
+    for subject in ["m6", "m7", "m8"] {
+        assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);
+    }
+    assert!(world.wakes(message("m9", members())).await.is_empty());
     world.server.close().await;
 }

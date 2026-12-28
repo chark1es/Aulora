@@ -216,6 +216,7 @@ async fn refresh(run: &Run) -> Result<()> {
 pub(super) struct Refresh {}
 impl Job for Refresh {
     const KIND: &'static str = "licensing.refresh";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(30 * 60));
 
     fn periodic() -> Option<Self> {
@@ -232,6 +233,7 @@ impl Job for Refresh {
 pub(super) struct Now {}
 impl Job for Now {
     const KIND: &'static str = "licensing.refresh_now";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         refresh(run).await

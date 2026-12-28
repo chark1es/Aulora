@@ -198,10 +198,15 @@ const HER_GREEN: u32 = 0x00_c800;
 /// Waits until her camera's green is on the screen, and not only a place for it. It has to be that
 /// very green, but for what two conversions and the encoder take away.
 fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
-    sees_color(phone, when, |now| {
-        let parts = now.to_be_bytes().into_iter().zip(HER_GREEN.to_be_bytes());
-        parts.map(|(now, wanted)| now.abs_diff(wanted)).max() <= Some(8)
-    })
+    sees_color(phone, when, |now| steps(now, HER_GREEN) <= CLOSE)
+}
+
+/// How many steps of 255 a color may be off.
+const CLOSE: u8 = 8;
+
+fn steps(one: u32, other: u32) -> u8 {
+    let parts = one.to_be_bytes().into_iter().zip(other.to_be_bytes());
+    parts.fold(0, |most, (one, other)| most.max(one.abs_diff(other)))
 }
 
 fn sees_color(phone: &Phone, when: &str, is_it: impl Fn(u32) -> bool) -> Outcome<Node> {
@@ -281,9 +286,9 @@ pub fn sees(phone: &Phone) -> Outcome {
     })?;
     sees_her(phone, HER)?;
 
-    // Whatever a browser paints, such as a shared screen, comes in BT.709 from 0 to 255. It says
-    // so, but LiveKit's Rust part doesn't pass that on. So this isn't her green yet, and only the
-    // report says what it is: BACKLOG.md, “Colors of a call that aren't BT.601”.
+    // A canvas comes in BT.709 from 0 to 255, and LiveKit's Rust part doesn't pass that on. So
+    // this isn't her green, and only the report says what it is: BACKLOG.md, “Colors of a call
+    // that aren't BT.601”.
     mira("canvas")?;
     let place = sees_color(phone, "painted", |now| {
         let [_, red, green, blue] = now.to_be_bytes();
@@ -331,8 +336,9 @@ fn four_colors(phone: &Phone, size: (f64, f64)) -> Outcome<Vec<u32>> {
     seen.map_err(|error| format!("the last ones were {last:06x?}: {error}"))
 }
 
-/// What becomes of the colors of a screen that somebody shares from a browser. This only
-/// measures: BACKLOG.md, “Colors of a call that aren't BT.601”, says what depends on it.
+/// A tab and a whole screen that somebody shares from a browser. They have the right colors: at
+/// most 2 steps off when that was measured. BACKLOG.md, “Colors of a call that aren't BT.601”, has
+/// the numbers.
 pub fn colors(phone: &Phone) -> Outcome {
     begins(phone)?;
     press_row(phone, HER_ROW)?;
@@ -350,17 +356,18 @@ pub fn colors(phone: &Phone) -> Outcome {
         let size = size.ok_or_else(|| format!("nobody knows how large it is: {shared}"))?;
         let seen = four_colors(phone, size)?;
         phone.picture(&format!("shared-{wish}"))?;
+        let mut most = 0;
         let each = COLORS.iter().zip(&seen).map(|(sent, seen)| {
-            let parts = sent.to_be_bytes().into_iter().zip(seen.to_be_bytes());
-            let off = parts.map(|(sent, seen)| sent.abs_diff(seen)).max();
-            format!("{sent:06x} is {seen:06x}, {} off", off.unwrap_or(0))
+            let off = steps(*sent, *seen);
+            most = most.max(off);
+            format!("{sent:06x} is {seen:06x}, {off} off")
         });
+        let each = each.collect::<Vec<_>>().join("; ");
         phone.note(&format!(
-            "a {name} that a browser shares, as {}: {}. It writes it as {}",
-            shared["surface"],
-            each.collect::<Vec<_>>().join("; "),
-            shared["written"]
+            "a {name} that a browser shares, as {}: {each}. It writes it as {}",
+            shared["surface"], shared["written"]
         ))?;
+        ensure!(most <= CLOSE, "the colors of a {name} are wrong: {each}");
         mira("leave")?;
         phone.until("end of her screen", 20, || {
             Ok((!phone.shows(HER_SCREEN)?).then_some(()))
@@ -487,8 +494,8 @@ pub fn shares(phone: &Phone) -> Outcome {
     until_records(phone, false)
 }
 
-/// Theo's camera goes on after two questions, films with either side however the phone is held,
-/// and goes off with the app.
+/// Theo's camera goes on after Android's own question, films with either side however the phone is
+/// held, and goes off with the app.
 pub fn shows(phone: &Phone) -> Outcome {
     begins(phone)?;
     press_row(phone, HER_ROW)?;
@@ -500,10 +507,16 @@ pub fn shows(phone: &Phone) -> Outcome {
     until_she_sees(phone, "no camera yet", is_dark)?;
 
     press_button(phone, "Turn camera on")?;
-    // Nobody has told this app yet whether they hid their room in 1.x, so it asks.
-    phone.find("Turn on the camera?")?;
+    // 1.x was never on this phone, so nobody hid their room there, and the app has nothing to ask
+    // itself. Its tests have the other cases. This would wait in vain behind a question of its own.
+    phone.until("Android's question about the camera", 15, || {
+        let nodes = phone.nodes(None)?;
+        let is_there = nodes
+            .iter()
+            .any(|node| node.label().contains("take pictures"));
+        Ok(is_there.then_some(()))
+    })?;
     until_she_sees(phone, "no camera before the answer", is_dark)?;
-    press_button(phone, "Turn on the camera anyway")?;
     answer(phone, "camera", true)?;
     phone.find("Turn camera off")?;
     until_she_sees(phone, "the front camera, upright", |now| films(now, true))?;

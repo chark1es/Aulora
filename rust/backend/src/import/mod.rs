@@ -193,6 +193,13 @@ pub async fn open(state: &State) -> anyhow::Result<bool> {
     .bind(state.now())
     .fetch_optional(state.pool())
     .await?;
+    if rehearsal.is_none() && origin(state.pool()).await?.is_some() {
+        // It was verified when this server began to start.
+        bail!(
+            "the import from 1.x is being verified again. Start the server once that is done. \
+             The old server is still the real one"
+        );
+    }
     Ok(rehearsal != Some(true))
 }
 

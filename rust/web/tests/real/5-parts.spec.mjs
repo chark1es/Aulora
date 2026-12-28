@@ -19,7 +19,9 @@ test.describe("without a service worker", () => {
   test("the first screen comes without the parts, and they follow", async ({ owner }) => {
     const page = await owner.open("/chat");
     await expect(heading(page)).toHaveText("Chat");
-    expect(await loaded(page)).toEqual([]);
+    // The start page draws only one of them itself.
+    const early = await loaded(page);
+    expect(early.filter((name) => name !== "threads" && !name.startsWith("chunk_"))).toEqual([]);
     await expect
       .poll(async () => (await loaded(page)).sort())
       .toEqual(expect.arrayContaining(["admin", "people", "settings", "sign_in"]));
@@ -34,12 +36,14 @@ test.describe("without a service worker", () => {
   test("a part that can't be loaded says so, and can be tried again", async ({ owner }) => {
     await stage(owner.context, "lose", { file: "part-" });
     const page = await owner.open("/chat");
+    // The list of threads is in a part, and the channels are there without it.
+    await expect(failed(view(page))).toBeVisible();
     await rail(page).getByRole("link", { name: "Settings" }).click();
     await expect(heading(page)).toHaveText("Settings");
-    await expect(failed(page)).toBeVisible();
+    await expect(failed(view(page))).toBeVisible();
     await expect(view(page).getByRole("button", { name: "Reload" })).toBeVisible();
     await view(page).getByRole("button", { name: "Try again" }).click();
-    await expect(failed(page)).toBeVisible();
+    await expect(failed(view(page))).toBeVisible();
     // The rest of the client goes on.
     await rail(page).getByRole("link", { name: /^Chat/ }).click();
     await expect(heading(page)).toHaveText("Chat");
@@ -47,8 +51,94 @@ test.describe("without a service worker", () => {
     await stage(owner.context, "lose");
     await view(page).getByRole("button", { name: "Try again" }).click();
     await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
-    await expect(failed(page)).toHaveCount(0);
+    await expect(failed(view(page))).toHaveCount(0);
     await expect(heading(page)).toBeFocused();
+  });
+
+  test("on a slow connection, one's threads have their place from the beginning", async ({
+    owner,
+    newChannel,
+  }) => {
+    const id = await newChannel("slow");
+    const root = await owner.say(id, "Who brings the ladder?");
+    await owner.say(id, "Theo does", { thread: root.id });
+    // First the part is on its way, and then the list.
+    const letThrough = [];
+    for (const file of [/\/assets\/part-threads\./, /\/v2\/query\/chat\.threads$/]) {
+      const gate = new Promise((open) => letThrough.push(open));
+      await owner.context.route(file, async (route) => {
+        await gate;
+        await route.continue();
+      });
+    }
+    const page = await owner.open("/chat");
+    const threads = view(page).getByRole("region", { name: "Your threads" });
+    await expect(threads.getByRole("heading", { name: "Your threads" })).toBeVisible();
+    await expect(threads.getByText("Loading…")).toBeVisible();
+    await expect(page.locator(`a[href="/chat/${id}"]:visible`)).toHaveCount(1);
+    /** Where everything stands that has to stay there. */
+    const places = () =>
+      page.evaluate(() => {
+        const seen = "[data-view]:not([inert]) :is(h1, h2, .directory a), .pane:not([hidden]) :is(h2, a)";
+        const all = [...document.querySelectorAll(seen)].filter((one) => one.checkVisibility());
+        return all.map((one) => {
+          const { x, y } = one.getBoundingClientRect();
+          // A link gets the number of its messages later, which moves nothing.
+          const name = one.getAttribute("href") ?? one.textContent.trim();
+          return `${name} ${Math.round(x)} ${Math.round(y)}`;
+        });
+      });
+    const words = () => threads.getByText("Loading…").boundingBox();
+    const [before, wait] = [await places(), await words()];
+    expect(before.some((one) => one.startsWith("Your threads"))).toBe(true);
+    const asked = page.waitForRequest(/\/v2\/query\/chat\.threads$/);
+    letThrough[0]();
+    await asked;
+    await expect(threads.getByText("Loading…")).toBeVisible();
+    expect(await words()).toEqual(wait);
+    expect(await places()).toEqual(before);
+    letThrough[1]();
+    await expect(threads).toContainText("Who brings the ladder?");
+    await expect(threads.getByText("Loading…")).toHaveCount(0);
+    expect(await places()).toEqual(before);
+  });
+
+  test("a search before its index goes on says so and waits", async ({ owner, newChannel }) => {
+    const id = await newChannel("search-early");
+    const word = `Lantern${Date.now()}`;
+    await owner.say(id, `${word} in the shed`);
+    let letThrough;
+    const gate = new Promise((open) => (letThrough = open));
+    await owner.context.route(/\/assets\/part-threads\./, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    // The open channel keeps its own messages in the index.
+    const page = await owner.open(`/chat/${id}`);
+    await expect(view(page).getByText(`${word} in the shed`)).toBeVisible();
+    await view(page).getByRole("button", { name: "Search here" }).click();
+    const search = page.getByRole("dialog", { name: "Search in this channel" });
+    await search.getByRole("textbox", { name: "Words" }).fill(word);
+    await page.keyboard.press("Enter");
+    await expect(search.getByText("Getting the search ready…")).toBeVisible();
+    letThrough();
+    await expect(search.getByRole("article")).toContainText(`${word} in the shed`);
+    await expect(search.getByText("Getting the search ready…")).toHaveCount(0);
+  });
+
+  test("a search goes on without what fills its index", async ({ owner, newChannel }) => {
+    const id = await newChannel("search-old");
+    const word = `Kettle${Date.now()}`;
+    await owner.say(id, `${word} on the stove`);
+    await stage(owner.context, "lose", { file: "part-threads" });
+    const page = await owner.open(`/chat/${id}`);
+    await expect(view(page).getByText(`${word} on the stove`)).toBeVisible();
+    await view(page).getByRole("button", { name: "Search here" }).click();
+    const search = page.getByRole("dialog", { name: "Search in this channel" });
+    await search.getByRole("textbox", { name: "Words" }).fill(word);
+    await page.keyboard.press("Enter");
+    await expect(search.getByRole("article")).toContainText(`${word} on the stove`);
+    await expect(search.getByText(/^New messages can't be added to the search right now/)).toBeVisible();
   });
 
   test("a part that was cut off while it was loaded ahead comes when it is needed", async ({
@@ -64,6 +154,61 @@ test.describe("without a service worker", () => {
     // Nobody has to try again by hand.
     await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
     await expect(failed(page)).toHaveCount(0);
+  });
+
+  test("nothing that is typed gets lost while a part is on its way", async ({ owner }) => {
+    // What the searches show stays away until the test lets it through.
+    const letThrough = {};
+    for (const part of ["dialogs", "jump"]) {
+      const gate = new Promise((open) => (letThrough[part] = open));
+      await owner.context.route(new RegExp(`/assets/part-${part}\\.`), async (route) => {
+        await gate;
+        await route.continue();
+      });
+    }
+    const page = await owner.open("/chat");
+    const button = (name) => page.getByRole("button", { name }).filter({ visible: true });
+    await button("Search messages").click();
+    const search = page.getByRole("dialog", { name: "Search messages" });
+    await expect(search.getByRole("textbox", { name: "Words" })).toBeFocused();
+    await page.keyboard.type("nobody wrote this");
+    await page.keyboard.press("Enter");
+    await expect(search.getByText("Loading…")).toBeVisible();
+    letThrough.dialogs();
+    // It was asked for before anything could show it.
+    await expect(search.getByText("Nothing found.")).toBeVisible();
+    await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("nobody wrote this");
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveCount(0);
+
+    await page.keyboard.press(await button(/^Go to/).getAttribute("aria-keyshortcuts"));
+    const jump = page.getByRole("dialog", { name: "Go to" });
+    await expect(jump.getByRole("combobox")).toBeFocused();
+    await page.keyboard.type("setti");
+    letThrough.jump();
+    await expect(jump.getByRole("option", { selected: true })).toContainText("Settings");
+    await expect(jump.getByRole("combobox")).toHaveValue("setti");
+    await page.keyboard.press("Enter");
+    await expect(heading(page)).toHaveText("Settings");
+  });
+
+  test("a dialog that can't be loaded says so, and the next click opens it", async ({ owner }) => {
+    await stage(owner.context, "lose", { file: "part-dialogs" });
+    const page = await owner.open("/chat");
+    const list = page.getByRole("navigation", { name: "Channels" });
+    const button = list.getByRole("button", { name: "New channel" });
+    await button.click();
+    await expect(failed(page)).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await stage(owner.context, "lose");
+    await button.click();
+    const name = page.getByRole("dialog").getByRole("textbox", { name: "Name" });
+    await expect(name).toBeFocused();
+    // It stays from then on, also without a connection.
+    await page.keyboard.press("Escape");
+    await stage(owner.context, "lose", { file: "part-" });
+    await button.click();
+    await expect(name).toBeFocused();
   });
 
   test("a browser that is too old is told so", async ({ page }) => {
@@ -109,6 +254,31 @@ test.describe("without a service worker", () => {
     await stage(owner.context, "lose");
     await view(page).getByRole("button", { name: "Try again" }).click();
     await expect(view(page).getByRole("region", { name: "Oil the hinges" })).toBeVisible();
+    await owner.run("board.delete", { board });
+  });
+
+  test("a card is read without what changes it, which can be loaded later", async ({ owner }) => {
+    await owner.run("access.set_addon", { addon: "kanban", enabled: true });
+    const board = await owner.run("board.create", { name: "Tools" });
+    const title = "Oil the hinges";
+    const card = await owner.run("board.create_card", { board, column: "todo", title });
+    await owner.run("board.update_card", { card, revision: 0, notes: "With the thin oil" });
+    await stage(owner.context, "lose", { file: "part-board_tools" });
+    const page = await owner.open(`/board/${board}/card/${card}`);
+    const sheet = view(page).getByRole("region", { name: title });
+    await expect(sheet.getByText("With the thin oil")).toBeVisible();
+    await expect(sheet.getByRole("textbox", { name: "Comment on this card" })).toBeVisible();
+    await sheet.getByRole("button", { name: "Edit the description" }).click();
+    await expect(failed(page)).toBeVisible();
+    await stage(owner.context, "lose");
+    await sheet.getByRole("button", { name: "Try again" }).click();
+    const words = sheet.getByRole("textbox", { name: "Description, with Markdown" });
+    await expect(words).toHaveValue("With the thin oil");
+    await expect(words).toBeFocused();
+    await sheet.getByRole("button", { name: "Discard my changes" }).click();
+    await sheet.getByRole("button", { name: "Choose people" }).click();
+    const dialog = page.getByRole("dialog", { name: "Who works on this card?" });
+    await expect(dialog.getByRole("textbox", { name: "Find by name" })).toBeVisible();
     await owner.run("board.delete", { board });
   });
 

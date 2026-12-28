@@ -12,13 +12,16 @@ mod server;
 mod timeline;
 mod typing;
 
-use std::time::Instant;
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use crate::{
     android::{Bundle, Instrumentation},
-    phone::{Outcome, Phone},
+    phone::{APP, Outcome, Phone},
 };
 
 type Check = fn(&Phone) -> Outcome;
@@ -248,6 +251,13 @@ pub fn run(
                 failed += 1;
                 let file = format!("/data/local/tmp/aulora-failure-{failed}.png");
                 let _ = phone.shell(&format!("screencap -p {file}"));
+                if suite != "trial" {
+                    // A question of Android's can lie over the app. Then Android takes a second to
+                    // clear it away, and ends whatever process the app has by that time, which
+                    // would be the next check's.
+                    let _ = phone.shell(&format!("pm clear {APP}"));
+                    sleep(Duration::from_secs(3));
+                }
                 format!("FAIL {name} ({seconds} s): {error}\n")
             }
         };

@@ -314,10 +314,13 @@ mod native {
             profile: ShareProfile,
             sink: ShareSink,
         ) -> Result<Capture, ShareError> {
-            let permit = PERMIT.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let mut place = PERMIT.lock().unwrap_or_else(PoisonError::into_inner);
             // It was given back meanwhile.
-            let permit = permit.ok_or(ShareError::Cancelled)?;
+            let permit = place.take().ok_or(ShareError::Cancelled)?;
+            // Before anybody else can see that it is gone from there: the call can end right now,
+            // and whoever gives it back then has to know that this has it.
             RUNS.store(true, Ordering::Release);
+            drop(place);
             let (orders, heard) = channel();
             let projection = Arc::new(permit.projection);
             let own = Arc::clone(&projection);

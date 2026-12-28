@@ -437,15 +437,14 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - It goes on for ten seconds behind the home screen, where Android takes the microphone from other apps.
 - After leaving, the other person is alone, and the app holds neither the sound nor its service.
 - The very color of the other person's camera is on the screen, also after someone has turned the phone, and in the
-  small window that stays over other apps. What a browser paints itself still looks too bright: the report says how
-  much, and [the backlog](../../BACKLOG.md) why.
-- The phone's own camera asks first. The other person sees it from either side, the right way up however the phone
-  is held, and it goes off when someone leaves the app.
+  small window that stays over other apps.
+- The phone's own camera stays off until Android's question is answered. The other person sees it from either side, the
+  right way up however the phone is held, and it goes off when someone leaves the app.
 - Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android
   itself says that nothing is recorded before or afterwards.
 - A call that comes in is answered on its card.
-- A tab and a whole screen that somebody shares from a browser are on the phone, in full. The report says how far
-  black, white, a green and a gray are from what they were there.
+- A tab and a whole screen that somebody shares from a browser are on the phone, in full, and black, white, a green
+  and a gray are what they were there.
 
 Every one of these is also looked at in its opposite state, so a check that always says yes would fail. Whether a tone
 can really be heard is only noted: the emulator's microphone has never heard anything, so that needs two phones.

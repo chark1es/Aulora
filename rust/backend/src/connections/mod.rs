@@ -471,6 +471,7 @@ pub(crate) struct Check {
 }
 impl Job for Check {
     const KIND: &'static str = "connections.check";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         // Asking is enough: `call` notes it if the grant is gone.

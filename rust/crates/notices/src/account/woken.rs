@@ -47,6 +47,11 @@ impl One {
             NoticeKind::Card => accounts.ask(number, &board::GetCard { card: subject }),
             NoticeKind::Review => accounts.ask(number, &github::GetWaiting { entry: subject }),
             NoticeKind::Connection => accounts.ask(number, &Connections {}),
+            // These wake nobody.
+            NoticeKind::File => {
+                cx.step.woken.push((wake, Outcome::Nothing));
+                return;
+            }
         };
         match asked {
             Some((ticket, dos)) => {
@@ -213,6 +218,7 @@ impl One {
                 let place = Place::Connections;
                 Some(self.say(lost(one)?, Kind::Connection, reason, place, what))
             }
+            NoticeKind::File => None,
         }
     }
 }

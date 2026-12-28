@@ -33,6 +33,8 @@ use crate::calling::{Act, Sound};
 struct Recorder {
     runs: Arc<AtomicUsize>,
     all: Arc<Mutex<Vec<(SourceId, ShareSink)>>>,
+    /// How long the system takes to begin.
+    takes: Duration,
 }
 
 impl ShareHost for Recorder {
@@ -55,6 +57,7 @@ impl ShareHost for Recorder {
         sink: ShareSink,
     ) -> Result<Capture, ShareError> {
         self.all.lock().unwrap().push((source, sink));
+        thread::sleep(self.takes);
         self.runs.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(Opened(Arc::clone(&self.runs))))
     }
@@ -108,7 +111,10 @@ impl Phone {
 
 /// Mira and Theo are in a call, and Mira's app can share.
 fn connected() -> (Phone, Recorder) {
-    let recorder = Recorder::default();
+    connected_with(Recorder::default())
+}
+
+fn connected_with(recorder: Recorder) -> (Phone, Recorder) {
     let own = recorder.clone();
     let phone = in_a_call(
         move |hosts| Hosts {
@@ -232,6 +238,9 @@ fn an_answer_that_nobody_waits_for_records_nothing() {
         ("the call ended", |phone| {
             phone.share_screen(true);
             phone.changed(Value::Null);
+            phone.until("the end of the call", |phone| {
+                phone.client.call().is_none_or(|call| !call.is_on())
+            });
         }),
         ("they may not any more", |phone| {
             phone.share_screen(true);
@@ -262,6 +271,42 @@ fn an_answer_that_nobody_waits_for_records_nothing() {
         phone.settles();
         assert!(recorder.was_never(), "{why}");
     }
+}
+
+/// The engine hears of the end in a thread of its own, so a yes can still count when the call is
+/// over already, and the recording can begin while the end arrives. Nothing goes on after that.
+#[test]
+fn a_recording_that_begins_as_the_call_ends_is_stopped() {
+    let ends = |phone: &mut Phone, recorder: &Recorder| {
+        phone.until("the end of the call", |phone| {
+            phone.client.call().is_none_or(|call| !call.is_on())
+        });
+        // Longer than any of them takes to begin.
+        phone.settles();
+        phone.until("the end of the recording", |_| !recorder.is_running());
+        assert_ne!(phone.shares(), Some(true));
+        phone.settles();
+        assert!(!recorder.is_running());
+    };
+    let slow = || Recorder {
+        takes: Duration::from_millis(50),
+        ..Recorder::default()
+    };
+    // Which of the two the engine reads first is up to it.
+    for _ in 0..10 {
+        let (mut phone, recorder) = connected_with(slow());
+        phone.share_screen(true);
+        phone.changed(Value::Null);
+        phone.answer_screen(true);
+        ends(&mut phone, &recorder);
+    }
+    // The system is just beginning with it.
+    let (mut phone, recorder) = connected_with(slow());
+    phone.share_screen(true);
+    assert!(phone.answer_screen(true));
+    phone.until("the recording to begin", |_| !recorder.was_never());
+    phone.changed(Value::Null);
+    ends(&mut phone, &recorder);
 }
 
 /// On a desktop it's the same: whoever shares takes the place of whoever did.

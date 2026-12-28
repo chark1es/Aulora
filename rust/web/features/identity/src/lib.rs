@@ -11,6 +11,7 @@ mod security;
 mod server;
 mod sessions;
 mod sign_in;
+mod status;
 mod visits;
 pub use account::{Account, account};
 pub use act::{act, run, with_proof};
@@ -19,6 +20,7 @@ pub use server::{MailPage, SignInPage, unfinished};
 pub(crate) use sessions::NOTHING;
 pub use sessions::{moment, sign_out};
 pub use sign_in::{Recovery, sign_in};
+pub use status::StatusForm;
 pub use visits::{arrive, finish_visit};
 
 use aulora_web_shell::{Part, Shell};

@@ -2,15 +2,15 @@
 
 use aulora_account::{Do, Now as Clock};
 use aulora_api::notes::{
-    ArchiveNote, CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteNote, DeleteTag,
-    MoveFolder, RenameFolder, UpdateTag,
+    ArchiveNote, CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteNote, DeleteTag, Folder,
+    MoveFolder, RenameFolder,
 };
-use aulora_client_notes::Which;
-use aulora_notebook::{Act as Command, Against, Doing, Notebook, Now, Out};
+use aulora_client_notes::{Retag, Shelves, Which};
+use aulora_notebook::{Act as Command, Against, Doing, Notebook, Now, Out, words};
 
 use super::{
     Act, Name, Pane, Seen, Sure,
-    desks::{After, is_note},
+    desks::{After, Began, Naming, is_note},
 };
 use crate::{Client, chat::Hint, rows::List, view::View};
 
@@ -22,40 +22,80 @@ fn is_target(pane: &crate::Pane) -> bool {
     matches!(pane, crate::Pane::Notes(Pane::Into(_)))
 }
 
-/// What the server is asked for a name that someone gave.
-fn command(name: &Name, text: String, color: String) -> Command {
-    match name {
-        Name::Note(which) => {
-            let (folder, tags) = match which {
-                Which::Folder(folder) => (Some(folder.clone()), vec![]),
-                Which::Tag(tag) => (None, vec![tag.clone()]),
-                Which::All | Which::Unfiled | Which::Archived => (None, vec![]),
-            };
-            CreateNote {
-                title: text,
-                body: String::new(),
-                folder,
-                tags,
+/// What comes of a name that someone is done with.
+pub(super) enum Change {
+    Unnamed,
+    /// Somebody deleted it before someone began.
+    Gone,
+    /// It is that way already.
+    Nothing,
+    Send(Command),
+    /// Somebody else has changed the same meanwhile. That in words, and the command that
+    /// replaces it. Ask first.
+    Contested(String, Command),
+}
+
+impl Naming {
+    pub(super) fn change(&self, book: &Notebook) -> Change {
+        let name = self.text.trim().to_owned();
+        if name.is_empty() {
+            return Change::Unnamed;
+        }
+        Change::Send(match &self.name {
+            Name::Note(which) => {
+                let (folder, tags) = match which {
+                    Which::Folder(folder) => (Some(folder.clone()), vec![]),
+                    Which::Tag(tag) => (None, vec![tag.clone()]),
+                    Which::All | Which::Unfiled | Which::Archived => (None, vec![]),
+                };
+                CreateNote {
+                    title: name,
+                    body: String::new(),
+                    folder,
+                    tags,
+                }
+                .into()
             }
-            .into()
-        }
-        Name::Folder(parent) => CreateFolder {
-            name: text,
-            parent: parent.clone(),
-        }
-        .into(),
-        Name::Rename(folder) => RenameFolder {
-            folder: folder.clone(),
-            name: text,
-        }
-        .into(),
-        Name::Tag => CreateTag { name: text, color }.into(),
-        Name::EditTag(tag) => UpdateTag {
-            tag: tag.clone(),
-            name: Some(text),
-            color: Some(color),
-        }
-        .into(),
+            Name::Folder(parent) => CreateFolder {
+                name,
+                parent: parent.clone(),
+            }
+            .into(),
+            Name::Tag => CreateTag {
+                name,
+                color: self.color.clone(),
+            }
+            .into(),
+            Name::Rename(_) | Name::EditTag(_) => {
+                return match (&self.began, book.shelves()) {
+                    (Began::Folder(seen), Some(all)) => rename(seen, name, all),
+                    (Began::Tag(seen), Some(all)) => match all.retag(seen, &name, &self.color) {
+                        Retag::Send(command) => Change::Send(command.into()),
+                        Retag::Nothing => Change::Nothing,
+                        Retag::Contested(now, command) => {
+                            Change::Contested(words::retagged(&now), command.into())
+                        }
+                    },
+                    _ => Change::Gone,
+                };
+            }
+        })
+    }
+}
+
+fn rename(seen: &Folder, name: String, all: &Shelves) -> Change {
+    let since = all.folder_since(seen);
+    if name == since.renamed.unwrap_or(&seen.name) {
+        return Change::Nothing;
+    }
+    let command = RenameFolder {
+        folder: seen.id.clone(),
+        revision: since.revision,
+        name,
+    };
+    match since.renamed {
+        Some(other) => Change::Contested(words::renamed(other), command.into()),
+        None => Change::Send(command.into()),
     }
 }
 
@@ -190,9 +230,15 @@ impl Client {
                 };
                 self.command(account, command, After::Nothing, now)
             }
-            Act::MoveFolder(folder, parent) => {
+            Act::MoveFolder(folder, revision, parent) => {
+                let desk = self.sections.notes.get(account);
+                // The second of two quick taps would only be a conflict.
+                if desk.is_some_and(|desk| desk.is_closing()) {
+                    return vec![];
+                }
                 let command = MoveFolder {
                     folder: folder.clone(),
+                    revision: *revision,
                     parent: parent.clone(),
                 };
                 self.command(account, command, After::Close(is_target), now)
@@ -204,7 +250,14 @@ impl Client {
                 }
                 vec![]
             }
-            Act::Make => self.finish_name(account, now),
+            Act::Make => self.finish_name(account, false, now),
+            Act::UseMine => self.finish_name(account, true, now),
+            Act::UseTheirs => {
+                if let Some(Pane::Name(_)) = self.notes_top(account) {
+                    self.panes.back_in(&account);
+                }
+                vec![]
+            }
             Act::Done(note) => {
                 self.close_notes(account, &Pane::Write(note.clone()));
                 vec![]
@@ -293,23 +346,40 @@ impl Client {
         }
     }
 
-    /// Someone is done with a name.
-    fn finish_name(&mut self, account: u64, now: Clock) -> Vec<Do> {
+    /// Someone is done with a name. `over` also replaces what somebody else changed meanwhile.
+    fn finish_name(&mut self, account: u64, over: bool, now: Clock) -> Vec<Do> {
         let Some(desk) = self.sections.notes.get_mut(account) else {
             return vec![];
         };
         let clock = desk.clock(&self.accounts, now);
         let writes = desk.book().may(Doing::Edit, clock).is_ok();
-        let Some(naming) = desk.naming.as_mut().filter(|naming| !naming.waits) else {
+        let naming = desk.naming.as_ref().filter(|naming| !naming.waits);
+        let Some(change) = naming.map(|naming| naming.change(desk.book())) else {
             return vec![];
         };
-        let text = naming.text.trim().to_owned();
-        if text.is_empty() {
-            naming.problem = Some("Give it a name first.".into());
+        let Some(naming) = &mut desk.naming else {
             return vec![];
-        }
-        (naming.waits, naming.writes, naming.problem) = (true, writes, None);
-        let command = command(&naming.name, text, naming.color.clone());
+        };
+        naming.problem = None;
+        let command = match change {
+            Change::Unnamed => {
+                naming.problem = Some("Give it a name first.".into());
+                return vec![];
+            }
+            Change::Gone => {
+                naming.problem = Some("Someone has deleted this.".into());
+                return vec![];
+            }
+            Change::Nothing => {
+                let pane = Pane::Name(naming.name.clone());
+                self.close_notes(account, &pane);
+                return vec![];
+            }
+            // The screen asks about it.
+            Change::Contested(..) if !over => return vec![],
+            Change::Send(command) | Change::Contested(_, command) => command,
+        };
+        (naming.waits, naming.writes) = (true, writes);
         self.command(account, command, After::Named, now)
     }
 

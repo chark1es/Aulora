@@ -47,8 +47,9 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
   else. Call `open_library` when somebody opens Notes, or when something needs the titles. Opening a note and
   searching do it by themselves.
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
-- **A field takes the text over** when `Page::version` is another one than before. Typing doesn't change it, so a
-  caret stays where it is. The version also moves when somebody else's change came in.
+- **A field takes the text over** when `Page::version` is another one than before. Typing changes it too, for the
+  other views of the same note. The field that someone types in has that text already: remember the new version right
+  after `typed_title` and `typed_body`, so that its caret stays where it is.
 - **The buttons for Markdown** are `mark` in `aulora-client-notes`, and `parse` in `aulora-client-chat` reads a text
   for display.
 - **Before the app goes out of sight**, call `pause`, and wait for `Say::Rested`.

@@ -47,6 +47,7 @@ mod socket;
 #[path = "../tests/support/mod.rs"]
 mod support;
 mod trouble;
+mod usage;
 mod view;
 mod waiting;
 mod webhooks;
@@ -66,7 +67,7 @@ pub use jobs::{Run, run_next, spawn_workers};
 pub use meetings::{
     MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch, TranscriberHealth, transcriber_health,
 };
-pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
+pub use module::{Answer, Cleanup, Event, Guesses, Handle, Job, Lane, Module, Stream};
 pub use outbound::{
     Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
 };
@@ -254,6 +255,7 @@ struct Inner {
     providers: identity::Cache,
     files: files::Cache,
     connections: people::Connections,
+    usage: usage::Usage,
     call_address: calls::MediaAddress,
     held: Option<String>,
 }
@@ -295,6 +297,10 @@ impl State {
     }
     pub(crate) fn files(&self) -> &files::Cache {
         &self.0.files
+    }
+    /// What each account is doing at this moment, for its limits.
+    pub(crate) fn usage(&self) -> &usage::Usage {
+        &self.0.usage
     }
     /// The sockets of this process, for presence.
     pub(crate) fn connections(&self) -> &people::Connections {
@@ -464,6 +470,7 @@ async fn build(
         providers: identity::Cache::default(),
         files: files::Cache::default(),
         connections: people::Connections::default(),
+        usage: usage::Usage::default(),
         call_address: calls::MediaAddress::default(),
         held,
     }));

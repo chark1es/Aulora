@@ -181,7 +181,7 @@ impl Desk {
                 let button = |act: fn(Id) -> Act| action(account, act(about.clone()));
                 let note = self.people.note(about);
                 if let Some(theirs) = note.meanwhile {
-                    buttons.push(Button::main(button(Act::KeepNote), "Use mine"));
+                    buttons.push(Button::other(button(Act::KeepNote), "Use mine"));
                     buttons.push(Button::other(button(Act::UndoNote), "Use the other one"));
                     if let Some(field) = fields.first_mut() {
                         field.state = Some((OTHERS.to_owned(), true));
