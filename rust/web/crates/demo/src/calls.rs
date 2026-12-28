@@ -307,7 +307,8 @@ pub fn begin(shell: Shell) {
         text: |id| view! { <p>{format!("What is said in {id}")}</p> }.into_any(),
     };
     ALLOWS.set(Some(RwSignal::new((true, true))));
-    aulora_web_calls::begin(shell, facts, ENGINE, VOICE, COVER);
+    aulora_web_calls::know(facts);
+    aulora_web_calls::begin(shell, ENGINE, VOICE, COVER);
 }
 
 pub fn rail_end(shell: Shell) -> AnyView {

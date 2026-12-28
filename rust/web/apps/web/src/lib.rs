@@ -41,7 +41,6 @@ fn begin(shell: Shell) {
     aulora_web_chat::under_channels(aulora_web_calls::occupants);
     aulora_web_calls::begin(
         shell,
-        facts(),
         parts::CALL_ENGINE,
         parts::CALL_VOICE,
         parts::CALL_COVER,
@@ -49,7 +48,7 @@ fn begin(shell: Shell) {
     aulora_web_meetings::begin(shell);
 }
 
-/// What calls need to know of the workspace and of meetings.
+/// What calls need to know of the workspace and of meetings. Only for their part.
 fn facts() -> Facts {
     Facts {
         person: |id| workspace().name(id),

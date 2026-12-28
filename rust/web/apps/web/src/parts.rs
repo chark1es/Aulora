@@ -161,9 +161,11 @@ part!(dialogs, draw_dialog, DIALOGS, |_, _| {
     aulora_web_workspace::dialog()
 });
 part!(calls, draw_calls, CALLS, |shell, _| {
+    aulora_web_calls::know(crate::facts());
     aulora_web_calls::everywhere(shell, DEVICES, SMALL)
 });
 part!(calls, draw_call_rail, CALL_RAIL, |_, _| {
+    aulora_web_calls::know(crate::facts());
     aulora_web_calls::rail()
 });
 part!(small, draw_small, SMALL, |_, _| aulora_web_calls::small());
@@ -174,7 +176,10 @@ pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls {
     stage: STAGE,
     moderate: MODERATE,
 };
-part!(calls, draw_call, CALL, feature!(CALL_PAGE));
+part!(calls, draw_call, CALL, |shell, place| {
+    aulora_web_calls::know(crate::facts());
+    place.map_or_else(|| ().into_any(), |place| CALL_PAGE.view(shell, place))
+});
 part!(stage, draw_stage, STAGE, |_, _| aulora_web_calls::stage());
 part!(moderate, draw_moderate, MODERATE, |_, _| {
     aulora_web_calls::moderate()

@@ -14,7 +14,8 @@ pub use {
 
 use crate::{
     line::{Covers, Engine, Kit, Line, MakeWriter, Voices},
-    rooms::{self, Seat},
+    rooms,
+    seats::{self, Seat},
 };
 use aulora_api::{
     Code, Command, Id, Query,
@@ -190,10 +191,11 @@ pub struct Desk {
     pub missing: RwSignal<bool>,
 }
 
-type Root = (Shell, Owner, Facts, Engine, Voices, Covers);
+type Root = (Shell, Owner, Engine, Voices, Covers);
 
 thread_local! {
     static ROOT: RefCell<Option<Root>> = const { RefCell::new(None) };
+    static FACTS: Cell<Option<Facts>> = const { Cell::new(None) };
     static DESK: Cell<Option<Desk>> = const { Cell::new(None) };
 }
 
@@ -222,10 +224,16 @@ pub const INSIDE: Inside = Inside {
 };
 
 /// Once, before anything is drawn. The rest begins when it is needed.
-pub fn begin(shell: Shell, facts: Facts, engine: Engine, voice: Voices, covers: Covers) {
+pub fn begin(shell: Shell, engine: Engine, voice: Voices, covers: Covers) {
     let owner = Owner::current().expect("a page that is being built");
-    rooms::begin(facts);
-    ROOT.set(Some((shell, owner, facts, engine, voice, covers)));
+    rooms::begin();
+    ROOT.set(Some((shell, owner, engine, voice, covers)));
+}
+
+/// Before anything of the part for calls is drawn, by whatever draws it. Whoever gave these
+/// facts to [`begin`] would bring all that they ask into the first screen.
+pub fn know(facts: Facts) {
+    FACTS.set(Some(facts));
 }
 
 /// For what is only drawn beside the bar or on the page of a call, which have begun it. What
@@ -239,9 +247,13 @@ pub(crate) fn desk() -> Desk {
         return desk;
     }
     let root = ROOT.with_borrow(Clone::clone);
-    let (shell, owner, facts, engine, voice, covers) = root.expect("begin ran first");
+    let (shell, owner, engine, voice, covers) = root.expect("begin ran first");
+    let facts = FACTS.get().expect("know ran first");
     // The page owns it, and not the view that happens to be the first.
-    let desk = owner.with(|| Desk::new(shell, facts, engine, voice, covers));
+    let desk = owner.with(|| {
+        seats::begin(facts);
+        Desk::new(shell, facts, engine, voice, covers)
+    });
     DESK.set(Some(desk));
     rooms::own().begun.set(true);
     desk
@@ -374,18 +386,18 @@ impl Desk {
                 });
                 calls.collect()
             });
-            rooms::fill(seats.unwrap_or_default());
+            seats::fill(seats.unwrap_or_default());
         });
         on_change(move || {
             let voices = desk.voices.with(|all| all.keys().cloned().collect());
-            rooms::speak(voices);
+            seats::speak(voices);
         });
         on_change(move || {
             let present = desk.read(|session| session.call().map(|call| call.id.clone()));
             let joins = desk.loading.get() || desk.read(Session::is_joining) == Some(true);
             let present = present.flatten();
             shell.hold_update(present.is_some() || joins);
-            rooms::stand(present, joins, desk.off().map(Off::sentence));
+            seats::stand(present, joins, desk.off().map(Off::sentence));
         });
         on_change(move || {
             let now = desk.read(|session| {
