@@ -31,27 +31,13 @@ put() {
     return "$status"
 }
 
-# explain <name> says what the system went through, once it answers again. Everything is in
-# the artifact, and the end of it here.
+# explain <name> says what the system went through, and waits until it is there again.
 explain() {
-    local log=$out/install-$1-logcat.txt
-    # At once, before the next start fills the log.
-    adb logcat -b all -d >"$log" 2>&1 || true
-    {
-        echo "== crash buffer"
-        adb logcat -b crash -d 2>&1 | tail -n 120 || true
-        echo "== last lines of and about the system process"
-        grep -aE 'system_server|Watchdog|FATAL EXCEPTION|PackageManager|PackageInstaller|lowmemorykiller' \
-            "$log" | tail -n 60 || true
-        "$here/ready.sh" 2>&1 || true
-        echo "== what the system wrote down about its own crashes"
-        for kind in system_server_crash system_server_watchdog SYSTEM_TOMBSTONE; do
-            adb shell dumpsys dropbox --print "$kind" 2>&1 | tail -n 60 || true
-        done
-    } | tee "$out/install-$1.txt" >&2
+    "$here/crashes.sh" "$out" "install-$1"
+    "$here/ready.sh" "$out"
 }
 
-"$here/ready.sh"
+"$here/ready.sh" "$out"
 adb shell getprop ro.build.fingerprint | tee "$out/device.txt"
 adb shell wm size | tee -a "$out/device.txt"
 adb shell df -h /data | tee -a "$out/device.txt"

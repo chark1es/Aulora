@@ -31,7 +31,7 @@ done
 [[ $ready = 200 ]] || { echo "start.sh: the server isn't ready. It said:" >&2; cat "$out/server.txt" >&2; exit 1; }
 node "$here/people.mjs"
 
-"$here/../ready.sh"
+"$here/../ready.sh" "$out"
 adb reverse tcp:38443 tcp:38443
 # Named as Android names the authorities that a person installs.
 name=$(openssl x509 -in "$work/ca.pem" -noout -subject_hash_old).0
