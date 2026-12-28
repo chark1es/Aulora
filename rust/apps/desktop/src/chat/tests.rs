@@ -914,6 +914,59 @@ fn the_last_window_stays_until_the_disk_has_everything(cx: &mut TestAppContext) 
     stage.wait("the end", cx, |_, _| crate::session::has_agreed());
 }
 
+/// A broken server, or one that means harm. It always has more than the app has just taken.
+#[gpui::test]
+fn whoever_is_flooded_can_still_sign_out(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let socket = stage.socket;
+    let flood = move |people: &People| {
+        let noise = |_| Event::Received {
+            socket,
+            frame: Server::Signal {
+                stream: "chat:nowhere".into(),
+                kind: "typing".into(),
+                data: Value::Null,
+            },
+        };
+        people.bring((0..40).map(noise).collect());
+    };
+    let rounds = Rc::new(std::cell::Cell::new(0));
+    let count = rounds.clone();
+    let _floods = cx.update(|cx| {
+        cx.observe(&stage.people, move |people, cx| {
+            count.set(count.get() + 1);
+            assert!(count.get() < 100, "nothing else gets a turn");
+            flood(people.read(cx));
+        })
+    });
+    stage.people.update(cx, |people, _| flood(people));
+    // This comes back, although the server never ends.
+    cx.run_until_parked();
+    let turn = |cx: &mut TestAppContext| {
+        rounds.set(0);
+        cx.executor().advance_clock(crate::people::TURN);
+        cx.run_until_parked();
+    };
+    for _ in 0..3 {
+        turn(cx);
+        assert!(rounds.get() > 0, "it goes on");
+    }
+    assert!(stage.page(cx).contains("general"));
+
+    stage.people.update(cx, |people, cx| {
+        let number = people.accounts().all()[0].number;
+        people.sign_out(number, cx);
+    });
+    cx.run_until_parked();
+    assert!(stage.page(cx).contains("Add a workspace"));
+    // The server hears of it too, although its own noise stands before that.
+    stage.wait("the goodbye", cx, |this, cx| {
+        turn(cx);
+        let path = aulora_api::identity::path::SIGN_OUT;
+        this.asked.iter().any(|(_, to)| to == path)
+    });
+}
+
 #[gpui::test]
 fn a_feature_that_does_nothing_wakes_nobody(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
