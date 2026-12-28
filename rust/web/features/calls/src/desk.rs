@@ -288,6 +288,22 @@ impl Desk {
             let voices = desk.voices.with(|all| all.keys().cloned().collect());
             rooms::speak(voices);
         });
+        on_change(move || {
+            let present = desk.read(|session| session.call().map(|call| call.id.clone()));
+            let joins = desk.loading.get() || desk.read(Session::is_joining) == Some(true);
+            rooms::stand(present.flatten(), joins, desk.off().map(Off::sentence));
+        });
+        let wish = rooms::own().wish;
+        on_change(move || {
+            // Not before this tab has a name for the server.
+            if desk.read(|_| ()).is_none() {
+                return;
+            }
+            if let Some((meeting, call)) = wish.get() {
+                wish.set(None);
+                desk.join(Target::Meeting { meeting, call });
+            }
+        });
         desk.follow_keys();
         set_interval(move || desk.tick(), TICK);
         // LiveKit then frees the seat at once and not after a while.
@@ -303,6 +319,10 @@ impl Desk {
 
     fn clear(self) {
         self.round.update_value(|round| *round += 1);
+        // The first round only begins. In every other one somebody else may be here.
+        if self.round.get_value() > 1 {
+            rooms::own().wish.set(None);
+        }
         self.stream.set_value(None);
         self.session.set_value(None);
         let connections = self.connections.try_update_value(std::mem::take);

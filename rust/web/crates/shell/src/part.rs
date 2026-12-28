@@ -166,18 +166,31 @@ pub fn piece(shell: Shell, part: Part, class: &'static str) -> AnyView {
 /// asks again with the next connection if that fails. It leaves the network to the
 /// first screen, unless `soon` says that the place needs it at once.
 pub fn overhead(shell: Shell, part: Part, soon: fn(&Route) -> bool) -> AnyView {
+    overhead_when(shell, part, Signal::stored(false), soon)
+}
+
+/// The same for a part that somebody can want before it comes by itself.
+pub fn overhead_when(
+    shell: Shell,
+    part: Part,
+    wanted: Signal<bool>,
+    soon: fn(&Route) -> bool,
+) -> AnyView {
     let draw = RwSignal::new(None::<Draw>);
     let link = shell.link();
     Effect::new(move |_| {
+        let wanted = wanted.get();
         if link.get() == Link::Online && draw.with_untracked(Option::is_none) {
             let place = shell.route().get_untracked();
-            let soon = place.is_some_and(|route| soon(&route.view()));
+            let soon = wanted || place.is_some_and(|route| soon(&route.view()));
             spawn_local(async move {
                 if !soon {
                     pause(BACKGROUND).await;
                 }
-                if let Some(found) = part().await {
-                    draw.try_set(Some(found));
+                let found = part().await;
+                // It can have been here before, because somebody wanted it.
+                if found.is_some() && draw.try_with_untracked(Option::is_none) == Some(true) {
+                    draw.set(found);
                 }
             });
         }

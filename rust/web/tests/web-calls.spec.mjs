@@ -99,3 +99,51 @@ test("an administrator puts somebody out, and silences nobody without that right
   // A guest has no account that could come back. They knock again.
   await expect(button(page, "Let them in again")).toHaveCount(0);
 });
+
+test("a planned meeting is joined from its page, whether the part for calls is there or not", async ({
+  page,
+  server,
+}) => {
+  const hall = new Hall(server);
+  await hall.opens({
+    sections: [["meetings", "available"]],
+    addons: ["scheduledCalls"],
+    voiceEnabled: true,
+  });
+  await has(hall);
+  const now = Date.now();
+  const meeting = {
+    id: "m1",
+    title: "Trail review",
+    description: "",
+    startsAt: now + 60_000,
+    durationMinutes: 30,
+    leadMinutes: 5,
+    opensAt: now - 240_000,
+    endsAt: now + 1_860_000,
+    channel: null,
+    inviteOnly: true,
+    people: [],
+    roles: [],
+    createdBy: "eli",
+    status: "open",
+    locked: false,
+    call: null,
+    invited: true,
+    hosts: true,
+    early: true,
+    copied: false,
+  };
+  await hall.stream("meetings", { meetings: [meeting], own: [], waiting: [] });
+  // Whatever the server answers, it was asked once, and the page says what came of it.
+  await hall.answer("meetings.join", { type: "ended" });
+  await start(page, "/meetings/m1");
+  const view = page.locator("[data-view]:not([inert])");
+  await view.getByRole("button", { name: "Join: Trail review" }).click();
+  await expect.poll(() => hall.sent("meetings.join")).toHaveLength(1);
+  expect(await hall.sent("meetings.join")).toMatchObject([{ meeting: "m1", takeover: false }]);
+  await expect(page.getByText("The call has ended.")).toBeVisible();
+  // By now the part is there. The wish was granted once, so this is another one.
+  await view.getByRole("button", { name: "Join: Trail review" }).click();
+  await expect.poll(() => hall.sent("meetings.join")).toHaveLength(2);
+});
