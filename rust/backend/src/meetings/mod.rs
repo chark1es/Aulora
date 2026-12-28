@@ -38,6 +38,11 @@ pub fn module() -> Module {
             "transcripts",
             include_str!("../../migrations/0801_transcripts.sql"),
         )
+        .migration(
+            802,
+            "guest codecs",
+            include_str!("../../migrations/0802_guest_codecs.sql"),
+        )
         .sealed("meetings", "title", scope::SCHEDULED_CALL, "id")
         .sealed("meetings", "description", scope::SCHEDULED_CALL, "id")
         .sealed("guests", "name", scope::GUEST_IDENTITY, "id")

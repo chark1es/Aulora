@@ -164,6 +164,7 @@ async fn an_invite_only_meeting_takes_the_room_over() {
         meeting,
         client: theo.client.clone(),
         takeover: false,
+        decodes: vec![],
         claim: Some(claim),
     };
     let (_, generation) = Hall::entered(hall.run(&theo, &yes).await.unwrap());

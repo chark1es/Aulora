@@ -53,6 +53,25 @@ pub struct Media {
     pub sharing: bool,
 }
 
+/// How a picture is coded. These are the ones that LiveKit lets through, so
+/// `enabled_codecs` in the deployment names the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoCodec {
+    Vp8,
+    Vp9,
+    Av1,
+    /// One that this version doesn't know or doesn't use, such as H.264. A client
+    /// may name it, and the server never does.
+    #[serde(other)]
+    Other,
+}
+
+impl VideoCodec {
+    /// All that a call can use. VP8 comes first: every client can show it.
+    pub const USED: [Self; 3] = [Self::Vp8, Self::Vp9, Self::Av1];
+}
+
 /// What a seat may send. Everyone in a call may listen and watch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,11 +135,20 @@ pub struct Call {
     pub transcript: Option<Id>,
     /// Why the viewer is no longer in this call, if someone else decided that.
     pub put_out: Option<PutOut>,
+    /// What everyone in it can show. VP8 is always there. Send a share in nothing
+    /// else, and change it when it isn't in the list any more, because somebody
+    /// has come who can't show it.
+    #[serde(default = "vp8")]
+    pub codecs: Vec<VideoCodec>,
     /// The server can't reach LiveKit. A client that is connected to it sends
     /// [`ReportConnected`] now, and every minute for as long as this is true.
     pub report: bool,
     /// The server's clock, to place its times on the client's own.
     pub server_now: i64,
+}
+
+fn vp8() -> Vec<VideoCodec> {
+    vec![VideoCodec::Vp8]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +314,9 @@ requests! { Command:
         /// Takes the seat from another client of this account.
         #[serde(default)]
         takeover: bool,
+        /// What this client can show. Without it, only VP8.
+        #[serde(default)]
+        decodes: Vec<VideoCodec>,
     }
     /// Enters a call. Whoever does so first answers a ringing one.
     JoinCall("calls.join") -> Entry {
@@ -293,6 +324,9 @@ requests! { Command:
         client: Id,
         #[serde(default)]
         takeover: bool,
+        /// See [`StartCall::decodes`].
+        #[serde(default)]
+        decodes: Vec<VideoCodec>,
     }
     /// Does nothing if the seat has moved on.
     LeaveCall("calls.leave") -> () {
@@ -389,6 +423,23 @@ mod tests {
             expires_at: 1,
         };
         assert!(!format!("{relay:?}").contains("hidden"));
+    }
+
+    #[test]
+    fn a_codec_that_nobody_here_knows_refuses_nothing() {
+        let join: JoinCall =
+            serde_json::from_str(r#"{"call":"c","client":"t","decodes":["vp9","h264","vvc"]}"#)
+                .unwrap();
+        let expected = [VideoCodec::Vp9, VideoCodec::Other, VideoCodec::Other];
+        assert_eq!(join.decodes, expected);
+        let silent: JoinCall = serde_json::from_str(r#"{"call":"c","client":"t"}"#).unwrap();
+        assert!(silent.decodes.is_empty());
+    }
+
+    #[test]
+    fn the_server_has_no_h264_to_offer() {
+        let names = serde_json::to_value(VideoCodec::USED).unwrap();
+        assert_eq!(names, serde_json::json!(["vp8", "vp9", "av1"]));
     }
 
     #[test]
