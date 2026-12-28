@@ -83,13 +83,21 @@ jobs:
           df -h /
           free -h
           docker compose version
-          # Keeps this job's Node.js under sudo, and one log for each step.
+          # Keeps this job's Node.js under sudo, and one log for each step. It ends with
+          # the most memory and disk that the step needed, also if the step failed.
           cat > "$RUNNER_TEMP/rehearse" <<'SCRIPT'
           #!/usr/bin/env bash
           set -euo pipefail
+          scripts="$GITHUB_WORKSPACE/scripts/ci" code=0
+          "$scripts/bridge-rehearsal-usage.sh" watch "$RUNNER_TEMP/$1.usage" &
+          watcher=$!
           sudo env "PATH=$PATH" "REHEARSAL_DIR=$REHEARSAL_DIR" \
             "REHEARSAL_REPOSITORY=$REHEARSAL_REPOSITORY" "REHEARSAL_NEXT_REF=$REHEARSAL_NEXT_REF" \
-            "REHEARSAL_LARGE=$REHEARSAL_LARGE" "$GITHUB_WORKSPACE/scripts/ci/bridge-rehearsal.sh" "$1" 2>&1 | tee "$RUNNER_TEMP/$1.log"
+            "REHEARSAL_LARGE=$REHEARSAL_LARGE" "$scripts/bridge-rehearsal.sh" "$1" 2>&1 | tee "$RUNNER_TEMP/$1.log" || code=$?
+          kill "$watcher" 2> /dev/null || true
+          wait "$watcher" 2> /dev/null || true
+          "$scripts/bridge-rehearsal-usage.sh" peaks "$RUNNER_TEMP/$1.usage" | tee -a "$RUNNER_TEMP/$1.log"
+          exit "$code"
           SCRIPT
           chmod +x "$RUNNER_TEMP/rehearse"
       - name: 1. Start the published 1.9.1
@@ -150,7 +158,7 @@ jobs:
           mkdir -p report
           sudo cp -r "$REHEARSAL_DIR/report/." report/ || true
           sudo chown -R "$(id -u):$(id -g)" report
-          cp "$RUNNER_TEMP"/*.log report/ || true
+          cp "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.usage report/ || true
           df -h /
       # Synthetic data only. The export itself and the passwords are not uploaded.
       - uses: actions/upload-artifact@v7
