@@ -74,6 +74,11 @@ of the gate's fixture (m) is among them.
 - Whether a resume after 308 makes exactly one revision (A6), whether a session goes on
   without `Authorization` (A15), and whether status queries keep it alive (A14).
 - That the head, bytes and history of a file stay as they are until the last chunk.
+- How long the last check and the end of an upload lie apart, by size. The engine keeps
+  the times of every upload, and [`upload-windows.sql`](../upload-windows.sql) reports
+  them with the median, the longest and how many are missing. They are of the server's
+  clock, so let nobody set it during a run. What is still unclear after a lost answer
+  has to be settled within ten minutes of the check.
 - Whether a pin changes `modifiedTime` or `version` (A7), and what a client-set time
   does to a revision's.
 - The error at 200 pins (A11), and the reasons in real 403 answers.
