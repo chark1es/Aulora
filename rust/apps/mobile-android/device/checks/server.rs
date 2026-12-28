@@ -574,14 +574,19 @@ pub fn keeps_the_title(phone: &Phone) -> Outcome {
     phone.set_text(MESSAGE, "On my way")?;
     sending(phone, true)?;
     audit(phone, "large text", &[("Call", BUTTON), ("More", BUTTON)])?;
+    // Only the picture needs that.
+    let _ = phone.uncovered("Mira Solen");
     phone.picture("large-title")?;
     let nodes = phone.app()?;
     let window = nodes.first().ok_or("the app shows nothing")?.bounds;
     let title = nodes.iter().find(|node| node.heading);
     let title = title.ok_or("the conversation has no title")?;
+    let buttons = nodes.iter().filter(|node| node.class == BUTTON);
+    let places = buttons.map(|node| (node.label(), node.bounds));
+    let places: Vec<_> = places.collect();
     ensure!(
         title.bounds.width() * 5 >= window.width() * 2,
-        "“{}” has only {} of {} pixels",
+        "“{}” has only {} of {} pixels, beside {places:?}",
         title.label(),
         title.bounds.width(),
         window.width()

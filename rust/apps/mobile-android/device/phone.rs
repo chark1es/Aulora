@@ -419,6 +419,24 @@ impl Phone {
         }
     }
 
+    /// Waits until no notification of the system lies over this, for a picture that shows it.
+    pub fn uncovered(&self, label: &str) -> Outcome {
+        self.until(&format!("“{label}” that nothing covers"), 30, || {
+            let nodes = self.nodes(None)?;
+            let own = nodes
+                .iter()
+                .find(|node| node.package == APP && node.label() == label);
+            let is_clear = own.is_some_and(|own| {
+                !nodes.iter().any(|other| {
+                    other.package == "com.android.systemui"
+                        && other.clickable
+                        && other.bounds.overlaps(own.bounds)
+                })
+            });
+            Ok(is_clear.then_some(()))
+        })
+    }
+
     /// Presses a control of Android's own, such as in a permission dialog.
     pub fn press_system(&self, what: &str, wanted: impl Fn(&Node) -> bool) -> Outcome {
         self.until(what, 20, || {
