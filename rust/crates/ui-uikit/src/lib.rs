@@ -5,7 +5,6 @@
 pub mod callback;
 #[cfg(target_os = "ios")]
 pub mod deck;
-pub mod panes;
 pub mod saved;
 #[cfg(target_os = "ios")]
 pub mod speech;

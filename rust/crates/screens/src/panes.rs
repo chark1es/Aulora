@@ -1,9 +1,9 @@
 //! What is open in every workspace. Someone who goes to another one, or gets there by a
 //! notice, finds the first as they left it.
 //!
-//! UIKit has the same stacks as controllers. While someone swipes back, only UIKit knows
-//! whether they will finish. So it says how deep a stack is afterwards, and
-//! [`Panes::settle`] follows.
+//! Android asks before it goes back, which is [`Panes::back`]. UIKit has the same stacks as
+//! controllers, and while someone swipes back, only UIKit knows whether they will finish. So
+//! it says how deep a stack is afterwards, and [`Panes::settle`] follows.
 
 use std::collections::BTreeMap;
 
@@ -65,6 +65,31 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         true
     }
 
+    /// What is on top in the workspace that is shown.
+    pub fn top(&self) -> Option<&P> {
+        self.open(self.here.as_ref()?).last()
+    }
+
+    /// Closes what is on top, and then the workspace. False if there is nothing to close.
+    pub fn back(&mut self) -> bool {
+        let Some(here) = &self.here else {
+            return false;
+        };
+        let panes = self.open.iter_mut().find(|(own, _)| own == here);
+        if panes.and_then(|(_, panes)| panes.pop()).is_none() {
+            self.here = None;
+        }
+        true
+    }
+
+    /// Forgets the other workspaces, such as after someone signed out.
+    pub fn retain(&mut self, is_there: impl Fn(&W) -> bool) {
+        self.open.retain(|(own, _)| is_there(own));
+        if !self.here.as_ref().is_some_and(is_there) {
+            self.here = None;
+        }
+    }
+
     /// The stack of a workspace has this many screens now, with its first one. Says what
     /// was closed, the top one last. A stack never grows by itself, so more than there
     /// were means nothing.
@@ -118,6 +143,28 @@ mod tests {
         // The second of two quick taps.
         assert!(!panes.push(2, "account"));
         assert_eq!(panes.open(&2), ["account"]);
+    }
+
+    #[test]
+    fn back_closes_one_after_the_other_and_then_the_workspace() {
+        let mut panes = panes();
+        panes.go(Some(1));
+        assert_eq!(panes.top(), Some(&"thread"));
+        assert!(panes.back());
+        assert_eq!(panes.top(), Some(&"design"));
+        assert!(panes.back() && panes.top().is_none() && panes.here() == Some(&1));
+        assert!(panes.back() && panes.here().is_none());
+        assert!(!panes.back());
+        assert_eq!(panes.open(&2), ["account"]);
+    }
+
+    #[test]
+    fn nothing_is_left_of_who_signed_out() {
+        let mut panes = panes();
+        panes.retain(|own| *own != 2);
+        assert_eq!((panes.here(), panes.top()), (None, None));
+        assert!(panes.open(&2).is_empty());
+        assert_eq!(panes.open(&1), ["design", "thread"]);
     }
 
     #[test]

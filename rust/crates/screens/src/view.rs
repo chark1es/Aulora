@@ -1,5 +1,5 @@
-//! What a screen shows, as plain data. There are two kinds: a form, and a list. The
-//! Android half draws either one without knowing what it is about.
+//! What a screen shows, as plain data. There are two kinds: a form, and a list. An app draws
+//! either one without knowing what it is about.
 
 use aulora_api_client::Secret;
 
@@ -122,6 +122,17 @@ pub struct View {
     pub busy: bool,
     /// Only a list has them.
     pub rows: Vec<Row>,
+}
+
+/// Every screen that is open, also those that another one covers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    /// Adding a workspace, or sign-ins that can't be opened. It lies on everything else.
+    pub cover: Option<View>,
+    pub workspaces: View,
+    /// The workspace that is shown, by its account, with its screens from the bottom up.
+    /// There is at least one. Without a workspace the list of them is on top.
+    pub stack: Option<(u64, Vec<View>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

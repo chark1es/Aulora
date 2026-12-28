@@ -9,6 +9,7 @@ of its own, `desktop-client.md`, and its rules for accounts, lost access and sig
 | Part | What it holds | Knows about |
 | --- | --- | --- |
 | [`aulora-account`](../../rust/crates/account/README.md) | Everyone who is signed in: connections, sign-ins, lists. Also the network's own thread | No UIKit |
+| [`aulora-screens`](../../rust/crates/screens/README.md) | What every open screen shows and what a tap means, for both phones | No UIKit |
 | `aulora-conversation`, `aulora-client-chat` | An open conversation, as data in and data out | No UIKit |
 | [`aulora-storage`](../../rust/crates/storage/README.md) | One account's data on this phone, sealed | The disk |
 | [`aulora-ui-uikit`](../../rust/crates/ui-uikit/README.md) | Stacks of screens, callbacks, text, speech, and who owns what between Rust and UIKit | UIKit, and no account |

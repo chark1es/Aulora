@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use aulora_screens::view::{self, Action, Row, Spot, Typed};
 use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
@@ -12,11 +13,7 @@ use jni::{
 };
 
 use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
-use crate::{
-    android::*,
-    app::App,
-    client::view::{self, Action, Row, Spot, Typed},
-};
+use crate::{android::*, app::App};
 
 /// Every row that can be tapped.
 const ROW: jint = 99;

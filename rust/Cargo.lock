@@ -804,13 +804,13 @@ dependencies = [
  "aulora-api-client",
  "aulora-bridge-generator",
  "aulora-chat",
+ "aulora-screens",
  "aulora-tokens",
  "aulora-ui-android",
  "getrandom 0.3.4",
  "jni",
  "rustls",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -888,6 +888,17 @@ dependencies = [
 [[package]]
 name = "aulora-schedule"
 version = "0.1.0"
+
+[[package]]
+name = "aulora-screens"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "aulora-server"

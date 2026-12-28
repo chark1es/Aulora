@@ -34,6 +34,9 @@ use crate::{
     net::{End, Server, Trust},
 };
 
+/// The thread's name, as the system shows it.
+pub const THREAD: &str = "network";
+
 /// Where the sign-ins rest between two runs of the app. Only the thread uses it, so it may
 /// take its time.
 pub trait Vault {
@@ -75,28 +78,26 @@ impl Net {
             posted: posted.clone(),
             wake: Box::new(wake),
         };
-        thread::Builder::new()
-            .name("network".into())
-            .spawn(move || {
-                // Without this thread nothing ever happens again, so a crash that the system
-                // reports is better than an app that hangs.
-                let ran = catch_unwind(AssertUnwindSafe(|| {
-                    let worker = Worker {
-                        version,
-                        agent,
-                        desk: Rc::new(desk),
-                        vault: vault(),
-                        trust,
-                        servers: BTreeMap::new(),
-                        sockets: BTreeMap::new(),
-                        timers: BTreeMap::new(),
-                    };
-                    run(&runtime, worker, received);
-                }));
-                if ran.is_err() {
-                    abort();
-                }
-            })?;
+        thread::Builder::new().name(THREAD.into()).spawn(move || {
+            // Without this thread nothing ever happens again, so a crash that the system
+            // reports is better than an app that hangs.
+            let ran = catch_unwind(AssertUnwindSafe(|| {
+                let worker = Worker {
+                    version,
+                    agent,
+                    desk: Rc::new(desk),
+                    vault: vault(),
+                    trust,
+                    servers: BTreeMap::new(),
+                    sockets: BTreeMap::new(),
+                    timers: BTreeMap::new(),
+                };
+                run(&runtime, worker, received);
+            }));
+            if ran.is_err() {
+                abort();
+            }
+        })?;
         Ok(Self {
             orders,
             events,

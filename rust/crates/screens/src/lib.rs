@@ -1,26 +1,28 @@
-//! What the app does with its servers, without Android, network or files. Each call says
-//! what happened and gets back what to do about it. All of it runs in host tests.
+//! What the phones show and what a tap means, without a system, network or files. Each call
+//! says what happened and gets back what to do about it. All of it runs in host tests.
 //!
-//! `aulora-account` keeps the accounts, connects them and signs people in. This half knows
-//! where someone is, and describes the screens: `enter` those of adding a workspace, and
-//! `view` what a screen is made of.
+//! `aulora-account` keeps the accounts, connects them and signs people in. This knows where
+//! someone is, and describes the screens: `enter` those of adding a workspace, `view` what a
+//! screen is made of, and `panes` what is open.
 
 mod enter;
+pub mod panes;
 pub mod view;
 
 use std::collections::BTreeMap;
 
-use aulora_account::{Account, Accounts, Standing, Status, Told, explain};
-pub use aulora_account::{Chance, Do, Event, Kept, Now, Refusal, Saved, Timer, Unopened};
+use aulora_account::{
+    Account, Accounts, Chance, Do, Event, Now, Refusal, Standing, Status, Told, explain,
+};
 use aulora_api::{
     Id,
     identity::{self, Device},
 };
 
-use self::view::{Action, Button, Kind, Row, Shape, Spot, Typed, View};
-
-/// The version that a server's minimum is compared with.
-pub const VERSION: &str = "2.0.0";
+use self::{
+    panes::Panes,
+    view::{Action, Button, Kind, Open, Row, Shape, Spot, Typed, View},
+};
 
 const RESET: &str = "This phone can’t open its saved sign-ins any more. Sign in again.";
 const BUSY: &str = "This phone’s secure storage doesn’t answer, so your sign-ins can’t be opened now. \
@@ -29,9 +31,6 @@ const UNSAVED: &str = "This phone couldn’t save your sign-in. You’ll have to
     restart.";
 const UNTOLD: &str = "You’re signed out on this phone, but the server couldn’t be told. End the \
     session from another device.";
-const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
-    was sent. If your organization has its own certificate authority, install its certificate in \
-    Android’s security settings, then try again.";
 
 /// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,50 +39,6 @@ enum Pane {
     Account,
     /// Whether to end the session of another device, by its number.
     End(String),
-}
-
-/// What is open in every workspace. Someone who goes to another one, or gets there by a
-/// notice, finds the first as they left it.
-#[derive(Default)]
-struct Panes {
-    /// The account whose workspace is shown. Nothing for the list of workspaces.
-    here: Option<u64>,
-    /// By account, with what is on top at the end.
-    open: BTreeMap<u64, Vec<Pane>>,
-}
-
-impl Panes {
-    fn top(&self) -> Option<&Pane> {
-        self.open.get(&self.here?)?.last()
-    }
-
-    /// Opens something in the workspace of `account`, and goes there.
-    fn push(&mut self, account: u64, pane: Pane) {
-        self.here = Some(account);
-        let panes = self.open.entry(account).or_default();
-        if panes.last() != Some(&pane) {
-            panes.push(pane);
-        }
-    }
-
-    /// Closes what is on top, and then the workspace. False if there is nothing to close.
-    fn back(&mut self) -> bool {
-        let Some(here) = self.here else {
-            return false;
-        };
-        let panes = self.open.get_mut(&here);
-        if panes.and_then(Vec::pop).is_none() {
-            self.here = None;
-        }
-        true
-    }
-
-    /// Forgets every account that isn't one of `there` any more.
-    fn keep(&mut self, there: &[Account]) {
-        let is_there = |number: &u64| there.iter().any(|account| account.number == *number);
-        self.open.retain(|number, _| is_there(number));
-        self.here = self.here.filter(is_there);
-    }
 }
 
 /// Row ids by the account and what the row is for. They stay while others come and go.
@@ -109,7 +64,10 @@ pub struct Client {
     typed: Typed,
     /// Whether there was anything to go back to when someone began to add one.
     has_others: bool,
-    panes: Panes,
+    panes: Panes<u64, Pane>,
+    /// What to do about a certificate whose issuer the phone doesn't know. It names the
+    /// system's own settings.
+    authority: &'static str,
     /// The row at the top of each list that someone left, and how much of it was above.
     spots: BTreeMap<Spot, (i64, f32)>,
     /// Said once, above the lists.
@@ -118,13 +76,16 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(device: Device, chance: Chance) -> (Self, Vec<Do>) {
+    /// `authority` is said about a certificate whose issuer the phone doesn't know, and says
+    /// where its settings take one from an organization.
+    pub fn new(device: Device, chance: Chance, authority: &'static str) -> (Self, Vec<Do>) {
         let (accounts, first) = Accounts::new(device, chance);
         let this = Self {
             accounts,
             typed: Typed::default(),
             has_others: false,
             panes: Panes::default(),
+            authority,
             spots: BTreeMap::new(),
             notice: None,
             numbers: Numbers::default(),
@@ -145,7 +106,7 @@ impl Client {
         match told {
             Told::Ready { lost } => {
                 if let [only] = self.accounts.all() {
-                    self.panes.here = Some(only.number);
+                    self.panes.go(Some(only.number));
                 }
                 self.has_others = !self.accounts.all().is_empty();
                 let resumed = self.accounts.enter().and_then(|enter| enter.rules());
@@ -164,7 +125,7 @@ impl Client {
                 self.notice = removed.as_ref().and_then(explain);
                 // An older sign-in to the same account may have gone.
                 self.forget();
-                self.panes.here = Some(number);
+                self.panes.go(Some(number));
             }
             Told::Left {
                 name, by_server, ..
@@ -188,8 +149,8 @@ impl Client {
     /// Drops everything about accounts that aren't here any more.
     fn forget(&mut self) {
         let there = self.accounts.all();
-        self.panes.keep(there);
         let is_there = |number: u64| there.iter().any(|account| account.number == number);
+        self.panes.retain(|number| is_there(*number));
         self.numbers.ids.retain(|(number, _), _| is_there(*number));
         self.spots
             .retain(|spot, _| spot.account().is_none_or(is_there));
@@ -283,7 +244,7 @@ impl Client {
             }
             Action::OpenWorkspace(number) => {
                 self.notice = None;
-                self.panes.here = Some(*number);
+                self.panes.go(Some(*number));
                 // What someone left open there may be old by now.
                 if self.panes.top() == Some(&Pane::Account) {
                     return self.run(|accounts| accounts.ask_sessions(*number));
@@ -292,7 +253,7 @@ impl Client {
             }
             Action::Switch => {
                 self.notice = None;
-                self.panes.here = None;
+                self.panes.go(None);
                 return vec![];
             }
             Action::OpenAccount(number) => {
@@ -315,7 +276,7 @@ impl Client {
             };
             return self.run(|accounts| accounts.act(act, now));
         }
-        let Some(number) = self.panes.here else {
+        let Some(number) = self.panes.here().copied() else {
             return vec![];
         };
         match (action, self.panes.top().cloned()) {
@@ -335,7 +296,7 @@ impl Client {
         }
     }
 
-    /// False if there is nothing to go back to, and Android should leave the app.
+    /// False if there is nothing to go back to. Android then leaves the app.
     pub fn back(&mut self) -> bool {
         if self.accounts.enter().is_some() {
             if self.accounts.back() {
@@ -351,6 +312,14 @@ impl Client {
         self.panes.back()
     }
 
+    /// The phone went back by itself, as an iPhone does after a swipe. The stack of this
+    /// account's workspace has so many screens now, with its first one.
+    pub fn settle(&mut self, account: u64, screens: usize) {
+        if !self.panes.settle(&account, screens).is_empty() {
+            self.notice = None;
+        }
+    }
+
     /// What is on screen now. Nothing until the saved sign-ins are here, which takes an
     /// instant.
     pub fn view(&mut self) -> Option<View> {
@@ -361,20 +330,65 @@ impl Client {
             return None;
         }
         if let Some(enter) = self.accounts.enter() {
-            return Some(enter::view(enter, self.has_others));
+            return Some(enter::view(enter, self.has_others, self.authority));
         }
-        let notice = self.notice.clone();
-        let account = self.panes.here.and_then(|here| self.accounts.account(here));
-        let Some(account) = account else {
-            return Some(self.workspaces(notice));
+        let here = self.panes.here().copied();
+        let Some(account) = here.and_then(|here| self.accounts.account(here)) else {
+            return Some(self.workspaces(self.notice.clone()));
         };
-        let numbers = &mut self.numbers;
         let several = self.accounts.all().len() > 1;
         Some(match self.panes.top() {
-            Some(Pane::End(session)) => ending(account, session),
-            Some(Pane::Account) => devices(account, numbers, several),
-            None if account.lists.standing() == Standing::Outside => joining(account),
-            None => channels(account, numbers, several, notice),
+            Some(pane) => opened(account, pane, &mut self.numbers, several),
+            None => {
+                let notice = self.notice.clone();
+                first(account, &mut self.numbers, several, notice, self.authority)
+            }
+        })
+    }
+
+    /// Every screen that is open, for a phone that keeps those below the top one, such as to
+    /// show them during a swipe. [`Client::view`] is the one on top.
+    pub fn open(&mut self) -> Option<Open> {
+        if self.accounts.is_stuck() {
+            return Some(Open {
+                cover: Some(stuck()),
+                workspaces: self.workspaces(None),
+                stack: None,
+            });
+        }
+        if !self.accounts.is_ready() {
+            return None;
+        }
+        let enter = self.accounts.enter();
+        let cover = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
+        let here = self.panes.here().copied();
+        let account = here.and_then(|here| self.accounts.account(here));
+        // Said once, so only where someone looks.
+        let notice = self.notice.clone().filter(|_| cover.is_none());
+        let Some(account) = account else {
+            return Some(Open {
+                cover,
+                workspaces: self.workspaces(notice),
+                stack: None,
+            });
+        };
+        let several = self.accounts.all().len() > 1;
+        let panes = self.panes.open(&account.number);
+        let mut screens = vec![first(
+            account,
+            &mut self.numbers,
+            several,
+            notice.filter(|_| panes.is_empty()),
+            self.authority,
+        )];
+        for pane in panes {
+            screens.push(opened(account, pane, &mut self.numbers, several));
+        }
+        let number = account.number;
+        Some(Open {
+            cover,
+            workspaces: self.workspaces(None),
+            stack: Some((number, screens)),
         })
     }
 
@@ -383,7 +397,9 @@ impl Client {
             id: account.number as i64,
             title: account.name().to_owned(),
             detail: match account.status() {
-                Some(status) => format!("{} · {}", account.host(), state(status)),
+                Some(status) => {
+                    format!("{} · {}", account.host(), state(status, self.authority))
+                }
                 None => account.host().to_owned(),
             },
             is_heading: false,
@@ -405,7 +421,7 @@ impl Client {
         }
     }
 
-    /// Numbers for `adb shell dumpsys activity`.
+    /// Numbers for whoever looks at the app from outside.
     pub fn report(&self) -> [(&'static str, u64); 2] {
         [
             ("accounts", self.accounts.all().len() as u64),
@@ -423,18 +439,41 @@ fn with_switch(several: bool, action: Action, label: &str) -> Vec<Button> {
     buttons
 }
 
-/// Android’s own words where they say more than those for any device.
-fn refusal(refusal: Refusal) -> &'static str {
+/// The system's own words where they say more than those for any device.
+fn refusal(refusal: Refusal, authority: &'static str) -> &'static str {
     match refusal {
-        Refusal::UnknownAuthority => AUTHORITY,
+        Refusal::UnknownAuthority => authority,
         other => other.message(),
     }
 }
 
-fn state(status: Status) -> &'static str {
+fn state(status: Status, authority: &'static str) -> &'static str {
     match status {
-        Status::Refused(why) => refusal(why),
+        Status::Refused(why) => refusal(why, authority),
         other => other.message(),
+    }
+}
+
+/// The first screen of a workspace.
+fn first(
+    account: &Account,
+    numbers: &mut Numbers,
+    several: bool,
+    notice: Option<String>,
+    authority: &'static str,
+) -> View {
+    if account.lists.standing() == Standing::Outside {
+        joining(account, authority)
+    } else {
+        channels(account, numbers, several, notice, authority)
+    }
+}
+
+/// What is open on top of that.
+fn opened(account: &Account, pane: &Pane, numbers: &mut Numbers, several: bool) -> View {
+    match pane {
+        Pane::Account => devices(account, numbers, several),
+        Pane::End(session) => ending(account, session),
     }
 }
 
@@ -443,8 +482,10 @@ fn channels(
     numbers: &mut Numbers,
     several: bool,
     notice: Option<String>,
+    authority: &'static str,
 ) -> View {
-    let status = account.status().map(|status| state(status).to_owned());
+    let status = account.status();
+    let status = status.map(|status| state(status, authority).to_owned());
     let mut rows = vec![];
     for group in account.lists.groups() {
         rows.push(Row {
@@ -483,7 +524,7 @@ fn channels(
 }
 
 /// For someone who is signed in, and not in the workspace.
-fn joining(account: &Account) -> View {
+fn joining(account: &Account, authority: &'static str) -> View {
     let found = account.joining.as_ref();
     let banned = found.is_some_and(|found| found.banned);
     let listed = found.filter(|found| found.allowlisted && !found.banned);
@@ -521,7 +562,7 @@ fn joining(account: &Account) -> View {
         account
             .problem
             .clone()
-            .or(offline.map(|status| state(status).to_owned()))
+            .or(offline.map(|status| state(status, authority).to_owned()))
     };
     View {
         shape: Shape {

@@ -12,7 +12,7 @@ first. Add only what both need. What one app alone uses stays in that app.
 | --- | --- | --- |
 | `account`, `lists`, `enter`, `client` | Decide what to do, from what happened. No thread, clock, file or network, so all of it runs in tests | Moved from `apps/mobile-android/src/client` |
 | `net` | Requests and the live connection. Whom to trust is a parameter | Moved from `apps/mobile-android/src/net/server.rs` |
-| `thread` | The network's own thread: it carries out every `Do` but `Browse`, and wakes the main thread when something happened. The app passes in its `Vault` and its `Trust` | iOS, after Android's `net/mod.rs` |
+| `thread` | The network's own thread: it carries out every `Do` but `Browse`, and wakes the main thread when something happened. The app passes in its `Vault` and its `Trust`. Both phones use it | iOS, after Android's `net/mod.rs` |
 | `vault` | The sign-ins in a computer's key store | Desktop |
 | `shelf` | One account's `aulora-storage` in a thread of its own | Desktop |
 

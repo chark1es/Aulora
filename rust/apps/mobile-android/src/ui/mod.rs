@@ -1,15 +1,16 @@
-//! The two kinds of screen that draw what `client` describes: a form and a list.
+//! The two kinds of screen that draw what `aulora-screens` describes: a form and a list.
 
 mod form;
 mod list;
 
 use std::rc::Rc;
 
+use aulora_screens::view;
 use aulora_tokens::Size;
 use aulora_ui_android::{Host, Screen, widgets::*};
 use jni::{Env, errors::Result, sys::jint};
 
-use crate::{android::*, app::App, client::view};
+use crate::{android::*, app::App};
 
 /// The first of a screen's buttons. The others follow in their order.
 const FIRST_BUTTON: jint = 100;

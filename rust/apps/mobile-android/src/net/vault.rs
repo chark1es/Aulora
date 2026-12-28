@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use aulora_account::{Kept, Saved, Unopened, thread};
 use aulora_api_client::Secret;
 use jni::{
     Env,
@@ -19,10 +20,7 @@ use jni::{
 };
 
 use super::with_env;
-use crate::{
-    android::*,
-    client::{Kept, Saved, Unopened},
-};
+use crate::android::*;
 
 const STORE: &str = "AndroidKeyStore";
 const KEY: &str = "aulora.accounts.v1";
@@ -52,8 +50,10 @@ impl Vault {
             holds: Vec::new(),
         }
     }
+}
 
-    pub fn read(&mut self) -> std::result::Result<Saved, Unopened> {
+impl thread::Vault for Vault {
+    fn read(&mut self) -> std::result::Result<Saved, Unopened> {
         let Some(file) = &self.file else {
             return Ok(Saved::default());
         };
@@ -74,9 +74,7 @@ impl Vault {
         Ok(saved)
     }
 
-    /// False if these sign-ins last only until the app ends. Nothing is ever written in
-    /// the clear.
-    pub fn write(&mut self, saved: &Saved) -> bool {
+    fn write(&mut self, saved: &Saved) -> bool {
         let Some(file) = &self.file else {
             return false;
         };
@@ -232,6 +230,8 @@ fn forget(env: &mut Env) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use aulora_account::thread::Vault as _;
+
     use super::*;
 
     #[test]
