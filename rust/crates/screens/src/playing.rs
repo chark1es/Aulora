@@ -1,20 +1,20 @@
-//! The film or the sound that someone plays. There is one at most, so a new one ends the last
-//! one by itself. It is loaded into a copy of its own, and its bytes decide whether a player of
-//! the system gets it. The copy goes when nobody needs it any more.
+//! The film or the sound that someone plays, in the row of its message or on its own screen. There
+//! is one at most, so a new one ends the last one by itself. It is loaded into a copy of its own,
+//! and its bytes decide whether a player of the system gets it. That begins as soon as the parts
+//! are here that it needs, and says which one it waits for. The copy has no name on the disk, and
+//! is gone with whoever plays it.
 
-use std::{fs::File, path::PathBuf};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use aulora_account::{Do, Now};
-use aulora_api::{
-    Id,
-    attachments::{PART, Variant},
-};
+use aulora_api::{Id, attachments::Variant};
 use aulora_conversation::About;
-use aulora_media_kind::{Kind, Refused, look_at};
+use aulora_media_kind::{Coming, Kind, Refused};
 
 use crate::{
     Client, Pane,
-    files::{Chore, size},
+    files::{Chore, Kind as Of, size},
+    view::{Action, Shape, View},
 };
 
 const UNKNOWN: &str = "Aulora can’t play this kind of file. Save it to open it in another app.";
@@ -23,36 +23,114 @@ const ELSEWHERE: &str = "This file takes parts of itself from somewhere else, so
 const UNREAD: &str = "This file can’t be read any more. Try again.";
 const IN_CALL: &str = "Films and sounds don’t play during a call.";
 
-/// A copy that a player can have.
+/// Why no player gets it, for the person.
+pub(crate) fn why(refused: Refused) -> &'static str {
+    match refused {
+        Refused::Unknown => UNKNOWN,
+        Refused::Elsewhere => ELSEWHERE,
+        Refused::Unread => UNREAD,
+    }
+}
+
+/// What a player reads. The rest of it can still be on its way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Track {
-    /// It ends in what the file really is.
-    pub path: PathBuf,
+    /// Another one whenever something else plays, so compare this.
+    pub coming: Coming,
     pub kind: Kind,
 }
 
-impl Track {
-    /// Looks at a file that has arrived, and gives it the ending that a player goes by. Away
-    /// from the main thread. If no player gets it, it says why.
-    pub(crate) fn of(path: PathBuf) -> Result<Self, String> {
-        let mut file = File::open(&path).map_err(|_| UNREAD)?;
-        let kind = look_at(&mut file).map_err(|refused| match refused {
-            Refused::Unknown => UNKNOWN,
-            Refused::Elsewhere => ELSEWHERE,
-            Refused::Unread => UNREAD,
-        })?;
-        let named = path.with_extension(kind.ending);
-        std::fs::rename(&path, &named).map_err(|_| UNREAD)?;
-        Ok(Self { path: named, kind })
+/// Another part of it is here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Came {
+    /// Once enough is here to know what it is.
+    pub track: Option<Track>,
+    /// How much is here, in bytes.
+    pub done: u64,
+    /// Where the part begins that has to come next. Nothing once all of it is here.
+    pub next: Option<u64>,
+}
+
+/// How far the one is that someone wants to hear or see.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Stage {
+    /// Nobody has pressed Play.
+    Idle,
+    /// How far it is, in words.
+    Loading(String),
+    /// The player of [`Client::track`] is for this one.
+    There,
+    /// Why it doesn't play.
+    Failed(String),
+}
+
+impl Stage {
+    /// What the button of it does, and what it is called. Once the player has it, its button is
+    /// the player's own: Play or Pause, without the client.
+    pub fn press(&self, account: u64, file: &Id) -> Option<(Action, &'static str)> {
+        let play = || Action::Play(account, file.clone());
+        match self {
+            Self::Idle => Some((play(), "Play")),
+            Self::Loading(_) => Some((Action::StopPlaying, "Stop")),
+            Self::Failed(_) => Some((play(), "Try again")),
+            Self::There => None,
+        }
+    }
+
+    /// What it has to say.
+    pub fn words(&self) -> Option<&str> {
+        match self {
+            Self::Loading(words) | Self::Failed(words) => Some(words),
+            Self::Idle | Self::There => None,
+        }
+    }
+}
+
+/// How far a player is, in seconds, such as 3:07 of 1:02:30. Only the first without a length.
+pub fn clock(at: u64, length: Option<u64>) -> String {
+    let one = |all: u64| {
+        let (hours, minutes, seconds) = (all / 3600, all / 60 % 60, all % 60);
+        if hours > 0 {
+            format!("{hours}:{minutes:02}:{seconds:02}")
+        } else {
+            format!("{minutes}:{seconds:02}")
+        }
+    };
+    match length {
+        Some(length) => format!("{} / {}", one(at.min(length)), one(length)),
+        None => one(at),
+    }
+}
+
+/// The same for a screen reader, which would read 3:07 as a time of the day.
+pub fn spoken_clock(at: u64, length: Option<u64>) -> String {
+    let one = |all: u64| {
+        let parts = [
+            (all / 3600, "hour"),
+            (all / 60 % 60, "minute"),
+            (all % 60, "second"),
+        ];
+        let parts = parts.into_iter().filter(|(count, _)| *count > 0);
+        let parts = parts.map(|(count, unit)| match count {
+            1 => format!("1 {unit}"),
+            count => format!("{count} {unit}s"),
+        });
+        let words = parts.collect::<Vec<_>>().join(" ");
+        if words.is_empty() {
+            "0 seconds".to_owned()
+        } else {
+            words
+        }
+    };
+    match length {
+        Some(length) => format!("{} of {}", one(at.min(length)), one(length)),
+        None => one(at),
     }
 }
 
 enum State {
-    Loading {
-        load: u64,
-        /// In bytes.
-        done: u64,
-    },
+    /// So many bytes are here, and it isn't known yet what they are.
+    Loading(u64),
     There(Track),
     Failed(String),
 }
@@ -60,23 +138,26 @@ enum State {
 pub(crate) struct Playing {
     account: u64,
     file: Id,
+    /// The screen that someone began it on.
+    place: Pane,
+    /// Until all of it is here.
+    load: Option<u64>,
     state: State,
 }
 
-/// What a file's screen says about it.
-pub(crate) enum Stage {
-    /// Nobody has pressed Play.
-    Idle,
-    /// How far it is, in words.
-    Loading(String),
-    There,
-    Failed(String),
+impl Playing {
+    /// Whether this screen shows it: where it began, or one of the file itself.
+    fn is_on(&self, pane: &Pane) -> bool {
+        let is_own = |own: &Id| *own == self.file;
+        *pane == self.place
+            || matches!(pane, Pane::File(_, own) | Pane::Film(_, own) if is_own(own))
+    }
 }
 
 impl Client {
-    /// What the app's player has. It stands on the screen whose
-    /// [`Shape::plays`](crate::view::Shape::plays) names its file, and begins by itself there.
-    /// Drop the player with that screen.
+    /// What the app's player has. It stands in the row of the message whose
+    /// [`File::plays`](crate::files::File::plays) is [`Stage::There`], and on the screen whose
+    /// [`Shape::plays`] names its file. It begins by itself.
     pub fn track(&self) -> Option<&Track> {
         match &self.playing.as_ref()?.state {
             State::There(track) => Some(track),
@@ -84,15 +165,15 @@ impl Client {
         }
     }
 
-    /// Whether the player may go on. Look after every call, and pause it if not. It never goes
-    /// on by itself: someone presses Play again.
+    /// Whether the player may go on. Look after everything that happens, and pause it if not. It
+    /// never goes on by itself: someone presses Play again.
     pub fn may_play(&self) -> bool {
         let Some(playing) = &self.playing else {
             return false;
         };
         let is_covered = self.accounts.enter().is_some() || self.is_sharing();
         let is_there = self.panes.here() == Some(&playing.account)
-            && matches!(self.panes.top(), Some(Pane::File(_, file)) if *file == playing.file);
+            && self.panes.top().is_some_and(|top| playing.is_on(top));
         self.is_shown && is_there && !is_covered && !self.is_in_call()
     }
 
@@ -101,7 +182,7 @@ impl Client {
         self.call().is_some_and(|call| call.is_on())
     }
 
-    /// Someone presses Play on the screen of a file.
+    /// Someone presses Play, in the row of a message or on the screen of the file.
     pub(crate) fn play(&mut self, account: u64, file: &Id, now: Now) -> Vec<Do> {
         if self.is_in_call() {
             self.tell(IN_CALL);
@@ -110,61 +191,95 @@ impl Client {
         self.stop_playing();
         // The last thing that was said there is over.
         self.notice = None;
-        let Some(owner) = self.owner(account).map(str::to_owned) else {
+        let owner = self.owner(account).map(str::to_owned);
+        let size = self.size_of(account, file);
+        let place = self.panes.top().cloned();
+        let (Some(owner), Some(size), Some(place)) = (owner, size, place) else {
             return vec![];
         };
-        let (load, out) = self.load(account, file, Variant::Original, now);
+        let mut load = None;
+        let out = self.files(account, now, |talks, accounts| {
+            let (number, step) = talks.load(accounts, file, Variant::Original, now);
+            load = Some(number);
+            step
+        });
         if let Some(load) = load {
             // Before its first part, which can be among the chores already.
             let fetch = Chore::Fetch {
                 account,
                 load,
                 owner,
+                size,
             };
             self.rooms.chores.insert(0, fetch);
             self.playing = Some(Playing {
                 account,
                 file: file.clone(),
-                state: State::Loading { load, done: 0 },
+                place,
+                load: Some(load),
+                state: State::Loading(0),
             });
         }
         out
     }
 
-    /// Nobody wants it any more. Its copy goes, also if it is half there.
-    pub(crate) fn stop_playing(&mut self) {
-        let Some(Playing { account, state, .. }) = self.playing.take() else {
-            return;
-        };
-        match state {
-            State::Loading { load, .. } => {
-                self.stop(account, load);
-                self.rooms.chores.push(Chore::Drop { account, load });
-            }
-            State::There(track) => self.rooms.chores.push(Chore::Forget { path: track.path }),
-            State::Failed(_) => {}
+    /// Nothing if it isn't there any more, or this person may not see it.
+    fn size_of(&self, account: u64, file: &Id) -> Option<u64> {
+        match self.rooms.talks(account)?.file(file) {
+            About::Here(file) => Some(file.size),
+            _ => None,
         }
     }
 
-    /// What came of loading it: [`Done::Track`](crate::chores::Done::Track).
+    /// Nobody wants it any more, and nothing of it stays.
+    pub(crate) fn stop_playing(&mut self) {
+        if let Some(playing) = self.playing.take() {
+            self.end_load(playing.account, playing.load);
+        }
+    }
+
+    /// The rest needn't come any more. A player that waits for it is let go.
+    fn end_load(&mut self, account: u64, load: Option<u64>) {
+        if let Some(load) = load {
+            self.rooms.stop(account, load);
+            self.rooms.chores.push(Chore::Drop { account, load });
+        }
+    }
+
+    /// What came of a part of it: [`Done::Track`](crate::chores::Done::Track).
     pub fn loaded_track(
         &mut self,
         account: u64,
         load: u64,
-        what: Result<Track, String>,
+        what: Result<Came, String>,
         now: Now,
     ) -> Vec<Do> {
-        let own = self.playing.as_mut().filter(|own| {
-            own.account == account
-                && matches!(own.state, State::Loading { load: own, .. } if own == load)
-        });
-        match (own, what) {
-            (Some(own), Ok(track)) => own.state = State::There(track),
-            (Some(own), Err(why)) => own.state = State::Failed(why),
-            // It came too late, and nobody else knows of this copy.
-            (None, Ok(track)) => self.rooms.chores.push(Chore::Forget { path: track.path }),
-            (None, Err(_)) => {}
+        let own = self.playing.as_mut();
+        let own = own.filter(|own| (own.account, own.load) == (account, Some(load)));
+        // Otherwise it came too late, and goes by itself.
+        let Some(own) = own else { return vec![] };
+        let next = match what {
+            Ok(Came { track, done, next }) => {
+                match (&own.state, track) {
+                    (State::There(_), _) => {}
+                    (_, Some(track)) => own.state = State::There(track),
+                    (_, None) => own.state = State::Loading(done),
+                }
+                next
+            }
+            Err(why) => {
+                own.state = State::Failed(why);
+                None
+            }
+        };
+        if let Some(next) = next {
+            // Whoever waits for a part decides which one comes.
+            return self.files(account, now, |talks, accounts| {
+                talks.wrote_and_wants(accounts, load, next, now)
+            });
         }
+        own.load = None;
+        self.rooms.stop(account, load);
         let mut out = vec![];
         self.settled(&mut out, now);
         out
@@ -178,53 +293,84 @@ impl Client {
             "This phone has nothing that plays {words}, or the file is damaged. Save it to open it \
              in another app."
         );
-        let path = track.path.clone();
-        self.rooms.chores.push(Chore::Forget { path });
         if let Some(playing) = &mut self.playing {
             playing.state = State::Failed(why);
+            let (account, load) = (playing.account, playing.load.take());
+            self.end_load(account, load);
         }
     }
 
-    /// Another part of a file is written.
-    pub(crate) fn count_part(&mut self, account: u64, written: u64) {
-        if let Some(Playing {
-            account: own,
-            state: State::Loading { load, done },
-            ..
-        }) = &mut self.playing
-            && (*own, *load) == (account, written)
-        {
-            *done += PART;
-        }
-    }
-
-    pub(crate) fn how_it_plays(&self, account: u64, file: &Id, all: u64) -> Stage {
+    /// Nothing for a file that no player could have.
+    pub(crate) fn how_it_plays(&self, account: u64, file: &Id, kind: Option<Of>) -> Option<Stage> {
+        kind.filter(|kind| matches!(kind, Of::Video | Of::Sound))?;
         let own = self.playing.as_ref();
         let own = own.filter(|own| own.account == account && own.file == *file);
-        match own.map(|own| &own.state) {
+        Some(match own.map(|own| &own.state) {
             None => Stage::Idle,
-            Some(State::Loading { done, .. }) => {
-                // In steps of ten, because a screen reader says each of them. It is only
-                // complete once the player has it.
+            Some(State::Loading(done)) => {
+                // In steps of ten, because a screen reader says each of them.
+                let all = self.size_of(account, file).unwrap_or_default();
                 let tenths = u128::from(*done) * 10 / u128::from(all.max(1));
                 Stage::Loading(format!("Loading, {}% of {}", tenths.min(9) * 10, size(all)))
             }
             Some(State::There(_)) => Stage::There,
             Some(State::Failed(why)) => Stage::Failed(why.clone()),
-        }
+        })
     }
 
-    /// Ends it once its screen is closed, or this person may not see the file any more.
+    /// Another number for a message whenever its film or its sound is further. Zero for all that
+    /// play nothing.
+    pub(crate) fn plays_look(&self, account: u64, files: &[Id]) -> u64 {
+        let own = self.playing.as_ref();
+        let own = own.filter(|own| own.account == account && files.contains(&own.file));
+        let Some(own) = own else { return 0 };
+        let look = self.how_it_plays(account, &own.file, Some(Of::Sound));
+        let mut hasher = DefaultHasher::new();
+        (&own.file, look).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The film alone, as large as the window. Where nothing plays, the file's own screen says
+    /// why.
+    pub(crate) fn film(&self, account: u64, file: &Id, notice: Option<String>) -> View {
+        let mut view = self.file(account, file, notice);
+        if view.shape.plays.is_some() {
+            view.shape = Shape {
+                title: view.shape.title,
+                goes_back: true,
+                plays: view.shape.plays,
+                is_film: true,
+                ..Shape::default()
+            };
+        }
+        view
+    }
+
+    /// Ends it once its screens are closed, or this person may not see the file any more.
     pub(crate) fn check_playing(&mut self) {
-        let Some(Playing { account, file, .. }) = &self.playing else {
+        let Some(playing) = &self.playing else {
             return;
         };
-        let is_it = |pane: &Pane| matches!(pane, Pane::File(_, own) if own == file);
-        let is_open = self.panes.open(account).iter().any(is_it);
-        let talks = self.rooms.talks(*account);
-        let is_here = talks.is_some_and(|talks| matches!(talks.file(file), About::Here(_)));
-        if !is_open || !is_here {
+        let mut open = self.panes.open(playing.account).iter();
+        let is_open = open.any(|pane| playing.is_on(pane));
+        if !is_open || self.size_of(playing.account, &playing.file).is_none() {
             self.stop_playing();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_is_written_and_said() {
+        assert_eq!(clock(3, Some(30)), "0:03 / 0:30");
+        assert_eq!(clock(187, Some(3_750)), "3:07 / 1:02:30");
+        // Some players go a little further than the end.
+        assert_eq!(clock(31, Some(30)), "0:30 / 0:30");
+        assert_eq!(clock(61, None), "1:01");
+        assert_eq!(spoken_clock(0, Some(61)), "0 seconds of 1 minute 1 second");
+        assert_eq!(spoken_clock(7_325, None), "2 hours 2 minutes 5 seconds");
     }
 }

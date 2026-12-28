@@ -6,7 +6,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
-    path::PathBuf,
 };
 
 use aulora_account::{Accounts, Bytes, Do, Now};
@@ -84,6 +83,8 @@ pub struct File {
     pub blurhash: Option<String>,
     /// What to load for a picture among the messages. Nothing if that would be too much.
     pub preview: Option<Variant>,
+    /// For a film or a sound, which plays in its row. Only [`Client::said`] knows it.
+    pub plays: Option<Stage>,
 }
 
 impl File {
@@ -96,6 +97,7 @@ impl File {
             shape: None,
             blurhash: None,
             preview: None,
+            plays: None,
         };
         let file = match about {
             About::Unknown => return empty("Loading a file…"),
@@ -359,16 +361,15 @@ pub enum Chore {
     /// Someone signed out. Delete all copies of this account. It doesn't come if the server
     /// ended the session: the store stays then, with what still waits for its files.
     Clear { owner: String },
-    /// Keep what comes under this load for a player.
+    /// Keep the parts that come under this load for a player. `size` is that of the whole file.
     Fetch {
         account: u64,
         load: u64,
         owner: String,
+        size: u64,
     },
     /// Nobody waits for the rest of it any more.
     Drop { account: u64, load: u64 },
-    /// No player needs this copy any more.
-    Forget { path: PathBuf },
 }
 
 impl Client {
@@ -599,7 +600,6 @@ impl Client {
         if drive::is_load(load) {
             return self.wrote_of_drive(account, load, now);
         }
-        self.count_part(account, load);
         self.files(account, now, |talks, accounts| {
             talks.wrote(accounts, load, now)
         })
@@ -696,10 +696,6 @@ impl Client {
     pub(crate) fn file(&self, account: u64, id: &Id, notice: Option<String>) -> View {
         let talks = self.rooms.talks(account);
         let about = talks.map_or(About::Gone, |talks| talks.file(id));
-        let all = match &about {
-            About::Here(file) => file.size,
-            _ => 0,
-        };
         let file = File::new(id, about);
         let plays = matches!(file.kind, Some(Kind::Video | Kind::Sound));
         // Never by its name: a program can have any. Whoever wants such a file finds it where
@@ -716,20 +712,14 @@ impl Client {
         let text = more.map(|more| format!("{}\n\n{more}", file.detail));
         let mut buttons = vec![];
         let mut status = None;
-        let stage = plays.then(|| self.how_it_plays(account, id, all));
-        let is_there = matches!(stage, Some(Stage::There));
-        let play = Action::Play(account, id.clone());
-        match stage {
-            Some(Stage::Idle) => buttons.push(Button::main(play, "Play")),
-            Some(Stage::Loading(words)) => {
-                status = Some(words);
-                buttons.push(Button::other(Action::StopPlaying, "Stop"));
-            }
-            Some(Stage::Failed(why)) => {
-                status = Some(why);
-                buttons.push(Button::other(play, "Try again"));
-            }
-            Some(Stage::There) | None => {}
+        let stage = self.how_it_plays(account, id, file.kind);
+        let is_there = stage == Some(Stage::There);
+        if let Some(stage) = &stage {
+            status = stage.words().map(str::to_owned);
+            buttons.extend(stage.press(account, id).map(|(does, label)| match stage {
+                Stage::Idle => Button::main(does, label),
+                _ => Button::other(does, label),
+            }));
         }
         let save = Action::SaveFile(account, id.clone());
         let open = Action::OpenSaved(account, id.clone());

@@ -15,16 +15,17 @@ use std::{
 };
 
 use aulora_account::Bytes;
-use aulora_api::attachments::Variant;
+use aulora_api::attachments::{PART, Variant};
 use aulora_conversation::Part;
 use aulora_drive::{Finding, Take};
+use aulora_media_kind::{Coming, Kind};
 pub use aulora_settings::Picture;
 
 use crate::{
     copies::{self, Copies, Kept},
     drive::{self, Copied, Copying},
     files::{Chore, Lost, Read},
-    playing::Track,
+    playing::{self, Came, Track},
     stores::Desk,
 };
 
@@ -60,8 +61,6 @@ pub enum Goal {
     /// The same for a file that leaves Aulora. A picture of Drive that says where it was taken
     /// waits for an answer first, see [`Done::Holds`].
     Hand,
-    /// The same for a player. [`Chore::Fetch`] asks for it, and [`Done::Track`] brings it.
-    Player,
 }
 
 #[derive(Debug, PartialEq)]
@@ -105,12 +104,12 @@ pub enum Done {
         load: u64,
         what: Result<Loaded, String>,
     },
-    /// A film or a sound is there and can go to a player, or why not. Hand it to
+    /// Another part of a film or a sound is there, or why no player gets it. Hand it to
     /// [`Client::loaded_track`](crate::Client::loaded_track).
     Track {
         account: u64,
         load: u64,
-        what: Result<Track, String>,
+        what: Result<Came, String>,
     },
 }
 
@@ -163,6 +162,7 @@ impl Helper {
             originals: originals.clone(),
             loads,
             writing: HashMap::new(),
+            playing: HashMap::new(),
             held: HashMap::new(),
             desk: desk.clone(),
         };
@@ -341,7 +341,6 @@ fn lost(error: &io::Error) -> Lost {
 /// Something of which a part is there.
 struct Writing {
     owner: String,
-    goal: Goal,
     size: u64,
     /// Whether someone looks at it before it is handed over.
     is_looked_at: bool,
@@ -357,7 +356,7 @@ impl Writing {
     fn new(loads: &Path, account: u64, load: u64, owner: String, goal: Goal) -> io::Result<Self> {
         let into = match goal {
             Goal::Memory => Into::Memory(vec![]),
-            Goal::File | Goal::Hand | Goal::Player => {
+            Goal::File | Goal::Hand => {
                 let folder = loads.join(&owner);
                 fs::create_dir_all(&folder)?;
                 let path = folder.join(format!("{account}-{load}"));
@@ -366,7 +365,6 @@ impl Writing {
         };
         Ok(Self {
             owner,
-            goal,
             size: 0,
             is_looked_at: goal == Goal::Hand && drive::is_load(load),
             into,
@@ -403,12 +401,51 @@ impl Writing {
     }
 }
 
+/// A film or a sound whose parts are still coming. It has no name on the disk, so nothing is left
+/// of it once nobody plays it, also after a crash.
+struct Playing {
+    owner: String,
+    coming: Coming,
+    /// What is in it, once that is known.
+    kind: Option<Kind>,
+}
+
+impl Playing {
+    fn new(loads: &Path, owner: String, size: u64) -> io::Result<Self> {
+        Ok(Self {
+            coming: Coming::nameless(&loads.join(&owner), size, PART)?,
+            owner,
+            kind: None,
+        })
+    }
+
+    fn take(&mut self, from: u64, bytes: &[u8]) -> Result<Came, String> {
+        self.coming.put(from, bytes).map_err(|error| {
+            let is_wrong = error.kind() == ErrorKind::InvalidData;
+            if is_wrong { CUT } else { NO_ROOM }
+        })?;
+        if self.kind.is_none() {
+            self.kind = self.coming.look_at().map_err(playing::why)?;
+        }
+        Ok(Came {
+            track: self.kind.clone().map(|kind| Track {
+                coming: self.coming.clone(),
+                kind,
+            }),
+            done: self.coming.done(),
+            next: self.coming.next(),
+        })
+    }
+}
+
 struct Worker {
     copies: Arc<Copies>,
     originals: Arc<Copies>,
     loads: PathBuf,
     /// By account and number.
     writing: HashMap<(u64, u64), Writing>,
+    /// The same for what a player gets.
+    playing: HashMap<(u64, u64), Playing>,
     /// Loaded files that wait for an answer, with the owner of each.
     held: HashMap<(u64, u64), (String, PathBuf)>,
     desk: Arc<Desk<Done>>,
@@ -424,68 +461,26 @@ impl Worker {
                     load,
                     owner,
                     goal,
-                } => self.collect(account, load, owner, goal),
-                Order::Drop { account, load } => self.drop_load(account, load),
-                Order::Forget(path) => self.forget(&path),
-            }
-        }
-    }
-
-    fn collect(&mut self, account: u64, load: u64, owner: String, goal: Goal) {
-        match Writing::new(&self.loads, account, load, owner, goal) {
-            Ok(writing) => {
-                self.writing.insert((account, load), writing);
-            }
-            Err(_) => self.fail((account, load), goal, NO_ROOM.into()),
-        }
-    }
-
-    fn drop_load(&mut self, account: u64, load: u64) {
-        if let Some(writing) = self.writing.remove(&(account, load)) {
-            writing.give_up();
-        }
-        if let Some((_, path)) = self.held.remove(&(account, load)) {
-            let _ = fs::remove_file(path);
-        }
-    }
-
-    /// Only what is in this folder is ours to delete.
-    fn forget(&self, path: &Path) {
-        if path.starts_with(&self.loads) {
-            let _ = fs::remove_file(path);
-        }
-    }
-
-    fn fail(&self, (account, load): (u64, u64), goal: Goal, why: String) {
-        if goal == Goal::Player {
-            let what = Err(why);
-            return self.desk.tell(Done::Track {
-                account,
-                load,
-                what,
-            });
-        }
-        self.loaded((account, load), Err(why));
-    }
-
-    /// All of it is there.
-    fn finish(&mut self, (account, load): (u64, u64), writing: Writing) {
-        let goal = writing.goal;
-        let owner = writing.is_looked_at.then(|| writing.owner.clone());
-        match (writing.done(), owner) {
-            (Loaded::File(path), _) if goal == Goal::Player => {
-                let what = Track::of(path.clone());
-                if what.is_err() {
-                    self.forget(&path);
+                } => match Writing::new(&self.loads, account, load, owner, goal) {
+                    Ok(writing) => {
+                        self.writing.insert((account, load), writing);
+                    }
+                    Err(_) => self.fail(account, load, NO_ROOM.into()),
+                },
+                Order::Drop { account, load } => {
+                    if let Some(writing) = self.writing.remove(&(account, load)) {
+                        writing.give_up();
+                    }
+                    if let Some((_, path)) = self.held.remove(&(account, load)) {
+                        let _ = fs::remove_file(path);
+                    }
                 }
-                self.desk.tell(Done::Track {
-                    account,
-                    load,
-                    what,
-                });
+                // Only what is in this folder is ours to delete.
+                Order::Forget(path) if path.starts_with(&self.loads) => {
+                    let _ = fs::remove_file(path);
+                }
+                Order::Forget(_) => {}
             }
-            (Loaded::File(path), Some(owner)) => self.look((account, load), owner, path),
-            (what, _) => self.loaded((account, load), Ok(what)),
         }
     }
 
@@ -495,6 +490,10 @@ impl Worker {
             load,
             what,
         });
+    }
+
+    fn fail(&self, account: u64, load: u64, why: String) {
+        self.loaded((account, load), Err(why));
     }
 
     /// Hands a file over, unless someone has to be asked first.
@@ -552,14 +551,33 @@ impl Worker {
                     bytes: bytes.map(Bytes),
                 });
             }
-            Chore::Part { account, part } => self.write(account, part),
+            Chore::Part { account, part } => {
+                if self.playing.contains_key(&(account, part.load)) {
+                    self.play(account, part);
+                } else {
+                    self.write(account, part);
+                }
+            }
             Chore::Fetch {
                 account,
                 load,
                 owner,
-            } => self.collect(account, load, owner, Goal::Player),
-            Chore::Drop { account, load } => self.drop_load(account, load),
-            Chore::Forget { path } => self.forget(&path),
+                size,
+            } => match Playing::new(&self.loads, owner, size) {
+                Ok(playing) => {
+                    self.playing.insert((account, load), playing);
+                }
+                Err(_) => self.desk.tell(Done::Track {
+                    account,
+                    load,
+                    what: Err(NO_ROOM.into()),
+                }),
+            },
+            Chore::Drop { account, load } => {
+                if let Some(playing) = self.playing.remove(&(account, load)) {
+                    playing.coming.cut();
+                }
+            }
             Chore::Free { owner, source } => {
                 self.copies.free(&owner, &source);
             }
@@ -575,6 +593,14 @@ impl Worker {
                 self.originals.clear(&owner);
                 self.writing.retain(|_, writing| writing.owner != owner);
                 self.held.retain(|_, (own, _)| *own != owner);
+                self.playing.retain(|_, playing| {
+                    let is_other = playing.owner != owner;
+                    if !is_other {
+                        // Whoever waits for the rest is let go.
+                        playing.coming.cut();
+                    }
+                    is_other
+                });
                 // Whatever was loaded is in the clear, and was only meant for a moment.
                 let _ = fs::remove_dir_all(self.loads.join(owner));
             }
@@ -615,6 +641,28 @@ impl Worker {
         self.desk.tell(Done::Copied { account, what });
     }
 
+    /// A part for a player. Once the last one is here, only the player still has the copy.
+    fn play(&mut self, account: u64, part: Part) {
+        let load = part.load;
+        let Some(mut playing) = self.playing.remove(&(account, load)) else {
+            return;
+        };
+        let what = part.bytes.and_then(|b| playing.take(part.from, &b.0));
+        match &what {
+            Ok(came) if came.next.is_some() => {
+                self.playing.insert((account, load), playing);
+            }
+            Ok(_) => {}
+            // A player can wait for it already.
+            Err(_) => playing.coming.cut(),
+        }
+        self.desk.tell(Done::Track {
+            account,
+            load,
+            what,
+        });
+    }
+
     fn write(&mut self, account: u64, part: Part) {
         let load = part.load;
         // Nobody waits for it any more.
@@ -623,11 +671,14 @@ impl Worker {
         };
         let written = part.bytes.and_then(|b| writing.write(part.from, &b.0));
         if let Err(why) = written {
-            let goal = writing.goal;
             writing.give_up();
-            self.fail((account, load), goal, why);
+            self.fail(account, load, why);
         } else if part.is_last {
-            self.finish((account, load), writing);
+            let owner = writing.is_looked_at.then(|| writing.owner.clone());
+            match (writing.done(), owner) {
+                (Loaded::File(path), Some(owner)) => self.look((account, load), owner, path),
+                (what, _) => self.loaded((account, load), Ok(what)),
+            }
         } else {
             self.writing.insert((account, load), writing);
             self.desk.tell(Done::Wrote { account, load });
@@ -1043,66 +1094,108 @@ mod tests {
     }
 
     #[test]
-    fn a_player_gets_a_copy_with_the_right_ending_or_a_reason() {
+    fn a_player_begins_with_the_parts_that_it_needs() {
         use aulora_media_kind::samples;
 
         let phone = Phone::new("player");
         let helper = phone.helper();
-        let fetch = || Chore::Fetch {
+        let film = samples::long_film(3 * PART as usize);
+        let fetch = |size: usize| Chore::Fetch {
             account: 1,
             load: 5,
             owner: MIRA.into(),
+            size: size as u64,
         };
-        let play = |bytes: &[u8]| {
-            helper.carry_out(fetch());
-            helper.carry_out(part(0, bytes, true));
+        let come = || {
             let Done::Track { what, .. } = wait(&helper) else {
-                panic!("no track")
+                panic!("no part of a track")
             };
             what
         };
-        let film = samples::film(b"hvc1", 1, true);
-        let track = play(&film).unwrap();
+        let give = |bytes: &[u8], from: u64| {
+            let own = &bytes[from as usize..];
+            let own = &own[..own.len().min(PART as usize)];
+            helper.carry_out(part(from, own, false));
+            come()
+        };
+        helper.carry_out(fetch(film.len()));
+        // What describes it stands at its end, so that comes next.
+        let first = give(&film, 0).unwrap();
+        assert_eq!((first.track.is_none(), first.done), (true, PART));
+        let end = first.next.unwrap();
+        assert_eq!(end, 3 * PART);
+        let second = give(&film, end).unwrap();
+        let track = second.track.unwrap();
         assert!(track.kind.is_film);
-        assert_eq!(track.path.extension().unwrap(), "mp4");
-        assert_eq!(fs::read(&track.path).unwrap(), film);
+        assert_eq!(second.next, Some(PART));
+        // It plays already. Nobody finds a file of it.
+        let (reader, _leash) = track.coming.open();
+        let mut start = [0; 8];
+        reader.fill(0, &mut start).unwrap();
+        assert!(start[..] == film[..8]);
+        let folder = phone.0.join("loads").join(MIRA);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        let third = give(&film, PART).unwrap();
+        assert_eq!(third.track, Some(track.clone()));
+        let last = give(&film, 2 * PART).unwrap();
+        assert_eq!((last.next, last.done), (None, film.len() as u64));
+
         // Whatever somebody called it, it is a sound.
-        let sound = play(&samples::silence()).unwrap();
-        assert_eq!((sound.kind.ending, sound.kind.is_film), ("wav", false));
+        let sound = samples::silence();
+        helper.carry_out(fetch(sound.len()));
+        let kind = give(&sound, 0).unwrap().track.unwrap().kind;
+        assert_eq!((kind.ending, kind.is_film), ("wav", false));
+    }
+
+    #[test]
+    fn what_no_player_gets_says_why() {
+        use aulora_media_kind::samples;
+
+        let phone = Phone::new("refused");
+        let helper = phone.helper();
+        let fetch = |size: usize| {
+            helper.carry_out(Chore::Fetch {
+                account: 1,
+                load: 5,
+                owner: MIRA.into(),
+                size: size as u64,
+            });
+        };
+        let failed = || match wait(&helper) {
+            Done::Track { what: Err(why), .. } => why,
+            other => panic!("{other:?}"),
+        };
         for bad in [
             samples::reference(),
             b"#EXTM3U\nhttps://example.org/a.ts".to_vec(),
         ] {
-            assert!(play(&bad).unwrap_err().contains("play"));
+            fetch(bad.len());
+            helper.carry_out(part(0, &bad, true));
+            assert!(failed().contains("play"));
         }
-        // No player has them any more, and those without one left nothing.
-        for path in [track.path.clone(), sound.path] {
-            helper.carry_out(Chore::Forget { path });
-        }
-        helper.carry_out(fetch());
-        helper.carry_out(part(0, b"half", false));
-        assert_eq!(
-            wait(&helper),
-            Done::Wrote {
-                account: 1,
-                load: 5
-            }
-        );
+        // The server says another size than it has.
+        fetch(100);
+        helper.carry_out(part(0, b"half", true));
+        assert_eq!(failed(), CUT);
+        // Nobody wants the rest, and what comes all the same finds nobody.
+        fetch(100);
         helper.carry_out(Chore::Drop {
             account: 1,
             load: 5,
         });
-        // It ends with a word of its own when the bytes don't fit together.
-        helper.carry_out(fetch());
-        helper.carry_out(part(7, b"late", true));
-        let failed = Done::Track {
+        helper.carry_out(part(0, &[0; 100], true));
+        // The connection breaks for good, which is said in its own words.
+        fetch(100);
+        helper.carry_out(Chore::Part {
             account: 1,
-            load: 5,
-            what: Err(CUT.into()),
-        };
-        assert_eq!(wait(&helper), failed);
-        let left = fs::read_dir(track.path.parent().unwrap()).unwrap();
-        assert_eq!(left.count(), 0);
+            part: Part {
+                load: 5,
+                from: 0,
+                bytes: Err("The server is gone.".into()),
+                is_last: true,
+            },
+        });
+        assert_eq!(failed(), "The server is gone.");
     }
 
     /// A made-up photo with this between its beginning and its drawing.

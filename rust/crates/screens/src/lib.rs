@@ -133,6 +133,8 @@ enum Pane {
     Emoji(Room, Id),
     /// A file of a message, by its account.
     File(u64, Id),
+    /// The film that plays, as large as the window.
+    Film(u64, Id),
     /// Something about people, or about channels beside what is said in them.
     People(people::Pane),
     Channels(channels::Pane),
@@ -193,6 +195,7 @@ impl Pane {
             | Self::Emoji(..)
             | Self::Call(_)
             | Self::File(..)
+            | Self::Film(..)
             | Self::Rescued
             | Self::Search
             | Self::Pins(_)
@@ -1049,6 +1052,11 @@ impl Client {
                 return vec![];
             }
             Action::Play(account, file) => return self.play(*account, file, now),
+            Action::Watch(account, file) => {
+                self.panes
+                    .push(*account, Pane::Film(*account, file.clone()));
+                return vec![];
+            }
             Action::StopPlaying => {
                 self.stop_playing();
                 return vec![];
@@ -1295,6 +1303,7 @@ impl Client {
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
             Pane::File(number, file) => self.file(*number, file, notice),
+            Pane::Film(number, file) => self.film(*number, file, notice),
             Pane::ForYou => {
                 let number = account.number;
                 self.for_you(number)

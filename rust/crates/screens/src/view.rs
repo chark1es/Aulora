@@ -145,6 +145,8 @@ pub enum Action {
     /// Loads a film or a sound of a message, and plays it.
     Play(u64, Id),
     StopPlaying,
+    /// Shows the film that plays as large as the window. The iPhone's player has that itself.
+    Watch(u64, Id),
     /// Opens the file of a message that was just saved in another app.
     OpenSaved(u64, Id),
     /// The pinned messages of a channel, and more of them.
@@ -321,9 +323,11 @@ pub struct Shape {
     pub room: Option<Room>,
     /// The app loads and draws this picture, by its account, and lets someone make it larger.
     pub picture: Option<(u64, What)>,
-    /// The film or the sound of [`Client::track`](crate::Client::track) plays here, with the
-    /// controls of the system. It is a form with a player above everything else.
+    /// The film or the sound of [`Client::track`](crate::Client::track) plays here. It is a form
+    /// with a player above everything else.
     pub plays: Option<(u64, Id)>,
+    /// Only that film is here, as large as the window, with the player's controls over it.
+    pub is_film: bool,
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,

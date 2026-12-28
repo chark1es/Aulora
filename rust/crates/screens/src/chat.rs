@@ -872,7 +872,10 @@ impl Client {
                 // Its reactions become buttons, or stop being any.
                 let may = row.is_some_and(|row| may_react(row.message));
                 let look = row.map_or(0, |row| self.look_of(room.account, &row.message.author));
-                let who = renamed.wrapping_add(look);
+                let plays = row.map_or(0, |row| {
+                    self.plays_look(room.account, &row.message.attachments)
+                });
+                let who = renamed.wrapping_add(look).wrapping_add(plays);
                 let cards = row.map_or(0, |row| self.cards_look(room.account, &row.message.id));
                 (
                     key.seq,
@@ -1062,6 +1065,9 @@ impl Client {
         }
         if said.text != Text::Deleted {
             said.cards = self.cards(room.account, &said.message);
+        }
+        for file in &mut said.files {
+            file.plays = self.how_it_plays(room.account, &file.id, file.kind);
         }
         let row = line(self.talk(room)?, room).and_then(|line| line.row(at));
         if let Some(row) = row {
