@@ -229,13 +229,17 @@ impl List {
         Ok(usize::try_from(position).ok())
     }
 
-    /// How far the list is below the top of what it was added to.
+    /// How far the list is below the top of the window.
     pub fn top(&self, env: &mut Env) -> Result<jint> {
-        self.view().get_top(env)
+        let place = JIntArray::new(env, 2)?;
+        self.view().get_location_in_window(env, &place)?;
+        let mut from_left_and_top = [0; 2];
+        place.get_region(env, 0, &mut from_left_and_top)?;
+        Ok(from_left_and_top[1])
     }
 
     /// The rows that are laid out: their places in the list, and where each begins and ends, from
-    /// the top of what the list was added to.
+    /// the top of the window.
     pub fn stands(&self, env: &mut Env) -> Result<Vec<(usize, jint, jint)>> {
         let top = self.top(env)?;
         let group: &ViewGroup = self.view.as_ref();

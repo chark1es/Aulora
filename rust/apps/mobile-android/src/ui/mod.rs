@@ -14,6 +14,7 @@ mod ring;
 mod row;
 mod stage;
 mod talk;
+mod touches;
 mod wall;
 
 use std::rc::Rc;

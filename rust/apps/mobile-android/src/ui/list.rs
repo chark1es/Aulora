@@ -1,15 +1,8 @@
 //! Rows in a RecyclerView, some of them headings.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    time::Instant,
-};
+use std::{cell::RefCell, rc::Rc};
 
-use aulora_screens::{
-    aim::{Aim, Place},
-    view::{self, Action, Row, Spot, Typed},
-};
+use aulora_screens::view::{self, Action, Row, Spot, Typed};
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
     Env,
@@ -23,6 +16,7 @@ use super::{
     parts::Buttons,
     row::{self, Faces, Ids},
     say_status, status_line,
+    touches::Touches,
 };
 use crate::{android::*, app::App};
 
@@ -52,11 +46,7 @@ pub struct Rows {
     /// What the list shows now. It asks for one row at a time.
     rows: RefCell<Vec<Row>>,
     faces: Faces,
-    /// Lines above the list come and go, and rows too. A tap counts for the row that was there
-    /// when somebody aimed.
-    aim: RefCell<Aim>,
-    /// The rows have moved, and nobody has looked where they are.
-    has_moved: Cell<bool>,
+    touches: Touches,
     /// With the screen, for whoever came here to type.
     opens_keyboard: bool,
 }
@@ -96,7 +86,7 @@ impl Rows {
         host.style.pad(env, status.as_ref(), 4, 2)?;
         add(env, &frame.root, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let list = List::new(env, host, number, &frame.root, &shape.title, false)?;
-        list.watch_touches(env, host, number)?;
+        let touches = Touches::on(env, host, number, &list)?;
         let searched = RefCell::new(app.searched());
         Ok(Self {
             app,
@@ -109,8 +99,7 @@ impl Rows {
             spot: shape.spot,
             rows: RefCell::new(view.rows.clone()),
             faces: Faces::default(),
-            aim: RefCell::default(),
-            has_moved: Cell::new(false),
+            touches,
             opens_keyboard: search.is_some_and(|kind| kind.opens_keyboard()),
             base: Base::new(env, frame)?,
         })
@@ -138,23 +127,11 @@ impl Rows {
         field.set_selection(env, units(&words))
     }
 
-    /// Where the rows are on the screen now.
-    fn places(&self, env: &mut Env) -> Result<Vec<Place>> {
-        let stands = self.list.stands(env)?;
-        let places = stands.into_iter().map(|(at, top, bottom)| Place {
-            id: self.row_id(at),
-            top: top.into(),
-            bottom: bottom.into(),
-        });
-        Ok(places.collect())
-    }
-
     /// The row that somebody meant who touched this view, which can be another one if the rows
     /// have just moved.
     fn meant(&self, env: &mut Env, view: &View) -> Result<Option<Row>> {
         let hit = self.row(env, view)?;
-        let meant = self.aim.borrow().meant();
-        Ok(meant.row(hit.as_ref(), &self.rows.borrow()))
+        Ok(self.touches.meant().row(hit.as_ref(), &self.rows.borrow()))
     }
 
     /// The row that a view is in. Asked at once, because the list reuses its rows for others.
@@ -229,7 +206,7 @@ impl Screen for Rows {
             MORE => self.meant(env, view)?.and_then(|row| row.more),
             _ => self.buttons.action(id),
         };
-        self.aim.borrow_mut().take();
+        self.touches.take();
         match action {
             Some(action) => self.app.act(env, &action, &Typed::default()),
             None => Ok(()),
@@ -239,7 +216,7 @@ impl Screen for Rows {
     fn hold(&self, env: &mut Env, _: &Host, view: &View) -> Result<bool> {
         match self.meant(env, view)?.and_then(|row| row.more) {
             Some(action) => {
-                self.aim.borrow_mut().take();
+                self.touches.take();
                 self.app.act(env, &action, &Typed::default())?;
                 Ok(true)
             }
@@ -287,14 +264,8 @@ impl Screen for Rows {
     }
 
     fn scroll_state(&self, env: &mut Env, state: jint) -> Result<()> {
-        // A value of `RecyclerView`.
-        const SCROLL_STATE_IDLE: jint = 0;
-        if state == SCROLL_STATE_IDLE {
-            let places = self.places(env)?;
-            self.aim.borrow_mut().settled(places);
-        } else {
-            self.aim.borrow_mut().scrolls();
-        }
+        let id = |at| self.row_id(at);
+        self.touches.scroll_state(env, &self.list, state, id)?;
         self.list.scroll_state(env, state)
     }
 
@@ -306,12 +277,7 @@ impl Screen for Rows {
         action: jint,
         (_, y): (jfloat, jfloat),
     ) -> Result<bool> {
-        // A value of `MotionEvent`.
-        const ACTION_DOWN: jint = 0;
-        if action == ACTION_DOWN {
-            let height = f64::from(self.list.top(env)?) + f64::from(y);
-            self.aim.borrow_mut().touched(height, Instant::now());
-        }
+        self.touches.touched(env, &self.list, action, y)?;
         Ok(false)
     }
 
@@ -319,13 +285,13 @@ impl Screen for Rows {
         let rows = self.rows();
         self.list
             .laid_out(env, &host.style, rows, |id| self.place(id))?;
-        let places = self.places(env)?;
-        self.aim.borrow_mut().laid_out(places, Instant::now());
+        self.touches
+            .laid_out(env, &self.list, |at| self.row_id(at))?;
         self.list.soon(env)
     }
 
     fn scrolled(&self, env: &mut Env) -> Result<()> {
-        self.has_moved.set(true);
+        self.touches.scrolled();
         self.list.scrolled(env, false)?;
         self.list.soon(env)
     }
@@ -333,10 +299,7 @@ impl Screen for Rows {
     /// Rows ask for pictures while they are laid out, and nothing may change then.
     fn later(&self, env: &mut Env) -> Result<()> {
         self.list.ready();
-        if self.has_moved.take() {
-            let places = self.places(env)?;
-            self.aim.borrow_mut().went(places);
-        }
+        self.touches.later(env, &self.list, |at| self.row_id(at))?;
         self.app.load_pictures(env)
     }
 

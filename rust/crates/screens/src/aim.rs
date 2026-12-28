@@ -59,12 +59,15 @@ impl Moves {
 
     /// For a touch at this height, which began at that moment.
     pub fn meant(&self, height: f64, began: Instant) -> Meant {
-        let seen = self.0.iter().find(|(until, _)| *until + REACTION > began);
-        let there = seen.and_then(|(_, rows)| {
-            let mut rows = rows.iter();
-            rows.find(|row| (row.top..row.bottom).contains(&height))
-        });
+        let there = self.there(height, began);
         there.map_or(Meant::Now, |row| Meant::Row(row.id))
+    }
+
+    /// The row that somebody saw at this height, where it was then.
+    fn there(&self, height: f64, began: Instant) -> Option<&Place> {
+        let (_, rows) = self.0.iter().find(|(until, _)| *until + REACTION > began)?;
+        let mut rows = rows.iter();
+        rows.find(|row| (row.top..row.bottom).contains(&height))
     }
 }
 
@@ -103,9 +106,12 @@ impl Aim {
         self.meant = Meant::Now;
     }
 
-    /// A finger comes down at this height.
+    /// A finger comes down at this height. A row that is still where it was is hit as it is,
+    /// with whatever is in it.
     pub fn touched(&mut self, height: f64, now: Instant) {
-        self.meant = self.moves.meant(height, now);
+        let there = self.moves.there(height, now);
+        let moved = there.filter(|row| !self.stand.contains(row));
+        self.meant = moved.map_or(Meant::Now, |row| Meant::Row(row.id));
     }
 
     /// What the last touch counts for. A long press that does nothing goes on as a tap.
@@ -191,6 +197,27 @@ mod tests {
         // It was for that touch only.
         assert_eq!(aim.take(), Meant::Now);
         aim.touched(60., after(1_400));
+        assert_eq!(aim.take(), Meant::Now);
+    }
+
+    /// A message has parts of their own to tap, which count only where somebody saw them.
+    #[test]
+    fn a_row_that_stays_is_hit_as_it_is() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut aim = Aim::default();
+        aim.laid_out(stand(&[1, 2], 0.), after(0));
+        // A third one comes below them.
+        aim.laid_out(stand(&[1, 2, 3], 0.), after(1_000));
+        aim.touched(60., after(1_100));
+        assert_eq!(aim.take(), Meant::Now);
+        // The last one gets another line, so it is the same row and lies there otherwise.
+        let mut taller = stand(&[1, 2, 3], 0.);
+        taller[2].bottom += 20.;
+        aim.laid_out(taller, after(2_000));
+        aim.touched(120., after(2_100));
+        assert_eq!(aim.take(), Meant::Row(3));
+        aim.touched(60., after(2_100));
         assert_eq!(aim.take(), Meant::Now);
     }
 
