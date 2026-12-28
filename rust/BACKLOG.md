@@ -64,8 +64,8 @@ The measurements above still decide whether it is enough.
   answer and shows the reason.
 - **Nobody can change the shortcuts in Settings.** 1.x couldn't either. What is changed is stored already
   (`Saved::keys`), and only the page for it is missing.
-- **Back from the tray,** conversations and notes go on in the same field. Boards, Drive, GitHub and Calendar
-  begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
+- **Back from the tray,** conversations and notes go on in the same field, but not in the one over the list
+  of conversations. Boards, Drive, GitHub and Calendar begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
 - **A tab let go outside its window on Wayland** goes to the window that the
   pointer enters within 0.2 seconds, and otherwise gets a window of its own.
   Wayland says neither where windows are nor where a drag ended, and GPUI's raw
