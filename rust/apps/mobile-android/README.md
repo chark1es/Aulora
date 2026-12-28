@@ -15,8 +15,6 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 
 ### Before a release
 
-- **Photos and films still say where they were taken.** They go out with their place and camera data, except HEIC photos,
-  which are encoded anew. 1.x removes both. `aulora-client-clean` will do it in `Helper::take`, for both phones.
 - An app icon. There is none yet.
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
 - The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
@@ -56,6 +54,9 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
 - **Photos.** A picture up to 32 MB is read once before it is copied, for its size and for a small one of at most 640
   pixels that others see first. A HEIC photo becomes a JPEG, because few others can show it. One that this phone can't
   read goes as it is.
+- **Places.** `Helper` takes the place and the camera out of photos and films once they are copied, so that only the clean
+  file is on the phone. If that isn't possible, the file waits above the field with a question, and nothing of it leaves
+  before someone has answered.
 - **Camera.** `+` offers the phone's camera app beside the files. It writes the photo into a folder of this app and may
   open nothing else there. The photo isn't in the gallery, and its copy goes once it is in the message. If Android ends
   the app while someone takes a photo, that photo is lost.
@@ -70,8 +71,7 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
   file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they
   are shown. [`pictures`](../../crates/screens/src/pictures.rs) decides which are loaded and which leave the memory.
 
-Not there yet: removing the place and camera data from photos and films (see [Before a release](#before-a-release)),
-PDFs in the app, making a picture larger with two fingers, and going on with
+Not there yet: PDFs in the app, making a picture larger with two fingers, and going on with
 an upload while the app is closed. It goes on at the next start.
 
 ## How a screen comes about

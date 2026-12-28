@@ -457,7 +457,11 @@ impl App {
     pub fn moves(&self, room: &Room) -> Vec<Hint> {
         let mut all = self.moves.take();
         all.retain(|hint| {
-            matches!(hint, Hint::Show(own, _) | Hint::End(own) | Hint::Write(own) if own == room)
+            matches!(
+                hint,
+                Hint::Show(own, _) | Hint::End(own) | Hint::Write(own) | Hint::Ask(own, _)
+                    if own == room
+            )
         });
         all
     }
@@ -584,6 +588,13 @@ impl App {
 
     pub fn take_out(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
         self.run(env, |client, now| client.take_out(room.account, file, now))
+    }
+
+    /// Someone sends a file although it says where it was taken.
+    pub fn send_anyway(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
+        self.run(env, |client, now| {
+            client.send_anyway(room.account, file, now)
+        })
     }
 
     pub fn try_again(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
