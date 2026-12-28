@@ -280,6 +280,23 @@ test("the camera goes on and off, and moves to a new room", async ({ page, serve
     .toMatchObject({ camera: false });
 });
 
+test("a message covers none of the buttons of a call", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await button(page, "Camera").press("Enter");
+  const message = page.getByText(/^Others see your room/);
+  await expect(message).toBeVisible();
+  const box = page.getByRole("region", { name: "Call controls" });
+  const all = await bar(page).or(box).getByRole("button").all();
+  expect(all.length).toBeGreaterThan(4);
+  // It looks whether a click would reach the button, and doesn't click.
+  for (const one of all) await one.click({ trial: true, timeout: 5_000 });
+  await expect(message).toBeVisible();
+  // It stays until it was read.
+  await button(page, "Dismiss").click();
+  await expect(message).toHaveCount(0);
+});
+
 /** The stage of the call, with its people in their order. */
 async function onStage(page, calls) {
   await join(page, calls);

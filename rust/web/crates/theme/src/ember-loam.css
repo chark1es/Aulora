@@ -133,6 +133,8 @@ dialog::backdrop { background: var(--scrim); }
   max-width: 40rem; margin-inline: auto; padding: 0.75rem 1rem;
   border: 1px solid var(--control); border-radius: 0.5rem; background: var(--surface-3);
 }
+/* The buttons of a call can stand at the end of the rail. */
+.notices .told { left: 5rem; }
 .told[hidden] { display: none; }
 .told .button { flex: none; }
 .told .stack { min-width: 0; max-height: 50vh; overflow: auto; }
@@ -210,7 +212,8 @@ dialog::backdrop { background: var(--scrim); }
 }
 .badge.dot { min-width: 0.5rem; width: 0.5rem; height: 0.5rem; padding: 0; background: var(--text); }
 .badge[hidden] { display: none; }
-.notices { grid-area: notices; }
+/* What hangs below it covers nothing that stands in it, such as the buttons of a call. */
+.notices { grid-area: notices; position: relative; min-width: 0; }
 .notice {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--border); background: var(--surface-2);
@@ -615,7 +618,7 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 
 /* == notices == */
 .notice-cards {
-  position: fixed; top: 1rem; right: 1rem; z-index: 19;
+  position: absolute; top: calc(100% + 1rem); right: 1rem; z-index: 19;
   display: grid; gap: 0.5rem; width: min(24rem, calc(100% - 2rem));
 }
 .notice-card {
@@ -685,6 +688,7 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
   .rail .servers, .rail-end { display: none; }
   /* At the end it would cover the rail, and an on-screen keyboard would cover it. */
   .told { top: 0.5rem; bottom: auto; }
+  .notices .told { position: absolute; top: calc(100% + 0.5rem); right: 0.5rem; left: 0.5rem; }
   .rail ul { flex-direction: row; overflow-x: auto; }
   .rail li { flex: 1 0 auto; }
   .rail .apart { margin-top: 0; }

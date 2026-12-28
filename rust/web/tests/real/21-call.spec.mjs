@@ -144,6 +144,18 @@ test("two people hear and see each other, share a screen, and one comes back", a
   await drawn(other, "Mira Solen");
   for (const page of [mira, other]) await arrives(page, "audio", "video");
 
+  // A notice about something else covers none of the buttons.
+  const elsewhere = { kind: "text", name: `porch-${Date.now()}`, private: false, members: [] };
+  const porch = await owner.run("access.create_channel", elsewhere);
+  await theo.run("access.join_channel", { channel: porch });
+  const named = { mentions: { users: [owner.user] } };
+  await theo.say(porch, "@Mira Solen the kettle is on", named);
+  const cards = mira.getByRole("list", { name: "Notifications" }).getByRole("listitem");
+  await expect(cards).toHaveCount(1);
+  for (const one of await bar(mira).getByRole("button").all()) {
+    await one.click({ trial: true, timeout: 5_000 });
+  }
+
   // Theo shares a screen, and Mira gets it as large as it is.
   await button(bar(other), "Share screen").click();
   await expect(button(bar(other), "Share screen")).toHaveAttribute("aria-pressed", "true");
