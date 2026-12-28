@@ -287,7 +287,7 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
                 <form class="inline" on:submit=save>
                     <TextField
                         label=format!("{} ({from})", one.key)
-                        kind=if one.secret { "password" } else { "text" }
+                        kind={if one.secret { "password" } else { "text" }}
                         value
                     />
                     <button class="button" type="submit">

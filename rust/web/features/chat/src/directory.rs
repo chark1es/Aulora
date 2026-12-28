@@ -145,9 +145,7 @@ pub fn Directory() -> impl IntoView {
             <For
                 each=move || groups.get().into_iter().enumerate().collect::<Vec<_>>()
                 key=|(_, group)| (group.title.clone(), group.channels.clone())
-                let((at, group))
-            >
-                {
+                children=move |(at, group)| {
                     let heading = id.with_value(|id| format!("{id}-{at}"));
                     let entries = group
                         .channels
@@ -172,7 +170,7 @@ pub fn Directory() -> impl IntoView {
                             .into_any()
                     }
                 }
-            </For>
+            />
             <button class="button" type="button" on:click=move |_| talking.set(true)>
                 "New conversation"
             </button>

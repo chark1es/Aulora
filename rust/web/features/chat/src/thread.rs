@@ -68,6 +68,8 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
         }
     });
     let first = room.root;
+    // A memo, so that a reaction to the first message leaves the composer alone.
+    let there = Memo::new(move |_| first.with(Option::is_some));
     // What was mentioned here is seen once its end is on screen.
     let seen = line.rows.seen();
     let told = StoredValue::new(0_i64);
@@ -136,13 +138,9 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
                     row=move |number| row(room, line, actions, number)
                 />
             </div>
-            {move || {
-                first
-                    .with(|m| m.as_ref().map(|m| m.id.clone()))
-                    .map(|_| {
-                        view! { <Writer room thread=first.get_untracked() actions node /> }
-                    })
-            }}
+            <Show when=move || there.get()>
+                <Writer room thread=Some(id.get_value()) actions node />
+            </Show>
             <ActionDialogs
                 room
                 actions

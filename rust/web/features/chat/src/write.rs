@@ -10,7 +10,7 @@ use crate::{
 use aulora_api::{
     Id,
     access::{EVERYONE, Readers},
-    chat::{Message, SendMessage},
+    chat::SendMessage,
 };
 use aulora_client_chat::{
     Announcer, Names, Refusal, Token,
@@ -82,13 +82,13 @@ pub fn Writer(
     room: Room,
     /// The first message of the thread that this writes in.
     #[prop(optional_no_strip)]
-    thread: Option<Message>,
+    thread: Option<Id>,
     actions: Actions,
     node: NodeRef<Textarea>,
 ) -> impl IntoView {
     let shell = room.shell;
     let root = StoredValue::new(thread);
-    let thread_id = move || root.with_value(|r| r.as_ref().map(|r| r.id.clone()));
+    let thread_id = move || root.get_value();
     let slot = thread_id().map(|id| id.to_string()).unwrap_or_default();
     let draft = Draft::new(shell, chat_stream(&room.id()), slot);
     let quoting = actions.quoting;
@@ -98,11 +98,16 @@ pub fn Writer(
     let refusal = Memo::new(move |_| {
         later.track();
         let refused = room.rights(|rights| {
-            root.with_value(|root| match root {
-                Some(root) => rights.reply(root),
-                None => rights.send(),
-            })
-            .err()
+            let allowed = if thread_id().is_some() {
+                // It changes, for example with the first reply.
+                room.root.with(|root| {
+                    root.as_ref()
+                        .map_or(Err(Refusal::NotAllowed), |root| rights.reply(root))
+                })
+            } else {
+                rights.send()
+            };
+            allowed.err()
         });
         // Without a channel there is nothing to write in either.
         refused.unwrap_or(Some(Refusal::NotAllowed))
