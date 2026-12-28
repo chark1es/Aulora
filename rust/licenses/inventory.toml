@@ -1183,7 +1183,7 @@ source = "https://maven.google.com/web/index.html#com.google.firebase:firebase-m
 version = "26.0.3"
 license = "Apache-2.0 AND BSD-3-Clause"
 notices = "The licence texts of Firebase, AndroidX, Kotlin, kotlinx, Okio and javax.inject, and third_party_licenses.txt from each Google archive."
-obligations = "Android app only. Includes the other Firebase libraries and Google's data transport, AndroidX DataStore with its copy of protobuf (BSD-3-Clause), kotlinx coroutines and serialization, Okio and javax.inject. Show the licence texts in the app."
+obligations = "Android app only. Includes the other Firebase libraries and Google's data transport, AndroidX DataStore with its copy of protobuf (BSD-3-Clause), kotlinx coroutines, two runtime parts of Kotlin's own plugins, Okio, javax.inject, and Google's listenablefuture and error-prone annotations. Show the licence texts in the app."
 review = "reviewed"
 included = true
 
@@ -1203,6 +1203,6 @@ source = "https://services.gradle.org/distributions/gradle-9.4.1-bin.zip and htt
 version = "9.4.1 and 9.2.1"
 license = "Apache-2.0"
 notices = "LICENSE and NOTICE in the Gradle distribution"
-obligations = "Build tools for the Android packages only. Nothing of them is in the app."
+obligations = "Build tools for the Android packages only. They bring about 230 libraries of their own, such as gRPC, netty and protobuf for the plugin's test tools. Nothing of them is in the app."
 review = "reviewed"
 included = false

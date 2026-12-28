@@ -10,8 +10,6 @@ android {
     namespace = 'dev.spwnd.aulora.rustspike'
     compileSdk = 37
     buildToolsVersion = '37.0.0'
-    // There is none, and there won't be.
-    enableKotlin = false
 
     defaultConfig {
         applicationId = 'dev.spwnd.aulora.rustspike'
@@ -40,6 +38,8 @@ android {
             storePassword = outside('ANDROID_KEYSTORE_PASSWORD')
             keyAlias = outside('ANDROID_KEY_ALIAS')
             keyPassword = outside('ANDROID_KEY_PASSWORD')
+            // Gradle's own choice is v2, with which the key could never be changed.
+            enableV3Signing = true
         }
     }
     buildTypes {

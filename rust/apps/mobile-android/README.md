@@ -194,14 +194,31 @@ key. They always say which key it was.
 
 **Everything is pinned.** [gradle.lock](packaging/gradle.lock) has Gradle's own checksum.
 `packaging/gradle/verification-metadata.xml` has one for every plugin and library, also those that
-come along with others, and Gradle refuses anything else. To change a version, delete that file, build, and
-review what the build writes in its place. CI fails if a checksum wasn't reviewed.
+come along with others, and Gradle refuses anything else. To change a version, delete that file, build,
+review what the build writes in its place, and run [check-checksums.py](packaging/check-checksums.py). It
+downloads every file again and compares it with the list and with what its publisher says. CI fails if the
+build had to write the list itself.
+
+**What gets into the app.** Of the 303 archives in the list, 70 belong to the app: RecyclerView, Firebase
+Cloud Messaging, and what those two need. The shrinker leaves only the parts that are used. All the others,
+such as `io.netty` and `io.grpc`, belong to Android's Gradle plugin and only build it.
+
+| In the app | Why | Licence |
+| --- | --- | --- |
+| `androidx.recyclerview` with `androidx.core`, `collection`, `customview` and others | The lists | Apache-2.0 |
+| `com.google.firebase`, `com.google.android.datatransport` | Notices while the app is closed | Apache-2.0, and Android's SDK terms for two small parts |
+| `com.google.android.gms` | How Firebase reaches Google's services on the phone. It isn't those services | Android's SDK terms, not open source |
+| `androidx.datastore`, Okio, `androidx.fragment`, `lifecycle` and others | Firebase and the row above need them | Apache-2.0, and BSD-3-Clause for a copy of protobuf |
+| Kotlin and its coroutines | The libraries are written in it | Apache-2.0 |
+
+**Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
+checks with the real server switch those services off first.
 
 **Firebase Cloud Messaging** is in the app, for notices that arrive while it is closed. It does nothing yet:
 it needs a Firebase project, and until then it doesn't contact Google.
 [check-apk.sh](check-apk.sh) uses it to show that packaging works: its services are in the manifest, a class
-that only its own shrinker rules keep is there, and so is native code from a library. A real message needs
-the owner's project.
+that only its own shrinker rules keep is there, and so is native code from a library. No class may name another
+that isn't there, because the shrinker doesn't say so. A real message needs the owner's project.
 
 **32-bit phones.** `armeabi-v7a` is built too. Everything native exists for it: `ring` and SQLite are compiled
 from source, and the published builds of WebRTC for calls and PDFium for documents, which the app
@@ -221,7 +238,7 @@ workspace. The [checks](device/checks/server.rs) then do what a person does:
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
 
-The report says how long Android took to judge each certificate, and the check fails if that ever happens
+Google's services are switched off for all of it. The report says how long Android took to judge each certificate, and the check fails if that ever happens
 outside the network thread.
 
 **Not covered yet:** signing in with a provider in the browser, the code from an authenticator, a new account,

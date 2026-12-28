@@ -129,6 +129,43 @@ if missing:
 print(f"Rust names {len(wanted) - len(members)} classes, {len(members)} members and "
       f"{len(callbacks)} callbacks, and all are there")
 PYTHON
+# Whatever a class names has to be there, or come with Android. The shrinker says nothing when
+# a library is missing a part, and the app then ends where it would be used.
+python3 - "$apk" "$sdk/platforms/android-37.0/android.jar" <<'PYTHON' || fail "a class that is used isn't there"
+import struct, sys, zipfile
+
+
+def types(dex):
+    """The types that a dex file names, and those that it defines."""
+    table = lambda at: struct.unpack_from("<II", dex, at)
+    (_, strings), (count, kinds), (defined, classes) = table(0x38), table(0x40), table(0x60)
+    word = lambda at: struct.unpack_from("<I", dex, at)[0]
+
+    def text(index):
+        at = word(strings + 4 * index)
+        # First comes its length, seven bits in each byte.
+        while dex[at] & 0x80:
+            at += 1
+        return dex[at + 1:dex.index(0, at + 1)].decode(errors="replace")
+
+    names = [text(word(kinds + 4 * index)) for index in range(count)]
+    return names, [names[word(classes + 32 * index)] for index in range(defined)]
+
+
+app, android = map(zipfile.ZipFile, sys.argv[1:])
+named, there = set(), {f"L{name[:-6]};" for name in android.namelist() if name.endswith(".class")}
+for name in app.namelist():
+    if name.startswith("classes") and name.endswith(".dex"):
+        names, own = types(app.read(name))
+        named |= {name.lstrip("[") for name in names if name.lstrip("[").startswith("L")}
+        there |= set(own)
+if len(named) < 100 or len(there) < 1000:
+    sys.exit("check-apk: hardly any classes were found, so a file has another form now")
+# These are part of the format itself.
+missing = sorted(n for n in named - there if not n.startswith("Ldalvik/annotation/"))
+if missing:
+    sys.exit("check-apk: named and missing: " + " ".join(missing))
+PYTHON
 echo "$count classes left, $(stat -c %s "$apk") bytes"
 # Only its name in the manifest leads to this one. Firebase's own shrinker rules keep it.
 grep -qx 'com.google.firebase.messaging.FirebaseMessagingRegistrar' "$work/classes" ||
