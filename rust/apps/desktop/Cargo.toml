@@ -23,10 +23,14 @@ aulora-api-client = { path = "../../crates/api-client" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-client-chat = { path = "../../crates/client-chat" }
 aulora-conversation = { path = "../../crates/conversation" }
+aulora-desktop-notes = { path = "../../crates/desktop-notes" }
+aulora-feature = { path = "../../crates/feature" }
 aulora-media = { path = "../../crates/media", default-features = false }
 aulora-preferences = { path = "../../crates/preferences" }
+aulora-prose = { path = "../../crates/prose" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
+aulora-ui-connections = { path = "../../crates/ui-connections" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
 aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
@@ -34,6 +38,7 @@ async-channel = "2"
 jiff = "0.2.46"
 # Small pictures of what someone sends, and those in messages. GPUI has it already.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+aulora-client-emoji = { path = "../../crates/client-emoji" }
 aulora-client-files = { path = "../../crates/client-files" }
 serde_json = "1"
 zeroize = "1"
