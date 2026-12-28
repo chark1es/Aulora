@@ -60,6 +60,9 @@ a.button { display: inline-grid; place-items: center; color: var(--text); text-d
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .stack { display: grid; gap: 0.5rem; }
 .hint { color: var(--text-muted); font-size: 0.875rem; }
+/* The end of what is drawn of a list. What notices that it comes near reaches up from there. */
+.follows { position: relative; display: block; }
+.follows > span { position: absolute; bottom: 0; left: 0; width: 1px; height: 20rem; pointer-events: none; }
 .tag {
   padding: 0 0.375rem; border: 1px solid var(--border); border-radius: 0.375rem;
   color: var(--text-muted); font-size: 0.75rem;
@@ -455,8 +458,6 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .tile {
   position: relative; display: grid; gap: 0.25rem; padding: 0.625rem 2.75rem 0.625rem 0.75rem;
   border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface-2);
-  /* The browser skips drawing what is far from the viewport. */
-  content-visibility: auto; contain-intrinsic-size: auto 5rem;
 }
 .tile > a { color: var(--text); font-weight: 500; text-decoration: none; }
 .tile > a:hover { text-decoration: underline; }

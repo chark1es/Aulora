@@ -24,7 +24,7 @@ pub use grid::{Grid, GridCell};
 pub use heights::Heights;
 pub use icon::{IconButton, empty, icon};
 pub use menu::{Menu, MenuItem};
-pub use near::when_near;
+pub use near::{follows, when_near};
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
 pub use text::Text;

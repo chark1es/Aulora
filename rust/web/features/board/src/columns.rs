@@ -13,8 +13,12 @@ use crate::{
 use aulora_api::{Id, board::Column};
 use aulora_client_board::{Filter, Slot, Step};
 use aulora_web_shell::{Place, Route, Shell, piece};
-use aulora_web_ui::{Dialog, For, Show};
+use aulora_web_ui::{Dialog, For, Show, follows};
 use leptos::prelude::*;
+
+/// So many cards of a column are drawn at once, and as many again whenever somebody comes near
+/// the end. Firefox needs 5 s for 500.
+const STEP: usize = 20;
 
 pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
     let open = Open::new(shell, &id, parts.tools);
@@ -32,7 +36,7 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
         if let (Some(Some(before)), None) = (before, &now)
             && place.visible.get_untracked()
         {
-            focus_card(&before);
+            focus_card(open, &before);
         }
         now
     });
@@ -54,6 +58,8 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
         columns.unwrap_or_default()
     });
     let id = StoredValue::new(id);
+    // Once for all cards.
+    let may_move = Memo::new(move |_| open.may(|rights| rights.arrange().is_ok()));
     let menu = CardMenu::new(open, id, moving);
     let shown = move || {
         if open.gone.get() {
@@ -110,7 +116,15 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
                 </Show>
                 <div class="columns" on:contextmenu=move |event| menu.asked(&event)>
                     <For each=move || ids.get() key=|column| column.id.clone() let(column)>
-                        <OneColumn open board=id.get_value() column=column.id drag filter moving />
+                        <OneColumn
+                            open
+                            board=id.get_value()
+                            column=column.id
+                            may_move
+                            drag
+                            filter
+                            moving
+                        />
                     </For>
                 </div>
                 {move || {
@@ -135,6 +149,7 @@ fn OneColumn(
     open: Open,
     board: Id,
     column: String,
+    may_move: Memo<bool>,
     drag: Drag,
     filter: RwSignal<Filter>,
     moving: RwSignal<Option<Id>>,
@@ -159,6 +174,40 @@ fn OneColumn(
         })
         .unwrap_or_default()
     });
+    // Of which choice, and how many. Another choice begins again.
+    let drawn = RwSignal::new((filter.get_untracked(), STEP));
+    let most = Memo::new(move |_| {
+        let count = filter
+            .with(|filter| drawn.with(|(of, count)| if of == filter { *count } else { STEP }));
+        let near = open.near.with(|near| {
+            let near = near.as_ref()?;
+            cards.with(|(_, shown)| shown.iter().position(|card| card == near))
+        });
+        near.map_or(count, |at| count.max(at + 1))
+    });
+    Effect::new(move |_| {
+        // What is drawn stays, also when the focus goes elsewhere.
+        let now = (filter.get(), most.get());
+        if drawn.with_untracked(|drawn| *drawn != now) {
+            drawn.set(now);
+        }
+    });
+    let some = move || {
+        let most = most.get();
+        cards.with(|(_, shown)| shown.iter().take(most).cloned().collect::<Vec<Id>>())
+    };
+    let all = Memo::new(move |_| {
+        let count = cards.with(|(_, shown)| shown.len());
+        (count > most.get()).then_some(count)
+    });
+    let end = move || {
+        let count = most.get();
+        let next = cards.with(|(_, shown)| shown.get(count).map(ToString::to_string))?;
+        let more = follows("More cards follow.", move || {
+            drawn.try_set((filter.get_untracked(), count + STEP));
+        });
+        Some(view! { <li data-next=next>{more}</li> })
+    };
     let heading = aulora_web_ui::fresh_id("column");
     let board = StoredValue::new(board);
     view! {
@@ -183,9 +232,10 @@ fn OneColumn(
                 </span>
             </h2>
             <ol role="list" aria-labelledby=heading.clone()>
-                <For each=move || cards.get().1 key=Clone::clone let(card)>
-                    <Tile open board=board.get_value() card drag moving />
+                <For each=some key=Clone::clone let(card)>
+                    <Tile open board=board.get_value() card all may_move drag moving />
                 </For>
+                {end}
             </ol>
             <NewCard open board=board.get_value() column=id.get_value() />
         </section>
@@ -210,7 +260,7 @@ fn MoveDialog(open: Open, moving: RwSignal<Option<Id>>) -> impl IntoView {
         moving.set(None);
         // The card can be in another column now, with a new button.
         if let Some(card) = last.try_update_value(Option::take).flatten() {
-            focus_move(&card);
+            focus_move(open, &card);
         }
     });
     let title = move || {

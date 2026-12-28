@@ -5,6 +5,18 @@ use std::rc::Rc;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{IntersectionObserver, IntersectionObserverEntry, IntersectionObserverInit};
 
+/// Stands at the end of a list that is drawn in steps, and says so. `then` draws the next one,
+/// which has an end of its own. It runs a good while before the end is on screen, and so also
+/// when the focus is on the last row: otherwise the next key would lead out of the list.
+pub fn follows(words: &'static str, then: impl Fn() + 'static) -> AnyView {
+    let ahead = NodeRef::new();
+    when_near(ahead, then);
+    view! {
+        <span class="hint follows">{words} <span node_ref=ahead></span></span>
+    }
+    .into_any()
+}
+
 /// Runs `then` once, as soon as an element is on screen or nearly.
 pub fn when_near(node: NodeRef<html::Span>, then: impl Fn() + 'static) {
     type Held = (IntersectionObserver, Closure<dyn FnMut(Array)>);

@@ -43,11 +43,13 @@ test("a board with 500 cards opens and moves", async ({ owner }) => {
   const board = await owner.run("board.create", { name: "Everything" });
   const columns = ["backlog", "todo", "progress", "done"];
   await all(
-    Array.from({ length: CARDS }, (_, n) => () => {
+    Array.from({ length: CARDS - 1 }, (_, n) => () => {
       const column = columns[n % columns.length];
       return patiently(owner, "board.create_card", { board, column, title: `Card number ${n}` });
     }),
   );
+  const title = `Card number ${CARDS - 1}`;
+  const last = await patiently(owner, "board.create_card", { board, column: "done", title });
   const page = await owner.open("/board");
   const cards = view(page).locator("[data-card]");
   const opened = await took(
@@ -55,19 +57,71 @@ test("a board with 500 cards opens and moves", async ({ owner }) => {
     () => view(page).getByRole("link", { name: "Everything" }).click(),
     cards.first(),
   );
-  await expect(cards).toHaveCount(CARDS);
-  expect(opened).toBeLessThan(5_000);
+  expect(opened).toBeLessThan(2_000);
+  // Each column says how many it has, and draws only the first of them.
+  const each = CARDS / columns.length;
+  const place = (id) => view(page).locator(`[data-column="${id}"]`);
+  const of = (id) => place(id).locator("[data-card]");
+  for (const id of columns) {
+    await expect(place(id).getByRole("heading", { level: 2 })).toContainText(` ${each}`);
+    await expect(of(id).first()).toHaveAttribute("aria-setsize", String(each));
+  }
+  expect(await cards.count()).toBeLessThan(CARDS / 2);
+
+  // To the right a card goes to the end of the next column. It is drawn there, with the focus.
   const card = cards.first();
-  const title = (await card.getByRole("link").textContent()).trim();
-  await card.getByRole("button", { name: `Move ${title}` }).focus();
+  const moved = (await card.getByRole("link").textContent()).trim();
+  const handle = view(page).getByRole("button", { name: `Move ${moved}`, exact: true });
+  await handle.focus();
   await took(
     "board-500-move-ms",
     () => page.keyboard.press("ArrowRight"),
-    page.getByText(new RegExp(`^${title}: `)).first(),
+    page.getByText(`${moved}: To do, ${each + 1} of ${each + 1}`).first(),
   );
+  await expect(handle).toBeFocused();
+  await expect(of("todo")).toHaveCount(each + 1);
+  await expect(of("todo").last()).toContainText(moved);
+  await expect(of("todo").first()).not.toHaveAttribute("aria-setsize");
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByText(`${moved}: To do, ${each} of ${each + 1}`).first()).toBeVisible();
+  await expect(handle).toBeFocused();
+
+  // The keys lead through all of a column, and not out of it after the last that is drawn.
+  const before = await of("progress").count();
+  expect(before).toBeLessThan(each);
+  await of("progress").last().getByRole("button", { name: /^Move / }).focus();
+  await expect.poll(() => of("progress").count()).toBeGreaterThan(before);
+  await of("progress").nth(before - 1).getByRole("button", { name: /^Move / }).focus();
+  await page.keyboard.press("Tab");
+  // To its title, or in WebKit, where this key leaves out links, to its button.
+  await expect(of("progress").nth(before).locator(":focus")).toHaveCount(1);
+  // So does scrolling.
+  await expect
+    .poll(
+      async () => {
+        await place("progress").locator("ol").evaluate((list) => list.scrollTo(0, list.scrollHeight));
+        return of("progress").count();
+      },
+      { timeout: 30_000, intervals: [50] },
+    )
+    .toBe(each);
+  await expect(place("progress").getByText("More cards follow.")).toHaveCount(0);
+
+  // The search knows also those that aren't drawn, and without it a column begins again.
   const find = view(page).getByRole("textbox", { name: "Find a card by its title" });
+  await expect(of("done").filter({ hasText: title })).toHaveCount(0);
   await find.fill("number 499");
   await expect(cards).toHaveCount(1);
+  await find.fill("");
+  await expect.poll(() => of("progress").count()).toBeGreaterThan(1);
+  expect(await of("progress").count()).toBeLessThan(each);
+
+  // Whoever closes a card that they opened by its link comes back to it, however far down it is.
+  await page.goto(`/board/${board}/card/${last}`);
+  const sheet = view(page).getByRole("region", { name: title, exact: true });
+  await expect(heading(page)).toHaveText("Everything");
+  await sheet.getByRole("button", { name: "Close card" }).click();
+  await expect(of("done").filter({ hasText: title }).getByRole("link")).toBeFocused();
   await owner.run("board.delete", { board });
   await expect(heading(page)).toHaveText("Not available");
 });
