@@ -338,6 +338,8 @@ impl Client {
                 }
             }
             Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
+            // Nothing here opens such a page yet.
+            Told::Returned { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }

@@ -204,6 +204,24 @@ grep -qxF 'the other hears the tone' "$work/call"
 grep -qxF 'the other sees the picture' "$work/call"
 [ "$(grep -c "^relayed to .*$node" "$work/call")" = 2 ] || fail "LiveKit wasn't at its private address"
 
+step 'a second network of LiveKit changes nothing, however often it starts'
+# As Coolify may add one. Docker forwards ports to the network whose name comes first.
+cp "$site/compose.override.yaml" "$work/override"
+printf '  livekit: {networks: {front: {}, another: {}}}\nnetworks: {another: {name: a-first}}\n' >> "$site/compose.override.yaml"
+compose up -d livekit
+[ "$(inside livekit | grep -c .)" = 2 ]
+for turn in 1 2 3; do
+  compose restart livekit
+  wait_for 60 LiveKit livekit_answers
+  # 1ECA is 7882. With two sockets it is chance which one answers.
+  [ "$(compose exec -T livekit cat /proc/net/udp | awk '$2 ~ /:1ECA$/ {print $2}' | sort -u | wc -l)" = 1 ] ||
+    fail 'LiveKit listens in both networks'
+  relayed_call 60 > "$work/call" || { cat "$work/call"; fail "start $turn: the call was silent"; }
+done
+cp "$work/override" "$site/compose.override.yaml"
+compose up -d livekit
+wait_for 60 LiveKit livekit_answers
+
 step 'LiveKit allows what every app can show, and what an operator adds'
 aulora doctor | has 'call codecs: cameras and shares may use VP8, VP9, AV1$'
 ctl install --yes --set LIVEKIT_VIDEO_CODECS=vp8,h264
@@ -215,6 +233,82 @@ grep -q 'must begin with vp8' "$work/errors"
 ctl install --yes --set LIVEKIT_VIDEO_CODECS=
 wait_for 60 LiveKit livekit_answers
 aulora doctor | has 'call codecs: cameras and shares may use VP8, VP9, AV1$'
+
+step 'nobody outside is asked for an address, neither by LiveKit nor by apps'
+# The servers that LiveKit names to whoever joins.
+named() {
+  local media
+  media=$(inside livekit | grep -m 1 .)
+  LIVEKIT_KEY=$(setting LIVEKIT_API_KEY) LIVEKIT_SECRET=$(setting LIVEKIT_API_SECRET) \
+    python3 -I "$here/join.py" "$media" 7880
+}
+asked_nobody() {
+  if compose logs --no-color livekit | has -i 'via STUN'; then fail 'LiveKit asked for its address'; fi
+}
+# The app's own machine, where nobody answers. LiveKit has no way to name none.
+[ "$(named)" = stun:127.0.0.1:9 ] || { named; fail 'LiveKit sends apps to somebody else'; }
+compose logs --no-color livekit | has 'using explicit node IP'
+asked_nobody
+aulora doctor | has "^ok .*call address: apps send sound and pictures to $node:7882$"
+# The relay's image has a command of its own that asks OpenDNS and others.
+if docker inspect -f '{{.Config.Cmd}}' "$(compose ps -q coturn)" | has 'detect-external-ip'; then
+  fail 'the relay asks for its address'
+fi
+# Only an operator can name one, and then apps hear of it.
+ctl install --yes --set LIVEKIT_STUN_SERVERS=stun.example.com:3478
+wait_for 60 LiveKit livekit_answers
+[ "$(named)" = stun:stun.example.com:3478 ]
+aulora doctor | has '^ok .*call address: .*ask stun.example.com:3478 .*as you chose$'
+ctl install --yes --set LIVEKIT_STUN_SERVERS=
+wait_for 60 LiveKit livekit_answers
+
+step 'without an address there are no calls, and everybody hears why'
+if ctl install --yes --set NODE_IP= 2> "$work/errors"; then fail 'it started calls without an address'; fi
+grep -q 'nobody knows the address that apps send' "$work/errors"
+grep -q -- '--set NODE_IP=<public IPv4 address>$' "$work/errors"
+grep -q -- '--set COMPOSE_PROFILES= --set LIVEKIT_API_URL=$' "$work/errors"
+[ "$(setting NODE_IP)" = "$node" ]
+offers_calls() { ask https://team.example.com:8443/v2/config | has '"calls"'; }
+no_calls() { ask https://team.example.com:8443/v2/config > "$work/config" && has '"apiVersion":2' "$work/config" && ! has '"calls"' "$work/config"; }
+offers_calls || fail 'it offers no calls with an address'
+# As on Coolify and with Compose by hand, where auloractl doesn't look first.
+(cd "$site" && NODE_IP='' docker compose up -d livekit server)
+server_ready
+wait_for 60 'a server without calls' no_calls
+compose logs --no-color livekit | has 'NODE_IP=<public IPv4 address>$'
+# It waits, and still ends at once when it is told to.
+[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$(compose ps -q livekit)")" = 'true 0' ]
+[ "$(code https://team.example.com:8443/livekit/)" = 503 ]
+aulora doctor > "$work/doctor" || { cat "$work/doctor"; fail 'no calls are no fault'; }
+grep -q '^off .*calls: .*NODE_IP=<public IPv4 address>' "$work/doctor"
+SECONDS=0
+compose stop livekit
+[ "$SECONDS" -lt 8 ] || fail 'LiveKit had to be killed'
+compose up -d livekit server
+server_ready
+wait_for 60 LiveKit livekit_answers
+wait_for 60 'calls' offers_calls
+
+step 'a LiveKit that sends apps to its container gets no calls'
+cp "$site/compose.override.yaml" "$work/override"
+printf '  livekit: {environment: {NODE_IP: "", STUN_SERVERS: none}}\n' >> "$site/compose.override.yaml"
+compose up -d livekit
+wait_for 60 LiveKit livekit_answers
+[ "$(named)" = stun:127.0.0.1:9 ]
+asked_nobody
+# At its start the server asks before it lets anyone in.
+compose restart server
+server_ready
+wait_for 30 'a server without calls' no_calls
+compose logs --no-color --tail=50 server | has 'calls are off: .*only containers reach'
+if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
+grep -q '^BROKEN .*call address: .*only containers reach' "$work/doctor" || { cat "$work/doctor"; fail 'nobody says why'; }
+cp "$work/override" "$site/compose.override.yaml"
+compose up -d livekit
+wait_for 60 LiveKit livekit_answers
+# And notices by itself that it is right again.
+wait_for 60 'calls' offers_calls
+aulora doctor | has "^ok .*call address: apps send sound and pictures to $node:7882$"
 
 step 'a relay that only gives out addresses is called broken, and a range opens nothing'
 cp "$site/compose.override.yaml" "$work/override"
