@@ -360,6 +360,17 @@ impl One {
 
     /// The badge of this account. Nothing before it is known what the person wants to hear of.
     pub(crate) fn waiting(&self, account: &dyn Known, now: i64) -> Total {
+        let mut total = self.in_chat(account, now);
+        if self.choices.is_known() {
+            let others = self.others(account, now).into_iter();
+            let others = others.filter(|one| one.new && !one.quiet).count();
+            total.for_you += u32::try_from(others).unwrap_or(u32::MAX);
+        }
+        total
+    }
+
+    /// The part of it that is in channels and conversations.
+    pub(crate) fn in_chat(&self, account: &dyn Known, now: i64) -> Total {
         let mut total = Total::default();
         if !self.choices.is_known() {
             return total;
@@ -386,9 +397,6 @@ impl One {
             total.for_you += count(effective.wants(Reason::Mention), counts.threads);
             total.activity |= counts.unread > 0 && effective.wants(Reason::Message);
         }
-        let others = self.others(account, now).into_iter();
-        let others = others.filter(|one| one.new && !one.quiet).count();
-        total.for_you += u32::try_from(others).unwrap_or(u32::MAX);
         total
     }
 }
