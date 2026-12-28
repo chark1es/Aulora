@@ -56,8 +56,8 @@ pub struct Calculated {
     pub differs: Vec<&'static str>,
 }
 
-/// Dates that count from 1904 would all be four years out.
-fn from_1904(parts: &Parts, main: usize) -> Result<bool, Refusal> {
+/// Whether days are counted from 1904. Read otherwise, all dates would be four years out.
+pub(crate) fn from_1904(parts: &Parts, main: usize) -> Result<bool, Refusal> {
     let source = parts.text(main)?;
     let xml = Xml::parse(&source, parts)?;
     let mut all = xml.descendants(0);
