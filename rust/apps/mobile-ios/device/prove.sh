@@ -140,12 +140,25 @@ run_checks() {
   fi
 }
 
+# What the simulator's system and the Mac know about a failed step.
+explain() {
+  local log=$evidence/$version-system-$runs.log
+  xcrun simctl spawn "$phone" log show --last 4m --style compact --predicate \
+    'process == "aulora-mobile-ios" OR process == "Probe" OR process == "XCTRunner" OR eventMessage CONTAINS "dev.spwnd.aulora"' \
+    > "$log" 2>&1 || true
+  echo "--- the last lines of the simulator's log"
+  tail -n 60 "$log" | cut -c 1-300
+  echo "--- crash reports"
+  find ~/Library/Logs/DiagnosticReports \( -name 'aulora-mobile-ios*' -o -name 'Probe*' \
+    -o -name 'XCTRunner*' -o -name 'xcodebuild*' \) -mmin -6 -print -exec cp {} "$evidence" \; || true
+}
+
 # <name> <command>...
 step() {
   local name=$1 works="works"
   shift
   echo "::group::iOS $version: $name"
-  "$@" || { works="DOESN'T WORK"; worked=1; }
+  "$@" || { works="DOESN'T WORK"; worked=1; explain; }
   echo "::endgroup::"
   said+=("iOS $version: $name: $works")
 }
