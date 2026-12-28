@@ -15,6 +15,5 @@ out grants and breaks things on demand. It runs only in CI, in
   without graphics hardware, it sends those of its own false camera, and the table says that they aren't told
   apart.
 - **Tried by hand:** the pickers for a shared screen in Safari and Firefox. No driver can choose in them.
-- **`firefox-relay` and `chromium-relay`** only find out which way through a relay each takes. They decide nothing,
-  and leave every packet between browser, relay and LiveKit in `packets.txt`, without its content. What Firefox says
-  about its candidates is in `errors.log`.
+- **One address for LiveKit.** With several, it keeps one by chance at each start, and a relay may then drop its
+  packets. `livekit.yaml` says more.
