@@ -7,8 +7,9 @@ use aulora_api::{
     chat::{Message, System},
 };
 use aulora_api_client::Secret;
+use aulora_boards::Post;
 use aulora_client_chat::{
-    Rights, Unsent,
+    Rights, Unsent, lines,
     text::{Unsendable, check},
     typing,
 };
@@ -18,7 +19,7 @@ use aulora_conversation::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Client, Pane,
+    Client, Pane, board,
     calling::Cue,
     channels,
     files::{self, File, Going},
@@ -145,6 +146,9 @@ pub enum Hint {
     /// Go to the question about this file above the field. Someone has to answer it first, and
     /// then the message goes by itself.
     Ask(Room, u64),
+    /// Let someone choose photos or files for this card, by its account, and add each with
+    /// [`Client::attach_to_card`].
+    Choose(u64, Id, board::Source),
     /// Someone wants to be heard in a call. Ask the system for the microphone, or look whether it
     /// is allowed by now, and call [`Client::microphone`]. A system can only ask while the app is
     /// in front: until then, [`Call::wants_microphone`](crate::calling::Call::wants_microphone)
@@ -163,6 +167,13 @@ pub enum Hint {
     KeepCalls(String),
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
+    /// Open this app's page in the phone's store.
+    Store,
+    /// Nobody needs the sign-ins of 1.x any more, nor its unsent messages if `messages` says
+    /// so. It is for [`Disk::leave`](crate::arriving::Disk::leave).
+    Leave1x {
+        messages: bool,
+    },
 }
 
 /// Names a row while its message is there, with something that differs when it does.
@@ -346,12 +357,10 @@ pub(crate) fn many(count: u32, one: &str, more: &str) -> String {
 }
 
 fn happened(system: &System) -> String {
-    match system.kind.as_str() {
-        "pin" => "pinned a message",
+    lines::happened(system)
         // Another feature draws its own later.
-        _ => "did something that this version can’t show",
-    }
-    .into()
+        .unwrap_or("did something that this version can’t show")
+        .into()
 }
 
 fn quote(lists: &Lists, room: &Room, message: &Message) -> Option<Quote> {
@@ -577,7 +586,8 @@ impl Client {
     /// Opens the conversations of whatever is open now, and closes the others. Then passes
     /// on what they said, which can open something else.
     pub(crate) fn sync(&mut self, now: Now) -> Vec<Do> {
-        let mut out = self.follow_panes(now);
+        let mut out = self.follow_notes(now);
+        out.extend(self.follow_panes(now));
         while !self.rooms.says.is_empty() || self.wanted() != self.shown {
             for (account, say) in std::mem::take(&mut self.rooms.says) {
                 out.extend(self.hear(account, say));
@@ -588,6 +598,7 @@ impl Client {
         out.extend(self.follow_threads());
         out.extend(self.follow_people(now));
         self.follow_making(now);
+        out.extend(self.follow_boards(now));
         out.extend(self.name_readers());
         self.check_picker();
         let panes = &self.panes;
@@ -688,8 +699,12 @@ impl Client {
             Say::Rested => self.rested(account),
             // The phones ask about a file before they hand it over.
             Say::Send { .. } => {}
-            // Nothing on the phones posts anything but messages yet.
-            Say::Written { .. } | Say::Posted => {}
+            Say::Written { id, result } => {
+                let now = self.now;
+                return self
+                    .with_boards(account, now, |boards, now| boards.written(&id, result, now));
+            }
+            Say::Posted => return self.tell_posted(account),
             // The menu of a message asks for them, and the picker keeps its own.
             Say::Recent => {}
             Say::Show {
@@ -727,6 +742,40 @@ impl Client {
             }
         }
         vec![]
+    }
+
+    /// What isn't a message can go the way of messages, which survives the end of the app.
+    pub(crate) fn post(&mut self, account: u64, post: Post) -> Vec<Do> {
+        let now = self.now;
+        match post {
+            Post::New(posting) => {
+                let post = |talks: &mut Talks| talks.post(posting, now);
+                self.rooms.act(account, now, post)
+            }
+            Post::Again(failed) => {
+                let Some(new) = self.accounts.new_id() else {
+                    self.tell(NO_CHANCE);
+                    // It is still there as it was.
+                    return self.tell_posted(account);
+                };
+                let accounts = &mut self.accounts;
+                let retry = |talks: &mut Talks| talks.retry(accounts, failed, new, now);
+                self.rooms.act(account, now, retry)
+            }
+            Post::GiveUp(id) => {
+                let accounts = &mut self.accounts;
+                let discard = |talks: &mut Talks| talks.discard(accounts, id, now);
+                self.rooms.act(account, now, discard)
+            }
+        }
+    }
+
+    /// Tells the sections what of that is still on its way, or was refused.
+    fn tell_posted(&mut self, account: u64) -> Vec<Do> {
+        let talks = self.rooms.talks(account);
+        let posted = talks.map(|talks| talks.posted().to_vec());
+        let (posted, now) = (posted.unwrap_or_default(), self.now);
+        self.with_boards(account, now, |boards, now| boards.posted(&posted, now))
     }
 
     /// Finds out what these messages show beside their text: people, and files.
@@ -1494,8 +1543,8 @@ pub(crate) fn deleting() -> View {
 /// Words that nobody received. This is the only place where they still are.
 pub(crate) fn rescued(words: &str) -> View {
     form(
-        "Not sent",
-        format!("You can’t see that conversation any more. This is what you wrote:\n\n{words}"),
+        "What you wrote",
+        format!("You can’t open the place any more where you wrote this:\n\n{words}"),
         vec![
             Button::main(Action::CopyRescued, "Copy"),
             Button::other(Action::Back, "Discard"),

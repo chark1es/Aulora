@@ -9,19 +9,20 @@ use aulora_api::{
     },
     administration::{GetDeadJobs, GetEnvironment, GetOverview, STREAM as ADMINISTRATION},
     bots::{Bots, GetRunner, GetSource, Logs, McpTokens, Revisions},
+    connections::GetSetup,
     identity::{GetMailSettings, GetMe, GetSignInSettings, Sessions},
     licensing::{GetLicense, GetUsage},
     notifications::Devices,
     operations::{Backups, GetUpdates},
     people::{Directory, GetProfile, GetStatus, Section},
+    transcripts::GetTranscriptionSettings,
     webhooks::Webhooks,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Field,
-    asks::{Need, many, one, one_about, ways},
-    may::{May, Rights, Why},
+    Field, May, Rights, Why,
+    asks::{Need, config, many, one, one_about, ways},
 };
 
 /// The stream about bots, for those who manage them.
@@ -53,6 +54,8 @@ pub enum Page {
     Webhooks,
     Bots,
     Bot(Id),
+    /// What this revision of a bot changes, before somebody lets it run.
+    Revision(Id, i64),
     /// Tokens with which an AI client works on bots.
     BotTokens,
     // The server.
@@ -168,6 +171,7 @@ impl Page {
             Self::Webhooks => "Webhooks",
             Self::Bots => "Bots",
             Self::Bot(_) => "Bot",
+            Self::Revision(..) => "Revision",
             Self::BotTokens => "Tokens for AI clients",
             Self::Overview => "Server",
             Self::Storage => "Storage",
@@ -231,7 +235,9 @@ impl Page {
                     rights.sees(Permission::ManageWebhooks)
                 }
             }
-            Self::Bots | Self::Bot(_) | Self::BotTokens => rights.sees(Permission::ManageBots),
+            Self::Bots | Self::Bot(_) | Self::Revision(..) | Self::BotTokens => {
+                rights.sees(Permission::ManageBots)
+            }
             _ => rights.owns(),
         }
     }
@@ -239,7 +245,7 @@ impl Page {
     /// The streams that it follows. Those of the account itself come without asking.
     pub(crate) fn stream(&self) -> Option<&'static str> {
         match self {
-            Self::Bots | Self::Bot(_) | Self::BotTokens => Some(BOTS),
+            Self::Bots | Self::Bot(_) | Self::Revision(..) | Self::BotTokens => Some(BOTS),
             _ if self.area() == Area::Server => Some(ADMINISTRATION),
             _ => None,
         }
@@ -258,7 +264,20 @@ impl Page {
             Self::Profile => vec![one(GetMe {})],
             Self::Security => vec![one(GetMe {}), ways()],
             Self::Devices => vec![one(Sessions {}), one(Devices {})],
-            Self::Workspace => vec![one(GetSettings {})],
+            Self::Workspace => {
+                let mut needs = vec![one(GetSettings {}), config()];
+                // Whether the server is ready for what someone switches on. Not everybody may
+                // ask for all of it.
+                if let Some(me) = account.lists.me() {
+                    if me.owner {
+                        needs.push(one(GetSetup {}));
+                    }
+                    if me.permissions.has(Permission::ManageTranscription) {
+                        needs.push(one(GetTranscriptionSettings {}));
+                    }
+                }
+                needs
+            }
             Self::Channels | Self::Roles | Self::Role(_) => vec![],
             Self::Channel(id) => {
                 let scope = Scope::Channel(id.clone());
@@ -311,6 +330,14 @@ impl Page {
                 one(Logs {
                     bot: bot.clone(),
                     limit: None,
+                }),
+            ],
+            // [`Settings`](crate::Settings) adds the one that runs, once it is known.
+            Self::Revision(bot, revision) => vec![
+                one(Bots {}),
+                one(GetRunner {}),
+                one_about(source_of(bot, *revision), |source| {
+                    vec![source.revision.by.clone()]
                 }),
             ],
             Self::BotTokens => vec![
@@ -394,6 +421,13 @@ pub(crate) enum From<'a> {
 
 fn there(there: bool) -> May {
     if there { Ok(()) } else { Err(Why::Gone) }
+}
+
+pub(crate) fn source_of(bot: &Id, revision: i64) -> GetSource {
+    GetSource {
+        bot: bot.clone(),
+        revision: Some(revision),
+    }
 }
 
 fn overrides(scope: Scope) -> Need {

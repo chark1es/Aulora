@@ -137,6 +137,164 @@ test("another account in the same browser sends nothing of the first", async ({
   ]);
 });
 
+/** What this browser has kept of whoever is signed in. */
+const kept = (page) =>
+  page.evaluate(async () => {
+    const databases = (await indexedDB.databases()).map(({ name }) => name);
+    return { databases, keys: Object.keys(localStorage) };
+  });
+const DELETING = "aulora.deleting";
+
+test("a deleted account leaves nothing in the browser", async ({ member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const page = await theo.open(`/chat/${await newChannel("last-words")}`);
+  await composer(page).fill("a private draft");
+  await expect.poll(async () => (await kept(page)).databases.length).toBe(1);
+  await rail(page).getByRole("link", { name: "Settings" }).click();
+  await view(page).getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete account" }).click();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await expect(page.getByText("Your account is deleted.")).toBeVisible();
+  await expect.poll(async () => (await kept(page)).databases).toEqual([]);
+  expect((await kept(page)).keys).not.toContain(DELETING);
+  const again = { email: theo.email, password: PASSWORD };
+  await expect(theo.post("/v2/auth/sign-in", again)).rejects.toThrow(/40\d/);
+});
+
+test("a browser remembers over a reload that an account was being deleted", async ({
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const page = await theo.open(`/chat/${await newChannel("half-way")}`);
+  await composer(page).fill("a private draft");
+  await expect.poll(async () => (await kept(page)).databases.length).toBe(1);
+  /** As if the page had gone before the server said how it went. */
+  const mark = async () => {
+    const name = (await kept(page)).databases[0].replace("aulora-", "");
+    await page.evaluate(([key, name]) => localStorage.setItem(key, name), [DELETING, name]);
+  };
+  // The session is still good, so nothing was deleted.
+  await page.waitForTimeout(1_000);
+  await mark();
+  await page.reload();
+  await expect(composer(page)).toHaveValue("a private draft", { timeout: 30_000 });
+  expect((await kept(page)).keys).not.toContain(DELETING);
+
+  // This time it is over.
+  await mark();
+  await theo.context.clearCookies();
+  await page.reload();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await expect(page.getByText(/while your account was being deleted/)).toBeVisible();
+  await expect.poll(async () => (await kept(page)).databases).toEqual([]);
+});
+
+test("a deletion that failed costs no draft when the session ends later", async ({
+  browser,
+  contextOptions,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  await theo.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    page.onMessage((text) => {
+      const { type, name, op } = JSON.parse(text);
+      if (type !== "command" || name !== "identity.delete_account") return server.send(text);
+      const error = { code: "expired", message: "Nobody knows." };
+      page.send(JSON.stringify({ type: "failed", op, error }));
+    });
+  });
+  const channel = await newChannel("still-here");
+  const { name } = await theo.ask("access.channel", { channel });
+  const place = `/chat/${channel}`;
+  const page = await theo.open(place);
+  await rail(page).getByRole("link", { name: "Settings" }).click();
+  await view(page).getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete account" }).click();
+  await expect(page.getByText("Nobody knows.")).toBeVisible();
+  await expect.poll(async () => (await kept(page)).keys).not.toContain(DELETING);
+  await page.goto(place);
+  await composer(page).fill("a private draft");
+  await page.waitForTimeout(1_000);
+
+  // Another device ends this session.
+  const other = new Person(await browser.newContext(contextOptions));
+  await become(other, theo);
+  await other.run("identity.revoke_others");
+  await other.context.close();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await expect(page.getByText(/while your account was being deleted/)).toHaveCount(0);
+  await signIn(page, theo);
+  // They go on where they were.
+  await expect(heading(page)).toHaveText(name, { timeout: 30_000 });
+  await expect(composer(page)).toHaveValue("a private draft");
+});
+
+test("whoever signs in where someone's session ended sees nothing of them", async ({
+  browser,
+  contextOptions,
+  member,
+  newChannel,
+}) => {
+  const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
+  const channel = await newChannel("moving-out", [theo]);
+  const { name } = await theo.ask("access.channel", { channel });
+  const place = `/chat/${channel}`;
+  const page = await theo.open(place);
+  await expect(page).toHaveTitle(`${name} · Aulora`);
+  await composer(page).fill("a private draft");
+  await page.waitForTimeout(1_000);
+  const other = new Person(await browser.newContext(contextOptions));
+  await become(other, theo);
+  await other.run("identity.revoke_others");
+  await other.context.close();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  // The browser's tab doesn't name the channel either.
+  await expect(page).toHaveTitle("Aulora");
+  await expect(page.getByText(name)).toHaveCount(0);
+
+  await signIn(page, nora);
+  await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
+  await expect(page).toHaveTitle("Chat · Aulora");
+  expect(page.url()).not.toContain(channel);
+  await expect(page.getByText(name)).toHaveCount(0);
+  // Also not with the address, for somebody who isn't in there.
+  await page.goto(place);
+  await expect(heading(page)).toHaveText("Not available", { timeout: 30_000 });
+  await expect(page.getByText(name)).toHaveCount(0);
+  await expect(page.getByText("a private draft")).toHaveCount(0);
+
+  // It waits for the one who wrote it.
+  await become(theo, theo);
+  await page.goto(place);
+  await expect(composer(page)).toHaveValue("a private draft", { timeout: 30_000 });
+});
+
+test("the browser's tab takes the name of the page that somebody waited for", async ({ member }) => {
+  const theo = await member("Theo Park");
+  let letThrough;
+  const gate = new Promise((open) => (letThrough = open));
+  await theo.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    // Everything after the first snapshot waits with it, so that nothing changes its place.
+    let line = Promise.resolve();
+    server.onMessage((text) => {
+      if (JSON.parse(text).type === "snapshot") line = line.then(() => gate);
+      line = line.then(() => page.send(text));
+    });
+  });
+  const page = await theo.open("/people");
+  await expect(heading(page)).toHaveText("Aulora");
+  // Long enough for whatever names the tab when the page has just come.
+  await page.waitForTimeout(500);
+  await expect(page).toHaveTitle("Aulora");
+  letThrough();
+  await expect(heading(page)).toHaveText("People");
+  await expect(page).toHaveTitle("People · Aulora");
+});
+
 test("every tab signs out and in together", async ({ member }) => {
   const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
   const first = await theo.open("/people");

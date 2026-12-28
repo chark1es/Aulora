@@ -85,6 +85,7 @@ impl Stage {
             user: id("mira"),
             session: id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![
@@ -563,6 +564,41 @@ fn the_engine_hears_what_the_stream_says() {
     let view = stage.see("the reason", |view| view.put_out.is_some());
     assert_eq!(view.notice, Some(Notice::Removed));
     assert_eq!(view.put_out.unwrap().ask, [UserId::from("theo")]);
+}
+
+#[test]
+fn the_engine_hears_whether_the_workspace_lets_it_reduce_video() {
+    let mut stage = Stage::new();
+    let mut workspace = fixtures::workspace(&[], &[]);
+    let mut say = |stage: &mut Stage, on: Option<bool>| {
+        workspace["workspace"]["videoReductionEnabled"] = json!(on);
+        if on.is_none() {
+            // As a server from before this switch.
+            let about = workspace["workspace"].as_object_mut().unwrap();
+            about.remove("videoReductionEnabled");
+        }
+        let frame = Server::Snapshot {
+            stream: "workspace".into(),
+            head: 1,
+            data: workspace.clone(),
+        };
+        stage.hear(stage.sockets[0], frame);
+    };
+    // Only a member follows the workspace.
+    let member = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: fixtures::user(true, &[], false),
+    };
+    stage.hear(stage.sockets[0], member);
+    // Before the engine starts, and during a call.
+    say(&mut stage, Some(false));
+    stage.seated();
+    assert_eq!(stage.calls.reduces(), Some(false));
+    say(&mut stage, None);
+    assert_eq!(stage.calls.reduces(), Some(true));
+    say(&mut stage, Some(false));
+    assert_eq!(stage.calls.reduces(), Some(false));
 }
 
 #[test]

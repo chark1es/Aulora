@@ -202,16 +202,8 @@ pub fn Writer(
             reply_to: quoting.with_untracked(|q| q.as_ref().map(|q| q.id.clone())),
             attachments: files,
         };
-        // A file belongs to one message, so the copy has only the words.
-        let copied = also.get_untracked() && message.thread.is_some();
-        let copied = copied && check(&message.body).is_ok();
-        let copy = copied.then(|| SendMessage {
-            thread: None,
-            reply_to: None,
-            attachments: vec![],
-            ..message.clone()
-        });
-        let sent = draft.with_source(|source| outbox().send(message, source));
+        let copies = also.get_untracked() && message.thread.is_some();
+        let sent = draft.with_source(|source| outbox().send(message, copies, source));
         if let Err(text) = sent {
             problem.set(Some(text));
             return;
@@ -222,14 +214,6 @@ pub fn Writer(
         also.set(false);
         draft.text.set(String::new());
         tray.take();
-        // No draft has this revision, so none is cleared for the copy.
-        if let Some(copy) = copy
-            && let Err(text) = outbox().send(copy, ("", u64::MAX))
-        {
-            problem.set(Some(format!(
-                "The reply is on its way, but not in the channel. {text}"
-            )));
-        }
         if let Some(line) = room
             .thread
             .get_untracked()

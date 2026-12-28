@@ -1,16 +1,20 @@
 //! Conversations, with a store in memory that answers at once.
 
 mod alerts;
+mod arriving;
+mod board;
 mod calling;
 mod camera;
 mod channels;
 mod files;
 mod flood;
 mod lists;
+mod notes;
 mod own;
 mod people;
 mod reacting;
 mod reading;
+mod review;
 mod searching;
 mod sharing;
 
@@ -457,6 +461,15 @@ fn the_index_is_filled_only_with_what_the_phone_can_spare() {
     phone.pass(SETTLE - 1);
     assert!(!reads(&mut phone));
     phone.pass(1);
+    // First it asks what is new. An older server doesn't know that question.
+    let ticket = {
+        let asked = sent(&phone.out);
+        let mut asked = asked.iter();
+        let asked = asked.find(|(_, path, _)| *path == "/v2/query/chat.heads");
+        asked.expect("the server is asked what is new").0
+    };
+    let refused = json!({"code": "not_found", "message": "Not here.", "retryAfterMs": null});
+    phone.call(|client, now| client.handle(reply(ticket, 404, refused), now));
     assert!(reads(&mut phone));
 
     // In the background nothing goes on, and nothing begins.
@@ -654,7 +667,7 @@ fn words_for_a_conversation_that_is_gone_can_be_copied() {
         },
     });
     let shown = view(&mut phone.client);
-    assert_eq!(shown.shape.title, "Not sent");
+    assert_eq!(shown.shape.title, "What you wrote");
     assert!(shown.shape.text.unwrap().ends_with("a thought"));
     phone.act(&Action::CopyRescued);
     assert_eq!(phone.client.hints(), [Hint::Copy("a thought".into())]);

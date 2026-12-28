@@ -49,6 +49,8 @@ struct Line {
     /// Someone wants to come into a call, and the engine hasn't shown anything of it yet. It
     /// reads that in a thread of its own, a moment later.
     asked: bool,
+    /// What the engine knows of `video_reduction_enabled`.
+    reduces: bool,
 }
 
 impl Line {
@@ -177,6 +179,7 @@ impl Calls {
         let (Told::News { number, .. } | Told::Answer { number, .. }) = told else {
             return vec![];
         };
+        self.follow_workspace(accounts);
         let Some(exchange) = self.exchanges.get_mut(number) else {
             return vec![];
         };
@@ -185,6 +188,26 @@ impl Calls {
             out.extend(exchange.ask_wishes(&user, accounts, now));
         }
         out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reduces(&self) -> Option<bool> {
+        self.line.as_ref().map(|line| line.reduces)
+    }
+
+    /// Tells the engine whether this workspace lets it reduce the camera.
+    fn follow_workspace(&mut self, accounts: &Accounts) {
+        let Some(line) = &mut self.line else { return };
+        let account = accounts.account(line.number);
+        let workspace = account.and_then(|account| account.lists.workspace());
+        // Nothing is known for a moment after a new connection, and that is no answer.
+        let Some(reduces) = workspace.map(|about| about.video_reduction_enabled) else {
+            return;
+        };
+        if line.reduces != reduces {
+            line.reduces = reduces;
+            line.engine.send(Command::ReduceVideo(reduces));
+        }
     }
 
     /// Does what the engine asked for since the last time, and lets go of one that has
@@ -232,6 +255,7 @@ impl Calls {
             }
             let kept = &accounts.account(number).ok_or(Unsent::NoAccount)?.kept;
             self.start(number, kept.origin.as_str(), &kept.user)?;
+            self.follow_workspace(accounts);
         }
         if let Command::Join(target) = &command
             && let Some(exchange) = self.exchanges.get_mut(&number)
@@ -370,6 +394,7 @@ impl Calls {
             view,
             used: false,
             asked: false,
+            reduces: true,
         });
         Ok(())
     }

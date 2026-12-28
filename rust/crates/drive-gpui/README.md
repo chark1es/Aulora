@@ -12,6 +12,8 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`adding`](src/adding.rs) | What someone adds, and the question before others can see where a picture was taken |
 | [`browser`](src/browser.rs), [`section`](src/section.rs) | The first page: search, Recent, My files, Shared with me, channels, Google Drive, Deleted |
 | [`browser/google`](src/browser/google.rs) | What was picked in Google Drive: linking it after its terms, copying it, Google documents, and what the sync tells |
+| [`managing`](src/managing.rs) | Another name, place or reader for a file, deleting it, and the question before others can read a picture. The list and an open file share it |
+| [`names`](src/names.rs) | `Names`: what a file is called, for another feature that leads to it, such as a card |
 | [`open`](src/open.rs), [`open/link`](src/open/link.rs) | An open file: saving, versions, conflicts, its content, and how it stands with Google Drive |
 | [`doc`](src/doc.rs) | An open Google Doc, Sheet or presentation, and copies of it |
 | [`paper`](src/paper.rs) | Lines and tables on screen, and changing one of them. Files and Google documents share it |
@@ -34,7 +36,8 @@ into view, so telling it of nothing would go on for ever.
 
 **Pictures keep their place and camera data in private files.** Before one goes where others can read it, or over a file
 that they can read, the screen asks once for all files. Nothing leaves until every question is answered. Escape adds
-nothing. PDFs and Office files aren't looked at.
+nothing. PDFs and Office files aren't looked at. For a picture that is here already the server looks, also at its older
+versions, and the others can get a copy that says nothing.
 
 **Connecting to Google, picking files and disconnecting** are on the page `connections` of `aulora-ui-connections`. Drive
 only leads there, and looks at the picks when somebody comes back.
@@ -48,8 +51,6 @@ through a document. Text that stands by itself is a `kit::paragraph` or a `kit::
 
 ## Not here yet
 
-- The question about the place before a file that is here already is moved or shared. The server has to look at it, which
-  comes with `files.tells` and `files.copy_clean`.
 - Taking a mark out of a PDF once it is saved. The version before it can be made current again.
 - Formats for a part of a line. A whole line or cell can be bold, a heading, a list and so on.
 

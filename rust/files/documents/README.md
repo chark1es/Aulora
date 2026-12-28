@@ -172,6 +172,16 @@ there, a new or renamed sheet of that name is the one it reads, as in Excel. The
 workbook then says that everything is to be worked out when it is opened. Until a
 program does that, the stored result stays, and a client shows the old one.
 
+## An edit made for an older version
+
+`Document::loses` says all that an edit takes away for good: a removed paragraph, row, column, slide or sheet with
+its looks, the very pictures, the speaker's notes and whatever else goes along. Compare it before an edit that
+somebody made for one version is made to a newer one. If it isn't the same, somebody else has changed what would go.
+The server does that in [`fit.rs`](../../backend/src/files/engines/fit.rs) and refuses the edit.
+
+Files that go through another program in between can differ in their markup alone. They are refused too, and the
+person makes the edit again in the newest version. Parts such as pictures are compared by their size and checksum.
+
 ## Checks
 
 As for [the other edits](../README.md#independent-checks), in the same run.

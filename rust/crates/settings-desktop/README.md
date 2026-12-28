@@ -18,6 +18,8 @@ devices, and `administration`, which is the workspace and, for owners, the serve
 - **Something that isn't possible is still there,** with the reason below it.
 - **Unsaved texts belong to the model.** Closing a tab loses them only if it is the last one with settings of that
   account, and only then the shell asks.
+- **Whoever deploys a bot reads first what is different.** An AI client can write a revision and never deploy it.
+  Such a page compares it with the one that runs, and shows long code in parts.
 - **A field for a password or a token** is emptied as soon as it was used.
 
 Whole screens are tested in [the app](../../apps/desktop/src/settings_tests.rs), and everything below them in

@@ -16,7 +16,8 @@ import unittest
 import release
 
 KNOWN = {"v1.7.0", "v1.7.1", "v1.8.0", "v1.9.0", "v1.9.1"}
-NEW = ("aulora-2.0.0-rc.1", "aulora-2.0.0", "aulora-2.10.0", "server-stable", "apps-stable")
+NEW = ("aulora-2.0.0-rc.1", "aulora-2.0.0", "aulora-2.10.0", "server-stable", "server-beta",
+       "apps-stable")
 WORK = """
 const [file, channel, releases, latest] = process.argv.slice(2);
 const { loadPublishedRelease, planWorkspaceUpdate } = await import(file);
@@ -150,6 +151,11 @@ class Names(unittest.TestCase):
         steps = ["Publish", "Tell the apps", "Tell the servers", "1.x still finds 1.x"]
         places = [text.index(f"      - name: {step}\n") for step in steps]
         self.assertEqual(places, sorted(places))
+        # A preview reaches only the servers that asked for one, and no app.
+        servers = text[places[2]:places[3]]
+        self.assertIn('if [ "$PRERELEASE" = false ]; then\n            tell server-stable ', servers)
+        self.assertRegex(servers, r"fi\n +#[^\n]+\n +tell server-beta ")
+        self.assertIn("if: needs.plan.outputs.prerelease == 'false'", text[places[1]:places[2]])
         # These two addresses are built into 1.9.2.
         self.assertIn("download/apps-stable/latest.json", text)
         self.assertIn('at=https://github.com/$GH_REPO/releases\n', text)

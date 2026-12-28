@@ -31,7 +31,7 @@ AULORA_LICENSE_SERVER_URL
 AULORA_MIN_CLIENT_VERSION: means apps of 1.x, which can't open this server
 AULORA_RECOMMENDED_CLIENT_VERSION: means apps of 1.x, which can't open this server
 AULORA_SERVER_ID
-AULORA_UPDATE_CHANNEL: a sentence of its own
+AULORA_UPDATE_CHANNEL
 AULORA_UPDATE_GITHUB_REPO: how this installation is updated
 AULORA_UPDATE_INTERVAL_SECONDS: how this installation is updated
 AULORA_UPDATE_MANIFEST_URL: how this installation is updated

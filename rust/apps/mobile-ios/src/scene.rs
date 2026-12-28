@@ -8,13 +8,13 @@ use aulora_ui_uikit::deck::{Deck, Stack};
 use aulora_ui_uikit::theme::{color, letter};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
-use objc2_foundation::{NSArray, NSData, NSError, NSPoint, NSRect, NSSize, ns_string};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_foundation::{NSArray, NSData, NSError, NSPoint, NSRect, NSSet, NSSize, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIApplication, UIApplicationDelegate, UIButton,
-    UIButtonConfiguration, UIPopoverArrowDirection, UIResponder, UIScene, UISceneConnectionOptions,
-    UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow, UIWindowScene,
-    UIWindowSceneDelegate,
+    UIButtonConfiguration, UIOpenURLContext, UIPopoverArrowDirection, UIResponder, UIScene,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 
 use crate::app;
@@ -64,11 +64,24 @@ define_class!(
 
     unsafe impl UISceneDelegate for SceneDelegate {
         #[unsafe(method(scene:willConnectToSession:options:))]
-        fn connect(&self, scene: &UIScene, _: &UISceneSession, _: &UISceneConnectionOptions) {
+        fn connect(&self, scene: &UIScene, _: &UISceneSession, how: &UISceneConnectionOptions) {
             if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
                 let mtm = self.mtm();
                 app::start(mtm).connect(scene, mtm);
+                // A link that started the app comes only here. Apple says that this is never
+                // null, and without a link it is. The binding believes Apple, and ends the app.
+                // SAFETY: the property's own type, with room for null.
+                let links: Option<Retained<NSSet<UIOpenURLContext>>> =
+                    unsafe { msg_send![how, URLContexts] };
+                if let Some(links) = links {
+                    follow(&links);
+                }
             }
+        }
+
+        #[unsafe(method(scene:openURLContexts:))]
+        fn opened(&self, _: &UIScene, links: &NSSet<UIOpenURLContext>) {
+            follow(links);
         }
 
         #[unsafe(method(sceneDidDisconnect:))]
@@ -95,6 +108,16 @@ define_class!(
 
     unsafe impl UIWindowSceneDelegate for SceneDelegate {}
 );
+
+/// Any app can open any link with this app's scheme. The client decides what it means.
+fn follow(links: &NSSet<UIOpenURLContext>) {
+    // iOS opens one at a time.
+    let link = links.allObjects().firstObject();
+    let address = link.and_then(|link| link.URL().absoluteString());
+    if let Some(address) = address {
+        app::opened(address.to_string());
+    }
+}
 
 /// Info.plist names the second one.
 pub fn register() {

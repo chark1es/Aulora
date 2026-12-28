@@ -6,7 +6,7 @@
 //! overwritten without a word.
 use super::{
     KEPT, KEPT_MS, READ_MS, Trip, WRITE_MS, call,
-    cells::{Needs, Plan, Written},
+    cells::{Needs, Plan, Tabs, Written},
     expired,
     grid::{self, Area, Book, Window},
     journal::Known,
@@ -43,26 +43,37 @@ const STALE_MS: i64 = 10 * 60 * 1000;
 
 const SHIFTED: &str = "somebody added or removed rows or columns there";
 const CHANGED: &str = "somebody changed what one of the cells holds";
+const LOST: &str = "somebody changed what would be removed";
 
 /// A window that is kept in memory as somebody saw it.
 pub(in crate::files) struct Kept {
     google: Id,
     revision: String,
     at: i64,
+    tabs: Arc<Tabs>,
     window: Arc<Window>,
 }
 
-/// All that they saw of this revision, latest first.
-fn remembered(state: &State, google: &Id, revision: &str) -> Vec<Arc<Window>> {
+/// All that they saw of this revision, latest first, and what the sheets were called.
+fn remembered(state: &State, google: &Id, revision: &str) -> (Option<Arc<Tabs>>, Vec<Arc<Window>>) {
     let mut kept = crate::files::hold(&state.files().windows);
     let now = state.now();
     kept.retain(|one| one.at > now - KEPT_MS);
     let found = kept.iter().rev();
     let found = found.filter(|one| one.google == *google && one.revision == revision);
-    found.map(|one| one.window.clone()).collect()
+    let found: Vec<&Kept> = found.collect();
+    (
+        found.first().map(|one| one.tabs.clone()),
+        found.iter().map(|one| one.window.clone()).collect(),
+    )
 }
 
-fn remember(state: &State, google: &Id, revision: &str, window: Arc<Window>) {
+fn names(book: &Book) -> Arc<Tabs> {
+    let each = book.sheets.iter();
+    Arc::new(each.map(|info| (info.id, info.title.clone())).collect())
+}
+
+fn remember(state: &State, google: &Id, revision: &str, tabs: &Arc<Tabs>, window: Arc<Window>) {
     let mut kept = crate::files::hold(&state.files().windows);
     let same = |one: &Kept| {
         let place = (one.window.sheet, one.window.area) == (window.sheet, window.area);
@@ -73,6 +84,7 @@ fn remember(state: &State, google: &Id, revision: &str, window: Arc<Window>) {
         google: google.clone(),
         revision: revision.to_owned(),
         at: state.now(),
+        tabs: tabs.clone(),
         window,
     });
     while kept.len() > 1 && kept.iter().map(|one| one.window.weight()).sum::<usize>() > KEPT {
@@ -160,7 +172,8 @@ pub(super) async fn read(
     let mut found = windows(state, connection, &entry.drive_file, &book, &wanted).await?;
     let window = Arc::new(found.swap_remove(0));
     let revision = modified.to_string();
-    remember(state, &entry.id, &revision, window.clone());
+    let known = names(&book);
+    remember(state, &entry.id, &revision, &known, window.clone());
     let tabs = book.sheets.iter().map(|info| GoogleTab {
         id: info.title.clone(),
         title: info.title.clone(),
@@ -200,6 +213,7 @@ fn wanted(needs: &Needs, seen: &[Arc<Window>]) -> Vec<(i64, Area)> {
         .iter()
         .chain(&needs.columns)
         .map(|(sheet, _)| *sheet)
+        .chain(needs.gone_sheets.iter().copied())
         .collect();
     let old = seen.iter().filter(|window| named.contains(&window.sheet));
     let mut areas: Vec<(i64, Area)> = old.map(|window| (window.sheet, window.area)).collect();
@@ -220,6 +234,12 @@ fn one(row: u32, column: u32) -> Area {
         bottom: row + 1,
         right: column + 1,
     }
+}
+
+/// Whether the sheet still has all of this area.
+fn fits(book: &Book, (sheet, area): &(i64, Area)) -> bool {
+    let mut sheets = book.sheets.iter().filter(|info| info.id == *sheet);
+    sheets.any(|info| area.bottom <= info.rows && area.right <= info.columns)
 }
 
 fn content(windows: &[Window], sheet: i64, row: u32, column: u32) -> Option<CellContent> {
@@ -243,21 +263,86 @@ fn stayed(old: &Window, new: &Window, columns: bool, line: u32) -> Option<bool> 
     Some(nearly(&align(&was, &now), now.len())[place] == Some(place))
 }
 
+/// Each window that they saw of a sheet, and the same part of it now.
+fn pairs<'a>(
+    seen: &'a [Arc<Window>],
+    now: &'a [Window],
+    sheet: i64,
+) -> impl Iterator<Item = (&'a Window, &'a Window)> {
+    let own = seen.iter().filter(move |old| old.sheet == sheet);
+    own.filter_map(move |old| {
+        let same = |new: &&Window| new.sheet == old.sheet && new.area == old.area;
+        Some((old.as_ref(), now.iter().find(same)?))
+    })
+}
+
+/// Whether these stretches cover everything up to `end`.
+fn covers(mut stretches: Vec<(u32, u32)>, end: u32) -> bool {
+    stretches.sort_unstable();
+    let far = stretches.into_iter().fold(
+        0,
+        |far, (from, to)| {
+            if from <= far { far.max(to) } else { far }
+        },
+    );
+    far >= end
+}
+
+/// Whatever goes has to be what the person saw, all of it. False if they didn't see all of
+/// it, or if there is more to it than a window shows.
+fn stays(
+    book: &Book,
+    needs: &Needs,
+    seen: &[Arc<Window>],
+    now: &[Window],
+) -> Result<bool, Refusal> {
+    let lost = || Err(Refusal::Moved(LOST.into()));
+    let mut certain = true;
+    for (lines, columns) in [(&needs.gone_rows, false), (&needs.gone_columns, true)] {
+        for (sheet, line) in lines {
+            let mut across = Vec::new();
+            for (old, new) in pairs(seen, now, *sheet) {
+                let area = old.area;
+                let (own, side) = match columns {
+                    true => (area.left..area.right, (area.top, area.bottom)),
+                    false => (area.top..area.bottom, (area.left, area.right)),
+                };
+                if !own.contains(line) {
+                    continue;
+                }
+                if !old.agrees(new, columns, *line) {
+                    return lost();
+                }
+                across.push(side);
+            }
+            let info = book.sheets.iter().find(|info| info.id == *sheet);
+            let end = info.map(|info| if columns { info.rows } else { info.columns });
+            certain &= end.is_some_and(|end| covers(across, end));
+        }
+    }
+    for sheet in &needs.gone_sheets {
+        for (old, new) in pairs(seen, now, *sheet) {
+            let mut rows = old.area.top..old.area.bottom;
+            if !rows.all(|row| old.agrees(new, false, row)) {
+                return lost();
+            }
+        }
+        // Charts, filters and rules go with it, and no window shows them.
+        certain = false;
+    }
+    Ok(certain)
+}
+
 /// Whether everything is as the person saw it. False if that can't be told from what the
 /// server remembers, and then only the time of the last change can say it.
-fn same(needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Result<bool, Refusal> {
+fn same(book: &Book, needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Result<bool, Refusal> {
     let moved = |why: &'static str| Err(Refusal::Moved(why.into()));
     let mut certain = true;
     for (lines, columns) in [(&needs.rows, false), (&needs.columns, true)] {
         for (sheet, line) in lines {
-            let pairs = seen
-                .iter()
-                .filter(|old| old.sheet == *sheet)
-                .filter_map(|old| {
-                    let same = |new: &&Window| new.sheet == old.sheet && new.area == old.area;
-                    stayed(old, now.iter().find(same)?, columns, *line)
-                });
-            let found: Vec<bool> = pairs.collect();
+            let found = pairs(seen, now, *sheet);
+            let found = found.filter_map(|(old, new)| stayed(old, new, columns, *line));
+            let found: Vec<bool> = found.collect();
             if found.contains(&false) {
                 return moved(SHIFTED);
             }
@@ -278,15 +363,42 @@ fn same(needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Result<bool, Ref
             return Err(Refusal::No(why.into()));
         }
     }
-    Ok(certain)
+    let stays = stays(book, needs, seen, now)?;
+    Ok(certain && stays)
 }
 
-/// Google can write a formula in its own way, such as with capitals.
+/// A formula without what Google can write in its own way: capitals, and blanks that part
+/// nothing. What stands in quotes, such as a text or the name of a sheet, stays as it is.
+fn plain(formula: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$');
+    let mut made = String::with_capacity(formula.len());
+    let (mut quote, mut blank) = (None, false);
+    for c in formula.chars() {
+        if quote.is_some() {
+            made.push(c);
+            // One that is doubled closes, and opens again.
+            quote = quote.filter(|own| *own != c);
+            continue;
+        }
+        if c.is_whitespace() {
+            blank = true;
+            continue;
+        }
+        // Between two areas, a blank means what both have.
+        let apart = made.chars().next_back().is_some_and(|last| match last {
+            ')' => c == '(' || word(c),
+            last => word(last) && word(c),
+        });
+        if std::mem::take(&mut blank) && apart {
+            made.push(' ');
+        }
+        quote = matches!(c, '"' | '\'').then_some(c);
+        made.extend(c.to_uppercase());
+    }
+    made
+}
+
 fn alike(wanted: &CellContent, found: &CellContent) -> bool {
-    let plain = |text: &str| -> String {
-        let letters = text.chars().filter(|c| !c.is_whitespace());
-        letters.flat_map(char::to_uppercase).collect()
-    };
     match (wanted, found) {
         (CellContent::Formula(a), CellContent::Formula(b)) => plain(a) == plain(b),
         // An empty text is no text.
@@ -355,17 +467,14 @@ impl Trip<'_> {
         };
         let book = self.structure().await?;
         // What they have open, as far as it is still there.
-        let there = |(sheet, area): &(i64, Area)| {
-            let mut sheets = book.sheets.iter().filter(|info| info.id == *sheet);
-            sheets.any(|info| area.bottom <= info.rows && area.right <= info.columns)
-        };
-        let mut areas: Vec<_> = sent.open.iter().copied().filter(there).collect();
+        let open = sent.open.iter().copied();
+        let mut areas: Vec<_> = open.filter(|area| fits(&book, area)).collect();
         let open = areas.len();
         for (_, cell) in &sent.written {
             let known =
                 |(id, area): &(i64, Area)| *id == cell.sheet && area.holds(cell.row, cell.column);
             let place = (cell.sheet, one(cell.row, cell.column));
-            if !areas.iter().any(known) && there(&place) {
+            if !areas.iter().any(known) && fits(&book, &place) {
                 areas.push(place);
             }
         }
@@ -389,8 +498,9 @@ impl Trip<'_> {
             });
         }
         // The next edit starts from here.
+        let known = names(&book);
         for window in now.into_iter().take(open) {
-            remember(state, self.edit.google, &revision, Arc::new(window));
+            remember(state, self.edit.google, &revision, &known, Arc::new(window));
         }
         Ok(EditedGoogle::Saved {
             revision: Some(revision),
@@ -448,7 +558,9 @@ impl Trip<'_> {
             value.starts_with(own) && made.is_none_or(|made| made < now - STALE_MS)
         });
         let stale: Vec<i64> = old.map(|(id, _)| *id).collect();
-        let mut plan = Plan::new(&book, (number, &value), &stale);
+        let (known, seen) = remembered(state, self.edit.google, asked);
+        let forgotten = known.is_none();
+        let mut plan = Plan::new(&book, (number, &value), &stale, known);
         for step in steps(&change).map_err(refused)? {
             match plan.step(step) {
                 Ok(()) => {}
@@ -457,12 +569,15 @@ impl Trip<'_> {
             }
         }
         let (requests, needs, written) = plan.written();
-        let seen = remembered(state, self.edit.google, asked);
         let areas = wanted(&needs, &seen);
+        if !areas.iter().all(|area| fits(&book, area)) {
+            // The sheet has become smaller than what they saw of it.
+            return Ok(moved(SHIFTED));
+        }
         let found = windows(state, self.connection, self.drive_file, &book, &areas).await?;
-        match same(&needs, &seen, &found) {
-            Ok(true) => {}
-            Ok(false) => {
+        match same(&book, &needs, &seen, &found) {
+            Ok(true) if !forgotten => {}
+            Ok(_) => {
                 let (_, modified) = look(state, self.connection, self.drive_file).await?;
                 if modified.to_string() != asked {
                     return Ok(moved("the document has changed since you opened it"));
@@ -524,5 +639,37 @@ fn moved(why: impl std::fmt::Display) -> EditedGoogle {
     EditedGoogle::Moved {
         revision: None,
         why: format!("That doesn't fit any more: {why}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_formula_is_the_same_only_if_it_means_the_same() {
+        let formula = |text: &str| CellContent::Formula(text.into());
+        for (a, b, same) in [
+            ("sum( a1 , B2 )", "SUM(A1,B2)", true),
+            ("IF(A1 > 1, 2, 3)", "if (A1>1,2,3)", true),
+            ("\"New York\"", "\"NEWYORK\"", false),
+            ("\"a\"&B1", "\"A\"&B1", false),
+            ("\"a \"\"b\"\" c\"", "\"a \"\"B\"\" c\"", false),
+            ("\"a\"\"\" & b1", "\"a\"\"\"&B1", true),
+            ("'My Sheet'!a1", "'My Sheet'!A1", true),
+            ("'My Sheet'!A1", "'MySheet'!A1", false),
+            ("SUM(A1:B2 B1:C3)", "SUM(A1:B2B1:C3)", false),
+        ] {
+            assert_eq!(alike(&formula(a), &formula(b)), same, "{a} and {b}");
+        }
+    }
+
+    #[test]
+    fn a_strip_was_seen_only_without_a_gap() {
+        assert!(covers(vec![(5, 9), (0, 5)], 9));
+        assert!(covers(vec![(0, 9), (2, 3)], 9));
+        assert!(!covers(vec![(0, 4), (5, 9)], 9));
+        assert!(!covers(vec![(1, 9)], 9));
+        assert!(!covers(Vec::new(), 1));
     }
 }

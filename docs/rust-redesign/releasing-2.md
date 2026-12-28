@@ -42,8 +42,8 @@ It ends before `publish` and keeps `release-files` and `release-images` for 30 d
 What is approved is what goes out. The digests of the images are known before anything is pushed, and
 `publish` compares every file before and after GitHub had it.
 
-A version such as `2.0.0-rc.1` is a preview. It may lack platforms, and no server and no app finds it by
-itself. For a test server set `AULORA_UPDATE_MANIFEST_URL` to its `aulora-server.json`. The first version
+A version such as `2.0.0-rc.1` is a preview. It may lack platforms, and no app finds it by itself. **Every server
+with `AULORA_UPDATE_CHANNEL=beta` is offered it**, also one that took this setting along from 1.x. The first version
 without an ending needs all platforms, because [2.0 goes out for everyone at once](architecture.md), and it
 needs `RELEASE` in the import, the last release of 1.x.
 
@@ -69,6 +69,7 @@ releases against tags of 2.x.
 | Who | Address |
 | --- | --- |
 | Servers of 2.x | `releases/download/server-stable/aulora-server.json` |
+| Those with `AULORA_UPDATE_CHANNEL=beta` | `releases/download/server-beta/aulora-server.json` |
 | Desktop apps of 2.x, and those of 1.9.2 whose server requires 2.0.0 | `releases/download/apps-stable/latest.json` |
 | People, sent by 1.9.2 or by a moved server | The page `releases/tag/apps-stable` |
 | Servers of 1.x and all other desktop apps of 1.x | `releases/latest/download/latest.json` |
@@ -79,7 +80,7 @@ offered 2.0, although its server may still run 1.x, and 2.0 can't talk to that. 
 
 `publish` keeps `apps-stable` and `server-stable` up to date, only for final versions **and in this order**: a 1.9.2 app
 leads people to the apps as soon as its server says that it is a 2.x. It goes on to the servers only once the feed, the page and
-every package can be fetched. **Both names are
+every package can be fetched. `server-beta` gets every version, final ones too, so it always has the newest. **All three names are
 built into programs that are out. Never rename or delete them.** Until 2.0.0 the page `apps-stable` doesn't exist. Only
 people whose server runs a preview are sent there before.
 
@@ -172,7 +173,7 @@ owners read before they update.
 
 **Names and accounts**
 
-- [ ] That these three names on ghcr.io and the releases `server-stable` and `apps-stable` are the right ones.
+- [ ] That these three names on ghcr.io and the releases `server-stable`, `server-beta` and `apps-stable` are the right ones.
       1.x has other names on ghcr.io, so its images aren't touched
 - [ ] Channels for 2.x in the stores: a second group in TestFlight with an invitation, a second closed test on
       Google Play with a group of testers, and [their variables](#the-channels-in-the-stores)

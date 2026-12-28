@@ -36,11 +36,11 @@ use crate::app;
 use crate::entry::Entry;
 use crate::going::List;
 use crate::message::Message;
-use crate::pick::{self, Origin};
+use crate::pick::{self, Goal, Origin};
 use crate::screen::{self, Place};
 
 /// The least that a finger hits, and the field's height with one line, in points.
-const TARGET: f64 = 44.;
+pub const TARGET: f64 = 44.;
 /// The field grows to this many lines, then scrolls.
 const LINES: f64 = 5.;
 const ALSO: &str = "Also send to channel";
@@ -267,11 +267,11 @@ define_class!(
     }
 );
 
-fn path(row: usize) -> Retained<NSIndexPath> {
+pub fn path(row: usize) -> Retained<NSIndexPath> {
     NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0)
 }
 
-fn paths(rows: &[usize]) -> Retained<NSArray<NSIndexPath>> {
+pub fn paths(rows: &[usize]) -> Retained<NSArray<NSIndexPath>> {
     let paths: Vec<_> = rows.iter().map(|row| path(*row)).collect();
     NSArray::from_retained_slice(&paths)
 }
@@ -544,7 +544,8 @@ impl Talk {
         let choose = |from| {
             weakly(self, move |talk: &Self| {
                 let has = talk.parts().map_or(0, |parts| parts.files.count());
-                app::choose(&talk.ivars().room, from, has);
+                let goal = Goal::Message(talk.ivars().room.clone());
+                app::choose(&goal, from, has);
             })
         };
         let photos = action("Photos", Some("photo"), choose(Origin::Photos), mtm);
@@ -923,6 +924,9 @@ impl Talk {
                         parts.files.focus(file);
                     }
                 }
+                // `App::draw` has done these itself: it opens the store's page, and has 1.x's
+                // files and sign-ins removed.
+                Hint::Store | Hint::Leave1x { .. } => {}
                 Hint::Say(_)
                 | Hint::Copy(_)
                 | Hint::CopySecret(_)
@@ -932,6 +936,7 @@ impl Talk {
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
+                | Hint::Choose(..)
                 | Hint::Microphone
                 | Hint::Camera
                 | Hint::Cue(..)

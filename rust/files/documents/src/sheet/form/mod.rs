@@ -5,6 +5,7 @@
 mod beside;
 mod book;
 mod layout;
+mod loss;
 mod model;
 mod plan;
 mod shift;
@@ -12,6 +13,7 @@ mod styles;
 
 pub use model::{BookModel, CellFormat, ColumnModel, Horizontal, RowModel, SheetModel};
 
+pub(crate) use loss::loses;
 pub(crate) use model::read;
 pub(crate) use plan::{Shape, plan};
 

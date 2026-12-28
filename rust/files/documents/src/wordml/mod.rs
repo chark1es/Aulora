@@ -14,7 +14,7 @@ pub use model::{
     TextFormat, TextRun, WordModel,
 };
 
-pub(crate) use edit::plan;
+pub(crate) use edit::{gone, plan};
 pub(crate) use model::read;
 
 use serde::{Deserialize, Serialize};

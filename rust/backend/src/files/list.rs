@@ -320,10 +320,12 @@ impl Answer for Open {
 
 impl Answer for History {
     async fn run(self, view: &mut View) -> Result<Vec<Version>> {
-        // The log reads in a moment of its own, and asks for access there.
+        // The log asks for access itself.
         let actor = actor(&view.caller, 0);
-        let found = log(&view.state).await?;
-        let found = found.history(&actor, self.file.as_str(), self.after).await;
+        let state = view.state.clone();
+        let found = log(&state).await?;
+        let found = found.history_in(view.db(), &actor, self.file.as_str(), self.after);
+        let found = found.await;
         found
             .map_err(from_log)?
             .into_iter()

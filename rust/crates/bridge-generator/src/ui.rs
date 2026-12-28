@@ -9,6 +9,7 @@ const BACK: Type = Type(
 );
 const BACK_EVENT: Type = Type("android.window.BackEvent", "BackEvent");
 const ROW: Type = Type("dev.spwnd.aulora.ui.RowHolder", "RowHolder");
+const TOUCH: Type = Type("android.view.MotionEvent", "MotionEvent");
 const INSETS: Type = Type("android.view.WindowInsets", "WindowInsets");
 
 pub const UI: Bridge = Bridge {
@@ -67,6 +68,20 @@ const STUBS: &[Stub] = &[
                 ],
             ),
         ],
+        module: "list",
+        ..LISTENER
+    },
+    // Sees every touch before the rows do. Once it says yes, the rows get nothing more of it.
+    Stub {
+        class: "SwipeListener",
+        parent: ON_TOUCH,
+        methods: &[question(
+            BOOLEAN,
+            "onInterceptTouchEvent",
+            &[skip(RECYCLER, "list"), pass(TOUCH, "touch")],
+        )],
+        fixed: "    @Override public void onTouchEvent(androidx.recyclerview.widget.RecyclerView list, android.view.MotionEvent touch) {}\n    \
+                @Override public void onRequestDisallowInterceptTouchEvent(boolean disallow) {}\n",
         module: "list",
         ..LISTENER
     },

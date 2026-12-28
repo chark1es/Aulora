@@ -42,6 +42,8 @@ Both go to `AULORA_LICENSE_SERVER_URL`, or `https://aulora-licenses.spwnd.dev`, 
   noted in `problem`.
 - **The count is the number of rows,** not a counter, so messages on the first of a month don't wait for each
   other. After the last report the number is stored and the rows are deleted.
+- **Every month has its turn.** The job tries up to a hundred each hour, first those that were never tried and
+  then those that have waited longest. So months that are refused every time don't hold up the others.
 - **A month is closed five minutes late,** because its last message may still be committing.
 - **A held copy** reports nothing, because its HTTP client reaches nobody.
 
