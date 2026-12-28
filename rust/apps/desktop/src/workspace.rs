@@ -3,6 +3,7 @@
 //! one conversation.
 use crate::{
     chat::{ChatView, FindView},
+    past::{On, PastView, TITLE as PAST},
     people::{People, trouble},
 };
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
@@ -12,7 +13,7 @@ use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Place, Screen},
     kit::{self, Kind},
 };
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, Modifiers, SharedString, Stateful, Subscription, Window, div, prelude::*,
@@ -38,8 +39,13 @@ impl Feature for WorkspaceFeature {
             None => Some("Chat".into()),
             Some("channel") => Some("Conversation".into()),
             Some("search") => Some(SEARCH.into()),
+            Some("earlier") => Some(PAST.into()),
             Some(_) => None,
         }
+    }
+    /// The IDs are those of channels, or words that everybody has.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
         let account = self.0.read(cx).account(server);
@@ -70,7 +76,11 @@ impl Feature for WorkspaceFeature {
             let (people, host) = (people.clone(), host.clone());
             cx.new(|cx| FindView::new(people, host, cx))
         });
-        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, find, cx));
+        let past = object("earlier").map(|_| {
+            let (people, on) = (people.clone(), On::Tab(host.clone()));
+            cx.new(|cx| PastView::new(people, on, cx))
+        });
+        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, (find, past), cx));
         Rc::new(WorkspaceScreen(view))
     }
 }
@@ -89,7 +99,10 @@ impl Screen for WorkspaceScreen {
         let view = self.0.read(cx);
         let chat = view.chat.as_ref().map(|chat| chat.focus_handle(cx));
         let find = || view.find.as_ref().map(|find| find.focus_handle(cx));
-        chat.or_else(find).unwrap_or_else(|| view.focus.clone())
+        let past = || view.past.as_ref().map(|past| past.focus_handle(cx));
+        chat.or_else(find)
+            .or_else(past)
+            .unwrap_or_else(|| view.focus.clone())
     }
     /// The place in a conversation is one of its messages.
     fn show(&self, anchor: &str, cx: &mut App) {
@@ -113,6 +126,8 @@ struct WorkspaceView {
     wanted: Option<Id>,
     /// The page for searching, instead of a conversation.
     find: Option<Entity<FindView>>,
+    /// The same for what the 1.x app has left.
+    past: Option<Entity<PastView>>,
     /// The title that the tab has.
     named: SharedString,
     focus: FocusHandle,
@@ -210,7 +225,7 @@ impl WorkspaceView {
         people: Entity<People>,
         host: Host,
         channel: Option<Id>,
-        find: Option<Entity<FindView>>,
+        (find, past): (Option<Entity<FindView>>, Option<Entity<PastView>>),
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = Field::line(
@@ -239,6 +254,7 @@ impl WorkspaceView {
             chat: None,
             wanted: None,
             find,
+            past,
             named: SharedString::default(),
             focus: cx.focus_handle().tab_stop(true),
             filter,
@@ -303,6 +319,7 @@ impl WorkspaceView {
             // Its name is no longer this person's to see.
             (Some(_), None) => "Conversation".into(),
             (None, _) if self.find.is_some() => SEARCH.into(),
+            (None, _) if self.past.is_some() => PAST.into(),
             (None, _) => "Chat".into(),
         };
         if title != self.named {
@@ -362,7 +379,8 @@ impl WorkspaceView {
             } else {
                 "Nothing here has that in its name."
             };
-            kit::muted(colors, words)
+            // It appears while someone types in the field above it.
+            kit::status(colors, id("nothing"), words, false).text_size(kit::small())
         });
         // Whoever looks for something finds it in closed groups, too.
         let searches = !phrase.trim().is_empty();
@@ -386,8 +404,20 @@ impl WorkspaceView {
             div().flex().flex_col().child(head).children(rows)
         });
         let groups: Vec<_> = groups.collect();
+        let past = self.people.read(cx).past_work(Some(account.number)).len();
+        let past = (past > 0).then(|| {
+            let words = format!("{PAST} ({past})");
+            kit::button(colors, id("earlier"), words, Kind::Other, true)
+                .whitespace_normal()
+                .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                    if let Ok(route) = Route::object("chat", "earlier", "unsent") {
+                        this.host.open(&route, place_of(event, cx), w, cx);
+                    }
+                }))
+        });
         kit::side_list(colors, id("list"), "Conversations")
             .child(self.filter.show_bare(colors, w, cx))
+            .children(past)
             .children(nothing)
             .children(groups)
     }
@@ -415,7 +445,7 @@ impl WorkspaceView {
         };
         let column = kit::column()
             .child(kit::title(id("title"), title))
-            .child(kit::text(way_in(account)))
+            .child(kit::paragraph(id("way"), way_in(account)))
             .children(status)
             .when(!banned, |x| {
                 x.child(self.invite.show(colors, w, cx)).child(button(
@@ -453,17 +483,23 @@ impl WorkspaceView {
         if let Some(find) = &self.find {
             return find.clone().into_any_element();
         }
+        if let Some(past) = &self.past {
+            return past.clone().into_any_element();
+        }
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
         let page = kit::page(id("conversation"), self.named.clone()).track_focus(&self.focus);
         let trouble = trouble(account);
         let trouble = trouble.map(|words| kit::status(colors, id("link"), words, false));
         let column = if self.channel.is_some() {
-            kit::column().child(kit::text(GONE))
+            kit::column().child(kit::paragraph(id("gone"), GONE))
         } else {
             kit::column()
                 .child(kit::title(id("title"), account.name().to_owned()))
-                .child(kit::text("Choose a conversation from the list."))
+                .child(kit::paragraph(
+                    id("choose"),
+                    "Choose a conversation from the list.",
+                ))
         };
         page.child(column.children(trouble)).into_any_element()
     }

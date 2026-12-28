@@ -40,6 +40,14 @@ does so for one part of an upload.
 The same file always has the same plan. An upload that goes on after a restart can make it again, if `RULES` is still
 the same number. Raise `RULES` with every change after which any file could have another outcome.
 
+## When the original could be kept
+
+A message always takes the cleaned file. Drive keeps originals, so there the app asks before others can read one, but
+only if it says something. `Plan::tells` says whether that is a place, or the time, the device and names. What can't be
+read for sure counts as both. `question` makes one question for all files that somebody picked, with its two answers for
+adding or for sharing. Whoever shares an original also shares its older versions, so the question says that, and that a
+copy is a second file. Files that can't be cleaned aren't in it. Ask about each with `Doing::warning`.
+
 ## When a file can't be cleaned
 
 It is never cleaned by half. The file stands above the message field and isn't uploaded yet, with the question in

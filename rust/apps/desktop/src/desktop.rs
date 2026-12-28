@@ -5,7 +5,7 @@ use crate::{
     account::AccountFeature,
     instance::Handed,
     motion, open,
-    people::{Heard, People},
+    people::{Heard, People, id_of},
     session,
     sign_in::SignIn,
     tray,
@@ -22,7 +22,7 @@ use aulora_ui_gpui::{
     Work, bind_menu_keys,
     diagnostics::{Level, record},
     dock_menu, features, menu_bar,
-    profile::Profile,
+    profile::{Profile, Server},
     settings::{Saved, Settings, System},
 };
 use aulora_workspace::Link;
@@ -37,6 +37,9 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+
+/// The longest that the app waits for the disk before it ends.
+const WRITING: Duration = Duration::from_secs(5);
 
 pub struct Desktop {
     pub windows: Rc<Windows<Shell>>,
@@ -78,6 +81,8 @@ pub struct Desktop {
     restarting: Cell<bool>,
     /// What somebody has agreed to lose for the new version.
     agreed: RefCell<Stake>,
+    /// The app only waits for the disk now, and then ends.
+    leaving: Cell<bool>,
     /// Whether quitting would lose anything, as of the last change without a
     /// window. The system can ask when nothing else can be read.
     loses: Cell<bool>,
@@ -200,6 +205,16 @@ impl Loss {
     }
 }
 
+/// The servers that someone signed out of, or whose workspace they lost.
+fn left(before: &Profile, now: &Profile) -> Vec<SharedString> {
+    let left = |server: &&Server| {
+        let now = now.servers.iter().find(|it| it.id == server.id);
+        now.is_none_or(|now| server.member && !now.member)
+    };
+    let left = before.servers.iter().filter(left);
+    left.map(|server| server.id.clone()).collect()
+}
+
 fn show_servers(shell: &mut Shell, profile: Profile, cx: &mut gpui::Context<Shell>) {
     if let Err(error) = shell.set_profile(profile, cx) {
         record(Level::Error, "accounts", format!("servers: {error:?}"));
@@ -271,6 +286,7 @@ impl Desktop {
             updating: OnceCell::new(),
             restarting: Cell::default(),
             agreed: RefCell::default(),
+            leaving: Cell::default(),
             loses: Cell::default(),
             events,
         });
@@ -305,10 +321,14 @@ impl Desktop {
 
     /// There is no window any more. Keeps the app running if there is a way back,
     /// and otherwise lets it end, unless a window is still opening (`waits`).
-    fn park(&self, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
+    fn park(self: &Rc<Self>, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
         let goes_on = self.keep(view, cx);
         if !goes_on && !waits {
-            session::agree();
+            // Whoever closes the last window ends the app, also after a restart that they
+            // thought better of.
+            self.restarting.set(false);
+            // It goes on until the disk has everything.
+            return self.end(cx);
         }
         goes_on
     }
@@ -460,8 +480,31 @@ impl Desktop {
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
+        aulora_ui_connections::install();
         let desktop = Rc::downgrade(self);
-        cx.observe(&people, move |_, cx| {
+        let rescue = move |words: Vec<String>, cx: &mut App| {
+            if let Some(desktop) = desktop.upgrade() {
+                let words = words.into_iter().map(SharedString::from);
+                desktop.refused.borrow_mut().extend(words);
+                desktop.go_on(cx);
+            }
+        };
+        aulora_desktop_notes::register(rescue, cx);
+        let desktop = Rc::downgrade(self);
+        let mut kept: Vec<u64> = vec![];
+        cx.observe(&people, move |people, cx| {
+            // This runs often, and the accounts are mostly the same.
+            let all = people.read(cx).accounts().all();
+            if !all
+                .iter()
+                .map(|account| account.number)
+                .eq(kept.iter().copied())
+            {
+                kept = all.iter().map(|account| account.number).collect();
+                for server in all.iter().filter_map(id_of).collect::<Vec<_>>() {
+                    aulora_ui_connections::keep(&server, cx);
+                }
+            }
             if let Some(desktop) = desktop.upgrade() {
                 desktop.follow_people(cx);
             }
@@ -530,8 +573,11 @@ impl Desktop {
         let path = match done {
             // The installer closes the app in any case, and it has just been asked.
             Done::Quit => {
-                session::agree();
-                return cx.quit();
+                self.once_saved(cx, |cx| {
+                    session::agree();
+                    cx.quit();
+                });
+                return;
             }
             Done::Restart(path) => path,
         };
@@ -539,12 +585,15 @@ impl Desktop {
             cx.set_restart_path(path);
         }
         // People can go on writing while the system asks for a password.
-        let now = self.losing(None, cx).1;
-        if !now.loss.call && self.agreed.borrow().covers(&now) {
-            session::agree();
-            cx.restart();
-        }
-        // Otherwise the new version comes with the next start.
+        let desktop = self.clone();
+        self.once_saved(cx, move |cx| {
+            let now = desktop.losing(None, cx).1;
+            if !now.loss.call && desktop.agreed.borrow().covers(&now) {
+                session::agree();
+                cx.restart();
+            }
+            // Otherwise the new version comes with the next start.
+        });
     }
 
     /// Shows a new window what the others show. The first one leaves the sample.
@@ -600,11 +649,19 @@ impl Desktop {
             updating.update(cx, |it, cx| it.follow(online, cx));
         }
         let profile = people.read(cx).profile();
+        for server in &profile.servers {
+            // Sends what an earlier start couldn't save, and loads nothing else.
+            aulora_desktop_notes::attend(&server.id, cx);
+        }
         let shown = self.servers.borrow().as_ref() == Some(&profile);
         if !shown && let Some(peer) = self.peer() {
-            self.servers.replace(Some(profile.clone()));
+            let before = self.servers.replace(Some(profile.clone()));
+            let gone = before.map(|before| left(&before, &profile));
             // All windows share it.
             peer.update(cx, |shell, cx| show_servers(shell, profile, cx));
+            if let Some(gone) = gone.filter(|gone| !gone.is_empty()) {
+                self.windows.forget(&gone, cx);
+            }
         }
         let arrived = people.update(cx, |people, _| people.take_arrived());
         for window in self.windows.handles() {
@@ -809,18 +866,64 @@ impl Desktop {
         (ending, stake)
     }
 
-    /// The reader knows what goes with the app.
-    fn end(&self, cx: &mut App) {
+    /// The reader knows what goes with the app. True if it still waits until the disk has what
+    /// they wrote.
+    fn end(self: &Rc<Self>, cx: &mut App) -> bool {
         if self.restarting.take() {
             let now = self.losing(None, cx).1;
-            if let Some(updating) = self.updating.get().filter(|_| !now.loss.call) {
+            if !now.loss.call {
                 self.agreed.replace(now);
-                updating.update(cx, |updating, cx| updating.install(cx));
+                let desktop = self.clone();
+                self.once_saved(cx, move |cx| desktop.install_update(cx));
             }
-            return;
+            return false;
         }
-        session::agree();
-        cx.quit();
+        if self.people.get().is_some() && self.leaving.replace(true) {
+            return true;
+        }
+        self.once_saved(cx, |cx| {
+            session::agree();
+            cx.quit();
+        })
+    }
+
+    /// Lets the new version take the place of this one, if that still costs no more than
+    /// somebody has agreed to. The installer for Windows closes the app by itself.
+    fn install_update(&self, cx: &mut App) {
+        if let Some(updating) = self.updating.get()
+            && self.agreed.borrow().covers(&self.losing(None, cx).1)
+        {
+            updating.update(cx, |updating, cx| updating.install(cx));
+        }
+    }
+
+    /// Goes on once the disk has what was written until now, and returns whether it has to wait.
+    /// A disk that doesn't answer can't keep the app for ever.
+    fn once_saved(&self, cx: &mut App, then: impl FnOnce(&mut App) + 'static) -> bool {
+        let Some(people) = self.people.get() else {
+            then(cx);
+            return false;
+        };
+        let (saved, executor) = (people.read(cx).saved(), cx.background_executor().clone());
+        let late = executor.timer(WRITING);
+        let (ends, ended) = async_channel::bounded::<()>(1);
+        let gives_up = ends.clone();
+        let writes = async move {
+            saved.await;
+            let _ = ends.try_send(());
+        };
+        let waits = async move {
+            late.await;
+            let _ = gives_up.try_send(());
+        };
+        executor.spawn(writes).detach();
+        executor.spawn(waits).detach();
+        cx.spawn(async move |cx| {
+            let _ = ended.recv().await;
+            cx.update(then);
+        })
+        .detach();
+        true
     }
 
     /// Quits, after asking if that would end a call or lose work.
@@ -837,7 +940,8 @@ impl Desktop {
             return;
         }
         if self.losing(None, cx).1.loss == Loss::default() {
-            return self.end(cx);
+            self.end(cx);
+            return;
         }
         let desktop = self.clone();
         // The Dock and the system ask an app that is behind others or hidden.
@@ -1738,6 +1842,30 @@ pub(crate) mod tests {
         // It ends only once the new version is in its place.
         assert!(!session::has_agreed());
         assert!(unsent(window, cx));
+    }
+
+    #[test]
+    fn a_server_that_someone_left_or_lost_is_named_once() {
+        let profile = |servers: &[(&'static str, bool)]| {
+            let sample = Profile::default().servers.remove(0);
+            let servers = servers.iter().map(|(id, member)| Server {
+                id: (*id).into(),
+                member: *member,
+                ..sample.clone()
+            });
+            Profile {
+                servers: servers.collect(),
+                ..Profile::nobody()
+            }
+        };
+        let both = profile(&[("a", true), ("b", true)]);
+        let lost = profile(&[("a", true), ("b", false)]);
+        let none: [SharedString; 0] = [];
+        assert_eq!(left(&both, &both), none);
+        assert_eq!(left(&both, &lost), ["b"]);
+        assert_eq!(left(&lost, &lost), none);
+        assert_eq!(left(&lost, &both), none);
+        assert_eq!(left(&lost, &profile(&[])), ["a", "b"]);
     }
 
     /// Each window can go alone, but not both on the strength of that.

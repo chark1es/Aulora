@@ -276,6 +276,22 @@ impl WindowFile {
         }
     }
 
+    /// Removes what was put aside, and what a crash left of a save. Call it when
+    /// something has to be gone from this computer, and never during a save.
+    pub fn clear_aside(&self) {
+        let Ok(files) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            let unfinished = name.starts_with("window.") && name.ends_with(".tmp");
+            if name == "window.old" || unfinished {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+
     /// Whether the file has something that could be neither used nor put aside,
     /// so that it is left alone.
     pub fn is_kept(&self) -> bool {
