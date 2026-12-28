@@ -164,6 +164,32 @@ pub fn choice(
         .child(tiny(about).text_color(c(colors.text_muted)))
 }
 
+/// One sign of many, such as an emoji in a grid. The keyboard stays with the grid, so say what
+/// is `chosen` with [`spoken`]. `name` is for screen readers.
+pub fn cell(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    sign: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+    chosen: bool,
+) -> Stateful<Div> {
+    let id = id.into();
+    super::row()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::GridCell)
+        .aria_label(name)
+        .aria_selected(chosen)
+        .cursor_pointer()
+        .flex_none()
+        .justify_center()
+        .rounded(s(1))
+        .text_size(fs(FontSize::Title))
+        .hover(|x| x.bg(c(colors.surface_2)))
+        .when(chosen, |x| x.bg(c(colors.surface_3)))
+        .child(sign.into())
+}
+
 /// A button that shows what the caller puts into it, such as a picture. `spoken` says what a
 /// press does.
 pub fn frame(
@@ -203,14 +229,29 @@ pub fn title(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Sta
         .aria_label(words)
 }
 
-/// A paragraph.
+/// A paragraph inside something whose `aria_label` has its words too, such as a row or a
+/// button. Screen readers pass over this one. Text that stands by itself is a [`paragraph`].
 pub fn text(words: impl Into<SharedString>) -> Div {
     div().w_full().child(words.into())
 }
 
-/// A line that matters less than the one above it.
+/// A paragraph that screen readers find. The ID has to be on screen only once.
+pub fn paragraph(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Div {
+    let (id, words): (SharedString, SharedString) = (id.into(), words.into());
+    div().w_full().child(gpui::Text::new(id.into(), words))
+}
+
+/// A line that matters less than the one above it. Like [`text`], it is for eyes only, and a
+/// [`note`] is for everybody.
 pub fn muted(colors: Colors, words: impl Into<SharedString>) -> Div {
     text(words)
+        .text_size(fs(FontSize::Tiny))
+        .text_color(c(colors.text_muted))
+}
+
+/// A line that matters less, and that screen readers find.
+pub fn note(colors: Colors, id: impl Into<SharedString>, words: impl Into<SharedString>) -> Div {
+    paragraph(id, words)
         .text_size(fs(FontSize::Tiny))
         .text_color(c(colors.text_muted))
 }

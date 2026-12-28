@@ -1,13 +1,19 @@
 //! The app itself with the real server, which `device/server/start.sh` starts and fills.
 //! `device/server/people.mjs` has the same names.
 
-use std::{thread::sleep, time::Duration};
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use super::{
     accessibility::{BUTTON, audit},
     ensure,
 };
-use crate::phone::{APP, MAIN, Node, Outcome, Phone};
+use crate::{
+    android,
+    phone::{APP, MAIN, Node, Outcome, Phone},
+};
 
 const SERVER: &str = "localhost:38443";
 const PASSWORD: &str = "a-long-Fixture-passphrase-1";
@@ -25,6 +31,10 @@ const SEARCH: &str = "Search messages";
 const CHANNEL: &str = "north-ridge";
 /// Where `device/server/start.sh` puts it, Android calls it that too.
 const PHOTO: &str = "aulora-photo.jpg";
+/// Where `start.sh` puts it.
+const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
+/// Where the app saves it, and where it can be picked too.
+const SAVED: &str = "/sdcard/Download/aulora-photo.jpg";
 
 fn open(phone: &Phone) -> Outcome {
     phone.shell(&format!(
@@ -196,14 +206,44 @@ pub fn writes(phone: &Phone) -> Outcome {
     field(phone, MESSAGE).map(drop)
 }
 
+/// One emoji out of all, found by its name.
+pub fn reacts(phone: &Phone) -> Outcome {
+    const FIRST: &str = "The hut is open until October.";
+    const EMOJIS: &str = "Search emojis";
+    signed_in(phone)?;
+    open_channel(phone)?;
+    let row = said(phone, "Mira Solen", FIRST)?;
+    phone.press(row.label())?;
+    phone.press("More emojis…")?;
+    field(phone, EMOJIS)?;
+    phone.find("Skin tone, none")?;
+    audit(phone, "emojis", &[("Back", BUTTON)])?;
+    phone.picture("emojis")?;
+    phone.set_text(EMOJIS, "rocket")?;
+    press_button(phone, "rocket")?;
+    let named = phone.until("the reaction in words", 20, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            label.contains(FIRST) && label.contains("rocket 1 with yours")
+        }))
+    })?;
+    phone.picture("reaction")?;
+    ensure!(
+        !named.label().contains('🚀'),
+        "a screen reader reads the bare sign: “{}”",
+        named.label()
+    );
+    Ok(())
+}
+
 /// From Android's own app for files to the server and back. What comes back is what everyone
 /// else gets.
 pub fn sends_a_photo(phone: &Phone) -> Outcome {
     // `device/server/photo.mjs` writes these into it.
     const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
-    const SAVED: &str = "/sdcard/Download/aulora-photo.jpg";
     let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
-    let original = phone.shell_bytes(&format!("cat /sdcard/Pictures/{PHOTO}"))?;
+    let original = phone.shell_bytes(&format!("cat {KEPT}"))?;
     ensure!(
         SECRETS.iter().all(|word| contains(&original, word)),
         "the photo has no place to begin with, in {} bytes",
@@ -211,6 +251,7 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
     );
     phone.shell(&format!("rm -f {SAVED}"))?;
 
+    is_listed(phone)?;
     signed_in(phone)?;
     open_channel(phone)?;
     phone.press("Add files")?;
@@ -250,6 +291,8 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
         picture.bounds
     );
 
+    // The one that was picked can lie there. What is there afterwards has to be the app's.
+    phone.shell(&format!("rm -f {SAVED}"))?;
     press_button(phone, "Save")?;
     phone.find("Saved in Downloads.")?;
     let saved = phone.shell_bytes(&format!("cat {SAVED}"))?;
@@ -272,25 +315,70 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
     ))
 }
 
+/// Android's list of the photos on the phone has this one. `start.sh` waited for that, but only
+/// the list as it is now helps.
+fn is_listed(phone: &Phone) -> Outcome {
+    phone.until("the photo in Android’s list", 30, || {
+        let query = "content query --uri content://media/external/images/media \
+                     --projection _display_name";
+        if phone.shell(query)?.contains(PHOTO) {
+            return Ok(Some(()));
+        }
+        scan(phone, KEPT)?;
+        // Older versions.
+        phone.shell(&format!(
+            "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{KEPT}"
+        ))?;
+        sleep(Duration::from_secs(1));
+        Ok(None)
+    })
+}
+
+fn scan(phone: &Phone, file: &str) -> Outcome {
+    let how = "content call --method scan_file --uri content://media";
+    phone.shell(&format!("{how} --arg {file}")).map(drop)
+}
+
 /// Picks the photo as a person does. Which app offers the files, and what stands before it,
-/// differs between versions of Android.
+/// differs between versions. Their first page has the newest files, but it can stay empty
+/// although there are some, and then the menu doesn't offer the pictures either. The folder for
+/// downloads is always there, so it goes on to a copy in that one.
 fn pick(phone: &Phone) -> Outcome {
+    const PATIENCE: Duration = Duration::from_secs(8);
     let is_files = |node: &Node| node.package.contains("documentsui");
-    let photo = phone.until("the photo in Android’s own files", 40, || {
+    // Since when the page that is open now had time to show it.
+    let mut open = None;
+    let photo = phone.until("the photo in Android’s own files", 90, || {
         let nodes = phone.nodes(None)?;
-        if let Some(photo) = nodes
-            .iter()
-            .find(|node| is_files(node) && node.label() == PHOTO)
-        {
+        let find = |wanted: &dyn Fn(&Node) -> bool| nodes.iter().find(|node| wanted(node));
+        if let Some(photo) = find(&|node| is_files(node) && node.label() == PHOTO) {
             return Ok(Some(photo.clone()));
         }
+        let entry = |name: &str| find(&|node| is_files(node) && node.label() == name);
         // The question whether to open the files or the camera. Without a camera there can be
         // only one answer, and then some versions don't ask.
-        let answer = nodes
-            .iter()
-            .find(|node| node.package != APP && !is_files(node) && node.label() == "Files");
-        if let Some(answer) = answer {
-            phone.tap(answer)?;
+        let answer =
+            find(&|node| node.package != APP && !is_files(node) && node.label() == "Files");
+        let step = if answer.is_some() {
+            answer
+        } else if find(&is_files).is_none() {
+            None
+        } else if entry("Open from").is_some() {
+            phone.shell(&format!("cp {KEPT} {SAVED}"))?;
+            // Before that, Android looks into the folder itself, and would keep the entry of
+            // the scan after the file is gone.
+            if android::since(30) {
+                scan(phone, SAVED)?;
+            }
+            open = Some(Instant::now());
+            entry("Downloads")
+        } else if open.get_or_insert_with(Instant::now).elapsed() < PATIENCE {
+            None
+        } else {
+            entry("Show roots")
+        };
+        if let Some(step) = step {
+            phone.tap(step)?;
             sleep(Duration::from_secs(1));
         }
         Ok(None)
@@ -403,6 +491,27 @@ fn signed_in(phone: &Phone) -> Outcome {
 }
 
 /// Nothing of the account is left, also in the next process.
+/// This server has no calls, so nobody can come into one here. The button is there once the
+/// server has said so, and a press on it tells why, without taking away what someone writes.
+pub fn explains_calls(phone: &Phone) -> Outcome {
+    const WORDS: &str = "On my way";
+    signed_in(phone)?;
+    let row = phone.find_start("Mira Solen")?;
+    phone.press(row.label())?;
+    field(phone, MESSAGE)?;
+    phone.set_text(MESSAGE, WORDS)?;
+    press_button(phone, "Call")?;
+    phone.find_start("Calls aren")?;
+    let left = field(phone, MESSAGE)?;
+    ensure!(left == WORDS, "the field holds “{left}” now");
+    let held = phone.counters_of(MAIN)?["call"];
+    ensure!(
+        held == 0,
+        "the app keeps the sound for a call that isn’t there"
+    );
+    phone.set_text(MESSAGE, "")
+}
+
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     press_button(phone, "Account")?;
@@ -421,6 +530,8 @@ pub fn signs_out(phone: &Phone) -> Outcome {
         phone.press("Back")?;
         phone.settled()?;
     }
+    press_button(phone, "Sign out")?;
+    phone.find("Sign out of Ridgeline?")?;
     press_button(phone, "Sign out")?;
     field(phone, ADDRESS)?;
     phone.shell(&format!("am force-stop {APP}"))?;

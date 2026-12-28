@@ -11,7 +11,6 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, Read as _},
-    os::fd::FromRawFd as _,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -39,7 +38,7 @@ use jni::{
 use crate::{
     android::*,
     callbacks::pictures::measured,
-    net::{waker, with_env},
+    net::{NEWS, waker, with_env},
 };
 
 /// How often somebody hears how far a copy is, in bytes.
@@ -160,13 +159,13 @@ impl Files {
             drafts,
             done: sender,
             ready: opened,
-            wake: Box::new(waker(env)?),
+            wake: Box::new(waker(env, NEWS)?),
         });
         let helper = match folder {
             Some(folder) => {
                 let stores = folder.join("stores");
                 let has_store = move |owner: &str| SqliteBackend::holds(&stores, owner);
-                let wake = waker(env)?;
+                let wake = waker(env, NEWS)?;
                 let started =
                     Helper::start(folder.join("files"), folder.join("loads"), has_store, wake);
                 Some(started.map_err(|_| Error::NullPtr("files thread"))?)
@@ -617,8 +616,21 @@ fn open(env: &mut Env, resolver: &ContentResolver, at: &Uri, mode: &str) -> Resu
     if descriptor < 0 {
         return Ok(None);
     }
-    // SAFETY: `detachFd` gives an open descriptor away for good. Nothing else closes it.
-    Ok(Some(unsafe { File::from_raw_fd(descriptor) }))
+    Ok(owned(descriptor))
+}
+
+/// The file behind what `detachFd` gave away for good.
+#[cfg(unix)]
+fn owned(descriptor: jint) -> Option<File> {
+    use std::os::fd::FromRawFd as _;
+    // SAFETY: the descriptor is open, and nothing else closes it.
+    Some(unsafe { File::from_raw_fd(descriptor) })
+}
+
+/// The tests of this crate are compiled on Windows too, which has no descriptors.
+#[cfg(not(unix))]
+fn owned(_descriptor: jint) -> Option<File> {
+    None
 }
 
 /// What another app hands over. It says now and then how far it is.

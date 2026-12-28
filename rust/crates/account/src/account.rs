@@ -188,6 +188,13 @@ impl Account {
         self.live.link() == Link::Online
     }
 
+    /// Under which new operations are made. Nothing without a connection. A part of an app that
+    /// begins later has missed [`News::Welcome`](aulora_api_client::News::Welcome), and finds
+    /// it here.
+    pub fn epoch(&self) -> Option<i64> {
+        self.live.epoch()
+    }
+
     /// Nothing while all is well.
     pub fn status(&self) -> Option<Status> {
         match (self.live.link(), self.refused) {
@@ -249,12 +256,13 @@ impl Account {
         self.act(now, tickets, |live, _| live.expired(live.session()))
     }
 
-    /// No window is shown. The account's own stream goes on.
+    /// No window is shown. The account's own stream goes on, and so do its calls, for an app
+    /// that follows them: they ring, and one can be running.
     pub(crate) fn background(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.awake = false;
         let own = self.own_stream();
         self.act(now, tickets, |live, _| {
-            let mut effects = live.background(&[own.as_str()]);
+            let mut effects = live.background(&[own.as_str(), "calls"]);
             effects.extend(live.activity(false));
             effects
         })

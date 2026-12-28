@@ -1,35 +1,77 @@
-//! The one thing in a camera's notes that a picture needs: which way up it was held.
+//! A camera's notes. A picture needs one thing in them: which way up it was held.
 use crate::source::{be16, be32};
 
 const TAG: u16 = 0x0112;
 
-/// A number from 2 to 8, or `None` for a picture that is the right way up. `notes` begin
-/// with their byte order, or with `Exif` before it. Notes that can't be read turn nothing.
+/// Lists of fields, each with a number that says what it is.
+pub struct Notes<'a> {
+    bytes: &'a [u8],
+    little: bool,
+}
+
+impl<'a> Notes<'a> {
+    /// They begin with their byte order, or with `Exif` before it.
+    pub fn open(notes: &'a [u8]) -> Option<Self> {
+        let bytes = notes.strip_prefix(b"Exif\0\0").unwrap_or(notes);
+        let little = match bytes.get(..4)? {
+            b"II*\0" => true,
+            b"MM\0*" => false,
+            _ => return None,
+        };
+        Some(Self { bytes, little })
+    }
+
+    fn two(&self, at: usize) -> Option<u16> {
+        let value = be16(self.bytes, at).ok()?;
+        Some(if self.little {
+            value.swap_bytes()
+        } else {
+            value
+        })
+    }
+
+    fn four(&self, at: usize) -> Option<u32> {
+        let value = be32(self.bytes, at).ok()?;
+        Some(if self.little {
+            value.swap_bytes()
+        } else {
+            value
+        })
+    }
+
+    /// Where the first list is.
+    pub fn first(&self) -> Option<usize> {
+        usize::try_from(self.four(4)?).ok()
+    }
+
+    /// The number of each field in a list, and its value taken for a place.
+    pub fn tags(&self, list: usize) -> Option<Vec<(u16, usize)>> {
+        let count = usize::from(self.two(list)?);
+        let places = (0..count).map(|entry| list.checked_add(2 + entry * 12));
+        places
+            .map(|at| {
+                let at = at?;
+                let value = usize::try_from(self.four(at + 8)?).ok()?;
+                Some((self.two(at)?, value))
+            })
+            .collect()
+    }
+}
+
+/// A number from 2 to 8, or `None` for a picture that is the right way up. Notes that
+/// can't be read turn nothing.
 pub fn turned(notes: &[u8]) -> Option<u8> {
-    let notes = notes.strip_prefix(b"Exif\0\0").unwrap_or(notes);
-    let little = match notes.get(..4)? {
-        b"II*\0" => true,
-        b"MM\0*" => false,
-        _ => return None,
-    };
-    let two = |at: usize| {
-        let value = be16(notes, at).ok()?;
-        Some(if little { value.swap_bytes() } else { value })
-    };
-    let four = |at: usize| {
-        let value = be32(notes, at).ok()?;
-        Some(if little { value.swap_bytes() } else { value })
-    };
-    let first = usize::try_from(four(4)?).ok()?;
-    let count = usize::from(two(first)?);
+    let notes = Notes::open(notes)?;
+    let first = notes.first()?;
+    let count = usize::from(notes.two(first)?);
     for entry in 0..count {
         let at = first.checked_add(2 + entry * 12)?;
-        if two(at)? != TAG {
+        if notes.two(at)? != TAG {
             continue;
         }
-        let value = match two(at + 2)? {
-            3 => u32::from(two(at + 8)?),
-            4 => four(at + 8)?,
+        let value = match notes.two(at + 2)? {
+            3 => u32::from(notes.two(at + 8)?),
+            4 => notes.four(at + 8)?,
             _ => return None,
         };
         return u8::try_from(value).ok().filter(|way| (2..=8).contains(way));

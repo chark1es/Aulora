@@ -10,6 +10,7 @@ use aulora_api_client::{Gate, Origin, Reply, Secret};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::{asking::Choice, view::Sign};
 
 const NOW: Now = Now {
     ticks: 0,
@@ -694,6 +695,67 @@ fn a_list_keeps_its_place_as_long_as_its_account() {
     // The list closes last, and must not bring it back.
     client.leave_spot(spot, Some((4, 0.5)));
     assert_eq!(client.spot(spot), None);
+}
+
+#[test]
+fn signing_out_asks_first() {
+    let (mut client, _) = one_account();
+    let number = client.accounts.all()[0].number;
+    tap(&mut client, Action::OpenAccount(number));
+    let press = |client: &mut Client, label: &str| {
+        let buttons = view(client).shape.buttons;
+        let button = buttons.into_iter().find(|button| button.label == label);
+        let button = button.unwrap();
+        tap(client, button.action);
+        button.is_danger
+    };
+    press(&mut client, "Sign out");
+    assert!(view(&mut client).shape.title.starts_with("Sign out of"));
+    // Nobody should find that question later.
+    let place = serde_json::to_string(&client.place()).unwrap();
+    assert!(!place.contains("Ask"), "{place}");
+    press(&mut client, "Cancel");
+    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    assert!(client.has(number));
+    press(&mut client, "Sign out");
+    assert!(press(&mut client, "Sign out"));
+    assert!(!client.has(number));
+}
+
+#[test]
+fn one_out_of_several_is_chosen_and_the_list_closes() {
+    let (mut client, _) = one_account();
+    let number = client.accounts.all()[0].number;
+    let pick = Pick {
+        title: "Show first".into(),
+        text: Some("For this workspace.".into()),
+        options: vec![
+            Choice::new("Search", false, Action::OpenSearch(number)),
+            Choice::new("Licences", true, Action::OpenLicences(number)),
+        ],
+    };
+    let open = Action::Pick(number, Box::new(pick));
+    tap(&mut client, open.clone());
+    let list = view(&mut client);
+    let signs = list.rows.iter().map(|row| (row.check, row.sign));
+    let signs: Vec<_> = signs.collect();
+    assert_eq!(
+        signs,
+        [
+            (None, Sign::Tick),
+            (Some(false), Sign::One),
+            (Some(true), Sign::One)
+        ]
+    );
+    tap(&mut client, list.rows[2].tap.clone().unwrap().0);
+    assert_eq!(view(&mut client).shape.title, "Licences");
+    // A second tap comes too late, and one that names nothing does nothing.
+    tap(&mut client, Action::Chosen(0));
+    assert_eq!(view(&mut client).shape.title, "Licences");
+    assert!(client.back());
+    tap(&mut client, open);
+    tap(&mut client, Action::Chosen(7));
+    assert_eq!(view(&mut client).shape.title, "Show first");
 }
 
 #[test]

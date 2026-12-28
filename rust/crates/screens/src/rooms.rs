@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Accounts, Do, Now, Told};
 use aulora_api::Id;
-use aulora_conversation::{Back, Conversation, Job, Out, Say, Step, Talks};
+use aulora_conversation::{Back, Conversation, Out, Say, Step, Talks};
 use aulora_storage::Account as Owner;
 
-use crate::files::Chore;
+use crate::{files::Chore, stores::Work};
 
 /// What an app has to do with the stores, in order. [`Stores`](crate::stores::Stores) does
 /// all of it.
@@ -17,7 +17,7 @@ pub enum Errand {
     /// the same store.
     Open { account: u64, owner: Owner },
     /// Hand what comes back to [`Client::stored`](crate::Client::stored).
-    Run { account: u64, job: Job },
+    Run { account: u64, work: Work },
     /// The server ended the session. What is stored stays, for when they are back.
     Close(u64),
     /// Someone signed out. Nothing of the account may stay.
@@ -113,7 +113,7 @@ impl Rooms {
                 }
                 vec![]
             }
-            Told::Unsaved | Told::Untold => vec![],
+            Told::Returned { .. } | Told::Unsaved | Told::Untold => vec![],
         }
     }
 
@@ -178,8 +178,10 @@ impl Rooms {
         });
         self.chores.extend(frees);
         let jobs = step.jobs.into_iter();
-        self.errands
-            .extend(jobs.map(|job| Errand::Run { account, job }));
+        self.errands.extend(jobs.map(|job| {
+            let work = Work::Chat(job);
+            Errand::Run { account, work }
+        }));
         self.says
             .extend(step.says.into_iter().map(|say| (account, say)));
         step.dos

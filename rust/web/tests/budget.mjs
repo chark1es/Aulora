@@ -23,9 +23,15 @@ const limits = [
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
-  ["Later: administration", /^part-admin\./, 65_000],
+  ["Later: administration", /^part-admin\./, 73_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
+  ["Later: calls", /^part-calls\./, 40_000],
+  ["With the first call: its engine", /^part-call\./, 38_000],
+  ["With the first call: its stage", /^part-stage\./, 18_000],
+  ["Later: settings of a board", /^part-board_settings\./, 40_000],
+  ["Later: the library of notes", /^part-notes\./, 45_000],
+  ["Later: one note", /^part-note\./, 50_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
@@ -34,6 +40,9 @@ const waits = {
   sign_in: ["Sign-in", ["sign_in"], 660_000],
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
+  // Its stage and the engine follow whoever joins.
+  stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
+  board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
 };
 
 // The script that loads the parts says which shared files each of them needs.
@@ -59,6 +68,14 @@ const row = (name, bytes, limit) => {
 };
 console.log("| file | brotli | limit |\n|---|---|---|");
 for (const [name, pattern, limit] of limits) row(name, sum(like(pattern)), limit);
+// Large enough to be watched by itself, so that it doesn't hide what the others share.
+const around = new Set(["calls", "stage"]);
+const users = (chunk) =>
+  [...needs.values()].filter(({ part, others }) => part && others.includes(chunk));
+const ofCalls = [...needs].filter(
+  ([name, { part }]) => !part && users(name).every((user) => around.has(user.part)),
+);
+row("Later: what calls and their stage share", sum(ofCalls.map(([, { file }]) => file)), 62_000);
 console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
 const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
 for (const name of [...needs.values()].flatMap(({ part }) => part ?? [])) {

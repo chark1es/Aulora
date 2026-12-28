@@ -163,24 +163,51 @@ the message that quotes it.
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
   changed it, their text stands beside it.
 
+## Notes
+
+[`aulora-client-notes`](../crates/client-notes/README.md) has the rules that every client shares.
+[`features/notes`](features/notes/src/lib.rs) adds what a browser needs:
+
+- **The library.** One [list](features/notes/src/shelf.rs) of all notes makes every view of it. A note goes
+  into a folder by dragging or in its dialog.
+- **Writing.** The [editor](features/notes/src/write.rs) is the browser's own text field. Buttons and keys
+  change its text as typing does, so the browser's undo takes them back. It saves after a pause, and what
+  isn't saved is a draft.
+- **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
+  version stands beside it, line by line.
+
+## Administration
+
+[`features/workspace`](features/workspace/src/admin.rs) has the pages for people with rights over the
+workspace, and [`server.rs`](features/workspace/src/server.rs) the one that shows owners whether the server
+works and what is on it. It asks again after every event of the stream `administration`, and says from when it
+is while there is no connection. Storage limits, variables, backups, updates and the license key can only be
+changed in the desktop app so far.
+
 ## Budget
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
 `parse::<f64>()`, which brings 13 kB of tables. `tests/weigh.sh` shows what a part consists of.
 
-
 | Part | Limit, Brotli |
 | --- | --- |
 | First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
-| Guest page, Wasm | 60 kB (now 43 kB) |
+| Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
-| Later: administration | 65 kB (now 50 kB) |
-| Later: boards | 80 kB (now 76 kB) |
-| Later: one card | 85 kB (now 81 kB) |
+| Later: administration | 73 kB (now 69 kB) |
+| Later: calls | 40 kB (now 36 kB) |
+| With the first call: its engine | 38 kB (now 35 kB) |
+| With the first call: its stage | 18 kB (now 15 kB) |
+| Later: what calls and their stage share | 62 kB (now 60 kB) |
+| Later: boards | 80 kB (was 80 kB with its settings) |
+| Later: one card | 85 kB (now 75 kB) |
+| Later: settings of a board | 40 kB (not measured yet) |
+| Later: the library of notes | 45 kB (now 37 kB) |
+| Later: one note | 50 kB (now 41 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -188,8 +215,9 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | Opened first | Limit, Brotli |
 | --- | --- |
 | Signing in | 660 kB (now 600 kB) |
-| One card, by its link, with its board | 750 kB (now 710 kB) |
-| Any other page | 700 kB (now at most 627 kB, for a board) |
+| One card, by its link, with its board | 750 kB (now 715 kB) |
+| A call, by its link, with its stage and engine | 750 kB |
+| Any other page | 700 kB (now at most 631 kB, for a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
@@ -251,7 +279,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
-| [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |
+| [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens`. One sheet for all features, so a class stands under the heading of one of them, which a test checks |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |

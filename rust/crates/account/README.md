@@ -33,6 +33,7 @@ For everything beyond the lists, an app uses an account's connection through the
 | --- | --- |
 | `follow(number, stream, from, now)`, `unfollow` | A stream, as `Told::News`. Readers of one stream share it |
 | `signal` | Typing and the like, which nobody keeps |
+| `shown(false)` | No window is shown. Streams rest, but not the account's own, and not `calls` for an app that follows it: they ring, and one can be running. So a phone that follows it has to give it back by itself when it may rest |
 | `ask(number, &query)` | One question. `Told::Answer` brings the answer, or why there is none |
 | `change(number, &command, now)` | A change, sent again until there is an answer. Lost if the app ends |
 | `transmit`, `check` | An operation that the app keeps itself, for an outbox. It left if they return anything |
