@@ -156,6 +156,11 @@ pub fn module() -> Module {
             "github queue ids",
             include_str!("../../migrations/1122_github_queue_ids.sql"),
         )
+        .migration(
+            1123,
+            "github unsure",
+            include_str!("../../migrations/1123_github_unsure.sql"),
+        )
         .import::<import::Tokens>()
         .message_hook::<cards::Follow>()
         .query::<GetCards>()

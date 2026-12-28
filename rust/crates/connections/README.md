@@ -34,7 +34,8 @@ Tell it what happens:
 - **It shows what is there and says how old it is.** `Loaded` and `List` have `at`, `problem` and `is_loading` beside
   the content. `is_online` says whether anything new can come. What the person may no longer see is gone from there.
 - **It never says that something is done which isn't.** `letters` has every comment and every change of an event,
-  until GitHub or Google has it. `Standing` tells how far it is, and why it was refused.
+  until GitHub or Google has it. `Standing` tells how far it is, and why it was refused. If GitHub's answer got
+  lost, nobody knows whether a comment arrived: it says so, and the person looks and sends it again or not.
 - **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 

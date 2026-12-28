@@ -7,6 +7,7 @@ use aulora_api::{
     github::{GetSent, SendComment, Sent},
 };
 use aulora_client_chat::outbox::{Posted, Posting};
+use aulora_client_connections::github::UNSURE;
 use serde_json::Value;
 
 use crate::{Ctx, Order, Part, loaded::parse};
@@ -202,7 +203,8 @@ pub struct Letter {
 
 /// What became of a letter that is over.
 pub(crate) enum End {
-    Done(Box<Wish>),
+    /// It is done, or may be, so whoever shows what it is about looks again.
+    Look(Box<Wish>),
     /// Nothing changed for the views, or only its standing.
     Open,
 }
@@ -349,12 +351,14 @@ impl Letters {
     ) -> Option<End> {
         if let Some(at) = self.strays.iter().position(|(own, _)| *own == ticket) {
             let (_, comment) = self.strays.remove(at);
-            if let Some(Err(why)) = read(answer, comment) {
-                let what = match comment {
-                    true => "Your comment wasn’t sent",
-                    false => "Your change to the calendar wasn’t made",
-                };
-                ctx.tell(format!("{what}. {why}"));
+            let what = match comment {
+                true => "Your comment wasn’t sent",
+                false => "Your change to the calendar wasn’t made",
+            };
+            match read(answer, comment) {
+                Some(Came::Refused(why)) => ctx.tell(format!("{what}. {why}")),
+                Some(Came::Unsure) => ctx.tell(UNSURE.to_owned()),
+                Some(Came::Done) | None => {}
             }
             return Some(End::Open);
         }
@@ -364,8 +368,13 @@ impl Letters {
         ctx.changed(one.wish.part());
         match read(answer, one.wish.is_comment()) {
             None => Some(End::Open),
-            Some(Ok(())) => Some(End::Done(Box::new(self.all.remove(at).wish))),
-            Some(Err(why)) => {
+            Some(Came::Done) => Some(End::Look(Box::new(self.all.remove(at).wish))),
+            Some(Came::Unsure) => {
+                ctx.tell(format!("{}: {UNSURE}", one.wish.words()));
+                one.standing = Standing::Refused(UNSURE.into());
+                Some(End::Look(Box::new(one.wish.clone())))
+            }
+            Some(Came::Refused(why)) => {
                 ctx.tell(format!("{} didn’t work. {why}", one.wish.words()));
                 one.standing = Standing::Refused(why);
                 Some(End::Open)
@@ -415,18 +424,26 @@ fn ask(ctx: &mut Ctx<'_>, one: &mut Letter) {
     }
 }
 
-/// Nothing as long as nobody knows.
-fn read(answer: &Result<String, Failure>, comment: bool) -> Option<Result<(), String>> {
+enum Came {
+    Done,
+    Refused(String),
+    /// Nobody will find out any more.
+    Unsure,
+}
+
+/// Nothing as long as it is on its way.
+fn read(answer: &Result<String, Failure>, comment: bool) -> Option<Came> {
     if comment {
         return match parse(answer).ok()? {
             Sent::Sending => None,
-            Sent::Sent { .. } => Some(Ok(())),
-            Sent::Failed { message } => Some(Err(message)),
+            Sent::Sent { .. } => Some(Came::Done),
+            Sent::Failed { message } => Some(Came::Refused(message)),
+            Sent::Unsure => Some(Came::Unsure),
         };
     }
     match parse(answer).ok()? {
         Written::Sending => None,
-        Written::Done => Some(Ok(())),
-        Written::Failed { message } => Some(Err(message)),
+        Written::Done => Some(Came::Done),
+        Written::Failed { message } => Some(Came::Refused(message)),
     }
 }

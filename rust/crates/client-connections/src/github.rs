@@ -10,6 +10,10 @@ use crate::{day::read_moment, words::count};
 /// GitHub's own limit for a comment, in characters.
 pub const MAX_COMMENT: usize = 65_536;
 
+/// GitHub has no key against doubles, so whoever wrote the comment decides.
+pub const UNSURE: &str = "GitHub didn’t answer, so your comment may be there already. Look there \
+    before you send it again.";
+
 /// What has an identity in a list.
 pub trait Named {
     type Name: PartialEq;

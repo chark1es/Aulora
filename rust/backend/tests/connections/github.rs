@@ -1,6 +1,6 @@
 use super::{
     net::{Answer as Reply, Fault},
-    world::{DAY, HOOK, MINUTE, Person, World},
+    world::{DAY, HOOK, HOUR, MINUTE, Person, World},
 };
 use aulora_api::{
     access::Addon,
@@ -487,11 +487,11 @@ async fn a_comment_arrives_once_whatever_gets_lost() {
         .await
         .refused("not_found");
 
-    // The answer gets lost, so the next try looks before it sends. The equal
+    // The request itself gets lost, so the next try looks before it sends. The equal
     // comment from before isn't taken for this one.
     world.net.fail(
         "POST api.github.com/repos/octo/app/issues/1/comments",
-        Fault::AnswerLost,
+        Fault::Lost,
     );
     let id = comment(&world, &mira, "Looks good").await;
     world.drain().await;
@@ -500,22 +500,69 @@ async fn a_comment_arrives_once_whatever_gets_lost() {
     world.drain().await;
     assert!(matches!(sent(&world, &mira, &id).await, Sent::Sent { .. }));
     assert_eq!(on_issue(&world), ["Looks good", "Looks good"]);
-
-    // The request itself gets lost.
-    world.net.fail(
-        "POST api.github.com/repos/octo/app/issues/1/comments",
-        Fault::Lost,
-    );
-    let id = comment(&world, &mira, "Third").await;
-    world.drain().await;
-    world.advance(MINUTE);
-    world.drain().await;
-    assert!(matches!(sent(&world, &mira, &id).await, Sent::Sent { .. }));
-    assert_eq!(on_issue(&world).len(), 3);
     let left: i64 = world
         .count("github_comments WHERE letter IS NOT NULL")
         .await;
     assert_eq!(left, 0);
+    world.server.close().await;
+}
+
+/// GitHub has no key, so a comment that is there can be the lost one or another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_guesses_whether_a_comment_arrived() {
+    const POST: &str = "POST api.github.com/repos/octo/app/issues/1/comments";
+    let Some((world, mira, _)) = world().await else {
+        return;
+    };
+    let settle = async |id| {
+        world.drain().await;
+        assert_eq!(sent(&world, &mira, &id).await, Sent::Sending);
+        world.advance(MINUTE);
+        world.drain().await;
+        sent(&world, &mira, &id).await
+    };
+    // It arrived, and only the answer got lost.
+    world.net.fail(POST, Fault::AnswerLost);
+    let id = comment(&world, &mira, "Looks good").await;
+    assert_eq!(settle(id).await, Sent::Unsure);
+    assert_eq!(on_issue(&world), ["Looks good"]);
+
+    // It never arrived, but Mira wrote the same words on GitHub meanwhile.
+    world.advance(HOUR);
+    world.net.fail(POST, Fault::Lost);
+    let id = comment(&world, &mira, "Ship it").await;
+    world.drain().await;
+    let at = jiff::Timestamp::from_millisecond(world.server.now()).unwrap();
+    let own = |id: u64, user: u64, body: &str| {
+        let row = json!({
+            "id": id, "body": body, "user": {"id": user, "login": "someone"},
+            "created_at": at.to_string(), "updated_at": at.to_string(),
+            "html_url": format!("https://github.com/octo/app/issues/1#issuecomment-{id}"),
+        });
+        let mut octo = world.net.octo.lock().unwrap();
+        let repo = octo.repos.get_mut("octo/app").unwrap();
+        repo.comments.push((1, row));
+    };
+    own(900, 1, "Ship it");
+    assert_eq!(settle(id).await, Sent::Unsure);
+    assert_eq!(on_issue(&world), ["Looks good", "Ship it"]);
+
+    // What others write says nothing about it.
+    world.advance(HOUR);
+    world.net.fail(POST, Fault::Lost);
+    let id = comment(&world, &mira, "Done").await;
+    world.drain().await;
+    own(901, 2, "Done");
+    assert!(matches!(settle(id).await, Sent::Sent { .. }));
+    assert_eq!(on_issue(&world).len(), 4);
+
+    // Nobody can look any more, so nobody says that it wasn't sent.
+    world.advance(HOUR);
+    world.net.fail(POST, Fault::AnswerLost);
+    let id = comment(&world, &mira, "Late").await;
+    world.drain().await;
+    world.net.octo.lock().unwrap().repos.remove("octo/app");
+    assert_eq!(settle(id).await, Sent::Unsure);
     world.server.close().await;
 }
 
