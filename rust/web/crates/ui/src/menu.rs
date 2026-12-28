@@ -11,7 +11,7 @@
 //!     }
 //! }
 //! ```
-use crate::once_drawn;
+use crate::{Icon, icon, once_drawn};
 use leptos::{
     ev::{FocusEvent, KeyboardEvent, MouseEvent},
     html,
@@ -37,6 +37,7 @@ thread_local! {
 
 #[derive(Clone)]
 pub struct MenuItem {
+    icon: Option<Icon>,
     name: String,
     danger: bool,
     run: Arc<dyn Fn() + Send + Sync>,
@@ -45,10 +46,16 @@ pub struct MenuItem {
 impl MenuItem {
     pub fn new(name: impl Into<String>, run: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
+            icon: None,
             name: name.into(),
             danger: false,
             run: Arc::new(run),
         }
+    }
+
+    pub fn icon(mut self, icon: impl Into<Option<Icon>>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     /// For what can't be undone.
@@ -262,7 +269,8 @@ impl Menu {
                         run();
                     }
                 >
-                    {item.name}
+                    {item.icon.map(icon)}
+                    <span>{item.name}</span>
                 </button>
             }
         };

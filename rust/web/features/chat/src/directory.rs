@@ -12,7 +12,7 @@ use aulora_api::{
 };
 use aulora_client_chat::unread::{describe, label};
 use aulora_web_shell::{Draft, Route};
-use aulora_web_ui::{For, Menu, MenuItem, Show, fresh_id};
+use aulora_web_ui::{For, Menu, MenuItem, Show, fresh_id, icon, icons};
 use aulora_web_workspace::{CategorySettings, LOOSE, NewChannel, NewConversation, workspace};
 use leptos::{ev::MouseEvent, html::Nav, prelude::*};
 
@@ -154,17 +154,19 @@ fn Entry(id: Id) -> impl IntoView {
     let for_you = move || unread.with(|u| u.as_ref().map_or(0, |u| u.mentions + u.threads));
     let new = move || unread.with(|u| u.as_ref().is_some_and(|u| u.unread > 0));
     let current = Memo::new(move |_| is_open(&open));
-    let kind = move || {
-        channel.with(
-            |channel| match channel.as_ref().map(|c| (c.kind, c.private)) {
-                Some((ChannelKind::Dm | ChannelKind::GroupDm, _)) | None => "",
-                Some((ChannelKind::Voice, _)) => "Voice",
-                Some((ChannelKind::Announcement, _)) => "News",
-                Some((_, true)) => "Private",
-                _ => "#",
-            },
-        )
-    };
+    let kind = Memo::new(move |_| {
+        channel.with(|channel| {
+            let channel = channel.as_ref()?;
+            Some(match (channel.kind, channel.private) {
+                (ChannelKind::Dm, _) => icons::PERSON,
+                (ChannelKind::GroupDm, _) => icons::PEOPLE,
+                (ChannelKind::Voice, _) => icons::SPEAKER,
+                (ChannelKind::Announcement, _) => icons::ANNOUNCE,
+                (_, true) => icons::LOCK,
+                _ => icons::HASH,
+            })
+        })
+    });
     let spoken = move || {
         let waiting = unread.with(|u| u.as_ref().and_then(describe));
         match waiting {
@@ -181,9 +183,7 @@ fn Entry(id: Id) -> impl IntoView {
             aria-keyshortcuts=move || manages(&moved).then_some(KEYS)
             aria-current=move || current.get().then_some("page")
         >
-            <span class="kind" aria-hidden="true">
-                {kind}
-            </span>
+            <span class="kind">{move || kind.get().map(icon)}</span>
             <span class="title">{title}</span>
             <span class="badge" aria-hidden="true" hidden=move || for_you() == 0>
                 {move || label(for_you())}
@@ -381,26 +381,31 @@ pub fn Directory() -> impl IntoView {
         let Some(id) = id else { return };
         let title = heading.text_content().unwrap_or_default();
         let folded = untrack(|| folds.has(id.as_str()));
-        let mut items = vec![MenuItem::new(if folded { "Unfold" } else { "Fold" }, {
-            let id = id.clone();
-            move || folds.fold(id.as_str(), !folded)
-        })];
+        let mut items = vec![
+            MenuItem::new(if folded { "Unfold" } else { "Fold" }, {
+                let id = id.clone();
+                move || folds.fold(id.as_str(), !folded)
+            })
+            .icon(icons::LIST),
+        ];
         if untrack(manages_all) {
             let step = |name: &str, down: bool| {
                 let own = Thing::Category(id.clone());
-                MenuItem::new(name, move || arranging.step(&own, down))
+                let icon = if down { icons::DOWN } else { icons::UP };
+                MenuItem::new(name, move || arranging.step(&own, down)).icon(icon)
             };
             let steps = [step("Move up", false), step("Move down", true)];
             category.set(Some(id.clone()));
-            items.push(MenuItem::new("New channel here", move || {
+            let make = move || {
                 within.set(category.get_untracked());
                 making.set(true);
-            }));
+            };
+            items.push(MenuItem::new("New channel here", make).icon(icons::PLUS));
             items.extend(steps);
-            items.push(MenuItem::new("Category settings", move || {
-                changing.set(true)
-            }));
-            items.push(MenuItem::new("Delete", move || deleting.set(true)).danger(true));
+            let change = move || changing.set(true);
+            items.push(MenuItem::new("Category settings", change).icon(icons::SETTINGS));
+            let delete = MenuItem::new("Delete", move || deleting.set(true));
+            items.push(delete.icon(icons::TRASH).danger(true));
         }
         menu.open(&event, &heading, title, items);
     };
@@ -408,13 +413,13 @@ pub fn Directory() -> impl IntoView {
         <nav class="directory" aria-label="Channels" node_ref=list on:contextmenu=asked>
             <p class="workspace">{name}</p>
             <button class="button" type="button" on:click=move |_| searching.set(true)>
-                "Search messages"
+                {icon(icons::SEARCH)} "Search messages"
             </button>
             <For each=move || groups.get() key=|group| group.kind.clone() let(group)>
                 <GroupView kind=group.kind all=groups arranging folds />
             </For>
             <button class="button" type="button" on:click=move |_| talking.set(true)>
-                "New conversation"
+                {icon(icons::PLUS)} "New conversation"
             </button>
             <Show when=manages_all>
                 <button
@@ -425,7 +430,7 @@ pub fn Directory() -> impl IntoView {
                         making.set(true);
                     }
                 >
-                    "New channel"
+                    {icon(icons::PLUS)} "New channel"
                 </button>
             </Show>
             <Search open=searching channel=None />

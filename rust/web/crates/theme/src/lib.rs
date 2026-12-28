@@ -3,6 +3,9 @@
 use aulora_tokens::{Color, Palette, Scheme, Translucent};
 use std::fmt::Write;
 
+pub mod icons;
+pub use icons::Icon;
+
 /// The files that the rules load from `fonts/`, without `.ttf`.
 pub const FONTS: [&str; 5] = [
     "dmsans-400",

@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+aulora-web-theme.workspace = true
 js-sys.workspace = true
 leptos.workspace = true
 wasm-bindgen.workspace = true

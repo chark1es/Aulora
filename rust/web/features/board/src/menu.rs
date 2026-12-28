@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Confirm, Menu, MenuItem};
+use aulora_web_ui::{Confirm, Icon, Menu, MenuItem, icons};
 use aulora_web_workspace::copy;
 use leptos::{ev::MouseEvent, prelude::*};
 
@@ -79,30 +79,35 @@ impl CardMenu {
         let Some(card) = card else { return };
         self.card.set_value(Some(card.id.clone()));
         let own = *self;
-        let item = |name: &str, act: fn(Shell, Id, Id, CardMenu)| {
+        let item = |icon: Icon, name: &str, act: fn(Shell, Id, Id, CardMenu)| {
             let (shell, board, card) = (own.open.shell, own.board, card.id.clone());
             MenuItem::new(name, move || {
                 act(shell, board.get_value(), card.clone(), own);
             })
+            .icon(icon)
         };
         let arranges = untrack(|| self.open.may(|rights| rights.arrange().is_ok()));
         let manages = untrack(|| self.open.may(|rights| rights.manage().is_ok()));
-        let mut items = vec![item("Open", |shell, board, card, _| {
+        let mut items = vec![item(icons::RIGHT, "Open", |shell, board, card, _| {
             shell.go(&Route::Card { board, card });
         })];
         if arranges {
-            items.push(item("Move", |_, _, card, own| own.moving.set(Some(card))));
+            items.push(item(icons::SWITCH, "Move", |_, _, card, own| {
+                own.moving.set(Some(card))
+            }));
         }
-        items.push(item("Copy link", |shell, board, card, _| {
+        items.push(item(icons::LINK, "Copy link", |shell, board, card, _| {
             share(shell, board, card);
         }));
         if arranges {
-            items.push(item("Archive", |shell, _, card, _| {
+            items.push(item(icons::ARCHIVE, "Archive", |shell, _, card, _| {
                 archive(shell, card, true);
             }));
         }
         if manages {
-            let ask = item("Delete", |_, _, _, own| own.deleting.set(true));
+            let ask = item(icons::TRASH, "Delete", |_, _, _, own| {
+                own.deleting.set(true)
+            });
             items.push(ask.danger(true));
         }
         self.menu.open(event, &tile, card.title.clone(), items);

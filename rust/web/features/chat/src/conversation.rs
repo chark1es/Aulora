@@ -125,8 +125,7 @@ fn header(room: Room, title: Memo<String>) -> impl IntoView {
             </a>
             <h1>{move || title.get()}</h1>
             <p class="topic hint">{topic}</p>
-            {menu.button()}
-            {menu.dialogs()}
+            {menu.buttons()} {menu.dialogs()}
         </header>
     }
 }

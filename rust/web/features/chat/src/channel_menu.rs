@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
-use aulora_web_ui::{Dialog, For, Menu, MenuItem, Show};
+use aulora_web_ui::{Dialog, For, Icon, IconButton, Menu, MenuItem, Show, icons};
 use aulora_web_workspace::{ChannelPeople, ChannelSettings, copy, workspace};
 use leptos::{ev::MouseEvent, prelude::*, task::spawn_local};
 use web_sys::HtmlElement;
@@ -48,6 +48,22 @@ impl Action {
             Self::Up => "Move up",
             Self::Down => "Move down",
             Self::Settings => "Channel settings",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Search => icons::SEARCH,
+            Self::Pins | Self::Pin | Self::Unpin => icons::PIN,
+            Self::People => icons::PEOPLE,
+            Self::MarkRead => icons::CHECK,
+            Self::CopyLink => icons::LINK,
+            Self::Show | Self::Hide => icons::EYE,
+            Self::Join => icons::PLUS,
+            Self::Leave => icons::EXIT,
+            Self::Up => icons::UP,
+            Self::Down => icons::DOWN,
+            Self::Settings => icons::SETTINGS,
         }
     }
 }
@@ -104,7 +120,9 @@ impl ChannelMenu {
         }
         let own = *self;
         let offered = untrack(|| self.offered()).into_iter();
-        let items = offered.map(|action| MenuItem::new(action.name(), move || own.choose(action)));
+        let items = offered.map(|action| {
+            MenuItem::new(action.name(), move || own.choose(action)).icon(action.icon())
+        });
         let title = untrack(|| self.title());
         self.menu.open(event, thing, title, items.collect());
     }
@@ -195,17 +213,16 @@ impl ChannelMenu {
         }
     }
 
-    /// The button and the dialog in the header of the open channel.
-    pub fn button(self) -> AnyView {
+    /// The buttons in the header of the open channel, and the dialog of the last one.
+    pub fn buttons(self) -> AnyView {
+        let button = move |icon: Icon, label: &'static str, open: RwSignal<bool>| {
+            let on_click = Callback::new(move |()| open.set(true));
+            view! { <IconButton icon label on_click dialog=true /> }
+        };
         view! {
-            <button
-                class="button"
-                type="button"
-                aria-haspopup="dialog"
-                on:click=move |_| self.choosing.set(true)
-            >
-                "Channel menu"
-            </button>
+            {button(icons::SEARCH, "Search here", self.searching)}
+            {button(icons::PEOPLE, "Who is here", self.people)}
+            {button(icons::MORE, "Channel menu", self.choosing)}
             <Dialog open=self.choosing title=Signal::derive(move || self.title())>
                 <div class="stack">
                     <For each=move || self.offered() key=|action| *action let(action)>

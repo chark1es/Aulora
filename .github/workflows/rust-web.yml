@@ -26,7 +26,7 @@ on:
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
-      - "rust/crates/ui-gpui/assets/fonts/**"
+      - "rust/crates/ui-gpui/assets/**"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-web.yml"
   pull_request:
@@ -53,7 +53,7 @@ on:
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
-      - "rust/crates/ui-gpui/assets/fonts/**"
+      - "rust/crates/ui-gpui/assets/**"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-web.yml"
   merge_group:
@@ -92,7 +92,7 @@ jobs:
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
               rust/web/ rust/backend/src/access/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs \
               rust/crates/client-board/ rust/crates/client-chat/ rust/crates/client-notes/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ \
-              rust/crates/ui-gpui/assets/fonts/ rust/rust-toolchain.toml \
+              rust/crates/ui-gpui/assets/ rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
           fi

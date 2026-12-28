@@ -42,6 +42,18 @@ impl Action {
             Self::Delete => "Delete",
         }
     }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Reply => icons::REPLY,
+            Self::OpenThread => icons::COMMENT,
+            Self::Edit => icons::EDIT,
+            Self::Pin | Self::Unpin => icons::PIN,
+            Self::CopyText => icons::COPY,
+            Self::CopyLink => icons::LINK,
+            Self::Delete => icons::TRASH,
+        }
+    }
 }
 
 /// The dialogs and the menu of one view. A copy refers to the same ones.
@@ -99,10 +111,11 @@ impl Actions {
         let mut items = vec![];
         if untrack(|| self.may(|rights, message| rights.react(message).is_ok())) {
             let react = move || actions.choosing.set(true);
-            items.push(MenuItem::new("Add a reaction", react));
+            items.push(MenuItem::new("Add a reaction", react).icon(icons::ADD_REACTION));
         }
         items.extend(untrack(|| self.offered()).into_iter().map(|action| {
             MenuItem::new(action.name(), move || actions.choose(action))
+                .icon(action.icon())
                 .danger(action == Action::Delete)
         }));
         let label = format!("Actions for the message by {name}");
