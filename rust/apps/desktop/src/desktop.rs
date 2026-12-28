@@ -6,6 +6,7 @@ use crate::{
     instance::Handed,
     motion, open,
     people::{Heard, People, id_of},
+    saving::Saving,
     session,
     sign_in::SignIn,
     tray,
@@ -25,8 +26,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Link;
 use gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, ClipboardItem, Entity, EntityId, PromptButton,
-    PromptLevel, SharedString, Window, WindowHandle,
+    AnyWindowHandle, App, AppContext, AsyncApp, ClipboardItem, Entity, EntityId, Focusable,
+    PromptButton, PromptLevel, SharedString, Window, WindowHandle,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -36,8 +37,10 @@ use std::{
     time::Duration,
 };
 
-/// The longest that the app waits for the disk before it ends.
-const WRITING: Duration = Duration::from_secs(5);
+/// How long the app waits for the disk, before it ends, without a word about it.
+const SLOW: Duration = Duration::from_secs(1);
+/// How much longer until somebody can end it all the same.
+const LATE: Duration = Duration::from_secs(9);
 
 pub struct Desktop {
     pub windows: Rc<Windows<Shell>>,
@@ -75,6 +78,10 @@ pub struct Desktop {
     quitting: Cell<bool>,
     /// The app only waits for the disk now, and then ends.
     leaving: Cell<bool>,
+    /// The windows say that the app waits for the disk, and whether that is late.
+    saving: Cell<Option<bool>>,
+    /// Ends that waiting.
+    gives_up: RefCell<Option<Sender<()>>>,
     /// Whether quitting would lose anything, as of the last change without a
     /// window. The system can ask when nothing else can be read.
     loses: Cell<bool>,
@@ -273,6 +280,8 @@ impl Desktop {
             asking: Cell::default(),
             quitting: Cell::default(),
             leaving: Cell::default(),
+            saving: Cell::default(),
+            gives_up: RefCell::default(),
             loses: Cell::default(),
             events,
         });
@@ -307,9 +316,12 @@ impl Desktop {
 
     /// There is no window any more. Keeps the app running if there is a way back,
     /// and otherwise lets it end, unless a window is still opening (`waits`).
-    fn park(&self, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
+    fn park(self: &Rc<Self>, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
         let goes_on = self.keep(view, cx);
         if !goes_on && !waits {
+            if self.saving.get() == Some(true) {
+                self.give_up_saving();
+            }
             // It goes on until the disk has everything.
             return self.end(cx);
         }
@@ -405,6 +417,7 @@ impl Desktop {
         })
         .detach();
         self.attach_account(shell, window, cx);
+        self.cover_saving(shell, window, cx);
         let desktop = self.clone();
         window
             .subscribe(shell, cx, move |shell, _: &CloseRequested, window, cx| {
@@ -589,6 +602,9 @@ impl Desktop {
 
     /// Puts the page for signing in over the window, or takes it away.
     fn cover(&self, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
+        if self.saving.get().is_some() {
+            return;
+        }
         let Some(people) = self.people.get() else {
             return;
         };
@@ -699,7 +715,7 @@ impl Desktop {
                 cx,
             );
         }
-        !self.ask(Some(shell), window, cx)
+        !self.ask(Some(shell), window, cx) && !self.stays_to_save(cx)
     }
 
     /// What closing this window would lose now, or else quitting.
@@ -770,7 +786,7 @@ impl Desktop {
 
     /// The reader knows what goes with the app. True if it still waits until the disk has what
     /// they wrote.
-    fn end(&self, cx: &mut App) -> bool {
+    fn end(self: &Rc<Self>, cx: &mut App) -> bool {
         let waits = self.people.get().is_some();
         if waits && self.leaving.replace(true) {
             return true;
@@ -783,32 +799,111 @@ impl Desktop {
     }
 
     /// Calls `then` once the disk has everything that was written until now, or at once if
-    /// nobody can have written anything. A disk that doesn't answer can't keep the app for
-    /// ever. Do this before anything ends the app or replaces it: GPUI waits for only 200 ms
-    /// when it quits, also for a restart.
-    fn once_saved(&self, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    /// nobody can have written anything. Do this before anything ends the app or replaces it:
+    /// GPUI waits for only 200 ms when it quits, also for a restart. After a second the windows
+    /// say what it waits for, and after ten somebody can go on without.
+    fn once_saved(self: &Rc<Self>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
         let Some(people) = self.people.get() else {
             return then(cx);
         };
-        let (saved, executor) = (people.read(cx).saved(), cx.background_executor().clone());
-        let late = executor.timer(WRITING);
+        let saved = people.read(cx).saved();
+        let executor = cx.background_executor().clone();
         let (ends, ended) = async_channel::bounded::<()>(1);
-        let gives_up = ends.clone();
+        self.gives_up.replace(Some(ends.clone()));
         let writes = async move {
             saved.await;
             let _ = ends.try_send(());
         };
-        let waits = async move {
-            late.await;
-            let _ = gives_up.try_send(());
-        };
         executor.spawn(writes).detach();
-        executor.spawn(waits).detach();
+        let desktop = self.clone();
+        let tells = cx.spawn(async move |cx| {
+            executor.timer(SLOW).await;
+            cx.update(|cx| desktop.tell_saving(false, cx));
+            executor.timer(LATE).await;
+            cx.update(|cx| desktop.tell_saving(true, cx));
+        });
+        let desktop = self.clone();
         cx.spawn(async move |cx| {
             let _ = ended.recv().await;
-            cx.update(then);
+            drop(tells);
+            cx.update(|cx| {
+                desktop.gives_up.take();
+                if desktop.saving.take().is_some() {
+                    // The app can go on after all.
+                    for window in desktop.windows.handles() {
+                        let _ = window.update(cx, |root, window, cx| {
+                            if let Ok(shell) = root.downcast::<Shell>() {
+                                shell.update(cx, |shell, cx| shell.set_cover(None, window, cx));
+                                desktop.cover(&shell, window, cx);
+                            }
+                        });
+                    }
+                }
+                then(cx);
+            });
         })
         .detach();
+    }
+
+    /// Says in every window that the app waits for the disk, or that this is `late`.
+    fn tell_saving(self: &Rc<Self>, late: bool, cx: &mut App) {
+        self.saving.set(Some(late));
+        let windows = self.windows.handles();
+        if windows.is_empty() {
+            if late {
+                // Nobody can be asked, so nobody waits for ever.
+                record(
+                    Level::Error,
+                    "storage",
+                    "gave up saving before the end".into(),
+                );
+                self.give_up_saving();
+            } else {
+                // Such as after quitting from the tray. The new window says it.
+                self.show(cx);
+            }
+        }
+        for window in windows {
+            let _ = window.update(cx, |root, window, cx| {
+                if let Ok(shell) = root.downcast::<Shell>() {
+                    self.cover_saving(&shell, window, cx);
+                }
+            });
+        }
+    }
+
+    fn cover_saving(&self, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
+        let (Some(late), Some(gives_up)) = (self.saving.get(), self.gives_up.borrow().clone())
+        else {
+            return;
+        };
+        let page = cx.new(|cx| Saving::new(shell.downgrade(), late, gives_up, cx));
+        let focus = page.read(cx).focus_handle(cx);
+        let cover = Some((page.into(), focus));
+        shell.update(cx, |shell, cx| shell.set_cover(cover, window, cx));
+    }
+
+    fn give_up_saving(&self) {
+        if let Some(gives_up) = &*self.gives_up.borrow() {
+            let _ = gives_up.try_send(());
+        }
+    }
+
+    /// Whether the window stays because the app ends with it. It says so if saving takes long.
+    /// Whoever closes it once more, after it said that this may never end, doesn't wait.
+    fn stays_to_save(self: &Rc<Self>, cx: &mut App) -> bool {
+        let last = self.windows.count() <= 1;
+        // Without an account there is nothing to save.
+        let people = self.people.get().map(|people| people.read(cx));
+        let writes = people.is_some_and(|people| !people.accounts().all().is_empty());
+        let stays = last && writes && Settings::get(cx).quits_on_close();
+        if stays {
+            if self.saving.get() == Some(true) {
+                self.give_up_saving();
+            }
+            self.end(cx);
+        }
+        stays
     }
 
     /// Quits, after asking if that would end a call or lose work.
@@ -908,8 +1003,9 @@ impl Desktop {
                     let work = asked.work.into_iter();
                     let work = work.filter(|(id, _)| *id == shell.entity_id());
                     shell.update(cx, |it, _| it.let_go(work.map(|(_, work)| work)));
-                    // The app ends with its last window.
-                    window.remove_window();
+                    if !desktop.stays_to_save(cx) {
+                        window.remove_window();
+                    }
                 }
             });
         })

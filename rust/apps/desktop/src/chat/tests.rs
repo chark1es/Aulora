@@ -779,22 +779,82 @@ fn the_app_ends_only_once_the_store_has_everything(cx: &mut TestAppContext) {
     assert_eq!(ended.get(), Some(true));
 }
 
-#[gpui::test]
-fn quitting_waits_for_a_slow_disk(cx: &mut TestAppContext) {
-    use std::sync::mpsc::channel;
-    let mut stage = Stage::new(cx);
+/// Keeps the store busy until the test says something, or is over.
+fn hold_the_disk(stage: &Stage, cx: &mut TestAppContext) -> std::sync::mpsc::Sender<()> {
     let server = stage.server(cx);
     let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
-    let (goes_on, waits) = channel::<()>();
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
     let work = move |_: &mut aulora_storage::Store| {
         let _ = waits.recv();
     };
     cx.update(|cx| access.store(work, cx)).detach();
+    goes_on
+}
+
+fn later(seconds: u64, cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn quitting_waits_for_a_slow_disk_and_says_so(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let goes_on = hold_the_disk(&stage, cx);
     cx.update(|cx| stage.desktop.request_quit(cx));
     // Quitting twice is no way around it.
     cx.update(|cx| stage.desktop.request_quit(cx));
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt() && !crate::session::has_agreed());
+    let page = stage.page(cx);
+    assert!(
+        !page.contains("still saving"),
+        "nobody has to read that yet"
+    );
+    later(1, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Aulora is still saving what you wrote."),
+        "{page}"
+    );
+    assert!(!page.contains(crate::saving::ANYWAY));
+    assert!(!crate::session::has_agreed());
+    goes_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn a_disk_that_never_answers_can_be_given_up(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let _goes_on = hold_the_disk(&stage, cx);
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    later(1, cx);
+    later(9, cx);
+    // It says that something can be lost, and waits for somebody who has read that.
+    assert!(stage.page(cx).contains("may not be saved"));
+    later(60, cx);
+    assert!(!crate::session::has_agreed());
+    stage.tab_to(crate::saving::ANYWAY, cx);
+    stage.press("enter", cx);
+    cx.run_until_parked();
+    assert!(crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn the_last_window_stays_until_the_disk_has_everything(cx: &mut TestAppContext) {
+    if cfg!(target_os = "macos") {
+        // The Dock keeps the app there.
+        return;
+    }
+    let mut stage = Stage::new(cx);
+    let goes_on = hold_the_disk(&stage, cx);
+    let close = |cx: &mut TestAppContext| {
+        VisualTestContext::from_window(stage.window.into(), cx).simulate_close()
+    };
+    assert!(!close(cx));
+    later(1, cx);
+    assert!(stage.page(cx).contains("still saving"));
+    assert!(!close(cx) && !crate::session::has_agreed());
     goes_on.send(()).unwrap();
     stage.wait("the end", cx, |_, _| crate::session::has_agreed());
 }
