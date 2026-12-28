@@ -1,0 +1,11 @@
+[package]
+name = "aulora-prose"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-client-chat = { path = "../client-chat" }
+aulora-tokens = { path = "../tokens" }
+aulora-ui-gpui = { path = "../ui-gpui" }
+gpui.workspace = true

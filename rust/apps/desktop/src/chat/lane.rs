@@ -4,7 +4,10 @@
 pub(super) mod files;
 mod plays;
 
-use super::naming::Naming;
+use super::{
+    emoji::{self, Done, Palette},
+    naming::Naming,
+};
 use crate::{
     body::{self, Shown},
     people::{Heard, People},
@@ -12,8 +15,9 @@ use crate::{
 };
 use aulora_api::{Id, chat::Message};
 use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing};
+use aulora_client_emoji::spoken;
 use aulora_conversation::{
-    Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, nameable, named,
+    Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, codes, nameable, named,
 };
 use aulora_ui_gpui::{
     Field,
@@ -43,15 +47,8 @@ const AGAIN: Duration = Duration::from_secs(3);
 /// Tells the views of one conversation apart.
 static VIEWS: AtomicU32 = AtomicU32::new(0);
 
-/// The emoji to choose from, until there is a whole palette.
-const EMOJI: [(&str, &str); 6] = [
-    ("👍", "Thumbs up"),
-    ("❤️", "Heart"),
-    ("😂", "Laughing"),
-    ("🎉", "Party"),
-    ("👀", "Eyes"),
-    ("✅", "Done"),
-];
+/// How many emojis are on a message itself. The palette has all others.
+const QUICK: usize = 6;
 
 /// Someone wants to see the replies to this message.
 pub struct OpenThread(pub Id);
@@ -66,11 +63,16 @@ pub struct OpenPicture {
 impl EventEmitter<OpenPicture> for Lane {}
 
 /// What someone can do with a message.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Action {
-    /// Shows the emoji.
+    /// Shows a few emojis.
     Choose,
-    React(&'static str),
+    /// Shows all of them.
+    Palette,
+    React {
+        emoji: String,
+        name: String,
+    },
     Quote,
     Thread,
     /// Copies the link to it.
@@ -86,6 +88,14 @@ struct Editing {
     field: Field,
     known: SharedString,
     _follows: Subscription,
+}
+
+/// All emojis, over the messages.
+struct Choosing {
+    palette: Entity<Palette>,
+    /// The message that somebody reacts to. Otherwise it is for the composer.
+    message: Option<Id>,
+    _done: Subscription,
 }
 
 pub struct Lane {
@@ -125,6 +135,7 @@ pub struct Lane {
     plays: BTreeMap<Id, plays::Opened>,
     /// The button that began each of them, or what has taken its place.
     play_keys: BTreeMap<Id, FocusHandle>,
+    palette: Option<Choosing>,
     editing: Option<Editing>,
     /// The next frame gives the keyboard to the field for editing.
     begins: bool,
@@ -257,6 +268,7 @@ impl Lane {
             question: cx.focus_handle(),
             plays: BTreeMap::new(),
             play_keys: BTreeMap::new(),
+            palette: None,
             editing: None,
             begins: false,
             ended: None,
@@ -473,10 +485,94 @@ impl Lane {
         Naming::at(&self.composer.value(cx), caret, before)
     }
 
-    /// Shows the names that fit what stands in front of the caret.
+    fn tone(&self, cx: &App) -> Option<aulora_client_emoji::Tone> {
+        self.people.read(cx).recent(self.number)?.tone
+    }
+
+    /// Someone types the colon that ends a code, such as `:smile:`. The emoji takes the place
+    /// of all of it.
+    fn end_code(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if event.keystroke.key_char.as_deref() != Some(":") {
+            return false;
+        }
+        let Some(caret) = self.composer.caret(cx) else {
+            return false;
+        };
+        let text = self.composer.value(cx);
+        let (before, behind) = text.split_at(caret);
+        let whole = format!("{before}:{behind}");
+        let Some((done, end)) = codes::closed(&whole, caret + 1, self.tone(cx)) else {
+            return false;
+        };
+        let start = before.rfind(':').unwrap_or(caret);
+        let sign = done[start..end].to_owned();
+        self.composer.replace(start..caret, &sign, w, cx);
+        self.used(&sign, cx);
+        true
+    }
+
+    /// Someone has chosen this emoji.
+    fn used(&self, emoji: &str, cx: &mut Context<Self>) {
+        let (number, name) = (self.number, spoken(emoji));
+        self.people
+            .update(cx, |people, cx| people.used(number, emoji, &name, cx));
+    }
+
+    /// Shows all emojis, for a reaction to this message or for the composer.
+    fn open_palette(&mut self, message: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
+        let (people, host, number) = (self.people.clone(), self.host.clone(), self.number);
+        let prefix = match self.place {
+            Place::Channel => "chat",
+            Place::Thread(_) => "thread",
+        };
+        let palette = cx.new(|cx| Palette::new(people, host, number, prefix.into(), w, cx));
+        w.focus(&palette.focus_handle(cx), cx);
+        let done = cx.subscribe_in(&palette, w, |this, _, done: &Done, w, cx| {
+            this.close_palette(done, w, cx);
+        });
+        self.palette = Some(Choosing {
+            palette,
+            message,
+            _done: done,
+        });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, done: &Done, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(Choosing { message, .. }) = self.palette.take() else {
+            return;
+        };
+        let chosen = match done {
+            Done::Chosen(cell) => Some(cell.text.clone()),
+            Done::Closed => None,
+        };
+        match (message, chosen) {
+            (Some(message), chosen) => {
+                if let Some(emoji) = chosen {
+                    self.react(message.clone(), emoji, cx);
+                }
+                self.come_back(message, cx);
+            }
+            (None, chosen) => {
+                let composer = self.composer.clone();
+                if let Some(emoji) = chosen {
+                    let end = composer.value(cx).len();
+                    let at = composer.caret(cx).unwrap_or(end);
+                    composer.replace(at..at, &emoji, w, cx);
+                    self.used(&emoji, cx);
+                }
+                w.focus(&composer.focus_handle(cx), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows what fits what stands in front of the caret.
     fn suggest(&mut self, cx: &mut Context<Self>) {
         let mut naming = self.unfinished(cx);
-        if let Some(naming) = &mut naming {
+        if let Some(naming) = naming.as_mut().filter(|naming| naming.is_code()) {
+            naming.look_for_codes(&emoji::known_support(), self.tone(cx));
+        } else if let Some(naming) = &mut naming {
             // Until it is known who can read this, a name could be somebody's who can't.
             let readers = self.talk(cx).and_then(Conversation::readers);
             naming.look(&self.names(Some(readers.unwrap_or_default()), cx));
@@ -492,6 +588,9 @@ impl Lane {
         let fill = self.naming.as_ref().and_then(|it| it.fill(&text, at));
         let Some((range, name)) = fill else { return };
         self.composer.replace(range, &name, w, cx);
+        if let Some((emoji, _)) = self.naming.as_ref().and_then(|it| it.emoji(at)) {
+            self.used(&emoji, cx);
+        }
         // It can be the start of a longer name, and Enter should send now.
         self.naming = self.unfinished(cx);
         if let Some(naming) = &mut self.naming {
@@ -645,10 +744,14 @@ impl Lane {
             return vec![];
         };
         if self.choosing.as_ref() == Some(&message.id) && rights.react(message).is_ok() {
-            let all = EMOJI.into_iter();
-            return all
-                .map(|(emoji, _)| (Action::React(emoji), emoji.into()))
-                .collect();
+            let recent = self.people.read(cx).recent(self.number);
+            let recent = recent.cloned().unwrap_or_default();
+            let few = recent.quick(QUICK).into_iter().map(|(emoji, name)| {
+                let (emoji, name) = (emoji.to_owned(), name.to_owned());
+                let words = emoji.clone().into();
+                (Action::React { emoji, name }, words)
+            });
+            return few.chain([(Action::Palette, "More".into())]).collect();
         }
         let mut all = vec![];
         let mut add = |allowed: bool, action, words: &'static str| {
@@ -680,8 +783,9 @@ impl Lane {
         match action {
             // The row keeps the keyboard, and Tab leads to the emoji.
             Action::Choose => self.target = Some(message),
-            Action::React(emoji) => {
-                self.react(message.clone(), emoji.to_owned(), cx);
+            Action::Palette => self.open_palette(Some(message), w, cx),
+            Action::React { emoji, .. } => {
+                self.react(message.clone(), emoji, cx);
                 self.target = Some(message);
             }
             Action::Quote => {
@@ -720,6 +824,9 @@ impl Lane {
             let mut reactions = message.reactions.iter();
             reactions.any(|one| one.emoji == emoji && one.mine)
         });
+        if !mine {
+            self.used(&emoji, cx);
+        }
         self.with(cx, |talk, now| talk.react(message, emoji, !mine, now));
     }
 
@@ -821,7 +928,10 @@ impl Lane {
         if !self.composer.focus_handle(cx).is_focused(w) || self.composer.is_composing(cx) {
             return;
         }
-        if self.naming_key(event, w, cx) || self.paste_files(event, cx) {
+        if self.naming_key(event, w, cx)
+            || self.end_code(event, w, cx)
+            || self.paste_files(event, cx)
+        {
             cx.stop_propagation();
             cx.notify();
         } else if stroke.key == "enter"
@@ -1113,11 +1223,9 @@ impl Lane {
         let buttons = buttons.map(|(at, (action, words))| {
             let id = self.id(&format!("act.{}.{at}", message.id));
             let own = message.id.clone();
-            let spoken = match action {
-                Action::React(emoji) => {
-                    let known = EMOJI.iter().find(|(one, _)| *one == emoji);
-                    known.map_or(words.clone(), |(_, name)| (*name).into())
-                }
+            let spoken: SharedString = match &action {
+                Action::React { name, .. } => name.clone().into(),
+                Action::Palette => "More emojis".into(),
                 Action::Choose => "React with an emoji".into(),
                 Action::Quote => "Quote in a reply".into(),
                 Action::Thread => "Open the thread".into(),
@@ -1126,7 +1234,9 @@ impl Lane {
             };
             kit::button(colors, id, words, Kind::Other, true)
                 .aria_label(spoken)
-                .on_click(cx.listener(move |this, _, w, cx| this.act(own.clone(), action, w, cx)))
+                .on_click(
+                    cx.listener(move |this, _, w, cx| this.act(own.clone(), action.clone(), w, cx)),
+                )
         });
         div()
             .absolute()
@@ -1149,10 +1259,11 @@ impl Lane {
         let reactions = message.reactions.iter().enumerate().map(|(at, one)| {
             let id = self.id(&format!("reaction.{}.{at}", message.id));
             let words = format!("{} {}", one.emoji, one.count);
+            let said = format!("{} {}", spoken(&one.emoji), one.count);
             let own = if one.mine { ", with yours" } else { "" };
             let (message, emoji) = (message.id.clone(), one.emoji.clone());
-            kit::button(colors, id, words.clone(), Kind::Other, reacts)
-                .aria_label(format!("{words}{own}"))
+            kit::button(colors, id, words, Kind::Other, reacts)
+                .aria_label(format!("{said}{own}"))
                 .tab_stop(here)
                 .when(one.mine, |x| x.border_color(kit::color(colors.accent)))
                 .when(reacts, |x| {
@@ -1338,7 +1449,7 @@ fn extras(message: &Message) -> Option<String> {
     }
     let reactions = message.reactions.iter();
     let mut parts: Vec<_> = reactions
-        .map(|one| format!("{} {}", one.emoji, one.count))
+        .map(|one| format!("{} {}", spoken(&one.emoji), one.count))
         .collect();
     let replies = message.replies.iter();
     parts.extend(replies.map(|replies| count(replies.count, "reply", "replies")));
@@ -1383,6 +1494,8 @@ impl Focusable for Lane {
 impl Render for Lane {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.host.colors(cx);
+        // Codes leave out what this computer can't draw.
+        emoji::support(w);
         cx.on_next_frame(w, |this, w, cx| this.look(w, cx));
         self.stop.set(self.find_stop(cx));
         if let Some(target) = self.target.take() {
@@ -1486,12 +1599,14 @@ impl Render for Lane {
                                 .child(self.composer.show_bare(colors, w, cx))
                                 .children(self.name_list(w, cx)),
                         )
+                        .child(self.emoji_button(cx))
                         .children(self.attach_button(cx)),
                 )
                 .into_any_element(),
         };
         div()
             .id(self.id("lane"))
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -1520,6 +1635,10 @@ impl Render for Lane {
             .child(writing)
             .child(kit::spoken(self.id("spoken"), self.spoken.clone()))
             .child(kit::spoken(self.id("naming"), choice))
+            .children(self.palette.as_ref().map(|choosing| {
+                let place = div().absolute().right_6().bottom(kit::space(18));
+                place.child(choosing.palette.clone())
+            }))
     }
 }
 
@@ -1557,7 +1676,15 @@ impl Lane {
             .on_click(cx.listener(move |this, _, w, cx| this.take_name(at, w, cx)))
         });
         let each: Vec<_> = each.collect();
-        Some(kit::choices(colors, self.id("names"), "Names").children(each))
+        let title = if naming.is_code() { "Emojis" } else { "Names" };
+        Some(kit::choices(colors, self.id("names"), title).children(each))
+    }
+
+    fn emoji_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = self.host.colors(cx);
+        kit::button(colors, self.id("emoji"), "Emoji", Kind::Other, true)
+            .aria_label("Add an emoji")
+            .on_click(cx.listener(|this, _, w, cx| this.open_palette(None, w, cx)))
     }
 
     /// The message that the next one replies to, above the composer.

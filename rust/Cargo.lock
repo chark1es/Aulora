@@ -597,6 +597,7 @@ dependencies = [
  "anyhow",
  "aulora-api",
  "aulora-bot",
+ "aulora-client-emoji",
  "aulora-crypto",
  "aulora-documents",
  "aulora-drive-sync",
@@ -690,10 +691,46 @@ name = "aulora-client-clean"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-connections"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-client-emoji"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-client-notes"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-connections"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-connections",
+ "aulora-storage",
  "serde",
  "serde_json",
 ]
@@ -706,6 +743,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-emoji",
  "aulora-client-files",
  "aulora-storage",
  "serde",
@@ -749,14 +787,18 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-emoji",
  "aulora-client-files",
  "aulora-conversation",
+ "aulora-desktop-notes",
  "aulora-feature",
  "aulora-local-files",
  "aulora-player",
  "aulora-preferences",
+ "aulora-prose",
  "aulora-storage",
  "aulora-tokens",
+ "aulora-ui-connections",
  "aulora-ui-gpui",
  "aulora-workspace",
  "gpui",
@@ -773,6 +815,25 @@ dependencies = [
  "windows 0.62.2",
  "zbus 5.19.0",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-desktop-notes"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-chat",
+ "aulora-client-notes",
+ "aulora-feature",
+ "aulora-notebook",
+ "aulora-prose",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
 ]
 
 [[package]]
@@ -954,6 +1015,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-notebook"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-notes",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-notes"
 version = "0.1.0"
 
@@ -1036,6 +1112,16 @@ name = "aulora-preferences"
 version = "0.1.0"
 dependencies = [
  "aulora-tokens",
+]
+
+[[package]]
+name = "aulora-prose"
+version = "0.1.0"
+dependencies = [
+ "aulora-client-chat",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "gpui",
 ]
 
 [[package]]
@@ -1128,6 +1214,26 @@ dependencies = [
  "aulora-bridge-generator",
  "aulora-tokens",
  "jni",
+]
+
+[[package]]
+name = "aulora-ui-connections"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-chat",
+ "aulora-client-connections",
+ "aulora-connections",
+ "aulora-feature",
+ "aulora-storage",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

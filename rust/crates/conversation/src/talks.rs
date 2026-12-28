@@ -13,6 +13,7 @@ use aulora_client_chat::{
     Unsent,
     outbox::{Next as Leaving, Posted, Posting},
 };
+use aulora_client_emoji::{Recent, Tone};
 
 use crate::{
     About, Added, Asker, Change, Changer, Conversation, Fill, Find, Index, Keep, Now, Out, Part,
@@ -91,6 +92,23 @@ pub enum Say {
     Written { id: Id, result: Result<(), String> },
     /// [`Talks::posted`] says something else than before.
     Posted,
+    /// [`Talks::recent`] is there now, or different.
+    Recent,
+}
+
+/// Of the emojis.
+enum Chosen {
+    Emoji { emoji: String, name: String },
+    Tone(Option<Tone>),
+}
+
+impl Chosen {
+    fn mark(&self, recent: &mut Recent) {
+        match self {
+            Self::Emoji { emoji, name } => recent.used(emoji, name),
+            Self::Tone(tone) => recent.tone = *tone,
+        }
+    }
 }
 
 /// What a press on Send means, from [`Talks::press_send`].
@@ -153,6 +171,9 @@ pub struct Talks {
     outbox: Vec<Unsent>,
     /// The commands in it that aren't messages.
     posted: Vec<Posted>,
+    recent: Recent,
+    /// What someone chose before the store had answered. Nothing once it has.
+    early: Option<Vec<Chosen>>,
 }
 
 struct Asking<'a>(&'a mut Accounts, u64);
@@ -198,9 +219,11 @@ impl Talks {
             files,
             outbox: vec![],
             posted: vec![],
+            recent: Recent::default(),
+            early: Some(vec![]),
         };
         let step = Step {
-            jobs: vec![Job(Work::Refresh), first],
+            jobs: vec![Job(Work::Refresh), first, Job(Work::Recent)],
             ..Step::default()
         };
         (this, step)
@@ -514,6 +537,17 @@ impl Talks {
                 let result = result.map_err(str::to_owned);
                 step.says.push(Say::Written { id, result });
                 self.pump(now, step);
+            }
+            Came::Recent(text) => {
+                self.recent = Recent::from_text(text.as_deref());
+                let early = self.early.take().unwrap_or_default();
+                for chosen in &early {
+                    chosen.mark(&mut self.recent);
+                }
+                if !early.is_empty() {
+                    step.jobs.push(Job(Work::KeepRecent(self.recent.to_text())));
+                }
+                step.says.push(Say::Recent);
             }
             Came::Unsent(unsent, posted) => {
                 if self.posted != posted {
@@ -865,6 +899,42 @@ impl Talks {
     /// [`Talks::retry`] and [`Talks::discard`] are for those too.
     pub fn posted(&self) -> &[Posted] {
         &self.posted
+    }
+
+    // Emojis.
+
+    /// The emojis that this person used last on this device, and their skin tone. Empty until
+    /// the store has answered. [`Say::Recent`] says when that is.
+    pub fn recent(&self) -> &Recent {
+        &self.recent
+    }
+
+    /// Someone has chosen this emoji, for a message or a reaction. `name` is what a screen
+    /// reader says for it, from the picker or [`Recent::quick`].
+    pub fn used(&mut self, emoji: &str, name: &str, now: Clock) -> Step {
+        let (emoji, name) = (emoji.to_owned(), name.to_owned());
+        self.choose(Chosen::Emoji { emoji, name }, now)
+    }
+
+    /// The skin tone for every emoji that takes one, until someone chooses another.
+    pub fn set_tone(&mut self, tone: Option<Tone>, now: Clock) -> Step {
+        self.choose(Chosen::Tone(tone), now)
+    }
+
+    fn choose(&mut self, chosen: Chosen, now: Clock) -> Step {
+        let mut step = Step::default();
+        let before = self.recent.clone();
+        chosen.mark(&mut self.recent);
+        if let Some(early) = &mut self.early {
+            // The store has older ones, which must not be lost.
+            early.push(chosen);
+        } else if self.recent != before {
+            step.jobs.push(Job(Work::KeepRecent(self.recent.to_text())));
+        }
+        if self.recent != before {
+            step.says.push(Say::Recent);
+        }
+        self.finish(step, now)
     }
 
     // Files. A message can be sent before its files are there. It waits for them, also after a
