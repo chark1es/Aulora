@@ -7,6 +7,7 @@ mod calendar;
 mod calling;
 mod camera;
 mod channels;
+mod drive;
 mod files;
 mod flood;
 mod github;

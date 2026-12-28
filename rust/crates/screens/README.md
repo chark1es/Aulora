@@ -42,7 +42,8 @@ desktop has its own screens.
 | [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
-| [`pictures`](src/pictures.rs) | Which pictures of messages are loaded, and which leave the memory |
+| [`drive`](src/drive/mod.rs) | The files of a workspace: finding them, and showing what they hold |
+| [`pictures`](src/pictures.rs) | What an app loads, which pictures are in memory, and which leave it |
 | [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
 An app tells the client what happened, carries out what it returns, and draws what is open:
@@ -52,7 +53,11 @@ An app tells the client what happened, carries out what it returns, and draws wh
 | Drawing | `view()`, the screen on top | `open()`, all of them. A swipe back shows the one below while it lasts |
 | Going back | `back()` closes the top one. If it returns false, the app is left | UIKit does it by itself, and `settle()` says how many screens are left |
 
-`place()` says where someone is, by addresses and IDs, and `resume()` takes that at the next start.
+`place()` says where someone is, by addresses and IDs. [`reopening::Note`](src/reopening.rs) takes that at the next start,
+before anything else, and `Note::follow` comes after every call, once the new place is written down. A page can end the app,
+and it would do so at every start. So the note lies on the disk until the pages were on the screen for ten seconds, or until
+someone went back to a list or left the app. If a start finds it, it opens the lists and says why. The iPhone does this.
+Android begins with the lists at every start, so it needs none.
 
 `view()` is always the one on top in `open()`. Every test checks that each time it looks.
 
@@ -209,7 +214,9 @@ number for `take_out` and, if `can_retry`, for `try_again`.
 **Showing.** `Said::files` has the files of a message. `Does::OpenFile` opens one on a screen, whose `Shape::picture`
 names the picture to draw. `File::preview` says what to load for a picture among the messages, and `pictures::Pictures`
 keeps those that are shown. `load` brings the bytes of a file or of its small picture as `Chore::Part`, and `wrote` asks
-for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it.
+for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it: `collect` it with
+`Goal::Hand`. `Done::Holds` then says that a picture of Drive tells where it was taken. Pass it to `ask_before_handing`,
+and nothing leaves the app before the answer.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
@@ -263,6 +270,8 @@ Besides its words, a `Row` can have:
 | `more` | What a long press does, and a button at its end |
 | `is_danger` | It takes something away. Say that in its words too |
 | `prose` | It is a piece of a longer text |
+| `wide` | A picture as wide as the list, such as a page of a PDF. Its words are only for a screen reader |
+| `cells` | It is a row of a table, with all of its words in cells beside each other |
 
 - **Before something happens** that can't be undone: `Action::Ask`, with the words and with what happens then.
 - **One out of several:** `Action::Pick`. It opens a list, and a tap there closes it and does what was chosen. For three
@@ -392,6 +401,24 @@ It is in the same module too: the person's own events at Google and the meetings
   the clocks were when the reminder was given: after a change to summer or winter time they are an hour off until Aulora
   runs again. Meetings have none: the
   server announces those.
+
+## Files of a workspace
+
+[`drive`](src/drive/mod.rs) shows what [`aulora-drive`](../drive/README.md) keeps current. A phone shows files and changes
+nothing in them, so every file says that the desktop app does that.
+
+- **Lists, search and what a file holds** are lists. An app draws only two kinds of rows for them: `Row::wide` and
+  `Row::cells`. `Kind::FindFile` stands above the first screen, and the keyboard waits for a tap there.
+- **A long file** shows its first 400 rows, and more when someone asks. A table shows three columns at a time, and a tap on
+  a row opens all of it.
+- **Adding files.** `Hint::Files` asks for the phone's picker. Give each picked file to `add_file`, and with its number go on
+  as for a message: `Helper::take`, then `picked` or `lost`. Its copy stays as it is, in a folder of its own. If others
+  will read a picture that says where it was taken, someone is asked first, and nothing leaves before the answer. What
+  `Helper` says as `Done::Copied` goes to `copied`. An upload goes on after a restart; a file that still waited for an
+  answer doesn't.
+- **Pictures, pages and whole files** are loaded like those of messages: `Client::load` takes a `pictures::What`, and
+  brings `Chore::Part`. Give it the longest side of the picture on the screen, which decides how large the server draws
+  a page. If the address of a page has ended, a new one is asked for by itself.
 
 ## Notices
 

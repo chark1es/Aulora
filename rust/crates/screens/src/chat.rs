@@ -21,10 +21,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Client, Pane, board,
     calling::Cue,
-    channels,
+    channels, drive,
     files::{self, File, Going},
     naming::Offer,
     people::Ink,
+    pictures::What,
     reacting::in_words,
     services::Card,
     text::{self, Mark},
@@ -129,6 +130,9 @@ pub enum Hint {
     /// Let someone choose one picture for their profile. Make it ready with
     /// [`portrait`](crate::chores::portrait), and hand it to [`Client::portrait`].
     Picture(u64),
+    /// Let someone choose files for Drive, from there, and only one for a new version. Give each
+    /// to [`Client::add_file`].
+    Files(u64, drive::Goes, drive::Way),
     /// Open this address in the browser.
     Open(String),
     /// Bring this row into view.
@@ -140,7 +144,7 @@ pub enum Hint {
     /// Load this file, and save it where someone finds it. The name is safe to use.
     Save {
         account: u64,
-        file: Id,
+        file: What,
         name: String,
         mime: Option<String>,
         size: u64,
@@ -625,6 +629,7 @@ impl Client {
         out.extend(self.follow_threads());
         out.extend(self.follow_services(now));
         out.extend(self.follow_people(now));
+        out.extend(self.follow_drive(now));
         self.follow_making(now);
         out.extend(self.follow_boards(now));
         out.extend(self.name_readers());

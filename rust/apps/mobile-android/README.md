@@ -441,6 +441,10 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
   there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
   owner makes a private channel, which nobody else sees.
+- [Drive](device/checks/drive.rs), with the files of [files.mjs](device/server/files.mjs): someone finds a table by its name,
+  and reads a few columns at a time and a whole row. A photo for a channel stays on the phone until they answer, and
+  what others get says nothing of its place. A file gets another name, opens without a connection after a restart, is
+  deleted and comes back. **Pages of a PDF aren't looked at,** because this server has nothing that draws them.
 
 Google's services are switched off for all of it. The report says how long Android took to judge each certificate, and the check fails if that ever happens
 outside the network thread. LiveKit's are counted apart, because the call engine has threads of its own.

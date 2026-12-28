@@ -16,7 +16,7 @@ use std::{
 };
 
 use aulora_account::{Chance, Do, Now, thread::Net};
-use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
+use aulora_api::{Id, identity::Device, notifications::PushTarget};
 use aulora_calls::MakeHosts;
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::Planes};
@@ -26,9 +26,10 @@ use aulora_screens::{
     board::{Wall, Walled},
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
+    drive::Goes,
     input::Change,
     paper::{Format, Page, Typing},
-    pictures::{Key, Pictures},
+    pictures::{Key, Pictures, What},
     reacting::{Picker, Support, Tone},
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
@@ -109,13 +110,15 @@ pub enum Goal {
     Message(Room),
     /// A card of a board, by its account.
     Card(u64, Id),
+    /// The same for Drive.
+    Drive(u64, Goes),
 }
 
 impl Goal {
     fn account(&self) -> u64 {
         match self {
             Self::Message(room) => room.account,
-            Self::Card(account, _) => *account,
+            Self::Card(account, _) | Self::Drive(account, _) => *account,
         }
     }
 }
@@ -555,7 +558,7 @@ impl App {
             let mut todo = Vec::new();
             for key in wanted {
                 let account = key.account;
-                let (load, out) = client.load(account, &key.file, key.variant, now);
+                let (load, out) = client.load(account, &key.what, key.side.unsigned_abs(), now);
                 let owner = client.owner(account).map(str::to_owned);
                 if let (Some(load), Some(owner)) = (load, owner) {
                     self.files.show((account, load), owner, key.side);
@@ -685,6 +688,7 @@ impl App {
                 | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
+                | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Choose(..)
@@ -775,6 +779,11 @@ impl App {
                 }
                 Hint::Picture(account) => {
                     self.choose_portrait(env, account)?;
+                    continue;
+                }
+                // Android has one way to all of them.
+                Hint::Files(account, goes, _) => {
+                    self.attach(env, &Goal::Drive(account, goes))?;
                     continue;
                 }
                 Hint::Open(address) => {
@@ -1011,6 +1020,9 @@ impl App {
                     Goal::Card(account, card) => {
                         (client.attach_to_card(*account, card, name), Vec::new())
                     }
+                    Goal::Drive(account, goes) => {
+                        (client.add_file(*account, goes, name), Vec::new())
+                    }
                 };
                 todo.extend(out);
                 let Some(file) = file else { break };
@@ -1080,11 +1092,11 @@ impl App {
         self: &Rc<Self>,
         env: &mut Env,
         account: u64,
-        file: &Id,
+        what: &What,
         (name, mime): (String, Option<String>),
     ) -> Result<()> {
         self.run(env, |client, now| {
-            let (load, out) = client.load(account, file, Variant::Original, now);
+            let (load, out) = client.load(account, what, 0, now);
             let owner = client.owner(account).map(str::to_owned);
             if let (Some(load), Some(owner)) = (load, owner) {
                 client.inform(SAVING);
@@ -1713,11 +1725,16 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),
+        Done::Holds(account, load, can_clean) => {
+            return client.ask_before_handing(account, load, can_clean, now);
+        }
+        Done::Copied(account, what) => return client.copied(account, what, now),
         Done::Portrait(account, picture) => return client.portrait(account, picture, now),
         Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
-            client.stop(account, load);
+            let todo = client.stop(account, load, now);
             client.inform(&why);
+            return todo;
         }
         // Whoever has the pictures takes these.
         Done::Shown(..) => {}
@@ -1772,7 +1789,7 @@ fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>) -> Result<()> 
         .set_type(env, &any)?;
     let camera = photo.map(|photo| camera(env, activity.as_ref(), photo));
     let intent = if let Some(Ok(camera)) = camera {
-        let title = env.new_string("Add to the message")?;
+        let title = env.new_string("Add files")?;
         let more = env.new_string(EXTRA_INITIAL_INTENTS)?;
         let cameras = JObjectArray::<Parcelable>::new(env, 1, &camera)?;
         Intent::create_chooser(env, &files, &title)?.put_items(env, &more, &cameras)?

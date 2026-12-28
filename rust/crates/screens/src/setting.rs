@@ -554,7 +554,8 @@ fn written(paper: &Paper) -> Option<(&Page, &[Field])> {
         | Paper::Note(_)
         | Paper::NoteName(_)
         | Paper::People(_)
-        | Paper::Services(_) => None,
+        | Paper::Services(_)
+        | Paper::Drive(_) => None,
     }
 }
 

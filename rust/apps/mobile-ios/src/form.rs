@@ -127,7 +127,7 @@ fn prepare(field: &UITextField, kind: Kind) {
             Kind::Address => (UIKeyboardType::URL, Some(UITextContentTypeURL)),
             Kind::Invite => (UIKeyboardType::URL, None),
             // It stands above a list instead.
-            Kind::Search | Kind::SearchCards | Kind::SearchNotes | Kind::Find => {
+            Kind::Search | Kind::SearchCards | Kind::SearchNotes | Kind::Find | Kind::FindFile => {
                 (UIKeyboardType::Default, None)
             }
             // The name by which a password is saved.

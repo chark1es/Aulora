@@ -32,6 +32,7 @@ use objc2_ui_kit::{
 };
 
 use crate::app;
+use crate::leaf;
 use crate::message::{rich, when};
 use crate::screen::{self, Place};
 use crate::touches::{self, Aimed, Instead, Touches};
@@ -205,18 +206,28 @@ define_class!(
     }
 );
 
-/// A row is of one of two kinds, and a cell stays with its kind.
+/// A row is of one of these kinds, and a cell stays with its kind.
 pub fn kind(row: &Row) -> &'static NSString {
-    if row.prose.is_some() {
+    if row.wide.is_some() {
+        ns_string!("page")
+    } else if row.cells.is_some() {
+        ns_string!("cells")
+    } else if row.prose.is_some() {
         ns_string!("piece")
     } else {
         ns_string!("row")
     }
 }
 
-/// Lets a table make both kinds of cells.
+/// Lets a table make all kinds of cells.
 pub fn register(table: &UITableView) {
-    for kind in [ns_string!("row"), ns_string!("piece")] {
+    let kinds = [
+        ns_string!("row"),
+        ns_string!("piece"),
+        ns_string!("page"),
+        ns_string!("cells"),
+    ];
+    for kind in kinds {
         // SAFETY: a UITableViewCell class, as required.
         unsafe {
             table.registerClass_forCellReuseIdentifier(Some(UITableViewCell::class()), kind);
@@ -226,6 +237,21 @@ pub fn register(table: &UITableView) {
 
 /// Sets everything each time, because the cell may have been another row.
 pub fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
+    let does = row.tap.as_ref().map(|(_, does)| string(does));
+    let is_leaf = row.wide.is_some() || row.cells.is_some();
+    if is_leaf {
+        let is_coming = row.wide.as_ref().is_some_and(|w| leaf::page(cell, w, mtm));
+        if let Some(cells) = &row.cells {
+            leaf::cells(cell, cells, mtm);
+        }
+        cell.setTag(NSInteger::from(is_coming));
+        dress(cell, does.is_some());
+        // Otherwise VoiceOver would read each part of it by itself.
+        cell.setIsAccessibilityElement(true, mtm);
+        speak(cell, row, None, mtm);
+        cell.setAccessibilityHint(does.as_deref(), mtm);
+        return;
+    }
     let content = UIListContentConfiguration::subtitleCellConfiguration(mtm);
     let when = row.at.map(when);
     match &row.prose {
@@ -252,7 +278,6 @@ pub fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
     // Such a row is drawn again when the picture is there.
     cell.setTag(NSInteger::from(is_coming));
     cell.setAccessoryView(beside(row, mtm).as_deref());
-    let does = row.tap.as_ref().map(|(_, does)| string(does));
     finish(cell, &content, does.is_some());
     speak(cell, row, when.as_deref(), mtm);
     cell.setAccessibilityHint(does.as_deref(), mtm);
@@ -586,6 +611,10 @@ fn say(cell: &UITableViewCell, status: &str, mtm: MainThreadMarker) {
 
 fn finish(cell: &UITableViewCell, content: &UIListContentConfiguration, can_tap: bool) {
     cell.setContentConfiguration(Some(ProtocolObject::from_ref(content)));
+    dress(cell, can_tap);
+}
+
+fn dress(cell: &UITableViewCell, can_tap: bool) {
     cell.setBackgroundColor(Some(&color(|p| p.surface_1)));
     cell.setSelectionStyle(if can_tap {
         UITableViewCellSelectionStyle::Default

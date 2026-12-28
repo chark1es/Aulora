@@ -68,6 +68,10 @@ impl Client {
             let desk = self.sections.people.of(account);
             return desk.map_or("", |desk| desk.people.searched(of));
         }
+        if let Some(account) = self.finds_files() {
+            let desk = self.sections.drive.of(account);
+            return desk.map_or("", |desk| &desk.words);
+        }
         let here = self.panes.here();
         let finding = here.and_then(|here| self.finding.get(here));
         finding.map_or("", |finding| &finding.words)
@@ -90,6 +94,12 @@ impl Client {
             });
             self.settled(&mut out, now);
             return out;
+        }
+        if let Some(account) = self.finds_files() {
+            if let Some(desk) = self.sections.drive.of_mut(account) {
+                desk.look_for(words, now);
+            }
+            return self.tick(now);
         }
         let Some(here) = self.panes.here().copied() else {
             return vec![];

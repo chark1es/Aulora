@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 pub use self::beside::Ink;
 pub(crate) use self::desks::{Desk, Desks, SLOT, Wanted};
 use crate::{
-    Client, Numbers, calling, channels,
+    Client, Numbers, calling, channels, drive,
     paper::Paper,
     rows::List,
     threads,
@@ -579,6 +579,7 @@ impl Client {
             }
         }
         let mut own = threads::rows(account, &mut self.numbers);
+        own.extend(drive::rows(account, &mut self.numbers));
         own.extend(rows(account, &mut self.numbers));
         own.extend(channels::rows(account, &mut self.numbers, settings, now));
         // Below the sections, and above the channels.
@@ -632,6 +633,7 @@ impl Client {
             crate::Pane::People(pane) => pane.list(),
             crate::Pane::Channels(pane) => pane.list(),
             crate::Pane::Services(pane) => pane.list(),
+            crate::Pane::Drive(pane) => pane.list(),
             _ => None,
         };
         Some((*self.panes.here()?, of?))
@@ -740,6 +742,14 @@ impl Client {
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
                     crate::Pane::Services(pane) => {
                         self.wanted_by_services(account, pane, &mut wanted);
+                    }
+                    crate::Pane::Drive(pane) => {
+                        wanted.lists.extend(pane.list());
+                        let file = pane.shared();
+                        let desk = self.sections.drive.of(account);
+                        let file = desk.zip(file).and_then(|(desk, file)| desk.known(file));
+                        let people = file.into_iter().flat_map(|file| &file.people);
+                        wanted.people.extend(people.map(|own| own.user.clone()));
                     }
                     crate::Pane::Room(room) => {
                         wanted.people.extend(beside::authors(&self.rooms, room));

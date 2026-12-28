@@ -9,7 +9,7 @@ use aulora_screens::{
     aim::Meant,
     chat::{Does, Hint, Key, Room, Said, State, Text},
     files::{self, Going},
-    pictures::Key as Wanted,
+    pictures::{Key as Wanted, What},
     view::{self, Action, Typed},
 };
 use aulora_tokens::{Color, Size};
@@ -475,8 +475,7 @@ impl Talk {
         own.set_layout_params(env, &layout)?;
         let wanted = Wanted {
             account: self.room.account,
-            file: file.id.clone(),
-            variant,
+            what: What::Message(file.id.clone(), variant),
             side: most as jint,
         };
         if let Some(picture) = self.app.picture(&wanted) {
@@ -590,6 +589,7 @@ impl Talk {
                 | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
+                | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)

@@ -63,7 +63,17 @@ impl Line {
 /// A row that has scrolled away can come back as it was, without being filled again. So it
 /// goes on waiting until its picture has come, or until its view shows another row.
 #[derive(Default)]
-pub struct Waiting(RefCell<HashMap<jlong, (Key, Global<ImageView<'static>>)>>);
+pub struct Waiting(RefCell<HashMap<jlong, Wait>>);
+
+struct Wait {
+    key: Key,
+    view: Global<ImageView<'static>>,
+    /// Behind a page, for what is to be said if it doesn't come.
+    words: Option<Global<TextView<'static>>>,
+}
+
+/// What stands where a page would be.
+pub const NO_PAGE: &str = "This page didn’t load.";
 
 impl Waiting {
     pub fn forget(&self, row: jlong) {
@@ -76,8 +86,8 @@ impl Waiting {
         // Not while it is borrowed, because these call Android.
         let mut waiting = self.0.take();
         let mut gone = Vec::new();
-        for (row, (_, own)) in &waiting {
-            if env.is_same_object(&**own, view)? {
+        for (row, own) in &waiting {
+            if env.is_same_object(&*own.view, view)? {
                 gone.push(*row);
             }
         }
@@ -87,8 +97,23 @@ impl Waiting {
     }
 
     pub fn wait(&self, env: &mut Env, row: jlong, key: Key, view: &ImageView) -> Result<()> {
+        self.wait_with(env, row, key, (view, None))
+    }
+
+    /// The same with a text that says so if the picture doesn't come.
+    pub fn wait_with(
+        &self,
+        env: &mut Env,
+        row: jlong,
+        key: Key,
+        (view, words): (&ImageView, Option<&TextView>),
+    ) -> Result<()> {
         let view = env.new_global_ref(view)?;
-        let old = self.0.borrow_mut().insert(row, (key, view));
+        let words = match words {
+            Some(words) => Some(env.new_global_ref(words)?),
+            None => None,
+        };
+        let old = self.0.borrow_mut().insert(row, Wait { key, view, words });
         drop(old);
         Ok(())
     }
@@ -97,10 +122,13 @@ impl Waiting {
     pub fn arrive(&self, env: &mut Env, app: &App) -> Result<()> {
         let mut waiting = self.0.take();
         let mut shown = Vec::new();
-        for (row, (key, view)) in &waiting {
+        for (row, Wait { key, view, words }) in &waiting {
             if let Some(picture) = app.picture(key) {
                 view.set_image_bitmap(env, &**picture)?;
                 show_if(env, view.as_ref(), true)?;
+                shown.push(*row);
+            } else if let Some(words) = words.as_ref().filter(|_| app.has_no_picture(key)) {
+                set_text(env, words, NO_PAGE)?;
                 shown.push(*row);
             }
         }

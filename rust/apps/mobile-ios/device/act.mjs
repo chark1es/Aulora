@@ -14,6 +14,8 @@
 // command, a check can ask a question, or for the bytes of a file that was sent:
 //   {"who": "mira", "query": "chat.history", "args": {…}}
 //   {"who": "mira", "file": "<ID of the attachment>"}
+// or for those of a file in Drive:
+//   {"who": "mira", "content": {"file": "<its ID>", "revision": 1}}
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
@@ -33,14 +35,19 @@ export async function person(name) {
   const run = (command, args) =>
     post("/v2/command", { op: randomUUID(), epoch: Date.now(), name: command, args }, session.token);
   const ask = (query, args) => post(`/v2/query/${query}`, args, session.token);
+  const bytes = async (url) => {
+    const headers = { authorization: `Bearer ${session.token}` };
+    const answer = await fetch(new URL(url, SITE), { headers });
+    if (!answer.ok) throw new Error(`the bytes for ${name}: ${answer.status}`);
+    return Buffer.from(await answer.arrayBuffer());
+  };
   const file = async (id) => {
     const [found] = await ask("attachments.get", { ids: [id] });
     if (!found) throw new Error(`${name} can't see the file ${id}`);
-    const headers = { authorization: `Bearer ${session.token}` };
-    const answer = await fetch(new URL(found.url, SITE), { headers });
-    if (!answer.ok) throw new Error(`the file ${id}: ${answer.status}`);
-    return Buffer.from(await answer.arrayBuffer());
+    return bytes(found.url);
   };
+  /** Of one version of a file in Drive. */
+  const content = async (version) => bytes(await ask("files.content", version));
   /** A file for a message in this channel. It has to be small enough for one part. */
   const upload = async (channel, about, bytes) => {
     const place = { kind: "channel", id: channel };
@@ -54,7 +61,7 @@ export async function person(name) {
     if (!sent.ok) throw new Error(`the upload of ${about.name}: ${sent.status}`);
     return run("attachments.finish", { id });
   };
-  return { user: session.user, run, ask, file, upload };
+  return { user: session.user, run, ask, file, content, upload };
 }
 
 /** The same with IDs in place of their names. */
@@ -79,10 +86,11 @@ function listen(ids) {
     if (request.method !== "POST" || request.url !== "/act") throw new Error("only POST /act");
     let body = "";
     for await (const part of request.setEncoding("utf8")) body += part;
-    const { who, command, query, file, args = {} } = JSON.parse(body);
+    const { who, command, query, file, content, args = {} } = JSON.parse(body);
     people[who] ??= await person(who);
-    const { run, ask, file: bytes } = people[who];
-    if (file) return bytes(file);
+    const { run, ask, ...own } = people[who];
+    if (file) return own.file(file);
+    if (content) return own.content(content);
     const said = query ? ask(query, named(args, ids)) : run(command, named(args, ids));
     return JSON.stringify(await said);
   };

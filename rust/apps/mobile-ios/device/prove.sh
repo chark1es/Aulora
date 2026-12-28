@@ -325,6 +325,8 @@ check_server() {
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "nobody comes back to a conversation that they never opened" \
     "${run[@]}" testServerReturns 0/1 conversation || true
+  step "a page that didn't end the app isn't closed" \
+    "${run[@]}" testServerGivesUp 0/1 end || true
   step "a card that goes elsewhere isn't in the next column" \
     "${run[@]}" testBoardMove 0/1 move || true
   step "nobody else's title is made up" \
@@ -347,10 +349,18 @@ check_server() {
     step "no photo is sent that nobody picked" "${run[@]}" testTalkPhoto 0/1 photo || true
     step "a photo that still says its place is noticed" \
       "${run[@]}" testTalkPhoto 0/1 cleaning || true
-    photos=(testTalkPhoto passed "a photo is sent without its place, and opened")
+    step "no photo is added without an answer" "${run[@]}" testDriveAdds 0/1 answer || true
+    step "a photo in Drive that still says its place is noticed" \
+      "${run[@]}" testDriveAdds 0/1 cleaning || true
+    photos=(
+      testDriveAdds passed "a photo goes to a channel's files after the answer, without its place"
+      testTalkPhoto passed "a photo is sent without its place, and opened"
+    )
   else
     said+=("iOS $version: no photo was sent, because the phone has none")
   fi
+  step "no other columns of a table come by themselves" \
+    "${run[@]}" testDriveReads 0/1 columns || true
   step "a note doesn't have what nobody typed" "${run[@]}" testNoteWrite 0/1 type || true
   step "no change of somebody else is made up" \
     "${run[@]}" testNoteTwoWrite 0/1 notes.update || true
@@ -368,10 +378,12 @@ check_server() {
     testBoardTwoWrite passed "someone decides between two titles" \
     testMeetingComes passed "a meeting comes, changes and goes, in the calendar too" \
     testMeetingPlan passed "a meeting is planned, and a draft is there after the app was ended" \
+    testServerGivesUp passed "a page that ended the app isn't opened again" \
     testServerMessage passed "they read and answer a message" \
     testServerNews passed "what somebody else writes comes in" \
     testServerReturns passed "the app opens there again, and the lists are behind it" \
     testServerStays passed "they are still signed in after a restart" \
+    testDriveReads passed "a table is found by its name, and read" \
     testNoteWrite passed "a note is written, marked and read" \
     testNoteTwoWrite passed "two write in a note, and the cursor stays" \
     testNoteStays passed "a draft is there after the app was ended" \

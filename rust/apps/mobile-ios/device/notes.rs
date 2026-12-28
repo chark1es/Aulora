@@ -166,9 +166,10 @@ pub fn opens_late() {
         "the text came before anybody had looked, so this shows nothing"
     );
     holds(&field, "one");
-    for _ in 0..3 {
-        holds(&open().element(Kind::Area, TEXT), "one");
-    }
+    // Now without any help. The app trusts a page after ten seconds, `SETTLED` in
+    // `crates/screens`. If it ends sooner, it opens the lists the next time.
+    sleep(Duration::from_secs(12));
+    holds(&open().element(Kind::Area, TEXT), "one");
 }
 
 /// A text grows so long that it scrolls by itself, while Theo types. The focus and the cursor

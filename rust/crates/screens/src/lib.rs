@@ -19,12 +19,14 @@ pub mod channels;
 pub mod chat;
 pub mod chores;
 pub mod copies;
+pub mod drive;
 mod enter;
 pub mod files;
 mod finding;
 mod foryou;
 pub mod input;
 pub mod keeping;
+mod known;
 mod licences;
 mod log;
 pub mod naming;
@@ -38,6 +40,7 @@ mod pins;
 pub mod prose;
 mod reach;
 pub mod reacting;
+pub mod reopening;
 pub mod review;
 mod rooms;
 mod rows;
@@ -130,6 +133,7 @@ enum Pane {
     Channels(channels::Pane),
     /// Something about meetings, GitHub, or the accounts at other services.
     Services(services::Pane),
+    Drive(drive::Pane),
     /// Words that couldn't be sent any more.
     Rescued,
     /// The search for messages.
@@ -178,6 +182,7 @@ impl Pane {
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
             Self::Services(pane) => pane.lasts(),
+            Self::Drive(pane) => pane.lasts(),
             Self::Message(..)
             | Self::Delete(..)
             | Self::Emoji(..)
@@ -252,6 +257,8 @@ pub struct Client {
     panes: Panes<u64, Pane>,
     /// Where someone was in the last run, until the accounts are here.
     before: Place,
+    /// Whether what was open then may end the app.
+    trial: reopening::Trial,
     /// What to do about a certificate whose issuer the phone doesn't know. It names the
     /// system's own settings.
     authority: &'static str,
@@ -339,6 +346,7 @@ impl Client {
             has_others: false,
             panes: Panes::default(),
             before: Place::default(),
+            trial: reopening::Trial::default(),
             authority,
             spots: BTreeMap::new(),
             finding: BTreeMap::new(),
@@ -439,6 +447,7 @@ impl Client {
                 self.follow(told);
             }
         }
+        self.follow_trial(now);
         self.check_rest();
         self.check_call();
         self.check_arriving();
@@ -526,6 +535,7 @@ impl Client {
             self.emojis.wake(),
             self.ringing_wake(),
             self.notices_wake(),
+            self.trial_wake(),
         ];
         wakes.into_iter().flatten().min()
     }
@@ -575,7 +585,21 @@ impl Client {
                     let outcome = desks.back(&mut self.accounts, account, back, now);
                     self.take(outcome)
                 }
-                Backs::Settings(None) | Backs::Words(None) => vec![],
+                Backs::Drive(Some(back)) => {
+                    let desks = &mut self.sections.drive;
+                    let outcome = desks.back(&mut self.accounts, account, back, now);
+                    self.take(outcome)
+                }
+                Backs::Settings(None) | Backs::Drive(None) | Backs::Words(None) => vec![],
+                Backs::Words(Some(back)) if back.slot == drive::SLOT => {
+                    self.sections.drive.kept(account, back.what);
+                    vec![]
+                }
+                Backs::Words(Some(back)) if back.slot == known::SLOT => {
+                    let known = &mut self.sections.known;
+                    known.back(&mut self.accounts, account, back.what, now);
+                    vec![]
+                }
                 Backs::Words(Some(back)) if back.slot == searches::SLOT => {
                     self.sections.searches.back(account, back.what, now);
                     vec![]
@@ -610,6 +634,7 @@ impl Client {
         match told {
             Told::Ready { lost } => {
                 self.return_there();
+                self.begin_trial();
                 self.has_others = !self.accounts.all().is_empty();
                 let resumed = self.accounts.enter().and_then(|enter| enter.rules());
                 if let Some(rules) = resumed {
@@ -675,7 +700,8 @@ impl Client {
         }
     }
 
-    /// The last run left this. Call it before anything has happened.
+    /// The last run left this. Call it before anything has happened. An app uses
+    /// [`reopening::Note`] for it.
     pub fn resume(&mut self, before: Place) {
         self.before = before;
     }
@@ -777,6 +803,7 @@ impl Client {
     pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
         self.is_shown = shown;
         if !shown {
+            self.leave_trial();
             self.unsee();
             self.close_camera();
         }
@@ -889,6 +916,7 @@ impl Client {
             Action::People(number, act) => return self.people_act(*number, act, now),
             Action::Channels(number, act) => return self.channels_act(*number, act, now),
             Action::Services(number, act) => return self.services_act(*number, act, now),
+            Action::Drive(number, act) => return self.drive_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
                 // Someone may have come to the page before its call from there.
@@ -1199,6 +1227,7 @@ impl Client {
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
             Pane::Services(pane) => return self.services_view(account, pane, notice),
+            Pane::Drive(pane) => return self.drive_view(account, pane, notice),
             Pane::Reveal => return Some(self.reveal_view(account)),
             Pane::Before(channel) => return self.before_view(account, channel, notice),
             Pane::Tuning => return self.tuning_view(account, notice),
@@ -1221,6 +1250,7 @@ impl Client {
             | Pane::Tuning
             | Pane::Pins(_)
             | Pane::Threads
+            | Pane::Drive(_)
             | Pane::Search => {
                 return None;
             }

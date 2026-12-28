@@ -18,8 +18,10 @@ use aulora_connections::Order;
 use crate::{
     Errand, Numbers, Pane, board,
     chat::Hint,
+    drive,
     files::Chore,
     input::Held,
+    known::Knows,
     notes,
     paper::{At, Page, Paper, Typing},
     people,
@@ -153,10 +155,12 @@ pub(crate) struct Sections {
     pub threads: Threads,
     pub searches: Searches,
     pub services: services::Desks,
+    pub known: Knows,
+    pub drive: drive::Desks,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 7] {
+    fn all(&self) -> [&dyn Part; 9] {
         [
             &self.board,
             &self.notes,
@@ -165,10 +169,12 @@ impl Sections {
             &self.threads,
             &self.searches,
             &self.services,
+            &self.known,
+            &self.drive,
         ]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 7] {
+    fn all_mut(&mut self) -> [&mut dyn Part; 9] {
         [
             &mut self.board,
             &mut self.notes,
@@ -177,6 +183,8 @@ impl Sections {
             &mut self.threads,
             &mut self.searches,
             &mut self.services,
+            &mut self.known,
+            &mut self.drive,
         ]
     }
 
@@ -188,6 +196,7 @@ impl Sections {
             Paper::Setting(..) => &self.setting,
             Paper::People(_) => &self.people,
             Paper::Services(_) => &self.services,
+            Paper::Drive(_) => &self.drive,
         }
     }
 
@@ -198,6 +207,7 @@ impl Sections {
             Paper::Setting(..) => &mut self.setting,
             Paper::People(_) => &mut self.people,
             Paper::Services(_) => &mut self.services,
+            Paper::Drive(_) => &mut self.drive,
         }
     }
 
