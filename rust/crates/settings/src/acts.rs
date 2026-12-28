@@ -6,7 +6,7 @@ use aulora_api::{
     identity::{Confirm, path},
 };
 use aulora_api_client::{Secret, sign_in::Request};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{Field, Page, Say, Settings, Step, making::Then};
