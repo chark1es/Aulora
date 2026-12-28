@@ -5,7 +5,10 @@ use aulora_api::{
     Id,
     chat::{Message, Quote, React, System},
 };
-use aulora_client_chat::unread::label;
+use aulora_client_chat::{
+    authors::{Kind, kind},
+    unread::label,
+};
 use aulora_web_attachments::attached;
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
@@ -18,16 +21,29 @@ use leptos::prelude::*;
 #[component]
 pub fn Author(user: Id) -> impl IntoView {
     let (named, colored) = (user.clone(), user.clone());
-    view! {
-        <a class="by" href=Route::Person(user).to_string()>
-            {move || {
-                workspace()
-                    .color(&colored)
-                    .map(|color| view! { <span class="role-dot" style:background-color=color></span> })
-            }}
-            {move || workspace().name(&named)}
-        </a>
-    }
+    let kind = kind(&user);
+    let shown = view! {
+        {move || {
+            workspace()
+                .color(&colored)
+                .map(|color| view! { <span class="role-dot" style:background-color=color></span> })
+        }}
+        {move || workspace().name(&named)}
+    };
+    // A webhook is nobody whose page could be opened.
+    let named = if kind == Some(Kind::Webhook) {
+        view! { <span class="by">{shown}</span> }.into_any()
+    } else {
+        view! {
+            <a class="by" href=Route::Person(user).to_string()>
+                {shown}
+            </a>
+        }
+        .into_any()
+    };
+    // Anyone with the right can call one like a member.
+    let kind = kind.map(|kind| view! { " " <span class="tag">{kind.label()}</span> });
+    view! { {named} {kind} }
 }
 
 pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {

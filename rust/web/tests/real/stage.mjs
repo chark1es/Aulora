@@ -289,7 +289,7 @@ const kinds = {
   ".webmanifest": "application/manifest+json",
 };
 const served = (path) =>
-  ["/v2/", "/api/auth/", "/health/"].some((start) => path.startsWith(start)) ||
+  ["/v2/", "/api/auth/", "/api/webhooks/", "/health/"].some((start) => path.startsWith(start)) ||
   path === "/.well-known/aulora-v2.json";
 /** The server believes this only because the stage is a trusted proxy. Each
  * request seems to come from elsewhere, so that no test uses up a limit. */
