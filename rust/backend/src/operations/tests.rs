@@ -17,8 +17,8 @@ use crate::{
 use aulora_api::{
     Code, Command, Id, Query,
     operations::{
-        BackupState, Backups, GetUpdates, RequestBackup, RequestUpdate, SwitchNights, UpdateAction,
-        UpdatePhase, UpdateProvider,
+        BackupState, Backups, GetUpdates, RequestBackup, RequestUpdate, UpdateAction, UpdatePhase,
+        UpdateProvider,
     },
 };
 use serde_json::json;
