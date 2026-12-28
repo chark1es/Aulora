@@ -2,7 +2,8 @@
 
 `aulora-account` holds what phones and the desktop share about the people who are signed in: several
 servers and accounts at once, signing in and out, the lists of a workspace, and one sealed store for each
-account. It has no views. [The plan](../../../docs/rust-redesign/desktop-client.md) says what builds on it.
+account. It has no views. The plan for the desktop client, `docs/rust-redesign/desktop-client.md`, says
+what builds on it.
 
 **Owner:** the desktop worker. The Android worker moves the shared parts of the phone's client in here
 first. Add only what both need. What one app alone uses stays in that app.
@@ -30,5 +31,4 @@ an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do
 
 The feature `fixtures` has made-up answers of a server for the tests of apps.
 
-The rules that every part keeps are in
-[the plan](../../../docs/rust-redesign/desktop-client.md#rules-that-every-slice-keeps).
+The rules that every part keeps are in the same plan, under “Rules that every slice keeps”.
