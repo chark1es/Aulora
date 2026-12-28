@@ -709,6 +709,9 @@ const scenarios = {
     const notes = [];
     for (const tab of new Set(room.seats.values())) {
       if (!tab.about.streams) continue;
+      // Or the check would pass whatever a cover sends.
+      const old = await tab.run("colors_of_canvas");
+      if (!(old.off > CLOSE)) throw new Error(`the old colours pass: ${old.seen}`);
       const { written, seen, off, each } = await tab.run("cover_writes");
       const note = `the thread writes ${written}: ${seen}. ${each.toFixed(1)} ms for a picture of 1280 by 720`;
       if (off === null || off > CLOSE) throw new Error(note);

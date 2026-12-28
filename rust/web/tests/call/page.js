@@ -383,6 +383,26 @@ async function as_apps_see(frame) {
   return { written, off, seen: seen.join("; ") };
 }
 
+/** The known colours as Chromium sends a canvas: BT.709 over the full range. */
+function as_canvas_goes() {
+  const [codedWidth, codedHeight] = [KNOWN.length * 16, 16];
+  const [size, quarter] = [codedWidth * codedHeight, (codedWidth * codedHeight) / 4];
+  const bytes = new Uint8Array(size + 2 * quarter);
+  const values = KNOWN.map((color) => {
+    const [red, green, blue] = color.match(/../g).map((part) => Number.parseInt(part, 16));
+    const light = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    return [light, (blue - light) / 1.8556 + 128, (red - light) / 1.5748 + 128].map(Math.round);
+  });
+  for (let at = 0; at < size; at += 1) bytes[at] = values[(at % codedWidth) >> 4][0];
+  for (let at = 0; at < quarter; at += 1) {
+    const [, blue, red] = values[(at % (codedWidth / 2)) >> 3];
+    bytes[size + at] = blue;
+    bytes[size + quarter + at] = red;
+  }
+  const colorSpace = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: true };
+  return new VideoFrame(bytes, { format: "I420", codedWidth, codedHeight, timestamp: 0, colorSpace });
+}
+
 /** A drawn head with shoulders before a wall in green, which nobody may ever see. */
 function somebody(width, height) {
   const canvas = Object.assign(document.createElement("canvas"), { width, height });
@@ -987,6 +1007,16 @@ const trial = {
     } finally {
       last?.close();
       worker.terminate();
+    }
+  },
+
+  /** What our apps saw before the cover wrote planes. */
+  async colors_of_canvas() {
+    const frame = as_canvas_goes();
+    try {
+      return await as_apps_see(frame);
+    } finally {
+      frame.close();
     }
   },
 
