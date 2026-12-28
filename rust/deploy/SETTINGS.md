@@ -134,7 +134,6 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `TURN_SECRET` 🔒 | generated with a relay | The secret that server and relay share. |
 | `TURN_TTL_SECONDS` | 3600 | How long the relay accepts one sign-in. |
 | `TURN_REALM` | aulora | The relay's realm. |
-| `TURN_EXTERNAL_IP` | found by the relay | This machine's public address, if it is behind NAT. |
 
 ## Push notifications
 

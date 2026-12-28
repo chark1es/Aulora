@@ -685,13 +685,6 @@ pub const SETTINGS: &[Setting] = &[
         "The relay's realm.",
     ),
     set(
-        CALLS,
-        "TURN_EXTERNAL_IP",
-        "found by the relay",
-        &[To::Turn],
-        "This machine's public address, if it is behind NAT.",
-    ),
-    set(
         PUSH,
         "PUSH_RELAY_URL",
         "",
@@ -1149,6 +1142,8 @@ mod tests {
             assert_eq!(expand(other), "--no-multicast-peers", "{other}");
         }
         for file in [COMPOSE, COOLIFY] {
+            // coturn would take LiveKit, at the same address, for itself.
+            assert!(!file.contains("- --external-ip"));
             for range in [
                 "10.0.0.0-10.255.255.255",
                 "100.64.0.0-100.127.255.255",
