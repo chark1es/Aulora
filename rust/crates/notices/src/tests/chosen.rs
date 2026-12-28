@@ -6,17 +6,63 @@ use aulora_api::{
     notifications::{Dnd, Level, Mute},
     people::Choice,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::world::{App, MINUTE, call, channel, no, preferences};
+use super::world::{App, MINUTE, call, channel, direct, no, preferences};
 use crate::*;
 
 fn general() -> Scope {
     Scope::Channel(id("general"))
 }
 
+/// Who hears of which message. The server's test of its pushes has the same table, so that a
+/// phone in a pocket and an open app agree.
+const HEARD: &str = include_str!("../../../api/fixtures/heard.json");
+
 #[test]
-fn only_mentions_is_only_mentions() {
+fn a_message_is_heard_as_the_table_says() {
+    let rows: Vec<Value> = serde_json::from_str(HEARD).unwrap();
+    for row in rows {
+        let place = match row["where"].as_str().unwrap() {
+            "channel" => "general",
+            other => other,
+        };
+        let mute = if row["muted"] == true {
+            json!({"type": "forever"})
+        } else {
+            Value::Null
+        };
+        let mut app = App::world(|world| {
+            let mut group = direct("group", &["mira", "theo", "nina"]);
+            group["kind"] = json!("group_dm");
+            world.directs.push(group);
+            world.preferences = preferences(
+                &json!({"level": row["everywhere"]}),
+                &json!([{"channel": place, "preference": {"level": row["here"], "mute": mute}}]),
+            );
+            if !row["dnd"].is_null() {
+                world.preferences["dnd"] = row["dnd"].clone();
+                world.status = "dnd";
+            }
+        });
+        let thread = (row["thread"] == true).then(|| {
+            let root = app.say(place, "mira", "who comes?");
+            app.world.threads.insert(root.clone(), 0);
+            app.pass(5_000);
+            id(&root)
+        });
+        assert!(app.shown.is_empty(), "{row}");
+        app.write(place, "theo", "hi", |message| {
+            message.thread = thread;
+            message.mentions_me = row["named"] == true;
+        });
+        app.pass(5_000);
+        assert_eq!(app.shown.len(), usize::from(row["heard"] == true), "{row}");
+    }
+}
+
+#[test]
+fn what_is_meant_for_someone_has_conversations_too() {
     let mut app = App::world(|world| {
         world.preferences = preferences(&json!({"level": "mentions"}), &json!([]));
     });
@@ -29,6 +75,13 @@ fn only_mentions_is_only_mentions() {
     assert_eq!(app.sees(), [("Theo Park in #general", "@Mira two")]);
     assert_eq!(app.screen[0].cue, Some(Cue::Mention));
     assert_eq!(app.badge(), (1, false));
+    // It counts, and still sounds and looks like an ordinary message.
+    app.pass(MINUTE);
+    app.say("dm", "theo", "three");
+    let last = app.shown.last().unwrap();
+    assert_eq!((last.body.as_str(), last.kind), ("three", Kind::Message));
+    assert_eq!(last.cue, Some(Cue::Message));
+    assert_eq!(app.badge(), (2, true));
 }
 
 #[test]

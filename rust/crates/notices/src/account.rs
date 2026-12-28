@@ -839,7 +839,8 @@ impl One {
                 };
                 let joined = channel.joined || channel.kind.is_direct();
                 let wants = self.choices.effective(Some(&channel.id), server);
-                let wanted = joined && wants.wants(Reason::Message)
+                let unnamed = Reason::unnamed(channel.kind.is_direct(), false);
+                let wanted = joined && wants.wants(unnamed)
                     || counts.mentions > 0
                         && (wants.wants(Reason::Mention) || wants.wants(Reason::Broadcast));
                 let front = cx.shared.front.iter();

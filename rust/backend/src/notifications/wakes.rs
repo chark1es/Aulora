@@ -47,11 +47,12 @@ impl Reason {
         .find(|reason| reason.name() == name)
         .ok_or_else(|| Error::Internal(anyhow::anyhow!("a stored reason is unknown")))
     }
-    fn wire(self, kind: NoticeKind) -> api::Reason {
+    /// `direct` is for a message in a conversation, outside of its threads.
+    fn wire(self, kind: NoticeKind, direct: bool) -> api::Reason {
         match self {
             // Nobody is in a channel here. They follow the card.
             Self::Message if kind == NoticeKind::Card => api::Reason::Follow,
-            Self::Message => api::Reason::Message,
+            Self::Message => api::Reason::unnamed(direct, false),
             Self::Mention => api::Reason::Mention,
             Self::Everyone | Self::Here => api::Reason::Broadcast,
             Self::Call => api::Reason::Call,
@@ -213,13 +214,19 @@ pub(super) async fn wanted(
         Some(thread) => followers(db, thread, &users).await?,
         None => HashMap::new(),
     };
+    let direct = match &notice.channel {
+        Some(channel) if notice.kind == NoticeKind::Message && to.thread.is_none() => {
+            is_direct(db, channel).await?
+        }
+        _ => false,
+    };
     let mut wanted = HashSet::new();
     for (name, reached) in people {
         let user = stored_id(name.clone())?;
         let standing = standings.get(&user).copied().unwrap_or_default();
         let own = wishes.remove(&user).unwrap_or_default();
         let place = reached.place.as_ref().and_then(|id| own.places.get(id));
-        let reason = reached.reason.wire(notice.kind);
+        let reason = reached.reason.wire(notice.kind, direct);
         let unwanted = match notice.kind {
             NoticeKind::Review => own.no_reviews,
             NoticeKind::Connection => own.no_connections,
@@ -242,6 +249,16 @@ pub(super) async fn wanted(
         }
     }
     Ok(wanted)
+}
+
+/// Whether this is a conversation, with one person or with a group.
+async fn is_direct(db: &mut PgConnection, channel: &Id) -> Result<bool> {
+    let found: Option<bool> =
+        sqlx::query_scalar("SELECT kind IN ('dm', 'group_dm') FROM channels WHERE id = $1")
+            .bind(channel.as_str())
+            .fetch_optional(db)
+            .await?;
+    Ok(found.unwrap_or_default())
 }
 
 /// Whether a reply in a thread is for someone. If it names nobody, only for whoever follows the
