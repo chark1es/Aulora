@@ -320,6 +320,10 @@ impl Member {
     pub(crate) fn has(&self, permission: Permission) -> bool {
         self.permissions.has(permission)
     }
+    /// Whether this member may moderate the other one.
+    pub(crate) fn outranks(&self, other: &Self) -> bool {
+        self.person.outranks(&other.person)
+    }
     pub(crate) fn channel_kind(&self) -> Option<ChannelKind> {
         self.place.as_ref().map(|place| place.kind)
     }

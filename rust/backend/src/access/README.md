@@ -18,9 +18,12 @@ Who may do what in the workspace. The rules are those of 1.x
 | `effective(db, user, scope, now)` | Someone's rights and what decided each of them. It doesn't check who asks. |
 | `audit(ctx, action, target, metadata)` | The log. Never put content, codes or keys in it. |
 | `change(db)` | A command that changes policy. Call it first, then `allowed`. |
+| `browse(view)` | What any member may read. |
+| `settings(db)` | The workspace's switches and limits. |
 
 `require` returns a `Member`. Ask `member.has(..)` for a second permission in the same place and
-`member.may_grant(..)` before handing permissions out.
+`member.may_grant(..)` before handing permissions out. `member.outranks(..)` says whether one member may
+moderate another.
 
 - What someone can't see is `not_found`. What they see and may not do is `denied`.
 - A timeout refuses everything except reading. An archived channel refuses new content.

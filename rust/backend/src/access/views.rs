@@ -44,7 +44,7 @@ pub(super) fn page<T>(mut items: Vec<T>, place: impl Fn(&T) -> (i64, String)) ->
 }
 
 /// For lists that any member may read. A bot needs `ViewChannel` for them.
-pub(super) async fn browse(view: &mut View) -> Result<()> {
+pub(crate) async fn browse(view: &mut View) -> Result<()> {
     let (user, now) = (view.caller.user.clone(), view.now);
     let member = store::look(view.db(), &user, &Scope::Workspace, now).await?;
     if member.is_bot() && !member.has(Permission::ViewChannel) {
