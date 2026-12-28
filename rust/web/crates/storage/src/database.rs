@@ -218,24 +218,7 @@ impl Database {
             Some(Some(secret)) => Some(Some(vault::seal(secret, &self.account).await?)),
         };
         let transaction = self.transaction("readwrite")?;
-        let written: Result<(), JsValue> = (|| {
-            let cells = transaction.object_store(CELLS)?;
-            let keys = transaction.object_store(KEYS)?;
-            match &secret {
-                None => {}
-                Some(None) => drop(keys.delete(&PLATFORM.into())?),
-                Some(Some(sealed)) => drop(keys.put_with_key(sealed, &PLATFORM.into())?),
-            }
-            if let Some(batch) = batch {
-                if batch.clear {
-                    cells.clear()?;
-                }
-                for write in &batch.writes {
-                    apply(&cells, write)?;
-                }
-            }
-            Ok(())
-        })();
+        let written = write(&transaction, batch, secret.as_ref().map(Option::as_ref));
         if let Err(error) = written {
             let _ = transaction.abort();
             return Err(failed(&error));
@@ -268,6 +251,32 @@ fn create(request: &IdbOpenDbRequest) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Asks for every change. The transaction's own event says whether they hold.
+fn write(
+    transaction: &IdbTransaction,
+    batch: Option<&Batch>,
+    secret: Option<Option<&JsValue>>,
+) -> Result<(), JsValue> {
+    let keys = transaction.object_store(KEYS)?;
+    match secret {
+        None => {}
+        Some(None) => {
+            keys.delete(&PLATFORM.into())?;
+        }
+        Some(Some(sealed)) => {
+            keys.put_with_key(sealed, &PLATFORM.into())?;
+        }
+    }
+    let Some(batch) = batch else {
+        return Ok(());
+    };
+    let cells = transaction.object_store(CELLS)?;
+    if batch.clear {
+        cells.clear()?;
+    }
+    batch.writes.iter().try_for_each(|w| apply(&cells, w))
+}
+
 fn apply(store: &IdbObjectStore, write: &Write) -> Result<(), JsValue> {
     match write {
         Write::Put {
@@ -283,7 +292,8 @@ fn apply(store: &IdbObjectStore, write: &Write) -> Result<(), JsValue> {
         }
         Write::DeleteScope(scope) => {
             let (low, high) = cells::whole_scope(scope);
-            store.delete(&IdbKeyRange::bound(&bytes(&low), &bytes(&high))?)?;
+            let range = IdbKeyRange::bound(&bytes(&low), &bytes(&high))?;
+            store.delete(&range)?;
         }
     }
     Ok(())

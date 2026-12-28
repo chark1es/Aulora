@@ -163,9 +163,8 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
     }
     let style = out.asset("style", "css", style.as_bytes())?;
     let (boot, head) = out.entry("app", app)?;
-    let index = page("Aulora", &style, &boot, &{
-        head + "\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />"
-    });
+    let head = format!("{head}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />");
+    let index = page("Aulora", &style, &boot, &head);
     fs::write(root.join("index.html"), &index)?;
     // The worker keeps only what the signed-in client needs.
     let kept: Vec<String> = out.assets.iter().map(|a| format!("/assets/{a}")).collect();
